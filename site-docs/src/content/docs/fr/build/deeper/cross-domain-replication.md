@@ -6,7 +6,7 @@ audience: [author, admin]
 features: [DOM-25, DOM-14]
 sidebar:
   order: 3
-verified_at: eee55a2
+verified_at: "951e629"
 ---
 
 Un doctype consommateur peut copier un champ depuis un doctype source qui
@@ -16,6 +16,59 @@ Facet garde la copie à jour par le bus d’événements. Une attribution de
 domaine contrôle ce qui peut franchir la frontière. La version en langage
 simple se trouve dans [Les domaines : où vivent vos
 données](/fr/discover/how-it-works/domains/).
+
+## Un exemple complet
+
+Deux doctypes montrent toutes les parties d’une définition de réplication.
+Le doctype source `Individual` vit dans le domaine `identity` et porte les
+champs du nom :
+
+```json
+{
+  "domain": "identity",
+  "doctype": "Individual",
+  "aggregate_root": true,
+  "fields": {
+    "first_name": { "type": "string" },
+    "last_name": { "type": "string" }
+  }
+}
+```
+
+Le doctype consommateur `Employee` vit dans le domaine `hr`. Il référence un
+`Individual`, et deux champs répliques copient `first_name` et `last_name` :
+
+```json
+{
+  "domain": "hr",
+  "doctype": "Employee",
+  "aggregate_root": true,
+  "fields": {
+    "individual": {
+      "type": "reference",
+      "doctype": "identity.Individual",
+      "required": true,
+      "filters": ["equality"]
+    },
+    "first_name": {
+      "type": "string",
+      "replicate": { "via": "individual", "field": "first_name" }
+    },
+    "last_name": {
+      "type": "string",
+      "replicate": { "via": "individual", "field": "last_name" }
+    }
+  }
+}
+```
+
+Chaque champ réplique nomme deux choses. La clé `via` nomme le champ
+référence du même doctype. La clé `field` nomme le champ source à copier.
+Quand quelqu’un corrige un nom sur le doctype `Individual`, Facet pousse la
+nouvelle valeur vers chaque `Employee` qui référence cette personne. La
+connexion traverse les domaines : le domaine `identity` a besoin d’une
+attribution active qui nomme `hr` — voir [Les attributions contrôlent la
+frontière](#les-attributions-contrôlent-la-frontière).
 
 ## Explication
 

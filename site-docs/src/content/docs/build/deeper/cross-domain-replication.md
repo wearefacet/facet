@@ -6,7 +6,7 @@ audience: [author, admin]
 features: [DOM-25, DOM-14]
 sidebar:
   order: 3
-verified_at: eee55a2
+verified_at: "951e629"
 ---
 
 A consumer doctype can copy a field from a source doctype that lives in
@@ -15,6 +15,58 @@ from the source document it points at. Facet keeps the copy current through
 the event bus. A domain grant controls what may cross the boundary. The
 plain-language half is [Domains: where your data
 lives](/discover/how-it-works/domains/).
+
+## A worked example
+
+Two doctypes show every part of a replicate definition. The source doctype
+`Individual` lives in the `identity` domain and holds the name fields:
+
+```json
+{
+  "domain": "identity",
+  "doctype": "Individual",
+  "aggregate_root": true,
+  "fields": {
+    "first_name": { "type": "string" },
+    "last_name": { "type": "string" }
+  }
+}
+```
+
+The consumer doctype `Employee` lives in the `hr` domain. It references an
+`Individual`, and two replica fields copy `first_name` and `last_name` from
+it:
+
+```json
+{
+  "domain": "hr",
+  "doctype": "Employee",
+  "aggregate_root": true,
+  "fields": {
+    "individual": {
+      "type": "reference",
+      "doctype": "identity.Individual",
+      "required": true,
+      "filters": ["equality"]
+    },
+    "first_name": {
+      "type": "string",
+      "replicate": { "via": "individual", "field": "first_name" }
+    },
+    "last_name": {
+      "type": "string",
+      "replicate": { "via": "individual", "field": "last_name" }
+    }
+  }
+}
+```
+
+Each replica field names two things. The `via` key names the reference field
+on the same doctype. The `field` key names the source field to copy. When
+someone edits a name on the `Individual`, Facet pushes the new value to every
+`Employee` that references that individual. The edge crosses domains, so the
+`identity` domain needs an active grant that names `hr` — see [Grants gate
+the boundary](#grants-gate-the-boundary).
 
 ## Explanation
 
