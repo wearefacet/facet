@@ -7,6 +7,7 @@
 	import DoctypeIcon from '../data/DoctypeIcon.svelte';
 	import Field from './Field.svelte';
 	import { splitQualifiedDoctype, splitQualifiedRef } from '$lib/datasource/qualifiedRef.js';
+	import { disambiguateLabels } from '$lib/doctype/labels.js';
 	import { portalFloater } from '$lib/grid/floatPlacement.js';
 	/**
 	 * ReferencePicker — two-part composite control for selecting a referenced document.
@@ -307,17 +308,23 @@
 				items: 25
 			});
 			// A template-less target has no display_name corpus; label by id
-			// so the picker never shows a blank row (B-296).
+			// so the picker never shows a blank row (B-296). Distinct documents
+			// can share a display_name (a booking labelled by its client), so
+			// colliding labels gain an id suffix — two indistinguishable rows
+			// would make the pick a coin flip.
 			const labelled = docTypes.find((t) => t.qualified === qualifiedDoctype)?.labelled ?? true;
-			return response.data.map((item) => ({
-				// `item.meta.id` is the bare projection id. The backend qualifies
-				// a bare id with the field's declared doctype, so the stored form
-				// stays canonical. A self-qualified id (`iam.Roles.editor`) already
-				// starts with the target prefix and passes through unchanged — a
-				// prefixed token here would double the prefix.
-				id: item.meta.id,
-				label: labelled ? (item.meta.display_name ?? item.meta.id) : item.meta.id
-			}));
+			return disambiguateLabels(
+				response.data.map((item) => ({
+					// `item.meta.id` is the bare projection id. The backend qualifies
+					// a bare id with the field's declared doctype, so the stored form
+					// stays canonical. A self-qualified id (`iam.Roles.editor`) already
+					// starts with the target prefix and passes through unchanged — a
+					// prefixed token here would double the prefix.
+					id: item.meta.id,
+					label: labelled ? (item.meta.display_name ?? item.meta.id) : item.meta.id
+				})),
+				(item) => item.id
+			);
 		};
 	}
 

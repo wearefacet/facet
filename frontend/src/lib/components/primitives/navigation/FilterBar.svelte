@@ -19,6 +19,7 @@
 	} from '$lib/datasource/DoctypeRegistry.js';
 	import type { DoctypeDef, FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
+	import { disambiguateLabels } from '$lib/doctype/labels.js';
 	import { fallbackCurrencyOptions, loadCurrencyOptions } from '$lib/doctype/currencies.js';
 	import {
 		controlKindFor,
@@ -342,27 +343,51 @@
 		return prefix && id.startsWith(prefix) ? id.slice(prefix.length) : id;
 	}
 
+	// Per-filter-key search token: only the newest issued query may write
+	// results (or clear them on failure), so a slow, out-of-order, or failing
+	// earlier response can never repaint the dropdown with a list that does
+	// not answer the query the input currently shows.
+	const refSearchSeq = new Map<string, number>();
+
 	async function runRefSearch(field: FieldDef, fk: string, q: string) {
 		const ds = refDatasource(field);
 		if (!ds) return;
+		const seq = (refSearchSeq.get(fk) ?? 0) + 1;
+		refSearchSeq.set(fk, seq);
 		refLoading[fk] = true;
 		try {
 			const displayField = await refDisplayField(field);
-			const res = await ds.list(
-				q ? { items: 25, filters: { [`${displayField}__match`]: q } } : { items: 25 }
+			// The bare `search` key rides the target's search-template corpus —
+			// the same contract the ReferencePicker uses. A `<field>__match` on
+			// the display field would 422 on any target whose display field
+			// declares no text-search capability, and the stale page left behind
+			// would both mislead the pick and trip the blur commit check.
+			const res = await ds.list(q ? { items: 25, filters: { search: q } } : { items: 25 });
+			if (refSearchSeq.get(fk) !== seq) return;
+			// Two distinct documents can carry the same display_name (a booking's
+			// label template renders its client), so identical labels gain an id
+			// suffix — without it the dropdown offers two indistinguishable rows.
+			refResults[fk] = disambiguateLabels(
+				res.data.map((item) => {
+					const row = item as {
+						meta: { id: string; display_name?: string | null };
+						data: Record<string, unknown>;
+					};
+					return {
+						value: row.meta.id,
+						label: refLabel(row, displayField)
+					};
+				}),
+				(opt) => opt.value
 			);
-			refResults[fk] = res.data.map((item) => {
-				const row = item as {
-					meta: { id: string; display_name?: string | null };
-					data: Record<string, unknown>;
-				};
-				return {
-					value: row.meta.id,
-					label: refLabel(row, displayField)
-				};
-			});
+		} catch {
+			// A failed search must not leave the previous page visible — the
+			// dropdown then lists rows the typed query does not match. Show the
+			// honest no-results state instead.
+			if (refSearchSeq.get(fk) !== seq) return;
+			refResults[fk] = [];
 		} finally {
-			refLoading[fk] = false;
+			if (refSearchSeq.get(fk) === seq) refLoading[fk] = false;
 		}
 	}
 
@@ -556,7 +581,11 @@
 				{:else if af.control === 'enum'}
 					<div
 						class="chip-val"
-						style="--fit-ch: {fitCh(selectedOptionLabel(enumOptions(af.field), af.value), 4, CHIP_OP_MAX_CH)}"
+						style="--fit-ch: {fitCh(
+							selectedOptionLabel(enumOptions(af.field), af.value),
+							4,
+							CHIP_OP_MAX_CH
+						)}"
 					>
 						<Select
 							placeholder="—"
@@ -568,7 +597,11 @@
 				{:else if af.control === 'boolean'}
 					<div
 						class="chip-val"
-						style="--fit-ch: {fitCh(selectedOptionLabel(booleanOptions(), displayValue(af)), 4, CHIP_OP_MAX_CH)}"
+						style="--fit-ch: {fitCh(
+							selectedOptionLabel(booleanOptions(), displayValue(af)),
+							4,
+							CHIP_OP_MAX_CH
+						)}"
 					>
 						<Select
 							placeholder="—"
@@ -580,7 +613,11 @@
 				{:else if af.control === 'currency'}
 					<div
 						class="chip-val"
-						style="--fit-ch: {fitCh(selectedOptionLabel(currencyOptions, displayValue(af)), 4, CHIP_OP_MAX_CH)}"
+						style="--fit-ch: {fitCh(
+							selectedOptionLabel(currencyOptions, displayValue(af)),
+							4,
+							CHIP_OP_MAX_CH
+						)}"
 					>
 						<Select
 							placeholder="—"
