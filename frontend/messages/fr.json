@@ -1013,6 +1013,8 @@
 	"audit_detail_actor_label": "Acteur :",
 	"audit_detail_version_title": "Version {idx} du document",
 	"audit_detail_key_sub": "clé {mask}",
+	"audit_detail_role_sub": "en tant que {role}",
+	"audit_detail_folded": "en {count} mises à jour",
 	"audit_detail_missing_mutation": "La mutation de ce lien ne figure pas dans l'historique chargé. Elle est peut-être trop ancienne, ou le lien n'est pas valide.",
 	"audit_via": "via {name}",
 	"audit_via_sep": "via",

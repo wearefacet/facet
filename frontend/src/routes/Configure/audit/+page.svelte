@@ -24,6 +24,7 @@
 	import type { HistoryResponse, MutationRecord } from '$lib/datasource/types.js';
 	import { errorMessage as toMessage } from '$lib/datasource/bannerError.js';
 	import { SvelteMap } from 'svelte/reactivity';
+	import * as historyDetail from '$lib/components/features/audit/historyDetail.js';
 	import * as m from '$lib/paraglide/messages';
 
 	/**
@@ -148,6 +149,17 @@
 	}
 
 	const items: MutationRecord[] = $derived(data?.data ?? []);
+
+	/** Writes folded into each mutation, from idx gaps between consecutive
+	 * same-document records (write-time coalescing leaves the gap) — the
+	 * same derivation the document history page uses. */
+	const foldedCounts: Map<string, number> = $derived(historyDetail.foldedUpdateCounts(items));
+
+	/** The selected mutation's folded-write count; 0 when it stands alone. */
+	const foldedCount: number = $derived.by(() => {
+		if (!selected) return 0;
+		return foldedCounts.get(selected.id) ?? 0;
+	});
 
 	/**
 	 * For each document, the id of its newest mutation in the currently loaded
@@ -328,6 +340,7 @@
 						{rollingBackCluster}
 						onRollbackCluster={handleRollbackCluster}
 						{appNames}
+						{foldedCount}
 					/>
 				</div>
 			{/snippet}

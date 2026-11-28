@@ -702,6 +702,57 @@
 		const ref: DocumentRef<Record<string, unknown>> = { ...base.ref, rollback };
 		return { ref, rollback, targetId: base.assistantId };
 	}
+
+	/**
+	 * A trail with write-time coalescing: the newest update folded two
+	 * earlier same-actor writes, leaving an idx gap (create at 1, merged
+	 * row at 4). The merged row's stats line gains an `in N updates`
+	 * suffix; a row with no gap behind it shows none.
+	 */
+	function buildFoldedTrail(): {
+		ref: DocumentRef<Record<string, unknown>>;
+		mergedId: string;
+		createRow: string;
+	} {
+		const baseTime = Date.now();
+		const ts = (offsetMs: number) => new Date(baseTime + offsetMs).toISOString();
+		const docId = fakeId('01DOC');
+		const createId = fakeId('01MUT');
+		const mergedId = fakeId('01MUT');
+		const create: MutationRecord = {
+			id: createId,
+			domain: 'hr',
+			doc_type: 'Employee',
+			doc_id: docId,
+			idx: 1,
+			action: 'create',
+			actioner_id: ACCOUNT_ULID,
+			arguments: { content: { name: 'Ada', status: 'reported' } },
+			channel: 'session',
+			cause_kind: 'request',
+			cause_event: null,
+			cause_trace: createId,
+			emitted_at: ts(60_000)
+		};
+		const merged: MutationRecord = {
+			id: mergedId,
+			domain: 'hr',
+			doc_type: 'Employee',
+			doc_id: docId,
+			idx: 4,
+			action: 'update',
+			actioner_id: ACCOUNT_ULID,
+			arguments: {
+				diff: { set: [{ path: ['status'], value: 'active' }], unset: [] }
+			},
+			channel: 'session',
+			cause_kind: 'request',
+			cause_event: null,
+			cause_trace: mergedId,
+			emitted_at: ts(240_000)
+		};
+		return { ref: fixtureRef([merged, create]), mergedId, createRow: '#1' };
+	}
 </script>
 
 <script lang="ts">
@@ -716,6 +767,7 @@
 	let headerTrail: ReturnType<typeof buildHeaderTrail> | null = $state(null);
 	let pagedTrail: ReturnType<typeof buildPagedTrail> | null = $state(null);
 	let revertTrail: ReturnType<typeof buildRevertTrail> | null = $state(null);
+	let foldedTrail: ReturnType<typeof buildFoldedTrail> | null = $state(null);
 	// Controlled selection owned by the story's parent — the same shape the
 	// history page keeps in `?mutation=`.
 	let controlledSelected: string | undefined = $state(undefined);
@@ -733,6 +785,7 @@
 		headerTrail = buildHeaderTrail();
 		pagedTrail = buildPagedTrail(50);
 		revertTrail = buildRevertTrail();
+		foldedTrail = buildFoldedTrail();
 	});
 
 	// Feedback banner for the revert story.
@@ -1074,6 +1127,41 @@
 </Story>
 
 <Story
+	name="CoalescedWritesShowFoldedStats"
+	play={async () => {
+		const canvas = within(document.body);
+		const detail = () => within(document.body.querySelector('.audit-detail')!);
+		// The trail lands asynchronously, then the timeline renders.
+		await waitFor(() => expect(foldedTrail).not.toBeNull());
+		await waitFor(() => expect(canvas.getByText('#4')).toBeVisible());
+
+		// The merged row (idx 4, gap behind it) shows the folded count next
+		// to its change stats: one set across three folded updates.
+		await userEvent.click(canvas.getByText('#4').closest('button') as HTMLButtonElement);
+		await expect(detail().getByText('1 set')).toBeVisible();
+		await expect(detail().getByText(m.audit_detail_folded({ count: 3 }))).toBeVisible();
+
+		// A row with no gap behind it carries no folded label. The create
+		// row's two init fields show as `2 set`.
+		await userEvent.click(canvas.getByText('#1').closest('button') as HTMLButtonElement);
+		await expect(detail().getByText('2 set')).toBeVisible();
+		await expect(detail().queryByText(/in \d+ updates/)).toBeNull();
+	}}
+>
+	{#snippet template()}
+		<div style="height:80vh;min-height:560px;display:flex;padding:24px;background:var(--sunken)">
+			<div style="width:760px;max-width:100%">
+				{#if foldedTrail}
+					<History documentRef={foldedTrail.ref} />
+				{:else}
+					<div style="color:var(--text-2);font-size:13px;padding:24px">Loading…</div>
+				{/if}
+			</div>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
 	name="ActorLabelResolution"
 	play={async () => {
 		const canvas = within(document.body);
@@ -1193,7 +1281,7 @@
 		expect(mcpRow).not.toBeNull();
 		await userEvent.click(mcpRow as HTMLButtonElement);
 		await expect(detail().getByText('mcp')).toBeVisible();
-		await expect(detail().getByText('· admin')).toBeVisible();
+		await expect(detail().getByText('· as Admin')).toBeVisible();
 		await expect(detail().getByTitle('Document version 2')).toBeVisible();
 	}}
 >

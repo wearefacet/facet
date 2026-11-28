@@ -12,8 +12,10 @@ import {
 	childFallbackLabel,
 	detailEntity,
 	detailLabel,
+	foldedUpdateCounts,
 	isChildRow,
 	resolveActorLabel,
+	resolveDocLabel,
 	viaChip,
 	CAUSE_ICONS,
 	CHANNEL_ICONS
@@ -76,15 +78,22 @@ describe('viaChip', () => {
 
 	it('falls through to the auth channel on a plain request', () => {
 		const chip = viaChip(mut({ channel: 'mcp', acting_role: 'admin' }));
-		expect(chip).toEqual({ tone: 'chan', label: 'mcp', sub: 'admin', icon: CHANNEL_ICONS['mcp'] });
+		expect(chip).toEqual({
+			tone: 'chan',
+			label: 'mcp',
+			sub: 'as Admin',
+			subTitle: 'admin',
+			icon: CHANNEL_ICONS['mcp']
+		});
 	});
 
-	it('shows the elected role as the sub-label on a session write', () => {
+	it('shows the elected role as a human label on a session write', () => {
 		const chip = viaChip(mut({ channel: 'session', acting_role: 'iam.Roles.admin' }));
 		expect(chip).toEqual({
 			tone: 'chan',
 			label: 'facet',
-			sub: 'iam.Roles.admin',
+			sub: 'as Admin',
+			subTitle: 'iam.Roles.admin',
 			icon: CHANNEL_ICONS['session']
 		});
 	});
@@ -95,6 +104,7 @@ describe('viaChip', () => {
 			tone: 'chan',
 			label: 'facet',
 			sub: null,
+			subTitle: null,
 			icon: CHANNEL_ICONS['session']
 		});
 	});
@@ -105,6 +115,7 @@ describe('viaChip', () => {
 			tone: 'chan',
 			label: 'api_key',
 			sub: messages.audit_detail_key_sub({ mask: '…A91F' }),
+			subTitle: null,
 			icon: CHANNEL_ICONS['api_key']
 		});
 	});
@@ -112,10 +123,49 @@ describe('viaChip', () => {
 	it('gives an api_key row without a key no sub-label', () => {
 		const chip = viaChip(mut({ channel: 'api_key', api_key: null }));
 		expect(chip?.sub).toBeNull();
+		expect(chip?.subTitle).toBeNull();
 	});
 
 	it('returns null for a request with no channel', () => {
 		expect(viaChip(mut({ channel: '' }))).toBeNull();
+	});
+});
+
+describe('foldedUpdateCounts', () => {
+	it('flags a merged row when the idx jumps from the previous same-doc record', () => {
+		const items = [
+			mut({ id: 'merged', idx: 7 }),
+			mut({ id: 'older', idx: 3 }),
+			mut({ id: 'oldest', idx: 2 })
+		];
+		expect(foldedUpdateCounts(items)).toEqual(new Map([['merged', 4]]));
+	});
+
+	it('keeps contiguous rows out of the map', () => {
+		const items = [mut({ id: 'a', idx: 5 }), mut({ id: 'b', idx: 4 })];
+		expect(foldedUpdateCounts(items)).toEqual(new Map());
+	});
+
+	it('ignores gaps across different documents in aggregate mode', () => {
+		const items = [
+			mut({ id: 'child', idx: 9, doc_id: '01JCHILDXXXXXXXXXXXXXXXXXX' }),
+			mut({ id: 'parent', idx: 2 })
+		];
+		expect(foldedUpdateCounts(items)).toEqual(new Map());
+	});
+
+	it('tracks each document separately', () => {
+		const items = [
+			mut({ id: 'p1', idx: 6 }),
+			mut({ id: 'c1', idx: 9, doc_id: '01JCHILDXXXXXXXXXXXXXXXXXX' }),
+			mut({ id: 'p0', idx: 3 }),
+			mut({ id: 'c0', idx: 8, doc_id: '01JCHILDXXXXXXXXXXXXXXXXXX' })
+		];
+		expect(foldedUpdateCounts(items)).toEqual(new Map([['p1', 3]]));
+	});
+
+	it('returns an empty map for a single record', () => {
+		expect(foldedUpdateCounts([mut()])).toEqual(new Map());
 	});
 });
 
@@ -297,5 +347,34 @@ describe('resolveActorLabel', () => {
 			throw new Error('403');
 		});
 		await expect(resolveActorLabel(driver, ACCOUNT_ULID)).resolves.toBeNull();
+	});
+});
+
+describe('resolveDocLabel', () => {
+	it('prefers the meta display name', async () => {
+		const { driver } = accountDriver(async () => ({
+			data: { name: 'Content Name' },
+			meta: { display_name: 'Main tent 10x15' }
+		}));
+		await expect(resolveDocLabel(driver, 'equipment', 'MaintenanceTicket', 'doc1')).resolves.toBe(
+			'Main tent 10x15'
+		);
+	});
+
+	it('falls back to the content name', async () => {
+		const { driver } = accountDriver(async () => ({ data: { name: 'Content Name' }, meta: {} }));
+		await expect(resolveDocLabel(driver, 'hr', 'Employee', 'doc1')).resolves.toBe('Content Name');
+	});
+
+	it('returns null when the document has no readable label', async () => {
+		const { driver } = accountDriver(async () => ({ data: {}, meta: { display_name: null } }));
+		await expect(resolveDocLabel(driver, 'hr', 'Employee', 'doc1')).resolves.toBeNull();
+	});
+
+	it('returns null when the lookup fails', async () => {
+		const { driver } = accountDriver(async () => {
+			throw new Error('403');
+		});
+		await expect(resolveDocLabel(driver, 'hr', 'Employee', 'doc1')).resolves.toBeNull();
 	});
 });

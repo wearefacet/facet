@@ -29,6 +29,7 @@
 		includeChildren = false,
 		parentDocType = null,
 		documentLabel = null,
+		foldedCount = 0,
 		driver = null,
 		latestMutationId = null,
 		hasRevertTarget = false,
@@ -49,6 +50,9 @@
 		parentDocType?: string | null;
 		/** The target document's label, for parent rows with no `display_name`. */
 		documentLabel?: string | null;
+		/** Number of update writes folded into this mutation (idx gap vs the
+		 * previous same-doc record); 0 when it stands alone. */
+		foldedCount?: number;
 		/** Driver for the actor capsule. */
 		driver?: DataDriver | null;
 		/** The newest mutation id in the timeline. */
@@ -131,6 +135,25 @@
 				>
 					v{selectedMutation.idx}
 				</span>
+				{#if selectedMutation.id !== latestMutationId && hasRevertTarget}
+					<div class="audit-head-actions">
+						{#if selectedMutation.action === 'delete'}
+							<span class="audit-restore-hint">{messages.audit_restore_hint()}</span>
+						{/if}
+						<button
+							class="audit-btn-primary"
+							type="button"
+							onclick={() => (confirmOpen = true)}
+							disabled={!canRevert}
+							aria-busy={reverting ? 'true' : undefined}
+						>
+							{#if reverting}
+								<span class="audit-spinner" aria-hidden="true"></span>
+							{/if}
+							{messages.audit_revert_button()}
+						</button>
+					</div>
+				{/if}
 			</div>
 			<div class="audit-who">
 				{#if selectedMutation.actioner_id}
@@ -153,7 +176,9 @@
 						{#if ChanIcon}<ChanIcon size={12} stroke-width={1.8} aria-hidden="true" />{/if}
 						<span class="audit-chan-label">{viaChip.label}</span>
 						{#if viaChip.sub}
-							<span class="audit-chan-sub">· {viaChip.sub}</span>
+							<span class="audit-chan-sub" title={viaChip.subTitle ?? undefined}
+								>· {viaChip.sub}</span
+							>
 						{/if}
 					</span>
 				{/if}
@@ -178,15 +203,24 @@
 					size="sm"
 					title={messages.common_copy_clipboard_aria()}
 				/>
-				{#if changeStats.length > 0}
+				{#if changeStats.length > 0 || foldedCount > 0}
 					<span class="audit-stats">
 						{#each changeStats as s, i (s.kind)}
 							{#if i > 0}<span class="audit-sep">·</span>{/if}
 							<b class={`audit-stat audit-stat-${s.kind}`}>{s.label}</b>
 						{/each}
+						{#if foldedCount > 0}
+							{#if changeStats.length > 0}<span class="audit-sep">·</span>{/if}
+							<span class="audit-folded"
+								>{messages.audit_detail_folded({ count: foldedCount })}</span
+							>
+						{/if}
 					</span>
 				{/if}
 			</div>
+			{#if revertError}
+				<span class="audit-head-error">{revertError}</span>
+			{/if}
 		</div>
 
 		{#if changes.length > 0}
@@ -195,29 +229,7 @@
 			<p class="audit-detail-empty">{messages.audit_no_changes_recorded()}</p>
 		{/if}
 
-		<div class="audit-detail-actions">
-			{#if revertError}
-				<span class="audit-footer-error">{revertError}</span>
-			{/if}
-			{#if selectedMutation.id !== latestMutationId && hasRevertTarget}
-				{#if selectedMutation.action === 'delete'}
-					<span class="audit-restore-hint">{messages.audit_restore_hint()}</span>
-				{/if}
-				<button
-					class="audit-btn-primary"
-					type="button"
-					onclick={() => (confirmOpen = true)}
-					disabled={!canRevert}
-					aria-busy={reverting ? 'true' : undefined}
-				>
-					{#if reverting}
-						<span class="audit-spinner" aria-hidden="true"></span>
-					{/if}
-					{messages.audit_revert_button()}
-				</button>
-			{/if}
-		</div>
-
+		<!-- Revert gate:
 		<!-- Revert gate: the confirm dialog names the target document and the
 				mutation id, and says that a new snapshot mutation will be written. -->
 		<Dialog.Root bind:open={confirmOpen}>
@@ -470,6 +482,11 @@
 		color: var(--text-3);
 	}
 
+	.audit-folded {
+		color: var(--text-3);
+		font-weight: 400;
+	}
+
 	.audit-detail-empty {
 		margin: 0;
 		padding: 16px;
@@ -492,27 +509,22 @@
 		text-align: center;
 	}
 
-	/* ── Detail actions (revert) ────────────────────────────────────────── */
-	.audit-detail-actions {
+	/* Revert action, top-right of the header: hint (delete rows) + button. */
+	.audit-head-actions {
 		display: flex;
 		align-items: center;
-		justify-content: flex-end;
 		gap: 8px;
-		padding: 10px 16px;
-		border-top: 1px solid var(--border);
-		background: var(--surface-2);
+		flex: none;
 	}
 
-	.audit-footer-error {
+	.audit-head-error {
 		font-size: 11.5px;
 		color: var(--danger);
-		margin-right: auto;
 	}
 
 	.audit-restore-hint {
 		font-size: 11.5px;
 		color: var(--text-2);
-		margin-right: auto;
 	}
 
 	.audit-btn-primary {

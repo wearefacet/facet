@@ -8,6 +8,8 @@
 	import { formatFullDate } from '$lib/utils/relativeTime.js';
 	import { displayTimezone } from '$lib/settings.svelte';
 	import ChangeList from './ChangeList.svelte';
+	import RelativeTime from '$lib/components/primitives/data/RelativeTime.svelte';
+	import CopyButton from '$lib/components/primitives/data/CopyButton.svelte';
 	import Capsule from '$lib/components/primitives/data/Capsule.svelte';
 	import {
 		actionVariant,
@@ -24,6 +26,7 @@
 	import { resolve } from '$app/paths';
 	import { SvelteMap } from 'svelte/reactivity';
 	import * as messages from '$lib/paraglide/messages';
+	import * as historyDetail from './historyDetail.js';
 
 	let {
 		/** The mutation to inspect. `null` renders the placeholder state. */
@@ -55,7 +58,10 @@
 		/** Called when the user confirms the whole-action rollback in the dialog. */
 		onRollbackCluster,
 		/** `app.App` projection id → display-name map, for the metadata row. */
-		appNames = {} as Record<string, string>
+		appNames = {} as Record<string, string>,
+		/** Number of update writes folded into this mutation (idx gap vs the
+		 * previous same-doc record in the loaded list); 0 when it stands alone. */
+		foldedCount = 0
 	}: {
 		mutation?: MutationRecord | null;
 		canRollback?: boolean;
@@ -72,10 +78,52 @@
 		rollingBackCluster?: boolean;
 		onRollbackCluster?: () => void;
 		appNames?: Record<string, string>;
+		/** Number of update writes folded into this mutation; 0 when it stands alone. */
+		foldedCount?: number;
 	} = $props();
 
 	const changes: ChangeEntry[] = $derived(mutation ? mutationChanges(mutation) : []);
 	const isDelete = $derived(mutation?.action === 'delete');
+
+	/** The ref row's change stats — the same derivation the history detail
+	 * pane uses, so both surfaces word the counts identically. */
+	const changeStats = $derived(historyDetail.changeStats(changes));
+
+	/** The target document's resolved label (`meta.display_name`, then a
+	 * string `name`); falls back to a short doc id. The global audit list
+	 * serves no `display_name`, so the label resolves through the driver. */
+	let docLabel = $state<string | null>(null);
+	$effect(() => {
+		const m = mutation;
+		docLabel = m?.display_name ?? null;
+		const d = driver;
+		if (!d || !m) return;
+		void historyDetail.resolveDocLabel(d, m.domain, m.doc_type, m.doc_id).then((label) => {
+			if (mutation === m && label) docLabel = label;
+		});
+	});
+
+	/** The auth channel's sub-label — masked key tail wins on key channels,
+	 * otherwise the acting role as a human label; the raw reference rides
+	 * the hover title. `null` when neither applies. */
+	const chanSub = $derived.by(() => {
+		if (!mutation) return null;
+		if (mutation.api_key != null) {
+			return {
+				text: messages.audit_detail_key_sub({ mask: `…${mutation.api_key.slice(-4)}` }),
+				title: null as string | null
+			};
+		}
+		if (mutation.acting_role != null) {
+			return {
+				text: messages.audit_detail_role_sub({
+					role: historyDetail.actingRoleLabel(mutation.acting_role)
+				}),
+				title: mutation.acting_role
+			};
+		}
+		return null;
+	});
 
 	/** The document the cause ran on, parsed from `cause_source`. */
 	const causeSource = $derived(
@@ -128,8 +176,16 @@
 		{@const variant = actionVariant(mutation)}
 		<div class="detail-head">
 			<span class={`action-badge action-${variant.tone}`}>{variant.label}</span>
-			<span class="detail-idx">#{mutation.idx}</span>
+			<span class="detail-idx" title={messages.audit_detail_version_title({ idx: mutation.idx })}>
+				v{mutation.idx}
+			</span>
 			<code class="detail-id" title={mutation.id}>{mutation.id.slice(0, 16)}…</code>
+			<CopyButton
+				value={mutation.id}
+				variant="ghost"
+				size="sm"
+				title={messages.common_copy_clipboard_aria()}
+			/>
 		</div>
 		<p class="detail-target">
 			{messages.audit_detail_target_label()}
@@ -151,6 +207,12 @@
 					})}>{mutation.domain}.{mutation.doc_type}</a
 				>
 			{/if}
+			{#if docLabel}
+				<span class="doc-label" title={docLabel}>{docLabel}</span>
+			{/if}
+			<code class="detail-doc-id" title={mutation.doc_id}>
+				{historyDetail.childFallbackLabel(mutation.doc_id)}
+			</code>
 		</p>
 		{#if mutation.actioner_id}
 			<p class="detail-actor">
@@ -172,7 +234,9 @@
 			<p class="detail-source">
 				{#if mutation.channel}{messages.audit_via({
 						name: channelLabel(mutation.channel)
-					})}{/if}{#if mutation.app}
+					})}{/if}{#if chanSub}
+					<span class="chan-sub" title={chanSub.title ?? undefined}>· {chanSub.text}</span>
+				{/if}{#if mutation.app}
 					{mutation.channel ? ' · ' : ''}{messages.audit_via({
 						name: appNames[mutation.app] ?? mutation.app
 					})}{/if}
@@ -180,7 +244,21 @@
 		{/if}
 		<p class="detail-date" title={formatFullDate(mutation.emitted_at, displayTimezone())}>
 			{formatFullDate(mutation.emitted_at, displayTimezone())}
+			<span class="detail-sep">·</span>
+			<RelativeTime date={mutation.emitted_at} />
 		</p>
+		{#if changeStats.length > 0 || foldedCount > 0}
+			<p class="detail-stats">
+				{#each changeStats as s, i (s.kind)}
+					{#if i > 0}<span class="detail-sep">·</span>{/if}
+					<b class={`detail-stat detail-stat-${s.kind}`}>{s.label}</b>
+				{/each}
+				{#if foldedCount > 0}
+					{#if changeStats.length > 0}<span class="detail-sep">·</span>{/if}
+					<span class="detail-folded">{messages.audit_detail_folded({ count: foldedCount })}</span>
+				{/if}
+			</p>
+		{/if}
 
 		{#if showCause && mutation}
 			<div class="detail-cause">
@@ -448,6 +526,66 @@
 	.detail-date {
 		color: var(--text-3);
 		font-size: 12px;
+	}
+
+	.detail-date :global(.relative-time) {
+		font-size: 12px;
+	}
+
+	.detail-sep {
+		opacity: 0.6;
+	}
+
+	/* Change stats + folded-writes note — same wording and tinting as the
+	   history detail pane's ref row. */
+	.detail-stats {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 6px;
+		margin: 0;
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+	}
+
+	.detail-stat {
+		font-weight: 500;
+	}
+
+	.detail-stat-set {
+		color: var(--ok);
+	}
+
+	.detail-stat-patch {
+		color: var(--warn);
+	}
+
+	.detail-stat-unset {
+		color: var(--danger);
+	}
+
+	.detail-stat-redacted {
+		color: var(--text-3);
+	}
+
+	.detail-folded {
+		color: var(--text-3);
+		font-weight: 400;
+	}
+
+	.doc-label {
+		font-weight: 600;
+		color: var(--text);
+	}
+
+	.detail-doc-id {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--text-3);
+	}
+
+	.chan-sub {
+		color: var(--text-3);
 	}
 
 	.detail-empty {

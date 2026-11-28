@@ -109,11 +109,21 @@
 		// account capsule), and the session channel displays as `facet`.
 		await expect(canvas.getByText('account-1')).toBeVisible();
 		await expect(canvas.getByText('via facet')).toBeVisible();
+		// The header matches the history detail pane's content: version chip
+		// wording, mutation id with a copy affordance, short doc id, and the
+		// same change-stats line (plus the folded-writes note).
+		await expect(canvas.getByTitle('Document version 3')).toBeVisible();
+		await expect(canvas.getByTitle('01MUT1ABCDEFGH2')).toBeVisible();
+		await expect(canvas.getByRole('button', { name: 'Copy' })).toBeVisible();
+		await expect(canvas.getByText('abc123')).toBeVisible();
+		await expect(canvas.getByText('2 set')).toBeVisible();
+		await expect(canvas.getByText('1 unset')).toBeVisible();
+		await expect(canvas.getByText('in 2 updates')).toBeVisible();
 	}}
 >
 	{#snippet template()}
 		<div style="min-height: 480px; padding: 16px;">
-			<AuditDetail mutation={SAMPLE} canRollback={true} onRollback={fn()} />
+			<AuditDetail mutation={SAMPLE} canRollback={true} onRollback={fn()} foldedCount={2} />
 		</div>
 	{/snippet}
 </Story>

@@ -89,6 +89,10 @@
 	/** Newest-first ordering means items[0] is the latest mutation. */
 	const latestMutationId = $derived(items[0]?.id ?? null);
 
+	/** Writes folded into each mutation, from idx gaps between consecutive
+	 * same-document records (write-time coalescing leaves the gap). */
+	const foldedCounts = $derived(historyDetail.foldedUpdateCounts(items));
+
 	// ── Actor labels ────────────────────────────────────────────────────
 	//
 	// `actioner_id` is a bare account ULID for mutations made by a signed-in
@@ -359,6 +363,7 @@
 				{documentLabel}
 				{driver}
 				{latestMutationId}
+				foldedCount={selectedMutation ? (foldedCounts.get(selectedMutation.id) ?? 0) : 0}
 				hasRevertTarget={revertTargetRef != null}
 				{reverting}
 				{revertError}
