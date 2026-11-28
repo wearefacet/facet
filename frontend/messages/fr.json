@@ -1644,6 +1644,7 @@
 	"grid_range_cells": "{count} cellules",
 	"grid_fx_read_only": "Calculé — lecture seule",
 	"grid_editor_aria": "Modifier {field}",
+	"grid_open_record_aria": "Ouvrir l'enregistrement",
 	"grid_enum_filter": "Filtrer",
 	"grid_coerce_integer": "Saisir un nombre entier",
 	"grid_coerce_bounds_between": "La valeur doit être entre {min} et {max}",

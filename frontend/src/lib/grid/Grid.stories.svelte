@@ -581,6 +581,50 @@
 />
 
 <Story
+	name="GutterPeek"
+	args={{ selectable: true, frozen: 1 }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// Hovering a row's gutter swaps the line number for the open button
+		// — the row's mouse path to the peek drawer.
+		const gutter = gutterOf(canvasElement, 0);
+		await userEvent.hover(gutter);
+		const open = gutter.querySelector('.gutter-open')!;
+		expect(open).toBeTruthy();
+		// Clicking it routes through onRowClick — the same handler the
+		// keyboard's Enter and Space take — with the row's item. The args
+		// widen the mock to the prop's type, so the spy reads through a
+		// local cast.
+		const spy = args.onRowClick as unknown as { mock: { calls: unknown[][] } };
+		await userEvent.click(open);
+		expect(spy.mock.calls).toHaveLength(1);
+		expect(spy.mock.calls[0][0]).toMatchObject({ id: 'crm.GridDeal.1' });
+		// Leaving the gutter restores the plain line number.
+		await userEvent.unhover(gutter);
+		expect(gutter.querySelector('.gutter-open')).toBeNull();
+		expect(gutter.textContent).toContain('1');
+	}}
+/>
+
+<Story
+	name="ModEnterPeek"
+	args={{ selectable: true, frozen: 1 }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// ⌘↵ opens the peek drawer from any cell — here a writable one,
+		// where plain Enter would open the editor instead. The args widen
+		// the mock to the prop's type, so the spy reads through a local
+		// cast.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		const spy = args.onRowClick as unknown as { mock: { calls: unknown[][] } };
+		await userEvent.keyboard('{Meta>}{Enter}{/Meta}');
+		expect(spy.mock.calls).toHaveLength(1);
+		expect(spy.mock.calls[0][0]).toMatchObject({ id: 'crm.GridDeal.1' });
+	}}
+/>
+
+<Story
 	name="CopyTSV"
 	args={{ selectable: true, frozen: 1 }}
 	play={async ({ canvasElement }) => {

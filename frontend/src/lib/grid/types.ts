@@ -68,7 +68,8 @@ export interface GridProps<T> {
 	 *  in blocks of this many items and appends as the user scrolls.
 	 *  Defaults to 25. (The table surface keeps it as the page size.) */
 	pageSize?: number;
-	/** Open the row's peek drawer — row click, Enter, or Space. */
+	/** Open the row's peek drawer — Enter, Space, Mod+Enter, or the
+	 *  gutter's open button (the hover affordance on the line number). */
 	onRowClick?: (item: T) => void;
 	/** The create affordance: a sticky "+ New row" bar under the header
 	 *  (`config.grid.allow_create`, AND-ed with the viewer's `create`

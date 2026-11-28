@@ -33,6 +33,7 @@
 	import { tick, untrack } from 'svelte';
 	import * as m from '$lib/paraglide/messages';
 	import { Checkbox } from 'bits-ui';
+	import { Maximize2 } from '@lucide/svelte';
 	import Capsule from '$lib/components/primitives/data/Capsule.svelte';
 	import FieldValue from '$lib/components/primitives/data/FieldValue.svelte';
 	import TableToolbar from '$lib/table/TableToolbar.svelte';
@@ -582,6 +583,10 @@
 	function cellMouseLeave(rowId: string | null, c: number): void {
 		if (tipHover && tipHover.rowId === rowId && tipHover.c === c) tipHover = null;
 	}
+
+	/** The gutter cell the pointer sits on — it swaps the line number for
+	 *  the row's open button (the peek drawer affordance). */
+	let gutterHover: string | null = $state(null);
 
 	/** Gutter click selects the whole row (all data columns of the row). */
 	function gutterMouseDown(rowId: string, e: MouseEvent) {
@@ -1484,6 +1489,15 @@
 			focusAfterMove();
 			return;
 		}
+		// ⌘↵ / Ctrl+↵ — open the peek drawer from any cell. Enter alone edits
+		// a writable cell (the spreadsheet norm), so the chord is the
+		// keyboard's reliable path to the row's document — the same handler
+		// the gutter's open button takes.
+		if ((e.metaKey || e.ctrlKey) && key === 'Enter') {
+			e.preventDefault();
+			if (focusItem && onRowClick) onRowClick(focusItem);
+			return;
+		}
 		if (e.metaKey || e.ctrlKey || e.altKey) return;
 		const extend = e.shiftKey && key.startsWith('Arrow');
 		const focus = selection.focus;
@@ -1940,13 +1954,41 @@
 							class:frozen-last={lastSticky === 'gutter'}
 							class:gutter-error={errorRows.has(rowId)}
 							style="left: 0"
-							aria-hidden="true"
+							role="gridcell"
+							tabindex="-1"
 							title={rowErrorTitle(rowId) ??
 								(filteredIds.has(rowId) ? m.grid_hidden_by_filter() : undefined)}
+							onmouseenter={() => (gutterHover = rowId)}
+							onmouseleave={() => {
+								if (gutterHover === rowId) gutterHover = null;
+							}}
 							onmousedown={(e) => gutterMouseDown(rowId, e)}
 						>
 							{#if savingRows.has(rowId)}
 								<span class="gutter-spin"></span>
+							{:else if onRowClick && gutterHover === rowId}
+								<!-- The row's mouse path to the peek drawer — the same
+								     handler Enter and Space take. A compact centered
+								     target: the gutter around it keeps the row-select
+								     drag. -->
+								<button
+									type="button"
+									class="gutter-open"
+									tabindex="-1"
+									aria-label={m.grid_open_record_aria()}
+									title={m.grid_open_record_aria()}
+									onmousedown={(e) => {
+										// Not a selection target: keep the press out of
+										// the gutter's row-select handler, and keep the
+										// pointer's focus inside the grid (the same rule
+										// the data cells follow).
+										e.stopPropagation();
+										e.preventDefault();
+									}}
+									onclick={() => onRowClick?.(item)}
+								>
+									<Maximize2 size={12} strokeWidth={2} aria-hidden="true" />
+								</button>
 							{:else}
 								{r + 1}
 							{/if}
@@ -2316,6 +2358,36 @@
 		background: var(--surface-2);
 		padding: 0;
 		cursor: default;
+	}
+
+	/* The gutter's open button — hover swaps the line number for it. A
+	   compact centered target: the gutter around it keeps the row-select
+	   drag. */
+	.gutter-open {
+		position: absolute;
+		inset: 0;
+		margin: auto;
+		width: 24px;
+		height: 24px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		padding: 0;
+		border: 0;
+		border-radius: 6px;
+		background: transparent;
+		color: var(--text-2);
+		cursor: pointer;
+	}
+
+	.gutter-open:hover {
+		background: var(--surface-3, var(--sunken));
+		color: var(--text);
+	}
+
+	.gutter-open:focus-visible {
+		outline: 2px solid var(--accent-ink);
+		outline-offset: 0;
 	}
 
 	.check {

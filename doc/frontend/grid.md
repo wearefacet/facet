@@ -137,7 +137,9 @@ toolbar pattern (search, filter chips). On top of that it adds:
   its row through inserts and scrolls. The grid maps ids to visual indices for rendering
   and keyboard moves. Arrows, Tab, Home, and End move; Shift extends; the gutter click
   selects a row; drag extends a range. Esc clears. Enter and Space open the peek drawer,
-  except on a writable cell where editing takes over. Hovering a row's gutter swaps the
+  except on a writable cell where editing takes over; Mod+Enter opens the peek drawer from
+  any cell — the keyboard's reliable path to the row's document. Hovering a row's gutter
+  swaps the
   line number for an open button that opens the peek drawer through the same handler —
   the row's mouse path to the document (the gutter around the button keeps the
   selection behaviour, and a write in flight keeps the spinner).

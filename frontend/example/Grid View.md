@@ -115,7 +115,8 @@ its dotted rule when the picker offers them.
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Gutter**: row number. Click selects the row, drag extends a run of rows.
+- **Gutter**: row number. Click selects the row, drag extends a run of rows. Hovering
+  the gutter swaps the number for an open button that opens the row's peek drawer.
 - **Checkbox column**: bulk selection, the Table's `selected`/`onSelect` props.
 - **Frozen columns** use `position: sticky` over px widths; a non-px width renders at the
   default and never freezes. The rightmost sticky cell carries the frozen-edge shadow.
@@ -134,7 +135,8 @@ its dotted rule when the picker offers them.
 | ⇧ + move, or drag | extend the range |
 | gutter click | select the row (⇧-gutter extends a run) |
 | ⌘C | TSV copy of the range (raw stored form — money copies `120000`, enums copy the key) |
-| Enter / Space | open the peek drawer for the focus row (read-only build; editing takes over Enter in the editors phase) |
+| Enter / Space | open the peek drawer for the focus row (on a writable cell editing takes over) |
+| ⌘↵ / Ctrl+↵ | open the peek drawer from any cell — writable cells included |
 | Esc | clear the selection |
 | ⌘D / fill handle / ⌫ / ⌘V / ⌘Z | phase 3 (bulk + undo) |
 
