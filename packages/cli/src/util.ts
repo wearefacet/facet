@@ -20,11 +20,16 @@ export function bareDocId(reference: string): string {
 }
 
 /**
- * A base64 secret of 32 random bytes — the shape every Facet secret expects
+ * A base64url secret of 32 random bytes — the shape every Facet secret expects
  * (`POSTGRES_PASSWORD`, `FACET_SECRETS_MASTER_KEY`, `FACET_ARTIFACT_GRANT_SECRET`).
+ *
+ * base64url, not plain base64: the postgres password is embedded in the
+ * `DATABASE_URL` userinfo (`postgres://facet:<password>@postgres:5432/facet`),
+ * and plain base64's `/` closes the URI authority at that character — the
+ * host then parses as garbage and `crystal-pg` raises `bad port`.
  */
 export function generateSecret(): string {
-	return randomBytes(32).toString('base64');
+	return randomBytes(32).toString('base64url');
 }
 
 /**

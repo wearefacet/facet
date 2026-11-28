@@ -67,7 +67,7 @@ npm view @facetapp/cli dist-tags
 If `latest` still names the previous version, re-apply the dist-tag:
 
 ```bash
-npm dist-tag add @facetapp/cli@0.2.0 latest
+npm dist-tag add @facetapp/cli@<version> latest
 ```
 
 The tarball check allows only `dist/`, `README.md`, and `LICENSE` (npm always adds `package.json`), and requires `dist/index.js` — the entry point.

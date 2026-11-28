@@ -53,6 +53,14 @@ describe('devcompose', () => {
 	});
 
 	describe('env', () => {
+		it('embeds a URL-safe password that parses as the DATABASE_URL userinfo', () => {
+			const env = renderEnv(base);
+			const password = /^POSTGRES_PASSWORD=(.*)$/m.exec(env)?.[1] ?? '';
+			const url = new URL(`postgres://facet:${password}@postgres:5432/facet`);
+			expect(url.password).toBe(password);
+			expect(url.hostname).toBe('postgres');
+		});
+
 		it('carries the generated secrets and settings', () => {
 			const env = renderEnv(base);
 			expect(env).toContain('POSTGRES_PASSWORD=pg-secret');
