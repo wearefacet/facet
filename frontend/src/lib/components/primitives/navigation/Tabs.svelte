@@ -59,7 +59,7 @@
 		</button>
 	{/each}
 	{#if trailing}
-		{@render trailing()}
+		<span class="tabs-trailing">{@render trailing()}</span>
 	{/if}
 </div>
 
@@ -88,6 +88,16 @@
 		gap: 8px;
 		cursor: pointer;
 		white-space: nowrap;
+	}
+
+	/* Trailing actions (add button, view actions) — center them against the
+	   tab row. The tab buttons set the row height; short fixed-height buttons
+	   cannot stretch, so they need an explicit center alignment. */
+	.tabs-trailing {
+		display: inline-flex;
+		align-items: center;
+		align-self: center;
+		gap: 2px;
 	}
 
 	.tab-btn:hover {
