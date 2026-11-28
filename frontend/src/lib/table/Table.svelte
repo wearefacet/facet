@@ -9,6 +9,7 @@
 	import FieldValue from '$lib/components/primitives/data/FieldValue.svelte';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
+	import { parentColumnFieldDef } from '$lib/doctype/filters.js';
 	import { hashColor } from '$lib/utils/color.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { toast } from '$lib/toast.svelte.js';
@@ -362,16 +363,18 @@
 			});
 			// The backend wraps each item in { data, meta } — flatten the
 			// user content + the document id AND the system-managed timestamps
-			// (created_at, updated_at) into the row. Columns with those keys
-			// then render like any other doctype field (kept outside `data`
-			// on the API side so they remain readable regardless of which
-			// fields the doctype declares).
+			// (created_at, updated_at) into the row, plus the child's parent
+			// link (`meta.parent_id`, present only on owned-child doctypes).
+			// Columns with those keys then render like any other doctype field
+			// (kept outside `data` on the API side so they remain readable
+			// regardless of which fields the doctype declares).
 			items = result.data.map(
 				(item) =>
 					({
 						id: item.meta.id,
 						created_at: item.meta.created_at,
 						updated_at: item.meta.updated_at,
+						...(item.meta.parent_id ? { parent_id: item.meta.parent_id } : {}),
 						...item.data
 					}) as T
 			);
@@ -559,13 +562,16 @@
 	 * Resolve the {@link FieldDef} backing this column. Synthetic timestamp
 	 * columns (`created_at` / `updated_at`) are treated as `datetime` even
 	 * though they are not part of the doctype's `fields` array — they are
-	 * injected by `loadData` from `meta`.
+	 * injected by `loadData` from `meta`. The `parent_id` column of an
+	 * owned-child doctype resolves the same way — a read-only reference to
+	 * the `member_of` doctype rendered as a clickable capsule.
 	 */
 	function fieldFor(col: Column<T>): FieldDef | null {
 		if (!doctype) return null;
 		if (SYSTEM_TS_KEYS.has(col.key)) {
 			return { key: col.key, type: 'datetime' };
 		}
+		if (col.key === 'parent_id') return parentColumnFieldDef(doctype) ?? null;
 		return doctype.fields.find((f) => f.key === col.key) ?? null;
 	}
 

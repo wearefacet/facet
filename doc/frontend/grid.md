@@ -87,6 +87,13 @@ timestamps (`created_at` / `updated_at`) render but never edit. Containers, `dat
 flags. `Grid.svelte` and the view editor both import these — the two surfaces cannot drift
 apart on what a cell can write.
 
+The system `parent_id` column of an owned-child doctype (`member_of` set) rides the same
+mechanism as the timestamps: the row fold keeps `meta.parent_id`, `fieldFor` resolves a
+read-only reference def against the parent doctype, and the cell renders the standard
+clickable Capsule (label from the parent's `display_name`, click opens the parent). It never
+edits and never sorts — the header renders plain. See
+[`list-view.md`](list-view.md) → The parent column for the full contract.
+
 ## Surface
 
 `ListView` hands the surface its datasource, the doctype driver, the resolved columns, the
@@ -130,7 +137,10 @@ toolbar pattern (search, filter chips). On top of that it adds:
   its row through inserts and scrolls. The grid maps ids to visual indices for rendering
   and keyboard moves. Arrows, Tab, Home, and End move; Shift extends; the gutter click
   selects a row; drag extends a range. Esc clears. Enter and Space open the peek drawer,
-  except on a writable cell where editing takes over.
+  except on a writable cell where editing takes over. Hovering a row's gutter swaps the
+  line number for an open button that opens the peek drawer through the same handler —
+  the row's mouse path to the document (the gutter around the button keeps the
+  selection behaviour, and a write in flight keeps the spinner).
 - **Copy & paste** — ⌘C serializes the range as TSV in the raw stored form (money copies
   `120000`, enums copy the key, a range cell copies its two stored bounds as
   `start → end` — a `period`'s UTC instants, a `dateperiod`'s calendar dates). A native

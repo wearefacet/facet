@@ -54,6 +54,34 @@ refreshes through the same cache-invalidate + refetch path the editor's save
 uses. The affordance renders only when the viewer holds `update` on
 `core.CollectionView` — a UI hint; the backend re-checks the write.
 
+## The parent column
+
+An owned-child doctype (one declaring `member_of`) carries its parent link
+in the system-managed `meta.parent_id` — the schema deliberately defines
+no back-reference field. The listing surfaces close that gap:
+
+- **Default column.** The fallback column set (`showTabs={false}` listings
+  and views with no saved columns) appends a Parent column for a child
+  doctype, and the view editor's column seed ends with it. The header
+  reads the parent doctype's name (`member_of`, e.g. `Booking`) —
+  `resolveColumnLabel` resolves the key even when a saved view stores no
+  label.
+- **Cell and click-through.** The row fold keeps `meta.parent_id` beside
+  the system timestamps, and the cell renders the standard reference
+  Capsule with the `member_of` doctype as its target — the label hydrates
+  from the parent's `display_name` and a click opens the parent through
+  the same `onReferenceClick` path any reference cell uses (the peek
+  drawer on the listing page).
+- **Read-only by construction.** The column never edits (the grid's
+  writability gate reads the def's `read_only` flag), never sorts (the
+  backend list sort has no `parent_id` key), and never offers an Edit
+  checkbox in the editor. The view editor offers it under Read-only for
+  child doctypes and keeps treating the key as known when the schema
+  changes.
+- **Backend gate.** The `CollectionViewGate` accepts the `parent_id`
+  column key and the reserved `parent_id__eq` grid base filter on owned
+  children only — a root doctype's view carrying the key answers `422`.
+
 ## Deep links
 
 | URL param                 | Meaning                                                                                                 |

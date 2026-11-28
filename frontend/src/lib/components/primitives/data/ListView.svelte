@@ -9,6 +9,7 @@
 	import { page } from '$app/state';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
 	import { isSortableField, type DoctypeDef } from '$lib/doctype/types.js';
+	import { parentColumnFieldDef } from '$lib/doctype/filters.js';
 	import { resolveColumnLabel } from '$lib/doctype/columnLabel.js';
 	import { SYSTEM_TIMESTAMP_FIELD_DEFS } from '$lib/doctype/filters.js';
 	import Table from '$lib/table/Table.svelte';
@@ -318,15 +319,23 @@
 		'secret'
 	]);
 
-	/** Fallback columns derived from the doctype's flat (top-level) fields. */
+	/** Fallback columns derived from the doctype's flat (top-level) fields.
+	 *  An owned-child doctype (`member_of` set) appends the system parent
+	 *  column — the one link back to the owning document the schema does
+	 *  not carry — so a child's default listing always shows its parent. */
 	function fallbackColumns(): Column<Record<string, unknown>>[] {
 		const visible = doctype.fields.filter((f) => !skipTypes.has(f.type));
 		const capped = visible.slice(0, 8);
-		return capped.map((f) => ({
+		const cols: Column<Record<string, unknown>>[] = capped.map((f) => ({
 			key: f.key,
 			label: f.title ?? f.key,
 			sortable: isSortableField(f)
 		}));
+		const parent = parentColumnFieldDef(doctype);
+		if (parent) {
+			cols.push({ key: parent.key, label: parent.title ?? parent.key, sortable: false });
+		}
+		return cols;
 	}
 
 	/**

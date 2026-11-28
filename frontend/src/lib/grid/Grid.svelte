@@ -38,6 +38,7 @@
 	import TableToolbar from '$lib/table/TableToolbar.svelte';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
+	import { parentColumnFieldDef } from '$lib/doctype/filters.js';
 	import { hashColor } from '$lib/utils/color.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { isTypingTarget } from '$lib/shortcuts.svelte';
@@ -179,12 +180,13 @@
 	/** Fold one list item onto the row shape — the Table's flatten. */
 	function flattenListItem(item: {
 		data: T;
-		meta: { id: string; created_at: string; updated_at: string };
+		meta: { id: string; created_at: string; updated_at: string; parent_id?: string };
 	}): T {
 		return {
 			id: item.meta.id,
 			created_at: item.meta.created_at,
 			updated_at: item.meta.updated_at,
+			...(item.meta.parent_id ? { parent_id: item.meta.parent_id } : {}),
 			...item.data
 		} as T;
 	}
@@ -195,6 +197,7 @@
 			id: saved.meta.id,
 			created_at: saved.meta.created_at,
 			updated_at: saved.meta.updated_at,
+			...(saved.meta.parent_id ? { parent_id: saved.meta.parent_id } : {}),
 			...saved.data
 		} as T;
 	}
@@ -1642,13 +1645,16 @@
 	 * Resolve the {@link FieldDef} backing this column. Synthetic timestamp
 	 * columns (`created_at` / `updated_at`) are treated as `datetime` even
 	 * though they are not part of the doctype's `fields` array — they are
-	 * injected by the loader from `meta`.
+	 * injected by the loader from `meta`. The `parent_id` column of an
+	 * owned-child doctype resolves the same way — a read-only reference to
+	 * the `member_of` doctype rendered as a clickable capsule.
 	 */
 	function fieldFor(col: GridColumn): FieldDef | null {
 		if (!doctype) return null;
 		if (SYSTEM_TS_KEYS.has(col.key)) {
 			return { key: col.key, type: 'datetime' };
 		}
+		if (col.key === 'parent_id') return parentColumnFieldDef(doctype) ?? null;
 		return doctype.fields.find((f) => f.key === col.key) ?? null;
 	}
 

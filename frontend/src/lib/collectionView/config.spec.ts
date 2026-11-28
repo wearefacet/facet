@@ -89,6 +89,22 @@ describe('collectionView/config — editor config helpers', () => {
 			const systemKeys = SYSTEM_TIMESTAMP_FIELD_DEFS.map((f) => f.key);
 			expect(out.slice(-systemKeys.length).map((f) => f.key)).toEqual(systemKeys);
 		});
+
+		it('appends the parent def last when given, and omits it otherwise', () => {
+			const parent: FieldDef = {
+				key: 'parent_id',
+				type: 'reference',
+				title: 'Machine',
+				doctype: 'm.Machine',
+				operators: ['eq'],
+				read_only: true
+			};
+			expect(pickableFields(FLAT_FIELDS).at(-1)?.key).not.toBe('parent_id');
+			const out = pickableFields(FLAT_FIELDS, parent);
+			expect(out.at(-1)).toBe(parent);
+			// The sort pool (built from the un-parented pool) never offers it.
+			expect(sortableFields(FLAT_FIELDS).some((f) => f.key === 'parent_id')).toBe(false);
+		});
 	});
 
 	describe('sortableFields', () => {
@@ -151,6 +167,25 @@ describe('collectionView/config — editor config helpers', () => {
 				{ key: 'locked', label: 'locked' },
 				{ key: 'masked', label: 'masked' }
 			]);
+		});
+
+		it('seeds the parent column last for an owned-child doctype', () => {
+			const parent: FieldDef = {
+				key: 'parent_id',
+				type: 'reference',
+				title: 'Machine',
+				doctype: 'm.Machine',
+				operators: ['eq'],
+				read_only: true
+			};
+			expect(defaultColumns(FLAT_FIELDS, parent)).toEqual([
+				{ key: 'title', label: 'Deal Title' },
+				{ key: 'value', label: 'value' },
+				{ key: 'status', label: 'status' },
+				{ key: 'owner_id', label: 'owner_id' },
+				{ key: 'parent_id', label: 'Machine' }
+			]);
+			expect(defaultColumns(FLAT_FIELDS).some((c) => c.key === 'parent_id')).toBe(false);
 		});
 	});
 

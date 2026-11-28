@@ -27,7 +27,7 @@ module Facet
     #
     # | Surface    | Rule |
     # |------------|------|
-    # | `table`    | at least one column; every column `key` is declared on the parent doctype (or is a system timestamp) |
+    # | `table`    | at least one column; every column `key` is declared on the parent doctype (or is a system timestamp, or the `parent_id` system column on an owned child) |
     # | `calendar` | `discriminator` exists and serves the window filter (`gte` + `lte`, or a `period` / `dateperiod` range type) |
     # | `kanban`   | `mode ∈ {values, custom}`; `values` needs a `group_by` that exists, is writable, is `enum` / `boolean`, and serves `eq`; `custom` needs at least one lane |
     # | `grid`     | the table's column rules; a `summary` is a known aggregate on an aggregate-able field; `editable: true` only on a writable field; `grid.frozen` is an integer in `0..columns.length`; `grid.filters` keys serve their operators; `grid.sort` entries are known, sortable fields |
@@ -48,6 +48,11 @@ module Facet
       # and the view editor offers them as table columns and calendar
       # discriminators, so the gate resolves them beside the declared fields.
       SYSTEM_TIMESTAMP_FIELDS = Set{"created_at", "updated_at"}
+
+      # The system-managed parent-link column (`meta.parent_id`) an owned
+      # child's listing may carry. The key mirrors the reserved
+      # `parent_id__eq` filter field (`Document::List::PARENT_FILTER_KEY`).
+      PARENT_COLUMN_KEY = "parent_id"
 
       # Kanban lane modes.
       KANBAN_MODES = Set{"values", "custom"}
@@ -438,9 +443,16 @@ module Facet
         )
       end
 
-      # True when `key` names a declared parent field or a system timestamp.
+      # True when `key` names a declared parent field, a system timestamp, or
+      # — on an owned-child doctype (`member_of` set) — the system-managed
+      # `parent_id` column. A child's standalone listing serves the parent
+      # link from `meta.parent_id` (the wire meta carries it), so a saved
+      # view may column it; a root doctype's rows never carry the key, and
+      # the gate keeps refusing it there.
       private def self.field_known?(defn : Doctype::DoctypeDefinition, key : String) : Bool
-        SYSTEM_TIMESTAMP_FIELDS.includes?(key) || defn.fields.has_key?(key)
+        return true if SYSTEM_TIMESTAMP_FIELDS.includes?(key)
+        return true if key == PARENT_COLUMN_KEY && defn.member_of
+        defn.fields.has_key?(key)
       end
 
       # The grid edit rule: the field type is one the cell editors cover and
@@ -471,7 +483,10 @@ module Facet
       # the listing compiles under (`FilterCompiler.validate_filters!`). A
       # declared field serves its derived `operators` set (already intersected
       # with the type ceiling); a system timestamp serves the comparison
-      # family; `search` is the one bare-key production.
+      # family; `search` is the one bare-key production; `parent_id__eq` is
+      # the reserved parent narrowing (`Document::List.PARENT_FILTER_KEY`),
+      # equality only and only on an owned child — the same contract the
+      # list route holds.
       private def self.grid_filter_serves?(defn : Doctype::DoctypeDefinition, key : String) : Bool
         field, op_suffix = Util::FilterSet.parse_filter_key(key)
         return true if field == "search" && !key.includes?("__")
@@ -479,6 +494,10 @@ module Facet
 
         if SYSTEM_TIMESTAMP_FIELDS.includes?(field)
           return GRID_TIMESTAMP_FILTER_OPERATORS.includes?(op_suffix)
+        end
+
+        if field == PARENT_COLUMN_KEY
+          return op_suffix == "eq" && !defn.member_of.nil?
         end
 
         field_def = defn.fields[field]?

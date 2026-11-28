@@ -14,6 +14,10 @@
  * The humanized key reads better than the raw uppercased key (`f_string` →
  * `F String`, not `F_STRING`). An unknown key (a removed field) falls back to
  * its humanized form.
+ *
+ * The system `parent_id` column on an owned child resolves to the parent
+ * doctype's name (`member_of`, e.g. `Booking`) — the header names the
+ * documents the column links to, not the plumbing key.
  */
 
 import { humanize, type DoctypeDef } from './types.js';
@@ -24,6 +28,7 @@ export function resolveColumnLabel(
 	label: string | undefined
 ): string {
 	if (label !== undefined) return label;
+	if (key === 'parent_id' && def.member_of) return def.member_of;
 	const field = def.fields.find((f) => f.key === key);
 	return field?.title ?? humanize(key);
 }

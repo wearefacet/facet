@@ -21,6 +21,7 @@
 		type CollectionViewDraft
 	} from '$lib/collectionView/config.js';
 	import type { DoctypeDef, FieldDef } from '$lib/doctype/types.js';
+	import { parentColumnFieldDef, parentFieldDef } from '$lib/doctype/filters.js';
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import Input from '$lib/components/primitives/forms/Input.svelte';
 	import Can from '$lib/components/primitives/surfaces/Can.svelte';
@@ -121,16 +122,19 @@
 	 * (`created_at` / `updated_at`). Every document carries them in
 	 * its `meta` — the Table's loader flattens them onto the row — so they are
 	 * selectable for any doctype. The `title` is the picker label and the
-	 * default column header.
+	 * default column header. An owned-child doctype appends its read-only
+	 * parent column def, so the picker offers the link back to the parent
+	 * doctype and a new view's seed closes with it.
 	 */
-	const pickable = $derived(pickableFields(doctype.fields));
+	const parentColumn = $derived(parentColumnFieldDef(doctype));
+	const pickable = $derived(pickableFields(doctype.fields, parentColumn));
 
 	/** Ordered, authored columns (editable labels + order). */
 	// svelte-ignore state_referenced_locally — initial value from the prop.
 	let columns = $state<CollectionViewColumn[]>(
 		view?.config?.columns
 			? view.config.columns.map((c) => ({ ...c }))
-			: defaultColumns(doctype.fields)
+			: defaultColumns(doctype.fields, parentColumnFieldDef(doctype))
 	);
 
 	function addColumn(f: FieldDef) {
@@ -190,10 +194,17 @@
 					: {}
 	);
 
-	/** Fields the FilterBar may filter on (filterable, non-system-hidden). */
-	const filterableFields = $derived(
-		doctype.fields.filter((f) => !f.read_only && !f.write_only && (f.operators?.length ?? 0) > 0)
-	);
+	/** Fields the FilterBar may filter on (filterable, non-system-hidden),
+	 *  plus the owned child's parent filter def — the backend answers
+	 *  `parent_id__eq` through its reserved parent clause, so a base
+	 *  filter on it must survive `buildConfig`'s stale-key drop. */
+	const filterableFields = $derived.by<FieldDef[]>(() => {
+		const base = doctype.fields.filter(
+			(f) => !f.read_only && !f.write_only && (f.operators?.length ?? 0) > 0
+		);
+		const parent = parentFieldDef(doctype);
+		return parent ? [...base, parent] : base;
+	});
 
 	// ── Kanban config state ──────────────────────────────────
 	// svelte-ignore state_referenced_locally — initial value from the prop.

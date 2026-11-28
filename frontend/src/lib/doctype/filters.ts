@@ -137,6 +137,19 @@ export function parentFieldDef(doctype: DoctypeDef | undefined): FieldDef | unde
 	};
 }
 
+/**
+ * The column-form of the parent def — same target, marked `read_only` so
+ * the grid's writability gate (`colEditable` reads the def's flags) never
+ * opens an editor on the link and the view editor groups it under
+ * Read-only. The filter def above stays unmarked: the FilterBar menu
+ * filters `read_only` defs out, and the parent filter must stay offerable.
+ * Returns `undefined` for doctypes that are not owned children.
+ */
+export function parentColumnFieldDef(doctype: DoctypeDef | undefined): FieldDef | undefined {
+	const def = parentFieldDef(doctype);
+	return def ? { ...def, read_only: true } : undefined;
+}
+
 /** Fields that may be added as equality filters via the toolbar. */
 export function eqFields(fields: FieldDef[]): FieldDef[] {
 	return fields.filter((f) => !isSystemHidden(f) && hasOperator(f, 'eq'));

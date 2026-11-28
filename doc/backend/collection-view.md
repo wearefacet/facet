@@ -60,10 +60,10 @@ paths instead of landing and rendering an empty surface. The rules, per
 
 | Surface    | Rule |
 |---|---|
-| `table`    | at least one column; every column `key` is a declared parent field or a system timestamp (`created_at` / `updated_at`) |
+| `table`    | at least one column; every column `key` is a declared parent field, a system timestamp (`created_at` / `updated_at`), or the `parent_id` system column (owned-child doctypes only — `member_of` set) |
 | `calendar` | `discriminator` exists and serves the window filter — a `period` / `dateperiod` range type, or a `date` / `datetime` field with both `gte` and `lte` |
 | `kanban`   | `mode` is `values` or `custom`; `values` needs a `group_by` that exists, is writable, is `enum` / `boolean`, and serves `eq`; `custom` needs at least one lane |
-| `grid`     | at least one column; every column `key` is a declared parent field or a system timestamp; a `summary` needs an aggregate-able type (`count`, or `sum`/`avg`/`min`/`max` on `integer`/`duration`/`money`); `editable: true` only on a writable field; `grid.frozen` is an integer in `0..columns`; `grid.filters` keys serve their operators; `grid.sort` entries exist and are sortable |
+| `grid`     | at least one column; every column `key` is a declared parent field, a system timestamp, or the `parent_id` system column (owned children only); a `summary` needs an aggregate-able type (`count`, or `sum`/`avg`/`min`/`max` on `integer`/`duration`/`money`); `editable: true` only on a writable field; `grid.frozen` is an integer in `0..columns`; `grid.filters` keys serve their operators (`parent_id__eq` is the one reserved parent form); `grid.sort` entries exist and are sortable |
 
 The public entry points are `CollectionViewGate.errors(db, parent_id, document)`
 (reads `config` and `surface` from the content) and
@@ -103,10 +103,10 @@ The template renders client-side only — see
 
 | Surface    | Rule |
 | ---------- | ---- |
-| `table`    | at least one column; every column `key` is declared on the parent doctype (or is `created_at` / `updated_at`) |
+| `table`    | at least one column; every column `key` is declared on the parent doctype (or is `created_at` / `updated_at`, or the `parent_id` system column on an owned child) |
 | `calendar` | `discriminator` exists and serves the window filter — a `period` / `dateperiod` range type, or a `date` / `datetime` that serves `gte` + `lte` (the `comparison` capability) |
 | `kanban`   | `mode` is `values` or `custom`; `values` needs a `group_by` that exists, is writable, is `enum` / `boolean`, and serves `eq` (the `equality` capability); `custom` needs at least one lane |
-| `grid`     | at least one column; every column `key` is declared on the parent doctype (or is `created_at` / `updated_at`); a `summary` needs an aggregate-able type (`count`, or `sum`/`avg`/`min`/`max` on `integer`/`duration`/`money`); `editable: true` only on a writable field; `grid.frozen` is an integer in `0..columns`; `grid.filters` keys serve their operators; `grid.sort` entries are known and sortable |
+| `grid`     | at least one column; every column `key` is declared on the parent doctype (or is `created_at` / `updated_at`, or the `parent_id` system column on an owned child); a `summary` needs an aggregate-able type (`count`, or `sum`/`avg`/`min`/`max` on `integer`/`duration`/`money`); `editable: true` only on a writable field; `grid.frozen` is an integer in `0..columns`; `grid.filters` keys serve their operators — the reserved `parent_id__eq` (owned children only, equality only) serves like a system key; `grid.sort` entries are known and sortable |
 
 A failure answers `422` with the `config.…` field path and a code (`required`, `unknown_field`, `unsupported_field`, `invalid_value`).
 

@@ -13,6 +13,7 @@
 		sortableFields
 	} from '$lib/collectionView/config.js';
 	import { isWritableField } from '$lib/grid/fieldTypes.js';
+	import { parentColumnFieldDef } from '$lib/doctype/filters.js';
 	import Select from '$lib/components/primitives/forms/Select.svelte';
 	import FilterBar from '$lib/components/primitives/navigation/FilterBar.svelte';
 	import Toggle from '$lib/components/primitives/forms/Toggle.svelte';
@@ -66,9 +67,12 @@
 		columnsError?: string | null;
 	} = $props();
 
-	// ── Field resolution ─────────────────────────────────────────────
-	/** The picker pool — flat schema fields plus the system timestamps. */
-	const pickable = $derived(pickableFields(doctype.fields));
+	// ── Field resolution ─────────────────────────────────────────
+	/** The picker pool — flat schema fields, the system timestamps, and an
+	 *  owned child's read-only parent column def. The parent lands in the
+	 *  Read-only section (`schemaWritable` resolves against the schema
+	 *  fields only, so the link never edits). */
+	const pickable = $derived(pickableFields(doctype.fields, parentColumnFieldDef(doctype)));
 
 	/** Any pickable entry (the system timestamps included) — drives the
 	 *  type badge. */

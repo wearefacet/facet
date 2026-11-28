@@ -38,6 +38,7 @@ The `FilterBar` is **controlled**: the parent owns the `filters` map and reflect
 | `operatorLabel(op, field)`    | Human-facing operator label, refined by field type.                                                                           |
 | `SYSTEM_TIMESTAMP_FIELD_DEFS` | Virtual `created_at` / `updated_at` field defs. The add-filter menu and the CollectionViewEditor column picker both use them. |
 | `parentFieldDef(doctype)`     | Virtual `parent_id` field def for owned-child doctypes (`member_of` set) — `undefined` otherwise. The bar merges it into its field list so the add-filter menu offers the parent. |
+| `parentColumnFieldDef(doctype)` | The column-form of the same def, marked `read_only` — the view editor's column pickers and the Table/Grid `fieldFor` resolvers use it, so the parent column renders but never edits. `undefined` for non-children. |
 
 ## Usage
 

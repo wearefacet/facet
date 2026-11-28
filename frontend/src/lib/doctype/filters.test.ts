@@ -7,6 +7,7 @@ import {
 	controlKindFor,
 	MAX_IN_VALUES,
 	operatorLabel,
+	parentColumnFieldDef,
 	parentFieldDef,
 	operatorsFor
 } from './filters.js';
@@ -130,5 +131,27 @@ describe('parentFieldDef', () => {
 
 	it('returns undefined without a doctype', () => {
 		expect(parentFieldDef(undefined)).toBeUndefined();
+	});
+});
+
+describe('parentColumnFieldDef', () => {
+	it('marks the parent def read_only for the column contexts', () => {
+		const def = parentColumnFieldDef(doctypeDef({ member_of: 'Machine' }));
+		expect(def).toEqual({
+			key: 'parent_id',
+			type: 'reference',
+			title: 'Machine',
+			doctype: 'm.Machine',
+			operators: ['eq'],
+			read_only: true
+		});
+	});
+
+	it('returns undefined for an aggregate root', () => {
+		expect(parentColumnFieldDef(doctypeDef({ aggregate_root: true }))).toBeUndefined();
+	});
+
+	it('returns undefined without a doctype', () => {
+		expect(parentColumnFieldDef(undefined)).toBeUndefined();
 	});
 });

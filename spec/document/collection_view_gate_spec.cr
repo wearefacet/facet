@@ -19,6 +19,8 @@ require "json"
 #   - calendar with a discriminator that is not a date field → 422
 #   - calendar with a discriminator that serves `gte` + `lte` → saved
 #   - table with an unknown column key → 422
+#   - the `parent_id` system column and the reserved `parent_id__eq`
+#     filter validate on an owned-child doctype only
 #   - grid: columns, Σ aggregates, editability, frozen bounds, filters, sort
 #   - update touching `config` validates the submitted config
 #
@@ -87,6 +89,35 @@ end
 private def cv_gate_update(doc_id : String, patch : String)
   with_db do |db|
     Facet::Document::Update.call(db, "core", "CollectionView", doc_id, patch, Facet::RBAC::AuthContext.system)
+  end
+end
+
+# An owned-child doctype (`member_of` set, `aggregate_root` false) — the
+# shape a child's standalone listing runs the gate against. The parent
+# doctype itself never needs to exist: the gate reads only the child's
+# definition, and composition reciprocity is a Check/publish concern.
+private def cv_gate_child_doctype(name : String, host : String, fields : Hash(String, JSON::Any)) : String
+  with_db do |db|
+    restore_seeded_baseline(db)
+    fields_json = {} of String => JSON::Any
+    fields.each { |k, v| fields_json[k] = v }
+    raw = JSON::Any.new({
+      "doctype"        => JSON::Any.new(name),
+      "domain"         => JSON::Any.new("core"),
+      "fields"         => JSON::Any.new(fields_json),
+      "aggregate_root" => JSON::Any.new(false),
+      "member_of"      => JSON::Any.new(host),
+      "search"         => JSON::Any.new("{{ display_name }}"),
+      "schema_version" => JSON::Any.new(1),
+    }.transform_values &.as(JSON::Any))
+    defn = Facet::Doctype::DoctypeDefinition.from_json(raw.to_json)
+    result = Facet::Document::Create.call(db, "core", "DocType", defn.to_json, Facet::RBAC::AuthContext.system)
+    case result
+    when Facet::Document::Create::Result
+      result.projection.id
+    else
+      raise "Child doctype creation failed: #{result}"
+    end
   end
 end
 
@@ -196,6 +227,18 @@ describe "CollectionView config write gate" do
     cv_gate_created_id(cv_gate_create(parent_id, "table", config)).should_not be_empty
   end
 
+  it "accepts the parent_id column on an owned-child doctype" do
+    parent_id = cv_gate_child_doctype("CvGateChildCol", "CvGateHost", cv_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "parent_id"}]}))
+    cv_gate_created_id(cv_gate_create(parent_id, "table", config)).should_not be_empty
+  end
+
+  it "rejects the parent_id column on an aggregate-root doctype" do
+    parent_id = cv_gate_parent_doctype("CvGateRootCol", cv_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "parent_id"}]}))
+    cv_gate_expect_422(cv_gate_create(parent_id, "table", config), "config.columns.1.key")
+  end
+
   it "validates the submitted config on an update" do
     parent_id = cv_gate_parent_doctype("CvGateUpdate", cv_fields)
     config = JSON.parse(%({"kanban": {"mode": "values", "group_by": "status"}}))
@@ -302,6 +345,24 @@ describe "CollectionView config write gate" do
 
     good = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"search": "deal"}}}))
     cv_gate_created_id(cv_gate_create(parent_id, "grid", good)).should_not be_empty
+  end
+
+  it "accepts the reserved parent_id__eq grid filter on an owned child" do
+    parent_id = cv_gate_child_doctype("CvGateGridParent", "CvGateHost", cv_grid_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"parent_id__eq": "core.CvGateHost.01ABC"}}}))
+    cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
+  end
+
+  it "rejects a suffixed parent_id grid filter on an owned child" do
+    parent_id = cv_gate_child_doctype("CvGateGridParentOp", "CvGateHost", cv_grid_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"parent_id__ne": "core.CvGateHost.01ABC"}}}))
+    cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.grid.filters.parent_id__ne")
+  end
+
+  it "rejects the parent_id__eq grid filter on an aggregate-root doctype" do
+    parent_id = cv_gate_parent_doctype("CvGateGridParentRoot", cv_grid_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"parent_id__eq": "core.X.01ABC"}}}))
+    cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.grid.filters.parent_id__eq")
   end
 
   it "rejects an unknown grid sort field" do
