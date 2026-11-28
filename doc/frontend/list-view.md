@@ -109,16 +109,19 @@ past page 1.
 ## Persisted manual state
 
 The manual state of a listing survives navigation. The user sorts a column,
-adds filter chips, types a search term, or picks a rows-per-page value — the
-`Table` writes that state to localStorage, and restores it when the user
-comes back. The grid surface persists the same way: its toolbar filter map
-rides the same per-view record (`sort` stays `null` — the grid's sort is
-session-only by design).
+adds filter chips, types a search term, picks a rows-per-page value, or drags
+a grid column's edge — the `Table` and the `Grid` write that state to
+localStorage, and restore it when the user comes back. The grid's toolbar
+filter map rides the same per-view record (`sort` stays `null` — the grid's
+sort is session-only by design), next to its manual column widths.
 
 - **Storage.** `viewState.ts` holds one record per listing view:
-  `{ sort, filters, rowsPerPage? }`. Reads are tolerant — a corrupt or
-  wrong-shaped blob reads as absent. Writes are no-ops on the server and when
-  storage is unavailable.
+  `{ sort, filters, rowsPerPage?, colWidths? }`. Reads are tolerant — a
+  corrupt or wrong-shaped blob reads as absent, and a malformed member
+  degrades alone. Writes are no-ops on the server and when storage is
+  unavailable. Writers merge through `updateViewState(key, patch)` — the
+  table's sort/filters/rows-per-page, the grid's toolbar filters, and the
+  grid's column widths share one record without erasing each other.
 - **Key.** `viewStateStorageKey(parentDocId, viewId, mode)` builds
   `facet.viewState.<doctype>.<viewId>.<live|deleted>`. Each saved view and
   each trash mode carry their own record; tab-less listings (no saved
@@ -133,15 +136,21 @@ session-only by design).
 - **Grid precedence.** The grid merges three sources at mount: the view's
   `config.grid.filters` (the base filter, always applied), then the stored
   toolbar map (the user's last state — an edit on a base key persists), then
-  the URL filters on top. The write-back stores the toolbar's whole map; the
-  `ListView` hosts it (the `Grid` takes no `persistKey`), next to the
-  session-only sort overrides it already owns.
+  the URL filters on top. The write-back merges into the shared record (the
+  grid's saved column widths survive a filter edit); the `ListView` hosts
+  it, next to the session-only sort overrides it already owns.
+- **Grid widths.** Every header cell carries a drag handle on its right
+  edge (pointer-only; the resizer is `aria-hidden`). A drag wins over the
+  configured px width, clamps to 80–500px, and saves on drag end — pruned
+  to the view's current columns, under the same per-view record. The
+  `Grid` takes the `persistKey` prop for this; `null` (the default) keeps
+  the widths in memory only.
 - **Scope.** Per browser only. The saved `core.CollectionView` config stays
   the shared definition; this is presentation state.
 - **Opt-out.** `ListView` accepts `persistKey`: `undefined` mints the key,
   `null` disables persistence. Stories that drive sort or filter interactions
-  pass `null`, so a repeated run starts clean. `Table` takes the same prop —
-  `null` by default, so no other consumer persists by accident.
+  pass `null`, so a repeated run starts clean. `Table` and `Grid` take the
+  same prop — `null` by default, so no other consumer persists by accident.
 
 ## Quirks
 

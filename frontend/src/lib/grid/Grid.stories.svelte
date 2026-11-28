@@ -548,6 +548,56 @@
 />
 
 <Story
+	name="ResizableColumns"
+	args={{ persistKey: 'facet.story.gridColWidths' }}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const key = 'facet.story.gridColWidths';
+		localStorage.removeItem(key);
+		const canvas = within(canvasElement);
+		const handleOf = (label: string) =>
+			canvas.getByText(label).closest('.g-cell')!.querySelector('.col-resizer') as HTMLElement;
+		// The resolved template read off a body row — the same guard the
+		// Default story runs, compared numerically for the LayoutUnit slack.
+		const tracks = () =>
+			getComputedStyle(canvasElement.querySelector('.g-row:not(.g-head)')!)
+				.gridTemplateColumns.split(' ')
+				.map((t) => Number.parseFloat(t));
+		// Drag the title column's handle 80px right — the track follows the
+		// pointer, and the drag end writes the per-view record.
+		await userEvent.pointer([
+			{ keys: '[MouseLeft>]', target: handleOf('Opportunité') },
+			{ target: handleOf('Opportunité'), coords: { x: 80, y: 0 } },
+			{ keys: '[/MouseLeft]' }
+		]);
+		expect(tracks()[1]).toBeCloseTo(380, 1);
+		expect(JSON.parse(localStorage.getItem(key)!).colWidths).toEqual({ title: 380 });
+		// A drag past the floor clamps at 80px instead of collapsing the
+		// header; one past the ceiling clamps at 500px.
+		await userEvent.pointer([
+			{ keys: '[MouseLeft>]', target: handleOf('Statut'), coords: { x: 0, y: 0 } },
+			{ target: handleOf('Statut'), coords: { x: -300, y: 0 } },
+			{ keys: '[/MouseLeft]' }
+		]);
+		expect(tracks()[2]).toBeCloseTo(80, 1);
+		await userEvent.pointer([
+			{ keys: '[MouseLeft>]', target: handleOf('CA prévisionnel'), coords: { x: 0, y: 0 } },
+			{ target: handleOf('CA prévisionnel'), coords: { x: 300, y: 0 } },
+			{ keys: '[/MouseLeft]' }
+		]);
+		expect(tracks()[3]).toBeCloseTo(500, 1);
+		// All three widths landed in one record, merged next to the filters
+		// member the toolbar writes.
+		expect(JSON.parse(localStorage.getItem(key)!).colWidths).toEqual({
+			title: 380,
+			status: 80,
+			value: 500
+		});
+		localStorage.removeItem(key);
+	}}
+/>
+
+<Story
 	name="KeyboardAndRange"
 	args={{ selectable: true, frozen: 1 }}
 	play={async ({ canvasElement }) => {

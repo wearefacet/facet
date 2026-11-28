@@ -20,7 +20,7 @@
 	import type { DataSource } from '$lib/datasource/interface.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
-	import { loadViewState, saveViewState } from '$lib/collectionView/viewState.js';
+	import { loadViewState, updateViewState } from '$lib/collectionView/viewState.js';
 	import TableToolbar from './TableToolbar.svelte';
 	import {
 		isInteractiveTarget,
@@ -323,7 +323,7 @@
 	/** Write the current manual state to localStorage (no-op without a key). */
 	function persistViewState(): void {
 		if (persistKey === null) return;
-		saveViewState(persistKey, {
+		updateViewState(persistKey, {
 			sort: sortState,
 			filters: activeFilters,
 			rowsPerPage

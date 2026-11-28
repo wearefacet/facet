@@ -6,6 +6,7 @@ import {
 	viewStateStorageKey,
 	loadViewState,
 	saveViewState,
+	updateViewState,
 	type PersistedViewState
 } from './viewState.js';
 
@@ -91,6 +92,16 @@ describe('saveViewState / loadViewState', () => {
 		expect(loadViewState(viewStateStorageKey('crm.Deal', 'v2', 'live'))).toBeNull();
 		expect(loadViewState(viewStateStorageKey('crm.Deal', 'v1', 'deleted'))).toBeNull();
 	});
+
+	it('round-trips the manual grid column widths', () => {
+		stubWindow();
+		saveViewState(KEY, {
+			sort: null,
+			filters: {},
+			colWidths: { title: 320, value: 200 }
+		});
+		expect(loadViewState(KEY)?.colWidths).toEqual({ title: 320, value: 200 });
+	});
 });
 
 describe('loadViewState tolerates bad data', () => {
@@ -131,11 +142,67 @@ describe('loadViewState tolerates bad data', () => {
 		storage.setItem(KEY, JSON.stringify({ sort: null, filters: {}, rowsPerPage: 2.5 }));
 		expect(loadViewState(KEY)).toEqual({ sort: null, filters: {} });
 	});
+
+	it('drops malformed colWidths members one by one and an all-bad map wholly', () => {
+		const storage = stubWindow();
+		storage.setItem(
+			KEY,
+			JSON.stringify({
+				sort: null,
+				filters: {},
+				colWidths: { title: 300, value: 'wide', ghost: -5, blank: 0, nan: Number.NaN }
+			})
+		);
+		expect(loadViewState(KEY)?.colWidths).toEqual({ title: 300 });
+		storage.setItem(KEY, JSON.stringify({ sort: null, filters: {}, colWidths: 'wide' }));
+		expect(loadViewState(KEY)).toEqual({ sort: null, filters: {} });
+		storage.setItem(KEY, JSON.stringify({ sort: null, filters: {}, colWidths: {} }));
+		expect(loadViewState(KEY)).toEqual({ sort: null, filters: {} });
+	});
 });
 
 describe('SSR (no window)', () => {
 	it('load returns null and save is a no-op', () => {
 		expect(() => saveViewState(KEY, { sort: null, filters: {} })).not.toThrow();
 		expect(loadViewState(KEY)).toBeNull();
+	});
+
+	it('update is a no-op', () => {
+		expect(() => updateViewState(KEY, { filters: {} })).not.toThrow();
+	});
+});
+
+describe('updateViewState', () => {
+	it('merges the patch into the stored record instead of overwriting it', () => {
+		const storage = stubWindow();
+		saveViewState(KEY, {
+			sort: null,
+			filters: { status__eq: 'open' },
+			colWidths: { title: 320 }
+		});
+		storage.setItem.mockClear();
+		updateViewState(KEY, { filters: { status__eq: 'won' } });
+		expect(loadViewState(KEY)).toEqual({
+			sort: null,
+			filters: { status__eq: 'won' },
+			colWidths: { title: 320 }
+		});
+		updateViewState(KEY, { colWidths: { title: 380, value: 240 } });
+		expect(loadViewState(KEY)).toEqual({
+			sort: null,
+			filters: { status__eq: 'won' },
+			colWidths: { title: 380, value: 240 }
+		});
+		expect(storage.setItem).toHaveBeenCalledTimes(2);
+	});
+
+	it('seeds a missing record with the neutral sort and filter shape', () => {
+		stubWindow();
+		updateViewState(KEY, { colWidths: { title: 320 } });
+		expect(loadViewState(KEY)).toEqual({
+			sort: null,
+			filters: {},
+			colWidths: { title: 320 }
+		});
 	});
 });

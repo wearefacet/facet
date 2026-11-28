@@ -34,7 +34,7 @@
 	import { collectionViewDeepLinkSlugs } from '$lib/collectionView/slug.js';
 	import {
 		loadViewState,
-		saveViewState,
+		updateViewState,
 		viewStateStorageKey
 	} from '$lib/collectionView/viewState.js';
 
@@ -289,12 +289,13 @@
 	);
 
 	/**
-	 * localStorage key the `Table` persists its manual state (sort, filters,
-	 * rows-per-page) under — per parent doctype, active collection view
+	 * localStorage key both writable surfaces persist their manual state
+	 * under — the table (sort, filters, rows-per-page) and the grid (toolbar
+	 * filters, column widths) — per parent doctype, active collection view
 	 * (`default` for the tab-less listings), and trash mode. `persistKey`
 	 * overrides it; `null` disables persistence.
 	 */
-	const tableViewStateKey = $derived.by(() => {
+	const viewStateKey = $derived.by(() => {
 		if (persistKey !== undefined) return persistKey;
 		return viewStateStorageKey(
 			parentDocId,
@@ -504,12 +505,13 @@
 	 * Write the grid toolbar's filter map back to localStorage — the same
 	 * per-view record the table surface keeps. The map is stored whole (the
 	 * base-filter keys it carries are the values the toolbar showed), so a
-	 * toolbar edit on a base key persists too.
+	 * toolbar edit on a base key persists too. The merge keeps the record's
+	 * other members (the grid's saved column widths) intact.
 	 */
 	function handleGridFilterChange(next: Record<string, unknown>) {
 		const id = activeItem?.id;
 		if (id === undefined) return;
-		saveViewState(viewStateStorageKey(parentDocId, id, 'live'), { sort: null, filters: next });
+		updateViewState(viewStateStorageKey(parentDocId, id, 'live'), { sort: null, filters: next });
 	}
 
 	/** Per-view runtime sort overrides — view id → the last header click. */
@@ -852,6 +854,7 @@
 						{pageSize}
 						allowCreate={activeView.config?.grid?.allow_create === true}
 						{toolbarActions}
+						persistKey={viewStateKey}
 						onRowClick={(row) => {
 							const id = (row as Record<string, unknown>).id;
 							if (typeof id === 'string' && id.length > 0) api.openRootDoc(id);
@@ -868,7 +871,7 @@
 					{doctype}
 					{driver}
 					{filters}
-					persistKey={tableViewStateKey}
+					persistKey={viewStateKey}
 					{toolbarActions}
 					{columnsReorderable}
 					onColumnMove={handleColumnMove}

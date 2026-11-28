@@ -132,6 +132,14 @@ toolbar pattern (search, filter chips). On top of that it adds:
   (`position: sticky`); the rightmost sticky cell carries the frozen-edge shadow. A non-px
   width renders at the default width and never freezes. The header row sticks to the
   scroll box's top edge.
+- **Column resize** — every header cell carries a drag handle on its right edge
+  (pointer-only; the resizer is `aria-hidden`). A drag overrides the configured px width
+  live — the column template and the frozen offsets follow — and clamps to 80–500px.
+  Drag end saves the widths (keyed by column key, pruned to the view's current columns)
+  under the same per-view localStorage record the toolbar filters ride, through the
+  `persistKey` prop (`null` — the default — keeps them in memory; see
+  `doc/frontend/list-view.md` → Persisted manual state). The header label carries a
+  `title` tooltip, so a narrowed column still reveals its full name on hover.
 - **Selection model** — `selection.svelte.ts` owns the active cell and the range anchor,
   addressed by row id (the `null` id names the draft new-row line) so a selection follows
   its row through inserts and scrolls. The grid maps ids to visual indices for rendering

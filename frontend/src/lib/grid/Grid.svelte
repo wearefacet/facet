@@ -65,6 +65,7 @@
 	import { placeFloater } from './floatPlacement.js';
 	import { rowMatchesFilters } from './filterMatch.js';
 	import { renderValidationError } from '$lib/datasource/validationMessages.js';
+	import { loadViewState, updateViewState } from '$lib/collectionView/viewState.js';
 	import CellEditor from './editors/CellEditor.svelte';
 	import type { CommitMove } from './editors/types.js';
 	import type { GridColumn, GridProps } from './types.js';
@@ -89,13 +90,17 @@
 		onReferenceClick = undefined,
 		toolbarActions = undefined,
 		allowCreate = false,
-		live = true
+		live = true,
+		persistKey = null
 	}: GridProps<T> = $props();
 
 	// ── Layout math — sticky frozen columns ──────────────────────────────
 
 	/** Default column width when the config carries no px width. */
 	const DEFAULT_COL_WIDTH = 160;
+	/** The resize clamps — a header stays readable, a drag stays sane. */
+	const MIN_COL_WIDTH = 80;
+	const MAX_COL_WIDTH = 500;
 	/** Gutter (#) and checkbox column widths, in render order. */
 	const GUTTER_WIDTH = 48;
 	const CHECKBOX_WIDTH = 40;
@@ -117,7 +122,12 @@
 		return match ? Number(match[1]) : DEFAULT_COL_WIDTH;
 	}
 
-	const colWidths = $derived(columns.map(colWidth));
+	/** Manual widths from drag-resize, keyed by column key. An override wins
+	 *  over the configured width; the map rides the per-view localStorage
+	 *  record when `persistKey` is set (seeded below, saved on drag end). */
+	let widthOverrides: Record<string, number> = $state({});
+
+	const colWidths = $derived(columns.map((col) => widthOverrides[col.key] ?? colWidth(col)));
 
 	/** Sticky left offset per data column — `null` when the column scrolls. */
 	const frozenLefts = $derived.by<(number | null)[]>(() => {
@@ -144,6 +154,80 @@
 			...colWidths.map((w) => `${w}px`)
 		].join(' ')
 	);
+
+	// ── Column resize ────────────────────────────────────────────────────
+	//
+	// A drag handle on each header cell's right edge. The live width rides
+	// `widthOverrides`; on drag end the map is pruned to the current columns
+	// and written to the per-view localStorage record. Pointer-only, like
+	// every resize handle in the app (the assistant window, the chat rail).
+
+	/** The live drag: the column key, the pointer's start X, the width at
+	 *  pointerdown. `null` when no drag runs. */
+	let resizing: { key: string; startX: number; startWidth: number } | null = $state(null);
+
+	// Seed the manual widths from the per-view record on mount and on a key
+	// change. Reads only `persistKey`, writes unconditionally — the workflow's
+	// equality-guard rule. Stored widths re-clamp in case the limits moved
+	// since the drag that saved them.
+	$effect(() => {
+		if (persistKey === null) return;
+		const stored = loadViewState(persistKey)?.colWidths;
+		const next: Record<string, number> = {};
+		if (stored) {
+			for (const [key, width] of Object.entries(stored)) {
+				next[key] = Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, width));
+			}
+		}
+		widthOverrides = next;
+	});
+
+	function startResize(e: PointerEvent, key: string, startWidth: number): void {
+		if (e.button !== 0) return;
+		e.preventDefault();
+		e.stopPropagation();
+		resizing = { key, startX: e.clientX, startWidth };
+		// A synthetic test pointer is not an active pointer — capture throws.
+		// The drag still runs through the handle's own move/up listeners.
+		try {
+			(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		} catch {
+			/* capture unavailable — the handle's listeners carry the drag */
+		}
+	}
+
+	function moveResize(e: PointerEvent): void {
+		const drag = resizing;
+		if (!drag) return;
+		const width = Math.min(
+			MAX_COL_WIDTH,
+			Math.max(MIN_COL_WIDTH, drag.startWidth + (e.clientX - drag.startX))
+		);
+		widthOverrides = { ...widthOverrides, [drag.key]: width };
+	}
+
+	function endResize(e: PointerEvent): void {
+		if (!resizing) return;
+		try {
+			(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+		} catch {
+			/* the capture may already be gone */
+		}
+		resizing = null;
+		persistWidths();
+	}
+
+	/** Write the manual widths back — pruned to the current columns so a
+	 *  dropped column's stale entry does not linger in the record. */
+	function persistWidths(): void {
+		if (persistKey === null) return;
+		const pruned: Record<string, number> = {};
+		for (const col of columns) {
+			const width = widthOverrides[col.key];
+			if (width !== undefined) pruned[col.key] = width;
+		}
+		updateViewState(persistKey, { colWidths: pruned });
+	}
 
 	// ── The row buffer — the R1/R2 order rule ────────────────────────────
 	//
@@ -1744,6 +1828,7 @@
 	>
 		<div
 			class="grid"
+			class:col-resizing={resizing !== null}
 			style={`--grid-cols: ${gridTemplate}; --row-h: ${ROW_HEIGHT}px; --mark-fade-ms: ${MARK_FADE_MS}ms;`}
 			role="grid"
 			aria-rowcount={rows.length + (canCreateRow ? 1 : 0)}
@@ -1796,7 +1881,7 @@
 					>
 						{#if col.sortable}
 							<button type="button" class="head-sort" onclick={() => handleSort(col.key)}>
-								<span class="head-label">
+								<span class="head-label" title={col.label}>
 									{col.label}
 									{#if sort?.key === col.key}<span class="sort-arrow" aria-hidden="true">
 											{sort.desc ? '▼' : '▲'}</span
@@ -1804,11 +1889,20 @@
 								</span>
 							</button>
 						{:else}
-							<span class="head-label">{col.label}</span>
+							<span class="head-label" title={col.label}>{col.label}</span>
 						{/if}
 						{#if isComputed(col)}
 							<span class="fx" title={m.grid_fx_read_only()}>fx</span>
 						{/if}
+						<span
+							class="col-resizer"
+							class:active={resizing?.key === col.key}
+							aria-hidden="true"
+							onpointerdown={(e) => startResize(e, col.key, colWidths[i])}
+							onpointermove={moveResize}
+							onpointerup={endResize}
+							onpointercancel={endResize}
+						></span>
 					</div>
 				{/each}
 			</div>
@@ -2465,6 +2559,46 @@
 		text-transform: none;
 		letter-spacing: 0;
 		flex-shrink: 0;
+	}
+
+	/* ── Column resize ── */
+
+	/* The drag handle sits inside the cell (overflow clips anything past
+	   the border) — a generous strip at the right edge of every header. */
+	.col-resizer {
+		position: absolute;
+		top: 0;
+		right: 0;
+		width: 9px;
+		height: 100%;
+		cursor: col-resize;
+		touch-action: none;
+		z-index: 1;
+	}
+
+	/* The affordance — a thin line that wakes on hover and stays lit for
+	   the column being dragged. */
+	.col-resizer::after {
+		content: '';
+		position: absolute;
+		top: 10px;
+		bottom: 10px;
+		right: 3px;
+		width: 2px;
+		border-radius: 1px;
+		background: transparent;
+	}
+
+	.col-resizer:hover::after,
+	.col-resizer.active::after {
+		background: var(--border-strong);
+	}
+
+	/* While a drag runs the whole grid keeps the resize cursor and drops
+	   any selection the pointer crosses. */
+	.grid.col-resizing {
+		cursor: col-resize;
+		user-select: none;
 	}
 
 	/* ── Body ── */

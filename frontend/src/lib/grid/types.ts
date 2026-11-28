@@ -87,4 +87,11 @@ export interface GridProps<T> {
 	 * the stories pass false to keep the fixture offline.
 	 */
 	live?: boolean;
+	/**
+	 * localStorage key the grid persists its manual column widths under —
+	 * the same per-view record the table keeps (sort, filters, rows-per-page)
+	 * and the grid's toolbar filters ride. `null` (default) keeps the widths
+	 * purely in-memory.
+	 */
+	persistKey?: string | null;
 }
