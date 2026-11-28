@@ -2,6 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
+	import { tick } from 'svelte';
 	import * as m from '$lib/paraglide/messages';
 	import { Portal } from 'bits-ui';
 	import {
@@ -12,6 +13,8 @@
 		computeViewBox,
 		computeRailViewBox,
 		hexToOklch,
+		normalizeHexColor,
+		displayHexColor,
 		NEUTRAL_L_VALUES
 	} from '$lib/utils/color';
 
@@ -40,10 +43,13 @@
 	} = $props();
 
 	let popoverOpen = $state(false);
-	let hexInputValue = $state(value);
+	let hexInputValue = $state(displayHexColor(value));
 	let hoveredHex = $state('');
 	let triggerRef: HTMLDivElement | undefined = $state();
 	let popoverStyle = $state('');
+	/** The portalled popover — its own clicks (the paste field, the honeycomb
+	 *  cells) must not read as outside clicks. */
+	let popoverEl: HTMLDivElement | undefined = $state();
 
 	/* ── invalid-hex feedback ────────────────────────────────
 	 * An invalid entry never commits — the field keeps the last valid
@@ -57,7 +63,16 @@
 
 	function isFullHex(v: string): boolean {
 		const clean = v.startsWith('#') ? v : '#' + v;
-		return /^#[0-9a-fA-F]{6}$/.test(clean);
+		return normalizeHexColor(clean) != null;
+	}
+
+	/** The canonical value a typed text carries — the normalized display
+	 *  form (`#RRGGBB`, or eight digits with a real alpha), or `null` when
+	 *  the text is not a color the editor accepts. The grammar mirrors the
+	 *  backend `Util::Color` hex forms: the stored `#RRGGBBAA` (lowercase)
+	 *  loads and re-commits cleanly, the `#RGB` / `#RGBA` shorthands expand. */
+	function parseHexInput(v: string): string | null {
+		return normalizeHexColor(v.startsWith('#') ? v : '#' + v);
 	}
 
 	/* ── find closest cell (honeycomb + neutrals) to current value ─ */
@@ -88,6 +103,7 @@
 		hexInputValue = cell.hex;
 		hexError = null;
 		closePopover();
+		refocusTrigger();
 	}
 
 	function pickHover(cell: HoneyCell) {
@@ -102,9 +118,9 @@
 	function onHexInput(e: Event) {
 		const v = (e.target as HTMLInputElement).value;
 		hexInputValue = v;
-		const clean = v.startsWith('#') ? v : '#' + v;
-		if (/^#[0-9a-fA-F]{6}$/.test(clean)) {
-			value = clean.toUpperCase();
+		const parsed = parseHexInput(v);
+		if (parsed) {
+			value = parsed;
 			onchange?.(value);
 			hexError = null;
 		}
@@ -118,30 +134,31 @@
 		hexError = m.doc_color_hex_error();
 		// Snap the text back to the last valid value — the error text
 		// (trigger level, or inside the open popover) explains the revert.
-		hexInputValue = value;
+		hexInputValue = displayHexColor(value);
 	}
 
 	/* ── sync hexInputValue when value changes externally ──── */
 	$effect(() => {
 		const v = value;
-		if (!popoverOpen && hexInputValue !== v) hexInputValue = v;
+		if (!popoverOpen && hexInputValue !== v) hexInputValue = displayHexColor(v);
 	});
 
 	/* when trigger input changes, validate hex and update value */
 	$effect(() => {
 		const v = hexInputValue;
-		const clean = v.startsWith('#') ? v : '#' + v;
-		if (/^#[0-9a-fA-F]{6}$/.test(clean) && clean.toUpperCase() !== value) {
-			value = clean.toUpperCase();
+		const parsed = parseHexInput(v);
+		if (parsed && parsed !== displayHexColor(value)) {
+			value = parsed;
 		}
 	});
 
 	const displayHex = $derived(hoveredHex || value);
 
 	function openPopover() {
+		if (refocusArmed) return;
 		if (disabled || !triggerRef) return;
 		hexError = null;
-		hexInputValue = value;
+		hexInputValue = displayHexColor(value);
 		const r = triggerRef.getBoundingClientRect();
 		popoverStyle = `top:${r.bottom + 6}px;left:${r.left}px`;
 		popoverOpen = true;
@@ -149,6 +166,24 @@
 
 	function closePopover() {
 		popoverOpen = false;
+	}
+
+	/** Whether a refocus is in flight — the trigger input's own focus
+	 *  handler opens the picker, and both the Escape key and a honeycomb
+	 *  pick close it right before refocusing. */
+	let refocusArmed = false;
+
+	/** Refocus the trigger input without re-opening the picker. One tick
+	 *  out: the popover unmounts first and would drop the focus to `body` —
+	 *  in the grid's cell editor the next Enter would be swallowed. */
+	function refocusTrigger(): void {
+		void tick().then(() => {
+			const input = triggerRef?.querySelector('input');
+			if (!input) return;
+			refocusArmed = true;
+			input.focus();
+			refocusArmed = false;
+		});
 	}
 
 	function onTriggerKeydown(e: KeyboardEvent) {
@@ -162,7 +197,7 @@
 		if (e.key === 'Escape') {
 			e.preventDefault();
 			closePopover();
-			triggerRef?.querySelector('input')?.focus();
+			refocusTrigger();
 		}
 	}
 
@@ -172,6 +207,9 @@
 		function onClick(e: MouseEvent) {
 			if (!triggerRef) return;
 			const target = e.target as Node;
+			// The portalled popover's own content first — the paste field and
+			// the honeycomb live outside `.color-input-wrap`.
+			if (popoverEl?.contains(target)) return;
 			if (!triggerRef.closest('.color-input-wrap')?.contains(target)) {
 				popoverOpen = false;
 			}
@@ -236,6 +274,7 @@
 				role="dialog"
 				aria-label={m.doc_color_picker_aria()}
 				tabindex="-1"
+				bind:this={popoverEl}
 				onkeydown={onPopoverKeydown}
 			>
 				<div class="honeycomb-wrap">
@@ -299,7 +338,7 @@
 							type="text"
 							bind:value={hexInputValue}
 							placeholder="#RRGGBB"
-							maxlength={7}
+							maxlength={9}
 							oninput={onHexInput}
 							onblur={onHexInputBlur}
 							onfocus={() => (hexError = null)}

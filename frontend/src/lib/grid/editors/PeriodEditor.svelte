@@ -7,7 +7,9 @@
 	floating frame over the cell: the picker's two bound editors need more
 	room than one 40px row. The picker's own commit rule passes through —
 	the pair commits only complete, `''` only cleared; a partial edit never
-	wipes a set range. Enter commits down, Tab right, Escape cancels.
+	wipes a set range. Tab hops between the two bounds (the form flow, where
+	native Tab walks Start then End); from the End bound — or with Enter —
+	it commits: Enter moves down, Tab right, Escape cancels.
 -->
 
 <script lang="ts">
@@ -16,6 +18,8 @@
 	import * as m from '$lib/paraglide/messages';
 
 	let { field, value, label, ondraft, oncommit, oncancel }: CellEditorProps = $props();
+
+	let rootEl = $state<HTMLElement | null>(null);
 
 	type PeriodValue = { start: string; end: string } | '';
 
@@ -40,17 +44,42 @@
 	});
 
 	function handleKeydown(e: KeyboardEvent): void {
-		if (e.key === 'Enter' || e.key === 'Tab') {
+		if (e.key === 'Enter') {
 			e.preventDefault();
-			oncommit(
-				draft === '' ? null : draft,
-				e.key === 'Enter' ? 'down' : e.shiftKey ? null : 'right'
-			);
+			oncommit(draft === '' ? null : draft, 'down');
+		} else if (e.key === 'Tab') {
+			if (hopBound(e)) return; // the pair navigates internally first
+			e.preventDefault();
+			oncommit(draft === '' ? null : draft, e.shiftKey ? null : 'right');
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
 			e.stopPropagation();
 			oncancel();
 		}
+	}
+
+	/** Tab inside the pair hops between the two bounds — the range is one
+	 *  atomic value, so leaving from the Start bound would commit a
+	 *  half-typed edit and drop the End bound (the reported trap: the cell
+	 *  commits and the selection lands on the next column). True when the
+	 *  key was consumed by the hop. */
+	function hopBound(e: KeyboardEvent): boolean {
+		const target = e.target;
+		if (!(target instanceof HTMLElement)) return false;
+		const bounds = rootEl?.querySelectorAll<HTMLElement>('.pp-bound');
+		if (!bounds || bounds.length < 2) return false;
+		const first = bounds[0]!;
+		const last = bounds[bounds.length - 1]!;
+		if (e.shiftKey) {
+			if (!last.contains(target)) return false;
+			e.preventDefault();
+			first.querySelector<HTMLInputElement>('input')?.focus();
+			return true;
+		}
+		if (!first.contains(target)) return false;
+		e.preventDefault();
+		last.querySelector<HTMLInputElement>('input')?.focus();
+		return true;
 	}
 
 	/** Mount action — the Start bound's first segment takes the focus. */
@@ -60,7 +89,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="period-editor" onkeydown={handleKeydown} use:focusFirstSegment>
+<div class="period-editor" bind:this={rootEl} onkeydown={handleKeydown} use:focusFirstSegment>
 	<div class="period-editor-head">
 		<span class="period-editor-title">{ariaLabel}</span>
 		<button

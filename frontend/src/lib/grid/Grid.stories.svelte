@@ -3,7 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, fn, userEvent, within } from 'storybook/test';
+	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 	import Grid from '$lib/grid/Grid.svelte';
 	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
 	import { DataSourceError } from '$lib/datasource/types.js';
@@ -290,6 +290,17 @@
 		{ key: 'status', label: 'Statut', width: '170px' },
 		{ key: 'value', label: 'CA prévisionnel', width: '180px', align: 'right' },
 		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right' }
+	];
+
+	/** The frozen-scroll strip — one frozen column plus enough wide columns
+	 *  to force horizontal scrolling inside the story's fixed-width frame. */
+	const frozenStrip: GridColumn[] = [
+		{ key: 'title', label: 'Opportunité', width: '300px' },
+		{ key: 'status', label: 'Statut', width: '260px' },
+		{ key: 'value', label: 'CA prévisionnel', width: '280px', align: 'right' },
+		{ key: 'probability', label: 'Probabilité', width: '220px', align: 'right' },
+		{ key: 'close_date', label: 'Clôture prévue', width: '260px' },
+		{ key: 'won', label: 'Gagné', width: '160px', align: 'center' }
 	];
 
 	/** The editing stories' strips — one editor column, always data-col 0. */
@@ -865,6 +876,33 @@ its writes never // leak into another story's seed. The edited column is always 
 />
 
 <Story
+	name="EnumArrowPick"
+	args={{ ...storyArgs(editDriver(), one('status', 'Statut', '180px')) }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The keyboard-only flow: the highlight starts on the stored value's
+		// option, so open + Enter re-commits it (never wipes); the arrow keys
+		// move the highlight and it carries the commit.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.dblClick(cell);
+		await userEvent.keyboard('{Enter}');
+		await sleep(100);
+		let row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.status).toBe('review'); // Bilan pilote — the stored value kept
+		// Reopen, navigate two options down (the highlight wraps past the
+		// last declared value), and Enter registers the highlighted one.
+		await userEvent.dblClick(cell);
+		await userEvent.keyboard('{ArrowDown}');
+		await userEvent.keyboard('{ArrowDown}');
+		await userEvent.keyboard('{Enter}');
+		await sleep(100);
+		expect(cell.textContent).toContain('Besoins identifiés');
+		row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.status).toBe('needs');
+	}}
+/>
+
+<Story
 	name="IntegerEdit"
 	args={{
 		...storyArgs(editDriver(), one('probability', 'Probabilité', '150px', { align: 'right' }))
@@ -920,14 +958,43 @@ its writes never // leak into another story's seed. The edited column is always 
 	}}
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
-		// Double-click opens MoneyInput — currency chip + amount.
+		// Double-click opens MoneyInput — currency chip + amount. The amount
+		// input takes the focus with the stored amount selected, ready for
+		// replacement.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
 		const amount = cell.querySelector<HTMLInputElement>('input.money-amount')!;
+		expect(document.activeElement).toBe(amount);
 		expect(amount.value).not.toBe('');
+		expect(amount.selectionStart).toBe(0);
+		expect(amount.selectionEnd).toBe(amount.value.length);
 		// Replace the amount; the currency stays USD.
 		await userEvent.clear(amount);
 		await userEvent.type(amount, '51000');
+		await userEvent.keyboard('{Enter}');
+		await sleep(100);
+		const row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.value).toEqual({ value: '51000', currency: 'USD' });
+	}}
+/>
+
+<Story
+	name="MoneyTypeReplace"
+	args={{
+		...storyArgs(editDriver(), one('value', 'CA prévisionnel', '220px', { align: 'right' }))
+	}}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The spreadsheet's type-to-replace: the first digit opens the editor
+		// with that digit as the amount — the stored value is gone, the rest
+		// of the typing lands in the focused input.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		await userEvent.keyboard('51000');
+		const amount = cell.querySelector<HTMLInputElement>('input.money-amount')!;
+		expect(document.activeElement).toBe(amount);
+		// The display groups through MoneyInput's own formatting.
+		expect(amount.value).toBe("51'000");
 		await userEvent.keyboard('{Enter}');
 		await sleep(100);
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
@@ -993,6 +1060,37 @@ its writes never // leak into another story's seed. The edited column is always 
 		await sleep(100);
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(row.sprint).toEqual({ start: '2027-02-02', end: '2027-02-28' });
+	}}
+/>
+
+<Story
+	name="PeriodTabHops"
+	args={{ ...storyArgs(editDriver(), one('sprint', 'Sprint', '260px')) }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// Tab inside the pair hops between the bounds — the range is one
+		// atomic value, so a Tab from the Start bound must not commit a
+		// half-typed edit (the cell would close and the selection would land
+		// on the next column). From the End bound — or with Enter — it
+		// commits.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.dblClick(cell);
+		const inputs = [...cell.querySelectorAll<HTMLInputElement>('input.dtp-seg')];
+		expect(document.activeElement).toBe(inputs[0]);
+		// Tab from the Start bound lands on the End bound's first segment —
+		// no commit, the editor stays open.
+		await userEvent.keyboard('{Tab}');
+		expect(document.activeElement).toBe(inputs[3]);
+		// Shift+Tab walks back to the Start bound.
+		await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+		expect(document.activeElement).toBe(inputs[0]);
+		// Start → End again, then Enter commits the stored range unchanged.
+		await userEvent.keyboard('{Tab}');
+		expect(document.activeElement).toBe(inputs[3]);
+		await userEvent.keyboard('{Enter}');
+		await sleep(100);
+		const row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.sprint).toEqual({ start: '2026-12-01', end: '2026-12-21' });
 	}}
 />
 
@@ -1078,9 +1176,11 @@ its writes never // leak into another story's seed. The edited column is always 
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
 		// Double-click opens the ReferencePicker — it hydrates the stored
-		// record's label through the driver.
+		// record's label through the driver. The chip row takes the focus:
+		// Enter opens the search, ✕ clears.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
+		expect(document.activeElement).toBe(cell.querySelector('.ref-rec'));
 		// The picker hydrates the stored record — its chip shows first; the
 		// ✕ affordance starts the edit and reveals the search input.
 		await userEvent.click(cell.querySelector('button.ref-clear')!);
@@ -1090,6 +1190,36 @@ its writes never // leak into another story's seed. The edited column is always 
 		await userEvent.type(input, 'Nina');
 		await sleep(500); // the search debounces 220ms
 		await userEvent.keyboard('{Enter}'); // pick the record
+		await sleep(100);
+		await userEvent.keyboard('{Enter}'); // commit the cell
+		await sleep(100);
+		const row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.owner).toBe('crm.GridContact.2');
+	}}
+/>
+
+<Story
+	name="ReferenceTypeSearch"
+	args={{ ...storyArgs(editDriver(), one('owner', 'Responsable', '220px')) }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The spreadsheet's type-to-replace for a reference: the first char
+		// opens the editor straight into the record search — the query is the
+		// typed char, the menu is open, and the stored token stays in the
+		// binding until a pick replaces it.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		await userEvent.keyboard('nina');
+		const input = cell.querySelector<HTMLInputElement>('input.ref-input')!;
+		expect(document.activeElement).toBe(input);
+		expect(input.value).toBe('nina');
+		// The record menu portals to document.body — visible outside the
+		// grid's cell box and scroll container (the two-rows clip). The
+		// placement is one rAF out; wait for it.
+		const menu = within(document.body).getByRole('listbox');
+		await waitFor(() => expect(menu).toBeVisible());
+		await sleep(500); // the search debounces 220ms
+		await userEvent.keyboard('{Enter}'); // pick the highlighted record
 		await sleep(100);
 		await userEvent.keyboard('{Enter}'); // commit the cell
 		await sleep(100);
@@ -1137,8 +1267,61 @@ its writes never // leak into another story's seed. The edited column is always 
 		await sleep(100);
 		const after = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(after.won).toBe(false);
+		// The keyboard path: a press on the cell (not the 18px toggle) — the
+		// grid's cellMouseDown selects the cell and puts the keyboard focus
+		// there. Enter flips (the new key), Space flips back (the historical
+		// one) — the two keys are interchangeable. Each flip is one PATCH.
+		cell.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		expect(document.activeElement).toBe(cell);
+		await userEvent.keyboard('{Enter}');
+		await sleep(150);
+		expect(cell.querySelector('button.cell-bool')!.getAttribute('aria-pressed')).toBe('true');
+		const entered = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(entered.won).toBe(true);
+		await userEvent.keyboard(' ');
+		await sleep(150);
+		expect(cell.querySelector('button.cell-bool')!.getAttribute('aria-pressed')).toBe('false');
+		const spaced = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(spaced.won).toBe(false);
 	}}
 />
+
+<Story
+	name="FrozenScrollReturn"
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const scroller = canvasElement.querySelector('.grid-scroll') as HTMLElement;
+		// Scroll hard right, then press on the last column's cell — the view
+		// shows the frozen stack plus the tail columns.
+		scroller.scrollLeft = scroller.scrollWidth;
+		const cell = canvasElement.querySelector('[data-row="2"][data-col="5"]')!;
+		cell.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		expect(document.activeElement).toBe(cell);
+		// Walk left to the first column after the frozen one — the cell that
+		// used to stay hidden behind the frozen stack for good (the browser's
+		// focus scroll only knows the scroll box, not the sticky overlay).
+		for (let i = 0; i < 6; i++) {
+			const current = document.activeElement as HTMLElement | null;
+			if (Number(current?.getAttribute('data-col') ?? '0') <= 1) break;
+			await userEvent.keyboard('{ArrowLeft}');
+			await sleep(20);
+		}
+		const focused = document.activeElement as HTMLElement;
+		expect(focused.getAttribute('data-col')).toBe('1');
+		// The cell sits clear of the frozen stack: its left edge at or after
+		// the frozen column's right edge.
+		const frozenRight = canvasElement
+			.querySelector('.g-cell.frozen-last')!
+			.getBoundingClientRect().right;
+		expect(focused.getBoundingClientRect().left).toBeGreaterThanOrEqual(frozenRight - 1);
+	}}
+>
+	{#snippet template()}
+		<div style="width: 900px;">
+			<Grid {...storyArgs(editDriver(), frozenStrip)} frozen={1} />
+		</div>
+	{/snippet}
+</Story>
 
 <Story
 	name="EditError422"
@@ -1444,9 +1627,9 @@ its writes never // leak into another story's seed. The edited column is always 
 		// A commit into a non-required cell stages the draft and holds: one
 		// heads-up toast, the required cell carries the inline hint, and no
 		// create call goes out. The money column commits with Enter — no
-		// portalled picker to drive. MoneyInput does not auto-focus its
-		// amount input on open, so the play targets the input directly (the
-		// MoneyEdit story's pattern).
+		// portalled picker to drive. The editor hands the focus to the amount
+		// input on open; the play targets it directly (the MoneyEdit story's
+		// pattern).
 		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.click(newCell(canvasElement, 2));
 		await userEvent.keyboard('1');
@@ -1537,8 +1720,8 @@ its writes never // leak into another story's seed. The edited column is always 
 		const canvas = within(canvasElement);
 		// Esc is the row-level cancel for the staged values: the draft and
 		// the inline hints drop, the prompt returns, and no create went out.
-		// MoneyInput does not auto-focus its amount input on open, so the
-		// play targets the input directly (the MoneyEdit story's pattern).
+		// The editor hands the focus to the amount input on open; the play
+		// targets it directly (the MoneyEdit story's pattern).
 		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.click(newCell(canvasElement, 2));
 		await userEvent.keyboard('1');

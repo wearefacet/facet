@@ -5,11 +5,12 @@
 	The enum editor — a filter-as-you-type listbox over the field's declared
 	values (the design mock's combobox). The stored value stays visible as a
 	chip beside the filter input, and its option carries the check mark and
-	the opening highlight. Typing narrows by key or label; ArrowDown /
-	ArrowUp move the highlight, Enter picks it. An empty draft keeps the
-	stored value (open + Enter never wipes); the chip's ✕ is the clear.
-	Tab picks and moves right, Escape cancels. Options reuse the cell's chip
-	rendering: declared colour as tint + dot, label in the theme ink.
+	the opening highlight. Typing narrows by key or label; the arrow keys
+	move the highlight and it carries the commit — Enter picks the
+	highlighted option, so open + Enter re-commits the stored value and
+	open + arrows + Enter registers the navigated one. Tab picks and moves
+	right, Escape cancels. Options reuse the cell's chip rendering: declared
+	colour as tint + dot, label in the theme ink.
 
 	The listbox portals to the document body (`portalFloater`) — a bottom-row
 	cell must never clip the list against the grid's scroll box, and the
@@ -96,10 +97,16 @@
 
 	function commitActiveOrClear(move: CommitMove): void {
 		if (draft.trim() === '') {
-			// An empty draft keeps the stored value — open + Enter never wipes.
-			// Without a stored value it commits the clear (a no-op close).
-			if (currentKey) pick(currentKey, move);
-			else {
+			// The highlight carries the choice: it starts on the stored value's
+			// option, so open + Enter re-commits it (never wipes), and the
+			// arrow keys move the commit target to the picked option. A stored
+			// value missing from the declared set (data drift) keeps itself —
+			// the highlight would only be a guess. Without a stored value the
+			// clear commits (a no-op close).
+			if (currentKey) {
+				const declared = (field.values ?? []).some((e) => e.key === currentKey);
+				pick(declared ? (options[active]?.key ?? currentKey) : currentKey, move);
+			} else {
 				ondraft?.(null, true);
 				oncommit(null, move);
 			}

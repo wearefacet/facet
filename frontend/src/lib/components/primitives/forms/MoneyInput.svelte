@@ -35,6 +35,7 @@
 	} from '$lib/components/primitives/data/currencyStore.svelte.js';
 	import { canonicalTicker, DEFAULT_CURRENCY } from '$lib/components/primitives/data/currencies.js';
 	import { DECIMAL_RE, SEP, caretAfterFormat, formatAmount } from './moneyFormat.js';
+	import { portalFloater } from '$lib/grid/floatPlacement.js';
 	import { SvelteSet } from 'svelte/reactivity';
 
 	let {
@@ -46,7 +47,8 @@
 		preferredCurrency,
 		idScope,
 		value = $bindable(''),
-		onchange
+		onchange,
+		portalMenu = false
 	}: {
 		label?: string;
 		placeholder?: string;
@@ -63,6 +65,14 @@
 		idScope?: string;
 		/** Canonical money object `{ value, currency }`, or `''` when cleared. */
 		value?: { value: string; currency: string } | string;
+		/**
+		 * Portal the currency menu to the document body with a one-shot
+		 * viewport placement (`grid/floatPlacement.ts`) — for embedding
+		 * surfaces that scroll and clip (the grid's cell editor: the cell box
+		 * and the scroll container would cut the menu to a sliver). Default
+		 * false: the menu stays in-flow everywhere else.
+		 */
+		portalMenu?: boolean;
 		/**
 		 * Reports every committed value. A parent that owns the storage writes it
 		 * here instead of binding — the `Input` contract (see workflow.md → Child
@@ -117,6 +127,9 @@
 	let rootEl = $state<HTMLElement | null>(null);
 	let inputEl = $state<HTMLInputElement | null>(null);
 	let filterEl = $state<HTMLInputElement | null>(null);
+	/** The currency menu — tracked so a click inside the portalled node does
+	 *  not read as an outside click. */
+	let menuEl: HTMLElement | null = $state(null);
 
 	// Plain-`let` shadow of the last composite value this component emitted to
 	// the parent. Plain `let`s do not subscribe on read and do not trigger on
@@ -449,8 +462,30 @@
 
 	function onDocClick(e: MouseEvent): void {
 		if (!menuOpen) return;
-		if (rootEl && e.composedPath().includes(rootEl)) return;
+		const path = e.composedPath();
+		if (rootEl && path.includes(rootEl)) return;
+		// The portalled menu lives outside `rootEl` — its own clicks must not
+		// close it (a menu-option click and the filter input both land here).
+		if (menuEl && path.includes(menuEl)) return;
 		closeMenu();
+	}
+
+	/** The menu's action — the portal when `portalMenu` is set, a no-op
+	 *  otherwise (the in-flow menu keeps its natural CSS). The menu mounts
+	 *  only while open, so the placement runs once at creation; the destroy
+	 *  on unmount removes the portalled node. */
+	function menuAction(node: HTMLElement) {
+		if (!portalMenu) {
+			return {
+				update() {},
+				destroy() {}
+			};
+		}
+		const portalled = portalFloater(node, { anchor: rootEl, active: true });
+		return {
+			update() {},
+			destroy: portalled.destroy
+		};
 	}
 
 	// When the menu opens via the currency button, focus the dropdown filter
@@ -528,6 +563,8 @@
 						class="money-menu"
 						role="listbox"
 						aria-label={m.doc_money_currency_aria()}
+						bind:this={menuEl}
+						use:menuAction
 					>
 						<div class="money-menu-search">
 							<input

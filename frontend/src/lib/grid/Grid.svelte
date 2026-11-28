@@ -1337,6 +1337,29 @@
 		return true;
 	}
 
+	/** Keep the focused cell clear of the frozen stack. The sticky columns
+	 *  overlay whatever scrolls under them, and a cell that stays inside the
+	 *  scroll box's rectangle never triggers the browser's own focus scroll —
+	 *  the reported trap: moving back to the first column after the frozen
+	 *  ones left it hidden behind them for good. Scrolls the box so the cell
+	 *  sits just right of the frozen boundary, or inside its right edge. */
+	function ensureCellVisible(r: number, c: number): void {
+		const el = scrollEl;
+		if (!el) return;
+		const cell = el.querySelector<HTMLElement>(`[data-row="${r}"][data-col="${c}"]`);
+		if (!cell) return;
+		const cr = cell.getBoundingClientRect();
+		const sr = el.getBoundingClientRect();
+		// The frozen stack's right edge — any row carries it at the same
+		// viewport offset (the header included).
+		const frozenLast = el.querySelector<HTMLElement>('.g-cell.frozen-last');
+		const boundary = frozenLast ? frozenLast.getBoundingClientRect().right : sr.left;
+		let next = el.scrollLeft;
+		if (cr.right > sr.right) next += cr.right - sr.right;
+		else if (cr.left < boundary) next -= boundary - cr.left;
+		if (next !== el.scrollLeft) el.scrollLeft = next;
+	}
+
 	/** A keyboard move carries the DOM focus to the new focus cell — the
 	 *  selection ring and the focused element never disagree, and the view
 	 *  follows the move. A virtualized row scrolls into view first; a gone
@@ -1351,6 +1374,7 @@
 			return;
 		}
 		ensureRowVisible(r);
+		ensureCellVisible(r, f.col);
 		if (!refocusCell(r, f.col)) {
 			void tick().then(() => {
 				if (!refocusCell(r, f.col)) gridEl?.focus();
@@ -1614,10 +1638,22 @@
 				navEnd();
 				break;
 			case 'Enter':
-				// Editing takes Enter over on a writable cell; elsewhere it
-				// keeps opening the row like the table's Enter does. The draft
-				// row's writable cells take the editor from the create grant.
+				// A writable boolean flips in place — Enter and Space both toggle
+				// it (booleans have no edit mode). Elsewhere Enter edits a
+				// writable cell (the spreadsheet norm), or keeps opening the row
+				// like the table's Enter does. The draft row's writable cells
+				// take the editor from the create grant.
 				if (
+					focus &&
+					focusRowId !== null &&
+					focusCol &&
+					focusRowItem &&
+					cellWritable(focusRowItem, focusCol) &&
+					fieldFor(focusCol)?.type === 'boolean'
+				) {
+					e.preventDefault();
+					flipBoolean(focusRowId, focus.col);
+				} else if (
 					focus &&
 					((focusRowId === null &&
 						focusCol &&
@@ -1640,8 +1676,9 @@
 				openEditor(null);
 				break;
 			case ' ':
-				// Space flips a writable boolean in place; elsewhere it opens
-				// the peek drawer (the object types' only affordance).
+				// Space flips a writable boolean too (Enter and Space both
+				// toggle); elsewhere it opens the peek drawer (the object
+				// types' only affordance).
 				if (
 					focus &&
 					focusRowId !== null &&
@@ -2436,10 +2473,18 @@
 		z-index: 2;
 	}
 
+	/* The frozen stack's drop shadow — layered hard-edge bands, not one
+	   blurred box-shadow: a blur fades at every cell's top and bottom
+	   corners, and the row-high bumps read as one seam per row. Zero-blur
+	   bands stay full cell height, so adjacent rows tile into one flat ramp
+	   (2px steps, 0.03 each, compounding toward the stack). */
 	.g-cell.frozen-last {
 		box-shadow:
 			inset -1px 0 0 var(--border-strong),
-			8px 0 10px -8px rgba(16, 24, 40, 0.35);
+			8px 0 0 rgba(16, 24, 40, 0.03),
+			6px 0 0 rgba(16, 24, 40, 0.03),
+			4px 0 0 rgba(16, 24, 40, 0.03),
+			2px 0 0 rgba(16, 24, 40, 0.03);
 	}
 
 	/* ── Gutter / checkbox ── */

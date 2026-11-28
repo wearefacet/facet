@@ -60,6 +60,20 @@
 	};
 
 	/**
+	 * Color surface: the fallback form renders a `color` field through
+	 * `ColorInput` — never the plain-text input, whose raw text used to
+	 * reach the PATCH and store `#RRGGBBAA` forms the display pipeline
+	 * could not serve.
+	 */
+	const colorFieldDef: DoctypeDef = {
+		doctype: 'Widget',
+		domain: 'crm',
+		fields: [{ key: 'tint', type: 'color', title: 'Tint' }],
+		children: [],
+		actions: []
+	};
+
+	/**
 	 * Definition mirroring the server-stamped field shapes of the system
 	 * doctypes (`core.Webhook.secret`/`account_id`, `app.App.client_id`): a
 	 * read-only field the backend rejects in input with a 422, and a
@@ -263,6 +277,37 @@
 			<DocumentForm
 				mode="create"
 				def={urlFieldDef}
+				view={{ kind: 'form', template: null }}
+				{driver}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!-- The fallback form's color field renders ColorInput (hex entry, live
+	swatch, honeycomb picker) — not the plain-text fallback input. A typed
+	shorthand normalizes before it can reach the PATCH. -->
+<Story
+	name="FallbackRendersColor"
+	play={async ({ canvasElement }) => {
+		await sleep(50);
+		const canvas = within(canvasElement);
+		// ColorInput renders: the hex textbox with its swatch button.
+		const input = canvas.getByPlaceholderText('#RRGGBB') as HTMLInputElement;
+		await expect(canvas.getByRole('button', { name: 'Pick color' })).toBeVisible();
+		// A typed three-digit shorthand expands — the value that reaches the
+		// bag is the normalized display form, not the raw text.
+		await userEvent.type(input, 'abc');
+		const swatch = canvasElement.querySelector('.color-swatch')!;
+		await expect(swatch.getAttribute('style')).toContain('rgb(170, 187, 204)');
+		await expect(input).toHaveValue('abc');
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;">
+			<DocumentForm
+				mode="create"
+				def={colorFieldDef}
 				view={{ kind: 'form', template: null }}
 				{driver}
 			/>

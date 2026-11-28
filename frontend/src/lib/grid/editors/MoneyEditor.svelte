@@ -8,14 +8,21 @@
 	so an open menu or a currency typeahead never turns Enter into a commit.
 	The emitted `{ value, currency }` passes through untouched; `''` commits
 	the clear.
+
+	The mount hand-over follows the spreadsheet norm: the amount input takes
+	the focus (without it the grid's keydown keeps every following keystroke);
+	a seed char enters through the input's own handler — MoneyInput decides
+	amount entry vs currency typeahead — and no seed selects the stored
+	amount, ready for replacement.
 -->
 
 <script lang="ts">
 	import type { CellEditorProps, CommitMove } from './types.js';
 	import MoneyInput from '$lib/components/primitives/forms/MoneyInput.svelte';
+	import { tick } from 'svelte';
 	import { DECIMAL_RE, SEP } from '$lib/components/primitives/forms/moneyFormat.js';
 
-	let { field, value, label, ondraft, oncommit, oncancel }: CellEditorProps = $props();
+	let { field, value, seed = null, label, ondraft, oncommit, oncancel }: CellEditorProps = $props();
 
 	type MoneyValue = { value: string; currency: string } | '';
 
@@ -32,6 +39,34 @@
 	);
 
 	const ariaLabel = $derived(label ?? field.title ?? field.key);
+
+	let rootEl = $state<HTMLElement | null>(null);
+
+	// Mount hand-over — deferred one tick: the parent's effects run before
+	// MoneyInput's own mount pass, so an immediate hand-over would select an
+	// input that does not hold the stored amount yet (the value lands after
+	// and resets the caret). After the tick the currency is seeded and the
+	// amount is displayed, so the seed routes through with the right
+	// currency and `select()` covers the real text.
+	let armed = false;
+	$effect(() => {
+		if (armed || !rootEl) return;
+		armed = true;
+		void tick().then(() => {
+			const input = rootEl?.querySelector<HTMLInputElement>('.money-amount');
+			if (!input) return;
+			input.focus();
+			if (seed == null) {
+				input.select();
+				return;
+			}
+			// The seed enters as a real input event so MoneyInput's own rules
+			// apply: a digit / `.` / `-` becomes the amount (type-to-replace),
+			// any other char engages the currency typeahead with its menu.
+			input.value = seed;
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+		});
+	});
 
 	function publish(): void {
 		if (draft === '') {
@@ -80,8 +115,8 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="money-editor" aria-label={ariaLabel} onkeydown={handleKeydown}>
-	<MoneyInput bind:value={draft} preferredCurrency={field.currency} />
+<div class="money-editor" bind:this={rootEl} aria-label={ariaLabel} onkeydown={handleKeydown}>
+	<MoneyInput bind:value={draft} preferredCurrency={field.currency} portalMenu />
 </div>
 
 <style>

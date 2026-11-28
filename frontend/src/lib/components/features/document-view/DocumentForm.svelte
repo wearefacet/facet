@@ -18,6 +18,7 @@
 	import DatetimePicker from '$lib/components/primitives/forms/DatetimePicker.svelte';
 	import PeriodPicker from '$lib/components/primitives/forms/PeriodPicker.svelte';
 	import MoneyInput from '$lib/components/primitives/forms/MoneyInput.svelte';
+	import ColorInput from '$lib/components/primitives/forms/ColorInput.svelte';
 	import StructuredInput from '$lib/components/primitives/forms/StructuredInput.svelte';
 	import AlertBanner from '$lib/components/primitives/content/AlertBanner.svelte';
 	import DoctypeHeader from '$lib/components/primitives/content/DoctypeHeader.svelte';
@@ -836,6 +837,20 @@
 								preferredCurrency={field.currency}
 								error={fieldError(field.key)}
 								bind:value={values[field.key] as MoneyValue | ''}
+							/>
+						{:else if field.type === 'color'}
+							<!-- ColorInput owns the value through `onchange` (the Input
+							     contract): the bag entry is undefined for an unset
+							     field, and a bind would fall into the bindable's
+							     default — a fake color displayed for an empty one. A
+							     raw text input here is how `#BBB` / `rgba(...)` used
+							     to reach the PATCH and store 8-digit forms the
+							     display pipeline cannot serve. -->
+							<ColorInput
+								label={field.title ?? humanize(field.key)}
+								placeholder="#RRGGBB"
+								value={(values[field.key] as string) ?? ''}
+								onchange={(next) => (values[field.key] = next)}
 							/>
 						{:else if field.type === 'reference' && field.collection}
 							<!-- Collection reference — stores a JSON array of qualified ids,

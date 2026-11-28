@@ -3,7 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, userEvent, within } from 'storybook/test';
+	import { expect, userEvent, waitFor, within } from 'storybook/test';
 	import * as m from '$lib/paraglide/messages';
 	import ColorInput from './ColorInput.svelte';
 
@@ -72,5 +72,53 @@
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 		await expect(canvas.getByRole('textbox')).toBeDisabled();
+	}}
+/>
+
+<Story
+	name="StoredAlphaForm"
+	args={{ label: 'Legacy tint', value: '#bbbbbbff' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The backend stores lowercase `#RRGGBBAA` (`Util::Color`); the editor
+		// displays the collapsed uppercase form and commits that back.
+		const input = canvas.getByRole('textbox') as HTMLInputElement;
+		await expect(input).toHaveValue('#BBBBBB');
+		// The popover's paste field takes the wider hex grammar too — an
+		// eight-digit paste collapses, a three-digit shorthand expands.
+		await userEvent.click(input);
+		const dialog = within(document.body).getByRole('dialog');
+		const paste = dialog.querySelector('input')!;
+		const swatch = canvasElement.querySelector('.color-swatch')!;
+		// The paste field arrives pre-filled with the current hex — a paste
+		// replaces it.
+		await userEvent.clear(paste);
+		await userEvent.type(paste, '010101ff');
+		await expect(swatch.getAttribute('style')).toContain('rgb(1, 1, 1)');
+		await userEvent.clear(paste);
+		await userEvent.type(paste, 'abc');
+		await expect(swatch.getAttribute('style')).toContain('rgb(170, 187, 204)');
+		// Escape closes; the trigger shows the normalized committed form.
+		await userEvent.keyboard('{Escape}');
+		await expect(input).toHaveValue('#AABBCC');
+	}}
+/>
+
+<Story
+	name="PickReturnsFocus"
+	args={{ label: 'Accent', value: '#5B8DEF' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox') as HTMLInputElement;
+		await userEvent.click(input);
+		const dialog = within(document.body).getByRole('dialog');
+		// Pick a honeycomb cell — the popover closes and the focus returns to
+		// the trigger input, so the keyboard flow survives (in the grid the
+		// next Enter commits instead of being swallowed).
+		const cell = within(dialog).getAllByRole('button')[0]!;
+		const hex = cell.getAttribute('aria-label')!;
+		await userEvent.click(cell);
+		await waitFor(() => expect(document.activeElement).toBe(input));
+		await expect(input).toHaveValue(hex);
 	}}
 />
