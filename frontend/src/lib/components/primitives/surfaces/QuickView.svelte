@@ -96,7 +96,10 @@
 		transition:
 			opacity 0.15s ease,
 			visibility 0s 0.15s;
-		z-index: 2;
+		/* Above every surface-internal sticky layer (Grid header/frozen cells
+		   sit at 2–5) so the scrim dims the whole host area. Stays below the
+		   in-surface popup tiers (30/50) and the app dialog tiers (60+). */
+		z-index: 10;
 	}
 
 	.scrim.on {
@@ -129,7 +132,8 @@
 			visibility 0s 0.18s;
 		display: flex;
 		flex-direction: column;
-		z-index: 3;
+		/* One step above the scrim — see the scrim rule. */
+		z-index: 11;
 	}
 
 	.drawer.on {
