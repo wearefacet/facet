@@ -15,12 +15,6 @@ import type { FieldType } from '$lib/doctype/types.js';
 /** Supported presentation layouts for a doctype listing. */
 export type CollectionSurface = 'table' | 'calendar' | 'kanban' | 'grid';
 
-/** Per-column aggregate shown in the grid's Σ row. `sum`/`avg`/`min`/`max`
- *  need an aggregate-able field type (`integer`, `duration`, `money` — the
- *  backend's `List::Aggregate.AGGREGATE_FIELD_TYPES`); `count` runs
- *  field-free on any column. The table surface ignores the flag. */
-export type GridColumnSummary = 'count' | 'sum' | 'avg' | 'min' | 'max';
-
 /** A single column declaration in a table-surface view config. */
 export interface CollectionViewColumn {
 	/** Content field key this column reads from (e.g. "name", "amount"). */
@@ -36,8 +30,6 @@ export interface CollectionViewColumn {
 	 * `false`, and `true` on a non-writable field fails the view gate.
 	 */
 	editable?: boolean;
-	/** Grid-only: the Σ-row aggregate for this column. Absent = no summary. */
-	summary?: GridColumnSummary;
 }
 
 /** Surface-specific configuration. Currently `table`, `calendar`, `kanban`,

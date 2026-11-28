@@ -41,17 +41,22 @@
 		await sleep(50);
 		const canvas = within(canvasElement);
 		await expect(canvas.getByRole('heading', { name: 'No views yet' })).toBeVisible();
-		// Three selectable surfaces (the grid surface is not offered — it
-		// does not exist yet).
+		// Four selectable surfaces — one card per surface.
 		await expect(canvas.getByRole('button', { name: /Table/ })).toBeVisible();
 		await expect(canvas.getByRole('button', { name: /Kanban/ })).toBeVisible();
 		await expect(canvas.getByRole('button', { name: /Calendar/ })).toBeVisible();
+		await expect(canvas.getByRole('button', { name: /Grid/ })).toBeVisible();
 
 		// Picking a card reports the surface to the host.
 		await fireEvent.click(canvas.getByRole('button', { name: /Kanban/ }));
 		await sleep(20);
 		expect(created.length).toBe(1);
 		expect(created[0]).toBe('kanban');
+		// The grid card reports the grid surface.
+		await fireEvent.click(canvas.getByRole('button', { name: /Grid/ }));
+		await sleep(20);
+		expect(created.length).toBe(2);
+		expect(created[1]).toBe('grid');
 	}}
 >
 	{#snippet template()}

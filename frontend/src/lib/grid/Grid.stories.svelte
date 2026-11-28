@@ -244,11 +244,8 @@
 		{
 			key: 'value',
 			label: 'CA prévisionnel',
-			// Wide enough for the Σ row's two-currency bag
-			// ("Sum EUR 113,000 · USD 368,500") to read in one line.
 			width: '260px',
 			align: 'right',
-			summary: 'sum',
 			sortable: true
 		},
 		{
@@ -256,10 +253,9 @@
 			label: 'Probabilité',
 			width: '120px',
 			align: 'right',
-			summary: 'avg',
 			sortable: true
 		},
-		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right', summary: 'sum' },
+		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right' },
 		{ key: 'close_date', label: 'Clôture prévue', width: '140px', sortable: true },
 		{ key: 'won', label: 'Gagné', width: '96px', align: 'center', editable: false }
 	];
@@ -283,7 +279,7 @@
 		{ key: 'tint', label: 'Couleur', width: '130px' },
 		{ key: 'notes', label: 'Notes', width: '240px' },
 		{ key: 'site', label: 'Site', width: '200px' },
-		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right', summary: 'sum' },
+		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right' },
 		{ key: 'won', label: 'Gagné', width: '96px', align: 'center' }
 	];
 
@@ -376,14 +372,9 @@
 		return { ...storyArgs({ driver: bundle.driver, ds }, newColumns), allowCreate: true };
 	}
 
-	/** The draft row's cells — the staged create line above the buffer. */
+	/** The draft row's cells — the ghost create line above the buffer. */
 	function newCell(canvasElement: HTMLElement, c: number): HTMLElement {
 		return canvasElement.querySelector('[data-row="-1"]' + `[data-col="${c}"]`)!;
-	}
-
-	/** The sticky create bar's button — the draft row's trigger. */
-	function createBar(canvasElement: HTMLElement): HTMLElement {
-		return canvasElement.querySelector('.create-bar-btn')!;
 	}
 
 	/** The store's document count — the create's observable outcome. */
@@ -429,12 +420,12 @@
 		return res.data as Record<string, unknown>;
 	}
 
-	/** Wait long enough for the page fetch + Σ aggregates to settle. */
+	/** Wait long enough for the page fetch to settle. */
 	const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 	/** A body row's gutter cell — the row's commit-status indicator. */
 	function gutterOf(canvasElement: HTMLElement, r: number): HTMLElement {
-		const rows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-foot):not(.g-new)');
+		const rows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)');
 		return rows[r].querySelector('.gutter')!;
 	}
 
@@ -499,8 +490,8 @@
 
 <!--
 	The grid listing surface: one row per document, one column per field.
-	Each story mirrors one slice of the design mock (the Σ row, the range
-	selection, the frozen columns, the copy path).
+	Each story mirrors one slice of the design mock (the range selection,
+	the frozen columns, the copy path).
 -->
 
 <Story
@@ -509,20 +500,9 @@
 	play={async ({ canvasElement }) => {
 		await sleep(400);
 		const canvas = within(canvasElement);
-		// Eight data rows render (header + foot excluded by the data-row attrs).
+		// Eight data rows render (the header excluded by the data-row attrs).
 		const cells = canvasElement.querySelectorAll('[role="gridcell"][data-row]');
 		expect(cells.length).toBe(56); // 8 rows × 7 columns
-		// The Σ row aggregates the loaded rows client-side (the selection's
-		// scope when one exists). The value column mixes currencies, so its
-		// sum renders as the per-currency bag: EUR 45,000 + 68,000, USD for
-		// the rest. The probability avg rounds to one decimal; the weighted
-		// column is a `data` field seeded with plain numbers, so its sum is
-		// bare.
-		const foot = canvasElement.querySelector('.g-foot')!;
-		expect(foot.textContent).toContain('EUR 113,000');
-		expect(foot.textContent).toContain('USD 383,500');
-		expect(foot.textContent).toContain('41.9');
-		expect(foot.textContent).toContain('194,900');
 		// The fx badge marks the computed column.
 		const headers = [...canvasElement.querySelectorAll('[role="columnheader"]')];
 		expect(
@@ -550,7 +530,7 @@
 		// sub-pixel slack: getComputedStyle reports used track sizes, and
 		// Chromium's LayoutUnit snapping renders 48px as 47.998px on some
 		// device scales — exact strings would flake per environment.
-		const row = canvasElement.querySelector('.g-row:not(.g-head):not(.g-foot)')!;
+		const row = canvasElement.querySelector('.g-row:not(.g-head)')!;
 		const tracks = getComputedStyle(row)
 			.gridTemplateColumns.split(' ')
 			.map((t) => Number.parseFloat(t));
@@ -694,9 +674,8 @@
 	}}
 	play={async ({ canvasElement }) => {
 		await sleep(400);
-		// No rows and no Σ row — the empty message renders instead.
+		// No rows — the empty message renders instead.
 		expect(canvasElement.querySelectorAll('[role="gridcell"][data-row]').length).toBe(0);
-		expect(canvasElement.querySelector('.g-foot')).toBeNull();
 		expect(canvasElement.textContent).toContain('No records');
 	}}
 />
@@ -1335,28 +1314,29 @@ its writes never // leak into another story's seed. The edited column is always 
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
 		const canvas = within(canvasElement);
-		// The bar is the create affordance; the draft row does not exist yet.
-		expect(canvasElement.querySelector('.g-new')).toBeNull();
-		await userEvent.click(createBar(canvasElement));
-		// The draft row stages above the buffer with the prompt on the first
-		// writable column.
+		// The ghost create row is always present, dormant (no prompt yet).
+		expect(canvasElement.querySelector('.g-new')).toBeTruthy();
+		// A click on the ghost row stages the draft with the prompt on the
+		// first writable column.
+		await userEvent.click(newCell(canvasElement, 0));
 		const prompt = canvas.getByText(/New GridDeal — type to create/);
 		expect(prompt).toBeTruthy();
-		// Click the draft title cell and type — the editor opens with the
-		// seed char (the grid's type-to-replace), Enter commits.
-		await userEvent.click(newCell(canvasElement, 0));
+		// Type — the editor opens with the seed char (the grid's
+		// type-to-replace), Enter commits.
 		await userEvent.keyboard('Deal nouvelle ligne');
 		await userEvent.keyboard('{Enter}');
 		await sleep(200);
-		// The row landed in the store — under the bar, at the top of the
-		// buffer (R3: no refetch, so the view sort cannot move it away).
+		// The row landed in the store — under the ghost row, at the top of
+		// the buffer (R3: no refetch, so the view sort cannot move it away).
 		expect(await rowCount(args.datasource)).toBe(9);
-		const bodyRows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-foot):not(.g-new)');
+		const bodyRows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)');
 		expect(bodyRows).toHaveLength(9);
 		expect(bodyRows[0].textContent).toContain('Deal nouvelle ligne');
-		// The draft row closed; the bar is back for the next row.
-		expect(canvasElement.querySelector('.g-new')).toBeNull();
-		expect(createBar(canvasElement)).toBeTruthy();
+		// The draft closed; the ghost row is back, dormant for the next row.
+		const ghost = canvasElement.querySelector('.g-new')!;
+		expect(ghost.className).not.toContain('g-new-pending');
+		expect(ghost.className).not.toContain('g-new-creating');
+		expect(canvas.queryByText(/New GridDeal — type to create/)).toBeNull();
 	}}
 />
 
@@ -1373,7 +1353,7 @@ its writes never // leak into another story's seed. The edited column is always 
 		// portalled picker to drive. MoneyInput does not auto-focus its
 		// amount input on open, so the play targets the input directly (the
 		// MoneyEdit story's pattern).
-		await userEvent.click(createBar(canvasElement));
+		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.click(newCell(canvasElement, 2));
 		await userEvent.keyboard('1');
 		const amountInput = newCell(canvasElement, 2).querySelector<HTMLInputElement>(
@@ -1391,7 +1371,8 @@ its writes never // leak into another story's seed. The edited column is always 
 		// The staged line reads red — the document does not exist yet.
 		expect(canvasElement.querySelector('.g-new')!.className).toContain('g-new-pending');
 		// Naming the required field fires the create — the row lands at the
-		// top of the buffer with both staged values, and the bar returns.
+		// top of the buffer with both staged values, and the ghost row
+		// returns to its dormant state.
 		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.keyboard('Deal nommée');
 		await userEvent.keyboard('{Enter}');
@@ -1400,10 +1381,11 @@ its writes never // leak into another story's seed. The edited column is always 
 		const created = await stored(args.datasource, await createdId(args.datasource, 'Deal nommée'));
 		expect(created.title).toBe('Deal nommée');
 		expect(created.value).toEqual({ value: '1250.5', currency: 'USD' });
-		const bodyRows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-foot):not(.g-new)');
+		const bodyRows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)');
 		expect(bodyRows).toHaveLength(9);
 		expect(bodyRows[0].textContent).toContain('Deal nommée');
-		expect(canvasElement.querySelector('.g-new')).toBeNull();
+		// The ghost row is back, dormant.
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-pending');
 	}}
 />
 
@@ -1417,7 +1399,7 @@ its writes never // leak into another story's seed. The edited column is always 
 		// the refusal as its tooltip, and the row count does not move. The
 		// tooltip text renders through the validation catalogue (the seam
 		// renderer), not the raw backend message.
-		await userEvent.click(createBar(canvasElement));
+		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.keyboard('Boom deal');
 		await userEvent.keyboard('{Enter}');
@@ -1448,10 +1430,8 @@ its writes never // leak into another story's seed. The edited column is always 
 		await userEvent.keyboard('{Enter}');
 		await sleep(200);
 		expect(await rowCount(args.datasource)).toBe(9);
-		expect(canvasElement.querySelector('.g-new')).toBeNull();
-		expect(
-			canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-foot):not(.g-new)')
-		).toHaveLength(9);
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-pending');
+		expect(canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)')).toHaveLength(9);
 	}}
 />
 
@@ -1463,9 +1443,9 @@ its writes never // leak into another story's seed. The edited column is always 
 		const canvas = within(canvasElement);
 		// Esc is the row-level cancel for the staged values: the draft and
 		// the inline hints drop, the prompt returns, and no create went out.
-		// MoneyInput does not auto-focus its amount input on open — target
-		// the input directly.
-		await userEvent.click(createBar(canvasElement));
+		// MoneyInput does not auto-focus its amount input on open, so the
+		// play targets the input directly (the MoneyEdit story's pattern).
+		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.click(newCell(canvasElement, 2));
 		await userEvent.keyboard('1');
 		const amountInput = newCell(canvasElement, 2).querySelector<HTMLInputElement>(
@@ -1574,13 +1554,13 @@ its writes never // leak into another story's seed. The edited column is always 
 	args={{ ...lagStoryArgs(800, 'boom') }}
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
-		// The create flies slow: activating the bar stages the draft row —
+		// The create flies slow: clicking the ghost row stages the draft —
 		// naming the required field fires the POST, and the `+` gutter
 		// carries the spinner while it flies, over the staged line's pending
 		// red. A refused create drops the spinner for the danger `+`; the
 		// draft stays under the error frame. The fix re-fires the create —
 		// slow again, then the row lands at the top and the line closes.
-		await userEvent.click(createBar(canvasElement));
+		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.keyboard('boom deal');
 		await userEvent.keyboard('{Enter}');
@@ -1616,8 +1596,8 @@ its writes never // leak into another story's seed. The edited column is always 
 		).toBeTruthy();
 		await sleep(900);
 		expect(await rowCount(args.datasource)).toBe(9);
-		// The landed row closed the draft line; the bar is back.
-		expect(canvasElement.querySelector('.g-new')).toBeNull();
-		expect(createBar(canvasElement)).toBeTruthy();
+		// The landed row closed the draft; the ghost row is back, dormant.
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-pending');
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-creating');
 	}}
 />

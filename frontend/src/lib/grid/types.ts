@@ -5,7 +5,6 @@ import type { DataSource } from '$lib/datasource/interface.js';
 import type { DataDriver } from '$lib/datasource/driver.js';
 import type { DoctypeDef } from '$lib/doctype/types.js';
 import type { ReferenceClickHandler } from '$lib/template-types.js';
-import type { GridColumnSummary } from '$lib/collectionView/types.js';
 import type { SortState, ToolbarActionsArgs } from '$lib/table/types.js';
 import type { Snippet } from 'svelte';
 
@@ -31,8 +30,6 @@ export interface GridColumn {
 	 * field-level gates (`read_only`/`write_only`/`data` types) still win.
 	 */
 	editable?: boolean;
-	/** Σ-row aggregate for this column. Absent = an empty Σ cell. */
-	summary?: GridColumnSummary;
 	/** Whether the header sorts on click (the host owns the sort state). */
 	sortable?: boolean;
 }

@@ -18,6 +18,7 @@ import {
 	validateDraft,
 	type CollectionViewDraft
 } from './config.js';
+import type { CollectionViewColumn } from './types.js';
 import { SYSTEM_TIMESTAMP_FIELD_DEFS } from '$lib/doctype/filters.js';
 import type { FieldDef } from '$lib/doctype/types.js';
 
@@ -601,50 +602,39 @@ describe('collectionView/config — editor config helpers', () => {
 				columns: [
 					{ key: 'title', label: 'Deal Title' },
 					// A writable field with an explicit opt-out keeps it.
-					{ key: 'value', label: 'Deal Value', editable: false, summary: 'sum' },
+					{ key: 'value', label: 'Deal Value', editable: false },
 					// `editable: true` on a writable field normalizes away —
 					// absent already reads editable.
 					{ key: 'notes', label: 'Notes', editable: true },
-					// A computed field never carries editability, and its
-					// count summary survives (count runs field-free).
-					{ key: 'payload', label: 'Weighted', editable: true, summary: 'count' }
+					// A computed field never carries editability, and a stale
+					// `summary` from an older view (the flag is gone from the
+					// type) always drops — the grid has no Σ row to render it.
+					// The cast simulates the pre-Σ stored config.
+					{
+						key: 'payload',
+						label: 'Weighted',
+						editable: true,
+						summary: 'count'
+					} as CollectionViewColumn
 				]
 			});
 			expect(buildConfig(draft)).toEqual({
 				columns: [
 					{ key: 'title', label: 'Deal Title' },
-					{ key: 'value', label: 'Deal Value', editable: false, summary: 'sum' },
+					{ key: 'value', label: 'Deal Value', editable: false },
 					{ key: 'notes', label: 'Notes' },
-					{ key: 'payload', label: 'Weighted', summary: 'count' }
+					{ key: 'payload', label: 'Weighted' }
 				],
 				grid: { filters: {} }
 			});
 		});
 
-		it('drops a field aggregate whose type the backend does not aggregate', () => {
+		it('keeps the system timestamp columns read-only', () => {
 			const draft = tableDraft({
 				surface: 'grid',
-				columns: [
-					{ key: 'value', summary: 'sum' },
-					{ key: 'title', summary: 'avg' },
-					{ key: 'payload', summary: 'max' }
-				]
+				columns: [{ key: 'updated_at', label: 'Updated At', editable: true }]
 			});
-			const columns = buildConfig(draft).columns ?? [];
-			// money keeps sum; string and data lose the aggregate.
-			expect(columns[0].summary).toBe('sum');
-			expect('summary' in columns[1]).toBe(false);
-			expect('summary' in columns[2]).toBe(false);
-		});
-
-		it('keeps the system timestamp columns read-only and count-able', () => {
-			const draft = tableDraft({
-				surface: 'grid',
-				columns: [{ key: 'updated_at', label: 'Updated At', editable: true, summary: 'count' }]
-			});
-			expect(buildConfig(draft).columns).toEqual([
-				{ key: 'updated_at', label: 'Updated At', summary: 'count' }
-			]);
+			expect(buildConfig(draft).columns).toEqual([{ key: 'updated_at', label: 'Updated At' }]);
 		});
 
 		it('persists frozen only within 0..columns.length, and only when positive', () => {

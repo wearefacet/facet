@@ -9,10 +9,9 @@
 	import { parseDoctypeDef } from '$lib/doctype/types.js';
 	import type { CollectionViewColumn } from '$lib/collectionView/types.js';
 
-	// The grid step edits a `crm.Deal` view — the fixture carries money /
-	// integer (aggregate-able), enum / reference / dates (writable), a
-	// computed `weighted_value` (read-only section), and the system
-	// timestamps the grid renders but never edits.
+	// The grid step edits a `crm.Deal` view — the fixture carries enum /
+	// reference / dates (writable), a computed `weighted_value` (read-only
+	// section), and the system timestamps the grid renders but never edits.
 	const driver = createMockDriver();
 	const dealDef = parseDoctypeDef(driver.getDoctypeDefinition('crm.Deal')!);
 
@@ -43,11 +42,11 @@
 
 <!--
 	The grid step of the view editor, mounted standalone. The plays assert
-	the grid column semantics — the Edit opt-out, the Σ summary picker, the
-	frozen markers — through the DOM the form renders, which mirrors the
-	draft the parent persists. The stored-config rules themselves are pinned
-	in `config.spec.ts` (the `buildConfig — grid` block) and through the
-	editor stories, which read the saved payload back from the driver.
+	the grid column semantics — the Edit opt-out, the frozen markers —
+	through the DOM the form renders, which mirrors the draft the parent
+	persists. The stored-config rules themselves are pinned in
+	`config.spec.ts` (the `buildConfig — grid` block) and through the editor
+	stories, which read the saved payload back from the driver.
 
 	The form renders inline (no dialog portal), so the plays query
 	`within(canvasElement)`.
@@ -101,39 +100,6 @@
 		await fireEvent.click(box);
 		await sleep(10);
 		await expect(box).toBeChecked();
-	}}
->
-	{#snippet template()}
-		<div style="width: 900px; padding: 16px;">
-			<CollectionViewGridForm {driver} doctype={dealDef} columns={seedColumns()} />
-		</div>
-	{/snippet}
-</Story>
-
-<Story
-	name="SummaryPicker"
-	play={async ({ canvasElement }) => {
-		const canvas = within(canvasElement);
-		await sleep(50);
-		// A money column offers the field aggregates next to count.
-		const moneySelect = canvas.getByRole('combobox', {
-			name: 'Summary for column value'
-		}) as HTMLSelectElement;
-		const moneyOptions = [...moneySelect.options].map((o) => o.value);
-		await expect(moneyOptions).toEqual(['', 'count', 'sum', 'avg', 'min', 'max']);
-		await userEvent.selectOptions(moneySelect, 'sum');
-		await sleep(10);
-		await expect(moneySelect).toHaveValue('sum');
-		// A string column offers count only — the backend refuses the rest.
-		const stringSelect = canvas.getByRole('combobox', {
-			name: 'Summary for column title'
-		}) as HTMLSelectElement;
-		const stringOptions = [...stringSelect.options].map((o) => o.value);
-		await expect(stringOptions).toEqual(['', 'count']);
-		// Clearing the summary drops the key — the select reads None again.
-		await userEvent.selectOptions(moneySelect, '');
-		await sleep(10);
-		await expect(moneySelect).toHaveValue('');
 	}}
 >
 	{#snippet template()}

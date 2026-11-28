@@ -5,14 +5,14 @@
 	import * as m from '$lib/paraglide/messages';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DoctypeDef, FieldDef } from '$lib/doctype/types.js';
-	import type { CollectionViewColumn, GridColumnSummary } from '$lib/collectionView/types.js';
+	import type { CollectionViewColumn } from '$lib/collectionView/types.js';
 	import {
 		fieldOptions,
 		pickableFields,
 		remainingFields,
 		sortableFields
 	} from '$lib/collectionView/config.js';
-	import { isAggregatableField, isWritableField } from '$lib/grid/fieldTypes.js';
+	import { isWritableField } from '$lib/grid/fieldTypes.js';
 	import Select from '$lib/components/primitives/forms/Select.svelte';
 	import FilterBar from '$lib/components/primitives/navigation/FilterBar.svelte';
 	import Toggle from '$lib/components/primitives/forms/Toggle.svelte';
@@ -21,8 +21,7 @@
 	 * Grid-surface configuration form — the spreadsheet step of the view
 	 * editor. The grid settings (frozen columns, the ghost new-row opt-in),
 	 * the two-pane column builder with the grid column semantics (the Edit
-	 * opt-out on writable fields, the Σ summary picker), the row sort, and
-	 * the embedded FilterBar.
+	 * opt-out on writable fields), the row sort, and the embedded FilterBar.
 	 *
 	 * The draft values live in the parent; each bindable prop round-trips
 	 * the writes so the parent keeps its one-time-initialised draft state
@@ -32,9 +31,7 @@
 	 * Grid column semantics: a writable column is editable unless
 	 * `editable: false`, so the Edit checkbox starts checked and unchecking
 	 * persists the opt-out; checking again drops the flag so the stored
-	 * config stays clean. A Σ field aggregate is offered only on the types
-	 * the backend aggregates (`integer`, `duration`, `money` — see
-	 * `fieldTypes.ts`); `count` runs field-free on any column.
+	 * config stays clean.
 	 */
 	let {
 		doctype,
@@ -74,7 +71,7 @@
 	const pickable = $derived(pickableFields(doctype.fields));
 
 	/** Any pickable entry (the system timestamps included) — drives the
-	 *  type badge and the summary options. */
+	 *  type badge. */
 	function fieldFor(key: string): FieldDef | null {
 		return pickable.find((f) => f.key === key) ?? null;
 	}
@@ -101,24 +98,6 @@
 		return options;
 	});
 	const sortOptions = $derived(fieldOptions(sortableFields(doctype.fields)));
-
-	/** The Σ options for one column: `count` always, the field aggregates
-	 *  only on an aggregate-able field type. */
-	function summaryOptionsFor(col: CollectionViewColumn): { value: string; label: string }[] {
-		const options: { value: string; label: string }[] = [
-			{ value: 'count', label: m.grid_agg_count() }
-		];
-		const field = fieldFor(col.key);
-		if (field && isAggregatableField(field)) {
-			options.push(
-				{ value: 'sum', label: m.grid_agg_sum() },
-				{ value: 'avg', label: m.grid_agg_avg() },
-				{ value: 'min', label: m.grid_agg_min() },
-				{ value: 'max', label: m.grid_agg_max() }
-			);
-		}
-		return options;
-	}
 
 	// ── Column mutations — array replacement, never a proxy write ────
 	function addField(f: FieldDef) {
@@ -152,15 +131,6 @@
 		const col = { ...next[index] };
 		if (editable) delete col.editable;
 		else col.editable = false;
-		next[index] = col;
-		columns = next;
-	}
-
-	function patchSummary(index: number, summary: string) {
-		const next = [...columns];
-		const col = { ...next[index] };
-		if (summary === '') delete col.summary;
-		else col.summary = summary as GridColumnSummary;
 		next[index] = col;
 		columns = next;
 	}
@@ -308,20 +278,6 @@
 										{m.list_editor_grid_columns_editable()}
 									</label>
 								{/if}
-								<span class="cve-col-summary">
-									<span class="cve-col-summary-label">{m.list_editor_grid_summary()}</span>
-									<select
-										class="grid-summary"
-										aria-label={m.list_editor_grid_summary_aria({ field: col.key })}
-										value={col.summary ?? ''}
-										onchange={(e) => patchSummary(i, (e.currentTarget as HTMLSelectElement).value)}
-									>
-										<option value="">{m.common_none()}</option>
-										{#each summaryOptionsFor(col) as opt (opt.value)}
-											<option value={opt.value}>{opt.label}</option>
-										{/each}
-									</select>
-								</span>
 								{#if field?.type === 'data'}
 									<span class="cve-col-note">{m.grid_fx_read_only()}</span>
 								{/if}
@@ -446,8 +402,7 @@
 		min-width: 200px;
 	}
 
-	.grid-frozen,
-	.grid-summary {
+	.grid-frozen {
 		font: inherit;
 		font-size: 12.5px;
 		height: 30px;
@@ -459,8 +414,7 @@
 		max-width: 140px;
 	}
 
-	.grid-frozen:focus-visible,
-	.grid-summary:focus-visible {
+	.grid-frozen:focus-visible {
 		border-color: var(--accent);
 		box-shadow: 0 0 0 2px var(--accent-weak);
 		outline: none;
@@ -695,17 +649,6 @@
 	.cve-col-inline input {
 		accent-color: var(--accent);
 		margin: 0;
-	}
-
-	.cve-col-summary {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-	}
-
-	.cve-col-summary-label {
-		font-size: 11px;
-		color: var(--text-3);
 	}
 
 	.cve-inline-helper {

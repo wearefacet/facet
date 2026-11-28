@@ -15,7 +15,7 @@ import { SYSTEM_TIMESTAMP_FIELD_DEFS, hasOperator } from '$lib/doctype/filters.j
 import { humanizeLabel } from '$lib/calendar/discriminator.js';
 import { validateLanes, groupByLaneKeys } from '$lib/kanban/lanes.js';
 import { isSortableField } from '$lib/doctype/types.js';
-import { isAggregatableField, isWritableField } from '$lib/grid/fieldTypes.js';
+import { isWritableField } from '$lib/grid/fieldTypes.js';
 import { CALENDAR_DISCRIMINATOR_TYPES } from './types.js';
 import type {
 	CollectionView,
@@ -308,32 +308,26 @@ export function buildConfig(draft: CollectionViewDraft): CollectionViewConfig {
 	if (draft.surface === 'grid') {
 		/** Resolve a column key against the doctype schema. The system
 		 *  timestamps never resolve — they render but never edit, so they
-		 *  carry no editability (and their datetime type is not aggregate-able
-		 *  anyway). */
+		 *  carry no editability. */
 		const schemaField = (key: string): FieldDef | null =>
 			draft.fields.find((f) => f.key === key) ?? null;
 
 		// The grid reuses the table's columns array under grid column
-		// semantics: a writable column is editable unless `editable: false`,
-		// and a field aggregate needs an aggregate-able type. Normalizing
-		// here keeps a stored config's drift (a flag the surface no longer
-		// honours) out of the saved document — the backend gate would
-		// answer 422 otherwise.
+		// semantics: a writable column is editable unless `editable: false`.
+		// Normalizing here keeps a stored config's drift (a flag the surface
+		// no longer honours) out of the saved document — the backend gate
+		// would answer 422 otherwise. The grid's Σ row is gone: a stale
+		// `summary` key from an older view always drops (the loose copy
+		// reads it — the column type no longer declares it).
 		const columns = draft.columns.map((col) => {
-			const copy: CollectionViewColumn = { ...col };
+			const copy = { ...col } as CollectionViewColumn & { summary?: unknown };
 			const field = schemaField(copy.key);
 			// Only the opt-out persists: checked (or a stale `editable: true`)
 			// drops the flag — absent already reads editable.
 			if (!(field !== null && isWritableField(field) && copy.editable === false)) {
 				delete copy.editable;
 			}
-			if (
-				copy.summary &&
-				copy.summary !== 'count' &&
-				!(field !== null && isAggregatableField(field))
-			) {
-				delete copy.summary;
-			}
+			delete copy.summary;
 			return copy;
 		});
 

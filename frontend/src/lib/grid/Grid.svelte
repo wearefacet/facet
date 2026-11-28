@@ -6,16 +6,16 @@
 
 	One row per document, one column per field, no free cells. The component
 	mirrors the `Table`'s data machinery (toolbar, capped count, schema-aware
-	cells) and adds the spreadsheet layer: an active cell with a shift-
-	extendable range, keyboard navigation, TSV copy, sticky frozen columns,
-	and the Σ row of client-side aggregates.
+	and adds the spreadsheet layer: an active cell with a shift-
+	extendable range, keyboard navigation, TSV copy, and sticky frozen
+	columns.
 
 	The buffer behaves like a spreadsheet page, not a query result. It loads
 	in blocks behind a continuous scroll and merges everything by id: the
 	visible order is local (R1) — it rebuilds only on an explicit request
 	(a sort, a filter, a manual refresh) — so a create or an edit never
 	reorders or removes a row on screen (R2–R4). A row created here lands at
-	the top, under the sticky "+ New row" bar; a row updated elsewhere is
+	the top, under the ghost create row; a row updated elsewhere is
 	patched in place; rows created by other actors raise a refresh chip
 	instead of inserting.
 
@@ -56,7 +56,6 @@
 	} from '$lib/websocket.svelte.js';
 	import { createSelection, type CellRange } from './selection.svelte.js';
 	import { cellCopyText, parseTSV, serializeTSV } from './clipboard.js';
-	import { computeSummaries, type FieldSummary } from './summary.js';
 	import { createWriteQueue } from './writeQueue.js';
 	import { valueEquals, coercePaste } from './coerce.js';
 	import { WRITABLE_FIELD_TYPES } from './fieldTypes.js';
@@ -100,11 +99,8 @@
 	const CHECKBOX_WIDTH = 40;
 	/** Row height — one density, no config (the design's 40px). */
 	const ROW_HEIGHT = 40;
-	/** Sticky stack heights: the header row and the create bar. */
+	/** Sticky stack height: the header row. */
 	const HEADER_HEIGHT = 38;
-	const BAR_HEIGHT = 36;
-	/** The Σ row's height — the bottom pad a row must clear to be visible. */
-	const FOOT_HEIGHT = 42;
 	/** Rows rendered above and below the viewport slice. */
 	const OVERSCAN = 8;
 	/** The created row's highlight window (R3 — "highlight it briefly"). */
@@ -289,19 +285,19 @@
 	/** The qualified doctype id the `create` grant reads. */
 	const qualifiedName = $derived(doctype ? `${doctype.domain}.${doctype.doctype}` : '');
 
-	/** A 403 on a create locks the bar off for the session — the row-403
-	 *  contract (revert, toast, lock). */
+	/** A 403 on a create locks the ghost row off for the session — the
+	 *  row-403 contract (revert, toast, lock). */
 	let createLocked = $state(false);
 
-	/** The create bar's grant chain: the view opts in, the schema is
+	/** The ghost row's grant chain: the view opts in, the schema is
 	 *  loaded, the viewer holds the flat `create` grant, and no 403 locked
-	 *  it off. The scroll layout below reads it for the sticky stack. */
+	 *  it off. The scroll layout below reads it for the flow offset. */
 	const canCreateRow = $derived(
 		allowCreate && doctype !== undefined && !createLocked && can(qualifiedName, 'create')
 	);
 
-	/** The draft row is staged — it renders above the buffer, under the
-	 *  bar, until the create lands or Esc drops it. */
+	/** The draft is staged — it fills the always-rendered ghost row until
+	 *  the create lands or Esc drops it. */
 	let draftActive = $state(false);
 
 	// ── Continuous scroll — the sentinel and the window slice ────────────
@@ -311,12 +307,10 @@
 	let scrollTop = $state(0);
 	let sentinelEl = $state<HTMLElement | null>(null);
 
-	/** Flow height above the buffer: the sticky header, the create bar, and
-	 *  the draft row when it is staged — row r's flow offset is this plus
-	 *  r × ROW_HEIGHT. */
-	const flowTop = $derived(
-		HEADER_HEIGHT + (canCreateRow ? BAR_HEIGHT : 0) + (draftActive ? ROW_HEIGHT : 0)
-	);
+	/** Flow height above the buffer: the sticky header and the ghost create
+	 *  row (always rendered when create is allowed) — row r's flow offset is
+	 *  this plus r × ROW_HEIGHT. */
+	const flowTop = $derived(HEADER_HEIGHT + (canCreateRow ? ROW_HEIGHT : 0));
 
 	const startIdx = $derived.by(() => {
 		const first = Math.floor((scrollTop - flowTop) / ROW_HEIGHT) - OVERSCAN;
@@ -345,11 +339,10 @@
 		const el = scrollEl;
 		if (!el || r < 0) return;
 		const top = flowTop + r * ROW_HEIGHT;
-		const foot = summaryColumns.length > 0 && rows.length > 0 ? FOOT_HEIGHT : 0;
 		if (top - flowTop < el.scrollTop) {
 			el.scrollTop = Math.max(0, top - flowTop);
-		} else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight - foot) {
-			el.scrollTop = top + ROW_HEIGHT - el.clientHeight + foot;
+		} else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight) {
+			el.scrollTop = top + ROW_HEIGHT - el.clientHeight;
 		}
 	}
 
@@ -553,6 +546,12 @@
 		if (editing && (editing.rowId !== rowId || editing.c !== c)) {
 			editorApi?.commitFromOutside();
 		}
+		// A press on the dormant ghost row stages the draft — the row itself
+		// is the create affordance.
+		if (rowId === null && !draftActive) {
+			beginNewRow();
+			return;
+		}
 		// This press arms the drag-select — a press inside the open editor
 		// never reaches here (the editor's shell stops it).
 		pressArmed = true;
@@ -635,9 +634,9 @@
 
 	// ── The create affordance (`allow_create`) ──────────────────────
 
-	/** The draft row's visual index — one above the first buffer row; `-2`
-	 *  when closed (never matches a rendered row). */
-	const newRowVisual = $derived(draftActive ? -1 : -2);
+	/** The ghost row's visual index — one above the first buffer row; `-2`
+	 *  when create is off (never matches a rendered row). */
+	const newRowVisual = $derived(canCreateRow ? -1 : -2);
 
 	/** The new-row draft — only committed user values. Declared defaults
 	 *  never enter it: they preview from the schema and the server fills
@@ -708,8 +707,8 @@
 		return -1;
 	}
 
-	/** Activate the create bar — stage the draft row above the buffer and
-	 *  put the selection on its first writable cell. */
+	/** Stage the draft row — activate the ghost create row and put the
+	 *  selection on its first writable cell. */
 	function beginNewRow(): void {
 		if (!canCreateRow || draftActive) return;
 		draftActive = true;
@@ -737,11 +736,12 @@
 	 * carry the inline hint. A refused create (422) keeps the draft under
 	 * error frames — the invalid state holds until the value is fixed (the
 	 * next commit retries) or Esc clears the draft. A 403 reverts the draft
-	 * and locks the bar off for the session.
+	 * and locks the ghost row off for the session.
 	 *
-	 * The created row lands at the top of the buffer, under the bar (R3):
-	 * no refetch, so the server's sort cannot move it away. It is selected
-	 * by id, highlighted, and its first editable cell takes the focus.
+	 * The created row lands at the top of the buffer, under the ghost
+	 * row (R3): no refetch, so the server's sort cannot move it away. It
+	 * is selected by id, highlighted, and its first editable cell takes
+	 * the focus.
 	 */
 	async function commitNewRowCell(c: number, value: unknown, move: CommitMove): Promise<void> {
 		const col = columns[c];
@@ -801,8 +801,8 @@
 			newErrors = new Map();
 			// Merge by id (R2): the row's own WS frame can land before the
 			// POST response; one copy survives either way. A fresh insert
-			// takes the top of the buffer — the bar's position (R3) — and
-			// answers one count the chip may have already booked.
+			// takes the top of the buffer — the ghost row's position (R3) —
+			// and answers one count the chip may have already booked.
 			const known = rows.some((row) => rowKey(row) === createdId);
 			if (!known) {
 				rows = [createdRow, ...rows];
@@ -1175,9 +1175,16 @@
 			const r = dr < 0 ? maxR : minRow;
 			selection.setFocus(idAtVisual(r), 0, maxC);
 		} else {
-			const r = Math.min(maxR, Math.max(minRow, focusVisual + dr));
+			const r = focusVisual + dr;
+			// Up from the first row enters the ghost create row — a move (not
+			// an extend) stages the draft and takes the focus.
+			if (r < 0 && !draftActive && !extend) {
+				beginNewRow();
+				return;
+			}
+			const rc = Math.min(maxR, Math.max(minRow, r));
 			const c = Math.min(maxC, Math.max(0, focus.col + dc));
-			const rowId = r < 0 ? null : idAtVisual(r);
+			const rowId = rc < 0 ? null : idAtVisual(rc);
 			if (extend) selection.extendTo(rowId, c, maxC);
 			else selection.setFocus(rowId, c, maxC);
 		}
@@ -1187,6 +1194,11 @@
 	function navHome(): void {
 		const maxC = columns.length - 1;
 		if (maxC < 0) return;
+		// The grid's top-left cell is the ghost create row when it renders.
+		if (canCreateRow && !draftActive) {
+			beginNewRow();
+			return;
+		}
 		selection.setFocus(draftActive ? null : idAtVisual(0), 0, maxC);
 		focusAfterMove();
 	}
@@ -1460,6 +1472,11 @@
 		if ((e.metaKey || e.ctrlKey) && key === 'Home') {
 			e.preventDefault();
 			if (scrollEl) scrollEl.scrollTo({ top: 0 });
+			// The grid's top-left cell is the ghost create row when it renders.
+			if (canCreateRow && !draftActive) {
+				beginNewRow();
+				return;
+			}
 			selection.setFocus(draftActive ? null : idAtVisual(0), 0, maxCol);
 			focusAfterMove();
 			return;
@@ -1654,63 +1671,8 @@
 		selectable && !allSelected && rows.some((d) => checkedSet.has(rowKey(d)))
 	);
 
-	// ── Σ row — client-side, over the selection or the loaded rows ───────
-
-	const summaryColumns = $derived(columns.filter((c) => c.summary));
-
-	/**
-	 * The Σ values: one entry per summary column, computed from the buffer.
-	 * With a selection the scope is the selected rows (the spreadsheet
-	 * convention — the Σ follows the selection); without one it is every
-	 * loaded row. No aggregate calls: the value can never disagree with the
-	 * rows on screen, whatever the scroll position or the order rule.
-	 */
-	const summaries = $derived.by(() => {
-		const scope: Record<string, unknown>[] = [];
-		if (selRange && selRange.rowStart >= 0) {
-			for (let r = selRange.rowStart; r <= selRange.rowEnd; r++) {
-				const item = rows[r] as Record<string, unknown> | undefined;
-				if (item) scope.push(item);
-			}
-		} else {
-			scope.push(...(rows as unknown as Record<string, unknown>[]));
-		}
-		return computeSummaries(
-			summaryColumns,
-			(key) => {
-				const col = columns.find((c) => c.key === key);
-				return col ? fieldFor(col) : null;
-			},
-			scope
-		);
-	});
-
-	const aggLabel = (kind: string): string =>
-		kind === 'count'
-			? m.grid_agg_count()
-			: kind === 'sum'
-				? m.grid_agg_sum()
-				: kind === 'avg'
-					? m.grid_agg_avg()
-					: kind === 'min'
-						? m.grid_agg_min()
-						: m.grid_agg_max();
-
-	/** The numeric text for one Σ cell — money bags render per currency,
-	 *  `avg` rounds to one decimal (the design's `43.6` form; the faithful
-	 *  value stays in the data). */
-	function summaryText(summary: FieldSummary | undefined, kind: string): string | null {
-		if (!summary || summary.value == null) return null;
-		const fmt = (n: number): string =>
-			kind === 'avg' && !Number.isInteger(n) ? String(Math.round(n * 10) / 10) : fmtNum(n);
-		if (typeof summary.value === 'number') return fmt(summary.value);
-		return (
-			Object.entries(summary.value)
-				.sort(([a], [b]) => a.localeCompare(b))
-				.map(([ticker, amount]) => `${ticker} ${fmt(Number(amount))}`)
-				.join(' · ') || null
-		);
-	}
+	const aggLabel = (kind: 'sum' | 'avg'): string =>
+		kind === 'sum' ? m.grid_agg_sum() : m.grid_agg_avg();
 
 	const fmtNum = (n: number): string => n.toLocaleString();
 </script>
@@ -1764,7 +1726,7 @@
 			class="grid"
 			style={`--grid-cols: ${gridTemplate}; --row-h: ${ROW_HEIGHT}px; --mark-fade-ms: ${MARK_FADE_MS}ms;`}
 			role="grid"
-			aria-rowcount={rows.length + (draftActive ? 1 : 0)}
+			aria-rowcount={rows.length + (canCreateRow ? 1 : 0)}
 			aria-colcount={columns.length + (selectable ? 1 : 0)}
 			tabindex="0"
 			onkeydown={handleKeydown}
@@ -1831,32 +1793,15 @@
 				{/each}
 			</div>
 
-			<!-- sticky create bar (`allow_create`) — reachable at any scroll.
-			     The button sits inside a row/gridcell pair: a bare control
-			     under the grid role breaks the ARIA grid structure. -->
+			<!-- ghost create row (`allow_create`) — always above the buffer;
+			     dormant until a click or a keyboard entry stages the draft.
+			     The cells sit inside the row/gridcell pair the ARIA grid
+			     structure requires. -->
 			{#if canCreateRow}
-				<div class="create-bar" role="row">
-					<div class="create-bar-cell" role="gridcell">
-						<button
-							type="button"
-							class="create-bar-btn"
-							class:create-bar-active={draftActive}
-							onclick={beginNewRow}
-							disabled={draftActive}
-							aria-label={m.grid_new_row_bar_aria()}
-						>
-							<span class="create-plus" aria-hidden="true">+</span>
-							{m.grid_new_row_bar()}
-						</button>
-					</div>
-				</div>
-			{/if}
-
-			<!-- draft new-row line (`allow_create`) — above the buffer -->
-			{#if canCreateRow && draftActive}
 				{@const newRowLabel = doctype?.label ?? doctype?.doctype ?? ''}
 				<div
 					class="g-row g-new"
+					class:g-new-dormant={!draftActive}
 					class:g-new-creating={creating}
 					class:g-new-pending={newDirty || newErrors.size > 0}
 					role="row"
@@ -1869,6 +1814,12 @@
 						style="left: 0"
 						aria-hidden="true"
 						title={newErrors.values().next().value}
+						onmousedown={(e) => {
+							if (!draftActive) {
+								e.preventDefault();
+								beginNewRow();
+							}
+						}}
 					>
 						{#if creating}
 							<span class="gutter-spin"></span>
@@ -1939,7 +1890,7 @@
 									oncancel={handleEditorCancel}
 									bind:this={editorApi}
 								/>
-							{:else if hasValue}
+							{:else if draftActive && hasValue}
 								<FieldValue
 									{value}
 									fieldType={fieldFor(col)?.type ?? null}
@@ -1952,7 +1903,7 @@
 								<span class="new-hint new-hint-missing">
 									{m.grid_new_row_missing({ field: col.label ?? col.key })}
 								</span>
-							{:else if c === newPromptCol && !newDirty}
+							{:else if c === newPromptCol && draftActive && !newDirty}
 								<span class="new-hint">
 									{m.grid_new_row_prompt({ doctype: newRowLabel })}
 								</span>
@@ -2095,59 +2046,12 @@
 				{/if}
 			</div>
 
-			<!-- back to top — floats above the Σ row, docks at the end -->
+			<!-- back to top — floats above the bottom edge, docks at the end -->
 			{#if showBackTop}
 				<div class="back-top-holder">
 					<button type="button" class="back-top" onclick={backToTop}>
 						{m.grid_back_to_top()}
 					</button>
-				</div>
-			{/if}
-
-			<!-- Σ row — the selection's aggregates, or the loaded rows' -->
-			{#if summaryColumns.length > 0 && rows.length > 0}
-				<div class="g-row g-foot" role="row">
-					<div
-						class="g-cell gutter foot-cell frozen"
-						class:frozen-last={lastSticky === 'gutter'}
-						style="left: 0"
-						aria-hidden="true"
-					>
-						Σ
-					</div>
-					{#if selectable}
-						<div
-							class="g-cell check foot-cell frozen"
-							class:frozen-last={lastSticky === 'check'}
-							style={`left: ${GUTTER_WIDTH}px`}
-							role="gridcell"
-							tabindex="-1"
-							aria-colindex={1}
-						></div>
-					{/if}
-					{#each columns as col, c (col.key)}
-						{@const sticky = frozenLefts[c]}
-						{@const frozenLast =
-							sticky != null && c === Math.min(Math.max(0, frozen), columns.length) - 1}
-						{@const text = col.summary ? summaryText(summaries.get(col.key), col.summary) : null}
-						<div
-							class="g-cell foot-cell {colAlign(col)}"
-							class:frozen={sticky != null}
-							class:frozen-last={frozenLast}
-							style={sticky != null ? `left: ${sticky}px` : ''}
-							role="gridcell"
-							aria-colindex={c + 1}
-						>
-							{#if col.summary}
-								<span class="agg-label">{aggLabel(col.summary)}</span>
-								{#if text}
-									<span class="agg-value">{text}</span>
-								{:else}
-									<span class="agg-missing">—</span>
-								{/if}
-							{/if}
-						</div>
-					{/each}
 				</div>
 			{/if}
 		</div>
@@ -2416,10 +2320,18 @@
 
 	/* ── Header ── */
 
-	.g-head .g-cell {
+	/* The whole header row sticks — a sticky cell can never escape its
+	   parent row's 38px box, so the old per-cell `top: 0` stick was a
+	   no-op and the headers scrolled away. The frozen cells keep their
+	   horizontal stick from the generic `.g-cell.frozen` rule. */
+	.g-head {
 		position: sticky;
 		top: 0;
 		z-index: 3;
+		background: var(--surface-2);
+	}
+
+	.g-head .g-cell {
 		height: 38px;
 		font-size: 11.5px;
 		letter-spacing: 0.06em;
@@ -2477,64 +2389,15 @@
 		flex-shrink: 0;
 	}
 
-	/* ── Create bar ── */
-
-	/* Sticks under the header at any scroll depth — the create affordance
-	   never leaves the viewport (the old bottom ghost row scrolled away). */
-	.create-bar {
-		position: sticky;
-		top: 38px;
-		z-index: 3;
-		height: 36px;
-		display: flex;
-		align-items: stretch;
-		background: var(--surface-2);
-		border-bottom: 1px solid var(--border);
-	}
-
-	.create-bar-cell {
-		display: flex;
-		align-items: stretch;
-	}
-
-	.create-bar-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 8px;
-		border: 0;
-		background: none;
-		font: inherit;
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--accent-ink);
-		padding: 0 16px;
-		cursor: pointer;
-	}
-
-	.create-bar-btn:disabled {
-		cursor: default;
-		opacity: 0.7;
-	}
-
-	.create-bar-btn:focus-visible {
-		outline: 2px solid var(--accent-ink);
-		outline-offset: -2px;
-	}
-
-	.create-plus {
-		font-size: 15px;
-		line-height: 1;
-	}
-
 	/* ── Body ── */
 
-	.g-row:not(.g-head):not(.g-foot):not(.g-new-pending) .g-cell:hover {
+	.g-row:not(.g-head):not(.g-new-pending) .g-cell:hover {
 		background: var(--surface-2);
 	}
 
 	/* The failed row's gutter keeps its danger tint under the pointer — the
 	   failure signal outranks the hover feedback there. */
-	.g-row:not(.g-head):not(.g-foot) .g-cell.gutter.gutter-error:hover {
+	.g-row:not(.g-head) .g-cell.gutter.gutter-error:hover {
 		background: var(--danger-weak);
 	}
 
@@ -2712,6 +2575,12 @@
 
 	/* ── Draft new-row line ── */
 
+	/* The dormant ghost row invites the staging click — the pointer cursor
+	   marks the whole line; the hover tint comes from the body rule above. */
+	.g-new-dormant .g-cell {
+		cursor: pointer;
+	}
+
 	/* The `+` gutter carries the create affordance colour. */
 	.new-gutter {
 		color: var(--accent-ink);
@@ -2758,13 +2627,18 @@
 
 	/* ── Back to top ── */
 
-	/* A zero-height sticky holder at the content's end: pinned above the Σ
-	   row while the buffer scrolls, docking at its natural spot at the end. */
+	/* A zero-height sticky holder at the content's end: pinned near the
+	   bottom edge while the buffer scrolls, docking at its natural spot at
+	   the end.
+	   `align-items: flex-start` keeps the button content-sized — the default
+	   stretch would clamp it to the holder's zero height and the label
+	   would overflow the pill. */
 	.back-top-holder {
 		position: sticky;
-		bottom: 46px;
+		bottom: 8px;
 		height: 0;
 		display: flex;
+		align-items: flex-start;
 		justify-content: flex-end;
 		padding-right: 16px;
 		pointer-events: none;
@@ -2786,44 +2660,6 @@
 
 	.back-top:hover {
 		color: var(--text);
-	}
-
-	/* ── Σ row ── */
-
-	/* Sticks to the scroll box's bottom edge — the totals stay visible at
-	   any scroll depth (the frozen columns keep their left stick inside). */
-	.g-foot {
-		position: sticky;
-		bottom: 0;
-		z-index: 3;
-	}
-
-	.g-foot .g-cell {
-		height: 42px;
-		background: var(--surface-2);
-		border-bottom: none;
-		font-weight: 500;
-	}
-
-	.g-foot .gutter {
-		color: var(--accent-ink);
-		font-size: 14px;
-	}
-
-	.agg-label {
-		font-size: 10.5px;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
-		font-weight: 600;
-	}
-
-	.agg-value {
-		font-family: var(--font-mono);
-		font-size: 12.5px;
-	}
-
-	.agg-missing {
-		color: var(--text-3);
 	}
 
 	/* ── Cell content (the FieldValue reuse) ── */

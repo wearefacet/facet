@@ -31,7 +31,11 @@
 	import { confirm } from '$lib/confirm.svelte';
 	import { getPinnedCollectionViews, togglePinnedCollectionView } from '$lib/settings.svelte.js';
 	import { collectionViewDeepLinkSlugs } from '$lib/collectionView/slug.js';
-	import { viewStateStorageKey } from '$lib/collectionView/viewState.js';
+	import {
+		loadViewState,
+		saveViewState,
+		viewStateStorageKey
+	} from '$lib/collectionView/viewState.js';
 
 	let {
 		driver,
@@ -445,11 +449,14 @@
 	// ── Grid surface state ────────────────────────────────────────────
 	// The grid seeds its toolbar filter map at mount (the `{#key activeItem?.id}`
 	// wrapper below remounts the surface per view), so the host hands it the
-	// view's base filter merged under the page's URL filters. Sort is
-	// host-owned: the view's `config.grid.sort` seeds the session sort (the
-	// surface default `-updated_at` when absent), and a header click overrides
-	// it per view for the session — the same split the table keeps between a
-	// view's authored columns and its stored sort.
+	// view's base filter, the persisted toolbar map, and the page's URL
+	// filters — merged in that order. Toolbar edits persist back under the
+	// same per-view record the table keeps (the grid stores no sort: its
+	// sort is session-only by design). Sort is host-owned: the view's
+	// `config.grid.sort` seeds the session sort (the surface default
+	// `-updated_at` when absent), and a header click overrides it per view
+	// for the session — the same split the table keeps between a view's
+	// authored columns and its stored sort.
 
 	/** Columns for the grid — the resolved listing columns plus the
 	 *  grid-only `summary` and `editable: false` flags from the view config.
@@ -463,13 +470,38 @@
 				label: c.label,
 				width: c.width,
 				sortable: c.sortable,
-				...(cfg?.editable === false ? { editable: false as const } : {}),
-				...(cfg?.summary ? { summary: cfg.summary } : {})
+				...(cfg?.editable === false ? { editable: false as const } : {})
 			};
 		})
 	);
 
-	const gridFilters = $derived({ ...(activeView?.config?.grid?.filters ?? {}), ...filters });
+	/**
+	 * The grid surface's seed filter map: the view's base filter, then the
+	 * persisted toolbar map, then the page's URL filters (a shared deep link
+	 * is explicit intent). The `{#key}` wrapper remounts the surface per
+	 * view, so the seed lands once per activation.
+	 */
+	const gridFilters = $derived.by(() => {
+		const base = activeView?.config?.grid?.filters ?? {};
+		const id = activeItem?.id;
+		const stored =
+			id !== undefined
+				? loadViewState(viewStateStorageKey(parentDocId, id, 'live'))?.filters
+				: undefined;
+		return { ...base, ...stored, ...filters };
+	});
+
+	/**
+	 * Write the grid toolbar's filter map back to localStorage — the same
+	 * per-view record the table surface keeps. The map is stored whole (the
+	 * base-filter keys it carries are the values the toolbar showed), so a
+	 * toolbar edit on a base key persists too.
+	 */
+	function handleGridFilterChange(next: Record<string, unknown>) {
+		const id = activeItem?.id;
+		if (id === undefined) return;
+		saveViewState(viewStateStorageKey(parentDocId, id, 'live'), { sort: null, filters: next });
+	}
 
 	/** Per-view runtime sort overrides — view id → the last header click. */
 	let gridSorts = $state(new Map<string, SortState>());
@@ -803,6 +835,7 @@
 						{doctype}
 						{driver}
 						filters={gridFilters}
+						onFilterChange={handleGridFilterChange}
 						sort={gridSort}
 						onSort={handleGridSort}
 						frozen={activeView.config?.grid?.frozen ?? 0}

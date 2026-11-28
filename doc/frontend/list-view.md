@@ -8,14 +8,14 @@ a separate component — see [`filter-bar.md`](filter-bar.md).
 
 ## Source files
 
-| File | Role |
-| ---- | ---- |
-| `frontend/src/routes/[domain=notApi]/[doctype]/+page.svelte` | The page. Parses the `filters[...]` URL params, renders the head, hosts `ListView`. |
+| File                                                          | Role                                                                                                       |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `frontend/src/routes/[domain=notApi]/[doctype]/+page.svelte`  | The page. Parses the `filters[...]` URL params, renders the head, hosts `ListView`.                        |
 | `frontend/src/lib/components/primitives/data/ListView.svelte` | The listing host. Fetches the `core.CollectionView` children, renders the tabs, dispatches to the surface. |
-| `frontend/src/lib/table/Table.svelte` | The table surface. Rows, sort, filters, pagination, inline boolean edit, header drag-reorder. |
-| `frontend/src/lib/table/TableToolbar.svelte` | Toolbar wrapper that renders the `FilterBar`. |
-| `frontend/src/lib/table/types.ts` | `Column`, `SortState`, `ToolbarActionsArgs`, `TableProps`. |
-| `frontend/src/lib/collectionView/viewState.ts` | The persisted manual state (localStorage). Vitest-tested. |
+| `frontend/src/lib/table/Table.svelte`                         | The table surface. Rows, sort, filters, pagination, inline boolean edit, header drag-reorder.              |
+| `frontend/src/lib/table/TableToolbar.svelte`                  | Toolbar wrapper that renders the `FilterBar`.                                                              |
+| `frontend/src/lib/table/types.ts`                             | `Column`, `SortState`, `ToolbarActionsArgs`, `TableProps`.                                                 |
+| `frontend/src/lib/collectionView/viewState.ts`                | The persisted manual state (localStorage). Vitest-tested.                                                  |
 
 ## Views and tabs
 
@@ -56,11 +56,11 @@ uses. The affordance renders only when the viewer holds `update` on
 
 ## Deep links
 
-| URL param | Meaning |
-| --------- | ------- |
-| `?view=<slug>` | Open the named saved view. |
+| URL param                 | Meaning                                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `?view=<slug>`            | Open the named saved view.                                                                              |
 | `?filters[key__op]=value` | Seed the manual filter map. Applies only when `?view=` is absent — a saved-view link keeps its own tab. |
-| `?deleted=true` | Trash mode. The table lists tombstones and appends a Restore action column. |
+| `?deleted=true`           | Trash mode. The table lists tombstones and appends a Restore action column.                             |
 
 ## Table listing
 
@@ -83,7 +83,9 @@ past page 1.
 The manual state of a listing survives navigation. The user sorts a column,
 adds filter chips, types a search term, or picks a rows-per-page value — the
 `Table` writes that state to localStorage, and restores it when the user
-comes back.
+comes back. The grid surface persists the same way: its toolbar filter map
+rides the same per-view record (`sort` stays `null` — the grid's sort is
+session-only by design).
 
 - **Storage.** `viewState.ts` holds one record per listing view:
   `{ sort, filters, rowsPerPage? }`. Reads are tolerant — a corrupt or
@@ -100,6 +102,12 @@ comes back.
   shared `?filters[...]` link is explicit intent. A stored sort wins over the
   `sort` prop seed. After a toolbar edit, the user's map owns the state and
   the write-back continues.
+- **Grid precedence.** The grid merges three sources at mount: the view's
+  `config.grid.filters` (the base filter, always applied), then the stored
+  toolbar map (the user's last state — an edit on a base key persists), then
+  the URL filters on top. The write-back stores the toolbar's whole map; the
+  `ListView` hosts it (the `Grid` takes no `persistKey`), next to the
+  session-only sort overrides it already owns.
 - **Scope.** Per browser only. The saved `core.CollectionView` config stays
   the shared definition; this is presentation state.
 - **Opt-out.** `ListView` accepts `persistKey`: `undefined` mints the key,
