@@ -7,22 +7,31 @@ through the same `FieldValue` renderer the table uses, and every write follows t
 rules — schema validation, RBAC, and the mutation log. The grid is not a spreadsheet engine:
 there are no formulas, no free cells, and no rows outside the listing.
 
-The surface ships as a component with its stories. The listing's surface picker
-(`CollectionViewSurfaceStep`) keeps `grid` disabled, and `ListView` dispatches only table,
-calendar, and kanban — the editor authors grid views (the editor stories create and edit
-them), but no app surface mounts the grid yet.
+`ListView` mounts the surface for a view whose `surface` is `grid` (the surface picker
+offers `grid`; the tab carries the grid glyph). The view's `config.columns` feed the grid
+columns — writability re-derives from the doctype schema. `config.grid.filters` seed the
+toolbar filter map under the persisted toolbar map and the page's URL filters, and
+`config.grid.sort` seeds the session sort; a header click overrides the sort per view for
+the session. A `{#key}` wrapper remounts the surface per view, so a mount-seeded filter
+map never leaks across tabs. Trash mode never renders the grid — a tombstone cannot edit —
+and falls back to the table.
 
 ## Source files
 
-- `frontend/src/lib/grid/Grid.svelte` — surface shell: toolbar, fetch, sticky frozen
-  columns, gutter + checkbox, cell rendering, range selection, keyboard navigation, TSV
-  copy, Σ row, footer, and the per-cell editors.
+- `frontend/src/lib/grid/Grid.svelte` — surface shell: the row buffer with its merge-by-id
+  data layer, continuous scroll and window virtualization, toolbar, sticky frozen columns,
+  gutter + checkbox, cell rendering, range selection, keyboard navigation, TSV copy,
+  footer, live WebSocket patches, and the per-cell editors.
 - `frontend/src/lib/grid/types.ts` — `GridColumn`, `GridProps`.
-- `frontend/src/lib/grid/selection.svelte.ts` — active cell, ranges, moves (pure logic).
+- `frontend/src/lib/grid/selection.svelte.ts` — active cell and range anchor, addressed by
+  row id (pure logic; the grid maps ids to visual indices).
 - `frontend/src/lib/grid/clipboard.ts` — TSV serialize + parse, and the copy text (pure
   logic).
-- `frontend/src/lib/grid/summary.ts` — per-column Σ aggregate calls and response
-  normalization.
+- `frontend/src/lib/grid/filterMatch.ts` — the client-side `field__op` matcher behind the
+  created row's "hidden by filter" dim (pure logic).
+- `frontend/src/lib/grid/floatPlacement.ts` — the inline floaters' flip action
+  (`placeFloater`) and the portalled pickers' one-shot viewport placement
+  (`portalFloater`).
 - `frontend/src/lib/grid/writeQueue.ts` — per-row write batching, concurrency cap, and the
   action-scoped session undo/redo history.
 - `frontend/src/lib/grid/coerce.ts` — raw text → typed value for the text editors and the
@@ -31,7 +40,7 @@ them), but no app surface mounts the grid yet.
   inputs (`CellEditor` shell + one editor per type).
 - `frontend/src/lib/grid/fieldTypes.ts` — the field-type capability sets both the surface
   and the editor read (see below).
-- `frontend/src/lib/grid/newRow.ts` — the ghost new-row line's draft model (pure logic).
+- `frontend/src/lib/grid/newRow.ts` — the draft new-row line's draft model (pure logic).
 - `frontend/src/lib/grid/Grid.stories.svelte` — Storybook stories (component tests).
 - `frontend/src/lib/components/primitives/data/CollectionViewGridForm.svelte` — the view
   editor's grid form.
@@ -39,7 +48,7 @@ them), but no app surface mounts the grid yet.
   Storybook stories for the form.
 - `frontend/src/lib/collectionView/config.ts` — the grid branch of `buildConfig` /
   `validateDraft` (the pure config logic the editor runs before save).
-- `frontend/src/lib/collectionView/types.ts` — `GridViewConfig`, `GridColumnSummary`.
+- `frontend/src/lib/collectionView/types.ts` — `GridViewConfig`.
 
 ## Config
 
@@ -48,14 +57,13 @@ surface: grid
 config:
   columns:
     - { key: title, width: "300px" }
-    - { key: value, width: "160px", summary: sum }
-    - { key: probability, width: "120px", summary: avg }
+    - { key: value, width: "160px" }
     - { key: won, width: "96px", editable: false }
   grid:
     frozen: 1 # leading columns pinned left (after # and checkbox)
     filters: { status__ne: lost } # view-level base filter, as on kanban
     sort: ["-value"] # ListParams.sort format; default ["-updated_at"]
-    allow_create: true # ghost new-row line; absent = off
+    allow_create: true # sticky new-row bar; absent = off
 ```
 
 The grid reuses the table's `config.columns` array, so a view's columns survive a surface
@@ -67,7 +75,6 @@ change. Grid-only settings live under `config.grid`, the same nesting `calendar`
 | Key        | Table                                       | Grid                                                                                                                                                                      |
 | ---------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `editable` | `true` only on booleans; absent = read-only | A writable column is editable unless `false`. Only the opt-out persists — the editor drops a checked flag, so a stored config never carries a redundant `editable: true`. |
-| `summary`  | —                                           | `count` \| `sum` \| `avg` \| `min` \| `max`. `count` runs field-free on any column; the field aggregates need an aggregate-able type (`integer`, `duration`, `money`).    |
 
 A writable column is a schema field whose type is in `WRITABLE_FIELD_TYPES`
 (`grid/fieldTypes.ts`) and that is neither `read_only` nor `write_only`. The system
@@ -77,23 +84,73 @@ timestamps (`created_at` / `updated_at`) render but never edit. Containers, `dat
 ### Field-type capabilities (`grid/fieldTypes.ts`)
 
 `WRITABLE_FIELD_TYPES` is the set the cell editors cover; `isWritableField` adds the schema
-flags. `AGGREGATE_FIELD_TYPES` mirrors the backend `List::Aggregate.AGGREGATE_FIELD_TYPES`;
-`isAggregatableField` gates the Σ field aggregates. `Grid.svelte` and the view editor's
-grid form both import these — the two surfaces cannot drift apart on what a cell can write
-or what a Σ cell can aggregate.
+flags. `Grid.svelte` and the view editor both import these — the two surfaces cannot drift
+apart on what a cell can write.
+
+The system `parent_id` column of an owned-child doctype (`member_of` set) rides the same
+mechanism as the timestamps: the row fold keeps `meta.parent_id`, `fieldFor` resolves a
+read-only reference def against the parent doctype, and the cell renders the standard
+clickable Capsule (label from the parent's `display_name`, click opens the parent). It never
+edits and never sorts — the header renders plain. See
+[`list-view.md`](list-view.md) → The parent column for the full contract.
 
 ## Surface
 
-`Grid.svelte` mounts the table's toolbar pattern (search, filter chips) and the table's
-footer pattern (range, rows-per-page, pagination). On top of that it adds:
+`ListView` hands the surface its datasource, the doctype driver, the resolved columns, the
+merged filter map, the active sort, and the toolbar actions; a row click opens the peek
+drawer, a reference click opens the referenced document. `Grid.svelte` mounts the table's
+toolbar pattern (search, filter chips). On top of that it adds:
 
+- **The row buffer and the order rule (R1–R4)** — the grid keeps an ordered, id-keyed
+  buffer of rows. The server order applies only when the buffer is (re)built: on mount,
+  on a sort or filter change, on a manual refresh. Every later arrival merges by id: a
+  known id updates in place (the row keeps its position), an id arriving again in a later
+  block is skipped, a server-deleted id is removed. Creating or editing a row never
+  reorders or removes rows on screen — editing the sort key or `updated_at` only patches
+  that row's values.
+- **Continuous scroll** — the grid does not page. The buffer loads in blocks of the
+  `pageSize` prop, fetched by page offset behind an `IntersectionObserver` sentinel with a
+  480px lead; a block that comes back short (or whose uncapped offset-relative count the
+  block already consumed) ends the scroll. Rendering is windowed: only the visible slice
+  plus an 8-row overscan renders, with spacer divs keeping the scroll height, so thousands
+  of rows stay cheap. `data-row` carries the absolute buffer index, and keyboard moves
+  scroll the target row into view. "Back to top" floats near the bottom edge and docks at
+  the end; ⌘Home / Ctrl+Home jump to the top. The footer shows the row count from the first
+  block ("1,234 rows"; the capped count renders "1,000+ rows"). Accepted limitation:
+  offset paging while rows move on the server (e.g. under a `-updated_at` sort) can skip a
+  row at a block boundary — a rebuild fixes it; keyset pagination is a possible later
+  improvement.
+- **Live rows** — the grid subscribes the doctype's collection WebSocket (`live` prop,
+  on by default): a loaded row's remote update is refetched and patched in place,
+  a remote delete removes the row, and rows created elsewhere raise a
+  "N new rows · Refresh" chip instead of inserting — the same non-inserting rule the
+  merge keeps for foreign creates. Delivery is at-most-once with no replay, so a socket
+  reconnect also raises the chip. The chip's refresh is an explicit rebuild (buffer
+  cleared, scroll to top). The grid deliberately does not rebuild when the host re-wraps
+  the datasource (the pager surfaces' refreshSignal seam): the buffer owns its order.
 - **Frozen columns** — the first `grid.frozen` data columns stick left over px widths
   (`position: sticky`); the rightmost sticky cell carries the frozen-edge shadow. A non-px
-  width renders at the default width and never freezes.
-- **Selection model** — `selection.svelte.ts` owns the active cell and the range. Arrows,
-  Tab, Home, and End move; Shift extends; the gutter click selects a row; drag extends a
-  range. Esc clears. Enter and Space open the peek drawer, except on a writable cell where
-  editing takes over.
+  width renders at the default width and never freezes. The header row sticks to the
+  scroll box's top edge.
+- **Column resize** — every header cell carries a drag handle on its right edge
+  (pointer-only; the resizer is `aria-hidden`). A drag overrides the configured px width
+  live — the column template and the frozen offsets follow — and clamps to 80–500px.
+  Drag end saves the widths (keyed by column key, pruned to the view's current columns)
+  under the same per-view localStorage record the toolbar filters ride, through the
+  `persistKey` prop (`null` — the default — keeps them in memory; see
+  `doc/frontend/list-view.md` → Persisted manual state). The header label carries a
+  `title` tooltip, so a narrowed column still reveals its full name on hover.
+- **Selection model** — `selection.svelte.ts` owns the active cell and the range anchor,
+  addressed by row id (the `null` id names the draft new-row line) so a selection follows
+  its row through inserts and scrolls. The grid maps ids to visual indices for rendering
+  and keyboard moves. Arrows, Tab, Home, and End move; Shift extends; the gutter click
+  selects a row; drag extends a range. Esc clears. Enter and Space open the peek drawer,
+  except on a writable cell where editing takes over; Mod+Enter opens the peek drawer from
+  any cell — the keyboard's reliable path to the row's document. Hovering a row's gutter
+  swaps the
+  line number for an open button that opens the peek drawer through the same handler —
+  the row's mouse path to the document (the gutter around the button keeps the
+  selection behaviour, and a write in flight keeps the spinner).
 - **Copy & paste** — ⌘C serializes the range as TSV in the raw stored form (money copies
   `120000`, enums copy the key, a range cell copies its two stored bounds as
   `start → end` — a `period`'s UTC instants, a `dateperiod`'s calendar dates). A native
@@ -110,37 +167,58 @@ footer pattern (range, rows-per-page, pagination). On top of that it adds:
   not fade); each touched row sends one PATCH. One paste is one undo unit — a single
   ⌘Z reverts the whole block, ⌘⇧Z re-applies it. After the paste the selection covers
   the pasted block.
-- **New-row line** — the ghost row under the rows (`grid.allow_create`, AND-ed with the
-  viewer's `create` grant): Excel's "type in the row below the data". The clean row shows the
-  `+` gutter and an italic "New {doctype} — type to create" prompt on the first writable
-  column; declared defaults preview faintly in their cells. Typing opens the per-type editor
-  from the create grant (not `update` — a create-only role still uses the line; booleans are
-  inert until the row exists). A commit stages into the draft, and the create fires as soon as
-  the draft satisfies the required-no-default fields the columns expose (the client gate — the
-  server re-checks everything on the POST, and its defaults fill the rest). A blocked commit
-  stays silent after one heads-up toast: the missing cells carry an italic "{field} required"
-  hint, the design's "created once named". A refused create (422) keeps the draft under error
-  frames — the invalid state holds until the value is fixed (the next commit retries; the
-  cells the 422 `details` name take the frame, rendered through the validation catalogue) or
-  Esc clears the draft (the row-level cancel). A 403 reverts the draft, toasts, and locks the
-  line off for the session — the row-403 contract. On success the created row appends, a
-  refetch restores the canonical order, the Σ row refreshes, and the fresh ghost line below
-  takes the selection. Values typed while the create flew ride a follow-up PATCH onto the
-  created row. Creates are not undo units — ⌘Z after a create walks the last PATCH group.
-- **Σ row** — columns with a `summary` run one parallel `list({ aggregate, field })` call
-  each over the whole filtered set (`summary.ts`); `count` summaries share one call. A
-  failed aggregate leaves its Σ cell empty.
+- **Ghost create row and draft** — the grid renders a permanent ghost row at the
+  top of the buffer (`grid.allow_create`, AND-ed with the viewer's `create` grant):
+  empty cells, the `+` gutter, and the declared defaults held back until the draft
+  stages. The row is dormant until the user clicks it (any cell or the gutter) or
+  enters it with the keyboard — ↑ from the first row, Home, ⌘Home. Staging shows the
+  italic "New {doctype} — type to create" prompt on the first writable column and
+  previews the declared defaults faintly in their cells. Typing opens the per-type
+  editor from the create grant (not `update` — a create-only role still uses the row;
+  booleans are inert until the row exists). A commit stages into the draft, and the
+  create fires as soon as the draft satisfies the required-no-default fields the
+  columns expose (the client gate — the server re-checks everything on the POST, and
+  its defaults fill the rest). A blocked commit stays silent after one heads-up
+  toast: the missing cells carry an italic "{field} required" hint, the design's
+  "created once named". While the draft is unsaved — staged but blocked, a create in
+  flight, or held by a refusal — the whole line takes the faint danger tint and the
+  missing-required hint shows in the danger colour; the `+` gutter carries the
+  spinner while the create flies and turns danger on a refusal. The tint drops when
+  the create lands or Esc clears the draft (a clean draft row closes; Esc clears
+  again to drop the draft back to its dormant state). A refused create (422) keeps
+  the draft under error frames with the failure label naming the reason (the cells
+  the 422 `details` name take the frame and speak through the validation catalogue).
+  A 403 reverts the draft, toasts, and locks the row off for the session — the
+  row-403 contract. On success the created row lands at the top of the buffer, under
+  the ghost row — no refetch, so the server's sort cannot move it away. It is
+  selected by id, highlighted for a moment, and its first editable cell takes the
+  focus. Values typed while the create flew ride a follow-up PATCH onto the created
+  row. A created row the active filter excludes stays visible but dimmed, with the
+  reason in the gutter's tooltip, until the next rebuild re-asks the server
+  (`filterMatch.ts` evaluates the scalar `field__op` grammar client-side; an
+  operator it cannot evaluate never dims). Creates are not undo units — ⌘Z after a
+  create walks the last PATCH group.
 - **Cell editing** — Enter, F2, double-click, or a typed character opens the
   `CellEditor` for the field type (the editors wrap the existing form inputs: `MoneyInput`,
   `DatetimePicker`, `ReferencePicker`, and so on). Booleans flip in place with no edit
   mode. Writes go through `writeQueue.ts` — one PATCH per row, concurrency cap 4, with a
   stacked session history (⌘Z undo, ⌘⇧Z / ⌘Y redo). One user gesture is one undo unit:
   a cell commit, a boolean flip, or a whole pasted block — and an undo write never
-  records itself, so ⌘Z walks the stack instead of toggling the last state. A rejected
-  cell keeps the typed text under a local error state
-  (Esc reverts); a 403 reverts, raises a toast, and locks the row read-only for the
-  session. A refetch re-applies in-flight cell values and leaves the open editor open.
-  The `longtext`, `datetime`, and period editors float over the cell — five datetime
+  records itself, so ⌘Z walks the stack instead of toggling the last state. The gutter
+  cell is the row's commit status: the line number yields to a spinner while the row has
+  a write in flight (a pasted block spins every touched row), and it takes the danger
+  tint with the first failure's tooltip when a write fails — the number stays, so the
+  row keeps its anchor. A success returns the plain number; no extra flash. A rejected
+  cell keeps the typed text under a local error state, and a floating failure label
+  under the cell names the reason: the cells the 422 details name speak through the
+  validation catalogue (a format refusal, a duplicate, a range), the other written
+  cells carry the generic failure text. The label shows only while the pointer sits on
+  the failing cell, and hides the moment the pointer leaves. Esc reverts the cell, and
+  the label goes with the error; a 403 reverts, raises a toast, and locks the row read-only for the
+  session. An open editor commits and closes when the grid scrolls or the window resizes
+  (its portalled panels are placed in viewport coordinates; a detached panel would lie
+  about its anchor). A refetch re-applies in-flight cell values and leaves the open editor
+  open. The `longtext`, `datetime`, and period editors float over the cell — five datetime
   segments (or two bound pickers) never fit one column — and the datetime and period
   frames show the parsed value while typing: the stored UTC form (a `period`'s
   `start → end`) the complete entry will commit; a partial edit holds the last complete
@@ -158,11 +236,9 @@ footer pattern (range, rows-per-page, pagination). On top of that it adds:
   groups the remaining fields into **Editable in grid** (writable schema fields) and
   **Read-only** (`data`, `read_only` fields, the system timestamps); `write_only` fields
   are never offered. Each selected row carries the label input, the field key, the type
-  badge, the Edit checkbox (writable fields only), the Σ summary select, the Frozen marker
-  (rows inside the frozen count), and the remove action. A key that no longer resolves to a
-  field shows a warning note — the row stays until the author removes it.
-- **Σ summary** — the select offers `count` on every column and the field aggregates only
-  on an aggregate-able type. Clearing drops the key.
+  badge, the Edit checkbox (writable fields only), the Frozen marker (rows inside the
+  frozen count), and the remove action. A key that no longer resolves to a field shows a
+  warning note — the row stays until the author removes it.
 - **Row sort** — a field `Select` over the sortable fields plus the system timestamps, and
   an ascending/descending toggle that composes the one-entry `sort` array with the `-`
   prefix (the kanban rule). Omitted when unset — the surface defaults to `['-updated_at']`.
@@ -174,10 +250,10 @@ kanban form uses.
 
 `buildConfig`'s grid branch normalizes the saved config: it drops `editable` from
 non-writable columns (a stale flag the gate would reject), keeps only the `editable: false`
-opt-out, drops a field aggregate whose type the backend refuses, clamps `frozen` into
-`0..columns.length`, composes the sort only when the field still resolves to a sortable
-def, and drops stale filter keys against the editor's filterable set. `validateDraft`
-blocks save on the same at-least-one-column rule the table uses.
+opt-out, drops a stale `summary` key (the Σ row is gone; older views may still carry one),
+clamps `frozen` into `0..columns.length`, composes the sort only when the field still
+resolves to a sortable def, and drops stale filter keys against the editor's filterable
+set. `validateDraft` blocks save on the same at-least-one-column rule the table uses.
 
 The form's stories assert the column semantics through the DOM; the stored-config rules
 are pinned in `collectionView/config.spec.ts` (the `buildConfig — grid` block), and the
@@ -185,25 +261,31 @@ editor stories read the saved payload back from the driver (`CreateGrid`, `EditG
 
 ## Gate status
 
-The backend `Document::CollectionViewGate` validates `table`, `calendar`, and `kanban`
-configs (see [`backend/collection-view.md`](../backend/collection-view.md) → Config
-validation). A `grid` surface passes the backend gate unvalidated today; the frontend
-`buildConfig` normalization is the write path's only guard.
+The backend `Document::CollectionViewGate` validates all four surfaces — `table`,
+`calendar`, `kanban`, and `grid` (see
+[`backend/collection-view.md`](../backend/collection-view.md) → Config validation). The
+grid rules: at least one column, known column keys, `summary` only on aggregate-able types
+(a legacy rule — the surface no longer renders a Σ row, and the editor no longer authors
+the flag; `buildConfig` drops a stale key on save), `editable: true` only on writable
+fields, `grid.frozen` within the column count, `grid.filters` keys that serve their
+operators, and `grid.sort` entries that exist and are sortable. The frontend
+`buildConfig` normalization applies the authoring-time rules at save.
 
 ## Quirks
 
 - The surface has a filter bar (the table rule) — the grid is a working surface, not a
   read-only projection.
-- One row height (40 px); no density config.
+- One row height (40 px); no density config. The grid renders no rows-per-page selector
+  and no pager — the footer is the row count ("8 rows") plus the selection chip.
 - The toolbar has no undo or fill buttons — undo and redo are keyboard-only (⌘Z, ⌘⇧Z / ⌘Y),
   and fill is the fill handle in a later phase.
 - Undo and redo skip keys a row no longer carries (another actor or a later action
   changed them) with one error toast per press — `grid_undo_skipped` / `grid_redo_skipped`.
 - Undo of an action whose PATCH is still in flight is safe: the queue serializes per row,
   and the straggler op's entry lands after the press — the next ⌘Z picks it up.
-- Fill down is a later phase. The ghost new-row line ships (`allow_create` + the viewer's
-  `create` grant); paste-overflow into the new-row line — the design's paste preview — is the
-  next phase of it.
+- Fill down is a later phase. The always-present ghost create row and its draft ship
+  (`allow_create` + the viewer's `create` grant); paste-overflow into the draft row — the
+  design's paste preview — is the next phase of it.
 - Paste reads the ISO grammar and the copy forms — the stored raw values, `→` ranges,
   and locale-shaped decimals. Excel's localized date text (`30/09/2026`) needs a reformat
   before it lands.
@@ -215,5 +297,18 @@ validation). A `grid` surface passes the backend gate unvalidated today; the fro
   cells paint no user-agent outline — the focused cell's ring is the one highlight. The
   UA outline would only paint while the window is focused, so it read as a stray
   highlight that vanished on screenshots.
+- The grid's floaters split in two. The inline panels — the floating editor frame and the
+  failure label — scroll with the grid and mount through the `placeFloater` action
+  (`grid/floatPlacement.ts`), which flips them before the first paint when the grid's
+  scroll box would cut them: upward when the room above holds the whole panel (`open-up`),
+  right-aligned when the box cuts its right (`open-right`). The pickers whose list must
+  never clip — the enum listbox and the reference picker's record menu (via its
+  `portalMenus` prop) — portal to the document body through the `portalFloater` action:
+  below the anchor when the panel fits, above when it fits, otherwise on the roomier side
+  with the height capped to the space; shifted into the viewport. The placement is one
+  shot — editors close on grid scroll and window resize, so nothing repositions while a
+  panel is open.
+- The picker panels carry global DOM ids (`grid-enum-opt-*`, the picker's listbox ids);
+  only one editor opens at a time, so the ids never collide.
 - The stories seed explicit column sets, not `defaultColumns` — the fixture loader sorts
   the schema fields alphabetically, so the seeded set shifts with the fixture.

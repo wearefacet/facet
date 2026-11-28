@@ -2,6 +2,67 @@
 
 Notable changes to Facet. The project is pre-1.0: a release can contain breaking changes.
 
+## 0.2.3 — beta (2026-11-29)
+
+The new documentation site, a performance pass on the paths the 2026-11-27 load review flagged, a new grid listing surface, and a developer-focused CLI. The grid creates rows inline and resizes its columns, filter bounds accept relative dates, and the domain-builder assistant no longer edits core doctypes without an explicit opt-in.
+
+**Deployment notes**
+
+- No new migration file. Migration `0001` gained the `idx_projections_doctype_created_at` index in its `-- UP` section, so a fresh database creates it. An upgraded instance does not re-run `0001` — the index is missing there and a doctype-wide `sort=-created_at` list keeps the slow plan. Create it once by hand:
+
+  ```sql
+  CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_projections_doctype_created_at
+      ON projections (domain, doc_type, created_at);
+  ```
+
+- The per-field extended statistics objects (see Performance) ride the index lifecycle: created with a field index, dropped with its last btree variant. Indexes that already exist keep running without one until the index is rebuilt or a new variant is added.
+
+### Workspace UI
+
+- **The grid listing surface.** `core.CollectionView` accepts a `grid` surface, enabled in the surface picker beside table, kanban, and calendar. The backend gate (`CollectionViewGate`) checks the grid's columns, summaries, editable flags, frozen boundary, filters, and sort; the listing loads rows continuously behind a scroll sentinel, merges them by id, and patches live WebSocket frames in place. Create from the grid (below) rides the same surface. A table or grid listing of an owned child (`member_of`) shows a read-only parent column that opens the parent document.
+- **Create from the grid.** The grid surface gains a ghost line under the rows (the `allow_create` view flag AND the viewer's flat `create` grant): a `+` gutter, a "type to create" prompt on the first writable column, and the declared defaults previewing in the cells. Excel keyboard flow: typing opens the per-type editor from the create grant, Tab walks right, Enter commits; booleans stay inert until the row exists. The draft holds only committed values and the create body drops empty keys, so the server defaults apply; the create fires once the exposed required fields are filled, and the server re-checks everything on the POST. A `422` keeps the draft under error frames on the cells the details name; a `403` reverts, toasts, and locks the line off for the session. On success the row appends, a refetch restores the canonical order, and the fresh ghost line below takes the selection. The unsaved line reads red — the faint danger tint holds while the draft is staged, a create flies, or a `422` refusal stands, and drops when the create lands or Esc clears the draft.
+- **The gutter is the row's commit status.** The line number yields to a spinner while the row has a write in flight — one edit, a pasted block (every touched row), or the ghost line's `+` on a create — and takes the danger tint with the first failure's tooltip when a write fails, the number staying so the row keeps its anchor. A success returns the plain number. Rejected writes keep the typed values in place (fix-and-retry, Esc is the explicit revert); the auto-revert stays a `403`-only contract. A failing cell also carries a floating failure label with the reason: the fields the `422` details name speak through the validation catalogue (format, duplicate, range), and the label holds only while the pointer sits on the cell. The grid's inline panels (enum listbox, floating editor frame, failure label) flip before paint when the grid's scroll box would cut them — upward when the room above holds them, right-aligned when the box cuts their right.
+- The `/check` report — and the domain-builder agent's check tools — carries a warning when a show or form view template omits fields of the doctype. The show view requires every field except write-only ones; the form requires every editable field. Views without a template are skipped. The warning catches a doctype edit that left the views behind.
+- **Grid resizing and open.** Each grid header cell carries a drag handle on its right edge; the drag clamps to 80–500px and the widths persist per view beside the view's filters. Hovering a row's gutter swaps the line number for a button that opens the peek drawer, and Mod+Enter opens it from any cell.
+- **Smaller workspace changes.** Import and Export fold into one toolbar menu. Table, grid, relation, audit, and indexes listings stripe their rows. The domain selector hides all three bootstrap domains (`core`, `iam`, `app`). Filter chips size to their content and debounce value edits. The history and audit detail panes share one layout: a version chip, a copyable mutation id, the acting role as a human label, and an "in N updates" note when write-time coalescing folded updates into one mutation.
+- **Reference filter search.** The filter bar's reference chip searches the target's search corpus instead of its display field, so a target without a text-search display field no longer answers `422`, and duplicate labels are disambiguated. A failed search shows an honest no-results state.
+- The quick view scrim now paints above the grid's sticky header.
+
+### HTTP API
+
+- **Relative dates in filter bounds.** Every datetime-like bound accepts a relative value in place of an ISO-8601 one: `datetime` and `date` fields, the `created_at` / `updated_at` / `deleted_at` system columns, `period` / `dateperiod` range bounds, audit `emitted_at`, and assistant conversation timestamps. Grammar: `[+|-]<n><unit>` with units `y mo w d h m s` — `m` is a minute, `mo` a month, a leading `-` is the past. Months and years are calendar steps with a day clamp (`-1mo` from Mar 31 is Feb 28); weeks and below are fixed-length. On a date field the bound truncates to the UTC calendar day: `__lte` widens to the end of that day and `__gt` narrows to its start, the other operators stay exact, and a time-of-day unit against a date field answers `422`.
+
+### Assistant
+
+- `update_doctype` refuses a `core`-domain doctype unless the call passes `unsafe_core_edit: true`. The tool description and the system prompt warn that such an edit can break the application or block a future migration. The seed corpus reverts the tool change on the next boot.
+
+### CLI
+
+- **`setup-dev`** scaffolds, starts, and seeds a local dev instance from the GHCR images — no repository clone. It writes `compose.yml`, `config.dev.yml`, `.env` (mode 600), `Caddyfile.prod`, `facet.config.json`, and a `.gitignore`, then fetches the user's API key.
+- **`connect`** signs in over OAuth and can issue a user-owned API key pinned to the active role, stored per folder (mode 600, gitignored). **`apikey`** prints the stored token for shell substitution. **`host`** prints the resolved instance URL with no trailing slash, so a request URL stays in one piece next to `$(facet-cli apikey)`.
+- A new image-only compose stack (`docker/compose.ghcr.yml` + `docker/.env.ghcr.example`) pulls the published GHCR images and never builds. A `v*` release attaches `compose.yml`, `Caddyfile.prod`, and `.env.example` to the GitHub release, so an install needs no clone.
+
+This CLI release is **0.1.0**. `packages/cli/package.json` keeps `0.1.0`, so tag `cli-v0.1.0` and approve the staged package in the npm console.
+
+### Performance
+
+- The 2026-11-27 load review closes three hot spots. Mutation coalescing deletes the folded row through its full primary key — the predicate named only `id`, could not use the key, and scanned the whole index (254 ms on a 2.6 M-row log). Doctype-wide `sort=-created_at` lists plan to the new `created_at` index instead of a parallel seq scan over the whole doctype. Equality filters on indexed fields use extended statistics objects created alongside each per-field btree index, so the planner stops preferring the primary-key walk of the default order.
+- Import decodes and applies one row at a time inside the transaction instead of buffering every row's JSON tree — a 100k-row import peaked near 2.8 GB RSS and never released it between jobs. Each event's cause is buffered as a struct and serialized at flush, and one GC pass per job settles the high-water mark. Atomicity is unchanged: the whole file lands or nothing does.
+
+### Fixed
+
+- **Grant intersection.** A domain-wide role line (`{"on": "equipment", "action": "*"}`) or any ancestor line now intersects an app's grants. `Grant#covers?` compared paths as points and required the grant path to prefix the permission path, so the consent screen silently dropped such roles and key issuance refused them, while the same line worked on person channels. Observable on deployed instances: roles that previously vanished from consent screens or refused key issuance now qualify.
+- **The sign-in form responds again under the 0.2.2 CSP.** The SvelteKit start shim is emitted at render time as a bare `<script>` tag, so the `script-src 'nonce-…'` policy blocked it: hydration never ran and every control was inert — the form fell back to a native submit that only reloaded the page. The shim now carries the nonce like the theme script.
+- A connection whose statement was cancelled no longer returns to the pool with pending frames. The next user of the connection read them as its own answer and the driver reported a column type mismatch on a column it never selected. The pool discards such a connection and opens a clean one.
+- **Grid cell editors.** Money and Reference editors ignored the typed seed character, kept the keyboard focus, and clipped their popovers against the cell and the scroll container. The editors now seed, take the focus, and flip their popovers into the room the grid leaves. The enum and reference pickers render outside the grid box, and an open editor commits when the grid scrolls or resizes.
+- **Doctype and view editors.** The doctype field and type editors mutate a working copy and report each edit through `onchange`, so a form no longer writes through a prop it does not own. The value-template nodes (`DvtInputMoney`, `DvtInputText`, `DvtInputPeriod`, `DvtInputDateperiod`) pass `value` and report through `onchange` for the same reason.
+- **Calendar.** The month window anchors on day 1 of the current month; a mid-month anchor shifted the grid start by a week and dropped the month's last week. The maintenance-task seed, the filtered-by-status stories, and the reserved range-bar lane follow the same anchor.
+- Milkdown no longer leaks its editor when the component unmounts mid-create, and it flushes the last keystrokes. `bits-ui` moves to `2.22.0` (`svelte-toolbelt` `0.10.7`), which ends the `derived_inert` warning flood. The storybook run is quiet: the remaining warnings and the mock data source's money/date-range confusion are fixed at their cause.
+
+### Documentation
+
+- The documentation site is rebuilt: five top tabs (Discover, Use, Build, Admin, Reference), the Brightwater Rentals running example carried through the pages, screenshots and theme-aware illustrations, a CLI-first quick start, and French translations beside the English pages. Every old URL answers a redirect — 288 of them. Request examples authenticate through the CLI (`$(facet-cli host)`, `$(facet-cli apikey)`) instead of placeholder credentials.
+
 ## 0.2.2 — beta (2026-11-26)
 
 Workspace authoring and a security sweep. A new doctype starts with zero collection views, kanban boards gain per-view lane control and card moves, forms edit multi-reference fields as chips, and the 13 confirmed findings of the 2026-11-25 external security review are closed.

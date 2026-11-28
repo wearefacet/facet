@@ -339,6 +339,12 @@
 		transition: background 0.1s;
 	}
 
+	/* Odd rows get the faint surface tint. The gold hover tint stays
+	   clearly stronger than the stripe. */
+	.dvt-relation-tr:nth-child(odd) {
+		background: var(--surface-2);
+	}
+
 	.dvt-relation-tr:hover {
 		background: var(--accent-weak);
 	}

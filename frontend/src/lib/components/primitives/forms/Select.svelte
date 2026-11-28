@@ -255,6 +255,13 @@
 	function commitTypedText(): boolean {
 		const q = inputValue.trim();
 		if (!q) return false;
+		// Text that exactly reproduces the bound option's label IS the committed
+		// value — never flag it as a failed typed commit, even when the async
+		// result list no longer carries the option (a fresher search response
+		// replaced it between selection and this commit check).
+		if (value && previousLabel != null && q.toLowerCase() === previousLabel.toLowerCase()) {
+			return true;
+		}
 		const ql = q.toLowerCase();
 		const matches = flat.filter(
 			(o) => o.label.toLowerCase() === ql || o.value.toLowerCase() === ql

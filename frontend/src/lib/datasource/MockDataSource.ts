@@ -334,6 +334,9 @@ function asMoneyFilter(raw: unknown): { amount: number; currency: string | null 
 		const amount = Number(m[2]);
 		return Number.isFinite(amount) ? { amount, currency: m[1] } : null;
 	}
+	// A bare amount only — a non-numeric string is not a money filter (it
+	// would otherwise compare as `NaN` and reject every stored row).
+	if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return null;
 	const amount = Number(trimmed);
 	return Number.isFinite(amount) ? { amount, currency: null } : null;
 }
@@ -582,9 +585,10 @@ function paginate<T = Record<string, unknown>>(
 ): ListResponse<T> {
 	const offset = (page - 1) * itemsPerPage;
 	const paged = items.slice(offset, offset + itemsPerPage);
-	// Count from the offset up to the 1000-row cap, mirroring the backend.
+	// Same wire contract as the list: the mutation history's `meta.count`
+	// counts the records from the page offset, capped at 1000.
 	const tail = items.slice(offset);
-	const { count, more } = cappedCount(tail.length, offset);
+	const { count, more } = cappedCount(tail.length, 0);
 	return {
 		data: paged.map((d) => docToListItem<T>(d)),
 		meta: { count, more }
@@ -1220,9 +1224,13 @@ export class MockDataSource<T = Record<string, unknown>> implements DataSource<T
 		const itemsPerPage = params?.items ?? 100;
 		const offset = (page - 1) * itemsPerPage;
 		const paged = items.slice(offset, offset + itemsPerPage);
-		// Count from the offset up to the 1000-row cap, mirroring the backend.
+		// The wire contract of the document list route: `meta.count` counts
+		// the matching rows from the page offset, capped at 1000 — the
+		// service truncates the window and the route adds no offset (the
+		// backend `Helpers.capped_count` runs with offset 0). Callers derive
+		// the absolute total by adding their own offset.
 		const tail = items.slice(offset);
-		const { count, more } = cappedCount(tail.length, offset);
+		const { count, more } = cappedCount(tail.length, 0);
 		return Promise.resolve({
 			data: clone(paged),
 			meta: { count, more }

@@ -74,9 +74,52 @@ export function oklchCss(L: number, C: number, H: number): string {
 	return `oklch(${L.toFixed(3)} ${C.toFixed(3)} ${H.toFixed(1)})`;
 }
 
-/** Convert a `#RRGGBB` hex string to `{L, C, H}`. Returns `null` for invalid input. */
+/**
+ * Normalize a hex color to the display form the color editor serves:
+ * uppercase `#RRGGBB`. The backend's canonical stored form is lowercase
+ * `#RRGGBBAA` (`Util::Color`) — an `FF` alpha collapses back to six digits;
+ * a real alpha keeps the stored eight-digit form, uppercased. The `#RGB` /
+ * `#RGBA` shorthands expand. Returns `null` for anything else.
+ */
+export function normalizeHexColor(value: string): string | null {
+	const text = value.trim();
+	if (!text.startsWith('#')) return null;
+	const h = text.slice(1).toLowerCase();
+	const expand3 = (rgb: string) =>
+		('#' + rgb[0] + rgb[0] + rgb[1] + rgb[1] + rgb[2] + rgb[2]).toUpperCase();
+	if (/^[0-9a-f]{3}$/.test(h)) return expand3(h);
+	if (/^[0-9a-f]{4}$/.test(h)) {
+		// #RGBA shorthand → #RRGGBBAA (each nibble doubles).
+		const rgb = h
+			.slice(0, 3)
+			.split('')
+			.map((c) => c + c)
+			.join('');
+		const a = h[3]! + h[3]!;
+		if (a === 'ff') return ('#' + rgb).toUpperCase();
+		return ('#' + rgb + a).toUpperCase();
+	}
+	if (/^[0-9a-f]{6}$/.test(h)) return ('#' + h).toUpperCase();
+	if (/^[0-9a-f]{8}$/.test(h)) {
+		if (h.slice(6) === 'ff') return ('#' + h.slice(0, 6)).toUpperCase();
+		return ('#' + h).toUpperCase(); // real alpha — keep the stored form
+	}
+	return null;
+}
+
+/** The editor's display form for a stored value: the normalized hex when it
+ *  parses, the raw text otherwise (an unparseable stored value stays visible
+ *  so the blur error can describe it). */
+export function displayHexColor(value: string): string {
+	return normalizeHexColor(value) ?? value;
+}
+
+/** Convert a hex color string to `{L, C, H}`. Returns `null` for invalid input.
+ *  Accepts the stored `#RRGGBBAA` form too — the alpha member is ignored
+ *  (the honeycomb serves opaque colors). */
 export function hexToOklch(hex: string): { L: number; C: number; H: number } | null {
-	const n = hex.replace('#', '');
+	let n = hex.replace('#', '');
+	if (n.length === 8) n = n.slice(0, 6);
 	if (n.length !== 6) return null;
 	const r = s2g(parseInt(n.slice(0, 2), 16) / 255);
 	const g = s2g(parseInt(n.slice(2, 4), 16) / 255);

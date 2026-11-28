@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" class="fct-lazy" role="img" aria-labelledby="fct-lazy-t fct-lazy-d">
+<title id="fct-lazy-t">Lazy migration: documents catch up when a read touches them</title>
+<desc id="fct-lazy-d">The Booking doctype is at schema version 3. Booking BK-0412 was last written at version 1. On the first read after the change, the read compares the stored version (1) with the current one (3), runs migration 1 to 2 (rename date to start_date) and migration 2 to 3 (add deposit, default 0), writes the result as a snapshot mutation at version 3, and returns the migrated document. On the next read the stored version is 3, equal to the current one, so the read skips the migrations and returns the document directly.</desc>
+<style>
+.fct-lazy{--bg:var(--surface);--deep:var(--surface-2);--card:var(--surface);--line:var(--border-strong);--hair:var(--border);--ink:var(--text);--muted:var(--text-2);--accent:var(--accent);--accent-ink:var(--accent-ink);--on-accent:var(--on-accent);--soft:var(--accent-weak);--ok:var(--ok);--ok-soft:var(--ok-weak);--alert:var(--danger);}
+.fct-lazy text{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;fill:var(--ink);}
+.fct-lazy .card{fill:var(--card);stroke:var(--line);stroke-width:1.5;}
+@keyframes fct-lazy-card{0.00%{transform:translate(200.0px,495.0px);opacity:0}2.50%{transform:translate(200.0px,495.0px);opacity:1}7.50%{transform:translate(180.0px,300.0px);opacity:1}11.25%{transform:translate(330.0px,300.0px);opacity:1}17.50%{transform:translate(330.0px,300.0px);opacity:1}21.25%{transform:translate(480.0px,300.0px);opacity:1}26.88%{transform:translate(480.0px,300.0px);opacity:1}30.63%{transform:translate(630.0px,300.0px);opacity:1}36.25%{transform:translate(630.0px,300.0px);opacity:1}40.00%{transform:translate(770.0px,300.0px);opacity:1}46.25%{transform:translate(770.0px,300.0px);opacity:1}49.38%{transform:translate(880.0px,300.0px);opacity:1}51.25%{transform:translate(880.0px,300.0px);opacity:0}53.75%{transform:translate(200.0px,495.0px);opacity:0}56.25%{transform:translate(200.0px,495.0px);opacity:1}61.25%{transform:translate(180.0px,300.0px);opacity:1}65.00%{transform:translate(330.0px,300.0px);opacity:1}70.62%{transform:translate(330.0px,300.0px);opacity:1}71.56%{transform:translate(360.5px,249.5px);opacity:1}72.50%{transform:translate(407.4px,210.2px);opacity:1}73.44%{transform:translate(466.4px,182.2px);opacity:1}74.38%{transform:translate(533.7px,165.4px);opacity:1}75.31%{transform:translate(605.0px,159.8px);opacity:1}76.25%{transform:translate(676.3px,165.4px);opacity:1}77.19%{transform:translate(743.6px,182.2px);opacity:1}78.12%{transform:translate(802.6px,210.2px);opacity:1}79.06%{transform:translate(849.5px,249.5px);opacity:1}80.00%{transform:translate(880.0px,300.0px);opacity:1}82.50%{transform:translate(880.0px,300.0px);opacity:1}84.38%{transform:translate(880.0px,300.0px);opacity:0}100.00%{transform:translate(880.0px,300.0px);opacity:0}}
+@keyframes fct-lazy-ph1{0%{opacity:0}1.25%{opacity:0}2.81%{opacity:1}51.88%{opacity:1}53.44%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-ph2{0%{opacity:0}53.75%{opacity:0}55.31%{opacity:1}97.50%{opacity:1}99.06%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-vneq{0%{opacity:0}11.25%{opacity:0}12.81%{opacity:1}18.75%{opacity:1}20.31%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-veq{0%{opacity:0}65.00%{opacity:0}66.56%{opacity:1}72.50%{opacity:1}74.06%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-gm1{0%{opacity:0}20.62%{opacity:0}22.19%{opacity:1}24.38%{opacity:1}25.94%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-gm2{0%{opacity:0}30.00%{opacity:0}31.56%{opacity:1}33.75%{opacity:1}35.31%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-gsnap{0%{opacity:0}38.75%{opacity:0}40.31%{opacity:1}42.50%{opacity:1}44.06%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-sv1{0%{opacity:0}0.00%{opacity:0}0.06%{opacity:1}43.75%{opacity:1}43.81%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-sv3{0%{opacity:0}43.75%{opacity:0}45.31%{opacity:1}97.50%{opacity:1}99.06%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-lgslot{0%{opacity:0}0.00%{opacity:0}0.06%{opacity:1}43.12%{opacity:1}43.19%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-lg{0%{opacity:0}43.12%{opacity:0}44.69%{opacity:1}97.50%{opacity:1}99.06%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-drop{0%,38.12%{transform:translate(0,0);opacity:0}39.06%{opacity:1}42.81%{transform:translate(0,166px);opacity:1}43.75%,100%{transform:translate(0,166px);opacity:0}}
+@keyframes fct-lazy-c1{0%{opacity:0}0.00%{opacity:0}0.31%{opacity:1}22.50%{opacity:1}22.81%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-c2{0%{opacity:0}22.50%{opacity:0}22.81%{opacity:1}31.87%{opacity:1}32.19%{opacity:0}100%{opacity:0}}
+@keyframes fct-lazy-c3{0%{opacity:0}31.87%{opacity:0}32.19%{opacity:1}98.75%{opacity:1}99.06%{opacity:0}100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.fct-lazy *{animation:none!important}.fct-lazy .smil{display:none}}
+</style>
+<rect width="960" height="600" rx="20" fill="var(--bg)"/>
+<rect class="card" x="40" y="32" width="250" height="76" rx="12"/>
+<text x="60" y="60" font-size="13" style="fill:var(--muted)">Doctype · Booking</text>
+<text x="60" y="90" font-size="17" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">schema_version <tspan style="fill:var(--accent-ink)">3</tspan></text>
+<g style="animation:fct-lazy-ph1 16.0s ease-out infinite;opacity:0"><rect x="640" y="42" width="280" height="40" rx="20" fill="var(--deep)" stroke="var(--line)"/><circle cx="662" cy="62" r="5" fill="var(--accent)"/><text x="676" y="67.5" font-size="15" font-weight="700">First read after the change</text></g>
+<g style="animation:fct-lazy-ph2 16.0s ease-out infinite;opacity:0"><rect x="640" y="42" width="280" height="40" rx="20" fill="var(--deep)" stroke="var(--line)"/><circle cx="662" cy="62" r="5" fill="var(--accent)"/><text x="676" y="67.5" font-size="15" font-weight="700">The next read</text></g>
+<line x1="180" y1="300" x2="880" y2="300" stroke="var(--line)" stroke-width="4" stroke-linecap="round"/>
+<path d="M330 300 C 400 113, 810 113, 880 300" fill="none" stroke="var(--ok)" stroke-width="2.5" stroke-dasharray="6 6" opacity=".55"/>
+<text x="605.0" y="150" text-anchor="middle" font-size="13.5" font-weight="600" style="fill:var(--ok)">versions match: skip the work</text>
+<line x1="330" y1="232" x2="330" y2="368" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="3 4"/>
+<text x="330" y="222" text-anchor="middle" font-size="15" font-weight="700">Compare</text>
+<line x1="480" y1="232" x2="480" y2="368" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="3 4"/>
+<text x="480" y="222" text-anchor="middle" font-size="15" font-weight="700">Migrate 1 → 2</text>
+<text x="480" y="390" text-anchor="middle" font-size="13" style="fill:var(--muted)">rename</text>
+<text x="480" y="408" text-anchor="middle" font-size="13" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="fill:var(--ink)">date → start_date</text>
+<line x1="630" y1="232" x2="630" y2="368" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="3 4"/>
+<text x="630" y="222" text-anchor="middle" font-size="15" font-weight="700">Migrate 2 → 3</text>
+<text x="630" y="390" text-anchor="middle" font-size="13" style="fill:var(--muted)">add field</text>
+<text x="630" y="408" text-anchor="middle" font-size="13" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="fill:var(--ink)">deposit = 0</text>
+<line x1="770" y1="232" x2="770" y2="368" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="3 4"/>
+<text x="770" y="222" text-anchor="middle" font-size="15" font-weight="700">Write snapshot</text>
+<text x="770" y="390" text-anchor="middle" font-size="13" style="fill:var(--muted)">one mutation</text>
+<text x="770" y="408" text-anchor="middle" font-size="13" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="fill:var(--ink)">at v3</text>
+<line x1="880" y1="232" x2="880" y2="368" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="3 4"/>
+<text x="880" y="222" text-anchor="middle" font-size="15" font-weight="700">Return</text>
+<g style="animation:fct-lazy-vneq 16.0s ease-out infinite;opacity:0"><rect x="268" y="374" width="124" height="28" rx="14" fill="var(--soft)" stroke="var(--accent)"/><text x="330" y="393" text-anchor="middle" font-size="13.5" font-weight="700" style="fill:var(--accent-ink)" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">1 &lt; 3 → migrate</text></g>
+<g style="animation:fct-lazy-veq 16.0s ease-out infinite;opacity:0"><rect x="274" y="374" width="112" height="28" rx="14" fill="var(--ok-soft)" stroke="var(--ok)"/><text x="330" y="393" text-anchor="middle" font-size="13.5" font-weight="700" style="fill:var(--ok)" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">3 = 3 → skip</text></g>
+<line x1="480" y1="232" x2="480" y2="368" stroke="var(--accent)" stroke-width="3" style="animation:fct-lazy-gm1 16.0s ease-out infinite;opacity:0"/>
+<line x1="630" y1="232" x2="630" y2="368" stroke="var(--accent)" stroke-width="3" style="animation:fct-lazy-gm2 16.0s ease-out infinite;opacity:0"/>
+<line x1="770" y1="232" x2="770" y2="368" stroke="var(--accent)" stroke-width="3" style="animation:fct-lazy-gsnap 16.0s ease-out infinite;opacity:0"/>
+<rect class="card" x="40" y="440" width="330" height="124" rx="14"/>
+<text x="60" y="466" font-size="13" style="fill:var(--muted)">Stored document</text>
+<text x="60" y="498" font-size="15" font-weight="700">BK-0412</text>
+<text x="60" y="530" font-size="13.5" style="fill:var(--muted)" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">meta.schema_version</text>
+<g style="animation:fct-lazy-sv1 16.0s ease-out infinite;opacity:0"><rect x="252" y="512" width="44" height="26" rx="8" fill="var(--soft)" stroke="var(--accent)"/><text x="274" y="530" text-anchor="middle" font-size="15" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="fill:var(--accent-ink)">1</text></g>
+<g style="animation:fct-lazy-sv3 16.0s ease-out infinite;opacity:0"><rect x="252" y="512" width="44" height="26" rx="8" fill="var(--ok-soft)" stroke="var(--ok)"/><text x="274" y="530" text-anchor="middle" font-size="15" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="fill:var(--ok)">3</text></g>
+<rect class="card" x="470" y="440" width="450" height="124" rx="14"/>
+<text x="490" y="466" font-size="13" style="fill:var(--muted)">Mutation log · BK-0412</text>
+<text x="490" y="498" font-size="13.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace"><tspan style="fill:var(--muted)">#1</tspan>  create   <tspan style="fill:var(--muted)">at v1</tspan></text>
+<rect x="482" y="512" width="426" height="30" rx="8" fill="none" stroke="var(--line)" stroke-dasharray="4 4" style="animation:fct-lazy-lgslot 16.0s ease-out infinite;opacity:0"/>
+<g style="animation:fct-lazy-lg 16.0s ease-out infinite;opacity:0"><rect x="482" y="512" width="426" height="30" rx="8" fill="var(--soft)" stroke="var(--accent)"/><text x="490" y="532" dx="8" font-size="13.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace"><tspan style="fill:var(--muted)">#2</tspan>  snapshot <tspan style="fill:var(--accent-ink)">at v3</tspan><tspan font-weight="400" style="fill:var(--muted)">  · migrated on read</tspan></text></g>
+<g style="animation:fct-lazy-drop 16.0s ease-in infinite;opacity:0"><rect x="730" y="346" width="80" height="22" rx="11" fill="var(--accent)"/><text x="770" y="361" text-anchor="middle" font-size="12" font-weight="700" style="fill:var(--on-accent)" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">v3</text></g>
+<g style="animation:fct-lazy-card 16.0s cubic-bezier(.45,0,.3,1) infinite;opacity:0">
+<g style="animation:fct-lazy-c1 16.0s ease-out infinite;opacity:0"><rect x="-88.0" y="-50.0" width="176" height="100" rx="12" fill="var(--card)" stroke="var(--muted)" stroke-width="2"/><text x="-74.0" y="-26.0" font-size="14" font-weight="700">BK-0412</text><rect x="42.0" y="-40.0" width="34" height="20" rx="6" fill="var(--muted)"/><text x="59.0" y="-25.5" text-anchor="middle" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="fill:var(--on-accent)">v1</text><text x="-74.0" y="0.0" font-size="12.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace"><tspan style="fill:var(--muted)">date:</tspan> 14 Jun</text><text x="-74.0" y="18.0" font-size="12.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace"><tspan style="fill:var(--muted)">client:</tspan> Pins</text></g>
+<g style="animation:fct-lazy-c2 16.0s ease-out infinite;opacity:0"><rect x="-88.0" y="-50.0" width="176" height="100" rx="12" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/><text x="-74.0" y="-26.0" font-size="14" font-weight="700">BK-0412</text><rect x="42.0" y="-40.0" width="34" height="20" rx="6" fill="var(--accent)"/><text x="59.0" y="-25.5" text-anchor="middle" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="fill:var(--on-accent)">v2</text><text x="-74.0" y="0.0" font-size="12.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace"><tspan style="fill:var(--accent-ink)">start_date:</tspan> 14 Jun</text><text x="-74.0" y="18.0" font-size="12.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace"><tspan style="fill:var(--muted)">client:</tspan> Pins</text></g>
+<g style="animation:fct-lazy-c3 16.0s ease-out infinite;opacity:0"><rect x="-88.0" y="-50.0" width="176" height="100" rx="12" fill="var(--card)" stroke="var(--ok)" stroke-width="2"/><text x="-74.0" y="-26.0" font-size="14" font-weight="700">BK-0412</text><rect x="42.0" y="-40.0" width="34" height="20" rx="6" fill="var(--ok)"/><text x="59.0" y="-25.5" text-anchor="middle" font-size="12.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="fill:var(--on-accent)">v3</text><text x="-74.0" y="0.0" font-size="12.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace"><tspan style="fill:var(--muted)">start_date:</tspan> 14 Jun</text><text x="-74.0" y="18.0" font-size="12.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace"><tspan style="fill:var(--muted)">client:</tspan> Pins</text><text x="-74.0" y="36.0" font-size="12.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace"><tspan style="fill:var(--accent-ink)">deposit:</tspan> 0</text></g>
+</g>
+</svg>

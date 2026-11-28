@@ -9,6 +9,7 @@
 	import FieldValue from '$lib/components/primitives/data/FieldValue.svelte';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
+	import { parentColumnFieldDef } from '$lib/doctype/filters.js';
 	import { hashColor } from '$lib/utils/color.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { toast } from '$lib/toast.svelte.js';
@@ -19,7 +20,7 @@
 	import type { DataSource } from '$lib/datasource/interface.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
-	import { loadViewState, saveViewState } from '$lib/collectionView/viewState.js';
+	import { loadViewState, updateViewState } from '$lib/collectionView/viewState.js';
 	import TableToolbar from './TableToolbar.svelte';
 	import {
 		isInteractiveTarget,
@@ -322,7 +323,7 @@
 	/** Write the current manual state to localStorage (no-op without a key). */
 	function persistViewState(): void {
 		if (persistKey === null) return;
-		saveViewState(persistKey, {
+		updateViewState(persistKey, {
 			sort: sortState,
 			filters: activeFilters,
 			rowsPerPage
@@ -362,32 +363,37 @@
 			});
 			// The backend wraps each item in { data, meta } — flatten the
 			// user content + the document id AND the system-managed timestamps
-			// (created_at, updated_at) into the row. Columns with those keys
-			// then render like any other doctype field (kept outside `data`
-			// on the API side so they remain readable regardless of which
-			// fields the doctype declares).
+			// (created_at, updated_at) into the row, plus the child's parent
+			// link (`meta.parent_id`, present only on owned-child doctypes).
+			// Columns with those keys then render like any other doctype field
+			// (kept outside `data` on the API side so they remain readable
+			// regardless of which fields the doctype declares).
 			items = result.data.map(
 				(item) =>
 					({
 						id: item.meta.id,
 						created_at: item.meta.created_at,
 						updated_at: item.meta.updated_at,
+						...(item.meta.parent_id ? { parent_id: item.meta.parent_id } : {}),
 						...item.data
 					}) as T
 			);
-			// `meta.count` is offset-relative: with `more` set it is only a lower
-			// bound, never a total. Mark the footer open at once, then fetch the
-			// real filtered total with `aggregate: 'count'` (capped at 1000).
-			// Without `more` the page-relative count is already exact.
-			total = result.meta.count;
+			// `meta.count` is offset-relative by wire contract: the matching
+			// rows from this page's offset, capped at 1000 (`more` marks the
+			// cap, and the count is exactly 1000 then). The absolute filtered
+			// total is the rows before this page plus that remainder — page 2
+			// of 41 at 25/page reads 16 and derives 41, so the footer shows
+			// "26–41 of 41" with a working pager. With `more` set the derived
+			// total is a floor; the footer renders it as an open range.
+			total = (page - 1) * rowsPerPage + result.meta.count;
 			more = result.meta.more;
-			if (result.meta.more) {
-				const counted = await datasource.list({
-					aggregate: 'count',
-					filters: buildFilters()
-				});
-				total = counted.meta.count;
-				more = counted.meta.more;
+			// A dataset that shrank under the pager can leave `page` past the
+			// end (a refetch on the old page answers a short count). Clamp to
+			// the last page and refetch it — the effect re-runs on the write.
+			const pages = Math.max(1, Math.ceil(total / rowsPerPage));
+			if (page > pages) {
+				page = pages;
+				return;
 			}
 		} catch (e) {
 			error = errorMessage(e, m.table_load_failed());
@@ -556,13 +562,16 @@
 	 * Resolve the {@link FieldDef} backing this column. Synthetic timestamp
 	 * columns (`created_at` / `updated_at`) are treated as `datetime` even
 	 * though they are not part of the doctype's `fields` array — they are
-	 * injected by `loadData` from `meta`.
+	 * injected by `loadData` from `meta`. The `parent_id` column of an
+	 * owned-child doctype resolves the same way — a read-only reference to
+	 * the `member_of` doctype rendered as a clickable capsule.
 	 */
 	function fieldFor(col: Column<T>): FieldDef | null {
 		if (!doctype) return null;
 		if (SYSTEM_TS_KEYS.has(col.key)) {
 			return { key: col.key, type: 'datetime' };
 		}
+		if (col.key === 'parent_id') return parentColumnFieldDef(doctype) ?? null;
 		return doctype.fields.find((f) => f.key === col.key) ?? null;
 	}
 
@@ -632,97 +641,99 @@
 	{#if error}
 		<div class="table-error">{error}</div>
 	{/if}
-	<table>
-		<thead>
-			<tr>
-				{#if selectable}
-					<th class="th-checkbox" aria-label={m.table_select_all_aria()}>
-						<Checkbox.Root
-							checked={allSelected}
-							indeterminate={someSelected}
-							onclick={onSelectAll}
-							class="cbx"
-							aria-label={m.table_select_all_aria()}
-						/>
-					</th>
-				{/if}
-
-				{#each columns as col, colIndex (col.key)}
-					<th
-						class={thClass(col)}
-						style={col.width ? `width: ${col.width}` : ''}
-						aria-sort={sortState?.key === col.key
-							? sortState.desc
-								? 'descending'
-								: 'ascending'
-							: undefined}
-						onclick={col.sortable ? () => handleSort(col.key) : undefined}
-						tabindex={col.sortable ? 0 : undefined}
-						onkeydown={col.sortable
-							? (e) => {
-									if (e.key === 'Enter' || e.key === ' ') {
-										e.preventDefault();
-										handleSort(col.key);
-									}
-								}
-							: undefined}
-						draggable={columnsReorderable}
-						ondragstart={(e) => handleColumnDragStart(colIndex, e)}
-						ondragover={(e) => handleColumnDragOver(colIndex, e)}
-						ondrop={(e) => handleColumnDrop(colIndex, e)}
-						ondragend={handleColumnDragEnd}
-					>
-						{#if col.sortable}
-							<span class="sort-wrap">{col.label} <span class="sort-arrow">▲</span></span>
-						{:else}
-							{col.label}
-						{/if}
-					</th>
-				{/each}
-			</tr>
-		</thead>
-		<tbody bind:this={tbodyEl}>
-			{#each items as item (rowKey(item))}
-				<tr
-					class="row"
-					class:clickable={!!onRowClick}
-					class:active={rowKey(item) === activeKey}
-					onclick={onRowClick ? () => onRowClick(item) : undefined}
-				>
+	<div class="table-scroll">
+		<table>
+			<thead>
+				<tr>
 					{#if selectable}
-						<td class="td-checkbox">
+						<th class="th-checkbox" aria-label={m.table_select_all_aria()}>
 							<Checkbox.Root
-								checked={selected.has(rowKey(item))}
-								onclick={() => onSelect?.(rowKey(item))}
+								checked={allSelected}
+								indeterminate={someSelected}
+								onclick={onSelectAll}
 								class="cbx"
-								aria-label={m.table_select_row_aria()}
+								aria-label={m.table_select_all_aria()}
 							/>
-						</td>
+						</th>
 					{/if}
 
-					{#each columns as col (col.key)}
-						<td class={tdClass(col)}>
-							{#if col.render}
-								{@render col.render(item, col)}
+					{#each columns as col, colIndex (col.key)}
+						<th
+							class={thClass(col)}
+							style={col.width ? `width: ${col.width}` : ''}
+							aria-sort={sortState?.key === col.key
+								? sortState.desc
+									? 'descending'
+									: 'ascending'
+								: undefined}
+							onclick={col.sortable ? () => handleSort(col.key) : undefined}
+							tabindex={col.sortable ? 0 : undefined}
+							onkeydown={col.sortable
+								? (e) => {
+										if (e.key === 'Enter' || e.key === ' ') {
+											e.preventDefault();
+											handleSort(col.key);
+										}
+									}
+								: undefined}
+							draggable={columnsReorderable}
+							ondragstart={(e) => handleColumnDragStart(colIndex, e)}
+							ondragover={(e) => handleColumnDragOver(colIndex, e)}
+							ondrop={(e) => handleColumnDrop(colIndex, e)}
+							ondragend={handleColumnDragEnd}
+						>
+							{#if col.sortable}
+								<span class="sort-wrap">{col.label} <span class="sort-arrow">▲</span></span>
 							{:else}
-								{@render defaultCell(item, col)}
+								{col.label}
 							{/if}
-						</td>
+						</th>
 					{/each}
 				</tr>
-			{:else}
-				{#if !loading && !error}
-					<tr class="row-empty">
-						<td colspan={columns.length + (selectable ? 1 : 0)}>{m.table_records_empty()}</td>
-					</tr>
-				{/if}
-			{/each}
-		</tbody>
-	</table>
+			</thead>
+			<tbody bind:this={tbodyEl}>
+				{#each items as item (rowKey(item))}
+					<tr
+						class="row"
+						class:clickable={!!onRowClick}
+						class:active={rowKey(item) === activeKey}
+						onclick={onRowClick ? () => onRowClick(item) : undefined}
+					>
+						{#if selectable}
+							<td class="td-checkbox">
+								<Checkbox.Root
+									checked={selected.has(rowKey(item))}
+									onclick={() => onSelect?.(rowKey(item))}
+									class="cbx"
+									aria-label={m.table_select_row_aria()}
+								/>
+							</td>
+						{/if}
 
-	{#if loading && items.length === 0}
-		<div class="table-loading">{m.common_loading()}</div>
-	{/if}
+						{#each columns as col (col.key)}
+							<td class={tdClass(col)}>
+								{#if col.render}
+									{@render col.render(item, col)}
+								{:else}
+									{@render defaultCell(item, col)}
+								{/if}
+							</td>
+						{/each}
+					</tr>
+				{:else}
+					{#if !loading && !error}
+						<tr class="row-empty">
+							<td colspan={columns.length + (selectable ? 1 : 0)}>{m.table_records_empty()}</td>
+						</tr>
+					{/if}
+				{/each}
+			</tbody>
+		</table>
+
+		{#if loading && items.length === 0}
+			<div class="table-loading">{m.common_loading()}</div>
+		{/if}
+	</div>
 
 	{#if total != null}
 		<div class="tfoot">
@@ -758,7 +769,7 @@
 				</select>
 			</label>
 
-			{#if totalPages > 1}
+			{#if totalPages > 1 || page > 1}
 				<Pagination current={page} total={totalPages} onchange={(p) => (page = p)} />
 			{/if}
 		</div>
@@ -828,14 +839,32 @@
 {/snippet}
 
 <style>
-	/* ---- table element ---- */
+	/* ---- layout ---- */
+	/* The toolbar and the footer stay pinned. The rows scroll inside
+	   `.table-scroll`. The list-view fill chain gives `.table-wrap` its
+	   height; outside a flex column parent (stories), flex does nothing and
+	   the table keeps content height. */
 	.table-wrap {
-		overflow-x: auto;
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		min-height: 0;
+		flex: 1;
 	}
 
+	.table-scroll {
+		overflow: auto;
+	}
+
+	/* ---- table element ---- */
 	.table-wrap table {
 		width: 100%;
-		border-collapse: collapse;
+		/* Separate borders keep the sticky header's bottom line on the cell;
+		   collapsed borders paint on the table and stay behind when the
+		   header pins. Only border-bottom is in use, so the rendering does
+		   not change. */
+		border-collapse: separate;
+		border-spacing: 0;
 		font-size: 13px;
 	}
 
@@ -914,9 +943,16 @@
 		vertical-align: middle;
 	}
 
-	.table-wrap tbody tr:hover,
-	.table-wrap tbody tr.active {
+	/* Zebra stripes: odd rows carry the faint surface tint. Hover and active
+	   fills must stay stronger than the stripe, so they mix a touch of ink
+	   over the surface instead of reusing --surface-2. */
+	.table-wrap tbody tr.row:nth-child(odd) {
 		background: var(--surface-2);
+	}
+
+	.table-wrap tbody tr.row:hover,
+	.table-wrap tbody tr.row.active {
+		background: color-mix(in srgb, var(--text) 5%, var(--surface));
 	}
 
 	.table-wrap tbody tr.clickable {

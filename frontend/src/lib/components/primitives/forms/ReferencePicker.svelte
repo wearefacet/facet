@@ -2,11 +2,13 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import * as m from '$lib/paraglide/messages';
 	import DoctypeIcon from '../data/DoctypeIcon.svelte';
 	import Field from './Field.svelte';
 	import { splitQualifiedDoctype, splitQualifiedRef } from '$lib/datasource/qualifiedRef.js';
+	import { disambiguateLabels } from '$lib/doctype/labels.js';
+	import { portalFloater } from '$lib/grid/floatPlacement.js';
 	/**
 	 * ReferencePicker — two-part composite control for selecting a referenced document.
 	 *
@@ -35,6 +37,8 @@
 		recordMeta,
 		onpick,
 		hideType = false,
+		portalMenus = false,
+		startInSearch = null,
 		...rest
 	}: {
 		label?: string;
@@ -85,6 +89,24 @@
 		 * where the prefix would eat the width the search input needs.
 		 */
 		hideType?: boolean;
+		/**
+		/** Portal the record menu to the document body with a one-shot
+		 * viewport placement (`grid/floatPlacement.ts`). For embedding
+		 * surfaces that scroll — the grid's cell editors — where the
+		 * natural in-flow menu clips against the scroll container and a
+		 * bottom-row cell never shows the list. Default false: the menus
+		 * stay in-flow everywhere else.
+		 */
+		portalMenus?: boolean;
+		/**
+		 * Start in the record-search edit state instead of the stored chip —
+		 * the spreadsheet's open-ready-for-replacement. The grid's cell
+		 * editor passes the seed char (or `''` for the browse list); `null`
+		 * (the default) keeps the chip flow. The stored `value` stays in the
+		 * binding while the search is open: a pick writes the picked id, and
+		 * closing without a pick re-commits the stored token.
+		 */
+		startInSearch?: string | null;
 	} = $props();
 
 	const mode = $derived(doctype ? 'forced' : doctypes?.length ? 'constrained' : 'open');
@@ -214,6 +236,10 @@
 	// provisional label — much better than a permanent UUID once the fetch
 	// completes.
 	$effect(() => {
+		// Search-edit start (the grid's cell editor): no chip hydration — the
+		// stored token stays in the binding untouched while the search is
+		// open, so closing without a pick keeps it.
+		if (startInSearch != null) return;
 		if (!value) {
 			selectedRec = null;
 			query = '';
@@ -265,9 +291,23 @@
 	$effect(() => {
 		if (selectedRec && selectedType) {
 			value = selectedRec.id;
-		} else if (!selectedRec) {
+		} else if (!selectedRec && startInSearch == null) {
+			// Search-edit start keeps the stored token in the binding — only
+			// a pick (or the normal chip flow's edit start) clears it.
 			value = '';
 		}
+	});
+
+	// Search-edit start — the grid's cell editor opens the cell ready for
+	// replacement: the record menu opens (the browse list, or the seed
+	// char's results) and the search input takes the focus. Runs after the
+	// two sync effects above (source order), so their mount pass cannot
+	// clobber the state set here. Untracked: only the `startInSearch` prop
+	// subscribes, so user typing never re-runs this hand-over.
+	$effect(() => {
+		const seedQuery = startInSearch;
+		if (seedQuery == null) return;
+		untrack(() => startSearch(seedQuery));
 	});
 
 	// ── Driver-based search factory ─────────────────────────────────────────
@@ -296,17 +336,23 @@
 				items: 25
 			});
 			// A template-less target has no display_name corpus; label by id
-			// so the picker never shows a blank row (B-296).
+			// so the picker never shows a blank row (B-296). Distinct documents
+			// can share a display_name (a booking labelled by its client), so
+			// colliding labels gain an id suffix — two indistinguishable rows
+			// would make the pick a coin flip.
 			const labelled = docTypes.find((t) => t.qualified === qualifiedDoctype)?.labelled ?? true;
-			return response.data.map((item) => ({
-				// `item.meta.id` is the bare projection id. The backend qualifies
-				// a bare id with the field's declared doctype, so the stored form
-				// stays canonical. A self-qualified id (`iam.Roles.editor`) already
-				// starts with the target prefix and passes through unchanged — a
-				// prefixed token here would double the prefix.
-				id: item.meta.id,
-				label: labelled ? (item.meta.display_name ?? item.meta.id) : item.meta.id
-			}));
+			return disambiguateLabels(
+				response.data.map((item) => ({
+					// `item.meta.id` is the bare projection id. The backend qualifies
+					// a bare id with the field's declared doctype, so the stored form
+					// stays canonical. A self-qualified id (`iam.Roles.editor`) already
+					// starts with the target prefix and passes through unchanged — a
+					// prefixed token here would double the prefix.
+					id: item.meta.id,
+					label: labelled ? (item.meta.display_name ?? item.meta.id) : item.meta.id
+				})),
+				(item) => item.id
+			);
 		};
 	}
 
@@ -440,12 +486,65 @@
 		active = (active + d + results.length) % results.length;
 	}
 
-	// ── Outside click — uses composedPath to survive DOM mutation ────────────
+	/** Menu-state probe for embedding surfaces — the grid's cell editor must
+	 *  know when the picker owns the keyboard. The portalled record menu
+	 *  lives outside the editor's subtree, so a DOM walk cannot answer this. */
+	export function isMenuOpen(): boolean {
+		return typeOpen || recOpen;
+	}
+
+	/** Drop into the search-edit state on demand — the grid's cell editor
+	 *  hands over when the user types on the stored chip (the spreadsheet's
+	 *  type-to-replace) or opens on `startInSearch`. The chip clears, the
+	 *  menu opens, the query is the given text (`''` browses all records).
+	 *  The binding keeps the stored token until a pick replaces it. */
+	export function startSearch(q: string): void {
+		untrack(() => {
+			selectedRec = null;
+			query = q;
+			results = [];
+			active = 0;
+			typeOpen = false;
+			if (selectedType) recOpen = true;
+			const input = rootEl?.querySelector<HTMLInputElement>('.ref-input');
+			// The focus transition opens the menu; an empty query fetches there
+			// (openRecMenu) — only a non-empty query needs its own search.
+			input?.focus();
+			if (q !== '') runSearch(q);
+		});
+	}
+
+	// ── Outside click — uses composedPath to survive DOM mutation ───────
 	let rootEl: HTMLElement | null = null;
+	/** The portalled record menu (a `portalMenus` mount) — its clicks are
+	 *  outside this element's subtree, so the close check must include it. */
+	let recMenuEl: HTMLElement | null = null;
 	function onDocClick(e: MouseEvent): void {
 		if (!(typeOpen || recOpen)) return;
-		if (!rootEl || e.composedPath().includes(rootEl)) return;
+		const path = e.composedPath();
+		if (rootEl && path.includes(rootEl)) return;
+		if (recMenuEl && path.includes(recMenuEl)) return;
 		closeMenus();
+	}
+
+	/** The record menu's action — the portal when `portalMenus` is set, a
+	 *  no-op otherwise (the in-flow menu keeps its natural CSS). Re-runs the
+	 *  placement when the menu opens (the class toggle) — the portal reads
+	 *  `recOpen` through the action's update param. */
+	function recMenuAction(node: HTMLElement, open: boolean) {
+		if (!portalMenus) {
+			return {
+				update() {},
+				destroy() {}
+			};
+		}
+		const portalled = portalFloater(node, { anchor: rootEl, active: open });
+		return {
+			update(nextOpen: boolean) {
+				portalled.update({ anchor: rootEl, active: nextOpen });
+			},
+			destroy: portalled.destroy
+		};
 	}
 </script>
 
@@ -668,13 +767,15 @@
 				</div>
 			</div>
 
-			<!-- ── Record dropdown ──────────────────────────────────────────────── -->
+			<!-- ── Record dropdown ──────────────────────────────────────────── -->
 			<div
 				id={listboxRecId}
 				class="ref-menu ref-menu-rec"
 				class:ref-menu-show={recOpen}
 				role="listbox"
 				aria-label={m.doc_ref_results_aria()}
+				bind:this={recMenuEl}
+				use:recMenuAction={recOpen}
 			>
 				<div class="ref-mhead">
 					{typeLabel || m.doc_ref_records()}

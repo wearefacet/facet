@@ -5,8 +5,8 @@ import type { SortState } from '$lib/table/types.js';
 
 /**
  * Per-browser memory of a listing's manual state — the sort the user picked,
- * the filter map they built in the toolbar (the `search` term included), and
- * the rows-per-page they chose.
+ * the filter map they built in the toolbar (the `search` term included), the
+ * rows-per-page they chose, and the grid's manual column widths.
  *
  * The state is keyed per parent doctype, per collection view, and per trash
  * mode, so every listing tab reopens exactly as the user left it. This is
@@ -30,6 +30,9 @@ export interface PersistedViewState {
 	filters: Record<string, unknown>;
 	/** The rows-per-page the user picked in the footer selector. */
 	rowsPerPage?: number;
+	/** The grid surface's manual column widths (column key → px), saved on
+	 *  drag end. Absent when the user never resized the view's columns. */
+	colWidths?: Record<string, number>;
 }
 
 /** Trash mode of the listing — live rows or tombstones. */
@@ -66,6 +69,18 @@ function parseRowsPerPage(v: unknown): number | undefined {
 	return v;
 }
 
+/** Accepts only a plain key → positive finite number map; anything else
+ *  reads as "no manual widths". Malformed members degrade one by one — the
+ *  resize clamps live in the grid, so only the sanity floor sits here. */
+function parseColWidths(v: unknown): Record<string, number> | undefined {
+	if (!isPlainObject(v)) return undefined;
+	const out: Record<string, number> = {};
+	for (const [key, value] of Object.entries(v)) {
+		if (typeof value === 'number' && Number.isFinite(value) && value > 0) out[key] = value;
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * Read the persisted state of one listing view. Returns `null` when the entry
  * does not exist, is corrupt, or is not an object — the caller then keeps its
@@ -80,10 +95,12 @@ export function loadViewState(key: string): PersistedViewState | null {
 		const parsed: unknown = JSON.parse(raw);
 		if (!isPlainObject(parsed)) return null;
 		const rowsPerPage = parseRowsPerPage(parsed.rowsPerPage);
+		const colWidths = parseColWidths(parsed.colWidths);
 		return {
 			sort: parseSort(parsed.sort),
 			filters: isPlainObject(parsed.filters) ? parsed.filters : {},
-			...(rowsPerPage !== undefined ? { rowsPerPage } : {})
+			...(rowsPerPage !== undefined ? { rowsPerPage } : {}),
+			...(colWidths !== undefined ? { colWidths } : {})
 		};
 	} catch {
 		return null;
@@ -102,4 +119,16 @@ export function saveViewState(key: string, state: PersistedViewState): void {
 	} catch {
 		/* storage unavailable — the in-memory state still works */
 	}
+}
+
+/**
+ * Merge one patch into the persisted record and write it back. A record has
+ * several writers (the table's sort/filters/rows-per-page, the grid's
+ * toolbar filters, the grid's manual column widths) — merging keeps one
+ * writer's member from erasing another's. A no-op on the server and when
+ * storage is unavailable.
+ */
+export function updateViewState(key: string, patch: Partial<PersistedViewState>): void {
+	const current = loadViewState(key) ?? { sort: null, filters: {} };
+	saveViewState(key, { ...current, ...patch });
 }

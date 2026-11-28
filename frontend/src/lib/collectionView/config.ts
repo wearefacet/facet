@@ -15,7 +15,7 @@ import { SYSTEM_TIMESTAMP_FIELD_DEFS, hasOperator } from '$lib/doctype/filters.j
 import { humanizeLabel } from '$lib/calendar/discriminator.js';
 import { validateLanes, groupByLaneKeys } from '$lib/kanban/lanes.js';
 import { isSortableField } from '$lib/doctype/types.js';
-import { isAggregatableField, isWritableField } from '$lib/grid/fieldTypes.js';
+import { isWritableField } from '$lib/grid/fieldTypes.js';
 import { CALENDAR_DISCRIMINATOR_TYPES } from './types.js';
 import type {
 	CollectionView,
@@ -113,12 +113,20 @@ export interface CollectionViewDraft {
  * selectable for any doctype. The `title` is the picker label and the
  * default column header.
  *
+ * `parentDef` — the read-only parent column def of an owned-child doctype
+ * (`parentColumnFieldDef`) — appends last when given, so a child's column
+ * picker offers the link back to its parent doctype.
+ *
  * Computed (`data`) fields are pickable: the picker is the manual door to
  * the same configs the assistant authors directly. Containers and secrets
  * stay excluded.
  */
-export function pickableFields(fields: FieldDef[]): FieldDef[] {
-	return [...fields.filter((f) => !PICKER_SKIP_TYPES.has(f.type)), ...SYSTEM_TIMESTAMP_FIELD_DEFS];
+export function pickableFields(fields: FieldDef[], parentDef?: FieldDef): FieldDef[] {
+	const base = [
+		...fields.filter((f) => !PICKER_SKIP_TYPES.has(f.type)),
+		...SYSTEM_TIMESTAMP_FIELD_DEFS
+	];
+	return parentDef ? [...base, parentDef] : base;
 }
 
 /**
@@ -135,14 +143,16 @@ export function sortableFields(fields: FieldDef[]): FieldDef[] {
 /**
  * Seed columns: the doctype's first 4 flat fields, so the user starts from
  * a sensible default rather than an empty list. System timestamps never
- * seed — they are offered on top of the schema, not part of it.
+ * seed — they are offered on top of the schema, not part of it. An owned
+ * child's parent column (`parentDef`) seeds last: the child's default
+ * listing always shows which parent document owns the row.
  *
  * Plain boolean fields seed with `editable: true`, mirroring the backend
  * seed rule (`CollectionView::Defaults`): state flags toggle directly in
  * the table. `read_only` / `write_only` booleans stay read-only.
  */
-export function defaultColumns(fields: FieldDef[]): CollectionViewColumn[] {
-	return fields
+export function defaultColumns(fields: FieldDef[], parentDef?: FieldDef): CollectionViewColumn[] {
+	const cols: CollectionViewColumn[] = fields
 		.filter((f) => !SKIP_TYPES.has(f.type))
 		.slice(0, 4)
 		.map((f) => {
@@ -150,6 +160,8 @@ export function defaultColumns(fields: FieldDef[]): CollectionViewColumn[] {
 			if (f.type === 'boolean' && !f.read_only && !f.write_only) col.editable = true;
 			return col;
 		});
+	if (parentDef) cols.push({ key: parentDef.key, label: parentDef.title ?? parentDef.key });
+	return cols;
 }
 
 /** Pickable entries not yet added as columns. */
@@ -308,32 +320,26 @@ export function buildConfig(draft: CollectionViewDraft): CollectionViewConfig {
 	if (draft.surface === 'grid') {
 		/** Resolve a column key against the doctype schema. The system
 		 *  timestamps never resolve — they render but never edit, so they
-		 *  carry no editability (and their datetime type is not aggregate-able
-		 *  anyway). */
+		 *  carry no editability. */
 		const schemaField = (key: string): FieldDef | null =>
 			draft.fields.find((f) => f.key === key) ?? null;
 
 		// The grid reuses the table's columns array under grid column
-		// semantics: a writable column is editable unless `editable: false`,
-		// and a field aggregate needs an aggregate-able type. Normalizing
-		// here keeps a stored config's drift (a flag the surface no longer
-		// honours) out of the saved document — the backend gate would
-		// answer 422 otherwise.
+		// semantics: a writable column is editable unless `editable: false`.
+		// Normalizing here keeps a stored config's drift (a flag the surface
+		// no longer honours) out of the saved document — the backend gate
+		// would answer 422 otherwise. The grid's Σ row is gone: a stale
+		// `summary` key from an older view always drops (the loose copy
+		// reads it — the column type no longer declares it).
 		const columns = draft.columns.map((col) => {
-			const copy: CollectionViewColumn = { ...col };
+			const copy = { ...col } as CollectionViewColumn & { summary?: unknown };
 			const field = schemaField(copy.key);
 			// Only the opt-out persists: checked (or a stale `editable: true`)
 			// drops the flag — absent already reads editable.
 			if (!(field !== null && isWritableField(field) && copy.editable === false)) {
 				delete copy.editable;
 			}
-			if (
-				copy.summary &&
-				copy.summary !== 'count' &&
-				!(field !== null && isAggregatableField(field))
-			) {
-				delete copy.summary;
-			}
+			delete copy.summary;
 			return copy;
 		});
 

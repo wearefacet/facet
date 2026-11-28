@@ -65,13 +65,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [facet, facet-frontend]
+        image: [facet, facet-frontend, facet-docs]
         arch: [amd64, arm64]
         include:
           - image: facet
             dockerfile: docker/backend.Dockerfile
           - image: facet-frontend
             dockerfile: docker/frontend.Dockerfile
+          - image: facet-docs
+            dockerfile: docker/docs.Dockerfile
           - arch: amd64
             runner: ubuntu-latest
           - arch: arm64
@@ -169,6 +171,13 @@ jobs:
             --cache-from type=gha,scope=facet-frontend-${{ matrix.arch }} \
             -f docker/frontend.Dockerfile -t facet-frontend .
 
+      - name: Materialize facet-docs from cache
+        if: github.event_name == 'pull_request'
+        run: |
+          docker buildx build --load \
+            --cache-from type=gha,scope=facet-docs-${{ matrix.arch }} \
+            -f docker/docs.Dockerfile -t facet-docs .
+
       # Tag / dispatch path: pull the exact digests the build job pushed.
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
@@ -190,6 +199,7 @@ jobs:
         run: |
           docker pull "${REGISTRY}/${OWNER}/facet@$(cat digests/facet-${{ matrix.arch }}.txt)"
           docker pull "${REGISTRY}/${OWNER}/facet-frontend@$(cat digests/facet-frontend-${{ matrix.arch }}.txt)"
+          docker pull "${REGISTRY}/${OWNER}/facet-docs@$(cat digests/facet-docs-${{ matrix.arch }}.txt)"
 
       - name: Run the smoke checks
         if: github.event_name == 'pull_request'
@@ -208,6 +218,10 @@ jobs:
     needs: [build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # `contents: write` lets a `v*` release attach the stack files.
+    permissions:
+      contents: write
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
@@ -243,7 +257,7 @@ jobs:
             *)
               echo "::error::ref ${ref} publishes no channel (not vX.Y.Z, not master)"; exit 1 ;;
           esac
-          for image in facet facet-frontend; do
+          for image in facet facet-frontend facet-docs; do
             refs=""
             tag_args=()
             if [ -n "$version" ]; then
@@ -259,3 +273,26 @@ jobs:
             done
             docker buildx imagetools create "${tag_args[@]}" $refs
           done
+
+      # Attach the image-only stack files to the GitHub release, so an install
+      # needs no repository clone. The docs download them by these exact names:
+      # compose.yml, Caddyfile.prod, .env.example. `v*` tags create no release
+      # elsewhere (release-npm.yml claims only sdk-v*/chat-v*/cli-v*), so this
+      # step creates it first, then uploads.
+      - name: Publish the release stack files
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stage="$(mktemp -d)"
+          cp docker/compose.ghcr.yml "${stage}/compose.yml"
+          cp docker/Caddyfile.prod "${stage}/Caddyfile.prod"
+          cp docker/.env.ghcr.example "${stage}/.env.example"
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --verify-tag --generate-notes
+          fi
+          gh release upload "${GITHUB_REF_NAME}" \
+            "${stage}/compose.yml" \
+            "${stage}/Caddyfile.prod" \
+            "${stage}/.env.example" \
+            --clobber

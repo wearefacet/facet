@@ -5,7 +5,6 @@ import type { DataSource } from '$lib/datasource/interface.js';
 import type { DataDriver } from '$lib/datasource/driver.js';
 import type { DoctypeDef } from '$lib/doctype/types.js';
 import type { ReferenceClickHandler } from '$lib/template-types.js';
-import type { GridColumnSummary } from '$lib/collectionView/types.js';
 import type { SortState, ToolbarActionsArgs } from '$lib/table/types.js';
 import type { Snippet } from 'svelte';
 
@@ -31,8 +30,6 @@ export interface GridColumn {
 	 * field-level gates (`read_only`/`write_only`/`data` types) still win.
 	 */
 	editable?: boolean;
-	/** Σ-row aggregate for this column. Absent = an empty Σ cell. */
-	summary?: GridColumnSummary;
 	/** Whether the header sorts on click (the host owns the sort state). */
 	sortable?: boolean;
 }
@@ -67,16 +64,34 @@ export interface GridProps<T> {
 	onSelectAll?: () => void;
 	/** Function that returns a stable unique key for a row item. */
 	rowKey: (item: T) => string;
-	/** Number of items per page. Defaults to 25. */
+	/** Fetch-block size for the continuous scroll — the grid loads the rows
+	 *  in blocks of this many items and appends as the user scrolls.
+	 *  Defaults to 25. (The table surface keeps it as the page size.) */
 	pageSize?: number;
-	/** Open the row's peek drawer — row click, Enter, or Space. */
+	/** Open the row's peek drawer — Enter, Space, Mod+Enter, or the
+	 *  gutter's open button (the hover affordance on the line number). */
 	onRowClick?: (item: T) => void;
-	/** The ghost new-row line under the rows (`config.grid.allow_create`).
-	 *  The component ANDs it with the viewer's `create` grant; a denied
-	 *  create (403) locks the line off for the session. */
+	/** The create affordance: a sticky "+ New row" bar under the header
+	 *  (`config.grid.allow_create`, AND-ed with the viewer's `create`
+	 *  grant). Activating it stages a draft row at the top of the buffer;
+	 *  a denied create (403) locks the bar off for the session. */
 	allowCreate?: boolean;
 	/** Click handler forwarded to reference capsules (peek navigation). */
 	onReferenceClick?: ReferenceClickHandler;
 	/** Snippet receiving the toolbar state (the view-export controls). */
 	toolbarActions?: Snippet<[ToolbarActionsArgs<T>]>;
+	/**
+	 * Wire the collection WebSocket: a loaded row's remote update patches it
+	 * in place, a remote delete removes it, and rows created elsewhere raise
+	 * the "N new rows · Refresh" chip instead of inserting. Default true;
+	 * the stories pass false to keep the fixture offline.
+	 */
+	live?: boolean;
+	/**
+	 * localStorage key the grid persists its manual column widths under —
+	 * the same per-view record the table keeps (sort, filters, rows-per-page)
+	 * and the grid's toolbar filters ride. `null` (default) keeps the widths
+	 * purely in-memory.
+	 */
+	persistKey?: string | null;
 }

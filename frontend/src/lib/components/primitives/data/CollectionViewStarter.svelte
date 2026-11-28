@@ -9,10 +9,10 @@
 	/**
 	 * Zero-views starter — the empty state the listing renders when a
 	 * doctype has no saved collection view. Offers one card per surface
-	 * (table, kanban, calendar); picking one opens the view editor with
-	 * that surface preselected. Views created here default to **personal**
-	 * (the editor's create default — always succeeds; the backend Lua hook
-	 * force-binds `owner_id` for `$mine`-scoped creators).
+	 * (table, kanban, calendar, grid); picking one opens the view editor
+	 * with that surface preselected. Views created here default to
+	 * **personal** (the editor's create default — always succeeds; the
+	 * backend Lua hook force-binds `owner_id` for `$mine`-scoped creators).
 	 *
 	 * Without the `create` permission on `core.CollectionView` the cards
 	 * are replaced by a note — there is nothing this viewer can do.
@@ -30,7 +30,7 @@
 		surface: CollectionSurface;
 		name: string;
 		desc: string;
-		glyph: 'table' | 'calendar' | 'kanban';
+		glyph: 'table' | 'calendar' | 'kanban' | 'grid';
 	}
 
 	const cards: SurfaceCard[] = [
@@ -51,6 +51,12 @@
 			name: m.list_editor_surface_calendar(),
 			desc: m.list_editor_surface_calendar_desc(),
 			glyph: 'calendar'
+		},
+		{
+			surface: 'grid',
+			name: m.list_editor_surface_grid(),
+			desc: m.list_editor_surface_grid_desc(),
+			glyph: 'grid'
 		}
 	];
 </script>
@@ -102,6 +108,20 @@
 									<rect x="10" y="4" width="6" height="11" rx="1" />
 									<rect x="17" y="4" width="4" height="8" rx="1" />
 								</svg>
+							{:else if card.glyph === 'grid'}
+								<svg
+									viewBox="0 0 24 24"
+									width="22"
+									height="22"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="2"
+								>
+									<rect x="3" y="4" width="8" height="8" rx="1" />
+									<rect x="13" y="4" width="8" height="8" rx="1" />
+									<rect x="3" y="14" width="8" height="6" rx="1" />
+									<rect x="13" y="14" width="8" height="6" rx="1" />
+								</svg>
 							{:else}
 								<svg
 									viewBox="0 0 24 24"
@@ -142,7 +162,7 @@
 		flex-direction: column;
 		align-items: center;
 		gap: 8px;
-		max-width: 560px;
+		max-width: 640px;
 		text-align: center;
 	}
 
@@ -167,7 +187,7 @@
 
 	.cvs-cards {
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		grid-template-columns: repeat(4, 1fr);
 		gap: 10px;
 		width: 100%;
 	}

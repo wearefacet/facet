@@ -7,6 +7,7 @@
 	import CanFixture from '$lib/components/features/admin/CanFixture.svelte';
 	import { createMockDriver } from '$lib/datasource/mock-seed.js';
 	import { parseDoctypeDef } from '$lib/doctype/types.js';
+	import type { CollectionViewColumn } from '$lib/collectionView/types.js';
 
 	// A single mock driver seeded with all fixtures. CollectionView children
 	// are created against the `crm.Deal` parent (auto-seeded as a core.DocType
@@ -66,13 +67,12 @@
 		await sleep(50);
 		const canvas = within(document.body);
 		// Picker step: Table is pre-selected; Calendar (crm.Deal has date
-		// fields) and Kanban are enabled; Grid is shown as "soon".
+		// fields), Kanban, and Grid are all enabled.
 		await expect(canvas.getByRole('heading', { name: 'New view' })).toBeVisible();
 		await expect(canvas.getByText('Rows and sortable columns')).toBeVisible();
 		await expect(canvas.getByText('Date-based grid')).toBeVisible();
 		await expect(canvas.getByText('Cards grouped into lanes')).toBeVisible();
-		// Grid is the only disabled forward signal now.
-		await expect(canvas.getAllByText('Soon').length).toBe(1);
+		await expect(canvas.getByText('Spreadsheet-style editing')).toBeVisible();
 		await fireEvent.click(canvas.getByRole('button', { name: 'Next' }));
 		await sleep(20);
 		// Config step: an unrestricted creator can choose General.
@@ -926,19 +926,14 @@
 		await expect(createBtn).toBeDisabled();
 
 		// Configure the view: add the deal-value column, freeze the first
-		// column, sum the deal value, opt it out of editing, name the view,
-		// and save. (The seeded default columns follow the fixture's
-		// alphabetical field order — the play adds the column it asserts on.)
+		// column, opt it out of editing, name the view, and save. (The seeded
+		// default columns follow the fixture's alphabetical field order — the
+		// play adds the column it asserts on.)
 		await fireEvent.click(dlg.getByRole('button', { name: 'Add column value' }));
 		await sleep(10);
 		await fireEvent.change(dlg.getByRole('combobox', { name: 'Frozen columns' }), {
 			target: { value: '1' }
 		});
-		await sleep(10);
-		const valueSelect = dlg.getByRole('combobox', {
-			name: 'Summary for column value'
-		}) as HTMLSelectElement;
-		await userEvent.selectOptions(valueSelect, 'sum');
 		await sleep(10);
 		await fireEvent.click(dlg.getByRole('checkbox', { name: 'Edit in grid for column value' }));
 		await sleep(10);
@@ -949,8 +944,8 @@
 		await sleep(40);
 
 		// A grid CollectionView child was created with the normalized config:
-		// the Edit opt-out persists, the checked flag drops, the aggregate
-		// rides the column, and the frozen count lands under `grid`.
+		// the Edit opt-out persists, the checked flag drops, and the frozen
+		// count lands under `grid`.
 		const after = await driver
 			.domain('core')
 			.doctype('DocType')
@@ -963,7 +958,7 @@
 			| {
 					surface?: string;
 					config?: {
-						columns?: { key: string; editable?: boolean; summary?: string }[];
+						columns?: { key: string; editable?: boolean }[];
 						grid?: { frozen?: number };
 					};
 			  }
@@ -974,8 +969,7 @@
 		expect(columnFor('value')).toEqual({
 			key: 'value',
 			label: 'Deal Value',
-			editable: false,
-			summary: 'sum'
+			editable: false
 		});
 		expect(created?.config?.grid?.frozen).toBe(1);
 	}}
@@ -1001,11 +995,10 @@
 		await sleep(50);
 		const dlg = within(document.body);
 		// Edit mode skips the picker and prefills the grid draft from the
-		// `view` prop: the frozen count, the Edit opt-out, the summaries, and
-		// the sort. The PATCH targets a seeded view id — the backend store
-		// has no grid view yet (the picker keeps the surface disabled, and
-		// the CollectionView seed's surface enum does not carry `grid`), so
-		// the story drives the write through an existing child.
+		// `view` prop: the frozen count, the Edit opt-out, and the sort. The
+		// PATCH targets a seeded view id — the fixture store
+		// carries no grid view of its own, so the story drives the write
+		// through an existing child.
 		await expect(dlg.getByRole('heading', { name: 'Edit view' })).toBeVisible();
 		await expect(dlg.getByRole('combobox', { name: 'Frozen columns' })).toHaveValue('1');
 		await expect(dlg.getByText('Frozen')).toBeVisible();
@@ -1018,10 +1011,9 @@
 		}) as HTMLInputElement;
 		await expect(valueBox).toBeChecked();
 		await expect(dlg.getByLabelText('Row sort')).toHaveValue('Deal Value');
-		const probSelect = dlg.getByRole('combobox', {
-			name: 'Summary for column probability'
-		}) as HTMLSelectElement;
-		await expect(probSelect).toHaveValue('avg');
+		// The seeded columns carried legacy Σ summary keys — the form no
+		// longer renders a summary select, and the stale keys drop on save.
+		await expect(dlg.queryByRole('combobox', { name: /Summary for column/ })).toBeNull();
 
 		// Turn editing back on for the title column and save — the PATCH
 		// body is a plain partial document whose columns carry the flag
@@ -1043,7 +1035,7 @@
 			| {
 					surface?: string;
 					config?: {
-						columns?: { key: string; editable?: boolean; summary?: string }[];
+						columns?: { key: string; editable?: boolean }[];
 						grid?: {
 							frozen?: number;
 							sort?: string[];
@@ -1057,8 +1049,10 @@
 		expect(updated?.surface).toBe('grid');
 		const columnFor = (key: string) => (updated?.config?.columns ?? []).find((c) => c.key === key);
 		expect(columnFor('title')).toEqual({ key: 'title', label: 'Intitulé' });
-		expect(columnFor('value')?.summary).toBe('sum');
-		expect(columnFor('probability')?.summary).toBe('avg');
+		// The stale Σ summary keys the older stored config carried drop on
+		// save — the grid no longer renders a Σ row.
+		expect('summary' in columnFor('value')!).toBe(false);
+		expect('summary' in columnFor('probability')!).toBe(false);
 		// The untouched grid members round-trip through the editor.
 		expect(updated?.config?.grid?.frozen).toBe(1);
 		expect(updated?.config?.grid?.sort).toEqual(['-value']);
@@ -1080,9 +1074,11 @@
 						config: {
 							columns: [
 								{ key: 'title', label: 'Intitulé', editable: false },
+								// The stored config carries legacy Σ summary keys —
+								// the type no longer declares them, so the cast.
 								{ key: 'value', label: 'Deal Value', summary: 'sum' },
 								{ key: 'probability', label: 'Prob.', summary: 'avg' }
-							],
+							] as CollectionViewColumn[],
 							grid: {
 								frozen: 1,
 								filters: { status__ne: 'lost' },

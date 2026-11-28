@@ -8,14 +8,14 @@ a separate component — see [`filter-bar.md`](filter-bar.md).
 
 ## Source files
 
-| File | Role |
-| ---- | ---- |
-| `frontend/src/routes/[domain=notApi]/[doctype]/+page.svelte` | The page. Parses the `filters[...]` URL params, renders the head, hosts `ListView`. |
+| File                                                          | Role                                                                                                       |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `frontend/src/routes/[domain=notApi]/[doctype]/+page.svelte`  | The page. Parses the `filters[...]` URL params, renders the head, hosts `ListView`.                        |
 | `frontend/src/lib/components/primitives/data/ListView.svelte` | The listing host. Fetches the `core.CollectionView` children, renders the tabs, dispatches to the surface. |
-| `frontend/src/lib/table/Table.svelte` | The table surface. Rows, sort, filters, pagination, inline boolean edit, header drag-reorder. |
-| `frontend/src/lib/table/TableToolbar.svelte` | Toolbar wrapper that renders the `FilterBar`. |
-| `frontend/src/lib/table/types.ts` | `Column`, `SortState`, `ToolbarActionsArgs`, `TableProps`. |
-| `frontend/src/lib/collectionView/viewState.ts` | The persisted manual state (localStorage). Vitest-tested. |
+| `frontend/src/lib/table/Table.svelte`                         | The table surface. Rows, sort, filters, pagination, inline boolean edit, header drag-reorder.              |
+| `frontend/src/lib/table/TableToolbar.svelte`                  | Toolbar wrapper that renders the `FilterBar`.                                                              |
+| `frontend/src/lib/table/types.ts`                             | `Column`, `SortState`, `ToolbarActionsArgs`, `TableProps`.                                                 |
+| `frontend/src/lib/collectionView/viewState.ts`                | The persisted manual state (localStorage). Vitest-tested.                                                  |
 
 ## Views and tabs
 
@@ -54,13 +54,41 @@ refreshes through the same cache-invalidate + refetch path the editor's save
 uses. The affordance renders only when the viewer holds `update` on
 `core.CollectionView` — a UI hint; the backend re-checks the write.
 
+## The parent column
+
+An owned-child doctype (one declaring `member_of`) carries its parent link
+in the system-managed `meta.parent_id` — the schema deliberately defines
+no back-reference field. The listing surfaces close that gap:
+
+- **Default column.** The fallback column set (`showTabs={false}` listings
+  and views with no saved columns) appends a Parent column for a child
+  doctype, and the view editor's column seed ends with it. The header
+  reads the parent doctype's name (`member_of`, e.g. `Booking`) —
+  `resolveColumnLabel` resolves the key even when a saved view stores no
+  label.
+- **Cell and click-through.** The row fold keeps `meta.parent_id` beside
+  the system timestamps, and the cell renders the standard reference
+  Capsule with the `member_of` doctype as its target — the label hydrates
+  from the parent's `display_name` and a click opens the parent through
+  the same `onReferenceClick` path any reference cell uses (the peek
+  drawer on the listing page).
+- **Read-only by construction.** The column never edits (the grid's
+  writability gate reads the def's `read_only` flag), never sorts (the
+  backend list sort has no `parent_id` key), and never offers an Edit
+  checkbox in the editor. The view editor offers it under Read-only for
+  child doctypes and keeps treating the key as known when the schema
+  changes.
+- **Backend gate.** The `CollectionViewGate` accepts the `parent_id`
+  column key and the reserved `parent_id__eq` grid base filter on owned
+  children only — a root doctype's view carrying the key answers `422`.
+
 ## Deep links
 
-| URL param | Meaning |
-| --------- | ------- |
-| `?view=<slug>` | Open the named saved view. |
+| URL param                 | Meaning                                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `?view=<slug>`            | Open the named saved view.                                                                              |
 | `?filters[key__op]=value` | Seed the manual filter map. Applies only when `?view=` is absent — a saved-view link keeps its own tab. |
-| `?deleted=true` | Trash mode. The table lists tombstones and appends a Restore action column. |
+| `?deleted=true`           | Trash mode. The table lists tombstones and appends a Restore action column.                             |
 
 ## Table listing
 
@@ -70,17 +98,30 @@ emits `field__op` keys; the free-text search rides the bare `search` key in
 the same map. The footer shows the range and, when the count is a lower
 bound, an open range. The rows-per-page selector offers 10, 25, 100, 250.
 
+The footer's total is derived client-side: the wire's `meta.count` counts
+the matching rows from the page's offset (capped at 1000, `more` marks the
+cap), so the absolute total is the rows before the page plus that remainder
+— page 2 of 41 at 25/page reads 16 and shows "26–41 of 41" with a working
+pager. A refetch whose page landed past a shrunken result clamps the page
+to the last page and re-fetches, and the pager renders whenever the user is
+past page 1.
+
 ## Persisted manual state
 
 The manual state of a listing survives navigation. The user sorts a column,
-adds filter chips, types a search term, or picks a rows-per-page value — the
-`Table` writes that state to localStorage, and restores it when the user
-comes back.
+adds filter chips, types a search term, picks a rows-per-page value, or drags
+a grid column's edge — the `Table` and the `Grid` write that state to
+localStorage, and restore it when the user comes back. The grid's toolbar
+filter map rides the same per-view record (`sort` stays `null` — the grid's
+sort is session-only by design), next to its manual column widths.
 
 - **Storage.** `viewState.ts` holds one record per listing view:
-  `{ sort, filters, rowsPerPage? }`. Reads are tolerant — a corrupt or
-  wrong-shaped blob reads as absent. Writes are no-ops on the server and when
-  storage is unavailable.
+  `{ sort, filters, rowsPerPage?, colWidths? }`. Reads are tolerant — a
+  corrupt or wrong-shaped blob reads as absent, and a malformed member
+  degrades alone. Writes are no-ops on the server and when storage is
+  unavailable. Writers merge through `updateViewState(key, patch)` — the
+  table's sort/filters/rows-per-page, the grid's toolbar filters, and the
+  grid's column widths share one record without erasing each other.
 - **Key.** `viewStateStorageKey(parentDocId, viewId, mode)` builds
   `facet.viewState.<doctype>.<viewId>.<live|deleted>`. Each saved view and
   each trash mode carry their own record; tab-less listings (no saved
@@ -92,12 +133,24 @@ comes back.
   shared `?filters[...]` link is explicit intent. A stored sort wins over the
   `sort` prop seed. After a toolbar edit, the user's map owns the state and
   the write-back continues.
+- **Grid precedence.** The grid merges three sources at mount: the view's
+  `config.grid.filters` (the base filter, always applied), then the stored
+  toolbar map (the user's last state — an edit on a base key persists), then
+  the URL filters on top. The write-back merges into the shared record (the
+  grid's saved column widths survive a filter edit); the `ListView` hosts
+  it, next to the session-only sort overrides it already owns.
+- **Grid widths.** Every header cell carries a drag handle on its right
+  edge (pointer-only; the resizer is `aria-hidden`). A drag wins over the
+  configured px width, clamps to 80–500px, and saves on drag end — pruned
+  to the view's current columns, under the same per-view record. The
+  `Grid` takes the `persistKey` prop for this; `null` (the default) keeps
+  the widths in memory only.
 - **Scope.** Per browser only. The saved `core.CollectionView` config stays
   the shared definition; this is presentation state.
 - **Opt-out.** `ListView` accepts `persistKey`: `undefined` mints the key,
   `null` disables persistence. Stories that drive sort or filter interactions
-  pass `null`, so a repeated run starts clean. `Table` takes the same prop —
-  `null` by default, so no other consumer persists by accident.
+  pass `null`, so a repeated run starts clean. `Table` and `Grid` take the
+  same prop — `null` by default, so no other consumer persists by accident.
 
 ## Quirks
 

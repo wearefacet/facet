@@ -28,6 +28,7 @@ import {
 } from '@lucide/svelte';
 import type { DataDriver } from '$lib/datasource/driver.js';
 import type { MutationRecord } from '$lib/datasource/types.js';
+import { humanizeRoleName } from '$lib/authorization/roleMembership.js';
 import * as messages from '$lib/paraglide/messages';
 import {
 	ACCOUNT_ID_PATTERN,
@@ -98,6 +99,9 @@ export interface ViaChip {
 	tone: 'assistant' | 'cause' | 'chan';
 	label: string;
 	sub: string | null;
+	/** Hover text for the sub slot — carries the raw reference (e.g. the
+	 * full `iam.Roles.x` id) when the sub itself is a humanized label. */
+	subTitle?: string | null;
 	icon: Component | null;
 }
 
@@ -129,13 +133,47 @@ export function viaChip(mut: MutationRecord | null): ViaChip | null {
 	const sub =
 		mut.api_key != null
 			? messages.audit_detail_key_sub({ mask: `…${mut.api_key.slice(-4)}` })
-			: (mut.acting_role ?? null);
+			: mut.acting_role != null
+				? messages.audit_detail_role_sub({ role: actingRoleLabel(mut.acting_role) })
+				: null;
 	return {
 		tone: 'chan',
 		label: channelLabel(mut.channel),
 		sub,
+		subTitle: mut.acting_role ?? null,
 		icon: CHANNEL_ICONS[mut.channel] ?? null
 	};
+}
+
+/** Human label for an acting-role reference: `iam.Roles.admin` → `Admin`.
+ * The name after the last dot is the role's human-facing label (the same
+ * convention the role switcher uses); bare names pass through humanized. */
+export function actingRoleLabel(ref: string): string {
+	const name = ref.includes('.') ? ref.slice(ref.lastIndexOf('.') + 1) : ref;
+	return humanizeRoleName(name);
+}
+
+/**
+ * Count of writes folded into each mutation, detected from idx gaps between
+ * consecutive same-document records (newest-first): write-time coalescing
+ * merges same-actor same-channel update bursts into one row and deletes the
+ * folded rows, leaving an idx gap. The span (`newer.idx - older.idx`) is the
+ * number of writes the merged row represents, itself included. Best-effort:
+ * a fold that skipped over an intervening non-matching row gets attributed
+ * to the wrong side of the gap.
+ */
+export function foldedUpdateCounts(items: MutationRecord[]): Map<string, number> {
+	const counts = new Map<string, number>();
+	const prev = new Map<string, MutationRecord>();
+	for (const m of items) {
+		const p = prev.get(m.doc_id);
+		if (p) {
+			const span = p.idx - m.idx;
+			if (span > 1) counts.set(p.id, span);
+		}
+		prev.set(m.doc_id, m);
+	}
+	return counts;
 }
 
 export interface StatPart {
@@ -188,7 +226,8 @@ export function isChildRow(
 	return includeChildren && parentDocType != null && m.doc_type !== parentDocType;
 }
 
-/** Fallback label for a child row whose `display_name` is missing. */
+/** Fallback label for a child row whose `display_name` is missing. Also
+ * the short doc id shown beside a document link when no label resolves. */
 export function childFallbackLabel(docId: string): string {
 	return docId.length > 12 ? docId.slice(0, 12) + '…' : docId;
 }
@@ -221,6 +260,31 @@ export async function resolveActorLabel(d: DataDriver, id: string): Promise<stri
 			res.meta.display_name ??
 			(typeof content.name === 'string' && content.name.length > 0 ? content.name : undefined) ??
 			(typeof content.email === 'string' && content.email.length > 0 ? content.email : undefined) ??
+			null
+		);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Resolve a document's display label through the driver with one show:
+ * `meta.display_name`, then a non-empty string `name` on the content.
+ * `null` keeps the fallback (short doc id) visible — failed lookup
+ * (no grant, unknown id) or no readable label.
+ */
+export async function resolveDocLabel(
+	d: DataDriver,
+	domain: string,
+	doctype: string,
+	id: string
+): Promise<string | null> {
+	try {
+		const res = await d.domain(domain).doctype(doctype).doc(id).show();
+		const content = res.data as Record<string, unknown>;
+		return (
+			res.meta.display_name ??
+			(typeof content.name === 'string' && content.name.length > 0 ? content.name : undefined) ??
 			null
 		);
 	} catch {

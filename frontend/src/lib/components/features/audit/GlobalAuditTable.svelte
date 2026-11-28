@@ -256,6 +256,12 @@
 		cursor: pointer;
 	}
 
+	/* Odd rows get the faint surface tint. Hover and selected stay on
+	   the stronger sunken tone. */
+	.row:nth-child(odd) {
+		background: var(--surface-2);
+	}
+
 	.row:hover {
 		background: var(--sunken);
 	}

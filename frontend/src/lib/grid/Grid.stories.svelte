@@ -3,7 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, fn, userEvent, within } from 'storybook/test';
+	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 	import Grid from '$lib/grid/Grid.svelte';
 	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
 	import { DataSourceError } from '$lib/datasource/types.js';
@@ -244,11 +244,8 @@
 		{
 			key: 'value',
 			label: 'CA prévisionnel',
-			// Wide enough for the Σ row's two-currency bag
-			// ("Sum EUR 113,000 · USD 368,500") to read in one line.
 			width: '260px',
 			align: 'right',
-			summary: 'sum',
 			sortable: true
 		},
 		{
@@ -256,10 +253,9 @@
 			label: 'Probabilité',
 			width: '120px',
 			align: 'right',
-			summary: 'avg',
 			sortable: true
 		},
-		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right', summary: 'sum' },
+		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right' },
 		{ key: 'close_date', label: 'Clôture prévue', width: '140px', sortable: true },
 		{ key: 'won', label: 'Gagné', width: '96px', align: 'center', editable: false }
 	];
@@ -283,7 +279,7 @@
 		{ key: 'tint', label: 'Couleur', width: '130px' },
 		{ key: 'notes', label: 'Notes', width: '240px' },
 		{ key: 'site', label: 'Site', width: '200px' },
-		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right', summary: 'sum' },
+		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right' },
 		{ key: 'won', label: 'Gagné', width: '96px', align: 'center' }
 	];
 
@@ -294,6 +290,17 @@
 		{ key: 'status', label: 'Statut', width: '170px' },
 		{ key: 'value', label: 'CA prévisionnel', width: '180px', align: 'right' },
 		{ key: 'weighted', label: 'CA pondéré', width: '160px', align: 'right' }
+	];
+
+	/** The frozen-scroll strip — one frozen column plus enough wide columns
+	 *  to force horizontal scrolling inside the story's fixed-width frame. */
+	const frozenStrip: GridColumn[] = [
+		{ key: 'title', label: 'Opportunité', width: '300px' },
+		{ key: 'status', label: 'Statut', width: '260px' },
+		{ key: 'value', label: 'CA prévisionnel', width: '280px', align: 'right' },
+		{ key: 'probability', label: 'Probabilité', width: '220px', align: 'right' },
+		{ key: 'close_date', label: 'Clôture prévue', width: '260px' },
+		{ key: 'won', label: 'Gagné', width: '160px', align: 'center' }
 	];
 
 	/** The editing stories' strips — one editor column, always data-col 0. */
@@ -376,9 +383,9 @@
 		return { ...storyArgs({ driver: bundle.driver, ds }, newColumns), allowCreate: true };
 	}
 
-	/** The ghost row's cells — row 8 in the seeded fixture. */
+	/** The draft row's cells — the ghost create line above the buffer. */
 	function newCell(canvasElement: HTMLElement, c: number): HTMLElement {
-		return canvasElement.querySelector('[data-row="8"]' + `[data-col="${c}"]`)!;
+		return canvasElement.querySelector('[data-row="-1"]' + `[data-col="${c}"]`)!;
 	}
 
 	/** The store's document count — the create's observable outcome. */
@@ -424,8 +431,55 @@
 		return res.data as Record<string, unknown>;
 	}
 
-	/** Wait long enough for the page fetch + Σ aggregates to settle. */
+	/** Wait long enough for the page fetch to settle. */
 	const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+	/** A body row's gutter cell — the row's commit-status indicator. */
+	function gutterOf(canvasElement: HTMLElement, r: number): HTMLElement {
+		const rows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)');
+		return rows[r].querySelector('.gutter')!;
+	}
+
+	/**
+	 * The lag stories' arg set — every write and create answers after `lag`
+	 * ms, the client↔server gap made visible. `failOn` shadows both the
+	 * update and the create with the same 422 (details + `unique` code, so
+	 * the message renders through the validation catalogue) for titles
+	 * carrying the trigger word — a duplicate title refuses on either path,
+	 * as the backend would. The lag holds for manual edits too — after the
+	 * play ends, the canvas keeps showing the spinner on every fresh
+	 * commit, and a `boom` create still refuses on the ghost line.
+	 */
+	function lagStoryArgs(lag: number, failOn?: string) {
+		const bundle = editDriver();
+		const ds = Object.create(bundle.ds) as DataSource<Record<string, unknown>>;
+		ds.doc = (id: string) => {
+			const ref = bundle.ds.doc(id);
+			const wrapped = Object.create(ref);
+			wrapped.update = async (diff: unknown) => {
+				await sleep(lag);
+				const title = (diff as Record<string, unknown>).title;
+				if (failOn && typeof title === 'string' && title.toLowerCase().includes(failOn)) {
+					throw new DataSourceError(422, 'Ce titre est déjà pris', [
+						{ field: 'title', message: 'Ce titre est déjà pris', code: 'unique' }
+					]);
+				}
+				return ref.update(diff);
+			};
+			return wrapped;
+		};
+		ds.create = async (content: Record<string, unknown>) => {
+			await sleep(lag);
+			const title = String(content.title ?? '');
+			if (failOn && title.toLowerCase().includes(failOn)) {
+				throw new DataSourceError(422, 'Ce titre est déjà pris', [
+					{ field: 'title', message: 'Ce titre est déjà pris', code: 'unique' }
+				]);
+			}
+			return bundle.ds.create(content);
+		};
+		return { ...storyArgs(bundle, newColumns), datasource: ds, allowCreate: true };
+	}
 
 	const { Story } = defineMeta({
 		title: 'Components/Data/Grid',
@@ -437,15 +491,18 @@
 			doctype: dealDef,
 			driver: gridDriver,
 			rowKey: (item: unknown) => String((item as Record<string, unknown>).id),
-			onRowClick: fn()
+			onRowClick: fn(),
+			// The fixtures stay offline — the live WebSocket subscription is
+			// production behaviour (in-place patches, the refresh chip).
+			live: false
 		}
 	});
 </script>
 
 <!--
 	The grid listing surface: one row per document, one column per field.
-	Each story mirrors one slice of the design mock (the Σ row, the range
-	selection, the frozen columns, the copy path).
+	Each story mirrors one slice of the design mock (the range selection,
+	the frozen columns, the copy path).
 -->
 
 <Story
@@ -454,19 +511,9 @@
 	play={async ({ canvasElement }) => {
 		await sleep(400);
 		const canvas = within(canvasElement);
-		// Eight data rows render (header + foot excluded by the data-row attrs).
+		// Eight data rows render (the header excluded by the data-row attrs).
 		const cells = canvasElement.querySelectorAll('[role="gridcell"][data-row]');
 		expect(cells.length).toBe(56); // 8 rows × 7 columns
-		// The Σ row aggregates the whole filtered set through the datasource.
-		// The value column mixes currencies, so its sum renders as the
-		// backend's per-currency bag: EUR 45,000 + 68,000, USD for the rest.
-		// The probability avg rounds to one decimal; the weighted column is a
-		// `data` field seeded with plain numbers, so its sum is bare.
-		const foot = canvasElement.querySelector('.g-foot')!;
-		expect(foot.textContent).toContain('EUR 113,000');
-		expect(foot.textContent).toContain('USD 383,500');
-		expect(foot.textContent).toContain('41.9');
-		expect(foot.textContent).toContain('194,900');
 		// The fx badge marks the computed column.
 		const headers = [...canvasElement.querySelectorAll('[role="columnheader"]')];
 		expect(
@@ -494,7 +541,7 @@
 		// sub-pixel slack: getComputedStyle reports used track sizes, and
 		// Chromium's LayoutUnit snapping renders 48px as 47.998px on some
 		// device scales — exact strings would flake per environment.
-		const row = canvasElement.querySelector('.g-row:not(.g-head):not(.g-foot)')!;
+		const row = canvasElement.querySelector('.g-row:not(.g-head)')!;
 		const tracks = getComputedStyle(row)
 			.gridTemplateColumns.split(' ')
 			.map((t) => Number.parseFloat(t));
@@ -505,8 +552,59 @@
 		}
 		// A body row renders on one 40px line — a wrapped cell doubles it.
 		expect(row.getBoundingClientRect().height).toBeCloseTo(40, 1);
-		// The footer carries the exact range — 8 rows fit one page.
-		expect(canvas.getByText('1–8 of 8')).toBeTruthy();
+		// The footer carries the row count — the grid scrolls, it does not
+		// page, so the range form is gone.
+		expect(canvas.getByText('8 rows')).toBeTruthy();
+	}}
+/>
+
+<Story
+	name="ResizableColumns"
+	args={{ persistKey: 'facet.story.gridColWidths' }}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const key = 'facet.story.gridColWidths';
+		localStorage.removeItem(key);
+		const canvas = within(canvasElement);
+		const handleOf = (label: string) =>
+			canvas.getByText(label).closest('.g-cell')!.querySelector('.col-resizer') as HTMLElement;
+		// The resolved template read off a body row — the same guard the
+		// Default story runs, compared numerically for the LayoutUnit slack.
+		const tracks = () =>
+			getComputedStyle(canvasElement.querySelector('.g-row:not(.g-head)')!)
+				.gridTemplateColumns.split(' ')
+				.map((t) => Number.parseFloat(t));
+		// Drag the title column's handle 80px right — the track follows the
+		// pointer, and the drag end writes the per-view record.
+		await userEvent.pointer([
+			{ keys: '[MouseLeft>]', target: handleOf('Opportunité') },
+			{ target: handleOf('Opportunité'), coords: { x: 80, y: 0 } },
+			{ keys: '[/MouseLeft]' }
+		]);
+		expect(tracks()[1]).toBeCloseTo(380, 1);
+		expect(JSON.parse(localStorage.getItem(key)!).colWidths).toEqual({ title: 380 });
+		// A drag past the floor clamps at 80px instead of collapsing the
+		// header; one past the ceiling clamps at 500px.
+		await userEvent.pointer([
+			{ keys: '[MouseLeft>]', target: handleOf('Statut'), coords: { x: 0, y: 0 } },
+			{ target: handleOf('Statut'), coords: { x: -300, y: 0 } },
+			{ keys: '[/MouseLeft]' }
+		]);
+		expect(tracks()[2]).toBeCloseTo(80, 1);
+		await userEvent.pointer([
+			{ keys: '[MouseLeft>]', target: handleOf('CA prévisionnel'), coords: { x: 0, y: 0 } },
+			{ target: handleOf('CA prévisionnel'), coords: { x: 300, y: 0 } },
+			{ keys: '[/MouseLeft]' }
+		]);
+		expect(tracks()[3]).toBeCloseTo(500, 1);
+		// All three widths landed in one record, merged next to the filters
+		// member the toolbar writes.
+		expect(JSON.parse(localStorage.getItem(key)!).colWidths).toEqual({
+			title: 380,
+			status: 80,
+			value: 500
+		});
+		localStorage.removeItem(key);
 	}}
 />
 
@@ -540,6 +638,50 @@
 		// Escape clears the selection.
 		await userEvent.keyboard('{Escape}');
 		expect(canvasElement.querySelectorAll('[aria-selected="true"]').length).toBe(0);
+	}}
+/>
+
+<Story
+	name="GutterPeek"
+	args={{ selectable: true, frozen: 1 }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// Hovering a row's gutter swaps the line number for the open button
+		// — the row's mouse path to the peek drawer.
+		const gutter = gutterOf(canvasElement, 0);
+		await userEvent.hover(gutter);
+		const open = gutter.querySelector('.gutter-open')!;
+		expect(open).toBeTruthy();
+		// Clicking it routes through onRowClick — the same handler the
+		// keyboard's Enter and Space take — with the row's item. The args
+		// widen the mock to the prop's type, so the spy reads through a
+		// local cast.
+		const spy = args.onRowClick as unknown as { mock: { calls: unknown[][] } };
+		await userEvent.click(open);
+		expect(spy.mock.calls).toHaveLength(1);
+		expect(spy.mock.calls[0][0]).toMatchObject({ id: 'crm.GridDeal.1' });
+		// Leaving the gutter restores the plain line number.
+		await userEvent.unhover(gutter);
+		expect(gutter.querySelector('.gutter-open')).toBeNull();
+		expect(gutter.textContent).toContain('1');
+	}}
+/>
+
+<Story
+	name="ModEnterPeek"
+	args={{ selectable: true, frozen: 1 }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// ⌘↵ opens the peek drawer from any cell — here a writable one,
+		// where plain Enter would open the editor instead. The args widen
+		// the mock to the prop's type, so the spy reads through a local
+		// cast.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		const spy = args.onRowClick as unknown as { mock: { calls: unknown[][] } };
+		await userEvent.keyboard('{Meta>}{Enter}{/Meta}');
+		expect(spy.mock.calls).toHaveLength(1);
+		expect(spy.mock.calls[0][0]).toMatchObject({ id: 'crm.GridDeal.1' });
 	}}
 />
 
@@ -589,10 +731,11 @@
 		expect(strayed.getAttribute('aria-selected')).toBe('false');
 		// An enum pick closes its editor under the held button. The press
 		// belongs to the editor — the cells exposed underneath must not
-		// sweep-select, and the pick commits as one cell.
+		// sweep-select, and the pick commits as one cell. The listbox portals
+		// to the document body, so the options live outside the canvas.
 		const status = canvasElement.querySelector('[data-row="0"][data-col="1"]')!;
 		await userEvent.dblClick(status);
-		const option = [...status.querySelectorAll('.enum-opt')].find((b) =>
+		const option = [...document.querySelectorAll('.enum-opt')].find((b) =>
 			b.textContent?.includes('Cadrage')
 		)!;
 		option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
@@ -636,9 +779,8 @@
 	}}
 	play={async ({ canvasElement }) => {
 		await sleep(400);
-		// No rows and no Σ row — the empty message renders instead.
+		// No rows — the empty message renders instead.
 		expect(canvasElement.querySelectorAll('[role="gridcell"][data-row]').length).toBe(0);
-		expect(canvasElement.querySelector('.g-foot')).toBeNull();
 		expect(canvasElement.textContent).toContain('No records');
 	}}
 />
@@ -713,14 +855,16 @@ its writes never // leak into another story's seed. The edited column is always 
 	args={{ ...storyArgs(editDriver(), one('status', 'Statut', '180px')) }}
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
-		// Double-click opens the filter listbox on the declared values.
+		// Double-click opens the filter listbox on the declared values. The
+		// listbox portals to the document body — a bottom-row cell never
+		// clips it — so the list lives outside the canvas element.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
 		const input = cell.querySelector('input')!;
 		// Typing narrows by key or label; Enter picks the highlighted one.
 		// `devis` matches exactly one declared value (Devis envoyé).
 		await userEvent.type(input, 'devis');
-		const list = canvasElement.querySelector('[role="listbox"]')!;
+		const list = document.querySelector('[role="listbox"]')!;
 		expect(list.querySelectorAll('.enum-opt').length).toBe(1);
 		expect(list.textContent).toContain('Devis envoyé');
 		await userEvent.keyboard('{Enter}');
@@ -728,6 +872,33 @@ its writes never // leak into another story's seed. The edited column is always 
 		expect(cell.textContent).toContain('Devis envoyé');
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(row.status).toBe('quote');
+	}}
+/>
+
+<Story
+	name="EnumArrowPick"
+	args={{ ...storyArgs(editDriver(), one('status', 'Statut', '180px')) }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The keyboard-only flow: the highlight starts on the stored value's
+		// option, so open + Enter re-commits it (never wipes); the arrow keys
+		// move the highlight and it carries the commit.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.dblClick(cell);
+		await userEvent.keyboard('{Enter}');
+		await sleep(100);
+		let row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.status).toBe('review'); // Bilan pilote — the stored value kept
+		// Reopen, navigate two options down (the highlight wraps past the
+		// last declared value), and Enter registers the highlighted one.
+		await userEvent.dblClick(cell);
+		await userEvent.keyboard('{ArrowDown}');
+		await userEvent.keyboard('{ArrowDown}');
+		await userEvent.keyboard('{Enter}');
+		await sleep(100);
+		expect(cell.textContent).toContain('Besoins identifiés');
+		row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.status).toBe('needs');
 	}}
 />
 
@@ -787,14 +958,43 @@ its writes never // leak into another story's seed. The edited column is always 
 	}}
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
-		// Double-click opens MoneyInput — currency chip + amount.
+		// Double-click opens MoneyInput — currency chip + amount. The amount
+		// input takes the focus with the stored amount selected, ready for
+		// replacement.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
 		const amount = cell.querySelector<HTMLInputElement>('input.money-amount')!;
+		expect(document.activeElement).toBe(amount);
 		expect(amount.value).not.toBe('');
+		expect(amount.selectionStart).toBe(0);
+		expect(amount.selectionEnd).toBe(amount.value.length);
 		// Replace the amount; the currency stays USD.
 		await userEvent.clear(amount);
 		await userEvent.type(amount, '51000');
+		await userEvent.keyboard('{Enter}');
+		await sleep(100);
+		const row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.value).toEqual({ value: '51000', currency: 'USD' });
+	}}
+/>
+
+<Story
+	name="MoneyTypeReplace"
+	args={{
+		...storyArgs(editDriver(), one('value', 'CA prévisionnel', '220px', { align: 'right' }))
+	}}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The spreadsheet's type-to-replace: the first digit opens the editor
+		// with that digit as the amount — the stored value is gone, the rest
+		// of the typing lands in the focused input.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		await userEvent.keyboard('51000');
+		const amount = cell.querySelector<HTMLInputElement>('input.money-amount')!;
+		expect(document.activeElement).toBe(amount);
+		// The display groups through MoneyInput's own formatting.
+		expect(amount.value).toBe("51'000");
 		await userEvent.keyboard('{Enter}');
 		await sleep(100);
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
@@ -860,6 +1060,37 @@ its writes never // leak into another story's seed. The edited column is always 
 		await sleep(100);
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(row.sprint).toEqual({ start: '2027-02-02', end: '2027-02-28' });
+	}}
+/>
+
+<Story
+	name="PeriodTabHops"
+	args={{ ...storyArgs(editDriver(), one('sprint', 'Sprint', '260px')) }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// Tab inside the pair hops between the bounds — the range is one
+		// atomic value, so a Tab from the Start bound must not commit a
+		// half-typed edit (the cell would close and the selection would land
+		// on the next column). From the End bound — or with Enter — it
+		// commits.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.dblClick(cell);
+		const inputs = [...cell.querySelectorAll<HTMLInputElement>('input.dtp-seg')];
+		expect(document.activeElement).toBe(inputs[0]);
+		// Tab from the Start bound lands on the End bound's first segment —
+		// no commit, the editor stays open.
+		await userEvent.keyboard('{Tab}');
+		expect(document.activeElement).toBe(inputs[3]);
+		// Shift+Tab walks back to the Start bound.
+		await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+		expect(document.activeElement).toBe(inputs[0]);
+		// Start → End again, then Enter commits the stored range unchanged.
+		await userEvent.keyboard('{Tab}');
+		expect(document.activeElement).toBe(inputs[3]);
+		await userEvent.keyboard('{Enter}');
+		await sleep(100);
+		const row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.sprint).toEqual({ start: '2026-12-01', end: '2026-12-21' });
 	}}
 />
 
@@ -945,9 +1176,11 @@ its writes never // leak into another story's seed. The edited column is always 
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
 		// Double-click opens the ReferencePicker — it hydrates the stored
-		// record's label through the driver.
+		// record's label through the driver. The chip row takes the focus:
+		// Enter opens the search, ✕ clears.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
+		expect(document.activeElement).toBe(cell.querySelector('.ref-rec'));
 		// The picker hydrates the stored record — its chip shows first; the
 		// ✕ affordance starts the edit and reveals the search input.
 		await userEvent.click(cell.querySelector('button.ref-clear')!);
@@ -957,6 +1190,36 @@ its writes never // leak into another story's seed. The edited column is always 
 		await userEvent.type(input, 'Nina');
 		await sleep(500); // the search debounces 220ms
 		await userEvent.keyboard('{Enter}'); // pick the record
+		await sleep(100);
+		await userEvent.keyboard('{Enter}'); // commit the cell
+		await sleep(100);
+		const row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.owner).toBe('crm.GridContact.2');
+	}}
+/>
+
+<Story
+	name="ReferenceTypeSearch"
+	args={{ ...storyArgs(editDriver(), one('owner', 'Responsable', '220px')) }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The spreadsheet's type-to-replace for a reference: the first char
+		// opens the editor straight into the record search — the query is the
+		// typed char, the menu is open, and the stored token stays in the
+		// binding until a pick replaces it.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		await userEvent.keyboard('nina');
+		const input = cell.querySelector<HTMLInputElement>('input.ref-input')!;
+		expect(document.activeElement).toBe(input);
+		expect(input.value).toBe('nina');
+		// The record menu portals to document.body — visible outside the
+		// grid's cell box and scroll container (the two-rows clip). The
+		// placement is one rAF out; wait for it.
+		const menu = within(document.body).getByRole('listbox');
+		await waitFor(() => expect(menu).toBeVisible());
+		await sleep(500); // the search debounces 220ms
+		await userEvent.keyboard('{Enter}'); // pick the highlighted record
 		await sleep(100);
 		await userEvent.keyboard('{Enter}'); // commit the cell
 		await sleep(100);
@@ -1004,8 +1267,61 @@ its writes never // leak into another story's seed. The edited column is always 
 		await sleep(100);
 		const after = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(after.won).toBe(false);
+		// The keyboard path: a press on the cell (not the 18px toggle) — the
+		// grid's cellMouseDown selects the cell and puts the keyboard focus
+		// there. Enter flips (the new key), Space flips back (the historical
+		// one) — the two keys are interchangeable. Each flip is one PATCH.
+		cell.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		expect(document.activeElement).toBe(cell);
+		await userEvent.keyboard('{Enter}');
+		await sleep(150);
+		expect(cell.querySelector('button.cell-bool')!.getAttribute('aria-pressed')).toBe('true');
+		const entered = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(entered.won).toBe(true);
+		await userEvent.keyboard(' ');
+		await sleep(150);
+		expect(cell.querySelector('button.cell-bool')!.getAttribute('aria-pressed')).toBe('false');
+		const spaced = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(spaced.won).toBe(false);
 	}}
 />
+
+<Story
+	name="FrozenScrollReturn"
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const scroller = canvasElement.querySelector('.grid-scroll') as HTMLElement;
+		// Scroll hard right, then press on the last column's cell — the view
+		// shows the frozen stack plus the tail columns.
+		scroller.scrollLeft = scroller.scrollWidth;
+		const cell = canvasElement.querySelector('[data-row="2"][data-col="5"]')!;
+		cell.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		expect(document.activeElement).toBe(cell);
+		// Walk left to the first column after the frozen one — the cell that
+		// used to stay hidden behind the frozen stack for good (the browser's
+		// focus scroll only knows the scroll box, not the sticky overlay).
+		for (let i = 0; i < 6; i++) {
+			const current = document.activeElement as HTMLElement | null;
+			if (Number(current?.getAttribute('data-col') ?? '0') <= 1) break;
+			await userEvent.keyboard('{ArrowLeft}');
+			await sleep(20);
+		}
+		const focused = document.activeElement as HTMLElement;
+		expect(focused.getAttribute('data-col')).toBe('1');
+		// The cell sits clear of the frozen stack: its left edge at or after
+		// the frozen column's right edge.
+		const frozenRight = canvasElement
+			.querySelector('.g-cell.frozen-last')!
+			.getBoundingClientRect().right;
+		expect(focused.getBoundingClientRect().left).toBeGreaterThanOrEqual(frozenRight - 1);
+	}}
+>
+	{#snippet template()}
+		<div style="width: 900px;">
+			<Grid {...storyArgs(editDriver(), frozenStrip)} frozen={1} />
+		</div>
+	{/snippet}
+</Story>
 
 <Story
 	name="EditError422"
@@ -1018,14 +1334,26 @@ its writes never // leak into another story's seed. The edited column is always 
 		await userEvent.keyboard('boom deal');
 		await userEvent.keyboard('{Enter}');
 		await sleep(100);
-		// The cell keeps the typed text under the error frame + tooltip.
+		// The cell keeps the typed text under the error frame. The click left
+		// the pointer on the cell, so the failure label shows as soon as the
+		// refusal lands; it hides the moment the pointer leaves and returns on
+		// hover (the raw driver message — the 422 carries no per-field details
+		// for the catalogue).
 		expect(cell.textContent).toContain('boom deal');
 		expect(cell.className).toContain('cell-error');
-		expect(cell.getAttribute('title')).toContain('pris');
-		// Escape reverts — the typed text drops, the stored value returns.
+		expect(cell.querySelector('.error-tip')?.textContent).toContain('pris');
+		await userEvent.unhover(cell);
+		expect(cell.querySelector('.error-tip')).toBeNull();
+		await userEvent.hover(cell);
+		expect(cell.querySelector('.error-tip')?.textContent).toContain('pris');
+		await userEvent.unhover(cell);
+		expect(cell.querySelector('.error-tip')).toBeNull();
+		// Escape reverts — the typed text drops, the stored value returns,
+		// the label goes with the error.
 		await userEvent.keyboard('{Escape}');
 		await sleep(100);
 		expect(cell.className).not.toContain('cell-error');
+		expect(cell.querySelector('.error-tip')).toBeNull();
 		expect(cell.textContent).not.toContain('boom deal');
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(row.title).toBe('Déploiement plateforme qualité Meridian');
@@ -1120,14 +1448,20 @@ its writes never // leak into another story's seed. The edited column is always 
 		Object.defineProperty(event, 'clipboardData', { value: { getData: () => tsv } });
 		cell.dispatchEvent(event);
 		await sleep(150);
-		// The two bad cells keep their values under the error frame, with the
-		// coercion message as the tooltip.
+		// The two bad cells keep their values under the error frame. The
+		// failure label shows on hover with the coercion reason — paste marks
+		// do not auto-show (the error toast counts them; the frames fade).
 		const badEnum = canvasElement.querySelector('[data-row="0"][data-col="1"]')!;
 		expect(badEnum.className).toContain('cell-error');
-		expect(badEnum.getAttribute('title')).toBe('Pick a value from the list');
+		await userEvent.hover(badEnum);
+		expect(badEnum.querySelector('.error-tip')?.textContent).toBe('Pick a value from the list');
 		const badMoney = canvasElement.querySelector('[data-row="0"][data-col="2"]')!;
 		expect(badMoney.className).toContain('cell-error');
-		expect(badMoney.getAttribute('title')).toBe('Enter an amount like 1200.50');
+		await userEvent.hover(badMoney);
+		expect(badMoney.querySelector('.error-tip')?.textContent).toBe('Enter an amount like 1200.50');
+		expect(badEnum.querySelector('.error-tip')).toBeNull();
+		await userEvent.unhover(badMoney);
+		expect(badMoney.querySelector('.error-tip')).toBeNull();
 		// The landed row persisted; the failed cells kept their stored values.
 		const first = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(first.title).toBe('Titre A');
@@ -1257,23 +1591,29 @@ its writes never // leak into another story's seed. The edited column is always 
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
 		const canvas = within(canvasElement);
-		// The ghost line under the eight rows: the `+` gutter and the prompt
-		// on the first writable column.
+		// The ghost create row is always present, dormant (no prompt yet).
+		expect(canvasElement.querySelector('.g-new')).toBeTruthy();
+		// A click on the ghost row stages the draft with the prompt on the
+		// first writable column.
+		await userEvent.click(newCell(canvasElement, 0));
 		const prompt = canvas.getByText(/New GridDeal — type to create/);
 		expect(prompt).toBeTruthy();
-		// Click the ghost title cell and type — the editor opens with the
-		// seed char (the grid's type-to-replace), Enter commits.
-		await userEvent.click(newCell(canvasElement, 0));
+		// Type — the editor opens with the seed char (the grid's
+		// type-to-replace), Enter commits.
 		await userEvent.keyboard('Deal nouvelle ligne');
 		await userEvent.keyboard('{Enter}');
 		await sleep(200);
-		// The row landed in the store, and the fresh ghost line took the
-		// prompt back (Excel's type-next-row rhythm).
+		// The row landed in the store — under the ghost row, at the top of
+		// the buffer (R3: no refetch, so the view sort cannot move it away).
 		expect(await rowCount(args.datasource)).toBe(9);
-		const bodyRows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-foot):not(.g-new)');
+		const bodyRows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)');
 		expect(bodyRows).toHaveLength(9);
-		expect(bodyRows[8].textContent).toContain('Deal nouvelle ligne');
-		expect(canvas.getByText(/New GridDeal — type to create/)).toBeTruthy();
+		expect(bodyRows[0].textContent).toContain('Deal nouvelle ligne');
+		// The draft closed; the ghost row is back, dormant for the next row.
+		const ghost = canvasElement.querySelector('.g-new')!;
+		expect(ghost.className).not.toContain('g-new-pending');
+		expect(ghost.className).not.toContain('g-new-creating');
+		expect(canvas.queryByText(/New GridDeal — type to create/)).toBeNull();
 	}}
 />
 
@@ -1287,9 +1627,10 @@ its writes never // leak into another story's seed. The edited column is always 
 		// A commit into a non-required cell stages the draft and holds: one
 		// heads-up toast, the required cell carries the inline hint, and no
 		// create call goes out. The money column commits with Enter — no
-		// portalled picker to drive. MoneyInput does not auto-focus its
-		// amount input on open, so the play targets the input directly (the
-		// MoneyEdit story's pattern).
+		// portalled picker to drive. The editor hands the focus to the amount
+		// input on open; the play targets it directly (the MoneyEdit story's
+		// pattern).
+		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.click(newCell(canvasElement, 2));
 		await userEvent.keyboard('1');
 		const amountInput = newCell(canvasElement, 2).querySelector<HTMLInputElement>(
@@ -1304,8 +1645,11 @@ its writes never // leak into another story's seed. The edited column is always 
 		expect(await rowCount(args.datasource)).toBe(8);
 		expect(canvas.getByText('Opportunité required')).toBeTruthy();
 		expect(newCell(canvasElement, 2).textContent).toContain('1,250.50');
-		// Naming the required field fires the create — the row lands with
-		// both staged values, and the fresh ghost line returns.
+		// The staged line reads red — the document does not exist yet.
+		expect(canvasElement.querySelector('.g-new')!.className).toContain('g-new-pending');
+		// Naming the required field fires the create — the row lands at the
+		// top of the buffer with both staged values, and the ghost row
+		// returns to its dormant state.
 		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.keyboard('Deal nommée');
 		await userEvent.keyboard('{Enter}');
@@ -1314,10 +1658,11 @@ its writes never // leak into another story's seed. The edited column is always 
 		const created = await stored(args.datasource, await createdId(args.datasource, 'Deal nommée'));
 		expect(created.title).toBe('Deal nommée');
 		expect(created.value).toEqual({ value: '1250.5', currency: 'USD' });
-		const bodyRows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-foot):not(.g-new)');
+		const bodyRows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)');
 		expect(bodyRows).toHaveLength(9);
-		expect(bodyRows[8].textContent).toContain('Deal nommée');
-		expect(canvas.getByText(/New GridDeal — type to create/)).toBeTruthy();
+		expect(bodyRows[0].textContent).toContain('Deal nommée');
+		// The ghost row is back, dormant.
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-pending');
 	}}
 />
 
@@ -1327,10 +1672,11 @@ its writes never // leak into another story's seed. The edited column is always 
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
 		// The server refuses the create (unique title). The invalid state
-		// holds: the draft stays on the ghost line under an error frame with
+		// holds: the draft stays on the draft row under an error frame with
 		// the refusal as its tooltip, and the row count does not move. The
 		// tooltip text renders through the validation catalogue (the seam
 		// renderer), not the raw backend message.
+		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.keyboard('Boom deal');
 		await userEvent.keyboard('{Enter}');
@@ -1338,19 +1684,31 @@ its writes never // leak into another story's seed. The edited column is always 
 		expect(await rowCount(args.datasource)).toBe(8);
 		const ghostTitle = newCell(canvasElement, 0);
 		expect(ghostTitle.className).toContain('cell-error');
-		expect(ghostTitle.getAttribute('title')).toBe('This value is already in use.');
+		// The click left the pointer on the cell, so the failure label shows
+		// with the catalogue text for the details' `unique` code, and hides
+		// when the pointer leaves.
+		expect(ghostTitle.querySelector('.error-tip')?.textContent).toBe(
+			'This value is already in use.'
+		);
+		await userEvent.unhover(ghostTitle);
+		expect(ghostTitle.querySelector('.error-tip')).toBeNull();
+		await userEvent.hover(ghostTitle);
+		expect(ghostTitle.querySelector('.error-tip')?.textContent).toBe(
+			'This value is already in use.'
+		);
+		await userEvent.unhover(ghostTitle);
 		expect(ghostTitle.textContent).toContain('Boom deal');
+		// The refused line holds the pending red with its error frame.
+		expect(canvasElement.querySelector('.g-new')!.className).toContain('g-new-pending');
 		// Fixing the value re-attempts on the next commit — the refusal
-		// frame drops and the row lands.
+		// frame drops and the row lands at the top of the buffer.
 		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.keyboard('Deal corrigée');
 		await userEvent.keyboard('{Enter}');
 		await sleep(200);
 		expect(await rowCount(args.datasource)).toBe(9);
-		expect(canvasElement.querySelector('.g-new .cell-error')).toBeNull();
-		expect(
-			canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-foot):not(.g-new)')
-		).toHaveLength(9);
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-pending');
+		expect(canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)')).toHaveLength(9);
 	}}
 />
 
@@ -1360,9 +1718,11 @@ its writes never // leak into another story's seed. The edited column is always 
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
 		const canvas = within(canvasElement);
-		// Esc is the row-level cancel: the draft and the inline hints drop,
-		// the prompt returns, and no create went out. MoneyInput does not
-		// auto-focus its amount input on open — target the input directly.
+		// Esc is the row-level cancel for the staged values: the draft and
+		// the inline hints drop, the prompt returns, and no create went out.
+		// The editor hands the focus to the amount input on open; the play
+		// targets it directly (the MoneyEdit story's pattern).
+		await userEvent.click(newCell(canvasElement, 0));
 		await userEvent.click(newCell(canvasElement, 2));
 		await userEvent.keyboard('1');
 		const amountInput = newCell(canvasElement, 2).querySelector<HTMLInputElement>(
@@ -1373,11 +1733,148 @@ its writes never // leak into another story's seed. The edited column is always 
 		await userEvent.keyboard('{Enter}');
 		await sleep(150);
 		expect(canvas.getByText('Opportunité required')).toBeTruthy();
+		// The staged line carries the pending red before the cancel.
+		expect(canvasElement.querySelector('.g-new')!.className).toContain('g-new-pending');
 		await userEvent.keyboard('{Escape}');
 		await sleep(100);
 		// No create went out, the hint dropped, and the prompt returned.
 		expect(await rowCount(args.datasource)).toBe(8);
 		expect(canvas.queryByText('Opportunité required')).toBeNull();
 		expect(canvas.getByText(/New GridDeal — type to create/)).toBeTruthy();
+		// The cancel drops the pending red with the draft values.
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-pending');
+	}}
+/>
+
+<Story
+	name="LaggedSave"
+	args={{ ...lagStoryArgs(800) }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The slow link: every write answers after 800 ms. Commit a cell —
+		// while the PATCH flies the gutter number yields to the spinner and
+		// the cell dims with the optimistic value; the response settles both
+		// back to the plain number.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		await userEvent.keyboard('Deal lenteur');
+		await userEvent.keyboard('{Enter}');
+		await sleep(200);
+		const gutter = gutterOf(canvasElement, 0);
+		expect(gutter.querySelector('.gutter-spin')).toBeTruthy();
+		expect(cell.className).toContain('saving');
+		expect(cell.textContent).toContain('Deal lenteur');
+		// The store still holds the old title mid-flight — the lag is real.
+		const mid = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(mid.title).toBe('Déploiement plateforme qualité Meridian');
+		await sleep(900);
+		expect(gutter.querySelector('.gutter-spin')).toBeNull();
+		expect(gutter.textContent).toContain('1');
+		expect(cell.className).not.toContain('saving');
+		const done = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(done.title).toBe('Deal lenteur');
+	}}
+/>
+
+<Story
+	name="LaggedSaveError"
+	args={{ ...lagStoryArgs(800, 'boom') }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The slow link meets a validation refusal. The spinner holds while
+		// the PATCH flies; the refusal then turns the gutter danger (the
+		// number stays — the row keeps its anchor) with the message as its
+		// tooltip, the cell takes the error frame, and the typed value stays
+		// (fix-and-retry — never an auto-revert; Esc is the explicit one).
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		await userEvent.keyboard('boom deal');
+		await userEvent.keyboard('{Enter}');
+		await sleep(200);
+		const gutter = gutterOf(canvasElement, 0);
+		expect(gutter.querySelector('.gutter-spin')).toBeTruthy();
+		await sleep(900);
+		expect(gutter.querySelector('.gutter-spin')).toBeNull();
+		expect(gutter.className).toContain('gutter-error');
+		// The click left the pointer on the cell, so the label shows as soon
+		// as the refusal lands; the message renders through the validation
+		// catalogue (the details' `unique` code), and the gutter's native
+		// tooltip carries the same text. It hides when the pointer leaves.
+		expect(cell.querySelector('.error-tip')?.textContent).toBe('This value is already in use.');
+		await userEvent.unhover(cell);
+		expect(cell.querySelector('.error-tip')).toBeNull();
+		await userEvent.hover(cell);
+		expect(cell.querySelector('.error-tip')?.textContent).toBe('This value is already in use.');
+		await userEvent.unhover(cell);
+		expect(cell.querySelector('.error-tip')).toBeNull();
+		expect(gutter.getAttribute('title')).toContain('already in use');
+		expect(gutter.textContent).toContain('1');
+		expect(cell.className).toContain('cell-error');
+		expect(cell.textContent).toContain('boom deal');
+		// Fixing the value lands on the next commit — the frame, the label,
+		// and the danger gutter drop.
+		await userEvent.click(cell);
+		await userEvent.keyboard('Deal corrigée');
+		await userEvent.keyboard('{Enter}');
+		await sleep(1100);
+		expect(cell.className).not.toContain('cell-error');
+		expect(cell.querySelector('.error-tip')).toBeNull();
+		expect(gutter.className).not.toContain('gutter-error');
+		expect(gutter.getAttribute('title')).toBeNull();
+		const done = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(done.title).toBe('Deal corrigée');
+	}}
+/>
+
+<Story
+	name="LaggedCreate"
+	args={{ ...lagStoryArgs(800, 'boom') }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The create flies slow: clicking the ghost row stages the draft —
+		// naming the required field fires the POST, and the `+` gutter
+		// carries the spinner while it flies, over the staged line's pending
+		// red. A refused create drops the spinner for the danger `+`; the
+		// draft stays under the error frame. The fix re-fires the create —
+		// slow again, then the row lands at the top and the line closes.
+		await userEvent.click(newCell(canvasElement, 0));
+		await userEvent.click(newCell(canvasElement, 0));
+		await userEvent.keyboard('boom deal');
+		await userEvent.keyboard('{Enter}');
+		await sleep(200);
+		const gutter = canvasElement.querySelector('.g-new .gutter')!;
+		expect(gutter.querySelector('.gutter-spin')).toBeTruthy();
+		expect(canvasElement.querySelector('.g-new')!.className).toContain('g-new-pending');
+		await sleep(900);
+		expect(gutter.querySelector('.gutter-spin')).toBeNull();
+		expect(gutter.className).toContain('gutter-error');
+		expect(newCell(canvasElement, 0).className).toContain('cell-error');
+		// The click left the pointer on the cell, so the refusal's label
+		// shows as soon as the refusal lands; it hides when the pointer
+		// leaves.
+		expect(newCell(canvasElement, 0).querySelector('.error-tip')?.textContent).toBe(
+			'This value is already in use.'
+		);
+		await userEvent.unhover(newCell(canvasElement, 0));
+		expect(newCell(canvasElement, 0).querySelector('.error-tip')).toBeNull();
+		await userEvent.hover(newCell(canvasElement, 0));
+		expect(newCell(canvasElement, 0).querySelector('.error-tip')?.textContent).toBe(
+			'This value is already in use.'
+		);
+		await userEvent.unhover(newCell(canvasElement, 0));
+		expect(await rowCount(args.datasource)).toBe(8);
+		// Fixing the value re-fires the create after the lag.
+		await userEvent.click(newCell(canvasElement, 0));
+		await userEvent.keyboard('Deal lenteur');
+		await userEvent.keyboard('{Enter}');
+		await sleep(200);
+		expect(
+			canvasElement.querySelector('.g-new .gutter')!.querySelector('.gutter-spin')
+		).toBeTruthy();
+		await sleep(900);
+		expect(await rowCount(args.datasource)).toBe(9);
+		// The landed row closed the draft; the ghost row is back, dormant.
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-pending');
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-creating');
 	}}
 />
