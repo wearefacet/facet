@@ -69,6 +69,29 @@ describe('buildNavModel', () => {
 		expect(crm.doctypes.map((d) => d.qualified).sort()).toEqual(['crm.Company', 'crm.Contact']);
 	});
 
+	it('hides the system domains (core, iam, app) from the nav', async () => {
+		const driver = makeDriver();
+		// The bootstrap domains are seeded by the backend and appear in the
+		// core.Domain list like any other domain.
+		driver.domain('core').doctype('Domain', [
+			{ id: 'core' },
+			{ id: 'iam' },
+			{ id: 'app' }
+		]);
+		driver.registerDoctype('iam', 'Roles', {
+			domain: 'iam',
+			doctype: 'Roles',
+			color: '#DDD',
+			aggregate_root: true
+		});
+
+		const model = await buildNavModel(driver);
+		const domains = model.map((d) => d.id);
+		expect(domains).not.toContain('core');
+		expect(domains).not.toContain('iam');
+		expect(domains).not.toContain('app');
+	});
+
 	it('prefers the definition label for the nav label, falling back to the doctype name', async () => {
 		const driver = makeDriver();
 		driver.registerDoctype('crm', 'CompanyMembership', {

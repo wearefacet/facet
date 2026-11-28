@@ -22,6 +22,7 @@ import { domainListCache } from './datasource/clientCache.js';
 import { canInManifest } from './permissions.svelte.js';
 import type { NavDomain, NavDoctype } from './navTypes';
 import { getPreviewSession } from './previewSession.svelte.js';
+import { isSystemDomain } from './systemDomains.js';
 import * as m from '$lib/paraglide/messages';
 
 /** Domain labels for known domains; unknown domains fall back to a capitalized id. */
@@ -254,7 +255,9 @@ export async function buildNavModel(
 	// keeps `buildNavModel` a pure data-shape pass: no per-doctype round-trips
 	// fire for domains the user never opens.
 	for (const domainId of visibleDomainIds) {
-		if (domainId === 'core') continue;
+		// The bootstrap domains (`core`, `iam`, `app`) stay out of the sidebar —
+		// they are reached through the configure panel, not the nav.
+		if (isSystemDomain(domainId)) continue;
 		const tree = buildDomainNavTree(defs, domainId, visibleDoctypes ?? undefined, pinned);
 		if (tree.length === 0 && !draftsOnly) continue;
 		byDomain.set(domainId, tree);
