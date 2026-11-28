@@ -937,9 +937,16 @@
 		vertical-align: middle;
 	}
 
-	.table-wrap tbody tr:hover,
-	.table-wrap tbody tr.active {
+	/* Zebra stripes: odd rows carry the faint surface tint. Hover and active
+	   fills must stay stronger than the stripe, so they mix a touch of ink
+	   over the surface instead of reusing --surface-2. */
+	.table-wrap tbody tr.row:nth-child(odd) {
 		background: var(--surface-2);
+	}
+
+	.table-wrap tbody tr.row:hover,
+	.table-wrap tbody tr.row.active {
+		background: color-mix(in srgb, var(--text) 5%, var(--surface));
 	}
 
 	.table-wrap tbody tr.clickable {
