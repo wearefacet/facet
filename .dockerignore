@@ -61,9 +61,10 @@ e2e/**
 !e2e/tsconfig.json
 !e2e/scenarios.txt
 
-# Frontend build input stays; everything heavy under frontend/ goes
-# (this project keeps its SvelteKit config inline in vite.config.ts —
-# there is no svelte.config.js)
+# Frontend build input stays; everything heavy under frontend/ goes.
+# The SvelteKit config (svelte.config.js: Node adapter + compiler options)
+# and vite.config.ts are both build input — the release image copies them
+# into its build stage.
 frontend/node_modules
 frontend/.svelte-kit
 frontend/tmp

@@ -30,9 +30,10 @@ WORKDIR /workspace/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml frontend/.npmrc ./
 RUN pnpm install --frozen-lockfile
 
-# The SvelteKit config lives inline in vite.config.ts — there is no
-# svelte.config.js.
-COPY frontend/vite.config.ts frontend/tsconfig.json ./
+# svelte.config.js declares the Node adapter; @sveltejs/vite-plugin-svelte
+# reads it on its own. Without it the build falls back to the default config
+# and emits no build/ directory (adapter-node is what produces `node build`).
+COPY frontend/svelte.config.js frontend/vite.config.ts frontend/tsconfig.json ./
 COPY frontend/src ./src
 COPY frontend/static ./static
 COPY frontend/messages ./messages
