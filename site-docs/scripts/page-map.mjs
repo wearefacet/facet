@@ -35,7 +35,7 @@ export const rows = [
 	['concepts/roles-levels-authority.md', 'admin/people/who-can-change-roles.md', 'explanation', 'admin', 6],
 	['concepts/apps-grants-roles.md', 'build/apps/connect/what-an-app-can-do.md', 'explanation', 'build', 6],
 	['concepts/events-delivery.md', 'admin/under-the-hood/events-and-delivery.md', 'explanation', 'admin', 4],
-	['concepts/schema-evolution.md', 'build/deeper/schema-evolution.md', 'explanation', 'build', 2],
+	['concepts/schema-evolution.md', 'build/deeper/schema-evolution.mdx', 'explanation', 'build', 2],
 	['concepts/cross-domain-replication.md', 'build/deeper/cross-domain-replication.md', 'explanation', 'build', 3],
 	['concepts/ai-under-callers-rights.md', 'discover/how-it-works/assistant.md', 'explanation', 'discover', 5],
 

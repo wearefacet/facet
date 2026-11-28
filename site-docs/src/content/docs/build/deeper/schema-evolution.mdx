@@ -9,6 +9,8 @@ sidebar:
 verified_at: eee55a2
 ---
 
+import Illustration from '../../../../components/Illustration.astro';
+
 In Facet, a doctype change never rewrites the stored documents. The definition
 moves to a new schema version, and each document catches up the next time a
 read touches it. This is lazy migration: no backfill job, and the migration
@@ -17,28 +19,7 @@ safely](/build/model/change-a-live-domain/); this page is the mechanism.
 
 ## The mechanism
 
-<!-- d2
-direction: right
-read: "Read request" {class: external}
-fetchDef: "Fetch doctype definition"
-fetchDoc: "Fetch document projection"
-current: "Stored version is current?" {class: decision}
-return: "Return the document" {class: ok}
-migrate: "Run the migration functions in order"
-snapshot: "Write a snapshot mutation" {class: store}
-
-read -> fetchDef
-fetchDef -> fetchDoc
-fetchDoc -> current
-current -> return: yes
-current -> migrate: no
-migrate -> snapshot
-snapshot -> return
--->
-<div class="d2-diagram">
-<img class="d2-diagram__img d2-diagram__light" src="/diagrams/9bdb23d4-light.svg" alt="Read request" loading="lazy" />
-<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/9bdb23d4-dark.svg" alt="Read request" loading="lazy" />
-</div>
+<Illustration name="lazy-migration" />
 
 Every doctype carries a `schema_version` integer, starting at 1. Every document
 stores its own `meta.schema_version`: the version active when it was last
@@ -113,6 +94,12 @@ its old shape.
 migration. A failed attempt writes nothing, so the command is safe to re-run
 after you fix the definition. `--limit 10` caps the run for a smoke test;
 the command exits non-zero while any document still fails.
+
+**Retry from the maintenance page.** Open **Configure → Maintenance**, pick
+the doctype, and press **Run ahead migration**. This clears the markers and
+re-runs the migration, like the CLI. It is not scoped to the failed rows: it
+tries to migrate every document that is below the current version. Use the
+CLI with `--limit` when you want a small smoke test first.
 
 ### A function that changes nothing
 

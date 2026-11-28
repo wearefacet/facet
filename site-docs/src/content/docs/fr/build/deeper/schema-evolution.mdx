@@ -9,6 +9,8 @@ sidebar:
 verified_at: eee55a2
 ---
 
+import Illustration from '../../../../../components/Illustration.astro';
+
 Dans Facet, un changement de doctype ne réécrit jamais les documents
 stockés. La définition passe à une nouvelle version de schéma, et chaque
 document se met à niveau à la prochaine lecture qui le touche. C’est la
@@ -20,28 +22,7 @@ mécanisme.
 
 ## Le mécanisme
 
-<!-- d2
-direction: right
-read: "Read request" {class: external}
-fetchDef: "Fetch doctype definition"
-fetchDoc: "Fetch document projection"
-current: "Stored version is current?" {class: decision}
-return: "Return the document" {class: ok}
-migrate: "Run the migration functions in order"
-snapshot: "Write a snapshot mutation" {class: store}
-
-read -> fetchDef
-fetchDef -> fetchDoc
-fetchDoc -> current
-current -> return: yes
-current -> migrate: no
-migrate -> snapshot
-snapshot -> return
--->
-<div class="d2-diagram">
-<img class="d2-diagram__img d2-diagram__light" src="/diagrams/9bdb23d4-light.svg" alt="Read request" loading="lazy" />
-<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/9bdb23d4-dark.svg" alt="Read request" loading="lazy" />
-</div>
+<Illustration name="lazy-migration" />
 
 Chaque doctype porte un entier `schema_version`, qui démarre à 1. Chaque
 document stocke son propre `meta.schema_version` : la version active lors
@@ -126,6 +107,13 @@ migration. Une tentative échouée n’écrit rien, donc la commande peut être
 relancée sans risque après correction de la définition. `--limit 10`
 limite la course pour un test rapide ; la commande sort avec un code non
 nul tant qu’un document échoue encore.
+
+**Reprise depuis la page de maintenance.** Ouvrez **Configuration →
+Maintenance**, choisissez le doctype, puis cliquez sur **Lancer la migration
+des documents en retard**. Cette action efface les marqueurs et rejoue la
+migration, comme le CLI. Elle ne se limite pas aux lignes en échec : elle
+tente de migrer chaque document sous la version actuelle. Utilisez le CLI
+avec `--limit` pour un test rapide d’abord.
 
 ### Une fonction qui ne change rien
 
