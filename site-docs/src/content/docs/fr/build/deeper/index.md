@@ -31,7 +31,7 @@ moteur.
   — la migration paresseuse : pourquoi il n’y a aucune tâche de rattrapage,
   et ce qu’elle coûte.
 - [Comment les champs copiés restent synchronisés](/fr/build/deeper/cross-domain-replication/)
-  — la copie à un seul saut derrière un champ `replicate`, et l’attribution
+  — la copie à un seul saut derrière un champ `replicate`, et le grant
   qui la contrôle.
 
 ## Voir aussi

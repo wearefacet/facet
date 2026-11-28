@@ -24,7 +24,7 @@ Brightwater réelle.
 > avec `role`, puis `POST /OAuth/token` avec le PKCE `code_verifier` →
 > `GET /Api/<domain>/<Doctype>` avec `Authorization: Bearer <access_token>`.
 > La création répond `201` et le `client_id` écrit par le hook. Une cible
-> d’attribution générique répond `422 wildcard_target`.
+> de grant générique répond `422 wildcard_target`.
 
 ## Quand l’utiliser
 
@@ -69,7 +69,7 @@ RAVI_KEY=$(pnpx @facetapp/cli apikey)
 HOST=$(pnpx @facetapp/cli host)
 ```
 
-Créez ensuite le document d’app. Les attributions nomment des doctypes
+Créez ensuite le document d’app. Les grants nomment des doctypes
 concrets — une cible générique est refusée :
 
 ```sh
@@ -303,7 +303,7 @@ curl -sk "$HOST/Api/rentals/Booking?items=2&sort=-created_at" \
 }
 ```
 
-Le même token sur un doctype en dehors de l’attribution est refusé :
+Le même token sur un doctype en dehors des grants est refusé :
 
 ```sh
 curl -sk "$HOST/Api/clients/Company?items=1" \
@@ -314,7 +314,7 @@ curl -sk "$HOST/Api/clients/Company?items=1" \
 {"error": "Forbidden"}
 ```
 
-C’est le plafond d’attributions à l’œuvre, alors même que l’utilisateur
+C’est le plafond de grants à l’œuvre, alors même que l’utilisateur
 qui se connecte est un admin. Le chemin de la requête derrière ce refus :
 [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/).
 
@@ -367,7 +367,7 @@ personnalisés — est
 {"error": "Grant validation failed", "details": [{"field": "grants[0].target", "message": "Wildcard grant target 'rentals.*' is not allowed — name the concrete doctype the app uses", "code": "wildcard_target"}]}
 ```
 
-Une attribution nomme `rentals.*` ou `*.*`. Nommez chaque doctype concret —
+Un grant nomme `rentals.*` ou `*.*`. Nommez chaque doctype concret —
 une entrée par doctype.
 
 **Une entrée de redirection échoue avec `422` et `code: "script"`.**
@@ -391,7 +391,7 @@ Relancez la connexion.
 **Un appel que l’app faisait avant répond maintenant
 `403 {"error": "Forbidden"}`.**
 
-L’attribution a été réduite, ou le rôle du token ne couvre plus une action
+Le grant a été réduit, ou le rôle du token ne couvre plus une action
 requise. Vérifiez le document d’app, puis reconnectez-vous si le rôle a
 changé.
 

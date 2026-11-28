@@ -38,7 +38,7 @@ Connectez un agent externe par MCP quand :
 - Le compte détient le rôle, et la `connectivity` du rôle liste le canal
   `mcp`.
 - MCP n’est pas une app : pas de document d’enregistrement, pas de plafond
-  d’attribution. Le rôle est la seule limite.
+  de grants. Le rôle est la seule limite.
 - Il vous faut l’URL du endpoint. `GET /Api/_mcp/endpoints` (session
   navigateur, token d’app ou clé API) répond avec une URL par rôle détenu :
 
@@ -329,7 +329,7 @@ session ci-dessus).
   changement en cours de session ; un autre rôle signifie une autre URL.
 - **Les ids de rôles sont qualifiés.** Le paramètre `role` et le slug d’URL
   portent `iam.Roles.admin` ; les noms nus sont ambigus entre domaines.
-- **MCP n’est pas une app.** Aucune intersection d’attributions ne
+- **MCP n’est pas une app.** Aucune intersection de grants ne
   s’applique ; le RBAC simple du rôle s’exécute, exactement comme en REST.
 - **Aucun principal système.** La répartition refuse d’emblée un contexte
   système.

@@ -83,7 +83,7 @@ effacez les exemples avant de publier.
 
 ### 6. Publier vous-même
 
-L’assistant ne peut ni publier, ni modifier des attributions de
+L’assistant ne peut ni publier, ni modifier des grants de
 consentement, ni toucher aux domaines réels. Terminez dans le Builder :
 lancez la vérification, lisez le rapport et publiez. Voir
 [Vérifier avant de publier](/fr/build/model/in-app/check-before-publish/).
@@ -143,9 +143,9 @@ par le prompt :
 
 - **Pas de publication.** Aucun outil ne publie le brouillon ; c’est vous
   qui appuyez sur **Publier**.
-- **Pas d’attributions ni d’ensembles de contexte.** Les outils qui les
+- **Pas de grants ni d’ensembles de contexte.** Les outils qui les
   modifient ne sont pas montés ; l’assistant vous renvoie à l’onglet
-  **Octrois**.
+  **Grants**.
 - **Rien hors du brouillon.** Chaque outil d’écriture vérifie que le
   domaine cible est celui du brouillon.
 - **Pas de doctypes `core`.** La modification d’un doctype `core` (tel que

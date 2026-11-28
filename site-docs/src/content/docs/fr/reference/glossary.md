@@ -29,7 +29,7 @@ l’administration.
 
 **App** — Un programme externe enregistré dans Facet qui appelle l’API pour
 ses utilisateurs. Sa portée est l’intersection des droits de l’utilisateur et
-des attributions de l’app.
+des grants de l’app.
 → [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/)
 
 **Assistant** — Le panneau de chat intégré à Facet. L’assistant de l’espace
@@ -83,9 +83,9 @@ contrôle qui le voit. Un rôle doit porter l’étiquette pour lire ou écrire 
 champ.
 → [Visibilité des champs par étiquettes](/fr/admin/people/hidden-fields/)
 
-**Grant** (attribution) — Un consentement explicite. L’attribution d’une app
-dit ce qu’une app externe peut faire ; une attribution de domaine laisse un
-domaine lire des ressources nommées d’un autre.
+**Grant** — Un consentement explicite. Le grant d’une app dit ce qu’une app
+externe peut faire ; un grant de domaine laisse un domaine lire les
+ressources nommées d’un autre.
 → [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/), [Partager entre domaines](/fr/build/model/relations/across-domains/)
 
 **History** — La liste complète des changements d’un document : qui a changé
@@ -169,7 +169,7 @@ les pages techniques.*
 → [Événements et garanties de livraison](/fr/admin/under-the-hood/events-and-delivery/)
 
 **Auth context** (contexte d’authentification) — L’ensemble identité et
-droits d’une requête : qui appelle, l’unique rôle élu, et l’attribution de
+droits d’une requête : qui appelle, l’unique rôle élu, et les grants de
 l’app quand une app appelle. Autre nom : `AuthContext` (dans le code).
 *Utilisé dans les pages techniques.*
 → [Pourquoi un seul rôle à la fois](/fr/admin/under-the-hood/one-role-at-a-time/)
@@ -207,7 +207,7 @@ techniques.*
 
 **Effective scope** (périmètre effectif) — Les droits qu’un appelant possède
 réellement, résolus à chaque requête : les périmètres du rôle se déploient
-contre la définition réelle, et les attributions de l’app plafonnent le
+contre la définition réelle, et les grants de l’app plafonnent le
 résultat. *Utilisé dans les pages techniques.*
 → [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/)
 
@@ -224,7 +224,7 @@ pour éviter un téléchargement. *Utilisé dans les pages techniques.*
 **Intersection (∩)** — La règle selon laquelle une app ne peut jamais faire
 plus que ce que l’utilisateur et l’app ont tous deux le droit de faire.
 S’écrit `grants ∩ roles`. *Utilisé dans les pages techniques.*
-→ [Apps : attributions ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/)
+→ [Apps : grants ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/)
 
 **JSONB** — Le type de colonne PostgreSQL qui stocke un document JSON. Facet
 stocke chaque corps de document dans une colonne de ce type. *Utilisé dans
@@ -242,7 +242,7 @@ arrière-plan, si bien que les autres workers le laissent tranquille.
 → [Tâches de fond et cron](/fr/admin/keep-running/jobs-cron/)
 
 **Metadata gate** — La règle qui ne livre une définition de doctype ou de
-domaine qu’aux appelants qui détiennent une attribution sur ce que la
+domaine qu’aux appelants qui détiennent un grant sur ce que la
 définition décrit, et cache le reste. Grâce à elle, un rôle à périmètre
 restreint continue de naviguer. *Utilisé dans les pages techniques.*
 → [Application des autorisations](/fr/admin/under-the-hood/how-access-is-enforced/)

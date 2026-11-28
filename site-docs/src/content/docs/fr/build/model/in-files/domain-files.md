@@ -158,7 +158,7 @@ Un bundle porte des définitions, pas l’instance autour :
   voyagent pas dans les fichiers de domaines. Créez-les sur l’instance
   cible via l’API ou la CLI — voir
   [Du dev à la production](/fr/build/model/dev-to-production/).
-- **Les attributions.** Les attributions inter-domaines sont des documents
+- **Les grants.** Les grants inter-domaines sont des documents
   de consentement sous le domaine producteur. Un import dépose des
   *tickets* pour les liens qu’il trouve ; le producteur les accepte
   là-bas.

@@ -72,7 +72,7 @@ Chaque anomalie nomme une catégorie et souvent un champ :
 | `reference` | Un doctype cible non enregistré, ou un nom de cible non qualifié. |
 | `children` | Un doctype enfant non enregistré dans le domaine. |
 | `composition` | Un lien parent/enfant à sens unique, un `aggregate_root` manquant, ou un enfant modélisé comme référence. |
-| `replication` | Un champ de réplication dont la source, le type, les étiquettes ou l’attribution ne tient pas. |
+| `replication` | Un champ de réplication dont la source, le type, les étiquettes ou le grant ne tient pas. |
 | `view` | Un modèle de vue cassé, ou un modèle lié à un champ inconnu. |
 | `template` | Un modèle de libellé ou de recherche sans aucune variable. |
 | `actions` | Des actions nommées sans script. |

@@ -48,7 +48,7 @@ langage — voir
 
 Sur Facet, une app est un document. Ce document établit qui est l’app, vers
 quelles adresses les connexions peuvent revenir, et quelles données elle a le
-droit de toucher — ses **octrois**. L’app de sortie de matériel lit les
+droit de toucher — ses **grants**. L’app de sortie de matériel lit les
 réservations et leurs lignes, et lit et met à jour les articles de matériel.
 
 Deux façons de l’enregistrer — les deux écrivent le même document, choisissez
@@ -184,7 +184,7 @@ Vos identifiants diffèrent — chaque instance émet les siens.
 Ce sont tous les appels API du tutoriel. Le rôle Warehouse créé par
 l’initialisation atteint déjà l’app : l’écran de consentement compte aussi les
 lignes à périmètre de domaine d’un rôle, et la ligne
-`{"on": "equipment", "action": "*"}` de ce rôle couvre l’octroi sur
+`{"on": "equipment", "action": "*"}` de ce rôle couvre le grant sur
 `equipment.Item`. Aucun changement de rôle n’est nécessaire. Vous préférez
 cliquer ? L’assistant du tableau de bord fait la même chose — voir
 [Enregistrer une app](/fr/build/apps/connect/register/).
@@ -304,17 +304,17 @@ Elle choisit **Warehouse** et clique sur **Autoriser**. Le navigateur revient
 
 Marquez un article sorti, puis rentré — le statut change aussi sur Facet.
 
-**Ce que l’app peut atteindre.** L’app agit avec l’intersection de ses octrois
+**Ce que l’app peut atteindre.** L’app agit avec l’intersection de ses grants
 et du rôle de Lucía — jamais plus que ce que l’un ou l’autre permet. Son rôle
-Warehouse peut aussi lire les clients, mais les octrois de l’app ne nomment
+Warehouse peut aussi lire les clients, mais les grants de l’app ne nomment
 pas `clients.Company` : l’app ne peut donc pas les lire, et chaque appel de ce
 type répond `403`. Le pourquoi, et ce que voit un administrateur, sont dans
 [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/).
 
 :::tip[L’écran de consentement ne liste aucun rôle ?]
-Facet ne propose que les rôles qui couvrent chaque octroi requis par l’app,
+Facet ne propose que les rôles qui couvrent chaque grant requis par l’app,
 doctype par doctype. Voir
-[Apps : attributions ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/).
+[Apps : grants ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/).
 Pour observer chaque appel de connexion avec `curl`, voir
 [Connexion utilisateur : OAuth 2.1 + PKCE](/fr/build/apps/connect/user-login/).
 :::
@@ -365,14 +365,14 @@ connexion. Révisions, retour arrière et domaines personnalisés sont dans
   deux commandes. La publication passe le statut à `active` — les connexions
   commencent.
 - L’écran de consentement ne liste que les rôles qui couvrent chaque action
-  d’octroi requise. L’intersection compte aussi les lignes à périmètre de
+  de grant requise. L’intersection compte aussi les lignes à périmètre de
   domaine d’un rôle — le rôle Warehouse créé par l’initialisation qualifie
   sans ligne supplémentaire.
 - Un agent de code peut construire une app Facet à partir de la documentation
   seule, à condition de lui indiquer les pages et de lui donner les faits du
   projet.
-- La portée de l’app est l’intersection de ses octrois et du rôle de
-  l’utilisateur — un appel hors des octrois répond `403`, quel que soit ce
+- La portée de l’app est l’intersection de ses grants et du rôle de
+  l’utilisateur — un appel hors des grants répond `403`, quel que soit ce
   que le rôle permet.
 - La CLI déploie un build statique comme une révision, et Facet le sert sur
   l’hôte propre de l’app sans redémarrage.
@@ -381,7 +381,7 @@ connexion. Révisions, retour arrière et domaines personnalisés sont dans
 
 - [Enregistrer une app](/fr/build/apps/connect/register/) — chaque champ
   d’enregistrement, et l’assistant du tableau de bord.
-- [Apps : attributions ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/) —
+- [Apps : grants ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/) —
   les rôles que l’écran de consentement propose, et pourquoi.
 - [Connexion utilisateur : OAuth 2.1 + PKCE](/fr/build/apps/connect/user-login/)
   — le flux de connexion complet, étape par étape avec `curl`, refresh et

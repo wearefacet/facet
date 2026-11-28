@@ -77,7 +77,7 @@ juger.
 
 Un administrateur ouvre l’onglet **Éditeurs** du domaine et y liste les
 comptes qui éditent le brouillon avec vous. Un éditeur ne peut pas changer
-cette liste — la règle garde la chaîne d’attribution du côté des
+cette liste — la règle garde la chaîne de grants du côté des
 administrateurs. Les co-éditeurs du brouillon gardent leurs droits sur le
 domaine publié.
 

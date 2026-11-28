@@ -73,9 +73,9 @@ enforce -> records
 | Propriété et portabilité des données | Là où l’IA l’a posée : base générée, tableur, fichiers sur un ordinateur portable | Votre propre PostgreSQL ; export/import de domaine, API, webhooks |
 | Hébergement et résidence des données | Vous l’hébergez, ou elle vit sur un forfait gratuit quelque part | Auto-hébergé (un petit déploiement tient sur 2 vCPU et 2–4 Go de RAM), ou hébergement géré à l’emplacement de votre choix |
 | Déploiement de l’application | Un serveur, un pipeline, un domaine, un certificat, et quelqu’un qui sait comment tout s’assemble | Téléversez les fichiers construits dans Facet. Ni serveur, ni pipeline ; chaque version antérieure peut être restaurée |
-| Permissions | Ce qui a été généré, s’il y en a, et rarement relu | Des rôles avec des attributions par ligne et par champ, appliqués dans la couche de données sur chaque chemin d’accès |
+| Permissions | Ce qui a été généré, s’il y en a, et rarement relu | Des rôles avec des grants par ligne et par champ, appliqués dans la couche de données sur chaque chemin d’accès |
 | Audit et historique | Seulement si quelqu’un l’a demandé, et différent dans chaque application | Chaque changement enregistré par défaut : qui, quoi, quand ; retour arrière sur n’importe quel document |
-| Stockage de fichiers | Au cas par cas : disque local, ou bucket cloud avec ses propres règles | Intégré, sur un stockage compatible S3, sous les mêmes attributions que les enregistrements |
+| Stockage de fichiers | Au cas par cas : disque local, ou bucket cloud avec ses propres règles | Intégré, sur un stockage compatible S3, sous les mêmes grants que les enregistrements |
 | Applications personnalisées | C’est l’application elle-même | Votre application vibe-codée sur le SDK, connectée par OAuth ; Facet héberge ses fichiers |
 | IA | Un seul constructeur ; l’IA dans l’application est votre problème | Le même constructeur, plus un assistant intégré, un assistant embarquable pour vos applications, et MCP pour les agents de code — le tout lié au rôle de l’utilisateur |
 | Logique et automatisation | Ce qui a été généré, pour chaque application | Des scripts Lua dans un domaine ; des mises à jour en temps réel ; des webhooks |

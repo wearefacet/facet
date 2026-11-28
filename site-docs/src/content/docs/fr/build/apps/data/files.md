@@ -135,7 +135,7 @@ La réponse est la forme du téléversement plus deux membres :
 ```
 
 `url` est une URL de service signée ; elle change à chaque lecture — chaque
-appel forge une attribution fraîche. `POST /Api/core/artifacts/:id/grant`
+appel forge un grant frais. `POST /Api/core/artifacts/:id/grant`
 forge une autre URL sans les métadonnées :
 
 ```json
@@ -153,7 +153,7 @@ les images, 6 heures pour l’audio et la vidéo.
 ### 4. Servez un fichier à un navigateur
 
 La passerelle de téléchargement vérifie l’authentification, le droit de
-lecture, puis forge l’attribution et répond `302` vers l’URL signée :
+lecture, puis forge le grant et répond `302` vers l’URL signée :
 
 ```sh
 curl -sk -D - -o /dev/null -H "Authorization: Bearer $NADIA_KEY" \
@@ -165,19 +165,18 @@ Placez l’URL de la passerelle dans un `<a href>` ou un `<img src>` depuis
 l’origine de votre app. Quand `?app=<APP_ID>` est présent, la requête doit
 porter un en-tête `Origin` qui correspond à une origine autorisée
 enregistrée. La passerelle résout l’app depuis l’`Origin`, vérifie qu’il
-vaut la valeur de `?app=`, et lit sous le plafond d’attribution de l’app.
+vaut la valeur de `?app=`, et lit sous le plafond de grants de l’app.
 Sans en-tête `Origin`, la partie `?app=` est ignorée : l’appel retombe sur
 une authentification par cookie ou par bearer. Une requête sans aucun
 identifiant tourne sous le rôle anonymous créé par l’initialisation. La
-passerelle répond `Cache-Control: no-store`, donc chaque clic forge une
-attribution fraîche.
+passerelle répond `Cache-Control: no-store`, donc chaque clic forge un
+grant frais.
 
 ### 5. Publiez une URL permanente, ou révoquez
 
 Une URL permanente n’expire pas. Elle exige une permission nommée — l’action
 `publish_artifact` sur le doctype propriétaire. Le droit `read` seul ne
-suffit pas. L’appel nomme la ligne propriétaire qui lie
-l’attribution :
+suffit pas. L’appel nomme la ligne propriétaire qui lie le grant :
 
 ```sh
 curl -sk -X POST \
@@ -187,7 +186,7 @@ curl -sk -X POST \
   -d '{"owner_id": "<owner document id>"}'
 ```
 
-Révoquez n’importe quelle attribution avec
+Révoquez n’importe quel grant avec
 `DELETE /Api/core/artifacts/grants/:gid` :
 
 ```sh
@@ -197,7 +196,7 @@ curl -sk -X DELETE -o /dev/null -w '%{http_code}\n' \
 # 204
 ```
 
-Après la révocation, l’URL de cette attribution cesse de servir. Le point de
+Après la révocation, l’URL de ce grant cesse de servir. Le point de
 contrôle accepte `publish_artifact` sur le document propriétaire, l’action
 opérateur `revoke *.*`, ou le contournement système.
 
@@ -232,10 +231,10 @@ const meta = await facet.artifacts.show(id);
 await facet.artifacts.revoke(grant.grant_id);
 
 // Une URL publique permanente exige l’action publish_artifact sur un
-// document propriétaire ; la ligne de provenance lie l’attribution.
+// document propriétaire ; la ligne de provenance lie le grant.
 await facet.artifacts.publish(id, { ownerId });
 
-// <a href> / <img src> : la passerelle forge une attribution fraîche par requête.
+// <a href> / <img src> : la passerelle forge un grant frais par requête.
 facet.artifacts.downloadUrl(id);
 facet.artifacts.downloadUrl(id, { appId }); // lectures depuis l’origine de l’app
 const bytes = await facet.artifacts.download(id); // suit le 302, renvoie les octets
@@ -285,10 +284,10 @@ Le chemin depuis l’origine d’app exige à la fois `?app=<APP_ID>` et un
 en-tête `Origin` qui correspond à une origine autorisée enregistrée.
 Vérifiez les deux.
 
-**La révocation d’une attribution n’a pas retiré l’artefact.**
+**La révocation d’un grant n’a pas retiré l’artefact.**
 
-Une révocation supprime une seule attribution. Un nouvel appel `show` ou
-`download` en forge une nouvelle. Déliez l’artefact de chaque document pour
+Une révocation supprime un seul grant. Un nouvel appel `show` ou
+`download` en forge un nouveau. Déliez l’artefact de chaque document pour
 retirer l’accès en lecture définitivement.
 
 ## Voir aussi

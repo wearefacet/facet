@@ -31,7 +31,7 @@ Rien ne quitte un domaine de son propre chef. Tel est le but : votre liste de cl
 
 Les enregistrements communiquent néanmoins quand cela a du sens. Une réservation nomme son client : l’enregistrement *Booking* pointe vers un enregistrement *Company* dans le domaine *clients*. Votre rôle décide si vous pouvez suivre ce renvoi.
 
-Copier est une autre histoire. La réservation conserve sa propre copie du nom du client, si bien qu’elle reste lisible même des années plus tard. Cette copie passe par une **attribution** : un accord écrit entre les deux domaines, qui nomme les enregistrements et les champs autorisés à franchir la limite. Le domaine propriétaire des données signe l’accord ; l’autre côté ne fait que lire. Brightwater en gère deux : le nom du client se reporte sur les réservations, et les réservations alimentent le tableau du stock dans *equipment*.
+Copier est une autre histoire. La réservation conserve sa propre copie du nom du client, si bien qu’elle reste lisible même des années plus tard. Cette copie passe par un **grant** : un accord écrit entre les deux domaines, qui nomme les enregistrements et les champs autorisés à franchir la limite. Le domaine propriétaire des données signe l’accord ; l’autre côté ne fait que lire. Brightwater en gère deux : le nom du client se reporte sur les réservations, et les réservations alimentent le tableau du stock dans *equipment*.
 
 ## Commencez par un brouillon
 
@@ -40,14 +40,14 @@ Vous ne modifiez jamais la structure d’un domaine réel pendant que des person
 ## Ce que cela signifie pour vous
 
 - Donnez à chaque partie du métier son propre domaine, et chaque domaine reste assez simple pour tenir son explication sur une page.
-- Une question de sécurité appelle une réponse courte : les données ne franchissent la limite que là où quelqu’un a signé une attribution.
+- Une question de sécurité appelle une réponse courte : les données ne franchissent la limite que là où quelqu’un a signé un grant.
 - Les nouveaux types d’enregistrements arrivent dans un brouillon ; une erreur n’atteint donc jamais votre équipe.
 
 ## Pour les détails techniques
 
 - [Comment les domaines restent isolés](/fr/build/deeper/domain-isolation/) — les règles de limite, en entier.
 - [Le fonctionnement des brouillons](/fr/build/model/in-app/how-drafts-work/) — l’état de brouillon et le filtre de publication.
-- [Partager des données entre domaines](/fr/build/model/relations/across-domains/) — comment mettre en place une attribution.
+- [Partager des données entre domaines](/fr/build/model/relations/across-domains/) — comment mettre en place un grant.
 - [Comment les champs copiés restent synchronisés](/fr/build/deeper/cross-domain-replication/) — la mécanique derrière une copie.
 
 ## Voir aussi

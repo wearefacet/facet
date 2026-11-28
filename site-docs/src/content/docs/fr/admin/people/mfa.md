@@ -34,7 +34,7 @@ unique comme chemin d’auto-récupération.
 - **La bonne page.** Les réglages d’exécution vivent sur **Configurer →
   Plateforme → Paramètres**, dans le chapitre Sécurité. Il vous faut le
   droit `update` sur `core.SystemSettings`. Les rôles `editor` et `viewer`
-  créés par l’initialisation ont le chemin retranché de leurs attributions,
+  créés par l’initialisation ont le chemin retranché de leurs grants,
   si bien que la posture par défaut est réservée aux administrateurs.
 - **Le côté du membre.** Lisez
   [Se connecter, MFA, réinitialiser votre mot de passe](/fr/use/first-day/sign-in/)

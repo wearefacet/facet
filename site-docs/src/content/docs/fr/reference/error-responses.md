@@ -39,7 +39,7 @@ continuerait à déclarer un document supprimé après sa restauration.
 | `400` | Un corps JSON mal formé sur une route de création, ou une requête QUERY dont le corps ne déclare pas de `Content-Type`. | Nomme l’erreur d’analyse. |
 | `401` | L’identifiant présenté est invalide ou inexploitable. | `{"error": "Authentication required"}`. |
 | `403` | L’appelant n’a aucune permission pour l’opération, échoue au contrôle de requête intersites, ou écrit dans un champ invisible. | `{"error": "Forbidden"}` pour les refus de permission ; les refus d’écriture portent leurs propres messages — voir le tableau ci-dessous. |
-| `404` | Le document est absent, ou l’appelant détient une attribution mais ne peut pas voir la ligne. Aussi pour une route inconnue, un doctype inconnu ou un domaine désactivé. | Sans divulgation — voir plus bas. |
+| `404` | Le document est absent, ou l’appelant détient un grant mais ne peut pas voir la ligne. Aussi pour une route inconnue, un doctype inconnu ou un domaine désactivé. | Sans divulgation — voir plus bas. |
 | `405` | Le chemin répond à d’autres méthodes. | Porte l’en-tête `Allow` ; le message nomme le même ensemble. |
 | `409` | Une écriture concurrente a perdu la course d’ordonnancement, un doublon d’enregistrement de doctype ou de nom de domaine, ou un conflit d’état comme la restauration d’un document non supprimé. | `{"error": "Concurrent write on this document — retry the request"}` pour la course d’écriture. Renvoyez la même requête. |
 | `410` | Le document existe sous forme de pierre tombale — lecture d’un document supprimé, ou suppression d’un document déjà supprimé. | Porte `X-Document-Deleted: true`, plus `display_name` et `deleted_at` quand ils sont connus. |
@@ -57,7 +57,7 @@ Un `403` sur une écriture peut nommer sa raison :
 
 | Message | Signification | Source |
 | --- | --- | --- |
-| `Forbidden` | L’appelant n’a aucune permission pour cette action sur le doctype (refus de rôle ou plafond des attributions de l’app). | `src/document/read.cr:174-182`, `src/document/action.cr:239-251` |
+| `Forbidden` | L’appelant n’a aucune permission pour cette action sur le doctype (refus de rôle ou plafond des grants de l’app). | `src/document/read.cr:174-182`, `src/document/action.cr:239-251` |
 | `Write refused: invisible field` | L’écriture touche un champ que le rôle de l’appelant ne peut pas voir — un `null` explicite compte comme une écriture. `details` nomme les chemins de contenu. | `src/rbac/write_enforcer.cr:75` |
 | `Role authority refused this write` | L’écriture déplacerait un compte ou un rôle IAM au-dessus du niveau de l’appelant, ou vers une cible protégée. | `src/rbac/role_authority.cr:390-393` |
 
@@ -104,7 +104,7 @@ Les codes stables :
 | `invalid_mime` | Les octets du fichier téléversé ne correspondent pas aux types MIME autorisés du champ. |
 | `immutable` | Une écriture tente de changer un champ qui ne peut plus changer après la création, par exemple l’email d’un compte. |
 | `unsupported_field` | Une configuration de vue nomme un champ que la surface ne prend pas en charge. |
-| `wildcard_target` | Une attribution d’app nomme le wildcard `domain.*` au lieu d’une cible concrète. |
+| `wildcard_target` | Un grant d’app nomme le wildcard `domain.*` au lieu d’une cible concrète. |
 | `unsupported_filter_operator` | Le champ ne prend pas en charge l’opérateur que le filtre utilise. |
 | `malformed_filter_value` | La valeur du filtre a une forme incorrecte, par exemple un `__between` qui n’est pas un tableau. |
 | `compute` | Une fonction de calcul a appelé `error(msg)`. |
@@ -161,8 +161,8 @@ Une lecture ou une écriture de document répond de l’une de ces trois façons
 
 | Situation | Réponse |
 | --- | --- |
-| L’appelant n’a aucune attribution pour l’action sur le doctype | `403` |
-| L’appelant détient une attribution, mais la ligne échappe au périmètre de lignes de l’attribution — ou la ligne n’existe pas | `404` |
+| L’appelant n’a aucun grant pour l’action sur le doctype | `403` |
+| L’appelant détient un grant, mais la ligne échappe au périmètre de lignes du grant — ou la ligne n’existe pas | `404` |
 | La ligne est une pierre tombale et l’appelant pourrait sinon la lire | `410` |
 
 Le `404` est délibérément sans divulgation : un document inaccessible est

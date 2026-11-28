@@ -21,7 +21,7 @@ changement de configuration. Une app sans valeur `host` n’est jamais servie.
 > plus une partie `files[<i>].file` par fichier. Auth :
 > `Authorization: Bearer <token>` — une clé d’app, une clé d’API d’utilisateur
 > depuis `POST /Api/iam/keys`, ou un token OAuth ; l’appelant a besoin de
-> `deploy` sur `app.App` dans attribution ∩ rôle. Liste :
+> `deploy` sur `app.App` dans grants ∩ rôles. Liste :
 > `GET /Api/app/Deployment?filters[app_id__eq]=app.App.<id>&sort=-revision`.
 > Retour arrière : `PATCH /Api/app/App/<id>` avec
 > `{"active_deployment": "app.Deployment.<id>"}`.
@@ -40,7 +40,7 @@ Utilisez cette page quand :
   refuse les déploiements.
 - L’action `deploy` sur `app.App`. Le rôle `admin` créé par l’initialisation
   la porte ; le rôle `editor` pré-créé ne la porte pas. Sur l’API,
-  [l’attribution](/fr/admin/apps-access/app-grants/) et le rôle doivent la
+  [le grant](/fr/admin/apps-access/app-grants/) et le rôle doivent la
   porter tous les deux.
 - Pour un hôte personnalisé : le contrôle des enregistrements DNS.
 
@@ -134,7 +134,7 @@ au plus. Un fichier en échec annule tout le déploiement.
 La route répond `{id, revision, activated, files}` — ce n’est pas une
 enveloppe de document ; `files` compte les fichiers acceptés.
 
-L’appelant a besoin de `deploy` sur `app.App` dans attribution ∩ rôle. Un
+L’appelant a besoin de `deploy` sur `app.App` dans grants ∩ rôles. Un
 token d’app OAuth, une clé d’API propre à l’app ou une clé d’API
 d’utilisateur depuis `POST /Api/iam/keys` fonctionnent avec un simple
 en-tête `Authorization: Bearer` ; une session d’opérateur exige en plus
@@ -313,7 +313,7 @@ existe dans le dossier de build téléversé.
 
 **Le déploiement répond `403`.**
 
-L’attribution et le rôle de l’appelant n’ont pas `deploy` sur `app.App`. Le
+Le grant et le rôle de l’appelant n’ont pas `deploy` sur `app.App`. Le
 rôle `editor` pré-créé ne porte pas l’action. Employez un identifiant dont le
 rôle la porte.
 
@@ -331,8 +331,8 @@ employez un autre identifiant.
   l’app et le tableau de bord.
 - [CORS et origines autorisées](/fr/build/apps/connect/cors/) — comment l’API
   accepte les appels de navigateur depuis l’hôte de l’app.
-- [Apps, attributions et rôles](/fr/build/apps/connect/what-an-app-can-do/) —
-  le modèle attribution ∩ rôle derrière la barrière de déploiement.
+- [Apps, grants et rôles](/fr/build/apps/connect/what-an-app-can-do/) —
+  le modèle grants ∩ rôles derrière la barrière de déploiement.
 - Internes sur GitHub :
   [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
 - [Les apps : construites vite, remplaçables à volonté](/fr/discover/how-it-works/apps/)

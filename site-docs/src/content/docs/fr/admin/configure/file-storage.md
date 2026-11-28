@@ -64,7 +64,7 @@ artifact:
 | `access_key_id` | aucune | S3 uniquement. Repli sur la variable d’environnement `S3_ACCESS_KEY_ID`. |
 | `secret_access_key` | aucune | S3 uniquement. Repli sur la variable d’environnement `S3_SECRET_ACCESS_KEY`. |
 | `endpoint` | aucune | S3 uniquement. Repli sur la variable d’environnement `S3_ENDPOINT`. À définir pour les backends compatibles S3. |
-| `public` | `false` | Réservé. Le service passe toujours par des octrois signés. |
+| `public` | `false` | Réservé. Le service passe toujours par des grants signés. |
 
 L’entrée est validée au démarrage. Une entrée `s3` exige le bucket, la
 région et les deux identifiants ; sinon le démarrage s’arrête avec un
@@ -87,7 +87,7 @@ pendant une fenêtre de redémarrage.
 | `artifact.grant_ttl_media_seconds` | `21600` | TTL des URL signées pour l’audio et la vidéo. |
 | `artifact.upload_grant_ttl_seconds` | `300` | TTL d’une URL de téléversement signée à usage unique pour les surfaces d’agent. Fichier uniquement : une modification exige un redémarrage. |
 | `artifact.prune_after_days` | `30` | Les fichiers sans propriétaire deviennent éligibles à la purge après cette fenêtre. `0` conserve chaque fichier pour toujours. |
-| `artifact.grant_prune_days` | `7` | Les lignes d’octrois éphémères expirées quittent la table après cette fenêtre. `0` conserve chaque ligne pour toujours. |
+| `artifact.grant_prune_days` | `7` | Les lignes de grants éphémères expirées quittent la table après cette fenêtre. `0` conserve chaque ligne pour toujours. |
 
 Quatre clés sont chaudes : `grant_ttl_seconds`, `grant_ttl_media_seconds`,
 `prune_after_days` et `grant_prune_days`. Un enregistrement de paramètres
@@ -172,7 +172,7 @@ scindez le fichier.
 
 **Un lien de téléchargement a cessé de fonctionner.**
 
-L’URL signée a expiré. Les TTL des octrois valent une heure par défaut, six
+L’URL signée a expiré. Les TTL des grants valent une heure par défaut, six
 heures pour les médias. La passerelle forge un lien neuf à chaque clic
 depuis l’application.
 

@@ -67,7 +67,7 @@ Cliquez sur « Créer le brouillon ».
 Le brouillon s’ouvre sur sa vue d’ensemble. L’en-tête montre « Equipment »,
 un identifiant temporaire qui commence par `_` (par exemple
 `_06h1gc0yjgkj`), et un badge « brouillon ». La barre d’onglets lit Vue
-d’ensemble / Doctypes / Éditeurs / Octrois / Vérification. Tout ce que vous
+d’ensemble / Doctypes / Éditeurs / Grants / Vérification. Tout ce que vous
 construisez maintenant reste dans cette zone de travail privée.
 
 :::note

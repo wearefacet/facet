@@ -158,10 +158,10 @@ des connexions : `api_key_created` et `api_key_revoked`. Voir
 
 Une ligne de clé peut porter un `app_id`. Facet émet de telles clés pour
 les apps backend. La vérification ajoute un garde-fou — l’app doit être
-vivante et active — et la requête tourne en même temps avec l’attribution
+vivante et active — et la requête tourne en même temps avec le grant
 de l’app et le rôle épinglé ; la portée effective est donc l’intersection.
 Voir [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/)
-pour le modèle d’attribution.
+pour le modèle de grants.
 
 ## Dépannage
 
@@ -205,7 +205,7 @@ revérifiez.
 - [Gérer les comptes](/fr/admin/people/accounts/) — les comptes de service,
   les porteurs prévus.
 - [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) —
-  le côté attribution des clés possédées par une app.
+  le côté grant des clés possédées par une app.
 - [Voir qui a fait quoi](/fr/admin/history/audit/) — l’attribution des clés
   dans les journaux.
 - [Contextes d’authentification](/fr/admin/under-the-hood/one-role-at-a-time/) —

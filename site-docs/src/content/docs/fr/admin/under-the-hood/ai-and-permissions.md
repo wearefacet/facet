@@ -119,11 +119,11 @@ différence :
 | Surface | Contexte d’authentification des appels d’outil |
 | --- | --- |
 | Assistant de l’espace de travail | Le contexte d’authentification propre à l’appelant, comme ci-dessus. |
-| Assistant d’app | Le token de l’app appelante — le garde-fou refuse un token qui ne nomme aucune app ou une autre app, et chaque appel d’outil hérite du plafond d’attribution de l’app par-dessus le rôle de l’appelant. |
+| Assistant d’app | Le token de l’app appelante — le garde-fou refuse un token qui ne nomme aucune app ou une autre app, et chaque appel d’outil hérite du plafond de grants de l’app par-dessus le rôle de l’appelant. |
 | Assistant du constructeur de domaine | Un principal de niveau système avec les outils des domaines brouillons ; les écritures sont attribuées au propriétaire de la conversation, ainsi l’audit nomme toujours l’humain. |
 
 Le plafond de l’app est le plus strict des trois. Une conversation d’app
-ne peut pas dépasser les attributions de l’app, même quand le rôle propre
+ne peut pas dépasser les grants de l’app, même quand le rôle propre
 de l’utilisateur le pourrait.
 
 ## Ce que cela change pour vous
@@ -134,7 +134,7 @@ de l’utilisateur le pourrait.
   atterrissent dans le même journal, avec l’appelant comme acteur et
   `assistant` comme cause.
 - **Une conversation d’app est plafonnée deux fois** — par le rôle de
-  l’utilisateur et par les attributions de l’app. Ni l’un ni l’autre seul
+  l’utilisateur et par les grants de l’app. Ni l’un ni l’autre seul
   n’est la limite ; l’intersection l’est.
 
 ## Voir aussi

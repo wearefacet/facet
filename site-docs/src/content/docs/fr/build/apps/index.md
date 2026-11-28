@@ -33,7 +33,7 @@ correspond à ce que vous construisez.
 
 Les trois voies obéissent à une règle commune. **Une app ne peut jamais
 faire plus que ce que l’app et son utilisateur ont le droit de faire.**
-Vous plafonnez l’app avec des attributions à l’enregistrement. Le rôle que
+Vous plafonnez l’app avec des grants à l’enregistrement. Le rôle que
 l’appelant endosse fait le reste. Le modèle derrière cette règle :
 [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/).
 
@@ -52,7 +52,7 @@ n’importe quelle app navigateur. Voir
 - [Origines autorisées et CORS](/fr/build/apps/connect/cors/)
 - [Apps backend et comptes de service](/fr/build/apps/connect/backend-apps/)
 - [Afficher uniquement ce que l’utilisateur peut faire](/fr/build/apps/connect/permission-manifest/)
-- [Apps, attributions et rôles](/fr/build/apps/connect/what-an-app-can-do/)
+- [Apps, grants et rôles](/fr/build/apps/connect/what-an-app-can-do/)
 
 **Lire et écrire les données** — les surfaces qu’appelle une app connectée :
 
@@ -81,4 +81,4 @@ n’importe quelle app navigateur. Voir
 - [Build](/fr/build/) — un niveau au-dessus : la modélisation des domaines et
   des règles d’accès.
 - [Contrôler ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) —
-  la vue administrateur des mêmes attributions.
+  la vue administrateur des mêmes grants.

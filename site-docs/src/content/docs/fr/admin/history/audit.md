@@ -175,8 +175,8 @@ l’histoire. Toutes les lignes d’un cluster partagent l’id racine dans
   `domain` et `doc_type` agissent comme filtres, jamais comme garde-fous —
   un appel demande ce qui a changé dans un domaine. Un appelant connecté
   par un token d’app ou une clé possédée par une app est refusé ici, quel
-  que soit son rôle. Une attribution nomme un domaine, si bien qu’aucune
-  attribution ne peut couvrir une vue sur tous les domaines.
+  que soit son rôle. Un grant nomme un domaine, si bien qu’aucun grant
+  ne peut couvrir une vue sur tous les domaines.
 
 ### Les filtres
 

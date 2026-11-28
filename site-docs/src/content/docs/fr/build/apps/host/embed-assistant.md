@@ -274,7 +274,7 @@ de `null` signifie illimité.
 - [Liaison des tokens par DPoP](/fr/build/apps/connect/dpop/) — le schéma de
   tokens et le contrat de preuve.
 - [Le fonctionnement des apps sur Facet](/fr/build/apps/how-apps-work/) —
-  l’attachement à une app et le plafond d’attribution sur les appels d’outils.
+  l’attachement à une app et le plafond de grants sur les appels d’outils.
 - [Gouverner l’assistant](/fr/admin/assistant/govern/) — budgets, noms et
   instructions dans l’app principale.
 - Internes sur GitHub :

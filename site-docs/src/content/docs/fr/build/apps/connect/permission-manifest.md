@@ -11,7 +11,7 @@ verified_at: eee55a2
 
 Tout élément d’authentification capable d’appeler l’API peut aussi lire ce qu’il a le droit de tenter. Le manifeste de permissions de `GET /Api/iam/me` liste les chemins de doctypes, les actions et les périmètres de lignes que cet élément atteint. Servez-vous-en pour masquer des boutons et ajuster les éléments d’interface. Le manifeste n’a qu’une valeur indicative : le serveur revérifie chaque requête et ne tient jamais compte du manifeste.
 
-> **Pour les agents :** endpoint : `GET /Api/iam/me` — renvoie `permissions` (une map des clés `"domain.Doctype"` vers des listes d’actions), `scopes` (doctype → action → alias de périmètre), `connectivity` et `assistant` (`{access, token_budget, name}`). SDK : `await facet.whoami()` (en cache) → `await facet.can('delete', 'rentals.Booking')` répond `'all' | 'scoped' | 'denied'` ; `await facet.scopes('update', 'rentals.Booking')` lit les alias ; `await facet.refreshRights()` après un changement de rôle ou d’attribution. Les clés réservées `"*.*"`, `"{domain}.*"` et `"*.*.except.<action>"` servent d’entrée au matcher, ce ne sont pas des doctypes.
+> **Pour les agents :** endpoint : `GET /Api/iam/me` — renvoie `permissions` (une map des clés `"domain.Doctype"` vers des listes d’actions), `scopes` (doctype → action → alias de périmètre), `connectivity` et `assistant` (`{access, token_budget, name}`). SDK : `await facet.whoami()` (en cache) → `await facet.can('delete', 'rentals.Booking')` répond `'all' | 'scoped' | 'denied'` ; `await facet.scopes('update', 'rentals.Booking')` lit les alias ; `await facet.refreshRights()` après un changement de rôle ou de grant. Les clés réservées `"*.*"`, `"{domain}.*"` et `"*.*.except.<action>"` servent d’entrée au matcher, ce ne sont pas des doctypes.
 
 ## Quand l’utiliser
 
@@ -24,7 +24,7 @@ Utilisez le manifeste quand :
 ## Avant de commencer
 
 - Un élément d’authentification qui appelle l’API : un token de session, un token d’app OAuth, ou une clé statique `fct_`. Les trois lisent le manifeste.
-- Le modèle de portée que le manifeste décrit : [Apps : attributions ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/).
+- Le modèle de portée que le manifeste décrit : [Apps : grants ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/).
 - Comment les apps reçoivent cette portée : [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/).
 
 ## Étapes
@@ -123,7 +123,7 @@ await facet.whoami(); // GET /Api/iam/me — en cache après le premier appel
 
 facet.can('read', 'rentals.Booking'); // Promise<'all' | 'scoped' | 'denied'>
 facet.scopes('update', 'rentals.Booking'); // Promise<string[]> — [] signifie sans restriction
-await facet.refreshRights(); // re-télécharge après un changement de rôle ou d’attribution
+await facet.refreshRights(); // re-télécharge après un changement de rôle ou de grant
 ```
 
 `'all'` signifie sans restriction. `'scoped'` signifie que l’action existe mais que des périmètres de lignes s’appliquent côté serveur — lisez les alias avec `scopes`. `'denied'` signifie qu’aucune clé du manifeste n’atteint le chemin.
@@ -134,9 +134,9 @@ Le serveur revérifie chaque requête et ne tient jamais compte du manifeste. Co
 
 ### 5. Les appelants limités par l’app lisent le manifeste effectif
 
-Un token d’app ou une clé propre à l’app lit l’intersection résolue de l’attribution et du rôle, pas le manifeste du rôle lui-même :
+Un token d’app ou une clé propre à l’app lit l’intersection résolue des grants et du rôle, pas le manifeste du rôle lui-même :
 
-- Les clés sont les doctypes concrets que l’attribution nomme, plus la forme à joker de domaine quand une cible d’attribution joker se recoupe avec une permission de rôle joker.
+- Les clés sont les doctypes concrets que les grants nomment, plus la forme à joker de domaine quand une cible de grant joker se recoupe avec une permission de rôle joker.
 - Il n’y a pas de repli `"*.*"`.
 - Un doctype retranché n’apparaît pas du tout. Le condensé qui couvre son propre chemin retire l’action.
 - Une exception résiduelle sur des descendants apparaît sous la forme de clé réservée `"crm.Company.except.update"`, pour que le matcher la retranche.
@@ -168,7 +168,7 @@ La clé stock-sync répond de la même façon pour son rôle épinglé :
 }
 ```
 
-Les aides du SDK associent aussi cette forme. Du point de vue de l’app, un document que son attribution ne nomme pas n’existe pas. Voir [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/) pour le modèle d’attribution et de rôle.
+Les aides du SDK associent aussi cette forme. Du point de vue de l’app, un document que ses grants ne nomment pas n’existe pas. Voir [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/) pour le modèle de grants et de rôle.
 
 ## Exemple
 
@@ -200,7 +200,7 @@ if ((await facet.can('read', 'rentals.Booking')) === 'denied') {
 }
 ```
 
-Avec le token d’app de Ravi de l’étape 5, ce code garde la barre d’outils visible (`read` se trouve sur la clé exacte), masque le bouton de suppression (aucune clé du manifeste n’accorde `delete` — l’attribution ne le nomme pas), et laisse l’indicateur masqué (les périmètres sont vides).
+Avec le token d’app de Ravi de l’étape 5, ce code garde la barre d’outils visible (`read` se trouve sur la clé exacte), masque le bouton de suppression (aucune clé du manifeste n’accorde `delete` — le grant ne le nomme pas), et laisse l’indicateur masqué (les périmètres sont vides).
 
 ## Dépannage
 
@@ -214,7 +214,7 @@ Une exception joker couvre le chemin, ou le manifeste est périmé. Vérifiez le
 
 **`*.*` manque pour un token d’app.**
 
-Le manifeste effectif ne porte jamais le repli joker. C’est correct — l’attribution est le plafond.
+Le manifeste effectif ne porte jamais le repli joker. C’est correct — le grant est le plafond.
 
 **Une itération sur les clés du manifeste affiche les clés réservées.**
 
@@ -222,11 +222,11 @@ N’iterez jamais l’une des maps pour afficher un doctype. Les clés réservé
 
 ## Voir aussi
 
-- [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/) — le modèle d’attribution et de rôle derrière le manifeste effectif.
+- [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/) — le modèle de grants et de rôle derrière le manifeste effectif.
 - [Le SDK TypeScript](/fr/build/apps/data/sdk/) — le client qui fournit `whoami`, `can` et `scopes`.
 - [Rôles et lignes de permission](/fr/admin/people/roles-and-permissions/) — la grammaire de lignes que le manifeste condense.
 - [Les périmètres de lignes](/fr/admin/people/row-scopes/) — ce que signifient les alias de périmètre.
-- [Apps : attributions ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/) — le concept.
+- [Apps : grants ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/) — le concept.
 - Sources internes sur GitHub : [doc/backend/iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md).
 - [Sécurité et gouvernance](/fr/discover/security/)
 - [Pourquoi un seul rôle à la fois](/fr/admin/under-the-hood/one-role-at-a-time/)

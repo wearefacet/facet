@@ -143,7 +143,7 @@ Le contrat de la preuve, claim par claim :
 
 | Claim | Endpoint de token | Refresh | Appel d’API | Violation |
 | --- | --- | --- | --- | --- |
-| `jti` | requis, non vide | requis | requis, neuf à chaque requête | attribution : `400` ; API : `401` |
+| `jti` | requis, non vide | requis | requis, neuf à chaque requête | grant : `400` ; API : `401` |
 | `htm` | `POST` | `POST` | la méthode de la requête | divergence : erreur |
 | `htu` | l’URL du token | l’URL du token | chemin de la requête, sans query ni fragment | divergence : erreur, nomme les deux URLs |
 | `iat` | dans la fenêtre de décalage | dans la fenêtre de décalage | dans la fenêtre de décalage | hors fenêtre : erreur |
@@ -152,7 +152,7 @@ Le contrat de la preuve, claim par claim :
 Les valeurs de `jti` servent une seule fois ; le serveur met en cache
 les valeurs acceptées, donc une preuve rejouée répond `401`. La fenêtre
 `iat` accepte 10 secondes dans le futur et 30 secondes dans le passé
-(valeurs par défaut). Aux attributions de token et de refresh, un échec
+(valeurs par défaut). Aux grants de token et de refresh, un échec
 de preuve répond `400` — `invalid_dpop_proof` pour un défaut de
 structure ou de signature, `invalid_claim` pour un défaut de payload,
 `invalid_grant` pour un rejeu. À l’API, chaque échec donne le même

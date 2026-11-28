@@ -12,7 +12,7 @@ verified_at: eee55a2
 Une app backend a besoin d’une identité de machine. Facet provisionne un
 compte de service pour une app `confidential` et lui émet une clé d’API
 unique. La clé appelle la même surface REST que tout autre appelant, sous
-les mêmes bornes : attribution ∩ rôle épinglé, recalculées à chaque
+les mêmes bornes : grants ∩ rôle épinglé, recalculées à chaque
 requête.
 
 > **Pour les agents :** épinglez un rôle de service qui liste le canal de
@@ -23,7 +23,7 @@ requête.
 > `GET /Api/{domain}/{doctype}` avec `Authorization: Bearer fct_…` ; sans
 > en-tête CSRF ni cookie. Pour renouveler, ré-émettez ; révoquez avec
 > `DELETE /Api/app/{id}/api-key`. Tout échec de clé répond un simple `401` ;
-> le log du serveur nomme les actions d’attribution manquantes.
+> le log du serveur nomme les actions de grant manquantes.
 
 ## Quand l’utiliser
 
@@ -45,7 +45,7 @@ clé quand personne n’est au clavier.
 - Vous détenez une session navigateur opérateur ; les routes de clé
   refusent un appelant avec clé.
 - Le rôle de service liste `api` dans ses canaux de connectivité, et ses
-  lignes de permission atteignent les cibles d’attribution de l’app.
+  lignes de permission atteignent les cibles de grant de l’app.
   Sinon, l’émission répond `422`.
 
 ## Étapes
@@ -53,8 +53,8 @@ clé quand personne n’est au clavier.
 ### 1. Épinglez le rôle de service
 
 Choisissez l’unique rôle à l’étape Autorisations de l’assistant, ou dans
-l’onglet Paramètres de l’app. Le rôle décide de ce qui existe à attribuer ;
-les attributions de l’app décident de ce qui peut être tenté. À chaque
+l’onglet Paramètres de l’app. Le rôle décide de ce qui existe à accorder ;
+les grants de l’app décident de ce qui peut être tenté. À chaque
 requête, Facet ne garde que les actions que le rôle accorde aussi. Les
 périmètres de lignes du rôle s’appliquent toujours.
 
@@ -208,7 +208,7 @@ La réponse utilise les mêmes formes et les mêmes codes d’erreur que tout
 autre appelant. Regardez ce qui manque. `purchase_price` porte
 l’étiquette `finance`, et le rôle épinglé ne liste pas cette étiquette —
 la clé voit l’article, pas son coût. La permission effective est
-attribution ∩ rôle épinglé, et la mutation enregistre l’id de l’app et
+grants ∩ rôle épinglé, et la mutation enregistre l’id de l’app et
 l’id de la clé.
 
 La clé peut aussi lire ses propres bornes. Le manifeste sur
@@ -231,8 +231,8 @@ ses canaux :
 }
 ```
 
-`expires_at` vaut `null` : une clé n’expire pas d’elle-même. L’attribution
-`write` est arrivée sous la forme `create` plus `update`. Voir
+`expires_at` vaut `null` : une clé n’expire pas d’elle-même. Le grant
+`write` est arrivé sous la forme `create` plus `update`. Voir
 [Afficher uniquement ce que l’utilisateur peut faire](/fr/build/apps/connect/permission-manifest/).
 
 ### 5. Renouvelez et révoquez
@@ -287,21 +287,20 @@ se remplace en émettant une nouvelle clé, ce qui révoque l’ancienne.
 {"error": "The app's grants do not intersect the service role iam.Roles.stock_sync's permissions — the key would be refused at every request. Add a role permission line whose reach covers each grant target (for each grant: {\"on\": \"fin\", \"action\": \"*\"} or {\"on\": \"fin.Invoice\", \"action\": \"*\"}) or widen the role."}
 ```
 
-Les lignes du rôle épinglé n’atteignent aucune cible d’attribution. Une
+Les lignes du rôle épinglé n’atteignent aucune cible de grant. Une
 ligne à l’échelle d’un domaine — `{"on": "fin", "action": "*"}` — et une
 ligne concrète conviennent toutes les deux. Cet échec signifie donc que
 les lignes du rôle se trouvent dans d’autres domaines, ou que chaque
-ligne qui atteint une cible d’attribution l’exclut avec `except`. Écrivez
+ligne qui atteint une cible de grant l’exclut avec `except`. Écrivez
 la ligne que le message suggère et émettez de nouveau.
 
 **Toutes les routes répondent `401` avec une clé valide.**
 
-Le rôle épinglé ne couvre plus chaque action d’attribution requise. Une
-attribution `write` exige des lignes de rôle `create` et `update`. Le
+Le rôle épinglé ne couvre plus chaque action de grant requise. Un
+grant `write` exige des lignes de rôle `create` et `update`. Le
 corps reste silencieux par conception ; le log du serveur porte une ligne
 WARN qui nomme les actions manquantes, par exemple
-`update on fin.Invoice`. Élargissez le rôle ou restreignez les
-attributions.
+`update on fin.Invoice`. Élargissez le rôle ou restreignez les grants.
 
 **Les routes de clé répondent `403`.**
 
@@ -329,6 +328,6 @@ chaque requête répond `401`, et le log du serveur porte la raison.
 - [Clés d’API](/fr/admin/apps-access/api-keys/) — des clés en libre-service
   pour les personnes.
 - [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) —
-  le plafond de l’attribution.
+  le plafond de grants.
 - Internes sur GitHub :
   [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).

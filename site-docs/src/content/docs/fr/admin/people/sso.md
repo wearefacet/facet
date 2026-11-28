@@ -34,7 +34,7 @@ changement est audité et réversible.
 
 - **Le droit.** Il vous faut les droits `create` et `update` sur
   `iam.OIDCProvider`. Le rôle `admin` créé par l’initialisation les porte ;
-  le rôle `editor` a le doctype retranché de ses attributions.
+  le rôle `editor` a le doctype retranché de ses grants.
 - **Les détails du fournisseur.** Rassemblez auprès de votre fournisseur :
   l’URL de l’issuer, le client id, et le client secret.
 - **L’adresse de retour.** Positionnez-la chez votre fournisseur sur

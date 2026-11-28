@@ -26,7 +26,7 @@ Un appelant purement backend utilise plutôt une clé d’API propre à l’app 
 
 - Enregistrez l’app, publiez-la à `active`, et enregistrez le `redirect_uri` exact que l’app présente — voir [Enregistrer une app](/fr/build/apps/connect/register/). La correspondance est exacte, plus une règle de port `*` sur les hôtes http de loopback.
 - Ajoutez l’origine de l’app à `allowed_origins`, pour que le navigateur puisse appeler le endpoint de token — voir [CORS et origines autorisées](/fr/build/apps/connect/cors/).
-- Le compte qui se connecte doit détenir au moins un rôle. L’écran de consentement liste les rôles du compte qui couvrent les attributions requises de l’app.
+- Le compte qui se connecte doit détenir au moins un rôle. L’écran de consentement liste les rôles du compte qui couvrent les grants requis de l’app.
 
 ## Étapes
 
@@ -121,7 +121,7 @@ L’écran se construit à partir d’un payload JSON que la page récupère. Po
 }
 ```
 
-Chaque entrée sous `roles` est un rôle que le compte peut élire, avec `effective_scope` montrant ce que l’app garderait pour ce rôle — l’attribution ∩ le rôle, calculé en direct. Un rôle qui ne couvre aucune action d’attribution requise de l’app n’apparaît pas du tout.
+Chaque entrée sous `roles` est un rôle que le compte peut élire, avec `effective_scope` montrant ce que l’app garderait pour ce rôle — les grants ∩ le rôle, calculé en live. Un rôle qui ne couvre aucune action de grant requise de l’app n’apparaît pas du tout.
 
 ### 3. Traiter le callback
 
@@ -175,7 +175,7 @@ Content-Type: application/x-www-form-urlencoded
 grant_type=refresh_token&refresh_token=REFRESH_TOKEN&client_id=CLIENT_ID
 ```
 
-Le refresh token est lié au client : un `client_id` manquant ou différent répond `401 invalid_grant` et laisse la session intacte. Chaque renouvellement relit l’état réel — compte, rôle, statut de l’app et attribution ; un contrôle en échec révoque la session. Un renouvellement à moins de 10 secondes du précédent répond `429 {"error": "slow_down"}` — attendez, puis réessayez. La réponse porte un `access_token` neuf et un `refresh_token` roté :
+Le refresh token est lié au client : un `client_id` manquant ou différent répond `401 invalid_grant` et laisse la session intacte. Chaque renouvellement relit l’état réel — compte, rôle, statut de l’app et grants ; un contrôle en échec révoque la session. Un renouvellement à moins de 10 secondes du précédent répond `429 {"error": "slow_down"}` — attendez, puis réessayez. La réponse porte un `access_token` neuf et un `refresh_token` roté :
 
 ```json
 {
@@ -283,7 +283,7 @@ Chaque erreur est un corps JSON : `{"error": "<code>", "error_description": "<de
 | --- | --- | --- |
 | `invalid_request` | authorize, token | un paramètre manque ou est mal formé |
 | `access_denied` | authorize | le compte a refusé le consentement, ou le POST d’élection portait une valeur `role` mal formée |
-| `invalid_grant` | token | `code_verifier` erroné ; le code a expiré (TTL de 60 secondes) ; le code a déjà été consommé ; l’app a été désactivée ou une attribution s’est resserrée entre l’autorisation et l’échange ; `client_id` erroné ou manquant au renouvellement ; réutilisation du refresh token |
+| `invalid_grant` | token | `code_verifier` erroné ; le code a expiré (TTL de 60 secondes) ; le code a déjà été consommé ; l’app a été désactivée ou un grant s’est resserré entre l’autorisation et l’échange ; `client_id` erroné ou manquant au renouvellement ; réutilisation du refresh token |
 | `slow_down` | token, refresh | `429` — un renouvellement à moins de 10 secondes du précédent |
 | `unknown_client` | `GET /OAuth/client-info` | `404` — slug inconnu, ou l’app n’est pas active |
 
@@ -303,7 +303,7 @@ Le POST de confirmation du consentement nomme le rôle élu dans un champ `role`
 
 Relancez la connexion.
 
-**L’écran de consentement ne liste aucun rôle pour ce compte.** Les rôles du compte ne couvrent pas les actions d’attribution requises de l’app — vérifiez quelles actions les attributions marquent `required: true`, et quelles lignes les rôles portent. Un administrateur peut élargir un rôle ou resserrer les attributions de l’app — voir [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/).
+**L’écran de consentement ne liste aucun rôle pour ce compte.** Les rôles du compte ne couvrent pas les actions de grant requises de l’app — vérifiez quelles actions les grants marquent `required: true`, et quelles lignes les rôles portent. Un administrateur peut élargir un rôle ou resserrer les grants de l’app — voir [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/).
 
 **Chaque appel d’API répond `401` après que le token a fonctionné un moment.** L’access token a dépassé sa durée de vie `expires_in`. Renouvelez-le, puis réessayez l’appel. Un renouvellement dans les 10 secondes suivant le précédent répond `slow_down` — attendez, puis réessayez.
 
@@ -312,5 +312,5 @@ Relancez la connexion.
 - [Liaison DPoP des tokens](/fr/build/apps/connect/dpop/) — liez le token à une clé.
 - [Le SDK TypeScript](/fr/build/apps/data/sdk/) — `oauthBrowser` exécute ce flux pour vous, y compris le plancher de renouvellement.
 - [Enregistrer une app](/fr/build/apps/connect/register/) — client id, adresses de redirection, origines.
-- [Apps : attributions ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/) — le rôle élu et les attributions bornent chaque requête.
+- [Apps : grants ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/) — le rôle élu et les grants bornent chaque requête.
 - Sources internes sur GitHub : [oauth.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oauth.md).

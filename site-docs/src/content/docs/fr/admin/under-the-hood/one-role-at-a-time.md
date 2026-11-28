@@ -43,26 +43,25 @@ context -> enforcers
 | Canal | Moyen d’authentification | Ce que contient le contexte |
 | --- | --- | --- |
 | SPA navigateur (single-page application) | Cookie de session, après connexion | Le compte et le rôle élu |
-| App OAuth (un protocole ouvert de délégation) | Token d’app, émis après le consentement de l’utilisateur et l’élection d’un rôle | Le compte, le rôle élu, l’attribution de l’app |
+| App OAuth (un protocole ouvert de délégation) | Token d’app, émis après le consentement de l’utilisateur et l’élection d’un rôle | Le compte, le rôle élu, le grant de l’app |
 | Agent MCP (Model Context Protocol) | Token bearer ; l’URL épingle le rôle | Le compte et le rôle épinglé |
-| Clé d’API | Clé statique (`fct_…`) ; la clé épingle un compte et un rôle | Le compte et le rôle de la clé ; les clés détenues par une app portent aussi l’attribution |
+| Clé d’API | Clé statique (`fct_…`) ; la clé épingle un compte et un rôle | Le compte et le rôle de la clé ; les clés détenues par une app portent aussi le grant |
 
 **Un contexte par requête.** Chaque requête aboutit à exactement un
 contexte d’authentification. Le contexte porte le principal — qui appelle
 — et exactement un rôle élu. Pour un appel d’app, il porte aussi
-l’attribution de l’app. Les rôles ne fusionnent jamais : un compte peut
+le grant de l’app. Les rôles ne fusionnent jamais : un compte peut
 porter trois rôles et n’agir, pour une requête donnée, que sous l’un
 d’eux. Une requête s’authentifie par un seul canal, et le contexte
 enregistre lequel. Le journal des mutations reporte ce canal dans chaque
 ligne d’audit.
 
-**L’attribution est un plafond.** Quand une app appelle, les contrôleurs
-vérifient l’attribution avant les permissions propres au rôle. La portée
-effective est l’intersection : ce que le rôle permet et ce que
-l’attribution nomme. À chaque requête, Facet relit l’attribution depuis le
-contenu réel de l’app ; restreindre une attribution prend donc effet à
-l’appel suivant, sans nouveau token. Une clé d’API détenue par une app
-suit la même règle.
+**Le grant est un plafond.** Quand une app appelle, les contrôleurs
+vérifient le grant avant les permissions propres au rôle. La portée
+effective est l’intersection : ce que le rôle permet et ce que le grant
+nomme. À chaque requête, Facet relit le grant depuis le contenu réel de
+l’app ; restreindre un grant prend donc effet à l’appel suivant, sans
+nouveau token. Une clé d’API détenue par une app suit la même règle.
 
 **Le contrôle est identique partout.** Les contrôleurs de lecture et
 d’écriture font partie des services de documents, pas de la couche HTTP.
@@ -81,8 +80,8 @@ porte aussi le manifeste de permissions que le frontend utilise pour
 conditionner la navigation et les boutons, ainsi que les `visible_tags`
 lisibles par le rôle. Un appelant en session, un token d’app et une clé
 d’API reçoivent tous une réponse. Un appelant d’app reçoit un manifeste
-restreint à son attribution : du point de vue de l’app, un doctype que
-l’attribution ne nomme pas n’existe pas.
+restreint à son grant : du point de vue de l’app, un doctype que
+le grant ne nomme pas n’existe pas.
 
 :::note
 Une requête sans aucun moyen d’authentification tourne sous le rôle
@@ -107,7 +106,7 @@ le journal d’audit enregistre le rôle qui a agi — c’est là le but.
 - [Attribuer des rôles](/fr/admin/people/assign-roles/) — comment les rôles
   du compte sont attribués et élus.
 - [Ce qu’une app peut faire](/fr/build/apps/connect/what-an-app-can-do/) —
-  le plafond de l’attribution en détail.
+  le plafond de grants en détail.
 - [Sécurité et gouvernance](/fr/discover/security/) — le modèle de
   permissions résumé pour les auditeurs.
 - [Référence](/fr/reference/) — la forme des endpoints, y compris

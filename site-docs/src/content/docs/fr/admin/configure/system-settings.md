@@ -29,7 +29,7 @@ processus en cours. Le fichier de configuration reste le repli.
 
 - Vous détenez un rôle qui peut mettre à jour `core.SystemSettings`. Le
   défaut est réservé aux administrateurs : les rôles editor et viewer
-  retranchent le doctype de leurs attributions de lecture qui couvrent
+  retranchent le doctype de leurs grants de lecture qui couvrent
   tout.
 - La valeur effective d’un réglage se résout dans cet ordre : le document
   de paramètres, puis `config.{env}.yml`, puis la valeur par défaut
@@ -118,7 +118,7 @@ contrôle d’écriture sémantique vérifie chaque valeur :
   `max_history` à 0 ou plus, `port` entre 1 et 65535.
 - `assistant.name` ne doit pas être vide et a une limite de longueur — il
   se rend dans un espace restreint sur chaque surface de l’assistant.
-- Les TTL des octrois et `iam.change_password_expiration` valent 1 seconde
+- Les TTL des grants et `iam.change_password_expiration` valent 1 seconde
   ou plus.
 - Les fenêtres de rétention valent 0 ou plus. Une fenêtre de `0` signifie
   conserver pour toujours.

@@ -50,7 +50,7 @@ Pour un contrôle HTTP brut, ou pour un autre langage, utilisez
   [Comptes de service pour les apps backend](/fr/build/apps/connect/backend-apps/).
 - Une app navigateur a besoin d’une connexion OAuth et d’une origine en liste
   blanche — voir [Connexion utilisateur : OAuth 2.1 + PKCE](/fr/build/apps/connect/user-login/).
-- Le modèle de portée : [Apps : attributions ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/).
+- Le modèle de portée : [Apps : grants ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/).
 
 ## Installer et se connecter
 
@@ -59,7 +59,7 @@ pnpm add @facetapp/sdk
 ```
 
 Deux canaux d’appel existent et le SDK sert les deux. La portée effective
-est toujours l’intersection de l’attribution de l’app et du rôle ; le
+est toujours l’intersection du grant de l’app et du rôle ; le
 backend la recalcule à chaque requête.
 
 ### App backend : une clé statique
@@ -271,18 +271,18 @@ personnalisé implémente `get`, `set` et `delete` sur une clé de type chaîne.
 
 `GET /Api/iam/me` répond pour chaque identifiant que le SDK détient. Le
 manifeste suit l’identifiant : une session navigateur lit le manifeste du
-rôle actif ; un token d’app ou une clé possédée par l’app lit l’attribution
-et le rôle résolus. Un doctype que l’attribution ne nomme pas n’existe pas
+rôle actif ; un token d’app ou une clé possédée par l’app lit le grant
+et le rôle résolus. Un doctype que le grant ne nomme pas n’existe pas
 dans ce manifeste — il n’y a pas de repli `*.*` pour les identifiants d’app.
 
 ```ts
 await facet.whoami(); // en cache après le premier appel
 await facet.can('update', 'clients.Company'); // 'all' | 'scoped' | 'denied'
 await facet.scopes('create', 'clients.Company'); // [] = sans restriction
-await facet.refreshRights(); // re-télécharge après un changement de rôle ou d’attribution
+await facet.refreshRights(); // re-télécharge après un changement de rôle ou de grant
 ```
 
-Les réponses sont indicatives. Le serveur recalcule attribution et rôle à
+Les réponses sont indicatives. Le serveur recalcule le grant et le rôle à
 chaque requête et ne relit jamais le manifeste. Utilisez `can` pour décider
 ce que l’UI affiche ; ne vous en servez jamais pour la sécurité. Considérez
 le `404` ou le `403` d’un appel refusé comme la seule autorité. Voir
@@ -325,7 +325,7 @@ const bytes = await facet.artifacts.download(uploaded.id);
 console.log(bytes.byteLength);
 ```
 
-Une attribution signée est éphémère ; le serveur déduit sa durée de vie du
+Un grant signé est éphémère ; le serveur déduit sa durée de vie du
 type de média — environ une heure pour les documents et les images, six
 pour l’audio et la vidéo. `downloadUrl` construit l’URL sans appel réseau.
 L’attachement à l’écriture prend un sac d’options sur `create` et
@@ -444,7 +444,7 @@ L’origine n’est pas dans la liste blanche. Enregistrez-la — voir
 
 **Un appel répond `NotFoundError` pour un document qui existe.**
 
-Des périmètres de lignes sur le rôle, ou une attribution manquante, cachent
+Des périmètres de lignes sur le rôle, ou un grant manquant, cachent
 la ligne ; un `404` ne divulgue jamais l’existence. Vérifiez
 `facet.can('read', 'clients.Company')` — voir
 [Dimensionner l’UI avec le manifeste](/fr/build/apps/connect/permission-manifest/).
@@ -454,6 +454,6 @@ la ligne ; un `404` ne divulgue jamais l’existence. Vérifiez
 - [Utiliser l’API REST](/fr/build/apps/data/rest-api/) — la surface HTTP que le SDK enveloppe.
 - [Connexion utilisateur : OAuth 2.1 + PKCE](/fr/build/apps/connect/user-login/) — le flux de connexion navigateur en détail.
 - [Temps réel avec WebSockets](/fr/build/apps/data/realtime/) — la grammaire des frames derrière `realtime()`.
-- [Téléverser et servir des fichiers](/fr/build/apps/data/files/) — le modèle d’artefact, les attributions signées et la publication.
+- [Téléverser et servir des fichiers](/fr/build/apps/data/files/) — le modèle d’artefact, les grants signés et la publication.
 - [Dimensionner l’UI avec le manifeste](/fr/build/apps/connect/permission-manifest/) — le manifeste derrière `whoami`.
 - Internes sur GitHub : [packages/sdk/README.md](https://github.com/wearefacet/facet/blob/main/packages/sdk/README.md).

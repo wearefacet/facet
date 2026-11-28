@@ -13,7 +13,7 @@ Les scripts Lua s’exécutent dans un bac à sable avec un ensemble fixe de glo
 
 ## document
 
-Les lectures acceptent un `domain.Doctype` qualifié en premier argument. Une lecture hors domaine demande une attribution de domaine active ; le contenu renvoyé se réduit aux champs couverts.
+Les lectures acceptent un `domain.Doctype` qualifié en premier argument. Une lecture hors domaine demande un grant de domaine actif ; le contenu renvoyé se réduit aux champs couverts.
 
 | Fonction | Signature | Rôle |
 | --- | --- | --- |

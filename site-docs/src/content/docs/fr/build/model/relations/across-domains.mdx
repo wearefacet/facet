@@ -1,7 +1,7 @@
 ---
 type: how-to
 title: Partager des données entre domaines
-description: Autorisez un domaine à lire les champs d’un autre avec un octroi, et copiez des valeurs avec des champs répliqués.
+description: Autorisez un domaine à lire les champs d’un autre avec un grant, et copiez des valeurs avec des champs répliqués.
 audience: [author, admin]
 features: [DOM-14, DOM-25]
 sidebar:
@@ -14,7 +14,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 Les domaines cloisonnent les données. Le domaine `rentals` de Brightwater
 affiche une réservation avec le nom du client, mais le client se trouve dans
 le domaine `clients`. Deux outils ouvrent une porte contrôlée entre les
-domaines. Un **octroi de domaine** est un contrat de consentement : le
+domaines. Un **grant de domaine** est un contrat de consentement : le
 domaine producteur nomme un consommateur et les ressources qu’il peut lire.
 Un **champ répliqué** copie une valeur d’un document source vers le document
 du consommateur, qui l’affiche sans interrogation.
@@ -34,32 +34,32 @@ du consommateur, qui l’affiche sans interrogation.
 - **Étiquettes.** [Étiquetez](/fr/admin/people/hidden-fields/) les champs du
   producteur que vous partagez. Un champ sans étiquette porte l’étiquette
   implicite `default`.
-- **Lecture seule.** Les octrois donnent un accès en lecture, et rien
-  d’autre. Aucun octroi n’autorise une écriture.
+- **Lecture seule.** Les grants donnent un accès en lecture, et rien
+  d’autre. Aucun grant n’autorise une écriture.
 - **Rien à faire dans un même domaine.** Deux doctypes d’un même domaine se
-  lisent sans octroi. L’octroi est le contrat entre domaines.
+  lisent sans grant. Le grant est le contrat entre domaines.
 
 ## Étapes
 
-Un octroi est un document, pas une définition : les fichiers de domaine
+Un grant est un document, pas une définition : les fichiers de domaine
 n’en contiennent aucun. Les étapes ci-dessous sont le même travail dans
 l’application et par l’API.
 
 <Tabs syncKey="build-mode">
 <TabItem label="Builder">
 
-1. Ouvrez la page document du domaine producteur — l’octroi s’y trouve, comme
+1. Ouvrez la page document du domaine producteur — le grant s’y trouve, comme
    enfant du domaine.
-2. Créez un octroi par domaine consommateur. Nommez le consommateur et ajoutez
+2. Créez un grant par domaine consommateur. Nommez le consommateur et ajoutez
    une entrée de ressource par doctype, avec les étiquettes que le
    consommateur peut lire.
-3. Faites activer l’octroi par un détenteur du droit **Activate** côté
+3. Faites activer le grant par un détenteur du droit **Activate** côté
    producteur.
 
 </TabItem>
 <TabItem label="API">
 
-L’octroi est un document sous le domaine producteur. Brightwater en dépose un
+Le grant est un document sous le domaine producteur. Brightwater en dépose un
 pour que `rentals` puisse lire `clients` :
 
 ```sh
@@ -80,8 +80,8 @@ curl -k -X POST "https://facet.localhost:3443/Api/core/DomainGrant/<grant-id>/ac
 ```
 
 `-k` ignore la vérification du certificat de l’adresse de développement
-locale. Un octroi démarre inactif ; un octroi inactif n’admet rien.
-Facet refuse l’auto-octroi : un domaine n’a besoin d’aucun contrat pour
+locale. Un grant démarre inactif ; un grant inactif n’admet rien.
+Facet refuse l’auto-grant : un domaine n’a besoin d’aucun contrat pour
 se lire lui-même.
 
 </TabItem>
@@ -131,8 +131,8 @@ poussés vers chaque consommateur qui la référence. Chaque poussée est une
 vraie mise à jour, auditée, du document consommateur.
 
 :::caution
-Une liaison inter-domaines sans octroi actif reste inerte. La vérification
-signale l’octroi manquant, et la copie reste vide tant que le producteur n’a
+Une liaison inter-domaines sans grant actif reste inerte. La vérification
+signale le grant manquant, et la copie reste vide tant que le producteur n’a
 pas activé le contrat.
 :::
 
@@ -175,7 +175,7 @@ source -> replica: pushed on change
 
 **La copie reste vide.**
 
-Parcourez la chaîne : l’octroi doit être actif, nommer le doctype source,
+Parcourez la chaîne : le grant doit être actif, nommer le doctype source,
 et ses étiquettes doivent couvrir le champ source. La vérification du doctype
 nomme la pièce manquante.
 
@@ -184,14 +184,14 @@ nomme la pièce manquante.
 La référence doit pointer vers le document source. Une référence vide ou
 orpheline n’a aucune source à récupérer.
 
-**L’octroi a disparu de la vue du consommateur.**
+**Le grant a disparu de la vue du consommateur.**
 
-Un octroi élargi repasse à inactif jusqu’à ce que le producteur l’accepte à
+Un grant élargi repasse à inactif jusqu’à ce que le producteur l’accepte à
 nouveau. La boîte de dialogue de publication le signale quand cela arrive.
 
 ## Voir aussi
 
-- [Octrois de domaine (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/main/doc/backend/domain-grants.md) — le contrat d’octroi et ses garde-fous.
+- [Grants de domaine (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/main/doc/backend/domain-grants.md) — le contrat de grant et ses garde-fous.
 - [La réplication inter-domaines](/fr/build/deeper/cross-domain-replication/) — comment les copies circulent entre domaines, une couche plus bas.
 - [Relier des documents entre eux](/fr/build/model/relations/references-links/) — le champ de référence qui porte la copie.
 - [Les domaines : où se trouvent vos données](/fr/discover/how-it-works/domains/)

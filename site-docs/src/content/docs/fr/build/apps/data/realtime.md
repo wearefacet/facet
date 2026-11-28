@@ -240,9 +240,9 @@ ws.addEventListener("close", (event) => {
 - **Les abonnements de collection sont revérifiés à chaque émission.** La
   diffusion exécute une vérification de lecture par connexion contre l’état
   courant de la ligne, donc une révocation de rôle s’applique à la mutation
-  suivante. Une nouvelle attribution exige une reconnexion.
+  suivante. Un nouveau grant exige une reconnexion.
 - **L’identifiant capturé vit autant que le socket.** Un changement
-  d’attribution s’applique à la reconnexion, pas en cours de socket.
+  de grant s’applique à la reconnexion, pas en cours de socket.
 - **`/notifications` est le propre flux du compte.** Le serveur le refuse
   aux principaux limités à une app par une trame d’erreur.
 - **Plafonds.** Une connexion se ferme quand sa boîte de réception de
@@ -267,10 +267,10 @@ L’origine n’est pas enregistrée sur une app active. Enregistrez-la — voir
 Le token est absent, expiré, ou d’un type que le transport refuse.
 Reconnectez-vous avec un app JWT frais.
 
-**Les trames cessent après un changement d’attribution.**
+**Les trames cessent après un changement de grant.**
 
-L’attribution capturée vit autant que le socket. Reconnectez-vous pour
-prendre la nouvelle attribution.
+Le grant capturé vit autant que le socket. Reconnectez-vous pour
+prendre le nouveau grant.
 
 **Rien n’arrive après une coupure.**
 

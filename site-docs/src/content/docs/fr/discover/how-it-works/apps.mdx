@@ -23,13 +23,13 @@ L’interface web que votre équipe utilise chaque jour est fournie avec Facet. 
 
 ## Une app est un invité avec un badge
 
-Une app s’enregistre d’abord dans Facet : un document qui la nomme et énonce son **attribution**. L’attribution est le maximum que l’app pourra jamais demander, en types d’enregistrements et en actions. Lorsque Lucía ouvre l’application de sortie pour la première fois, Facet affiche son écran de consentement : quelle app, quel rôle, quels droits. Elle choisit le rôle sous lequel elle agit, et l’app est admise.
+Une app s’enregistre d’abord dans Facet : un document qui la nomme et énonce son **grant**. Le grant est le maximum que l’app pourra jamais demander, en types d’enregistrements et en actions. Lorsque Lucía ouvre l’application de sortie pour la première fois, Facet affiche son écran de consentement : quelle app, quel rôle, quels droits. Elle choisit le rôle sous lequel elle agit, et l’app est admise.
 
-À partir de ce moment, l’app n’obtient que l’intersection : ce que permet son rôle, réduit à ce que nomme l’attribution. Son rôle peut masquer les prix d’achat ; une attribution ne peut pas les rendre visibles — les attributions restreignent, elles n’élargissent jamais. Réduisez l’attribution plus tard : le changement s’applique dès le prochain appel de l’app, sans nouvelle connexion.
+À partir de ce moment, l’app n’obtient que l’intersection : ce que permet son rôle, réduit à ce que nomme le grant. Son rôle peut masquer les prix d’achat ; un grant ne peut pas les rendre visibles — les grants restreignent, ils n’élargissent jamais. Réduisez le grant plus tard : le changement s’applique dès le prochain appel de l’app, sans nouvelle connexion.
 
 ## Hébergée pour vous, ou non
 
-Facet peut servir lui-même les écrans de l’app, à l’adresse propre de l’app, si bien qu’un outil de navigateur n’a besoin d’aucun serveur de votre part pour fonctionner. Une app qui préfère son propre hébergement fonctionne de la même manière. Elle se connecte toujours via Facet et n’obtient rien de plus que ce que permettent ses utilisateurs et son attribution.
+Facet peut servir lui-même les écrans de l’app, à l’adresse propre de l’app, si bien qu’un outil de navigateur n’a besoin d’aucun serveur de votre part pour fonctionner. Une app qui préfère son propre hébergement fonctionne de la même manière. Elle se connecte toujours via Facet et n’obtient rien de plus que ce que permettent ses utilisateurs et son grant.
 
 ## Remplacez-la sans cérémonie
 
@@ -44,7 +44,7 @@ Le trimestre suivant, l’application de sortie trouve un successeur meilleur. S
 ## Pour les détails techniques
 
 - [Le fonctionnement des apps sur Facet](/fr/build/apps/how-apps-work/) — enregistrement, connexion, hébergement.
-- [Ce qu’une app est autorisée à faire](/fr/build/apps/connect/what-an-app-can-do/) — l’attribution, ligne par ligne.
+- [Ce qu’une app est autorisée à faire](/fr/build/apps/connect/what-an-app-can-do/) — le grant, ligne par ligne.
 - [Contrôler ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) — le point de vue de l’administrateur.
 
 ## Voir aussi

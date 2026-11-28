@@ -109,7 +109,7 @@ La rétention du registre est la clé de configuration `assistant.usage_retentio
 
 ## L’assistant agit en votre nom
 
-Chaque appel d’outil hérite de l’identité de l’appelant : le rôle élu, les périmètres de lignes, les étiquettes de champs, et l’attribution de l’app quand il y en a une. Un document que l’appelant ne peut pas lire est invisible pour l’assistant. Voir [L’assistant : l’IA avec vos droits](/fr/discover/how-it-works/assistant/) pour le modèle de frontière, et [L’IA et les permissions en détail](/fr/admin/under-the-hood/ai-and-permissions/) pour la mécanique.
+Chaque appel d’outil hérite de l’identité de l’appelant : le rôle élu, les périmètres de lignes, les étiquettes de champs, et le grant de l’app quand il y en a un. Un document que l’appelant ne peut pas lire est invisible pour l’assistant. Voir [L’assistant : l’IA avec vos droits](/fr/discover/how-it-works/assistant/) pour le modèle de frontière, et [L’IA et les permissions en détail](/fr/admin/under-the-hood/ai-and-permissions/) pour la mécanique.
 
 Ce que l’assistant change est auditable. Une écriture de document faite par l’assistant enregistre l’appelant comme acteur, et les métadonnées de cause la marquent comme travail de l’assistant. Trouvez ces lignes dans le journal d’audit — voir [Voir qui a fait quoi](/fr/admin/history/audit/).
 

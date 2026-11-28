@@ -109,10 +109,10 @@ domaine `iam` séparé. Sur la cible :
   nouveau.
 - Attribuez les rôles aux comptes avec `facet roles:add`.
 
-Les imports de bundle déposent aussi des **tickets d’octroi** pour les
+Les imports de bundle déposent aussi des **tickets de grant** pour les
 liens inter-domaines du domaine. Ils démarrent inactifs ; un
 administrateur du domaine producteur active chacun. Le `load.sh` de
-Brightwater élargit et active ses octrois pour que les données de
+Brightwater élargit et active ses grants pour que les données de
 démonstration circulent.
 
 ### 4. Importer sur la cible
@@ -165,7 +165,7 @@ La section suivante rend cette règle précise.
 | Documents des doctypes du domaine | Seulement avec `--with-documents` |
 | Vues de liste personnelles | Jamais — elles appartiennent à leurs propriétaires |
 | Rôles, comptes | Jamais — créez-les sur la cible |
-| Consentements inter-domaines (octrois) | Comme tickets inactifs à accepter par le producteur |
+| Consentements inter-domaines (grants) | Comme tickets inactifs à accepter par le producteur |
 | Valeurs secrètes | Seulement avec l’export ; `--omit-secrets` les vide |
 
 Le `bundle.yml` du bundle nomme la release Facet de l’instance source,
@@ -210,7 +210,7 @@ L’aller-retour Brightwater complet, depuis une instance propre :
 ```sh
 # sur l’instance cible
 facet domain:import bundles/equipment.facet-domain.tar.gz,bundles/clients.facet-domain.tar.gz,bundles/rentals.facet-domain.tar.gz --merge
-./load.sh   # rôles, personnes, octrois et données de démonstration déterministes
+./load.sh   # rôles, personnes, grants et données de démonstration déterministes
 ```
 
 L’import affiche une ligne de résumé par domaine, avec les compteurs
@@ -246,8 +246,8 @@ données avec un script, comme le fait le `load.sh` de Brightwater.
 
 **Les personnes ne voient rien après l’import.**
 
-Les rôles et les octrois ne voyagent jamais. Créez les rôles, et activez
-les tickets d’octroi déposés par l’import — un ticket inactif bloque
+Les rôles et les grants ne voyagent jamais. Créez les rôles, et activez
+les tickets de grant déposés par l’import — un ticket inactif bloque
 chaque flux inter-domaine qu’il couvre.
 
 ## Voir aussi

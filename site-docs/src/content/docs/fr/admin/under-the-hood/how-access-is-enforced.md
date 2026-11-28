@@ -77,10 +77,10 @@ classe :
 
 - **Refus de classe.** L’appelant ne détient aucune permission pour
   l’opération sur le doctype — aucune ligne ne correspond, ou le plafond
-  d’attribution de l’app refuse. Les surfaces de lecture et d’écriture
+  de grants de l’app refuse. Les surfaces de lecture et d’écriture
   répondent `403`. Savoir qu’un doctype existe est acceptable ; savoir
   qu’un document existe ne l’est pas.
-- **Refus de ligne.** L’appelant détient une attribution, mais la ligne
+- **Refus de ligne.** L’appelant détient un grant, mais la ligne
   échappe au périmètre, ou la ligne n’existe pas. La réponse est le `404`
   sans divulgation : un document inaccessible est indiscernable d’un
   document manquant.
@@ -99,7 +99,7 @@ de définition `core.DocType` et les lignes `core.Domain`. Un rôle sans
 ligne `read` sur ces doctypes reçoit quand même une ligne dès qu’il
 détient une action quelconque sur ce qu’elle décrit. Sinon, la ligne est
 absente, pas `403`. Les agrégats de champs suivent la même règle : un
-appelant sans attribution de lecture reçoit un résultat vide, `200` avec
+appelant sans grant de lecture reçoit un résultat vide, `200` avec
 zéro ligne. Là où les documents restent cachés, les décomptes et le schéma
 le restent aussi.
 
@@ -122,7 +122,7 @@ ajoutent un coût de requête — la préparation du contexte exécute une
 requête en base à chaque requête.
 
 **Certaines listes restent vides.** La non-divulgation des métadonnées
-limite les fonctions de liste : un rôle sans attributions ne voit aucun
+limite les fonctions de liste : un rôle sans grants ne voit aucun
 schéma pour les doctypes cachés.
 
 ## Voir aussi

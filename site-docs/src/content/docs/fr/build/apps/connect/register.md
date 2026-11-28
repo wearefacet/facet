@@ -9,9 +9,9 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Chaque app commence par un enregistrement : un document `app.App`. L’enregistrement porte le type de client, les adresses de redirection et le plafond d’attribution. Vous enregistrez via l’assistant du tableau de bord, ou via l’API REST quand vous scriptez l’installation. Dans les deux cas, l’app devient utilisable quand son statut passe à `active`.
+Chaque app commence par un enregistrement : un document `app.App`. L’enregistrement porte le type de client, les adresses de redirection et le plafond de grants. Vous enregistrez via l’assistant du tableau de bord, ou via l’API REST quand vous scriptez l’installation. Dans les deux cas, l’app devient utilisable quand son statut passe à `active`.
 
-> **Pour les agents :** créez l’app avec `POST /Api/app/App`. Le corps JSON porte `slug`, `name`, `client_type`, `redirect_uris`, `allowed_origins` et `grants` ; envoyez une clé d’API dans `Authorization: Bearer`, ou un cookie de session plus `X-Requested-With: XMLHttpRequest`. La création répond `201` avec le document stocké et un `client_id` écrit par le hook. Publiez avec `PATCH /Api/app/App/{id}` et `{"status": "active"}`. Chaque entrée d’attribution ressemble à `{"target": "rentals.Booking", "actions": [{"name": "read", "required": true}]}` ; une cible joker répond `422 wildcard_target`.
+> **Pour les agents :** créez l’app avec `POST /Api/app/App`. Le corps JSON porte `slug`, `name`, `client_type`, `redirect_uris`, `allowed_origins` et `grants` ; envoyez une clé d’API dans `Authorization: Bearer`, ou un cookie de session plus `X-Requested-With: XMLHttpRequest`. La création répond `201` avec le document stocké et un `client_id` écrit par le hook. Publiez avec `PATCH /Api/app/App/{id}` et `{"status": "active"}`. Chaque entrée de grant ressemble à `{"target": "rentals.Booking", "actions": [{"name": "read", "required": true}]}` ; une cible joker répond `422 wildcard_target`.
 
 ## Quand l’utiliser
 
@@ -24,7 +24,7 @@ Utilisez cette page quand :
 ## Avant de commencer
 
 - Vous avez besoin du droit `update` sur les documents `app.App`. Les rôles `admin` et `editor` créés par l’initialisation le détiennent.
-- Listez les doctypes que l’app atteindra, les adresses de retour après connexion, et les origines du navigateur. Chaque [attribution](/fr/admin/apps-access/app-grants/) nomme un doctype concret.
+- Listez les doctypes que l’app atteindra, les adresses de retour après connexion, et les origines du navigateur. Chaque [grant](/fr/admin/apps-access/app-grants/) nomme un doctype concret.
 
 ## Étapes
 
@@ -191,7 +191,7 @@ Le runner d’initialisation livre un enregistrement first-party : `facet-cli`, 
 }
 ```
 
-La CLI attache un port local éphémère ; chaque entrée de redirection épingle donc un port `*` sur un hôte de loopback. Les attributions portent `deploy` sur `app.App` parce que la CLI déploie des builds. Il n’existe aucun rôle de service : le rôle élu vient de l’écran de consentement. Le endpoint confirme que l’app est active :
+La CLI attache un port local éphémère ; chaque entrée de redirection épingle donc un port `*` sur un hôte de loopback. Les grants portent `deploy` sur `app.App` parce que la CLI déploie des builds. Il n’existe aucun rôle de service : le rôle élu vient de l’écran de consentement. Le endpoint confirme que l’app est active :
 
 ```sh
 curl -sk 'https://facet.localhost:3443/OAuth/client-info?slug=facet-cli'
@@ -209,7 +209,7 @@ curl -sk 'https://facet.localhost:3443/OAuth/client-info?slug=facet-cli'
 {"error": "Grant validation failed", "details": [{"field": "grants[0].target", "message": "Wildcard grant target 'rentals.*' is not allowed — name the concrete doctype the app uses", "code": "wildcard_target"}]}
 ```
 
-Une attribution nomme `rentals.*` ou `*.*`. Nommez chaque doctype concret à la place — une entrée par doctype.
+Un grant nomme `rentals.*` ou `*.*`. Nommez chaque doctype concret à la place — une entrée par doctype.
 
 **Une entrée de redirection échoue à la validation avec `422`.**
 
@@ -244,5 +244,5 @@ Une particularité du hook de création Lua lors du va-et-vient. Le comportement
 - [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/) — le modèle derrière l’enregistrement.
 - [CORS et origines autorisées](/fr/build/apps/connect/cors/) — enregistrez les origines du navigateur.
 - [Connexion utilisateur : OAuth 2.1 + PKCE](/fr/build/apps/connect/user-login/) — la connexion que l’enregistrement rend possible.
-- [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) — l’éditeur d’attributions.
+- [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) — l’éditeur de grants.
 - Sources internes sur GitHub : [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).

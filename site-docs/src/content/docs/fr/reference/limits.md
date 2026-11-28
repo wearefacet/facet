@@ -25,8 +25,8 @@ Paramètres système peut changer celles qui dépendent d’une clé.
 | Réutilisation du plafond de téléversement par les imports | le même plafond de 50 MiB sur les corps d’import de domaine et d’import de documents | `artifact.max_upload_bytes` | `src/domain/portable/routes.cr:240`, `src/import_export/staging.cr:40-42` |
 | Attente de mise en file d’un import | 30 s | `import_export.wait_timeout_s` | `src/config.cr:196-199` |
 | Sondage de mise en file d’un import | 500 ms | `import_export.wait_poll_ms` | `src/config.cr:196-199` |
-| TTL d’attribution des artefacts (documents/images) | 3,600 s | `artifact.grant_ttl_seconds` | `src/artifact/config.cr:56-62` |
-| TTL d’attribution des artefacts (médias) | 21,600 s | `artifact.grant_ttl_media_seconds` | `src/artifact/config.cr:56-62` |
+| TTL des grants d’artefacts (documents/images) | 3,600 s | `artifact.grant_ttl_seconds` | `src/artifact/config.cr:56-62` |
+| TTL des grants d’artefacts (médias) | 21,600 s | `artifact.grant_ttl_media_seconds` | `src/artifact/config.cr:56-62` |
 | TTL des URL de téléversement signées | 300 s | `artifact.upload_grant_ttl_seconds` | `src/artifact/config.cr:56-62` |
 
 ## Grammaire des listes et de la recherche
@@ -37,7 +37,7 @@ Paramètres système peut changer celles qui dépendent d’une clé.
 | Paramètre de liste inconnu | réponse `422` | — (admission stricte) | `src/http/list_request.cr:476` |
 | Valeurs d’un filtre `__in` | 100 au maximum | `MAX_IN_VALUES` | `src/util/filter_set.cr:43`, `src/document/filter_compiler.cr:773` |
 | Plafond des agrégats comptés | 1,000 | `COUNT_CAP` | `src/http/responders.cr:604` |
-| Plafond des sous-listes d’artefacts (attributions, références) | 500 | `Artifact::Admin::SUB_LIST_CAP` | `src/artifact/admin.cr:84` |
+| Plafond des sous-listes d’artefacts (grants, références) | 500 | `Artifact::Admin::SUB_LIST_CAP` | `src/artifact/admin.cr:84` |
 | Résultats de recherche par doctype | 5 | `MAX_PER_DOCTYPE` | `src/search/query.cr:20` |
 | Résultats de recherche au total | 25 | `MAX_TOTAL` | `src/search/query.cr:23` |
 | Profondeur de composition de la recherche | 8 | `MAX_DEPTH` | `src/search/query.cr:27` |

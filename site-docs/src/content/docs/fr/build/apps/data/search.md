@@ -39,8 +39,8 @@ Pour filtrer un doctype connu, passez par les filtres de liste — voir
 
 ## Avant de commencer
 
-- Un identifiant avec une attribution de lecture sur les doctypes que vous
-  voulez trouver. Un doctype sans attribution de lecture ne contribue rien à
+- Un identifiant avec un grant de lecture sur les doctypes que vous
+  voulez trouver. Un doctype sans grant de lecture ne contribue rien à
   la réponse.
 - Un doctype entre dans la recherche seulement quand sa définition déclare un
   modèle `search` non vide. Les doctypes internes restent dehors en n’en
@@ -182,7 +182,7 @@ correspondances Contact ci-dessus se rattachent toutes deux à Maison
 Lumière — regroupez-les côté client, avec l’enfant le mieux classé en
 sous-titre.
 
-Seuls les doctypes avec une attribution de lecture contribuent. Une
+Seuls les doctypes avec un grant de lecture contribuent. Une
 correspondance enfant disparaît quand sa racine est illisible, supprimée, ou
 quand la chaîne casse. Le client ne reçoit rien que l’identifiant ne puisse
 ouvrir. Tom ne voit que ses cinq sociétés ; une recherche qui trouverait une
@@ -235,8 +235,8 @@ for (const group of data) {
 
 Quatre causes répondent vide, jamais une erreur : le doctype ne déclare pas
 de modèle `search` ; le terme fait moins de 2 caractères après suppression
-des espaces ; les lignes sont supprimées ; ou l’identifiant ne porte aucune
-attribution de lecture sur le doctype.
+des espaces ; les lignes sont supprimées ; ou l’identifiant ne porte aucun
+grant de lecture sur le doctype.
 
 **La recherche sur toute l’app manque un domaine entier.**
 

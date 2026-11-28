@@ -15,7 +15,7 @@ Quand une réservation Brightwater est confirmée, ses articles doivent sortir d
 
 - Un changement d’état dans un doctype doit mettre à jour des documents d’un autre doctype.
 - Une consolidation ou un résumé doit s’exécuter chaque nuit.
-- Un script doit réagir aux changements d’un autre domaine, dans le cadre de l’attribution.
+- Un script doit réagir aux changements d’un autre domaine, dans le cadre d’un grant.
 
 ## Avant de commencer
 
@@ -111,7 +111,7 @@ Un hook d’événement reçoit le changement dans `ctx.event`. Ses membres :
 
 Un événement porte une forme différente : une trame agrégée `child_changed` transporte une enveloppe — l’identifiant du parent, l’action et des pointeurs vers l’enfant et le parent — et non les valeurs de champs de l’enfant. Un hook qui a besoin du corps de l’enfant le récupère avec `document.get`.
 
-Les écritures issues des hooks sont marquées comme automatisées : un hook qui écrit ce qu’il observe ne peut pas boucler. Un hook sur une source **étrangère** ne se déclenche que si une attribution active autorise le domaine propriétaire, et le script ne voit alors que les champs accordés — les champs du même domaine restent complets.
+Les écritures issues des hooks sont marquées comme automatisées : un hook qui écrit ce qu’il observe ne peut pas boucler. Un hook sur une source **étrangère** ne se déclenche que si un grant actif autorise le domaine propriétaire, et le script ne voit alors que les champs accordés — les champs du même domaine restent complets.
 
 ## Ajouter un hook planifié
 
@@ -144,7 +144,7 @@ Le domaine equipment de Brightwater porte ce hook, complet et en fonctionnement 
 -- Se déclenche quand une réservation (Booking) du domaine rentals est confirmée
 -- ou rendue. Une réservation confirmée marque ses articles sortis ; une
 -- réservation rendue les ramène. La lecture inter-domaine des lignes de la
--- réservation exige une attribution active de rentals vers equipment.
+-- réservation exige un grant actif de rentals vers equipment.
 local export = {}
 
 function export.on_event(ctx)
@@ -160,7 +160,7 @@ function export.on_event(ctx)
     local target = status == "confirmed" and "out" or "available"
 
     -- Liste les lignes de la réservation dans l’autre domaine. Sans
-    -- attribution active, la lecture lève une erreur ; le pcall la
+    -- grant actif, la lecture lève une erreur ; le pcall la
     -- transforme en erreur recueillie.
     local ok, result = pcall(document.list, "rentals.BookingLine", { parent_id__eq = ev.doc_id })
     if not ok then
@@ -269,13 +269,13 @@ hooks:
     script: !read_file hooks/2-morning-digest.lua
 ```
 
-Les lectures restent dans le domaine propriétaire, donc aucune attribution n’est nécessaire. Voir [Notifications et mentions](/fr/build/model/automation/notifications/) pour les arguments de `notification.send`.
+Les lectures restent dans le domaine propriétaire, donc aucun grant n’est nécessaire. Voir [Notifications et mentions](/fr/build/model/automation/notifications/) pour les arguments de `notification.send`.
 
 ## Dépannage
 
 **Le hook ne se déclenche jamais.**
 
-Vérifiez la source : le domaine doit être réel, le doctype doit exister, et une source étrangère exige une attribution active. Vérifiez aussi `source.events` — un nom d’événement que la source n’émet jamais ne correspond à rien. Un hook tout neuf part aussi du moment présent ; il ne rejoue pas les événements passés.
+Vérifiez la source : le domaine doit être réel, le doctype doit exister, et une source étrangère exige un grant actif. Vérifiez aussi `source.events` — un nom d’événement que la source n’émet jamais ne correspond à rien. Un hook tout neuf part aussi du moment présent ; il ne rejoue pas les événements passés.
 
 **L’enregistrement est refusé avec une erreur de hook.**
 

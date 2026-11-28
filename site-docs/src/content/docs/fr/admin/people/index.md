@@ -53,5 +53,5 @@ travailler, puis élargissez.
 - [Administrer](/fr/admin/) — toute la section admin, un niveau au-dessus.
 - [Comment Facet vérifie les permissions](/fr/admin/under-the-hood/how-access-is-enforced/) —
   la vue détaillée de chaque contrôle que cette section configure.
-- [Apps, attributions et rôles](/fr/build/apps/connect/what-an-app-can-do/) —
+- [Apps, grants et rôles](/fr/build/apps/connect/what-an-app-can-do/) —
   le même modèle pour des programmes au lieu de personnes.

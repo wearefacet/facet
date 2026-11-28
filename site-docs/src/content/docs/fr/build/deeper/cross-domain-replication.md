@@ -1,7 +1,7 @@
 ---
 type: explanation
 title: "Réplication entre domaines"
-description: "La réplication entre domaines copie des champs choisis du doctype d’un autre domaine : un seul saut, derrière une attribution."
+description: "La réplication entre domaines copie des champs choisis du doctype d’un autre domaine : un seul saut, derrière un grant."
 audience: [author, admin]
 features: [DOM-25, DOM-14]
 sidebar:
@@ -12,7 +12,7 @@ verified_at: "951e629"
 Un doctype consommateur peut copier un champ depuis un doctype source qui
 vit dans un autre domaine. La copie est un champ local du document
 consommateur, rempli à partir du document source désigné par sa référence.
-Facet garde la copie à jour par le bus d’événements. Une attribution de
+Facet garde la copie à jour par le bus d’événements. Un grant de
 domaine contrôle ce qui peut franchir la frontière. La version en langage
 simple se trouve dans [Les domaines : où vivent vos
 données](/fr/discover/how-it-works/domains/).
@@ -66,9 +66,9 @@ Chaque champ réplique nomme deux choses. La clé `via` nomme le champ
 référence du même doctype. La clé `field` nomme le champ source à copier.
 Quand quelqu’un corrige un nom sur le doctype `Individual`, Facet pousse la
 nouvelle valeur vers chaque `Employee` qui référence cette personne. La
-connexion traverse les domaines : le domaine `identity` a besoin d’une
-attribution active qui nomme `hr` — voir [Les attributions contrôlent la
-frontière](#les-attributions-contrôlent-la-frontière).
+connexion traverse les domaines : le domaine `identity` a besoin d’un
+grant actif qui nomme `hr` — voir [Les grants contrôlent la
+frontière](#les-grants-contrôlent-la-frontière).
 
 ## Explication
 
@@ -188,23 +188,23 @@ producteur qui ajoute une étiquette à un champ source déjà répliqué ne
 revalide pas le consommateur. Le rapport de vérification est la surface
 qui signale cette dérive.
 
-### Les attributions contrôlent la frontière
+### Les grants contrôlent la frontière
 
-Une connexion inter-domaines exige une attribution de domaine active,
-stockée sous le domaine producteur. L’attribution nomme le domaine
+Une connexion inter-domaines exige un grant de domaine actif,
+stocké sous le domaine producteur. Le grant nomme le domaine
 consommateur et les ressources productrices qu’il peut lire, à la
 granularité de l’étiquette. Facet revérifie la couverture à deux moments :
 
-| Vérification | Moment de la vérification | Sans couverture d’attribution |
+| Vérification | Moment de la vérification | Sans couverture de grant |
 | --- | --- | --- |
-| Construction du registre | au démarrage du serveur, et après tout changement de doctype ou d’attribution | la liaison est abandonnée, donc les mises à jour s’arrêtent |
+| Construction du registre | au démarrage du serveur, et après tout changement de doctype ou de grant | la liaison est abandonnée, donc les mises à jour s’arrêtent |
 | Tirage à l’écriture | à la création du consommateur, ou quand le champ référence change | la réplique reste vide |
 
-Les connexions intra-domaine n’ont besoin d’aucune attribution. Un domaine
+Les connexions intra-domaine n’ont besoin d’aucun grant. Un domaine
 qui se lit lui-même ne prend aucune décision de partage.
 
-**Révoquer une attribution arrête les mises à jour.** Quand l’attribution
-est révoquée, le registre abandonne la liaison à sa prochaine
+**Révoquer un grant arrête les mises à jour.** Quand le grant
+est révoqué, le registre abandonne la liaison à sa prochaine
 reconstruction. Les mises à jour s’arrêtent. Les valeurs déjà copiées
 restent en place — aucun nettoyage ne les efface. La réactivation ne
 rattrape pas le passé. Le prochain changement d’un document source
@@ -214,13 +214,13 @@ groupe de consommateurs démarre à la position `0`, donc l’historique
 remplit les répliques — dans la limite de la rétention du flux.
 
 :::caution
-Désactiver une attribution ne supprime pas les copies. Les valeurs déjà
+Désactiver un grant ne supprime pas les copies. Les valeurs déjà
 répliquées restent dans le domaine consommateur. Traitez les valeurs
 copiées comme des données qui survivent au contrat.
 :::
 
 **Le registre se reconstruit à la demande.** Un changement de doctype ou
-d’attribution ne fait que marquer le registre comme périmé ; la prochaine
+de grant ne fait que marquer le registre comme périmé ; la prochaine
 lecture le reconstruit. Une rafale de changements — la publication d’un
 domaine entier, par exemple — fusionne en une seule reconstruction. La
 couverture est revérifiée à chaque reconstruction contre les étiquettes
@@ -230,19 +230,19 @@ liaisons, en ajouter une les rétablit.
 **Les limites découlent de la conception.** Le saut unique bloque les
 chaînes : vous ne pouvez pas router un champ de A vers B puis vers C,
 même via un champ calculé. Deux consommateurs de la même source déclarent
-chacun leur propre connexion. Et une attribution révoquée laisse la
+chacun leur propre connexion. Et un grant révoqué laisse la
 dernière valeur copiée en place : le consommateur sert des données figées.
 
 ## Voir aussi
 
 - [L’isolation entre domaines](/fr/build/deeper/domain-isolation/) — la
-  frontière, et ce que partage une attribution.
+  frontière, et ce que partage un grant.
 - [Les domaines : où vivent vos données](/fr/discover/how-it-works/domains/) —
   la même histoire, sans le vocabulaire du moteur.
 - [Événements et garanties de livraison](/fr/admin/under-the-hood/events-and-delivery/) —
   le bus qui transporte les mises à jour de réplication.
 - [Partager des données entre domaines](/fr/build/model/relations/across-domains/) —
-  déclarer la configuration `replicate` sur un champ et attribuer l’accès
+  déclarer la configuration `replicate` sur un champ et accorder l’accès
   inter-domaines.
 - Internes sur GitHub : [replication.md](https://github.com/wearefacet/facet/blob/main/doc/backend/replication.md),
   [domain-grants.md](https://github.com/wearefacet/facet/blob/main/doc/backend/domain-grants.md).

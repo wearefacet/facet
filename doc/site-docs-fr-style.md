@@ -51,9 +51,20 @@ JSON, JSONB, YAML, OAuth, OIDC, JWT, MFA, TOTP, SSO, PKCE, MCP, ETag, ULID,
 SPA, CSV, UTC, E2E.
 
 Product and stack names never translate: Facet, doctype (the product term —
-the French UI keeps « doctypes » too), domain names (`hr`, `sales`),
+the French UI keeps « doctypes » too), grant (same rule — the product term,
+the French UI keeps « grants » too), domain names (`hr`, `sales`),
 `iam.Account`, Crystal, PostgreSQL, Redis, Caddy, SvelteKit, Storybook,
 Vitest, Playwright.
+
+**Grant grammar.** « Grant » is masculine: « un grant », plural « des
+grants » (invariable). Compounds: « grant de réplication », « grant de
+domaine », « grant de lecture », « tickets de grant ». Verbs stay French:
+« accorder », « révoquer », « activer » a grant. Never write « octroi ».
+
+« Attribution » is not a synonym of grant. Reserve it for the audit sense —
+which app, key, or account caused a mutation (« l’attribution dans les
+journaux ») — and for role assignment when the English says « assignment »
+(« une attribution de rôle »).
 
 ### Translate
 
@@ -68,7 +79,6 @@ Vitest, Playwright.
 | pinned view | vue épinglée |
 | role | rôle |
 | elected role | rôle élu |
-| grant | attribution |
 | permission line | ligne de permission |
 | scope | périmètre (row scope → périmètre de lignes) |
 | field tag | étiquette de champ |

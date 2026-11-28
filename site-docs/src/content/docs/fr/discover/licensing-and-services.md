@@ -23,7 +23,7 @@ Facet est un logiciel à source disponible sous la Business Source License 1.1 (
 | Le modifier, le forker, en redistribuer des copies | La licence accorde à tous les droits de copie, de modification et de redistribution. |
 | Construire des apps et des domaines sur Facet et les vendre, y compris des apps face au public | Votre application est votre produit ; la licence ne la restreint pas. |
 | Vendre des services autour de Facet : conseil, développement, migration, support, formation | L’Additional Use Grant permet des services à des tiers. |
-| Héberger et exploiter Facet pour un client dans le cadre d’un contrat de services | L’attribution couvre l’hébergement géré dans le cadre d’un contrat. |
+| Héberger et exploiter Facet pour un client dans le cadre d’un contrat de services | Le grant couvre l’hébergement géré dans le cadre d’un contrat. |
 | Vendre des modèles de domaines, des packs de doctypes ou des extensions que vous avez écrits | Votre travail original vous appartient ; la licence couvre le code de Facet, pas le vôtre. |
 
 ## Ce qu’elle bloque

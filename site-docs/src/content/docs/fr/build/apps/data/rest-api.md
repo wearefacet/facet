@@ -520,7 +520,7 @@ seul niveau de crochets porte la clé entière : `filters[name__match]=value`
 
 **Un document créé il y a quelques instants répond `404`.**
 
-Des périmètres de lignes sur le rôle, ou une attribution manquante, cachent
+Des périmètres de lignes sur le rôle, ou un grant manquant, cachent
 la ligne. Un `404` ne divulgue jamais l’existence. Vérifiez ce que
 l’identifiant peut tenter — voir
 [Dimensionner l’UI avec le manifeste](/fr/build/apps/connect/permission-manifest/).

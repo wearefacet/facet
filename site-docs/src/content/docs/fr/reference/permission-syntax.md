@@ -29,7 +29,7 @@ Une ligne porte quatre parties. `action` et `on` sont obligatoires ;
 
 | Partie | Obligatoire | Forme |
 | --- | --- | --- |
-| `action` | oui | `read`, `create`, `update`, `delete`, `*` (toutes les actions), ou une action nommée comme `activate` ou `publish_artifact`. La correspondance est exacte ; seul `*` est un joker. `write` est un alias réservé aux attributions d’app — une attribution d’application le développe en `create` + `update`, et le validateur de rôles le refuse sur une ligne de permission avec le motif « not a role action ». |
+| `action` | oui | `read`, `create`, `update`, `delete`, `*` (toutes les actions), ou une action nommée comme `activate` ou `publish_artifact`. La correspondance est exacte ; seul `*` est un joker. `write` est un alias réservé aux grants d’app — un grant d’application le développe en `create` + `update`, et le validateur de rôles le refuse sur une ligne de permission avec le motif « not a role action ». |
 | `on` | oui | Un chemin séparé par des points : le domaine, puis les segments de doctype. Les noms de domaine sont en minuscules avec des tirets ; les segments de doctype sont en CamelCase. |
 | `scope` | non | Un tableau de chaînes `$<alias>`. Chaque alias nomme un périmètre déclaré sur le doctype feuille. Les alias se combinent en OU. |
 | `except` | non | Un tableau de chemins concrets `domain.Doctype`. Chaque entrée retire son sous-arbre de la ligne. |
@@ -104,7 +104,7 @@ déclaration.
 
 `except` est une arithmétique de chemins, pas un système de refus. Il permet à
 
-une ré-attribution à périmètre sur les mêmes chemins de coexister avec une
+un nouveau grant à périmètre sur les mêmes chemins de coexister avec une
 ligne large.
 
 ## Exemples et effets
