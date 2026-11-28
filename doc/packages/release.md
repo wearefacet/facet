@@ -56,7 +56,15 @@ A version that contains a `-` (for example `0.0.2-beta.1`) is a prerelease. It p
 | Publish | Upgrade npm to `^11`, then `npm stage publish --access public --tag <dist-tag>` |
 | GitHub Release | `gh release create --verify-tag --generate-notes` |
 
-The publish is **staged**: the trusted publisher allows staging, not direct publish. A maintainer approves the version in the npm console (**Staged Packages** tab) and it goes live. Approval does not carry the `--tag`, so re-apply the dist-tag afterwards:
+The publish is **staged**: the trusted publisher allows staging, not direct publish. A maintainer approves the version in the npm console (**Staged Packages** tab) and it goes live.
+
+Approval normally carries the `--tag` given to `npm stage publish`, so `latest` already points at the new version once it goes live. Check before re-applying:
+
+```bash
+npm view @facetapp/cli dist-tags
+```
+
+If `latest` still names the previous version, re-apply the dist-tag:
 
 ```bash
 npm dist-tag add @facetapp/cli@0.2.0 latest
