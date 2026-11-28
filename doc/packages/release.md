@@ -59,7 +59,7 @@ A version that contains a `-` (for example `0.0.2-beta.1`) is a prerelease. It p
 The publish is **staged**: the trusted publisher allows staging, not direct publish. A maintainer approves the version in the npm console (**Staged Packages** tab) and it goes live. Approval does not carry the `--tag`, so re-apply the dist-tag afterwards:
 
 ```bash
-npm dist-tag add @facetapp/cli@0.1.0 latest
+npm dist-tag add @facetapp/cli@0.2.0 latest
 ```
 
 The tarball check allows only `dist/`, `README.md`, and `LICENSE` (npm always adds `package.json`), and requires `dist/index.js` — the entry point.
