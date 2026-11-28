@@ -1,24 +1,21 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
-import type { DataSource } from '$lib/datasource/interface.js';
+import type { FieldDef } from '$lib/doctype/types.js';
 import type { GridColumnSummary } from '$lib/collectionView/types.js';
 
 /**
- * The Σ row's server aggregates.
+ * The Σ row's values, computed client-side over the loaded rows (or over
+ * the selected rows when the grid carries a selection).
  *
- * Each column's summary is one `list()` call carrying `aggregate` (+ `field`
- * for the field aggregates) with the grid's current filters — the backend
- * (`List::Aggregate`) runs the statement over the whole filtered set, not
- * just the loaded page. The calls run in parallel and a failed column
- * aggregate leaves its cell empty instead of failing the row fetch.
+ * The grid no longer calls the backend field aggregates: the Σ answers from
+ * the rows the buffer already holds, so continuous scroll and the merge-by-
+ * id rule (rows never reorder on a fetch) never disagree with it. `count`
+ * counts the scope's rows; the field aggregates walk the numeric values —
+ * plain numbers for `integer` / `duration` / computed `data` cells, the
+ * `{ value, currency }` amounts for `money`, bagged per currency.
  *
- * The HTTP body of a field aggregate deviates from the list shape
- * (`{ data: { value }, meta: { count, more: false } }` — see
- * `doc/backend/collection-view.md` → Field aggregates): `value` is a JSON
- * number for `integer` / `duration` fields and a `{ ticker => amount }` bag
- * of decimal strings for `money` fields. The single cast below normalizes
- * that shape for the grid.
+ * No DOM, no datasource — the Vitest `server` project covers the math.
  */
 
 /** One Σ cell's resolved value. */
@@ -32,54 +29,93 @@ export interface FieldSummary {
 
 export type SummaryKind = Exclude<GridColumnSummary, 'count'>;
 
-/** One column summary fetch. `count` reads the capped filtered total. */
-async function fetchOne<T>(
-	datasource: DataSource<T>,
-	kind: GridColumnSummary,
-	field: string | null,
-	filters: Record<string, unknown> | undefined
-): Promise<FieldSummary> {
-	if (kind === 'count') {
-		const res = await datasource.list({ aggregate: 'count', filters });
-		return { value: res.meta.count, count: res.meta.count };
+/** One row's contribution for a column: a number, a `{ ticker, amount }`
+ *  money pair, or nothing (an empty cell never counts). */
+interface Contribution {
+	amount?: number;
+	ticker?: string;
+}
+
+function contributionOf(row: Record<string, unknown>, key: string): Contribution | null {
+	const v = row[key];
+	if (v == null) return null;
+	if (typeof v === 'number') return Number.isFinite(v) ? { amount: v } : null;
+	if (typeof v === 'object' && 'value' in (v as Record<string, unknown>)) {
+		const amount = Number((v as Record<string, unknown>).value);
+		if (!Number.isFinite(amount)) return null;
+		return { amount, ticker: String((v as Record<string, unknown>).currency ?? 'USD') };
 	}
-	const res = (await datasource.list({
-		aggregate: kind,
-		field: field ?? '',
-		filters
-	})) as unknown as { data: { value: unknown }; meta: { count: number } };
-	return {
-		value: (res.data?.value ?? null) as FieldSummary['value'],
-		count: res.meta?.count ?? 0
-	};
+	return null;
+}
+
+function round1(n: number): number {
+	return Math.round(n * 10) / 10;
 }
 
 /**
- * Fetch every column's summary in parallel. A column whose call rejects
- * (a 422 the gate missed, a dropped request) simply stays out of the map —
- * the Σ cell renders empty. `count` summaries share one call.
+ * One column's Σ over the scope rows. `sum` / `avg` / `min` / `max` reduce
+ * the contributing values; money reduces per currency and renders the bag
+ * as decimal strings (the backend aggregate's shape, so the grid's cell
+ * renderer stays unchanged). An aggregate with no contributing value
+ * answers `{ value: null }` — the empty Σ cell.
  */
-export async function fetchSummaries<T>(
-	datasource: DataSource<T>,
+export function computeSummary(
+	kind: GridColumnSummary,
+	key: string,
+	field: FieldDef | null,
+	rows: ReadonlyArray<Record<string, unknown>>
+): FieldSummary {
+	if (kind === 'count') {
+		return { value: rows.length, count: rows.length };
+	}
+	const contributions: Contribution[] = [];
+	for (const row of rows) {
+		const c = contributionOf(row, key);
+		if (c) contributions.push(c);
+	}
+	if (contributions.length === 0) return { value: null, count: rows.length };
+
+	const isMoney = field?.type === 'money' || contributions.some((c) => c.ticker !== undefined);
+	if (!isMoney) {
+		const amounts = contributions.map((c) => c.amount ?? 0);
+		let value: number;
+		if (kind === 'sum') value = amounts.reduce((a, b) => a + b, 0);
+		else if (kind === 'avg') value = amounts.reduce((a, b) => a + b, 0) / amounts.length;
+		else if (kind === 'min') value = Math.min(...amounts);
+		else value = Math.max(...amounts);
+		return { value: kind === 'avg' ? round1(value) : value, count: contributions.length };
+	}
+
+	// Money — one bag per currency. The faithful sum stays in the data; the
+	// rendered strings carry the same shape the backend aggregate produced.
+	const bags = new Map<string, number[]>();
+	for (const c of contributions) {
+		const ticker = c.ticker ?? 'USD';
+		const list = bags.get(ticker);
+		if (list) list.push(c.amount ?? 0);
+		else bags.set(ticker, [c.amount ?? 0]);
+	}
+	const value: Record<string, string> = {};
+	for (const [ticker, amounts] of bags) {
+		const total = amounts.reduce((a, b) => a + b, 0);
+		value[ticker] = String(kind === 'avg' ? round1(total / amounts.length) : total);
+	}
+	return { value, count: contributions.length };
+}
+
+/**
+ * Every Σ column of the view in one pass — the grid's Σ row reads this map
+ * through the same `summaryText` renderer the server aggregates used.
+ */
+export function computeSummaries(
 	columns: ReadonlyArray<{ key: string; summary?: GridColumnSummary }>,
-	filters: Record<string, unknown> | undefined
-): Promise<Map<string, FieldSummary>> {
+	fieldOf: (key: string) => FieldDef | null,
+	rows: ReadonlyArray<Record<string, unknown>>
+): Map<string, FieldSummary> {
 	const out = new Map<string, FieldSummary>();
-	let sharedCount: Promise<FieldSummary> | null = null;
-	await Promise.all(
-		columns.map(async (col) => {
-			if (!col.summary) return;
-			try {
-				if (col.summary === 'count') {
-					sharedCount ??= fetchOne(datasource, 'count', null, filters);
-					out.set(col.key, await sharedCount);
-				} else {
-					out.set(col.key, await fetchOne(datasource, col.summary, col.key, filters));
-				}
-			} catch {
-				// The cell stays empty — one bad aggregate never blanks the row.
-			}
-		})
-	);
+	for (const col of columns) {
+		if (!col.summary) continue;
+		out.set(col.key, computeSummary(col.summary, col.key, fieldOf(col.key), rows));
+	}
 	return out;
 }

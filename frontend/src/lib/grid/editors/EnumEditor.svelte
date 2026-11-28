@@ -10,6 +10,12 @@
 	stored value (open + Enter never wipes); the chip's ✕ is the clear.
 	Tab picks and moves right, Escape cancels. Options reuse the cell's chip
 	rendering: declared colour as tint + dot, label in the theme ink.
+
+	The listbox portals to the document body (`portalFloater`) — a bottom-row
+	cell must never clip the list against the grid's scroll box, and the
+	portal places it above the cell when the space below is short. The input
+	keeps the focus and the keyboard; the list is the pointer target and the
+	`aria-activedescendant` payload.
 -->
 
 <script lang="ts">
@@ -17,7 +23,7 @@
 	import { coerceScalar } from '../coerce.js';
 	import { humanize } from '$lib/doctype/types.js';
 	import * as m from '$lib/paraglide/messages';
-	import { placeFloater } from '../floatPlacement.js';
+	import { portalFloater } from '../floatPlacement.js';
 
 	let { field, value, seed = null, label, ondraft, oncommit, oncancel }: CellEditorProps = $props();
 
@@ -180,7 +186,7 @@
 	}}
 	onkeydown={handleKeydown}
 />
-<ul class="enum-list" id="grid-enum-listbox" role="listbox" use:placeFloater>
+<ul class="enum-list" id="grid-enum-listbox" role="listbox" use:portalFloater={{}}>
 	{#each options as entry, i (entry.key)}
 		<li role="presentation">
 			<button
@@ -274,10 +280,6 @@
 	}
 
 	.enum-list {
-		position: absolute;
-		top: calc(100% + 2px);
-		left: -2px;
-		right: auto;
 		min-width: 200px;
 		max-height: 220px;
 		overflow-y: auto;
@@ -288,20 +290,6 @@
 		border: 1px solid var(--border);
 		border-radius: var(--r-sm, 6px);
 		box-shadow: 0 8px 24px rgba(16, 24, 40, 0.25);
-		z-index: 40;
-	}
-
-	/* The flip classes come from the placeFloater action at runtime — they
-	   never appear in this template, so the selectors target them through
-	   `:global` (a plain class selector would be pruned as unused). */
-	.enum-list:global(.open-up) {
-		top: auto;
-		bottom: calc(100% + 2px);
-	}
-
-	.enum-list:global(.open-right) {
-		left: auto;
-		right: -2px;
 	}
 
 	.enum-opt {

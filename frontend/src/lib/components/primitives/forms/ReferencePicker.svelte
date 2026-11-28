@@ -7,6 +7,7 @@
 	import DoctypeIcon from '../data/DoctypeIcon.svelte';
 	import Field from './Field.svelte';
 	import { splitQualifiedDoctype, splitQualifiedRef } from '$lib/datasource/qualifiedRef.js';
+	import { portalFloater } from '$lib/grid/floatPlacement.js';
 	/**
 	 * ReferencePicker — two-part composite control for selecting a referenced document.
 	 *
@@ -35,6 +36,7 @@
 		recordMeta,
 		onpick,
 		hideType = false,
+		portalMenus = false,
 		...rest
 	}: {
 		label?: string;
@@ -85,6 +87,15 @@
 		 * where the prefix would eat the width the search input needs.
 		 */
 		hideType?: boolean;
+		/**
+		 * Portal the record menu to the document body with a one-shot
+		 * viewport placement (`grid/floatPlacement.ts`). For embedding
+		 * surfaces that scroll — the grid's cell editors — where the
+		 * natural in-flow menu clips against the scroll container and a
+		 * bottom-row cell never shows the list. Default false: the menus
+		 * stay in-flow everywhere else.
+		 */
+		portalMenus?: boolean;
 	} = $props();
 
 	const mode = $derived(doctype ? 'forced' : doctypes?.length ? 'constrained' : 'open');
@@ -440,12 +451,37 @@
 		active = (active + d + results.length) % results.length;
 	}
 
-	// ── Outside click — uses composedPath to survive DOM mutation ────────────
+	// ── Outside click — uses composedPath to survive DOM mutation ───────
 	let rootEl: HTMLElement | null = null;
+	/** The portalled record menu (a `portalMenus` mount) — its clicks are
+	 *  outside this element's subtree, so the close check must include it. */
+	let recMenuEl: HTMLElement | null = null;
 	function onDocClick(e: MouseEvent): void {
 		if (!(typeOpen || recOpen)) return;
-		if (!rootEl || e.composedPath().includes(rootEl)) return;
+		const path = e.composedPath();
+		if (rootEl && path.includes(rootEl)) return;
+		if (recMenuEl && path.includes(recMenuEl)) return;
 		closeMenus();
+	}
+
+	/** The record menu's action — the portal when `portalMenus` is set, a
+	 *  no-op otherwise (the in-flow menu keeps its natural CSS). Re-runs the
+	 *  placement when the menu opens (the class toggle) — the portal reads
+	 *  `recOpen` through the action's update param. */
+	function recMenuAction(node: HTMLElement, open: boolean) {
+		if (!portalMenus) {
+			return {
+				update() {},
+				destroy() {}
+			};
+		}
+		const portalled = portalFloater(node, { anchor: rootEl, active: open });
+		return {
+			update(nextOpen: boolean) {
+				portalled.update({ anchor: rootEl, active: nextOpen });
+			},
+			destroy: portalled.destroy
+		};
 	}
 </script>
 
@@ -668,13 +704,15 @@
 				</div>
 			</div>
 
-			<!-- ── Record dropdown ──────────────────────────────────────────────── -->
+			<!-- ── Record dropdown ──────────────────────────────────────────── -->
 			<div
 				id={listboxRecId}
 				class="ref-menu ref-menu-rec"
 				class:ref-menu-show={recOpen}
 				role="listbox"
 				aria-label={m.doc_ref_results_aria()}
+				bind:this={recMenuEl}
+				use:recMenuAction={recOpen}
 			>
 				<div class="ref-mhead">
 					{typeLabel || m.doc_ref_records()}

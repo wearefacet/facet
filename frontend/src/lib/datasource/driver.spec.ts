@@ -189,27 +189,26 @@ describe('MockDataDriver', () => {
 		expect(driver.docs).toBeInstanceOf(Map);
 	});
 
-	// ── Capped count / `more` contract ───────────────────────────────────
-	// Mirrors the backend `Helpers.capped_count`: the count is bounded to the
-	// CAP (1000) rows starting from the request's offset. `count` is the
-	// inclusive upper bound of what's known to exist beyond that offset
-	// (`offset + min(rawCount, CAP)`), and `more` is true only when the cap
-	// was hit — signaling "at least this many, possibly more", NEVER "there
-	// is a next page". Next-page presence is derived from
+	// ── Capped count / `more` contract ───────────────────────────────
+	// Mirrors the document list route's wire contract: `meta.count` counts
+	// the matching rows from the request's offset, capped at the 1000-row
+	// CAP (`more` marks the cap). It is never an absolute total — page 2 of
+	// a 48-row set at 25/page answers 23, and the caller adds its own
+	// offset to derive "26–48 of 48". Next-page presence is derived from
 	// `data.length === itemsPerPage`.
 	describe('capped count / more flag (matches backend Helpers.capped_count)', () => {
-		it('under the cap: count is exact, more is false (page 1)', async () => {
+		it('under the cap: the count is the rows from the offset (page 1)', async () => {
 			const driver = new MockDataDriver();
 			const ds = driver.domain('hr').doctype('Employee');
 			for (let i = 0; i < 5; i++) await ds.create({ name: `E${i}` });
 
 			const list = await ds.list({ items: 10 });
 			expect(list.data).toHaveLength(5);
-			expect(list.meta.count).toBe(5); // offset 0 + min(5, 1000)
+			expect(list.meta.count).toBe(5); // min(5 from offset 0, 1000)
 			expect(list.meta.more).toBe(false);
 		});
 
-		it('under the cap on a later page: count carries the offset', async () => {
+		it('under the cap on a later page: the count is offset-relative', async () => {
 			const driver = new MockDataDriver();
 			const ds = driver.domain('hr').doctype('Employee');
 			for (let i = 0; i < 8; i++) await ds.create({ name: `E${i}` });
@@ -217,11 +216,11 @@ describe('MockDataDriver', () => {
 			// Page 2 of 5 items → offset 5, 3 rows remain (≤ CAP).
 			const list = await ds.list({ page: 2, items: 5 });
 			expect(list.data).toHaveLength(3);
-			expect(list.meta.count).toBe(8); // offset 5 + min(3, 1000)
+			expect(list.meta.count).toBe(3); // the rows from offset 5, no offset added
 			expect(list.meta.more).toBe(false);
 		});
 
-		it('over the cap: count is clamped to offset + CAP, more is true', async () => {
+		it('over the cap: the count clamps to the CAP, more is true', async () => {
 			const driver = new MockDataDriver();
 			const ds = driver.domain('hr').doctype('Employee');
 			for (let i = 0; i < 1500; i++) await ds.create({ name: `E${i}` });
@@ -229,7 +228,7 @@ describe('MockDataDriver', () => {
 			// Page 5 of 10 → offset 40, ≥1000 rows remain → cap hit.
 			const list = await ds.list({ page: 5, items: 10 });
 			expect(list.data).toHaveLength(10); // page slice still returned
-			expect(list.meta.count).toBe(1040); // offset 40 + 1000
+			expect(list.meta.count).toBe(1000); // the cap, never offset + cap
 			expect(list.meta.more).toBe(true);
 		});
 
@@ -245,7 +244,7 @@ describe('MockDataDriver', () => {
 
 			const history = await ref.history({ items: 2 });
 			expect(history.data).toHaveLength(2); // newest-first page slice
-			expect(history.meta.count).toBe(4); // offset 0 + min(4, 1000)
+			expect(history.meta.count).toBe(4); // min(4 from offset 0, 1000)
 			expect(history.meta.more).toBe(false);
 		});
 	});
@@ -286,8 +285,8 @@ describe('MockDataDriver', () => {
 			const ds = driver.domain('hr').doctype('Employee');
 			for (let i = 0; i < 7; i++) await ds.create({ name: `E${i}` });
 
-			// page=2, items=2 would yield count=4 in normal mode because of the
-			// offset — count mode ignores pagination entirely.
+			// page=2, items=2 would yield count=2 in normal mode (the rows from
+			// offset 2) — count mode ignores pagination entirely.
 			const result = await ds.list({ aggregate: 'count', page: 2, items: 2 });
 			expect(result.meta.count).toBe(7);
 			expect(result.meta.more).toBe(false);

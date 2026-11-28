@@ -107,17 +107,14 @@
 		return new MockDataSource<Invoice>('acme', 'Invoice', many);
 	}
 
-	// ── Bounded count footer (B-297) ─────────────────────────────────
-	// A paged list answers an offset-relative `meta.count`; with `more` set
-	// it is only a lower bound, never a total. The stub mimics the backend:
-	// the page call reports 6 with `more: true`, and the `aggregate: count`
-	// call reports the capped 1000 with `more: true` too. The footer must
-	// render the open-range form, never an exact-looking bound.
+	// ── Bounded count footer (B-297) ─────────────────────────
+	// A paged list answers an offset-relative `meta.count`: the matching
+	// rows from the page offset, capped at 1000 — and the count is exactly
+	// 1000 when `more` is set (the wire contract). The footer derives the
+	// absolute total (offset + count) and renders the open-range form when
+	// the cap holds, never an exact-looking bound.
 	const boundedDs = {
-		async list(params?: { page?: number; items?: number; aggregate?: 'count' }) {
-			if (params?.aggregate === 'count') {
-				return { data: [], meta: { count: 1000, more: true } };
-			}
+		async list(params?: { page?: number; items?: number }) {
 			const items = params?.items ?? 25;
 			const offset = ((params?.page ?? 1) - 1) * items;
 			const slice = sampleData.slice(offset, offset + items);
@@ -126,7 +123,7 @@
 					data: d,
 					meta: { id: d.id, created_at: '', updated_at: '' }
 				})),
-				meta: { count: 6, more: true }
+				meta: { count: 1000, more: true }
 			};
 		}
 	} as unknown as DataSource<Invoice>;
@@ -467,14 +464,36 @@
 />
 
 <Story
+	name="SecondPageRange"
+	args={{
+		columns: moneyColumns,
+		datasource: buildPagedDs(25)
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// 48 rows at the 25 seed → page 2 carries the tail. The offset-
+		// relative count (23 rows from offset 25) must read as the absolute
+		// range "26–48 of 48" with a working pager — the old reading showed
+		// the page-relative count as a bogus "26–23 of 23" and hid the pager.
+		await waitFor(() => expect(canvas.getByText((c) => c.startsWith('1–25 of 48'))).toBeVisible());
+		await userEvent.click(canvas.getByRole('button', { name: 'Next page' }));
+		await waitFor(() => expect(canvas.getByText((c) => c.startsWith('26–48 of 48'))).toBeVisible());
+		await waitFor(() => expect(canvasElement.querySelectorAll('tbody tr').length).toBe(23));
+		// And back to the first page.
+		await userEvent.click(canvas.getByRole('button', { name: 'Previous page' }));
+		await waitFor(() => expect(canvas.getByText((c) => c.startsWith('1–25 of 48'))).toBeVisible());
+	}}
+/>
+
+<Story
 	name="BoundedCountFooter"
 	args={{ columns: moneyColumns, datasource: boundedDs }}
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
-		// The page-relative count (6, more) refines to the capped aggregate
-		// (1000, more): the footer renders the open range with a `+`, never
-		// the page-relative bound as an exact total. The range end follows
-		// the page size (25), not the stub's 5 seeded rows.
+		// The capped page count (1000, more) keeps the derived total at the
+		// cap: the footer renders the open range with a `+`, never the
+		// offset-relative count as an exact total. The range end follows the
+		// page size (25), not the stub's 5 seeded rows.
 		await waitFor(() =>
 			expect(canvas.getByText((c) => c.startsWith('1–25 of 1,000+'))).toBeVisible()
 		);

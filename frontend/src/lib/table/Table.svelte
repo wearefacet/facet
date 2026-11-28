@@ -375,19 +375,22 @@
 						...item.data
 					}) as T
 			);
-			// `meta.count` is offset-relative: with `more` set it is only a lower
-			// bound, never a total. Mark the footer open at once, then fetch the
-			// real filtered total with `aggregate: 'count'` (capped at 1000).
-			// Without `more` the page-relative count is already exact.
-			total = result.meta.count;
+			// `meta.count` is offset-relative by wire contract: the matching
+			// rows from this page's offset, capped at 1000 (`more` marks the
+			// cap, and the count is exactly 1000 then). The absolute filtered
+			// total is the rows before this page plus that remainder — page 2
+			// of 41 at 25/page reads 16 and derives 41, so the footer shows
+			// "26–41 of 41" with a working pager. With `more` set the derived
+			// total is a floor; the footer renders it as an open range.
+			total = (page - 1) * rowsPerPage + result.meta.count;
 			more = result.meta.more;
-			if (result.meta.more) {
-				const counted = await datasource.list({
-					aggregate: 'count',
-					filters: buildFilters()
-				});
-				total = counted.meta.count;
-				more = counted.meta.more;
+			// A dataset that shrank under the pager can leave `page` past the
+			// end (a refetch on the old page answers a short count). Clamp to
+			// the last page and refetch it — the effect re-runs on the write.
+			const pages = Math.max(1, Math.ceil(total / rowsPerPage));
+			if (page > pages) {
+				page = pages;
+				return;
 			}
 		} catch (e) {
 			error = errorMessage(e, m.table_load_failed());
@@ -760,7 +763,7 @@
 				</select>
 			</label>
 
-			{#if totalPages > 1}
+			{#if totalPages > 1 || page > 1}
 				<Pagination current={page} total={totalPages} onchange={(p) => (page = p)} />
 			{/if}
 		</div>

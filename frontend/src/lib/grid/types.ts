@@ -67,16 +67,26 @@ export interface GridProps<T> {
 	onSelectAll?: () => void;
 	/** Function that returns a stable unique key for a row item. */
 	rowKey: (item: T) => string;
-	/** Number of items per page. Defaults to 25. */
+	/** Fetch-block size for the continuous scroll — the grid loads the rows
+	 *  in blocks of this many items and appends as the user scrolls.
+	 *  Defaults to 25. (The table surface keeps it as the page size.) */
 	pageSize?: number;
 	/** Open the row's peek drawer — row click, Enter, or Space. */
 	onRowClick?: (item: T) => void;
-	/** The ghost new-row line under the rows (`config.grid.allow_create`).
-	 *  The component ANDs it with the viewer's `create` grant; a denied
-	 *  create (403) locks the line off for the session. */
+	/** The create affordance: a sticky "+ New row" bar under the header
+	 *  (`config.grid.allow_create`, AND-ed with the viewer's `create`
+	 *  grant). Activating it stages a draft row at the top of the buffer;
+	 *  a denied create (403) locks the bar off for the session. */
 	allowCreate?: boolean;
 	/** Click handler forwarded to reference capsules (peek navigation). */
 	onReferenceClick?: ReferenceClickHandler;
 	/** Snippet receiving the toolbar state (the view-export controls). */
 	toolbarActions?: Snippet<[ToolbarActionsArgs<T>]>;
+	/**
+	 * Wire the collection WebSocket: a loaded row's remote update patches it
+	 * in place, a remote delete removes it, and rows created elsewhere raise
+	 * the "N new rows · Refresh" chip instead of inserting. Default true;
+	 * the stories pass false to keep the fixture offline.
+	 */
+	live?: boolean;
 }

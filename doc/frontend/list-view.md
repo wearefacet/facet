@@ -70,6 +70,14 @@ emits `field__op` keys; the free-text search rides the bare `search` key in
 the same map. The footer shows the range and, when the count is a lower
 bound, an open range. The rows-per-page selector offers 10, 25, 100, 250.
 
+The footer's total is derived client-side: the wire's `meta.count` counts
+the matching rows from the page's offset (capped at 1000, `more` marks the
+cap), so the absolute total is the rows before the page plus that remainder
+— page 2 of 41 at 25/page reads 16 and shows "26–41 of 41" with a working
+pager. A refetch whose page landed past a shrunken result clamps the page
+to the last page and re-fetches, and the pager renders whenever the user is
+past page 1.
+
 ## Persisted manual state
 
 The manual state of a listing survives navigation. The user sorts a column,

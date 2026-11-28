@@ -5,27 +5,34 @@
 	The grid listing surface (`surface: grid`) — the listing as a spreadsheet.
 
 	One row per document, one column per field, no free cells. The component
-	mirrors the `Table`'s data machinery (toolbar, capped count, pagination,
-	schema-aware cells) and adds the spreadsheet layer: an active cell with a
-	shift-extendable range, keyboard navigation, TSV copy, sticky frozen
-	columns, and the Σ row of server aggregates.
+	mirrors the `Table`'s data machinery (toolbar, capped count, schema-aware
+	cells) and adds the spreadsheet layer: an active cell with a shift-
+	extendable range, keyboard navigation, TSV copy, sticky frozen columns,
+	and the Σ row of client-side aggregates.
 
-	Editing (the editors phase): a writable column over a writable field,
-	under the viewer's `update` grant, opens the per-type cell editor —
-	Enter / F2 / double-click on the value, a typed char replaces it. Booleans
-	flip in place with no edit mode. Writes go through the per-row write
-	queue (one PATCH per row, cap 4) with a session undo stack (⌘Z). A
-	rejected cell keeps the typed text under a local error state — Esc
-	reverts; a 403 reverts, toasts, and locks the row read-only for the
-	session. A refetch re-applies in-flight cell values and leaves the open
-	editor open.
+	The buffer behaves like a spreadsheet page, not a query result. It loads
+	in blocks behind a continuous scroll and merges everything by id: the
+	visible order is local (R1) — it rebuilds only on an explicit request
+	(a sort, a filter, a manual refresh) — so a create or an edit never
+	reorders or removes a row on screen (R2–R4). A row created here lands at
+	the top, under the sticky "+ New row" bar; a row updated elsewhere is
+	patched in place; rows created by other actors raise a refresh chip
+	instead of inserting.
+
+	Editing: a writable column over a writable field, under the viewer's
+	`update` grant, opens the per-type cell editor — Enter / F2 / double-click
+	on the value, a typed char replaces it. Booleans flip in place with no
+	edit mode. Writes go through the per-row write queue (one PATCH per row,
+	cap 4) with a session undo stack (⌘Z). A rejected cell keeps the typed
+	text under a local error state — Esc reverts; a 403 reverts, toasts, and
+	locks the row read-only for the session. An open editor commits and
+	closes when the grid scrolls or the window resizes.
 -->
 
 <script lang="ts" generics="T">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import * as m from '$lib/paraglide/messages';
 	import { Checkbox } from 'bits-ui';
-	import Pagination from '$lib/components/primitives/navigation/Pagination.svelte';
 	import Capsule from '$lib/components/primitives/data/Capsule.svelte';
 	import FieldValue from '$lib/components/primitives/data/FieldValue.svelte';
 	import TableToolbar from '$lib/table/TableToolbar.svelte';
@@ -40,14 +47,22 @@
 	import { displayTimezone } from '$lib/settings.svelte';
 	import { DataSourceError } from '$lib/datasource/types.js';
 	import type { DocumentResponse } from '$lib/datasource/types.js';
-	import { createSelection } from './selection.svelte.js';
+	import { isCollectionEvent } from '$lib/listSocket.svelte.js';
+	import {
+		ensureWebSocketConnected,
+		onWebSocketReconnect,
+		subscribeToDocument,
+		type WsDocumentEvent
+	} from '$lib/websocket.svelte.js';
+	import { createSelection, type CellRange } from './selection.svelte.js';
 	import { cellCopyText, parseTSV, serializeTSV } from './clipboard.js';
-	import { fetchSummaries, type FieldSummary } from './summary.js';
+	import { computeSummaries, type FieldSummary } from './summary.js';
 	import { createWriteQueue } from './writeQueue.js';
 	import { valueEquals, coercePaste } from './coerce.js';
 	import { WRITABLE_FIELD_TYPES } from './fieldTypes.js';
 	import { missingRequired, newRowBody, newRowDefaults, draftDirty } from './newRow.js';
 	import { placeFloater } from './floatPlacement.js';
+	import { rowMatchesFilters } from './filterMatch.js';
 	import { renderValidationError } from '$lib/datasource/validationMessages.js';
 	import CellEditor from './editors/CellEditor.svelte';
 	import type { CommitMove } from './editors/types.js';
@@ -72,7 +87,8 @@
 		onRowClick = undefined,
 		onReferenceClick = undefined,
 		toolbarActions = undefined,
-		allowCreate = false
+		allowCreate = false,
+		live = true
 	}: GridProps<T> = $props();
 
 	// ── Layout math — sticky frozen columns ──────────────────────────────
@@ -84,6 +100,17 @@
 	const CHECKBOX_WIDTH = 40;
 	/** Row height — one density, no config (the design's 40px). */
 	const ROW_HEIGHT = 40;
+	/** Sticky stack heights: the header row and the create bar. */
+	const HEADER_HEIGHT = 38;
+	const BAR_HEIGHT = 36;
+	/** The Σ row's height — the bottom pad a row must clear to be visible. */
+	const FOOT_HEIGHT = 42;
+	/** Rows rendered above and below the viewport slice. */
+	const OVERSCAN = 8;
+	/** The created row's highlight window (R3 — "highlight it briefly"). */
+	const CREATED_FLASH_MS = 1600;
+	/** Scroll position past which the back-to-top affordance shows. */
+	const BACK_TOP_THRESHOLD = 240;
 
 	/** Parse a column's px width; a non-px width renders at the default and
 	 *  never freezes (the sticky offsets need concrete pixels). */
@@ -120,99 +147,228 @@
 		].join(' ')
 	);
 
-	// ── Internal state managed by the DataSource ─────────────────────────
+	// ── The row buffer — the R1/R2 order rule ────────────────────────────
+	//
+	// `rows` is the ordered, id-deduplicated buffer the grid renders. The
+	// server order applies only when the buffer is (re)built: on mount, on a
+	// sort or filter change, on a manual refresh. Every later arrival — the
+	// next block, a WebSocket frame, this session's own creates — merges by
+	// id: a known id updates in place (the row keeps its position), an id
+	// arriving again is skipped, a server-deleted id is removed.
 
-	let items: T[] = $state([]);
-	let total: number | undefined = $state(undefined);
-	/** True while the count is a capped lower bound — the footer renders it
-	 *  as an open range, never as an exact total. */
-	let more = $state(false);
-	let page: number = $state(1);
-	// svelte-ignore state_referenced_locally — seed-only: the footer selector
-	// owns the page size afterwards; the prop is the starting point, not a
-	// live sync. (The Table's pattern.)
-	let rowsPerPage: number = $state(pageSize);
-	let loading = $state(false);
-	let error: string | undefined = $state(undefined);
+	let rows: T[] = $state([]);
 	// svelte-ignore state_referenced_locally — seed-only: the toolbar owns
 	// the map afterwards; the prop is the starting point, not a live sync.
 	let activeFilters: Record<string, unknown> = $state(filters);
-	/** Σ-row values per column key, from the field-aggregate calls. */
-	let summaries = $state<Map<string, FieldSummary>>(new Map());
+	/** Server rows consumed so far — independent of `rows.length`, which the
+	 *  local inserts (created rows at the top) shift. Always a multiple of
+	 *  the block size until the short final block. */
+	let serverOffset = 0;
+	/** The filtered total from the first block (offset 0) — capped at 1000
+	 *  (`totalCapped` marks the cap; the footer renders an open range). */
+	let totalRows: number | undefined = $state(undefined);
+	let totalCapped = $state(false);
+	/** True when the tail block landed — the sentinel stops asking. */
+	let allLoaded = $state(false);
+	let loading = $state(false);
+	let loadingMore = $state(false);
+	let error: string | undefined = $state(undefined);
 
-	const summaryColumns = $derived(columns.filter((c) => c.summary));
+	const rowIndex = $derived.by(() => {
+		const map = new Map<string, number>();
+		rows.forEach((row, i) => map.set(rowKey(row), i));
+		return map;
+	});
 
-	/** Fetch the current page — the Table's loader, flattened rows included. */
-	async function loadData() {
-		// Read every effect-tracked signal synchronously: the Σ columns ride
-		// the same refetch as the rows.
-		void summaryColumns;
+	/** Fold one list item onto the row shape — the Table's flatten. */
+	function flattenListItem(item: {
+		data: T;
+		meta: { id: string; created_at: string; updated_at: string };
+	}): T {
+		return {
+			id: item.meta.id,
+			created_at: item.meta.created_at,
+			updated_at: item.meta.updated_at,
+			...item.data
+		} as T;
+	}
+
+	/** Fold one document response onto the row shape (the WS patch path). */
+	function flattenDocument(saved: DocumentResponse<T>): T {
+		return {
+			id: saved.meta.id,
+			created_at: saved.meta.created_at,
+			updated_at: saved.meta.updated_at,
+			...saved.data
+		} as T;
+	}
+
+	/** A rebuild clears the buffer and scrolls to the top (R1). */
+	async function rebuild(): Promise<void> {
 		loading = true;
 		error = undefined;
+		loadingMore = false;
+		allLoaded = false;
+		staleCount = 0;
+		staleSinceRefresh = false;
+		filteredIds = new Set();
 		try {
-			const result = await datasource.list({
-				page,
-				items: rowsPerPage,
+			// The datasource identity is deliberately untracked: the host
+			// re-wraps it on every collection WebSocket frame (the pager
+			// surfaces' refresh seam), and a rebuild here would re-sort the
+			// buffer — the reorder this surface forbids. The grid takes the
+			// frames itself through its own subscription.
+			const result = await untrack(() => datasource).list({
+				page: 1,
+				items: pageSize,
 				sort: buildSortParam(),
 				filters: buildFilters()
 			});
-			// The backend wraps each item in { data, meta } — flatten the user
-			// content + the document id AND the system timestamps into the row,
-			// exactly like the Table does.
-			items = result.data.map(
-				(item) =>
-					({
-						id: item.meta.id,
-						created_at: item.meta.created_at,
-						updated_at: item.meta.updated_at,
-						...item.data
-					}) as T
-			);
-			total = result.meta.count;
-			more = result.meta.more;
-			if (result.meta.more) {
-				const counted = await datasource.list({
-					aggregate: 'count',
-					filters: buildFilters()
-				});
-				total = counted.meta.count;
-				more = counted.meta.more;
-			}
-			// A refetch that shrank the data pulls the selection back in bounds
-			// (the ghost row counts as a bound when the new-row line is on).
-			selection.clampTo(canCreateRow ? items.length : items.length - 1, columns.length - 1);
-			// The re-query never clobbers a cell in flight or under a local
-			// error: the pending values re-apply on top of the refreshed rows,
-			// and the open editor stays open (its draft is its own).
-			if (pending.size > 0) {
-				const reapply = new Map<string, Map<string, CellPending>>();
-				for (const [rowId, inner] of pending) reapply.set(rowId, new Map(inner));
-				items = items.map((row) => {
-					const rowId = rowKey(row);
-					const inner = reapply.get(rowId);
-					if (!inner) return row;
-					const next = { ...(row as Record<string, unknown>) };
-					for (const [key, entry] of inner) next[key] = entry.value;
-					return next as T;
-				});
-			}
-			// The Σ row answers per column with the same filters — a failed
-			// column aggregate leaves its cell empty (fetchSummaries drops it).
-			if (summaryColumns.length > 0) {
-				summaries = await fetchSummaries(datasource, summaryColumns, buildFilters());
-			} else {
-				summaries = new Map();
-			}
+			const block = result.data.map(flattenListItem);
+			rows = block;
+			serverOffset = block.length;
+			totalRows = result.meta.count;
+			totalCapped = result.meta.more;
+			allLoaded = !result.meta.more && block.length >= result.meta.count;
+			// A rebuild never clobbers a cell in flight or under a local
+			// error: the pending values re-apply on top of the refreshed
+			// rows, and the open editor stays open (its draft is its own).
+			reapplyPending();
+			scrollTop = 0;
+			if (scrollEl) scrollEl.scrollTop = 0;
 		} catch (e) {
 			error = errorMessage(e, m.table_load_failed());
-			items = [];
-			total = 0;
-			more = false;
-			summaries = new Map();
+			rows = [];
+			serverOffset = 0;
+			totalRows = 0;
+			totalCapped = false;
+			allLoaded = true;
 		} finally {
 			loading = false;
 		}
 	}
+
+	/** Fetch the block after the consumed offset and merge it by id (R2). */
+	async function loadNextBlock(): Promise<void> {
+		if (loadingMore || allLoaded || loading) return;
+		loadingMore = true;
+		try {
+			const result = await untrack(() => datasource).list({
+				page: Math.floor(serverOffset / pageSize) + 1,
+				items: pageSize,
+				sort: buildSortParam(),
+				filters: buildFilters()
+			});
+			const block = result.data.map(flattenListItem);
+			const seen = new Set(rows.map((row) => rowKey(row)));
+			const fresh = block.filter((row) => !seen.has(rowKey(row)));
+			rows = [...rows, ...fresh];
+			serverOffset += block.length;
+			// The tail: an uncapped count is offset-relative — the rows still
+			// matching from this block's start. A block that consumed it all
+			// (or came back short) ends the scroll.
+			if (!result.meta.more && result.meta.count <= block.length) allLoaded = true;
+		} catch (e) {
+			error = errorMessage(e, m.table_load_failed());
+		} finally {
+			loadingMore = false;
+		}
+	}
+
+	// Reload on mount and whenever the sort or the filters change — the
+	// R1 rebuild triggers. The builders read both signals synchronously, so
+	// the effect tracks them without bare reference reads.
+	$effect(() => {
+		buildSortParam();
+		buildFilters();
+		void rebuild();
+	});
+
+	// ── The create affordance's grant chain (`allow_create`) ───────────
+
+	/** The qualified doctype id the `create` grant reads. */
+	const qualifiedName = $derived(doctype ? `${doctype.domain}.${doctype.doctype}` : '');
+
+	/** A 403 on a create locks the bar off for the session — the row-403
+	 *  contract (revert, toast, lock). */
+	let createLocked = $state(false);
+
+	/** The create bar's grant chain: the view opts in, the schema is
+	 *  loaded, the viewer holds the flat `create` grant, and no 403 locked
+	 *  it off. The scroll layout below reads it for the sticky stack. */
+	const canCreateRow = $derived(
+		allowCreate && doctype !== undefined && !createLocked && can(qualifiedName, 'create')
+	);
+
+	/** The draft row is staged — it renders above the buffer, under the
+	 *  bar, until the create lands or Esc drops it. */
+	let draftActive = $state(false);
+
+	// ── Continuous scroll — the sentinel and the window slice ────────────
+
+	let scrollEl: HTMLElement | null = $state(null);
+	let viewportH = $state(0);
+	let scrollTop = $state(0);
+	let sentinelEl = $state<HTMLElement | null>(null);
+
+	/** Flow height above the buffer: the sticky header, the create bar, and
+	 *  the draft row when it is staged — row r's flow offset is this plus
+	 *  r × ROW_HEIGHT. */
+	const flowTop = $derived(
+		HEADER_HEIGHT + (canCreateRow ? BAR_HEIGHT : 0) + (draftActive ? ROW_HEIGHT : 0)
+	);
+
+	const startIdx = $derived.by(() => {
+		const first = Math.floor((scrollTop - flowTop) / ROW_HEIGHT) - OVERSCAN;
+		return Math.max(0, Math.min(rows.length, first));
+	});
+
+	const endIdx = $derived.by(() => {
+		const last = Math.ceil((scrollTop + viewportH - flowTop) / ROW_HEIGHT) + OVERSCAN;
+		return Math.max(startIdx, Math.min(rows.length, last));
+	});
+
+	const showBackTop = $derived(scrollTop > BACK_TOP_THRESHOLD);
+
+	function handleScroll(): void {
+		const el = scrollEl;
+		if (!el) return;
+		scrollTop = el.scrollTop;
+		// Decision 3 — an open editor commits and closes on grid scroll (its
+		// portalled panels are placed in viewport coordinates; a detached
+		// panel would lie about its anchor).
+		if (editing) editorApi?.commitFromOutside();
+	}
+
+	/** Keep one buffer row inside the sticky stack's visible band. */
+	function ensureRowVisible(r: number): void {
+		const el = scrollEl;
+		if (!el || r < 0) return;
+		const top = flowTop + r * ROW_HEIGHT;
+		const foot = summaryColumns.length > 0 && rows.length > 0 ? FOOT_HEIGHT : 0;
+		if (top - flowTop < el.scrollTop) {
+			el.scrollTop = Math.max(0, top - flowTop);
+		} else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight - foot) {
+			el.scrollTop = top + ROW_HEIGHT - el.clientHeight + foot;
+		}
+	}
+
+	function backToTop(): void {
+		if (scrollEl) scrollEl.scrollTo({ top: 0, behavior: 'smooth' });
+	}
+
+	// The sentinel asks for the next block before the user reaches the end.
+	$effect(() => {
+		if (!sentinelEl || !scrollEl || allLoaded || loading || error) return;
+		const io = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((entry) => entry.isIntersecting)) void loadNextBlock();
+			},
+			{ root: scrollEl, rootMargin: '480px 0px' }
+		);
+		io.observe(sentinelEl);
+		return () => io.disconnect();
+	});
 
 	function isEmpty(v: unknown): boolean {
 		return v === '' || v == null || (typeof v === 'number' && Number.isNaN(v));
@@ -231,18 +387,8 @@
 		return sort ? [`${sort.desc ? '-' : ''}${sort.key}`] : undefined;
 	}
 
-	// Reload whenever datasource, page, page size, sort, or filters change.
-	// Also reload on mount (Svelte 5 $effect runs after first mount). All
-	// five signals are read synchronously inside `loadData()` (call args and
-	// the sort/filter builders run before the first await), so the effect
-	// tracks them without bare reference reads.
-	$effect(() => {
-		loadData();
-	});
-
 	function handleFilterChange(next: Record<string, unknown>) {
 		activeFilters = next;
-		page = 1; // filter change → restart at first page
 		onFilterChange?.(next);
 	}
 
@@ -251,53 +397,152 @@
 		onSort(key);
 	}
 
-	// ── Pagination helpers ───────────────────────────────────────────────
+	// ── Live rows — the collection WebSocket (R2's remote side) ──────────
 
-	const totalPages = $derived(total != null ? Math.max(1, Math.ceil(total / rowsPerPage)) : 0);
+	/** Rows created elsewhere since the last rebuild — the refresh chip. */
+	let staleCount = $state(0);
+	/** A socket drop or reconnect — the buffer may have missed frames. */
+	let staleSinceRefresh = $state(false);
+	let wsTimer: ReturnType<typeof setTimeout> | null = null;
+	const wsRefreshIds = new Set<string>();
 
-	const fmtNum = (n: number): string => n.toLocaleString();
+	$effect(() => {
+		if (!live || !doctype || typeof window === 'undefined') return;
+		const domain = doctype.domain;
+		const docType = doctype.doctype;
+		ensureWebSocketConnected();
+		// The shared client dispatches every frame to every listener — the
+		// filter is ours (the same contract the list route's refresh uses).
+		const offEvents = subscribeToDocument(`/${domain}/${docType}`, (event) => {
+			if (!isCollectionEvent(event, domain, docType)) return;
+			handleRowEvent(event);
+		});
+		// Delivery is at-most-once with no replay — a drop loses frames. The
+		// chip is the honest answer: one click re-asks the server.
+		const offReconnect = onWebSocketReconnect(() => {
+			staleSinceRefresh = true;
+		});
+		return () => {
+			if (wsTimer != null) clearTimeout(wsTimer);
+			wsTimer = null;
+			wsRefreshIds.clear();
+			offEvents();
+			offReconnect();
+		};
+	});
 
-	const rangeStart = $derived(total != null && total > 0 ? (page - 1) * rowsPerPage + 1 : 0);
-	const rangeEnd = $derived(total != null ? Math.min(page * rowsPerPage, total) : 0);
+	function handleRowEvent(event: WsDocumentEvent): void {
+		const id = String(event.payload?.id ?? '');
+		if (!id) return;
+		if (event.event === 'created') {
+			// A foreign create never inserts (R2) — the chip offers the refresh.
+			// This session's own create lands through the create path; its WS
+			// frame usually arrives before the POST response and is dropped
+			// once the row exists.
+			if (rowIndex.has(id)) return;
+			staleCount += 1;
+			return;
+		}
+		if (event.event === 'deleted') {
+			if (!rowIndex.has(id)) return;
+			rows = rows.filter((row) => rowKey(row) !== id);
+			return;
+		}
+		// `updated` and every named action event: a content change on a
+		// loaded row — patch it in place, debounced per burst.
+		if (!rowIndex.has(id)) return;
+		wsRefreshIds.add(id);
+		if (wsTimer != null) return;
+		wsTimer = setTimeout(() => {
+			wsTimer = null;
+			const ids = [...wsRefreshIds];
+			wsRefreshIds.clear();
+			for (const rowId of ids) void refreshRow(rowId);
+		}, 200);
+	}
 
-	const PAGE_SIZE_OPTIONS: readonly number[] = [10, 25, 100, 250];
+	async function refreshRow(id: string): Promise<void> {
+		try {
+			const saved = await datasource.doc(id).show();
+			patchRow(id, flattenDocument(saved));
+		} catch {
+			// A failed refresh keeps the row as it is — the next event retries.
+		}
+	}
 
-	const pageSizeOptions = $derived(
-		PAGE_SIZE_OPTIONS.includes(rowsPerPage)
-			? PAGE_SIZE_OPTIONS
-			: [...PAGE_SIZE_OPTIONS, rowsPerPage].sort((a, b) => a - b)
-	);
-
-	function handlePageSizeChange(e: Event) {
-		const next = Number((e.currentTarget as HTMLSelectElement).value);
-		if (!Number.isInteger(next) || next < 1 || next === rowsPerPage) return;
-		rowsPerPage = next;
-		page = 1;
+	/** Update one row's values in place — the row keeps its position (R2). */
+	function patchRow(id: string, fresh: T): void {
+		rows = rows.map((row) => (rowKey(row) === id ? fresh : row));
 	}
 
 	// ── Cell selection & keyboard ────────────────────────────────────────
 
 	const selection = createSelection();
-	const selRange = $derived(selection.range);
-	const selSize = $derived(selection.size(selRange));
+	const selRange = $derived.by<CellRange | null>(() => {
+		const a = selection.anchor;
+		const f = selection.focus;
+		if (!a || !f) return null;
+		const ar = visualRowOf(a);
+		const fr = visualRowOf(f);
+		if (ar === -2 || fr === -2) return null;
+		return {
+			rowStart: Math.min(ar, fr),
+			rowEnd: Math.max(ar, fr),
+			colStart: Math.min(a.col, f.col),
+			colEnd: Math.max(a.col, f.col)
+		};
+	});
+	const selSize = $derived(
+		selRange
+			? (selRange.rowEnd - selRange.rowStart + 1) * (selRange.colEnd - selRange.colStart + 1)
+			: 0
+	);
 
 	/** A primary press started on a grid cell or gutter and is still down.
 	 *  Only it arms the drag-select (see `cellMouseEnter`). */
 	let pressArmed = false;
 
-	const maxRow = $derived(items.length - 1);
+	const maxRow = $derived(rows.length - 1);
 	const maxCol = $derived(columns.length - 1);
 
-	/** The row item the focus cell sits on — Enter/Space open its peek.
-	 *  `null` on the ghost row: a pending new row has nothing to peek. */
-	const focusItem = $derived.by<T | null>(() => {
-		const focus = selection.focus;
-		if (!focus || items.length === 0) return null;
-		if (focus.row >= items.length) return null;
-		return items[focus.row] ?? null;
+	/**
+	 * The visual (buffer) index of a selection position — `-1` on the draft
+	 * row, `-2` when the id no longer resolves. A `-2` prunes out of the
+	 * range (the prune effect clears the selection outright).
+	 */
+	function visualRowOf(pos: { rowId: string | null } | null | undefined): number {
+		if (!pos) return -2;
+		if (pos.rowId === null) return draftActive ? -1 : -2;
+		return rowIndex.get(pos.rowId) ?? -2;
+	}
+
+	/** The id at a visual buffer index — `null` on the draft row (and on an
+	 *  index past the data, which the prune effect then reconciles). */
+	function idAtVisual(r: number): string | null {
+		const row = rows[r];
+		return row ? rowKey(row) : null;
+	}
+
+	// A selection cannot outlive its rows: an id the buffer no longer holds
+	// (a remote delete, a rebuild that dropped it) clears the selection.
+	// The write only fires while the condition holds, so it cannot loop.
+	$effect(() => {
+		void rowIndex;
+		void draftActive;
+		const gone = (p: { rowId: string | null } | null): boolean =>
+			p != null && (p.rowId === null ? !draftActive : !rowIndex.has(p.rowId));
+		if (gone(selection.anchor) || gone(selection.focus)) selection.clear();
 	});
 
-	function cellMouseDown(r: number, c: number, e: MouseEvent) {
+	/** The row item the focus cell sits on — Enter/Space open its peek.
+	 *  `null` on the draft row: a pending new row has nothing to peek. */
+	const focusItem = $derived.by<T | null>(() => {
+		const focus = selection.focus;
+		if (!focus || focus.rowId === null) return null;
+		return rows[rowIndex.get(focus.rowId) ?? -1] ?? null;
+	});
+
+	function cellMouseDown(rowId: string | null, c: number, e: MouseEvent) {
 		// The press keeps its focus inside the grid: the browser default would
 		// park it on the pressed inner control (a reference capsule, the
 		// boolean toggle), and the next keyboard move would light the
@@ -305,54 +550,55 @@
 		e.preventDefault();
 		// A mousedown on another cell commits the open editor first — the
 		// spreadsheet norm. An unparseable draft cancels instead.
-		if (editing && (editing.r !== r || editing.c !== c)) {
+		if (editing && (editing.rowId !== rowId || editing.c !== c)) {
 			editorApi?.commitFromOutside();
 		}
 		// This press arms the drag-select — a press inside the open editor
 		// never reaches here (the editor's shell stops it).
 		pressArmed = true;
 		if (e.shiftKey) {
-			selection.extendTo(r, c, navMaxRow, maxCol);
+			selection.extendTo(rowId, c, maxCol);
 		} else {
-			selection.setFocus(r, c, navMaxRow, maxCol);
+			selection.setFocus(rowId, c, maxCol);
 		}
-		refocusCell(r, c);
+		refocusCell(visualRowOf(selection.focus), c);
 	}
 
 	/** Drag-select: the primary button is already down, hovering extends.
 	 *  Only a press that started on the grid's own cells may drag — the enum
 		list closes its editor under the held button, and the cells exposed
 		underneath must not sweep-select. */
-	function cellMouseEnter(r: number, c: number, e: MouseEvent) {
-		tipHover = { r, c };
+	function cellMouseEnter(rowId: string | null, c: number, e: MouseEvent) {
+		tipHover = { rowId, c };
 		if (!pressArmed) return;
 		if ((e.buttons & 1) === 0) return;
 		if (e.shiftKey) return;
-		selection.extendTo(r, c, navMaxRow, maxCol);
+		selection.extendTo(rowId, c, maxCol);
 	}
 
 	/** The pointer left the cell — its hover-held failure label drops. */
-	function cellMouseLeave(r: number, c: number): void {
-		if (tipHover && tipHover.r === r && tipHover.c === c) tipHover = null;
+	function cellMouseLeave(rowId: string | null, c: number): void {
+		if (tipHover && tipHover.rowId === rowId && tipHover.c === c) tipHover = null;
 	}
 
 	/** Gutter click selects the whole row (all data columns of the row). */
-	function gutterMouseDown(r: number, e: MouseEvent) {
+	function gutterMouseDown(rowId: string, e: MouseEvent) {
 		if (maxCol < 0) return;
 		if (editing) editorApi?.commitFromOutside();
 		pressArmed = true;
 		if (e.shiftKey && selRange) {
-			selection.extendTo(r, maxCol, maxRow, maxCol);
+			selection.extendTo(rowId, maxCol, maxCol);
 		} else {
-			selection.setFocus(r, 0, maxRow, maxCol);
-			selection.extendTo(r, maxCol, maxRow, maxCol);
+			selection.setFocus(rowId, 0, maxCol);
+			selection.extendTo(rowId, maxCol, maxCol);
 		}
 	}
 
 	// ── Cell editing (the editors phase) ─────────────────────────────────
 
-	/** The open editor: its row, column, and the seed char (type-to-edit). */
-	let editing = $state<{ r: number; c: number; seed: string | null } | null>(null);
+	/** The open editor: its row id (null on the draft row), column, and the
+	 *  seed char (type-to-edit). */
+	let editing = $state<{ rowId: string | null; c: number; seed: string | null } | null>(null);
 	/** The open shell's API — the outside-commit request goes through it. */
 	let editorApi: { commitFromOutside(): void } | null = $state(null);
 	/** The scrolling frame — cell focus restore looks cells up here. */
@@ -387,28 +633,11 @@
 	 *  whole pasted block) shares one action id, the undo unit's identity. */
 	let actionSeq = 0;
 
-	// ── The ghost new-row line (`allow_create`) ─────────────────────
+	// ── The create affordance (`allow_create`) ──────────────────────
 
-	/** The qualified doctype id the `create` grant reads. */
-	const qualifiedName = $derived(doctype ? `${doctype.domain}.${doctype.doctype}` : '');
-
-	/** A 403 on a create locks the line off for the session — the row-403
-	 *  contract (revert, toast, lock). */
-	let createLocked = $state(false);
-
-	/** The ghost row's own grant chain: the view opts in, the schema is
-	 *  loaded, the viewer holds the flat `create` grant, and no 403 locked
-	 *  it off. */
-	const canCreateRow = $derived(
-		allowCreate && doctype !== undefined && !createLocked && can(qualifiedName, 'create')
-	);
-
-	/** The ghost row's index in the selection space — one past the data. */
-	const newRow = $derived(canCreateRow ? items.length : -1);
-
-	/** The navigation bounds include the ghost row; copy/paste keep the
-	 *  real-data bounds (nothing to copy, nothing to PATCH there). */
-	const navMaxRow = $derived(canCreateRow ? items.length : maxRow);
+	/** The draft row's visual index — one above the first buffer row; `-2`
+	 *  when closed (never matches a rendered row). */
+	const newRowVisual = $derived(draftActive ? -1 : -2);
 
 	/** The new-row draft — only committed user values. Declared defaults
 	 *  never enter it: they preview from the schema and the server fills
@@ -423,7 +652,7 @@
 	/** A create is in flight — the row dims; commits stage into the draft. */
 	let creating = $state(false);
 
-	/** The writable columns' declared defaults — the ghost row's preview. */
+	/** The writable columns' declared defaults — the draft row's preview. */
 	const newDefaults = $derived(
 		canCreateRow && doctype ? newRowDefaults(columns, doctype.fields) : {}
 	);
@@ -435,7 +664,7 @@
 		return new Set(missingRequired(newDraft, columns, doctype.fields).map((f) => f.key));
 	});
 
-	const newDirty = $derived(canCreateRow && draftDirty(newDraft));
+	const newDirty = $derived(canCreateRow && draftActive && draftDirty(newDraft));
 
 	/** The first writable column — the clean row's prompt sits there. */
 	const newPromptCol = $derived.by<number>(() => {
@@ -445,9 +674,16 @@
 		return -1;
 	});
 
-	/** The ghost row's per-column writability — the column flag plus the
+	/** Rows created here that the active filter excludes — dimmed with the
+	 *  "hidden by filter" marker until the next rebuild re-asks the server. */
+	let filteredIds = $state<Set<string>>(new Set());
+
+	/** The most recent created row — the brief highlight window (R3). */
+	let justCreatedId = $state<string | null>(null);
+
+	/** The draft row's per-column writability — the column flag plus the
 	 *  field gates. The row's grant is the viewer's `create`, not `update`
-	 *  (a create-only role still types the new-row line). */
+	 *  (a create-only role still types the draft row). */
 	function newCellWritable(col: GridColumn): boolean {
 		if (!doctype || col.editable === false) return false;
 		if (SYSTEM_TS_KEYS.has(col.key)) return false;
@@ -456,7 +692,7 @@
 		return WRITABLE_FIELD_TYPES.has(field.type);
 	}
 
-	/** The value a ghost cell previews — the committed draft value, else
+	/** The value a draft cell previews — the committed draft value, else
 	 *  the declared default. An explicitly cleared cell shows empty: the
 	 *  body omits the key, so the server refills the default on create. */
 	function newCellValue(key: string): unknown {
@@ -464,24 +700,48 @@
 		return newDefaults[key];
 	}
 
-	/** Where a ghost commit sends the selection: Tab walks right, Enter
-	 *  stays (the clamp holds the row — Excel's wrap needs a row below
-	 *  that does not exist yet). */
-	function moveAfterNewRowCommit(c: number, move: CommitMove, targetRow: number): void {
+	/** The created row's first writable column — the R3 focus target. */
+	function firstWritableColumn(row: T): number {
+		for (let c = 0; c < columns.length; c++) {
+			if (cellWritable(row, columns[c])) return c;
+		}
+		return -1;
+	}
+
+	/** Activate the create bar — stage the draft row above the buffer and
+	 *  put the selection on its first writable cell. */
+	function beginNewRow(): void {
+		if (!canCreateRow || draftActive) return;
+		draftActive = true;
+		void tick().then(() => {
+			const c = Math.max(0, newPromptCol);
+			selection.setFocus(null, c, maxCol);
+			refocusCell(-1, c);
+		});
+	}
+
+	/** Where a draft commit sends the selection: Tab walks right, Enter
+	 *  stays (the draft row holds the focus — Excel's wrap needs a row
+	 *  below that does not exist yet). */
+	function moveAfterNewRowCommit(c: number, move: CommitMove, targetRowId: string | null): void {
 		const nextCol = move === 'right' ? Math.min(maxCol, c + 1) : c;
-		selection.setFocus(targetRow, nextCol, targetRow, maxCol);
+		selection.setFocus(targetRowId, nextCol, maxCol);
 		const f = selection.focus;
-		if (f) refocusCell(f.row, f.col);
+		if (f) refocusCell(visualRowOf(f), f.col);
 	}
 
 	/**
-	 * One ghost cell's commit — stage into the draft, then create as soon
+	 * One draft cell's commit — stage into the draft, then create as soon
 	 * as the client gate passes. A blocked create (required fields still
 	 * missing) stays silent after the first heads-up: the missing cells
 	 * carry the inline hint. A refused create (422) keeps the draft under
 	 * error frames — the invalid state holds until the value is fixed (the
 	 * next commit retries) or Esc clears the draft. A 403 reverts the draft
-	 * and locks the line off for the session.
+	 * and locks the bar off for the session.
+	 *
+	 * The created row lands at the top of the buffer, under the bar (R3):
+	 * no refetch, so the server's sort cannot move it away. It is selected
+	 * by id, highlighted, and its first editable cell takes the focus.
 	 */
 	async function commitNewRowCell(c: number, value: unknown, move: CommitMove): Promise<void> {
 		const col = columns[c];
@@ -505,20 +765,20 @@
 			if (!wasDirty) {
 				toast({ message: m.grid_new_row_fill({ field: missing[0].title ?? missing[0].key }) });
 			}
-			moveAfterNewRowCommit(c, move, newRow);
+			moveAfterNewRowCommit(c, move, null);
 			return;
 		}
 
 		const body = newRowBody(newDraft);
 		if (Object.keys(body).length === 0) {
-			moveAfterNewRowCommit(c, move, newRow);
+			moveAfterNewRowCommit(c, move, null);
 			return;
 		}
 		// One create at a time: a commit that lands while one flies only
 		// stages — on success the delta PATCH carries it onto the created
 		// row; on failure the draft keeps it for the next attempt.
 		if (creating) {
-			moveAfterNewRowCommit(c, move, newRow);
+			moveAfterNewRowCommit(c, move, null);
 			return;
 		}
 
@@ -527,36 +787,54 @@
 		try {
 			const saved = await datasource.create(body as T);
 			// Flatten the created projection onto the row shape, the same
-			// fold `loadData` applies to list items.
-			const meta = saved.meta;
-			const createdRow = {
-				id: meta.id,
-				created_at: meta.created_at,
-				updated_at: meta.updated_at,
-				...saved.data
-			} as T;
+			// fold the loader applies to list items.
+			const createdRow = flattenDocument(saved);
+			const createdId = String(saved.meta.id);
 			// The values typed while the create flew stage onto the created
 			// row through the normal write path (undo-able, one gesture).
 			const delta: Record<string, unknown> = {};
-			for (const [key, value] of Object.entries(newDraft)) {
-				if (!valueEquals(body[key], value)) delta[key] = value;
+			for (const [key, staged] of Object.entries(newDraft)) {
+				if (!valueEquals(body[key], staged)) delta[key] = staged;
 			}
 			creating = false;
 			newDraft = {};
 			newErrors = new Map();
-			items = [...items, createdRow];
-			const r = items.length - 1;
-			if (Object.keys(delta).length > 0) void commitDiff(r, delta, action);
-			void loadData();
-			// Excel's rhythm: the fresh ghost row below takes the selection.
-			// The tick lets the appended row render first — the refocus
-			// queries the DOM for the moved-ghost cell.
-			void tick().then(() => moveAfterNewRowCommit(c, move, items.length));
+			// Merge by id (R2): the row's own WS frame can land before the
+			// POST response; one copy survives either way. A fresh insert
+			// takes the top of the buffer — the bar's position (R3) — and
+			// answers one count the chip may have already booked.
+			const known = rows.some((row) => rowKey(row) === createdId);
+			if (!known) {
+				rows = [createdRow, ...rows];
+				if (!totalCapped && totalRows != null) totalRows += 1;
+				if (staleCount > 0) staleCount -= 1;
+			}
+			// A created row the active filter excludes stays visible (a
+			// create never hides a row) but dimmed until the next rebuild.
+			if (!rowMatchesFilters(createdRow as Record<string, unknown>, buildFilters())) {
+				const dimmed = new Set(filteredIds);
+				dimmed.add(createdId);
+				filteredIds = dimmed;
+			}
+			draftActive = false;
+			justCreatedId = createdId;
+			setTimeout(() => {
+				if (justCreatedId === createdId) justCreatedId = null;
+			}, CREATED_FLASH_MS);
+			void tick().then(() => {
+				const first = firstWritableColumn(createdRow);
+				const baseCol = first >= 0 ? first : Math.min(c, maxCol);
+				const nextCol = move === 'right' ? Math.min(maxCol, baseCol + 1) : baseCol;
+				selection.setFocus(createdId, nextCol, maxCol);
+				refocusCell(visualRowOf(selection.focus), nextCol);
+				if (Object.keys(delta).length > 0) void commitDiff(createdId, delta, action);
+			});
 		} catch (err) {
 			creating = false;
 			if (err instanceof DataSourceError && err.status === 403) {
 				newDraft = {};
 				newErrors = new Map();
+				draftActive = false;
 				createLocked = true;
 				toast({ message: errorMessage(err, m.common_save_failed()), variant: 'error' });
 				return;
@@ -578,7 +856,7 @@
 			if (marks.size === 0) marks.set(col.key, errorMessage(err, m.common_save_failed()));
 			newErrors = marks;
 			toast({ message: errorMessage(err, m.common_save_failed()), variant: 'error' });
-			moveAfterNewRowCommit(c, move, newRow);
+			moveAfterNewRowCommit(c, move, null);
 		}
 	}
 
@@ -601,6 +879,22 @@
 			outer.set(rowId, next);
 		}
 		pending = outer;
+	}
+
+	/** A rebuild never clobbers a cell in flight or under a local error —
+	 *  the pending values re-apply on top of the refreshed rows by id. */
+	function reapplyPending(): void {
+		if (pending.size === 0) return;
+		const reapply = new Map<string, Map<string, CellPending>>();
+		for (const [rowId, inner] of pending) reapply.set(rowId, new Map(inner));
+		rows = rows.map((row) => {
+			const id = rowKey(row);
+			const inner = reapply.get(id);
+			if (!inner) return row;
+			const next = { ...(row as Record<string, unknown>) };
+			for (const [key, entry] of inner) next[key] = entry.value;
+			return next as T;
+		});
 	}
 
 	/** Rows with a write in flight — their computed (`data`) cells dim. */
@@ -645,7 +939,7 @@
 	/** The failure label's pointer position — the hovered cell. The label
 	 *  shows only under the pointer: it appears when the pointer enters the
 	 *  failing cell and drops the moment it leaves (the frame stays). */
-	let tipHover = $state<{ r: number; c: number } | null>(null);
+	let tipHover = $state<{ rowId: string | null; c: number } | null>(null);
 
 	/** Whether the column's field is writable at all — the column flag
 	 *  (`editable: false`) and the system timestamp columns also gate. */
@@ -656,7 +950,7 @@
 		if (!field) return false;
 		if (field.read_only || field.write_only) return false;
 		if (!WRITABLE_FIELD_TYPES.has(field.type)) return false;
-		return can(`${doctype.domain}.${doctype.doctype}`, 'update');
+		return can(`${doctype!.domain}.${doctype!.doctype}`, 'update');
 	}
 
 	/** Per-cell editability — the column gate plus the row's 403 lock. */
@@ -670,19 +964,19 @@
 		if (!focus || editing) return;
 		const col = columns[focus.col];
 		if (!col) return;
-		if (focus.row === newRow) {
-			// The ghost row: writable non-boolean columns take the editor —
+		if (focus.rowId === null) {
+			// The draft row: writable non-boolean columns take the editor —
 			// the row's grant is `create`, not `update`.
 			if (fieldFor(col)?.type === 'boolean') return;
 			if (!newCellWritable(col)) return;
-			editing = { r: focus.row, c: focus.col, seed };
+			editing = { rowId: null, c: focus.col, seed };
 			return;
 		}
-		const item = items[focus.row];
-		if (!col || !item) return;
+		const item = rows[rowIndex.get(focus.rowId) ?? -1];
+		if (!item) return;
 		if (fieldFor(col)?.type === 'boolean') return; // booleans have no edit mode
 		if (!cellWritable(item, col)) return;
-		editing = { r: focus.row, c: focus.col, seed };
+		editing = { rowId: focus.rowId, c: focus.col, seed };
 	}
 
 	function closeEditor(): void {
@@ -691,7 +985,7 @@
 
 	/** Set one cell in the row store — the optimistic apply and the revert. */
 	function applyCell(rowId: string, key: string, value: unknown, updatedAt?: string): void {
-		items = items.map((row) => {
+		rows = rows.map((row) => {
 			if (rowKey(row) !== rowId) return row;
 			const next = { ...(row as Record<string, unknown>), [key]: value };
 			if (updatedAt != null) next.updated_at = updatedAt;
@@ -707,20 +1001,19 @@
 	 * whose value already matches the row drop — a no-op never PATCHes.
 	 * `action` marks a user gesture: the resolved write records an undo
 	 * entry under it. Undo and redo writes omit it — they never record.
+	 * An edit never reorders: the buffer merges the result by id (R4).
 	 */
 	async function commitDiff(
-		r: number,
+		rowId: string,
 		changes: Record<string, unknown>,
 		action?: number
 	): Promise<void> {
-		const item = items[r];
+		const item = rows[rowIndex.get(rowId) ?? -1] as Record<string, unknown> | undefined;
 		if (!item) return;
-		const rowId = rowKey(item);
-		const record = item as Record<string, unknown>;
 		const effective: Record<string, unknown> = {};
 		const before: Record<string, unknown> = {};
 		for (const [key, value] of Object.entries(changes)) {
-			const current = record[key];
+			const current = item[key];
 			if (valueEquals(current, value)) continue;
 			effective[key] = value;
 			before[key] = current;
@@ -789,21 +1082,26 @@
 	}
 
 	/** One cell of a row — the editors' path onto the shared diff write. */
-	async function commitCell(r: number, c: number, value: unknown, action?: number): Promise<void> {
+	async function commitCell(
+		rowId: string,
+		c: number,
+		value: unknown,
+		action?: number
+	): Promise<void> {
 		const col = columns[c];
 		if (!col) return;
-		await commitDiff(r, { [col.key]: value }, action);
+		await commitDiff(rowId, { [col.key]: value }, action);
 	}
 
 	/** Booleans have no edit mode — the flip IS the write (the Table's
 	 *  inline toggle, generalized through the queue). */
-	function flipBoolean(r: number, c: number): void {
+	function flipBoolean(rowId: string, c: number): void {
 		const col = columns[c];
-		const item = items[r];
+		const item = rows[rowIndex.get(rowId) ?? -1];
 		if (!col || !item || !cellWritable(item, col)) return;
 		if (fieldFor(col)?.type !== 'boolean') return;
 		const current = (item as Record<string, unknown>)[col.key];
-		void commitCell(r, c, current !== true, ++actionSeq);
+		void commitCell(rowId, c, current !== true, ++actionSeq);
 	}
 
 	/** ⌘Z — invert the newest action, one gesture per press: a cell commit,
@@ -816,18 +1114,17 @@
 		writeQueue.pushRedo(group);
 		let skipped = false;
 		for (const entry of group) {
-			const r = items.findIndex((row) => rowKey(row) === entry.rowId);
-			if (r < 0) {
+			const row = rows[rowIndex.get(entry.rowId) ?? -1] as Record<string, unknown> | undefined;
+			if (!row) {
 				skipped = true;
 				continue;
 			}
-			const row = items[r] as Record<string, unknown>;
 			const revert: Record<string, unknown> = {};
 			for (const [key, after] of Object.entries(entry.after)) {
 				if (!valueEquals(row[key], after)) skipped = true;
 				else revert[key] = entry.before[key];
 			}
-			if (Object.keys(revert).length > 0) void commitDiff(r, revert);
+			if (Object.keys(revert).length > 0) void commitDiff(entry.rowId, revert);
 		}
 		if (skipped) {
 			toast({ message: m.grid_undo_skipped(), variant: 'error' });
@@ -843,22 +1140,62 @@
 		writeQueue.restoreUndo(group);
 		let skipped = false;
 		for (const entry of group) {
-			const r = items.findIndex((row) => rowKey(row) === entry.rowId);
-			if (r < 0) {
+			const row = rows[rowIndex.get(entry.rowId) ?? -1] as Record<string, unknown> | undefined;
+			if (!row) {
 				skipped = true;
 				continue;
 			}
-			const row = items[r] as Record<string, unknown>;
 			const apply: Record<string, unknown> = {};
 			for (const [key, before] of Object.entries(entry.before)) {
 				if (!valueEquals(row[key], before)) skipped = true;
 				else apply[key] = entry.after[key];
 			}
-			if (Object.keys(apply).length > 0) void commitDiff(r, apply);
+			if (Object.keys(apply).length > 0) void commitDiff(entry.rowId, apply);
 		}
 		if (skipped) {
 			toast({ message: m.grid_redo_skipped(), variant: 'error' });
 		}
+	}
+
+	/**
+	 * Move the selection one step from the focus cell — the keyboard's row
+	 * arithmetic. The store holds ids; the order lives here. The first move
+	 * on an empty selection lands where the table's row navigation lands:
+	 * ↓/→ on the first row, ↑/← on the last.
+	 */
+	function navMove(dr: number, dc: number, extend: boolean): void {
+		const maxC = columns.length - 1;
+		if (maxC < 0) return;
+		const minRow = draftActive ? -1 : 0;
+		const maxR = rows.length - 1;
+		if (maxR < minRow) return;
+		const focus = selection.focus;
+		const focusVisual = visualRowOf(focus);
+		if (!focus || focusVisual < -1) {
+			const r = dr < 0 ? maxR : minRow;
+			selection.setFocus(idAtVisual(r), 0, maxC);
+		} else {
+			const r = Math.min(maxR, Math.max(minRow, focusVisual + dr));
+			const c = Math.min(maxC, Math.max(0, focus.col + dc));
+			const rowId = r < 0 ? null : idAtVisual(r);
+			if (extend) selection.extendTo(rowId, c, maxC);
+			else selection.setFocus(rowId, c, maxC);
+		}
+		focusAfterMove();
+	}
+
+	function navHome(): void {
+		const maxC = columns.length - 1;
+		if (maxC < 0) return;
+		selection.setFocus(draftActive ? null : idAtVisual(0), 0, maxC);
+		focusAfterMove();
+	}
+
+	function navEnd(): void {
+		const maxC = columns.length - 1;
+		if (maxC < 0 || rows.length === 0) return;
+		selection.setFocus(idAtVisual(rows.length - 1), 0, maxC);
+		focusAfterMove();
 	}
 
 	/** The editor's commit — close, write, then move as the key asked. A
@@ -868,35 +1205,28 @@
 		const current = editing;
 		closeEditor();
 		if (!current) return;
-		if (current.r === newRow) {
-			// The ghost row's commit stages into the draft and drives the
+		if (current.rowId === null) {
+			// The draft row's commit stages into the draft and drives the
 			// create attempt — it owns the selection move.
 			void commitNewRowCell(current.c, value, move);
 			return;
 		}
-		void commitCell(current.r, current.c, value, ++actionSeq);
-		if (move === 'down') selection.move(1, 0, false, maxRow, maxCol);
-		else if (move === 'right') selection.move(0, 1, false, maxRow, maxCol);
-		if (move != null) {
-			const f = selection.focus;
-			if (f) refocusCell(f.row, f.col);
-		} else {
-			// A pointer commit (a pick in the open enum list, the outside
-			// commit) carries no move — the unmounting input would drop focus
-			// to the body and the next chord would miss the grid.
-			refocusCell(current.r, current.c);
-		}
+		void commitCell(current.rowId, current.c, value, ++actionSeq);
+		if (move === 'down') navMove(1, 0, false);
+		else if (move === 'right') navMove(0, 1, false);
+		else if (!refocusCell(visualRowOf(current), current.c)) gridEl?.focus();
 	}
 
 	function handleEditorCancel(): void {
 		const current = editing;
 		closeEditor();
-		if (current) refocusCell(current.r, current.c);
+		if (current && !refocusCell(visualRowOf(current), current.c)) gridEl?.focus();
 	}
 
 	/** Put the DOM focus back on a cell — the keyboard lives there. False
-	 *  when the cell is gone (a refetch shrank the page). */
+	 *  when the cell is not rendered (virtualized out, or the row is gone). */
 	function refocusCell(r: number, c: number): boolean {
+		if (r < 0 && r !== -1) return false;
 		const el = gridEl?.querySelector<HTMLElement>(`[data-row="${r}"][data-col="${c}"]`);
 		if (!el) return false;
 		el.focus();
@@ -905,12 +1235,23 @@
 
 	/** A keyboard move carries the DOM focus to the new focus cell — the
 	 *  selection ring and the focused element never disagree, and the view
-	 *  follows the move. A gone cell falls back to the container so the
-	 *  next keypress still reaches the grid. */
+	 *  follows the move. A virtualized row scrolls into view first; a gone
+	 *  cell falls back to the container so the next keypress still reaches
+	 *  the grid. */
 	function focusAfterMove(): void {
 		const f = selection.focus;
 		if (!f) return;
-		if (!refocusCell(f.row, f.col)) gridEl?.focus();
+		const r = visualRowOf(f);
+		if (r === -2) {
+			gridEl?.focus();
+			return;
+		}
+		ensureRowVisible(r);
+		if (!refocusCell(r, f.col)) {
+			void tick().then(() => {
+				if (!refocusCell(r, f.col)) gridEl?.focus();
+			});
+		}
 	}
 
 	/** A failed cell's Esc — drop the typed value, restore the pre-write
@@ -934,17 +1275,17 @@
 
 	/** The TSV block for the current selection (or the focused cell). */
 	function selectionTSV(): string | null {
-		if (!selRange || items.length === 0) return null;
-		const rows: string[][] = [];
+		if (!selRange || rows.length === 0) return null;
+		const rowsOut: string[][] = [];
 		for (let r = selRange.rowStart; r <= selRange.rowEnd; r++) {
-			const item = items[r] as Record<string, unknown> | undefined;
+			const item = rows[r] as Record<string, unknown> | undefined;
 			if (!item) continue;
 			const row = columns
 				.slice(selRange.colStart, selRange.colEnd + 1)
 				.map((col) => cellCopyText(fieldFor(col), item[col.key]));
-			rows.push(row);
+			rowsOut.push(row);
 		}
-		return serializeTSV(rows);
+		return serializeTSV(rowsOut);
 	}
 
 	async function copySelection(): Promise<boolean> {
@@ -996,7 +1337,7 @@
 
 	/**
 	 * Land a pasted TSV block with its top-left at the selection's top-left.
-	 * The block never leaves the loaded page: rows and columns past it are
+	 * The block never leaves the loaded rows: rows and columns past it are
 	 * skipped, as are read-only cells (counted, one toast). A cell whose text
 	 * does not coerce keeps its value and takes the error frame (counted).
 	 * Each touched row sends one PATCH; ⌘Z then reverts a row per press.
@@ -1004,7 +1345,7 @@
 	function pasteBlock(text: string): void {
 		const block = parseTSV(text);
 		const range = selRange;
-		if (block.length === 0 || !range || items.length === 0) return;
+		if (block.length === 0 || !range || rows.length === 0) return;
 		// The previous attempt's frames drop here — a repeated Ctrl+V re-marks
 		// only what the new block still fails.
 		for (const { rowId, key } of pasteMarked) {
@@ -1016,17 +1357,16 @@
 		let failed = 0;
 		let landed = 0;
 		const action = ++actionSeq;
-		const rowWrites: { r: number; changes: Record<string, unknown> }[] = [];
+		const rowWrites: { rowId: string; changes: Record<string, unknown> }[] = [];
 		for (let i = 0; i < block.length; i++) {
 			const r = range.rowStart + i;
 			if (r > maxRow) {
 				skipped += block.slice(i).reduce((n, row) => n + row.length, 0);
 				break;
 			}
-			const item = items[r];
+			const item = rows[r] as Record<string, unknown> | undefined;
 			if (!item) break;
-			const record = item as Record<string, unknown>;
-			const rowId = rowKey(item);
+			const rowId = rowKey(item as T);
 			const changes: Record<string, unknown> = {};
 			for (let j = 0; j < block[i].length; j++) {
 				const c = range.colStart + j;
@@ -1035,7 +1375,7 @@
 					break;
 				}
 				const col = columns[c];
-				if (!col || !cellWritable(item, col)) {
+				if (!col || !cellWritable(item as T, col)) {
 					skipped++;
 					continue;
 				}
@@ -1045,7 +1385,7 @@
 					continue;
 				}
 				const result = coercePaste(field, block[i][j], {
-					current: record[col.key],
+					current: item[col.key],
 					timezone: tz
 				});
 				if (!result.ok) {
@@ -1054,8 +1394,8 @@
 					const mark = ++markSeq;
 					setPending(rowId, col.key, {
 						status: 'error',
-						value: record[col.key],
-						before: record[col.key],
+						value: item[col.key],
+						before: item[col.key],
 						message: result.error,
 						mark
 					});
@@ -1072,18 +1412,17 @@
 				}
 			}
 			if (Object.keys(changes).length > 0) {
-				rowWrites.push({ r, changes });
+				rowWrites.push({ rowId, changes });
 				landed += Object.keys(changes).length;
 			}
 		}
-		for (const { r, changes } of rowWrites) void commitDiff(r, changes, action);
+		for (const { rowId, changes } of rowWrites) void commitDiff(rowId, changes, action);
 		if (landed > 0) {
-			// The selection covers the pasted block (clamped into the page).
-			selection.setFocus(range.rowStart, range.colStart, maxRow, maxCol);
+			// The selection covers the pasted block (clamped into the rows).
+			selection.setFocus(idAtVisual(range.rowStart), range.colStart, maxCol);
 			selection.extendTo(
-				Math.min(range.rowStart + block.length - 1, maxRow),
+				idAtVisual(Math.min(range.rowStart + block.length - 1, maxRow)),
 				Math.min(range.colStart + block[0].length - 1, maxCol),
-				maxRow,
 				maxCol
 			);
 			refocusCell(range.rowStart, range.colStart);
@@ -1117,49 +1456,52 @@
 			void redo();
 			return;
 		}
+		// ⌘Home / Ctrl+Home — the top of the buffer (A1).
+		if ((e.metaKey || e.ctrlKey) && key === 'Home') {
+			e.preventDefault();
+			if (scrollEl) scrollEl.scrollTo({ top: 0 });
+			selection.setFocus(draftActive ? null : idAtVisual(0), 0, maxCol);
+			focusAfterMove();
+			return;
+		}
 		if (e.metaKey || e.ctrlKey || e.altKey) return;
 		const extend = e.shiftKey && key.startsWith('Arrow');
 		const focus = selection.focus;
 		const focusCol = focus != null ? columns[focus.col] : undefined;
-		const focusRowItem = focus != null ? items[focus.row] : undefined;
+		const focusRowId = focus != null && focus.rowId !== null ? focus.rowId : null;
+		const focusRowItem = focusRowId != null ? rows[rowIndex.get(focusRowId) ?? -1] : undefined;
 		switch (key) {
 			case 'ArrowDown':
 				e.preventDefault();
-				selection.move(1, 0, extend, navMaxRow, maxCol);
-				focusAfterMove();
+				navMove(1, 0, extend);
 				break;
 			case 'ArrowUp':
 				e.preventDefault();
-				selection.move(-1, 0, extend, navMaxRow, maxCol);
-				focusAfterMove();
+				navMove(-1, 0, extend);
 				break;
 			case 'ArrowRight':
 				e.preventDefault();
-				selection.move(0, 1, extend, navMaxRow, maxCol);
-				focusAfterMove();
+				navMove(0, 1, extend);
 				break;
 			case 'ArrowLeft':
 				e.preventDefault();
-				selection.move(0, -1, extend, navMaxRow, maxCol);
-				focusAfterMove();
+				navMove(0, -1, extend);
 				break;
 			case 'Home':
 				e.preventDefault();
-				selection.setFocus(0, 0, navMaxRow, maxCol);
-				focusAfterMove();
+				navHome();
 				break;
 			case 'End':
 				e.preventDefault();
-				selection.setFocus(navMaxRow, 0, navMaxRow, maxCol);
-				focusAfterMove();
+				navEnd();
 				break;
 			case 'Enter':
 				// Editing takes Enter over on a writable cell; elsewhere it
-				// keeps opening the row like the table's Enter does. The ghost
+				// keeps opening the row like the table's Enter does. The draft
 				// row's writable cells take the editor from the create grant.
 				if (
 					focus &&
-					((focus.row === newRow &&
+					((focusRowId === null &&
 						focusCol &&
 						newCellWritable(focusCol) &&
 						fieldFor(focusCol)?.type !== 'boolean') ||
@@ -1184,26 +1526,30 @@
 				// the peek drawer (the object types' only affordance).
 				if (
 					focus &&
+					focusRowId !== null &&
 					focusCol &&
 					focusRowItem &&
 					cellWritable(focusRowItem, focusCol) &&
 					fieldFor(focusCol)?.type === 'boolean'
 				) {
 					e.preventDefault();
-					flipBoolean(focus.row, focus.col);
+					flipBoolean(focusRowId, focus.col);
 				} else if (focusItem && onRowClick) {
 					e.preventDefault();
 					onRowClick(focusItem);
 				}
 				break;
 			case 'Escape':
-				// The pending new row clears first — Esc is the row-level
+				// The staged draft values clear first — Esc is the row-level
 				// cancel: the draft and its error frames drop, the prompt
-				// returns. With no draft, the failed cells revert and the
-				// range clears (the existing contract).
+				// returns. With a clean draft row, Esc closes it; with no
+				// draft, the failed cells revert and the range clears.
 				if (newDirty || newErrors.size > 0) {
 					newDraft = {};
 					newErrors = new Map();
+				} else if (draftActive) {
+					draftActive = false;
+					if (selection.focus?.rowId === null) selection.clear();
 				} else {
 					revertErrorCells();
 					selection.clear();
@@ -1212,13 +1558,13 @@
 			default:
 				// A printable char starts the editor with that char — the
 				// spreadsheet's type-to-replace. Booleans have no edit mode.
-				// The ghost row takes the same path from the create grant.
+				// The draft row takes the same path from the create grant.
 				if (
 					key.length === 1 &&
 					focus &&
 					focusCol &&
 					fieldFor(focusCol)?.type !== 'boolean' &&
-					(focus.row === newRow
+					(focusRowId === null
 						? newCellWritable(focusCol)
 						: focusRowItem != null && cellWritable(focusRowItem, focusCol))
 				) {
@@ -1238,7 +1584,7 @@
 		let intSum = 0;
 		const money = new Map<string, number>();
 		for (let r = selRange.rowStart; r <= selRange.rowEnd; r++) {
-			const item = items[r] as Record<string, unknown> | undefined;
+			const item = rows[r] as Record<string, unknown> | undefined;
 			if (!item) continue;
 			for (let c = selRange.colStart; c <= selRange.colEnd; c++) {
 				const col = columns[c];
@@ -1279,7 +1625,7 @@
 	 * Resolve the {@link FieldDef} backing this column. Synthetic timestamp
 	 * columns (`created_at` / `updated_at`) are treated as `datetime` even
 	 * though they are not part of the doctype's `fields` array — they are
-	 * injected by `loadData` from `meta`.
+	 * injected by the loader from `meta`.
 	 */
 	function fieldFor(col: GridColumn): FieldDef | null {
 		if (!doctype) return null;
@@ -1301,14 +1647,43 @@
 	const checkedSet = $derived(selected ?? new Set<string>());
 
 	const allSelected = $derived(
-		selectable && items.length > 0 && items.every((d) => checkedSet.has(rowKey(d)))
+		selectable && rows.length > 0 && rows.every((d) => checkedSet.has(rowKey(d)))
 	);
 
 	const someSelected = $derived(
-		selectable && !allSelected && items.some((d) => checkedSet.has(rowKey(d)))
+		selectable && !allSelected && rows.some((d) => checkedSet.has(rowKey(d)))
 	);
 
-	// ── Σ-row rendering ──────────────────────────────────────────────────
+	// ── Σ row — client-side, over the selection or the loaded rows ───────
+
+	const summaryColumns = $derived(columns.filter((c) => c.summary));
+
+	/**
+	 * The Σ values: one entry per summary column, computed from the buffer.
+	 * With a selection the scope is the selected rows (the spreadsheet
+	 * convention — the Σ follows the selection); without one it is every
+	 * loaded row. No aggregate calls: the value can never disagree with the
+	 * rows on screen, whatever the scroll position or the order rule.
+	 */
+	const summaries = $derived.by(() => {
+		const scope: Record<string, unknown>[] = [];
+		if (selRange && selRange.rowStart >= 0) {
+			for (let r = selRange.rowStart; r <= selRange.rowEnd; r++) {
+				const item = rows[r] as Record<string, unknown> | undefined;
+				if (item) scope.push(item);
+			}
+		} else {
+			scope.push(...(rows as unknown as Record<string, unknown>[]));
+		}
+		return computeSummaries(
+			summaryColumns,
+			(key) => {
+				const col = columns.find((c) => c.key === key);
+				return col ? fieldFor(col) : null;
+			},
+			scope
+		);
+	});
 
 	const aggLabel = (kind: string): string =>
 		kind === 'count'
@@ -1336,10 +1711,17 @@
 				.join(' · ') || null
 		);
 	}
+
+	const fmtNum = (n: number): string => n.toLocaleString();
 </script>
 
-<!-- The press ends wherever the pointer is — the drag disarms globally. -->
-<svelte:window onmouseup={() => (pressArmed = false)} />
+<!-- The press ends wherever the pointer is — the drag disarms globally.
+     A window resize commits the open editor (decision 3): the floaters
+     placed in viewport coordinates would detach from their anchor. -->
+<svelte:window
+	onmouseup={() => (pressArmed = false)}
+	onresize={() => editing && editorApi?.commitFromOutside()}
+/>
 
 <div class="grid-wrap">
 	{#if doctype}
@@ -1359,12 +1741,30 @@
 		<div class="grid-error">{error}</div>
 	{/if}
 
-	<div class="grid-scroll">
+	<!-- Rows created elsewhere — a chip, never an insert (R2). -->
+	{#if staleCount > 0 || staleSinceRefresh}
+		<div class="grid-stale" role="status">
+			{#if staleCount > 0}
+				<span class="stale-count">{m.grid_ws_new_rows({ count: staleCount })}</span>
+				<span class="stale-dot" aria-hidden="true">·</span>
+			{/if}
+			<button type="button" class="stale-refresh" onclick={() => void rebuild()}>
+				{m.grid_ws_refresh()}
+			</button>
+		</div>
+	{/if}
+
+	<div
+		class="grid-scroll"
+		bind:this={scrollEl}
+		bind:clientHeight={viewportH}
+		onscroll={handleScroll}
+	>
 		<div
 			class="grid"
 			style={`--grid-cols: ${gridTemplate}; --row-h: ${ROW_HEIGHT}px; --mark-fade-ms: ${MARK_FADE_MS}ms;`}
 			role="grid"
-			aria-rowcount={items.length + (canCreateRow ? 1 : 0)}
+			aria-rowcount={rows.length + (draftActive ? 1 : 0)}
 			aria-colcount={columns.length + (selectable ? 1 : 0)}
 			tabindex="0"
 			onkeydown={handleKeydown}
@@ -1431,127 +1831,36 @@
 				{/each}
 			</div>
 
-			<!-- body -->
-			{#each items as item, r (rowKey(item))}
-				<div class="g-row" role="row" aria-rowindex={r + 1}>
-					<div
-						class="g-cell gutter frozen"
-						class:frozen-last={lastSticky === 'gutter'}
-						class:gutter-error={errorRows.has(rowKey(item))}
-						style="left: 0"
-						aria-hidden="true"
-						title={rowErrorTitle(rowKey(item))}
-						onmousedown={(e) => gutterMouseDown(r, e)}
-					>
-						{#if savingRows.has(rowKey(item))}
-							<span class="gutter-spin"></span>
-						{:else}
-							{r + 1}
-						{/if}
-					</div>
-					{#if selectable}
-						<div
-							class="g-cell check frozen"
-							class:frozen-last={lastSticky === 'check'}
-							style={`left: ${GUTTER_WIDTH}px`}
-							role="gridcell"
-							tabindex="-1"
-							aria-colindex={1}
-							onmousedown={(e) => {
-								// Same rule as the data cells — the checkbox never keeps
-								// the pointer's focus; the cell takes it.
-								e.preventDefault();
-								e.currentTarget.focus();
-							}}
-						>
-							<Checkbox.Root
-								checked={checkedSet.has(rowKey(item))}
-								onclick={() => onSelect?.(rowKey(item))}
-								class="cbx"
-								aria-label={m.table_select_row_aria()}
-							/>
-						</div>
-					{/if}
-					{#each columns as col, c (col.key)}
-						{@const sticky = frozenLefts[c]}
-						{@const frozenLast =
-							sticky != null && c === Math.min(Math.max(0, frozen), columns.length) - 1}
-						{@const inRange =
-							selRange != null &&
-							selRange.rowStart <= r &&
-							r <= selRange.rowEnd &&
-							selRange.colStart <= c &&
-							c <= selRange.colEnd}
-						{@const isFocus =
-							inRange &&
-							selRange!.rowStart === r &&
-							selRange!.rowEnd === r &&
-							selRange!.colStart === c &&
-							selRange!.colEnd === c}
-						{@const cellEntry = pendingFor(rowKey(item), col.key)}
-						{@const isEditing = editing?.r === r && editing?.c === c}
-						{@const showTip =
-							cellEntry?.status === 'error' && tipHover?.r === r && tipHover?.c === c}
-						<div
-							class="g-cell {colAlign(col)}"
-							class:frozen={sticky != null}
-							class:frozen-last={frozenLast}
-							class:in-range={inRange && !isFocus}
-							class:focused={isFocus}
-							class:computed={isComputed(col)}
-							class:saving={cellEntry?.status === 'saving'}
-							class:cell-error={cellEntry?.status === 'error'}
-							class:cell-fading={cellEntry?.fading === true}
-							class:cell-tip-open={showTip}
-							class:stale={isComputed(col) && savingRows.has(rowKey(item))}
-							class:editing={isEditing}
-							style={sticky != null ? `left: ${sticky}px` : ''}
-							role="gridcell"
-							tabindex="-1"
-							aria-selected={inRange}
-							aria-colindex={c + 1}
-							data-row={r}
-							data-col={c}
-							onmousedown={(e) => cellMouseDown(r, c, e)}
-							onmouseenter={(e) => cellMouseEnter(r, c, e)}
-							onmouseleave={() => cellMouseLeave(r, c)}
-							ondblclick={() => openEditor(null)}
-						>
-							{#if isEditing}
-								<CellEditor
-									field={fieldFor(col)!}
-									label={col.label}
-									value={(item as Record<string, unknown>)[col.key]}
-									seed={editing!.seed}
-									{driver}
-									oncommit={handleEditorCommit}
-									oncancel={handleEditorCancel}
-									bind:this={editorApi}
-								/>
-							{:else}
-								{@render dataCell(item, col, r, c)}
-							{/if}
-							{#if showTip && cellEntry}
-								<span class="error-tip" use:placeFloater>{cellEntry.message}</span>
-							{/if}
-						</div>
-					{/each}
-				</div>
-			{:else}
-				{#if !loading && !error}
-					<div class="g-empty">{m.table_records_empty()}</div>
-				{/if}
-			{/each}
-
-			<!-- ghost new-row line (`allow_create`) -->
+			<!-- sticky create bar (`allow_create`) — reachable at any scroll.
+			     The button sits inside a row/gridcell pair: a bare control
+			     under the grid role breaks the ARIA grid structure. -->
 			{#if canCreateRow}
+				<div class="create-bar" role="row">
+					<div class="create-bar-cell" role="gridcell">
+						<button
+							type="button"
+							class="create-bar-btn"
+							class:create-bar-active={draftActive}
+							onclick={beginNewRow}
+							disabled={draftActive}
+							aria-label={m.grid_new_row_bar_aria()}
+						>
+							<span class="create-plus" aria-hidden="true">+</span>
+							{m.grid_new_row_bar()}
+						</button>
+					</div>
+				</div>
+			{/if}
+
+			<!-- draft new-row line (`allow_create`) — above the buffer -->
+			{#if canCreateRow && draftActive}
 				{@const newRowLabel = doctype?.label ?? doctype?.doctype ?? ''}
 				<div
 					class="g-row g-new"
 					class:g-new-creating={creating}
 					class:g-new-pending={newDirty || newErrors.size > 0}
 					role="row"
-					aria-rowindex={items.length + 1}
+					aria-rowindex={rows.length + 1}
 				>
 					<div
 						class="g-cell gutter new-gutter frozen"
@@ -1583,21 +1892,21 @@
 							sticky != null && c === Math.min(Math.max(0, frozen), columns.length) - 1}
 						{@const inRange =
 							selRange != null &&
-							selRange.rowStart <= newRow &&
-							newRow <= selRange.rowEnd &&
+							selRange.rowStart <= newRowVisual &&
+							newRowVisual <= selRange.rowEnd &&
 							selRange.colStart <= c &&
 							c <= selRange.colEnd}
 						{@const isFocus =
 							inRange &&
-							selRange!.rowStart === newRow &&
-							selRange!.rowEnd === newRow &&
+							selRange!.rowStart === newRowVisual &&
+							selRange!.rowEnd === newRowVisual &&
 							selRange!.colStart === c &&
 							selRange!.colEnd === c}
 						{@const errText = newErrors.get(col.key)}
 						{@const value = newCellValue(col.key)}
 						{@const hasValue = value !== undefined && value !== null && value !== ''}
-						{@const isEditing = editing?.r === newRow && editing?.c === c}
-						{@const showTip = errText != null && tipHover?.r === newRow && tipHover?.c === c}
+						{@const isEditing = editing?.rowId === null && editing?.c === c}
+						{@const showTip = errText != null && tipHover?.rowId === null && tipHover?.c === c}
 						<div
 							class="g-cell new-cell {colAlign(col)}"
 							class:frozen={sticky != null}
@@ -1612,11 +1921,11 @@
 							tabindex="-1"
 							aria-selected={inRange}
 							aria-colindex={c + 1}
-							data-row={newRow}
+							data-row={newRowVisual}
 							data-col={c}
-							onmousedown={(e) => cellMouseDown(newRow, c, e)}
-							onmouseenter={(e) => cellMouseEnter(newRow, c, e)}
-							onmouseleave={() => cellMouseLeave(newRow, c)}
+							onmousedown={(e) => cellMouseDown(null, c, e)}
+							onmouseenter={(e) => cellMouseEnter(null, c, e)}
+							onmouseleave={() => cellMouseLeave(null, c)}
 							ondblclick={() => openEditor(null)}
 						>
 							{#if isEditing}
@@ -1656,8 +1965,147 @@
 				</div>
 			{/if}
 
-			<!-- Σ row -->
-			{#if summaryColumns.length > 0 && items.length > 0}
+			<!-- body — the visible slice of the buffer, spacers keep the scroll -->
+			<div class="rows-area">
+				<div class="g-spacer" style={`height: ${startIdx * ROW_HEIGHT}px`}></div>
+				{#each rows.slice(startIdx, endIdx) as item, i (rowKey(item))}
+					{@const r = startIdx + i}
+					{@const rowId = rowKey(item)}
+					<div
+						class="g-row"
+						class:g-created={rowId === justCreatedId}
+						class:filter-dim={filteredIds.has(rowId)}
+						role="row"
+						aria-rowindex={r + 1}
+					>
+						<div
+							class="g-cell gutter frozen"
+							class:frozen-last={lastSticky === 'gutter'}
+							class:gutter-error={errorRows.has(rowId)}
+							style="left: 0"
+							aria-hidden="true"
+							title={rowErrorTitle(rowId) ??
+								(filteredIds.has(rowId) ? m.grid_hidden_by_filter() : undefined)}
+							onmousedown={(e) => gutterMouseDown(rowId, e)}
+						>
+							{#if savingRows.has(rowId)}
+								<span class="gutter-spin"></span>
+							{:else}
+								{r + 1}
+							{/if}
+						</div>
+						{#if selectable}
+							<div
+								class="g-cell check frozen"
+								class:frozen-last={lastSticky === 'check'}
+								style={`left: ${GUTTER_WIDTH}px`}
+								role="gridcell"
+								tabindex="-1"
+								aria-colindex={1}
+								onmousedown={(e) => {
+									// Same rule as the data cells — the checkbox never keeps
+									// the pointer's focus; the cell takes it.
+									e.preventDefault();
+									e.currentTarget.focus();
+								}}
+							>
+								<Checkbox.Root
+									checked={checkedSet.has(rowId)}
+									onclick={() => onSelect?.(rowId)}
+									class="cbx"
+									aria-label={m.table_select_row_aria()}
+								/>
+							</div>
+						{/if}
+						{#each columns as col, c (col.key)}
+							{@const sticky = frozenLefts[c]}
+							{@const frozenLast =
+								sticky != null && c === Math.min(Math.max(0, frozen), columns.length) - 1}
+							{@const inRange =
+								selRange != null &&
+								selRange.rowStart <= r &&
+								r <= selRange.rowEnd &&
+								selRange.colStart <= c &&
+								c <= selRange.colEnd}
+							{@const isFocus =
+								inRange &&
+								selRange!.rowStart === r &&
+								selRange!.rowEnd === r &&
+								selRange!.colStart === c &&
+								selRange!.colEnd === c}
+							{@const cellEntry = pendingFor(rowId, col.key)}
+							{@const isEditing = editing?.rowId === rowId && editing?.c === c}
+							{@const showTip =
+								cellEntry?.status === 'error' && tipHover?.rowId === rowId && tipHover?.c === c}
+							<div
+								class="g-cell {colAlign(col)}"
+								class:frozen={sticky != null}
+								class:frozen-last={frozenLast}
+								class:in-range={inRange && !isFocus}
+								class:focused={isFocus}
+								class:computed={isComputed(col)}
+								class:saving={cellEntry?.status === 'saving'}
+								class:cell-error={cellEntry?.status === 'error'}
+								class:cell-fading={cellEntry?.fading === true}
+								class:cell-tip-open={showTip}
+								class:stale={isComputed(col) && savingRows.has(rowId)}
+								class:editing={isEditing}
+								style={sticky != null ? `left: ${sticky}px` : ''}
+								role="gridcell"
+								tabindex="-1"
+								aria-selected={inRange}
+								aria-colindex={c + 1}
+								data-row={r}
+								data-col={c}
+								onmousedown={(e) => cellMouseDown(rowId, c, e)}
+								onmouseenter={(e) => cellMouseEnter(rowId, c, e)}
+								onmouseleave={() => cellMouseLeave(rowId, c)}
+								ondblclick={() => openEditor(null)}
+							>
+								{#if isEditing}
+									<CellEditor
+										field={fieldFor(col)!}
+										label={col.label}
+										value={(item as Record<string, unknown>)[col.key]}
+										seed={editing!.seed}
+										{driver}
+										oncommit={handleEditorCommit}
+										oncancel={handleEditorCancel}
+										bind:this={editorApi}
+									/>
+								{:else}
+									{@render dataCell(item, col, rowId, c)}
+								{/if}
+								{#if showTip && cellEntry}
+									<span class="error-tip" use:placeFloater>{cellEntry.message}</span>
+								{/if}
+							</div>
+						{/each}
+					</div>
+				{/each}
+				<div class="g-spacer" style={`height: ${(rows.length - endIdx) * ROW_HEIGHT}px`}></div>
+				<div class="g-sentinel" bind:this={sentinelEl} aria-hidden="true"></div>
+				{#if loadingMore}
+					<div class="g-loading-more" role="status">
+						<span class="gutter-spin"></span>
+					</div>
+				{/if}
+				{#if !loading && !error && rows.length === 0}
+					<div class="g-empty">{m.table_records_empty()}</div>
+				{/if}
+			</div>
+
+			<!-- back to top — floats above the Σ row, docks at the end -->
+			{#if showBackTop}
+				<div class="back-top-holder">
+					<button type="button" class="back-top" onclick={backToTop}>
+						{m.grid_back_to_top()}
+					</button>
+				</div>
+			{/if}
+
+			<!-- Σ row — the selection's aggregates, or the loaded rows' -->
+			{#if summaryColumns.length > 0 && rows.length > 0}
 				<div class="g-row g-foot" role="row">
 					<div
 						class="g-cell gutter foot-cell frozen"
@@ -1705,26 +2153,18 @@
 		</div>
 	</div>
 
-	{#if loading && items.length === 0}
+	{#if loading && rows.length === 0}
 		<div class="grid-loading">{m.common_loading()}</div>
 	{/if}
 
-	{#if total != null}
+	{#if totalRows != null}
 		<div class="tfoot">
-			{#if total > 0}
+			{#if totalRows > 0}
 				<span>
-					{#if more}
-						{m.table_range_open({
-							from: fmtNum(rangeStart),
-							to: fmtNum(rangeEnd),
-							total: fmtNum(total)
-						})}
+					{#if totalCapped}
+						{m.grid_rows_total_capped({ count: fmtNum(totalRows) })}
 					{:else}
-						{m.table_range_summary({
-							from: fmtNum(rangeStart),
-							to: fmtNum(rangeEnd),
-							total: fmtNum(total)
-						})}
+						{m.grid_rows_total({ count: fmtNum(totalRows) })}
 					{/if}
 					{#if selectable && (selected?.size ?? 0) > 0}
 						· {m.table_selected_count({ count: selected?.size ?? 0 })}
@@ -1752,24 +2192,11 @@
 			{/if}
 
 			<span class="sp"></span>
-
-			<label class="rows-per-page">
-				<span>{m.table_rows_label()}</span>
-				<select value={rowsPerPage} onchange={handlePageSizeChange}>
-					{#each pageSizeOptions as size (size)}
-						<option value={size}>{size}</option>
-					{/each}
-				</select>
-			</label>
-
-			{#if totalPages > 1}
-				<Pagination current={page} total={totalPages} onchange={(p) => (page = p)} />
-			{/if}
 		</div>
 	{/if}
 </div>
 
-{#snippet dataCell(item: T, col: GridColumn, r: number, c: number)}
+{#snippet dataCell(item: T, col: GridColumn, rowId: string, c: number)}
 	{@const value = (item as Record<string, unknown>)[col.key]}
 	{@const field = fieldFor(col)}
 	{@const writable = cellWritable(item, col)}
@@ -1809,8 +2236,8 @@
 					aria-pressed={v === true}
 					aria-label={m.table_bool_toggle_aria({ field: col.label ?? col.key })}
 					title={m.table_bool_toggle_aria({ field: col.label ?? col.key })}
-					disabled={pendingFor(rowKey(item), col.key)?.status === 'saving'}
-					onclick={() => flipBoolean(r, c)}
+					disabled={pendingFor(rowId, col.key)?.status === 'saving'}
+					onclick={() => flipBoolean(rowId, c)}
 				>
 					{v === true ? '✓' : '✕'}
 				</button>
@@ -1846,6 +2273,37 @@
 		font-size: 13px;
 	}
 
+	/* The refresh chip — rows created elsewhere while the buffer holds. */
+	.grid-stale {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 6px 16px;
+		font-size: 12.5px;
+		color: var(--text-2);
+		background: var(--accent-weak);
+		border-bottom: 1px solid var(--border);
+	}
+
+	.grid-stale .stale-count {
+		font-weight: 600;
+		color: var(--text);
+	}
+
+	.grid-stale .stale-refresh {
+		border: 0;
+		background: none;
+		font: inherit;
+		font-weight: 600;
+		color: var(--accent-ink);
+		cursor: pointer;
+		padding: 0;
+	}
+
+	.grid-stale .stale-refresh:hover {
+		text-decoration: underline;
+	}
+
 	.grid-loading {
 		padding: 24px;
 		color: var(--text-3);
@@ -1864,6 +2322,7 @@
 		display: inline-block;
 		min-width: 100%;
 		outline: none;
+		position: relative;
 	}
 
 	.g-row {
@@ -1871,6 +2330,25 @@
 		grid-template-columns: var(--grid-cols);
 		width: max-content;
 		min-width: 100%;
+	}
+
+	/* The virtualized slice's scroll spacers and the sentinel. */
+	.rows-area,
+	.g-spacer,
+	.g-sentinel {
+		min-width: 100%;
+	}
+
+	.g-sentinel {
+		height: 1px;
+	}
+
+	.g-loading-more {
+		height: var(--row-h);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		color: var(--text-3);
 	}
 
 	/* ── Cells ── */
@@ -1999,6 +2477,55 @@
 		flex-shrink: 0;
 	}
 
+	/* ── Create bar ── */
+
+	/* Sticks under the header at any scroll depth — the create affordance
+	   never leaves the viewport (the old bottom ghost row scrolled away). */
+	.create-bar {
+		position: sticky;
+		top: 38px;
+		z-index: 3;
+		height: 36px;
+		display: flex;
+		align-items: stretch;
+		background: var(--surface-2);
+		border-bottom: 1px solid var(--border);
+	}
+
+	.create-bar-cell {
+		display: flex;
+		align-items: stretch;
+	}
+
+	.create-bar-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		border: 0;
+		background: none;
+		font: inherit;
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--accent-ink);
+		padding: 0 16px;
+		cursor: pointer;
+	}
+
+	.create-bar-btn:disabled {
+		cursor: default;
+		opacity: 0.7;
+	}
+
+	.create-bar-btn:focus-visible {
+		outline: 2px solid var(--accent-ink);
+		outline-offset: -2px;
+	}
+
+	.create-plus {
+		font-size: 15px;
+		line-height: 1;
+	}
+
 	/* ── Body ── */
 
 	.g-row:not(.g-head):not(.g-foot):not(.g-new-pending) .g-cell:hover {
@@ -2011,8 +2538,26 @@
 		background: var(--danger-weak);
 	}
 
-	/* The pending ghost line keeps its tint under the pointer — the "not
-	   saved" signal outranks the hover feedback there. */
+	/* A created row the active filter excludes — visible but dimmed until
+	   the next rebuild re-asks the server (the gutter names the reason). */
+	.g-row.filter-dim .g-cell {
+		opacity: 0.45;
+	}
+
+	/* The just-created row's brief highlight (R3) — one ease out, then the
+	   row reads like every other. */
+	.g-row.g-created .g-cell {
+		animation: created-flash 1.6s ease-out;
+	}
+
+	@keyframes created-flash {
+		0% {
+			background: var(--accent-weak);
+		}
+		100% {
+			background: var(--surface);
+		}
+	}
 
 	.g-cell.in-range {
 		background: var(--accent-weak);
@@ -2141,7 +2686,7 @@
 	}
 
 	/* The open editor: the cell stops clipping so the pickers' panels show,
-		and the frame rises above the frozen columns. */
+	and the frame rises above the frozen columns. */
 	.g-cell.editing {
 		overflow: visible;
 		z-index: 20;
@@ -2165,7 +2710,7 @@
 		opacity: 0.6;
 	}
 
-	/* ── Ghost new-row line ── */
+	/* ── Draft new-row line ── */
 
 	/* The `+` gutter carries the create affordance colour. */
 	.new-gutter {
@@ -2173,7 +2718,7 @@
 		font-size: 15px;
 	}
 
-	/* Ghost values read one step dimmer than real data — they are what the
+	/* Draft values read one step dimmer than real data — they are what the
 	   create will send, not what the collection holds. */
 	.new-cell {
 		color: var(--text-2);
@@ -2211,7 +2756,47 @@
 		color: var(--danger);
 	}
 
+	/* ── Back to top ── */
+
+	/* A zero-height sticky holder at the content's end: pinned above the Σ
+	   row while the buffer scrolls, docking at its natural spot at the end. */
+	.back-top-holder {
+		position: sticky;
+		bottom: 46px;
+		height: 0;
+		display: flex;
+		justify-content: flex-end;
+		padding-right: 16px;
+		pointer-events: none;
+		z-index: 5;
+	}
+
+	.back-top {
+		pointer-events: auto;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		background: var(--surface);
+		box-shadow: var(--sh-1);
+		color: var(--text-2);
+		font-size: 12px;
+		font-weight: 600;
+		padding: 5px 12px;
+		cursor: pointer;
+	}
+
+	.back-top:hover {
+		color: var(--text);
+	}
+
 	/* ── Σ row ── */
+
+	/* Sticks to the scroll box's bottom edge — the totals stay visible at
+	   any scroll depth (the frozen columns keep their left stick inside). */
+	.g-foot {
+		position: sticky;
+		bottom: 0;
+		z-index: 3;
+	}
 
 	.g-foot .g-cell {
 		height: 42px;
@@ -2292,21 +2877,6 @@
 
 	.tfoot .sp {
 		flex: 1;
-	}
-
-	.rows-per-page {
-		display: inline-flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.rows-per-page select {
-		border: 1px solid var(--border);
-		border-radius: var(--r-sm);
-		background: var(--surface);
-		color: var(--text);
-		padding: 4px 6px;
-		font-size: 12.5px;
 	}
 
 	.sel-chip {
