@@ -73,11 +73,7 @@ describe('buildNavModel', () => {
 		const driver = makeDriver();
 		// The bootstrap domains are seeded by the backend and appear in the
 		// core.Domain list like any other domain.
-		driver.domain('core').doctype('Domain', [
-			{ id: 'core' },
-			{ id: 'iam' },
-			{ id: 'app' }
-		]);
+		driver.domain('core').doctype('Domain', [{ id: 'core' }, { id: 'iam' }, { id: 'app' }]);
 		driver.registerDoctype('iam', 'Roles', {
 			domain: 'iam',
 			doctype: 'Roles',
