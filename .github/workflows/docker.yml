@@ -276,7 +276,10 @@ jobs:
 
       # Attach the image-only stack files to the GitHub release, so an install
       # needs no repository clone. The docs download them by these exact names:
-      # compose.yml, Caddyfile.prod, .env.example. `v*` tags create no release
+      # compose.yml, Caddyfile.prod, .env.example. The asset name is the local
+      # file name, so the source must already be called `.env.example` (a
+      # staging name like `default.env.example` ships under the wrong name).
+      # `v*` tags create no release
       # elsewhere (release-npm.yml claims only sdk-v*/chat-v*/cli-v*), so this
       # step creates it first, then uploads.
       - name: Publish the release stack files
@@ -288,9 +291,12 @@ jobs:
           cp docker/compose.ghcr.yml "${stage}/compose.yml"
           cp docker/Caddyfile.prod "${stage}/Caddyfile.prod"
           cp docker/.env.ghcr.example "${stage}/.env.example"
+          # mktemp creates the stage 0700 and dotfiles are hidden: show them.
+          ls -la "${stage}"
           if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release create "${GITHUB_REF_NAME}" --verify-tag --generate-notes
           fi
+          # --clobber so a re-run replaces an asset instead of failing.
           gh release upload "${GITHUB_REF_NAME}" \
             "${stage}/compose.yml" \
             "${stage}/Caddyfile.prod" \
