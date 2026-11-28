@@ -8,11 +8,12 @@
 	import type { ViewExportItem } from '$lib/importExport/importExportClient.js';
 
 	/**
-	 * ImportExportActions — the table toolbar's export + import affordances
-	 * for one doctype. The export menu enqueues immediately; the import
-	 * dialog owns the file pick through the job report. `view` carries the
-	 * table's current state for the "CSV — current view" export item;
-	 * `null` (trash mode, or a surface with no view export) hides it.
+	 * ImportExportActions — the table toolbar's import + export affordance
+	 * for one doctype: one "Import/Export" menu. The Import item opens the
+	 * import dialog, which owns the file pick through the job report; the
+	 * export items enqueue immediately. `view` carries the table's current
+	 * state for the "CSV — current view" export item; `null` (trash mode,
+	 * or a surface with no view export) hides it.
 	 */
 	let {
 		domain,
@@ -28,13 +29,17 @@
 	} = $props();
 
 	let importOpen = $state(false);
+
+	// Import first, then the separator that splits it from the export group
+	// (the separator's label is only the each-loop key — it never renders).
+	const menuLeading = [
+		{ label: m.impex_import(), onclick: () => (importOpen = true) },
+		{ label: '', separator: true }
+	];
 </script>
 
 <div class="ie-actions">
-	<ExportMenu {domain} {doctype} {view} />
-	<button class="ie-import-btn" type="button" onclick={() => (importOpen = true)}>
-		{m.impex_import()}
-	</button>
+	<ExportMenu {domain} {doctype} {view} label={m.impex_menu()} leadingItems={menuLeading} />
 </div>
 
 <ImportDialog bind:open={importOpen} {domain} {doctype} {onimported} />
@@ -43,32 +48,9 @@
 	.ie-actions {
 		display: inline-flex;
 		align-items: center;
-		gap: 8px;
+		/* The toolbar row gives the actions no right inset — without this the
+		   trigger hugs the edge while the FilterBar's search keeps its 14px. */
+		margin-right: 14px;
 		margin-left: auto;
-	}
-
-	.ie-import-btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		font: inherit;
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--text-2);
-		background: transparent;
-		border: 1px solid var(--border-strong);
-		border-radius: var(--r);
-		padding: 4px 10px;
-		cursor: pointer;
-	}
-
-	.ie-import-btn:hover {
-		background: var(--surface-2);
-		color: var(--text);
-	}
-
-	.ie-import-btn:focus-visible {
-		outline: 2px solid var(--accent-ink);
-		outline-offset: 2px;
 	}
 </style>

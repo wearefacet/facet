@@ -4,7 +4,8 @@
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
 	import { Download } from '@lucide/svelte';
-	import DropdownMenu from '$lib/components/primitives/actions/DropdownMenu.svelte';
+	import Button from '$lib/components/primitives/actions/Button.svelte';
+	import type { MenuItem } from '$lib/components/primitives/actions/DropdownMenu.svelte';
 	import { apiFetch } from '$lib/session.svelte.js';
 	import { displayTimezone } from '$lib/settings.svelte';
 	import { toast } from '$lib/toast.svelte.js';
@@ -28,6 +29,10 @@
 	 * carries the download link when the file is ready. The backend's
 	 * notification is the durable human surface; the toast is the
 	 * immediate one.
+	 *
+	 * The host can fold its own actions into the same menu through
+	 * `leadingItems` (rendered before the export group) and relabel the
+	 * trigger with `label` — the combined Import/Export entry point.
 	 */
 	let {
 		/** The doctype being exported (e.g. `crm.Company`). */
@@ -38,12 +43,18 @@
 		 * that shows no view export — hides the view item.
 		 */
 		view = null,
+		/** Trigger text; defaults to the standalone "Export" entry point. */
+		label = m.impex_export(),
+		/** Host items rendered before the export group (e.g. Import + separator). */
+		leadingItems = [],
 		/** Injectable fetch — defaults to `apiFetch` (token refresh + 401 recovery). Stories stub it. */
 		fetchImpl = apiFetch as unknown as FetchImpl
 	}: {
 		domain: string;
 		doctype: string;
 		view?: ViewExportItem | null;
+		label?: string;
+		leadingItems?: MenuItem[];
 		fetchImpl?: FetchImpl;
 	} = $props();
 
@@ -135,7 +146,7 @@
 	/** Hidden with no view state (trash mode) or no data columns to export. */
 	const viewExportable = $derived(view !== null && view.columns.length > 0);
 
-	const items = $derived.by(() => {
+	const exportItems = $derived.by(() => {
 		const base = [
 			{
 				label: running ? m.impex_exporting_csv() : m.impex_export_csv(),
@@ -157,19 +168,15 @@
 		}
 		return base;
 	});
+
+	const items = $derived([...leadingItems, ...exportItems]);
 </script>
 
-<DropdownMenu label={m.impex_export()} {items}>
-	<span class="exp-trigger">
+<!-- The `caret` + `menu` mode makes the styled button itself the menu trigger
+	(one <button>, see Button / doc/frontend/bits-ui.md) — the menu opens
+	aligned to the trigger's end edge, inside the toolbar's right edge. -->
+<Button variant="secondary" size="sm" caret menu={items} {label}>
+	{#snippet iconLeft()}
 		<Download size={13} strokeWidth={2} aria-hidden="true" />
-		{m.impex_export()}
-	</span>
-</DropdownMenu>
-
-<style>
-	.exp-trigger {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-	}
-</style>
+	{/snippet}
+</Button>

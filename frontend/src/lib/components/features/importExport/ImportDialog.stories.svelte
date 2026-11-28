@@ -43,6 +43,24 @@
 <script lang="ts">
 	import { expect, within, userEvent, waitFor } from 'storybook/test';
 	import ImportExportActions from './ImportExportActions.svelte';
+
+	// The first pointer interaction can hit the story preparation state
+	// (`pointer-events: none` on body) — retry inside waitFor per the
+	// testing strategy's Bits UI modal note.
+	async function clickWhenReady(element: HTMLElement) {
+		await waitFor(async () => {
+			await userEvent.click(element);
+		});
+	}
+
+	// The combined menu path: open the Import/Export menu, then pick Import.
+	// The trigger lives in the canvas; the portalled menu items land in body.
+	async function openImportFromMenu(canvas: ReturnType<typeof within>) {
+		const body = within(document.body);
+		await clickWhenReady(canvas.getByRole('button', { name: 'Import/Export' }));
+		await waitFor(() => expect(body.getByRole('menuitem', { name: 'Import' })).toBeVisible());
+		await userEvent.click(body.getByRole('menuitem', { name: 'Import' }));
+	}
 </script>
 
 <!--
@@ -130,7 +148,7 @@
 <!--
 	B-221 regression: the dialog's Close button and Escape must tear the
 	whole dialog down (overlay included) and sync the host's open state, so
-	the toolbar's Import button can open it again. These stories render the
+	the toolbar's Import/Export menu can open it again. These stories render the
 	real host (`ImportExportActions`) because the reopen bug lived in the
 	host's open flag going stale after a Bits-UI-initiated close.
 -->
@@ -142,8 +160,8 @@
 		const canvas = within(canvasElement);
 		const body = within(document.body);
 
-		// Open from the toolbar — the host owns the open state.
-		await userEvent.click(canvas.getByRole('button', { name: 'Import' }));
+		// Open from the toolbar's Import/Export menu — the host owns the state.
+		await openImportFromMenu(canvas);
 		await waitFor(() => expect(body.getByText('Import Company')).toBeVisible());
 		await expect(document.querySelector('[data-dialog-overlay]')).not.toBeNull();
 
@@ -154,9 +172,9 @@
 			expect(body.queryByText('Import Company')).toBeNull();
 		});
 
-		// The same toolbar button must open the dialog again.
+		// The same menu path must open the dialog again.
 		await waitFor(async () => {
-			await userEvent.click(canvas.getByRole('button', { name: 'Import' }));
+			await openImportFromMenu(canvas);
 		});
 		await waitFor(() => expect(body.getByText('Import Company')).toBeVisible());
 		await expect(document.querySelector('[data-dialog-overlay]')).not.toBeNull();
@@ -180,7 +198,7 @@
 		const canvas = within(canvasElement);
 		const body = within(document.body);
 
-		await userEvent.click(canvas.getByRole('button', { name: 'Import' }));
+		await openImportFromMenu(canvas);
 		await waitFor(() => expect(body.getByText('Import Company')).toBeVisible());
 
 		// Escape tears the whole dialog down — regression guard for the
@@ -191,9 +209,9 @@
 			expect(body.queryByText('Import Company')).toBeNull();
 		});
 
-		// And the toolbar can still open the dialog afterwards.
+		// And the toolbar menu can still open the dialog afterwards.
 		await waitFor(async () => {
-			await userEvent.click(canvas.getByRole('button', { name: 'Import' }));
+			await openImportFromMenu(canvas);
 		});
 		await waitFor(() => expect(body.getByText('Import Company')).toBeVisible());
 
