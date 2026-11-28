@@ -49,6 +49,19 @@
 		actions: []
 	};
 
+	// Hand-built schema with a plain text field, so a chip can pin a free-text
+	// value (the enum/boolean/money types render dropdowns, not text inputs).
+	const textDoctype: DoctypeDef = {
+		domain: 'crm',
+		doctype: 'Note',
+		fields: [{ key: 'summary', type: 'string', title: 'Summary', operators: ['eq', 'ne', 'match'] }],
+		children: [],
+		actions: []
+	};
+
+	/** A value far past the 24ch chip sizing cap — the ellipsis story pins it. */
+	const LONG_VALUE = 'Renewal follow up with the procurement and legal teams';
+
 	const { Story } = defineMeta({
 		title: 'Components/Primitives/Navigation/FilterBar',
 		component: FilterBar,
@@ -373,6 +386,42 @@
 		<div style="padding: 24px; background: var(--ground);">
 			<FilterBar
 				doctype={moneyDoctype}
+				{driver}
+				filters={args.filters}
+				onFilterChange={args.onFilterChange}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="LongValueClipsWithEllipsis"
+	args={{
+		doctype: textDoctype,
+		filters: { summary__match: LONG_VALUE },
+		onFilterChange: (_next: Record<string, unknown>) => {}
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// A `match` on a string field renders the plain text value control.
+		const value = canvas.getByRole('textbox', { name: /Summary/ }) as HTMLInputElement;
+		await expect(value).toHaveValue(LONG_VALUE);
+		// The 55-char value is far past the 24ch sizing cap: the input stops at
+		// the cap and clips (scrollWidth past clientWidth), so the unfocused
+		// control shows the `text-overflow: ellipsis` marker.
+		expect(value.scrollWidth).toBeGreaterThan(value.clientWidth);
+		expect(parseFloat(getComputedStyle(value).width)).toBeLessThan(200);
+		// The operator control sizes to its label ('contains') — far under the
+		// form-control default width it rendered at before.
+		const operator = canvas.getByRole('combobox') as HTMLInputElement;
+		await expect(operator).toHaveValue('contains');
+		expect(parseFloat(getComputedStyle(operator).width)).toBeLessThan(120);
+	}}
+>
+	{#snippet template(args)}
+		<div style="padding: 24px; background: var(--ground);">
+			<FilterBar
+				doctype={textDoctype}
 				{driver}
 				filters={args.filters}
 				onFilterChange={args.onFilterChange}

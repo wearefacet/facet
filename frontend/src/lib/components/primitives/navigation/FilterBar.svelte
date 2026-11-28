@@ -215,6 +215,33 @@
 		onFilterChange?.({ ...filters, [key]: value });
 	}
 
+	// ── Debounced value edits ────────────────────────────────────────────
+	// Text and number chip inputs emit on every keystroke, and the parent
+	// turns each emission into a list request. Hold the edit briefly and
+	// cancel the pending emit when typing continues, so a burst of keystrokes
+	// costs one call. The latest draft per filter key wins; drafts for
+	// different keys edited within the window flush together in one emission.
+	const FILTER_VALUE_DEBOUNCE_MS = 400;
+	const pendingEdits = new Map<string, unknown>();
+	let editTimer: ReturnType<typeof setTimeout> | undefined;
+
+	function flushPendingEdits() {
+		if (pendingEdits.size === 0) return;
+		const next = { ...filters };
+		for (const [key, value] of pendingEdits) {
+			// Skip drafts whose chip was removed (or re-keyed) while pending.
+			if (key in filters) next[key] = value;
+		}
+		pendingEdits.clear();
+		onFilterChange?.(next);
+	}
+
+	function updateFilterDebounced(key: string, value: unknown) {
+		pendingEdits.set(key, value);
+		if (editTimer) clearTimeout(editTimer);
+		editTimer = setTimeout(flushPendingEdits, FILTER_VALUE_DEBOUNCE_MS);
+	}
+
 	/**
 	 * The empty value a new chip starts with — the shape matches the
 	 * operator: a bound pair for `between`, a value array for `in`, a bare
@@ -403,9 +430,14 @@
 	}
 
 	function updateBetweenBound(af: ActiveFilter, idx: 0 | 1, raw: string) {
-		const [lo, hi] = betweenValue(af);
-		const next = idx === 0 ? [raw, hi] : [lo, raw];
-		updateFilter(af.key, next);
+		// Base the pair on the pending draft, not the committed value — both
+		// bounds share one filter key, so a quick lo→hi edit must not drop the
+		// first bound while it waits for the debounce.
+		const pending = pendingEdits.get(af.key);
+		const base = Array.isArray(pending) ? (pending as unknown[]) : betweenValue(af);
+		const lo = idx === 0 ? raw : String(base[0] ?? '');
+		const hi = idx === 1 ? raw : String(base[1] ?? '');
+		updateFilterDebounced(af.key, [lo, hi]);
 	}
 
 	// ── Helpers for rendering ────────────────────────────────────────────────
@@ -443,6 +475,37 @@
 	function displayValue(af: ActiveFilter): string {
 		return af.value == null ? '' : String(af.value);
 	}
+
+	// ── Proportional chip sizing ─────────────────────────────────────────────
+	// Chip controls size to the text they show, in `ch` units (set inline as
+	// `--fit-ch`), instead of the form-control default width. Values cap past
+	// the limit and ellipsize; the operator must never clip, so its cap is
+	// generous and its minimum covers the shortest symbols (`=`, `≥`).
+	const CHIP_OP_MAX_CH = 24;
+	const CHIP_VALUE_MIN_CH = 6;
+	const CHIP_VALUE_MAX_CH = 24;
+
+	function fitCh(text: string, min: number, max: number): number {
+		return Math.min(max, Math.max(min, text.length));
+	}
+
+	/** The text the operator dropdown displays for this chip. */
+	function operatorText(af: ActiveFilter): string {
+		return operatorLabel(af.op, af.field);
+	}
+
+	/** The label a single-value select shows for the current value ('' when unset). */
+	function selectedOptionLabel(
+		options: ReadonlyArray<SelectOption | MultiOption>,
+		value: unknown
+	): string {
+		const v = String(value ?? '');
+		for (const o of options) {
+			if ('options' in o) continue; // option group, not a leaf option
+			if (o.value === v) return o.label;
+		}
+		return '';
+	}
 </script>
 
 {#if doctype}
@@ -473,7 +536,7 @@
 		{#each activeFilters as af (af.key)}
 			<div class="chip act">
 				<span class="chip-label">{chipLabel(af)}</span>
-				<div class="chip-op">
+				<div class="chip-op" style="--fit-ch: {fitCh(operatorText(af), 4, CHIP_OP_MAX_CH)}">
 					<Select
 						placeholder="—"
 						options={operatorOptions(af.field)}
@@ -491,26 +554,41 @@
 						onchange={(next) => updateFilter(af.key, next)}
 					/>
 				{:else if af.control === 'enum'}
-					<Select
-						placeholder="—"
-						options={enumOptions(af.field)}
-						value={(af.value as string) ?? ''}
-						onValueChange={(v) => updateFilter(af.key, v)}
-					/>
+					<div
+						class="chip-val"
+						style="--fit-ch: {fitCh(selectedOptionLabel(enumOptions(af.field), af.value), 4, CHIP_OP_MAX_CH)}"
+					>
+						<Select
+							placeholder="—"
+							options={enumOptions(af.field)}
+							value={(af.value as string) ?? ''}
+							onValueChange={(v) => updateFilter(af.key, v)}
+						/>
+					</div>
 				{:else if af.control === 'boolean'}
-					<Select
-						placeholder="—"
-						options={booleanOptions()}
-						value={displayValue(af)}
-						onValueChange={(v) => updateFilter(af.key, v)}
-					/>
+					<div
+						class="chip-val"
+						style="--fit-ch: {fitCh(selectedOptionLabel(booleanOptions(), displayValue(af)), 4, CHIP_OP_MAX_CH)}"
+					>
+						<Select
+							placeholder="—"
+							options={booleanOptions()}
+							value={displayValue(af)}
+							onValueChange={(v) => updateFilter(af.key, v)}
+						/>
+					</div>
 				{:else if af.control === 'currency'}
-					<Select
-						placeholder="—"
-						options={currencyOptions}
-						value={displayValue(af)}
-						onValueChange={(v) => updateFilter(af.key, v)}
-					/>
+					<div
+						class="chip-val"
+						style="--fit-ch: {fitCh(selectedOptionLabel(currencyOptions, displayValue(af)), 4, CHIP_OP_MAX_CH)}"
+					>
+						<Select
+							placeholder="—"
+							options={currencyOptions}
+							value={displayValue(af)}
+							onValueChange={(v) => updateFilter(af.key, v)}
+						/>
+					</div>
 				{:else if af.control === 'reference'}
 					<Select
 						placeholder={m.list_filter_pick_placeholder()}
@@ -559,7 +637,7 @@
 							op: operatorLabel(af.op, af.field)
 						})}
 						value={displayValue(af)}
-						oninput={(e) => updateFilter(af.key, (e.target as HTMLInputElement).value)}
+						oninput={(e) => updateFilterDebounced(af.key, (e.target as HTMLInputElement).value)}
 					/>
 				{:else if af.control === 'datetime'}
 					<DatetimePicker
@@ -571,12 +649,13 @@
 				{:else}
 					<input
 						class="chip-input"
+						style="--fit-ch: {fitCh(displayValue(af), CHIP_VALUE_MIN_CH, CHIP_VALUE_MAX_CH)}"
 						aria-label={m.list_filter_value_aria({
 							field: chipLabel(af),
 							op: operatorLabel(af.op, af.field)
 						})}
 						value={displayValue(af)}
-						oninput={(e) => updateFilter(af.key, (e.target as HTMLInputElement).value)}
+						oninput={(e) => updateFilterDebounced(af.key, (e.target as HTMLInputElement).value)}
 					/>
 				{/if}
 				<button
@@ -661,8 +740,22 @@
 		font: inherit;
 		font-size: 12.5px;
 		color: var(--text);
-		width: 140px;
+		/* Fallback: `1ch` per character of the value. `ch` is the `0` glyph —
+		   wider than average lowercase letters — so this overestimates; where
+		   `field-sizing` is supported the input sizes to its exact text. */
+		width: calc(var(--fit-ch, 8) * 1ch + 2px);
 		padding: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	@supports (field-sizing: content) {
+		.chip-input {
+			field-sizing: content;
+			width: auto;
+			min-width: 6ch;
+			max-width: 24ch;
+		}
 	}
 
 	.chip-input-num {
@@ -674,18 +767,59 @@
 		border-radius: var(--r-sm);
 	}
 
-	/* ── Form control overrides inside chips ──────────────────────────────── */
-	/* Select and Search render their own wraps; shrink them to chip scale. */
+	/* ── Form control overrides inside chips ──────────────────────── */
+	/* Select renders its own wrap; inside a chip it becomes a compact
+	   mini-control — bordered, so the operator and value dropdowns read as
+	   something the user can change, not plain text. */
 	:global(.chip.act .select-wrap) {
 		gap: 0;
 	}
 
 	:global(.chip.act .select-field-wrap) {
-		padding: 0 18px 0 0;
-		border: none;
-		background: none;
+		padding: 0 16px 0 5px;
+		border: 1px solid var(--border);
+		border-radius: var(--r-sm);
+		background: var(--surface);
 		font-size: 12.5px;
 		min-height: 0;
+	}
+
+	:global(.chip.act .select-field-wrap:hover) {
+		border-color: var(--border-strong);
+	}
+
+	:global(.chip.act .select-field-wrap:has(.select-field-input:focus)),
+	:global(.chip.act .select-field-wrap:has(.select-field-input[data-state='open'])) {
+		border-color: var(--accent);
+	}
+
+	/* The combobox input keeps its full form chrome by default (padding,
+	   border, background, intrinsic ~20-char width). Inside a chip the wrap is
+	   the surface: drop the box and size the input to its text — exactly via
+	   `field-sizing: content` where supported, else the `1ch`-per-character
+	   fallback (`--fit-ch` carries the displayed text length). */
+	:global(.chip.act .select-field-input) {
+		padding: 0;
+		border: none;
+		background: none;
+		box-shadow: none;
+		font: inherit;
+		width: calc(var(--fit-ch, 10) * 1ch + 2px);
+		text-overflow: ellipsis;
+	}
+
+	@supports (field-sizing: content) {
+		:global(.chip.act .select-field-input) {
+			field-sizing: content;
+			width: auto;
+			min-width: 4ch;
+			max-width: 24ch;
+		}
+	}
+
+	:global(.chip.act .select-chevron) {
+		right: 4px;
+		font-size: 0.6em;
 	}
 
 	:global(.chip.act .autocomplete-wrap) {
