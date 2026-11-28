@@ -32,8 +32,12 @@ ENV NODE_OPTIONS=--max-old-space-size=4096 \
     SITE_URL=${SITE_URL}
 WORKDIR /workspace/site-docs
 
-COPY site-docs/package.json site-docs/package-lock.json ./
-RUN npm ci
+# site-docs is a pnpm project: its committed lockfile is pnpm-lock.yaml, and
+# there is no package-lock.json for `npm ci` to read. Install pnpm at the
+# version the repository pins, then install from the frozen lockfile.
+RUN npm install -g pnpm@10.30.3
+COPY site-docs/package.json site-docs/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
 
 # The prebuild coverage check reads inventory.yml; the diagram renderer and
 # the sitemap/robots emitters run inside `npm run build`. The build mutates

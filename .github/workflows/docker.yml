@@ -65,13 +65,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [facet, facet-frontend]
+        image: [facet, facet-frontend, facet-docs]
         arch: [amd64, arm64]
         include:
           - image: facet
             dockerfile: docker/backend.Dockerfile
           - image: facet-frontend
             dockerfile: docker/frontend.Dockerfile
+          - image: facet-docs
+            dockerfile: docker/docs.Dockerfile
           - arch: amd64
             runner: ubuntu-latest
           - arch: arm64
@@ -169,6 +171,13 @@ jobs:
             --cache-from type=gha,scope=facet-frontend-${{ matrix.arch }} \
             -f docker/frontend.Dockerfile -t facet-frontend .
 
+      - name: Materialize facet-docs from cache
+        if: github.event_name == 'pull_request'
+        run: |
+          docker buildx build --load \
+            --cache-from type=gha,scope=facet-docs-${{ matrix.arch }} \
+            -f docker/docs.Dockerfile -t facet-docs .
+
       # Tag / dispatch path: pull the exact digests the build job pushed.
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
@@ -190,6 +199,7 @@ jobs:
         run: |
           docker pull "${REGISTRY}/${OWNER}/facet@$(cat digests/facet-${{ matrix.arch }}.txt)"
           docker pull "${REGISTRY}/${OWNER}/facet-frontend@$(cat digests/facet-frontend-${{ matrix.arch }}.txt)"
+          docker pull "${REGISTRY}/${OWNER}/facet-docs@$(cat digests/facet-docs-${{ matrix.arch }}.txt)"
 
       - name: Run the smoke checks
         if: github.event_name == 'pull_request'
@@ -247,7 +257,7 @@ jobs:
             *)
               echo "::error::ref ${ref} publishes no channel (not vX.Y.Z, not master)"; exit 1 ;;
           esac
-          for image in facet facet-frontend; do
+          for image in facet facet-frontend facet-docs; do
             refs=""
             tag_args=()
             if [ -n "$version" ]; then

@@ -13,11 +13,11 @@ How the npm packages under `packages/` reach the npm registry: a maintainer push
 
 | Package | On npm | Version | Dist-tag | Trusted publisher |
 | ---- | ---- | ---- | ---- | ---- |
-| `@facetapp/cli` | yes | `0.0.1` (`0.0.3` in `package.json`) | `latest` | not configured |
+| `@facetapp/cli` | yes | `0.0.1` (`0.1.0` in `package.json`) | `latest` | configured |
 | `@facetapp/sdk` | no (`404`) | — | — | not configured |
 | `@facetapp/chat` | no (`404`) | — | — | not configured |
 
-`@facetapp/cli` is stale: it was published by hand on 2026-10-23 at `0.0.1`, the `package.json` has said `0.0.3` since, and no `cli-v*` tag was ever pushed. `0.1.0` is its first tagged release.
+`@facetapp/cli` is stale on the registry: it was published by hand on 2026-10-23 at `0.0.1`, while `package.json` says `0.1.0`. `cli-v0.1.0` is the first tagged release; it stages under the trusted publisher and a maintainer approves it.
 
 `@facetapp/sdk` and `@facetapp/chat` have never been published, so each needs the one-time setup below before its first tag.
 
