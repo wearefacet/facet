@@ -32,11 +32,16 @@ A `core.CollectionView` is a saved listing surface (tab) for a doctype's documen
 | Field | Type | Description |
 |---|---|---|
 | `name` | string | Tab label (e.g. "All Deals", "Open"). |
-| `surface` | enum | `table`, `calendar`, or `kanban`. |
+| `surface` | enum | `table`, `calendar`, `kanban`, or `grid`. |
 | `config` | object | `{columns: [{key, label?, width?}]}` for `table`. |
 | `owner_id` | reference | Absent for general (shared) views; set for personal views. |
 
 General views have no `owner_id`; personal views bind `owner_id` to the creator. The backend assigns runtime ids (ULIDs) — you never choose the id. The frontend finds views through `meta.parent_id` and builds the `?view=` URL slug from the view's `name`; give each view a human-readable `name`. See `data/fixtures/crm.facet-domain/views/crm.Deal/collection_views/` for the pattern.
+
+## Referencing doctypes and previewing views
+
+- **Take `doctype`/`parent_doctype` from the tool, never retype it.** When a write tool needs a qualified doctype id (`parent_doctype` on `create_document_view`, `doctype` on `create_collection_view`), pass the exact id returned by `create_doctype` (`data.doctype_id`) or listed by `list_doctypes`. Never type a bare name, the domain alone, a label, or a value with prose — a mistyped id fails with `Doctype '…' not found`.
+- **Preview after authoring.** Call `preview_view` once a view exists so the user sees it: `kind: "document"` REQUIRES the `template` node tree; `kind: "collection"` REQUIRES `surface` (`table` or `calendar` only — `kanban`/`grid` are CollectionView surfaces, not previews). Pass `sample_data` when you can.
 
 ## Reading error details
 

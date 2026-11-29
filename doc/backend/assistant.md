@@ -347,7 +347,7 @@ All tool callbacks return a JSON string in the shared `Facet::Assistant::Tools` 
 | `delete_collection_view` | draft | `Document::Delete.call` on `core.CollectionView`. |
 | `create_document` | draft | `Document::Create.call` in draft domain (smoke test). |
 | `delete_document` | draft | `Document::Delete.call` in draft domain. |
-| `preview_view` | UI | Frontend-rendered: the callback validates and acks; the chat UI renders the DVT/collection preview from the chunk's `arguments` with fake data. Registered before the draft-domain check. |
+| `preview_view` | UI | Frontend-rendered: the callback validates and acks; the chat UI renders the DVT/collection preview from the chunk's `arguments` with fake data. `kind='document'` requires `template`; `kind='collection'` requires `surface` (`table`/`calendar`). Registered before the draft-domain check. |
 | `go_to_page` | UI | Frontend-rendered: the callback validates `page`; the frontend navigates the builder from the chunk's `arguments`. Registered before the draft-domain check. |
 
 UI-tool names are listed in `Registrar::UI_TOOL_NAMES`; the streaming session forwards their raw `arguments` JSON on the `tool_call` chunk (see `Stream::ToolTraceHandler#argument_tools`). Non-UI tools never carry `arguments` on the wire.

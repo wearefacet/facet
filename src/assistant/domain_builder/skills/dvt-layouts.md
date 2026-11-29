@@ -10,6 +10,19 @@ This skill teaches how to **structure** a document view template so it looks goo
 
 You are authoring inside a **draft domain** — you do not know any fixture doctypes by name. Design from the doctype definition you are given (field types, enum values, `children`, references) and apply the layout rules below. Do not assume fixture names. Illustrative doctype/field names here are placeholders to show shape, not fixtures to copy.
 
+## Node quick-ref — required properties
+
+Every template root and every child node carries a `type`; the root is almost always `col`. These are the properties the validator rejects a node for omitting:
+
+- `row` → `layout` + `children` (a `row` without `layout` is rejected — give it a `grid-template-columns` value such as `1fr 240px` or `auto auto 1fr`).
+- `grid` → `layout` + `children`.
+- `col` → `children`.
+- `section` → `label` + `children`.
+- `sidebar` → `children`.
+- `object` / `array` / `dict` / `if` → `field` + `children`.
+- `tabs` → `tabs`.
+- `input` → `field` (label derives); any specialized `input-*` → `field` + `label` (required).
+
 ## Golden rule: sections declare, tabs derive
 
 - **Use `section` nodes for field groups.** A small doctype does not inherit the navigation cost of `tabs`.
@@ -294,7 +307,7 @@ Whatever you put in `header.title`, `header.statusField`, or `header.chips` is *
 4. Objects get their own `section` with a scoped `object` node.
 5. References render as `field` rows ($ resolves the label), not children.
 6. Composite parents: `view` gets a `relation` tab; `form` gets `relation ... editable: true`.
-7. Forms: one `input` per field (the type drives the control), `section` + `row` widths, `input-*` only to force a control.
+7. Forms: one `input` per field (the type drives the control), `section` + `row` widths, `input-*` only to force a control (and always with an explicit `label`).
 8. quickView: capsules + `hr` + a few sections + `record-meta`. No deep work.
 9. Relation rows: ship an `inline` `row` of a few labels/capsules; cards: a `col` of two or three fields.
 10. Files: plain `field` rows (download capsule); pictures: `image-artifact` child. Never `$file` in `link.href` / `image.src`.

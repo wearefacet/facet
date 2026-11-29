@@ -1337,6 +1337,29 @@ module Facet::Assistant::DomainBuilder
         end
       end
 
+      it "preview_view error names the missing companion argument" do
+        with_db do |db|
+          context = make_domain_builder_context(db)
+          agent = build_domain_builder_agent(db, context)
+
+          # kind='document' without 'template' names the missing 'template'.
+          doc_err = call_domain_builder_tool(agent, "preview_view",
+            {"kind" => JSON::Any.new("document")})
+          doc_err["error"].as_s.should contain("template")
+
+          # kind='collection' without 'surface' names the missing 'surface'.
+          col_err = call_domain_builder_tool(agent, "preview_view",
+            {"kind" => JSON::Any.new("collection")})
+          col_err["error"].as_s.should contain("surface")
+
+          # kanban is a CollectionView surface, not a preview surface.
+          kanban_err = call_domain_builder_tool(agent, "preview_view",
+            {"kind"    => JSON::Any.new("collection"),
+             "surface" => JSON::Any.new("kanban")})
+          kanban_err["error"].as_s.should contain("kanban")
+        end
+      end
+
       it "go_to_page acks a known page and rejects an unknown one" do
         with_db do |db|
           context = make_domain_builder_context(db)

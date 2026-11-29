@@ -237,9 +237,9 @@ module Facet
         # implementation lives on the shared `Assistant::Tools` envelope
         # module; this delegate keeps the registrar's call sites unchanged.
         private def self.schema_object(
-          properties : Hash(String, Hash(String, V)),
+          properties : Hash(String, P),
           required : Array(String),
-        ) : Hash(String, JSON::Any) forall V
+        ) : Hash(String, JSON::Any) forall P
           Tools.schema_object(properties, required)
         end
 

@@ -8,6 +8,8 @@ tags: [ui, views, collectionview]
 
 A `core.CollectionView` is a saved **listing surface** (tab) for a doctype's document listing — the sibling of `DocumentView` for the *listing* page instead of the single-document page. It renders above the table on a `[domain]/[doctype]` listing page.
 
+> **`kanban` and `grid` are CollectionView surfaces only.** The `surface` field accepts `table`, `calendar`, `kanban`, `grid`. The `preview_view` tool previews only `table` or `calendar` — do not pass `kanban`/`grid` to it.
+
 ## Structure
 
 `core.CollectionView` is a child of `core.DocType` (`member_of: DocType`). Unlike `DocumentView`, there is **no `parent_doctype` content field** — the parent linkage is carried by the system-managed `meta.parent_id` via the children system. Storage identity: `domain="core", doc_type="CollectionView"`.

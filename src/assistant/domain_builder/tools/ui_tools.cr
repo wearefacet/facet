@@ -28,12 +28,12 @@ module Facet
         private def self.register_preview_view(agent : Agent) : Nil
           agent.register_tool(
             "preview_view",
-            "Show the user a live preview of a document view template (DVT) or a collection listing surface, rendered inside the chat with fake data. Use after (or before) authoring a view so the user can see the result. kind='document' renders a single-document template tree; kind='collection' renders a listing surface.",
+            "Show the user a live preview of a document view template (DVT) or a collection listing surface, rendered inside the chat with fake data. Use after (or before) authoring a view so the user can see the result. The argument you must send depends on 'kind': kind='document' REQUIRES 'template' (the node tree); kind='collection' REQUIRES 'surface' ('table' or 'calendar'). Always send both 'kind' and its companion argument in the same call.",
             schema_object(
               properties: {
-                "kind"        => {"type" => "string", "description" => "Preview kind: 'document' (single-document DVT) or 'collection' (listing surface)"},
-                "template"    => {"type" => "object", "description" => "For kind='document': the template node tree (same shape as a core.DocumentView template field)"},
-                "surface"     => {"type" => "string", "description" => "Collection surface when kind='collection': 'table' or 'calendar'"},
+                "kind"        => {"type" => "string", "enum" => ["document", "collection"], "description" => "Preview kind: 'document' (single-document DVT) or 'collection' (listing surface)"},
+                "template"    => {"type" => "object", "description" => "REQUIRED when kind='document': the template node tree (same shape as a core.DocumentView template field). The root node MUST carry a 'type' (use 'col')."},
+                "surface"     => {"type" => "string", "enum" => ["table", "calendar"], "description" => "REQUIRED when kind='collection': the listing surface, 'table' or 'calendar'. 'kanban' and 'grid' are CollectionView surfaces, not preview surfaces."},
                 "config"      => {"type" => "object", "description" => "Collection view config: {columns: [{key, label?, width?}]} for table; a CalendarViewConfig for calendar"},
                 "sample_data" => {"type" => "object", "description" => "Optional plausible field values for the preview document (field key -> value). The frontend generates missing values"},
                 "title"       => {"type" => "string", "description" => "Optional human title shown on the preview card"},
@@ -49,7 +49,7 @@ module Facet
             when "collection"
               surface = req_s("surface")
               unless surface == "table" || surface == "calendar"
-                next Tools.error("Unknown surface '#{surface}' — expected 'table' or 'calendar'")
+                next Tools.error("Unknown surface '#{surface}' — preview supports 'table' or 'calendar' only ('kanban'/'grid' exist as CollectionView surfaces, not previews)")
               end
             else
               next Tools.error("Unknown kind '#{kind}' — expected 'document' or 'collection'")
@@ -67,7 +67,7 @@ module Facet
             "Navigate the builder UI to a page. page: 'overview' | 'doctypes' | 'check' | 'grants' | 'doctype' (needs doctype_id, optional tab) | 'preview' (optional path array). Use to bring the user to what you are talking about.",
             schema_object(
               properties: {
-                "page"       => {"type" => "string", "description" => "Target page: overview, doctypes, check, grants, doctype, preview"},
+                "page"       => {"type" => "string", "enum" => ["overview", "doctypes", "check", "grants", "doctype", "preview"], "description" => "Target page: overview, doctypes, check, grants, doctype, preview"},
                 "doctype_id" => {"type" => "string", "description" => "Qualified doctype id (required for page='doctype')"},
                 "tab"        => {"type" => "string", "description" => "Doctype editor tab to open (optional)"},
                 "path"       => {"type" => "array", "description" => "Optional path segments for page='preview'", "items" => {"type" => "string"}},

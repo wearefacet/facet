@@ -51,11 +51,11 @@ module Facet
       # into the schema — callers pass the same `{"type" => "string"}`-shape
       # the OpenAI tools API expects. A property value may nest hashes (an
       # `items` schema) and carry scalar constraints (`minItems`); nesting
-      # recurses.
+      # recurses. An array value (e.g. an `enum` list) wraps element-wise.
       def self.schema_object(
-        properties : Hash(String, Hash(String, V)),
+        properties : Hash(String, P),
         required : Array(String),
-      ) : Hash(String, JSON::Any) forall V
+      ) : Hash(String, JSON::Any) forall P
         props = {} of String => JSON::Any
         properties.each do |name, schema|
           h = {} of String => JSON::Any
@@ -70,17 +70,17 @@ module Facet
       end
 
       # Wraps one property-schema value as JSON::Any. Scalars wrap directly;
-      # nested hashes recurse, so an `items` schema survives as an object.
-      private def self.schema_value(value : String | Int | Float | Bool | Hash(String, V)) : JSON::Any forall V
+      # arrays wrap element-wise; nested hashes recurse, so an `items` schema
+      # survives as an object.
+      private def self.schema_value(value) : JSON::Any
         case value
         when String then JSON::Any.new(value)
         when Int    then JSON::Any.new(value.to_i64)
         when Float  then JSON::Any.new(value.to_f64)
         when Bool   then JSON::Any.new(value)
-        else
-          h = {} of String => JSON::Any
-          value.each { |k, v| h[k] = schema_value(v) }
-          JSON::Any.new(h)
+        when Array  then JSON::Any.new(value.map { |v| schema_value(v) })
+        when Hash   then JSON::Any.new(value.transform_values { |v| schema_value(v) })
+        else             raise ArgumentError.new("Unsupported schema value: #{value.inspect}")
         end
       end
 

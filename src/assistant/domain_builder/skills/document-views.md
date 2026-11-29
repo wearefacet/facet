@@ -8,6 +8,8 @@ tags: [ui, views, documentview]
 
 A `core.DocumentView` is a template document attached to a doctype. Views drive the UI surfaces (table, form, card) the frontend renders for a doctype.
 
+> **Root node rule.** The template root MUST be a typed node. Always start the tree with `{type: "col", children: [...]}`. A bare `{children: [...]}` object (no `type`) is rejected with `has no 'type' discriminator` — every node, the root included, carries a `type`.
+
 ## Structure
 
 `core.DocumentView` is a child of `core.DocType`. Its `parent_doctype` field references the qualified doctype id (e.g. `hr.Employee`). Storage identity: `domain="core", doc_type="DocumentView"`.
@@ -28,9 +30,11 @@ A `core.DocumentView` is a template document attached to a doctype. Views drive 
 | `card` | Compact card in chat and on kanban boards. Falls back to the identity body (display name + updated time) when absent. |
 | `quickView` | Peek-drawer summary view. Doubles as the `inline` fallback when no dedicated `inline` view exists. |
 
+> **`kanban` is not a DocumentView `kind`.** `view`, `form`, `inline`, `card`, `quickView` are the only kinds. `kanban` is a `core.CollectionView` surface value (see read_skill("collection-views")) — do not pass it as a `kind`, and do not pass it to `preview_view` (which previews only `table` or `calendar`).
+
 ## Creating views
 
-Use the `create_document_view` tool: pass `parent_doctype`, `kind`, and an optional `template`. The tool enforces that the parent doctype is in the draft domain and validates the template tree — structural errors are rejected with a `details` array naming the bad node path; fix the template and retry. Warnings are returned in the success payload.
+Use the `create_document_view` tool: pass `parent_doctype`, `kind`, and an optional `template`. `parent_doctype` MUST be the exact qualified doctype id returned by `create_doctype` or `list_doctypes` (e.g. `hr.Employee`) — never a bare name, the domain alone, or a label with prose (a mistyped id fails with `Doctype '…' not found`). The tool enforces that the parent doctype is in the draft domain and validates the template tree — structural errors are rejected with a `details` array naming the bad node path; fix the template and retry. Warnings are returned in the success payload.
 
 `update_document_view` takes a `doc_id` plus optional `kind`/`template` — pass only the fields you want to change.
 
@@ -56,6 +60,8 @@ The backend assigns runtime ids (ULIDs) at create and import — you never choos
 
 A template is a tree of typed nodes. The display nodes (from `doc/frontend/workflow.md` → Document View Template):
 
+**Required-property rule.** Each node needs its listed properties. The container nodes — `object`, `array`, `dict`, `if`, `grid`, `col`, `section`, `sidebar`, `row`, `tabs` — all require `children` (or `tabs` for `tabs`); a container without `children` is rejected. `row` and `grid` also require `layout`; `section` requires `label`; `object`/`array`/`dict`/`if` require `field`.
+
 | Type | Shape | Renders |
 |---|---|---|
 | `label` | `{type: "label", value: string}` | Resolved text |
@@ -77,7 +83,7 @@ A template is a tree of typed nodes. The display nodes (from `doc/frontend/workf
 | `hr` | `{type: "hr"}` | Horizontal rule |
 | `relation` | `{type: "relation", label, doctype, referenceField?, source, view?, editable?, limit?, columns?}` | Linked child/related documents. `view: "inline"` renders the child's `inline` (or `quickView` fallback) template per row; `editable: true` renders the child's `form` per row and exposes Add/Remove. Only `children` sources support `editable: true` (filter-bound relations are read-only). `view: "table"` renders one column per `columns` entry (`{key, label, width?, editable?}`); a column marked `editable: true` toggles its boolean cell in place when the viewer may update the relation doctype — single-segment keys only (dotted keys resolve their leaf on the referenced document and stay read-only). |
 
-The form uses `input` and `input-*` nodes. **Every input node requires `field`** (the document field key it binds to); on the auto `input` node `label` is optional — it derives from the field's `title`, then the humanized key. The `create_document_view` and `update_document_view` tools validate the template tree — structurally (a malformed node such as an input without `field`, a container without `children`, or an unknown type is rejected with a `details` array naming the node path) and against the parent doctype definition (unknown field bindings, dotted paths, container/computed bindings, and read-only bindings are flagged; input/type mismatches are reported as warnings).
+The form uses `input` and `input-*` nodes. **Every input node requires `field`** (the document field key it binds to). The auto `input` node's `label` is optional — it derives from the field's `title`, then the humanized key. **Every specialized `input-*` node (`input-text`, `input-list`, `input-money`, `input-select`, …) REQUIRES an explicit `label`** — omit it and the tool rejects the node with `missing required 'label'`. The `create_document_view` and `update_document_view` tools validate the template tree — structurally (a malformed node such as an input without `field`, a container without `children`, a `row` without `layout`, or an unknown type is rejected with a `details` array naming the node path) and against the parent doctype definition (unknown field bindings, dotted paths, container/computed bindings, and read-only bindings are flagged; input/type mismatches are reported as warnings).
 
 **Prefer `input` for every editable field.** One node — `{type: "input", field}` — renders the correct control from the field's declared type: the select options come from the enum's `values`, the reference target from the field's `doctype`, the required flag from the field's `required`, and url/phone/integer fields get their keyboards automatically. Do not hand-copy props the definition already knows.
 
@@ -91,21 +97,21 @@ Use a specialized `input-*` node only to **force** a control the definition cann
 
 | Type | Extra properties | Renders for |
 |---|---|---|
-| `input` | `label?` (derives), `placeholder?`, `helper?`, `required?` (derives) | The correct control for the field's declared type — prefer this node |
-| `input-text` | `inputType` (`date`, `number`, `email`, `tel`, `url`, `password`), `placeholder`, `required`, `helper`, `prefix` | Override: forces a text control (e.g. an email keyboard on a string field) |
-| `input-datetime` | `required`, `helper` | Override: forces the datetime picker |
-| `input-period` | `required`, `helper` | Override: forces the period pair (`period` fields: a `{start, end}` pair of UTC datetimes; start strictly before end) |
-| `input-dateperiod` | `required`, `helper` | Override: forces the date-period pair (`dateperiod` fields: a `{start, end}` pair of `YYYY-MM-DD` calendar dates; inclusive both ends, start may equal end) |
-| `input-date` | `required`, `helper` | Override: forces the date picker (`date` fields, `YYYY-MM-DD`; never `input-datetime`, which commits a full timestamp the backend rejects) |
-| `input-select` | `options` (required, array of `{value, label}`), `placeholder`, `required` | Override: forces a dropdown with hand-picked options |
-| `input-toggle` | — | Override: forces the on/off switch |
-| `input-longtext` | `placeholder` | Override: forces the markdown textarea |
-| `input-reference` | `doctype` (locks the target), `doctypes`, `placeholder`, `required`, `helper` | Override: forces the reference picker |
-| `input-money` | `placeholder`, `required`, `helper` | Override: forces the money pair |
-| `input-color` | `placeholder`, `required`, `helper` | Override: forces the color picker |
-| `input-file` | `placeholder`, `required` | Override: forces the uploader |
-| `input-secret` | `placeholder`, `required`, `helper` | Override: forces the stage-and-store control |
-| `input-list` | `placeholder`, `required`, `helper` | The one container input: `array` fields whose items are strings |
+| `input` | `label?` (derives), `placeholder?`, `helper?`, `required?` (derives) | The correct control for the field's declared type — prefer this node. `label` optional. |
+| `input-text` | `label` (required), `inputType` (`date`, `number`, `email`, `tel`, `url`, `password`), `placeholder`, `required`, `helper`, `prefix` | Override: forces a text control (e.g. an email keyboard on a string field) |
+| `input-datetime` | `label` (required), `required`, `helper` | Override: forces the datetime picker |
+| `input-period` | `label` (required), `required`, `helper` | Override: forces the period pair (`period` fields: a `{start, end}` pair of UTC datetimes; start strictly before end) |
+| `input-dateperiod` | `label` (required), `required`, `helper` | Override: forces the date-period pair (`dateperiod` fields: a `{start, end}` pair of `YYYY-MM-DD` calendar dates; inclusive both ends, start may equal end) |
+| `input-date` | `label` (required), `required`, `helper` | Override: forces the date picker (`date` fields, `YYYY-MM-DD`; never `input-datetime`, which commits a full timestamp the backend rejects) |
+| `input-select` | `label` (required), `options` (required, array of `{value, label}`), `placeholder`, `required` | Override: forces a dropdown with hand-picked options |
+| `input-toggle` | `label` (required) | Override: forces the on/off switch |
+| `input-longtext` | `label` (required), `placeholder` | Override: forces the markdown textarea |
+| `input-reference` | `label` (required), `doctype` (locks the target), `doctypes`, `placeholder`, `required`, `helper` | Override: forces the reference picker |
+| `input-money` | `label` (required), `placeholder`, `required`, `helper` | Override: forces the money pair |
+| `input-color` | `label` (required), `placeholder`, `required`, `helper` | Override: forces the color picker |
+| `input-file` | `label` (required), `placeholder`, `required` | Override: forces the uploader |
+| `input-secret` | `label` (required), `placeholder`, `required`, `helper` | Override: forces the stage-and-store control |
+| `input-list` | `label` (required), `placeholder`, `required`, `helper` | The one container input: `array` fields whose items are strings |
 
 What the auto `input` renders per declared field type: `string`/`any` → text; `integer`/`duration` → number; `url` → url; `phone` → tel; `enum` → select (options from `values`); `boolean` → toggle; `date` → date picker; `datetime` → datetime picker; `period` → period pair; `dateperiod` → date-period pair; `longtext` → markdown textarea; `money` → money pair; `color` → color picker; `file` → uploader; `secret` → stage-and-store; `reference`/`child` → reference picker (target from the def). A binding the definition cannot resolve (unknown field, dotted path) or a container/computed binding is rejected at authoring time; at render time a missing definition degrades to a text control. Array fields of objects edit through the `array` wrapper with per-item `input-*` children. A node type the frontend does not know renders nothing.
 
