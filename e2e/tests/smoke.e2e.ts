@@ -12,11 +12,11 @@ import AxeBuilder from '@axe-core/playwright';
  * talk to `127.0.0.1:3000` or `:4173` directly — the stack's Caddy is the
  * only entry point.
  *
-	 * The scenario also carries the a11y smoke gate (audit 22): an axe scan of
-	 * the signed-in dashboard that fails on `critical` violations. The known
-	 * backlog lives in the Storybook a11y overrides (grep `test: 'todo'` in
-	 * the frontend stories); this gate catches egregious regressions (unnamed
-	 * buttons, broken ARIA trees) on a real page.
+ * The scenario also carries the a11y smoke gate (audit 22): an axe scan of
+ * the signed-in dashboard that fails on `critical` violations. The known
+ * backlog lives in the Storybook a11y overrides (grep `test: 'todo'` in
+ * the frontend stories); this gate catches egregious regressions (unnamed
+ * buttons, broken ARIA trees) on a real page.
  */
 test('login smoke: the dashboard renders for the seeded admin', async ({ page }) => {
 	await test.step('open the app root with the setup storageState', async () => {

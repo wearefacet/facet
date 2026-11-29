@@ -599,8 +599,14 @@ test('app head to toe: register, deploy, serve, OAuth DPoP', async ({
 				'true'
 			);
 			// The gate reads the app projection live — read it back through
-			// the same API the toggle's PATCH drives.
-			expect(await appField(request, appId, 'assistant_enabled')).toBe(true);
+			// the same API the toggle's PATCH drives. Save is async (PATCH, then
+			// invalidateAll), so poll the read-back until the write commits
+			// instead of racing the in-flight request.
+			await expect
+				.poll(() => appField(request, appId, 'assistant_enabled'), {
+					message: 'the assistant toggle must persist'
+				})
+				.toBe(true);
 		});
 
 		await phase('assistant: the enabled app opens a conversation end to end', async () => {
