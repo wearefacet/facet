@@ -6,7 +6,7 @@ audience: [developer]
 features: [DOM-19, DOM-15]
 sidebar:
   order: 3
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 Tutorial 2 built the equipment domain in the Builder, with clicks. This
@@ -26,7 +26,7 @@ running (`./scripts/dev`). The dev configuration already watches this
 repository's example folder. To point the watcher at your own folder, set
 `dev.domain_watch.path` in your dev config — see
 [The dev domain watcher](/build/model/in-files/domain-watcher/). One step
-reads the API with `curl` and the API key `setup-dev` stored.
+reads the API with `curl` and the API key `dev:install` stored.
 
 :::caution
 The watcher applies every save to the running database. The tutorial's
@@ -139,7 +139,7 @@ new `ScratchNote`.
 
 You should see the new doctype in the API. Every API call presents its own
 credential, and the CLI stores one for you. From the folder where you ran
-`setup-dev`:
+`dev:install`:
 
 ```sh
 AUTH="Authorization: Bearer $(pnpx @facetapp/cli apikey)"

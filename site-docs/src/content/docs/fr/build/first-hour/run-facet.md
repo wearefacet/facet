@@ -6,7 +6,7 @@ audience: [evaluator, operator]
 features: [PLT-16, PLT-01, IAM-12, FE-01, FE-19, DOM-24]
 sidebar:
   order: 1
-verified_at: c34885a
+verified_at: eccc9f8
 ---
 
 Vous voulez Facet en marche devant vous, sans cloner le dépôt. Une commande
@@ -29,25 +29,26 @@ la pile, démarre les conteneurs, crée l’administrateur et récupère une cl�
 API :
 
 ```sh
-pnpx @facetapp/cli setup-dev
+pnpx @facetapp/cli dev:install
 ```
 
 Trois questions, chacune avec une valeur par défaut — appuyez trois fois sur
 Entrée :
 
 ```text
-Hostname [facet.localhost]:
+Public hostname for this instance [facet.localhost]:
 HTTPS port [3443]:
-Watch a folder for domain bundles? (Y/n):
+Folder for your own doctypes — edit YAML here and Facet reloads them live. Leave empty to skip [domains]:
 ```
 
 La commande écrit ensuite `compose.yml`, `.env` avec des secrets générés,
-`config.dev.yml`, `Caddyfile.prod` et `facet.config.json`, puis lance
+`config.dev.yml`, `Caddyfile.prod`, `facet.config.json` et un marqueur
+`.facet-stack.json`, puis lance
 `docker compose up -d --wait`. Le premier lancement récupère cinq images, ce
 qui prend quelques minutes. `--wait` rend la main quand chaque service se
 déclare sain.
 
-`setup-dev` écrit aussi `.gitignore` et lance `git init`, pour que les secrets
+`dev:install` écrit aussi `.gitignore` et lance `git init`, pour que les secrets
 restent hors du contrôle de version. Pour générer les fichiers sans démarrer
 la pile, ajoutez `--no-start` ; pour accepter toutes les valeurs par défaut
 sans question, ajoutez `--yes`.
@@ -65,13 +66,13 @@ Connectez-vous avec l’administrateur de dev :
 - **E-mail** : `admin@example.tld`
 - **Mot de passe** : `admin`
 
-`setup-dev` a aussi affiché les deux, avec l’URL, dans son récapitulatif. Cet
+`dev:install` a aussi affiché les deux, avec l’URL, dans son récapitulatif. Cet
 identifiant est une valeur par défaut de dev : il saute l’étape de changement
 de mot de passe, et la plateforme refuse de le créer sur une instance de
 production.
 
 :::note
-La commande `setup-dev` récupère une clé API via l’écran de consentement OAuth
+La commande `dev:install` récupère une clé API via l’écran de consentement OAuth
 dans votre navigateur. Si cette demande apparaît, choisissez le rôle admin et
 cliquez sur « Autoriser ». La clé atterrit dans `.facet.local.json` pour les
 appels `facet-cli` ; vous n’en avez pas besoin pour ce tutoriel.
@@ -97,8 +98,9 @@ bienvenue » dans « Paramètres → Visite de bienvenue ».
 
 ## Ce que vous avez appris
 
-- Une commande, `facet-cli setup-dev`, démarre une instance Facet complète —
+- Une commande, `facet-cli dev:install`, démarre une instance Facet complète —
   cinq conteneurs, aucun clonage du dépôt, aucune compilation.
+- `facet-cli dev:status` affiche l’état de la pile, et `facet-cli dev:stop` l’arrête ; les données restent pour le prochain démarrage.
 - Le backend crée son propre schéma — migrations et doctypes de base — au
   premier démarrage.
 - L’administrateur de dev est `admin@example.tld` / `admin` ; une instance de
@@ -109,10 +111,11 @@ bienvenue » dans « Paramètres → Visite de bienvenue ».
 
 ### La commande s’arrête avant le démarrage de la pile
 
-`setup-dev` échoue quand Docker manque ou quand le dossier contient déjà une
-pile. Vérifiez Docker avec `docker compose version`. Pour un dossier déjà
-rempli, relancez avec `--force` pour écraser les fichiers de la pile, ou
-passez `--dir` pour choisir un autre dossier.
+Deux vérifications arrêtent la commande avant qu’elle n’écrive un fichier : Docker absent, et port HTTPS déjà pris. Vérifiez Docker avec `docker compose version`. Si le port est occupé — `Port 3443 is already in use` — choisissez-en un autre avec `--port <n>`.
+
+### La pile ne va pas, ou vous voulez repartir de zéro
+
+Relancez `pnpx @facetapp/cli dev:install`. Relancer est sans risque : la commande garde les secrets du `.env`, remet les conteneurs en état, et ne rejoue l’initialisation qu’une fois au plus — vos données restent. Avec `--force`, elle récupère les images et recrée les conteneurs ; données et secrets restent. Avec `--reset`, elle repart de zéro : elle supprime les conteneurs et les volumes, reconstruit, puis rejoue l’initialisation. Elle demande une confirmation d’abord, et ne touche jamais à votre dossier de doctypes.
 
 ### Le backend ne démarre pas
 
@@ -143,7 +146,7 @@ seed:dev`), le même identifiant fonctionne à nouveau.
 - [Exécuter avec des conteneurs](/fr/admin/install/containers/) — les images,
   le montage de la configuration et la terminaison TLS en périphérie, en
   détail.
-- [La CLI développeur `facet-cli`](/fr/reference/cli-npm/) — `setup-dev` et
+- [La CLI développeur `facet-cli`](/fr/reference/cli-npm/) — `dev:install` et
   les autres commandes, avec leurs options.
 - [Clés du fichier de configuration](/fr/reference/config-keys/) — chaque clé
   que le `config.dev.yml` généré pose, avec son type et sa valeur par défaut.

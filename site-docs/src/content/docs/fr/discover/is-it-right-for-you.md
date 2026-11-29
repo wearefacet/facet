@@ -4,7 +4,7 @@ description: Voyez où Facet convient, où il ne convient pas, et ce qu’il fau
 type: explanation
 audience: [evaluator]
 features: []
-verified_at: eee55a2
+verified_at: eccc9f8
 sidebar:
   order: 4
 ---
@@ -75,7 +75,7 @@ Exécutez la pile, parcourez-la, et construisez un petit domaine à vous. [Exéc
 1. Lancez la pile d’une seule commande, dans un dossier vide. Elle écrit les fichiers de la pile, démarre les cinq conteneurs, et crée l’administrateur :
 
    ```sh
-   pnpx @facetapp/cli setup-dev
+   pnpx @facetapp/cli dev:install
    ```
 
 2. Connectez-vous sur `https://facet.localhost:3443` avec `admin@example.tld` / `admin`, et suivez la visite de bienvenue.

@@ -6,7 +6,7 @@ audience: [admin]
 features: [IAM-06, RBC-01, RBC-02, RBC-04, RBC-05, FE-11]
 sidebar:
   order: 5
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 A new hire joins the Brightwater warehouse: Pat Mardell. He needs the
@@ -35,7 +35,7 @@ the field tag; Tom's scoped list, verified against the row scope.
 
 - [tutorial 1](/build/first-hour/run-facet/) — a running
   instance with an admin account (`admin@example.tld` / `admin` on a
-  `setup-dev` instance). The Brightwater example is loaded
+  `dev:install` instance). The Brightwater example is loaded
   ([tutorial 2](/build/first-hour/first-domain/) does this; the example's
   `load.sh` does it too).
 - `curl` and `pnpx @facetapp/cli` for the API step, which pins two API keys
@@ -106,12 +106,12 @@ There is no purchase price on the page. The field does not exist for this
 role — not hidden with a blank, absent.
 
 The same request from the API shows the same filter. Every API call presents its own credential, and the CLI issues one pinned to
-a role you hold. Keep the admin key from `setup-dev` under a name of its own,
+a role you hold. Keep the admin key from `dev:install` under a name of its own,
 then pin a `warehouse` key for Pat — the CLI asks Nadia nothing, because the
 credential is per role, not per person:
 
 ```sh
-cd /path/to/your/setup-dev/folder
+cd /path/to/your/dev-stack/folder
 AP_ADMIN_KEY=$(pnpx @facetapp/cli apikey)
 PAT_KEY=$(pnpx @facetapp/cli connect --role warehouse >/dev/null && pnpx @facetapp/cli apikey)
 HOST=$(pnpx @facetapp/cli host)

@@ -4,7 +4,7 @@ description: Check where Facet fits, where it does not, and what you need to run
 type: explanation
 audience: [evaluator]
 features: []
-verified_at: eee55a2
+verified_at: eccc9f8
 sidebar:
   order: 4
 ---
@@ -96,7 +96,7 @@ form:
    files, starts the five containers, and seeds the admin:
 
    ```sh
-   pnpx @facetapp/cli setup-dev
+   pnpx @facetapp/cli dev:install
    ```
 
 2. Sign in at `https://facet.localhost:3443` with `admin@example.tld` /

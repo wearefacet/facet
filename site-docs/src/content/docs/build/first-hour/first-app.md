@@ -6,7 +6,7 @@ audience: [developer]
 features: [APP-01, APP-02, APP-05, APP-06, APP-09, APP-10]
 sidebar:
   order: 4
-verified_at: c2d5808
+verified_at: eccc9f8
 ---
 
 The Brightwater warehouse tracks its stock on a spreadsheet. You will replace
@@ -30,7 +30,7 @@ The tutorial has three parts:
 - A coding-agent harness — Claude Code, Codex, or OpenCode. Any agent that
   reads files and runs commands works.
 
-:::note
+:::notec
 The coding agent here is yours — Claude Code, Codex, OpenCode, or a similar
 tool. Facet's built-in assistant is a different tool: it models domains in
 the Builder and answers in the workspace. Using it needs a language model
@@ -140,7 +140,7 @@ for the hosted build at `checkout.apps.localhost`. The `host` is a bare
 hostname — no scheme, no port. `public` means the app runs in the browser
 and carries no secret. Then register and activate — the CLI supplies the
 instance address and the admin key it stored for Ravi when you ran
-`setup-dev`:
+`dev:install`:
 
 ```sh
 HOST=$(pnpx @facetapp/cli host)

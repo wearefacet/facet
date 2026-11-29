@@ -6,7 +6,7 @@ audience: [developer]
 features: [DOM-19, DOM-15]
 sidebar:
   order: 3
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 Le tutoriel 2 a construit le domaine equipment dans le Builder, à la souris.
@@ -27,7 +27,7 @@ La configuration de dev surveille déjà le dossier d’exemples de ce dépôt. 
 pointer le watcher vers votre propre dossier, définissez
 `dev.domain_watch.path` dans votre configuration de dev — voir
 [Le watcher de domaines en dev](/fr/build/model/in-files/domain-watcher/).
-Une étape lit l’API avec `curl` et la clé d’API stockée par `setup-dev`.
+Une étape lit l’API avec `curl` et la clé d’API stockée par `dev:install`.
 
 :::caution
 Le watcher applique chaque enregistrement à la base en marche. Le changement
@@ -142,7 +142,7 @@ dossier ; `4 doctype(s) created` compte les trois existants plus votre nouveau
 
 Le nouveau doctype doit apparaître dans l’API. Chaque appel API présente son
 propre justificatif, et la CLI en stocke un pour vous. Depuis le dossier où
-vous avez lancé `setup-dev` :
+vous avez lancé `dev:install`  :
 
 ```sh
 AUTH="Authorization: Bearer $(pnpx @facetapp/cli apikey)"

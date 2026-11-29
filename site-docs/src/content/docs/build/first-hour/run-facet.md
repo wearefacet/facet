@@ -6,7 +6,7 @@ audience: [evaluator, operator]
 features: [PLT-16, PLT-01, IAM-12, FE-01, FE-19, DOM-24]
 sidebar:
   order: 1
-verified_at: c34885a
+verified_at: eccc9f8
 ---
 
 You want Facet running in front of you, without cloning the repository. One
@@ -28,23 +28,23 @@ Run the CLI command in an empty folder. It writes the stack files, starts the
 containers, seeds the admin, and fetches an API key:
 
 ```sh
-pnpx @facetapp/cli setup-dev
+pnpx @facetapp/cli dev:install
 ```
 
 Three questions, each with a default — press Enter three times:
 
 ```text
-Hostname [facet.localhost]:
+Public hostname for this instance [facet.localhost]:
 HTTPS port [3443]:
-Watch a folder for domain bundles? (Y/n):
+Folder for your own doctypes — edit YAML here and Facet reloads them live. Leave empty to skip [domains]:
 ```
 
 The command then writes `compose.yml`, `.env` with generated secrets,
-`config.dev.yml`, `Caddyfile.prod`, and `facet.config.json`, and runs
-`docker compose up -d --wait`. The first run pulls five images, which takes a
+`config.dev.yml`, `Caddyfile.prod`, `facet.config.json`, and a
+`.facet-stack.json` marker, and runs `docker compose up -d --wait`. The first run pulls five images, which takes a
 few minutes. `--wait` returns when every service reports healthy.
 
-`setup-dev` also writes `.gitignore` and runs `git init`, so the secrets stay
+`dev:install` also writes `.gitignore` and runs `git init`, so the secrets stay
 out of version control. To scaffold without starting, pass `--no-start`; to
 take every default without a question, pass `--yes`.
 
@@ -61,12 +61,12 @@ Sign in with the dev admin:
 - **Email**: `admin@example.tld`
 - **Password**: `admin`
 
-`setup-dev` also printed both, with the URL, in its summary. This credential
+`dev:install` also printed both, with the URL, in its summary. This credential
 is a dev default: it skips the password-change step and the platform refuses
 to seed it on a production instance.
 
 :::note
-The `setup-dev` command fetches an API key through the OAuth consent screen
+The `dev:install` command fetches an API key through the OAuth consent screen
 in your browser. If that prompt appears, choose the admin role and click
 **Allow**. The key lands in `.facet.local.json` for `facet-cli` calls; you do
 not need it for this tutorial.
@@ -90,8 +90,10 @@ the sidebar offers **Builder** and **Configure**. To see the tour again, turn
 
 ## What you learned
 
-- One command, `facet-cli setup-dev`, starts a complete Facet instance — five
+- One command, `facet-cli dev:install`, starts a complete Facet instance — five
   containers, no repository clone, no build.
+- `facet-cli dev:status` reports the stack health, and `facet-cli dev:stop`
+  stops it; the data stays for the next start.
 - The backend bootstraps its own schema — migrations and core doctypes — on
   the first boot.
 - The dev admin is `admin@example.tld` / `admin`; a production instance uses
@@ -102,10 +104,18 @@ the sidebar offers **Builder** and **Configure**. To see the tour again, turn
 
 ### The command stops before the stack starts
 
-`setup-dev` fails when Docker is missing or when the folder already holds a
-stack. Check Docker with `docker compose version`. For an existing folder,
-re-run with `--force` to overwrite the stack files, or pass `--dir` to pick
-another folder.
+Two checks stop the command before it writes a file: Docker missing, and an
+HTTPS port already in use. Check Docker with `docker compose version`. If the
+port is taken — `Port 3443 is already in use` — pick another with `--port <n>`.
+
+### The stack misbehaves, or you want it fresh
+
+Run `pnpx @facetapp/cli dev:install` again. A re-run is safe: it keeps the
+secrets in `.env`, converges the containers, and seeds only once, so your
+data stays. Add `--force` to pull fresh images and recreate the containers —
+data and secrets stay. `--reset` is the clean slate: it deletes the containers
+and volumes, rebuilds, and seeds again. It asks first, and it never touches
+your doctype folder.
 
 ### The backend fails to boot
 
@@ -133,7 +143,7 @@ same credential works again.
   hostname, and `seed:admin` instead of the dev credential.
 - [Run with containers](/admin/install/containers/) — the images, the config
   mount, and the TLS edge in detail.
-- [The `facet-cli` developer CLI](/reference/cli-npm/) — `setup-dev` and the
+- [The `facet-cli` developer CLI](/reference/cli-npm/) — `dev:install` and the
   other commands, with their options.
 - [Config file keys](/reference/config-keys/) — every key the generated
   `config.dev.yml` sets, with its type and default.

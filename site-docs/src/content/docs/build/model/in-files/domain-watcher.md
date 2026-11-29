@@ -6,7 +6,7 @@ audience: [developer]
 features: [DOM-19]
 sidebar:
   order: 0
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 The dev domain watcher watches a folder of domain files and applies every
@@ -36,7 +36,7 @@ dev:
 ```
 
 :::tip
-`facet-cli setup-dev` writes this section for you: it creates a `domains/`
+`facet-cli dev:install` writes this section for you: it creates a `domains/`
 folder, mounts it into the backend, and points `dev.domain_watch.path` at it.
 Answer the watch prompt with a folder, or pass `--watch <dir>`, and the
 watcher is live on the next boot. On a container stack, the path in the

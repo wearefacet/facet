@@ -6,7 +6,7 @@ audience: [evaluator, author, admin, developer]
 features: []
 sidebar:
   order: 0
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 Vous découvrez Facet et vous voulez le voir fonctionner, pas lire des
@@ -18,7 +18,7 @@ l’ordre ; chacun reprend là où le précédent s’arrête.
 **Avant de commencer**, il vous faut deux choses :
 
 - [Docker avec Compose](https://docs.docker.com/compose/) pour le tutoriel 1.
-  Aucun clonage du dépôt : `pnpx @facetapp/cli setup-dev` récupère les images.
+  Aucun clonage du dépôt : `pnpx @facetapp/cli dev:install` récupère les images.
 - Node.js 20+ pour les tutoriels 1 et 4 (la CLI et l’agent de code). Les autres
   ne demandent rien de plus qu’un navigateur.
 

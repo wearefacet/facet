@@ -6,7 +6,7 @@ audience: [author]
 features: [DOM-01, DOM-02, DOM-03, DOM-04, DOM-16, DOM-21, FE-10, FE-03, AI-02]
 sidebar:
   order: 2
-verified_at: 11202ad
+verified_at: eccc9f8
 ---
 
 Vous modélisez le domaine `equipment` de Brightwater : les catégories de
@@ -22,7 +22,7 @@ des champs typés et un tableau kanban des tickets de maintenance.
 **Prérequis :** [Facet en marche et l’administrateur
 connecté](/fr/build/first-hour/run-facet/) — le tutoriel 1 se termine là. La
 création de domaines demande un compte administrateur, et le rôle `admin`
-pré-créé le possède. Sur une instance `setup-dev`, c’est `admin@example.tld` /
+pré-créé le possède. Sur une instance `dev:install`, c’est `admin@example.tld` /
 `admin`.
 
 *Le chemin que votre domaine suit, d’un brouillon privé à l’espace de

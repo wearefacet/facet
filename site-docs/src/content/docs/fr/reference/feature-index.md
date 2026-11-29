@@ -4,7 +4,7 @@ description: Chaque identifiant de fonctionnalité de l'inventaire, avec les pag
 audience: [developer, operator]
 type: reference
 features: []
-verified_at: f1409cdc
+verified_at: eccc9f8
 ---
 
 > Généré depuis `site-docs/inventory.yml` par `make gen-docs-feature-index`. Ne modifiez pas ce fichier à la main.

@@ -6,7 +6,7 @@ audience: [developer, author]
 features: [AI-05, APP-04, AI-04]
 sidebar:
   order: 6
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 Nadia Bertrand dirige les opérations de Brightwater, et une question revient
@@ -67,7 +67,7 @@ qu’elle détient :
 
 L’API renvoie la même liste. Chaque appel API présente son propre identifiant,
 et la CLI en épingle un sur un rôle que vous détenez. Depuis le dossier où
-vous avez lancé `setup-dev`, demandez une clé `manager` (connectez-vous comme
+vous avez lancé `dev:install`, demandez une clé `manager` (connectez-vous comme
 administrateur dans votre navigateur et élisez le rôle manager sur l’écran de
 consentement) :
 

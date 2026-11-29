@@ -27,7 +27,7 @@ const PAGE_PATHS = {
   fr: join(SITE_ROOT, 'src', 'content', 'docs', 'fr', 'reference', 'feature-index.md'),
 };
 // The commit where the page content was last verified; both locales pin it.
-const VERIFIED_AT = 'f1409cdc';
+const VERIFIED_AT = 'eccc9f8';
 // French prose for the fr page.
 const ov = JSON.parse(readFileSync(new URL('./fr_overlay/feature-index.json', import.meta.url), 'utf8'));
 

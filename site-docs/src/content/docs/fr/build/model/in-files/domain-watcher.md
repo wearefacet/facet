@@ -6,7 +6,7 @@ audience: [developer]
 features: [DOM-19]
 sidebar:
   order: 0
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 Le watcher de domaines de dev surveille un dossier de fichiers de domaines
@@ -42,7 +42,7 @@ dev:
 ```
 
 :::tip
-`facet-cli setup-dev` écrit cette section pour vous : il crée un dossier
+`facet-cli dev:install` écrit cette section pour vous : il crée un dossier
 `domains/`, le monte dans le backend et fait pointer
 `dev.domain_watch.path` dessus. Répondez à la question de surveillance
 avec un dossier, ou passez `--watch <dir>`, et le watcher est actif au

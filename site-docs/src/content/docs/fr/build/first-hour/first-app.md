@@ -6,7 +6,7 @@ audience: [developer]
 features: [APP-01, APP-02, APP-05, APP-06, APP-09, APP-10]
 sidebar:
   order: 4
-verified_at: c2d5808
+verified_at: eccc9f8
 ---
 
 L’entrepôt Brightwater suit son stock dans un tableur. Vous allez le remplacer
@@ -154,7 +154,7 @@ machine, une pour le build hébergé sur `checkout.apps.localhost`. Le `host`
 est un nom d’hôte brut — sans schéma, sans port. `public` signifie que l’app
 tourne dans le navigateur et ne porte aucun secret. Enregistrez et activez
 ensuite — la CLI fournit l’adresse de l’instance et la clé d’administration
-qu’elle a stockée pour Ravi au moment de `setup-dev` :
+qu’elle a stockée pour Ravi au moment de `dev:install`  :
 
 ```sh
 HOST=$(pnpx @facetapp/cli host)

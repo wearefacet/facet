@@ -6,7 +6,7 @@ audience: [evaluator, author, admin, developer]
 features: []
 sidebar:
   order: 0
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 You are new to Facet and you want to see it work — not read about it. This
@@ -17,7 +17,7 @@ product. Follow them in order; each one continues from the last.
 **Before you start**, you need two things:
 
 - [Docker with Compose](https://docs.docker.com/compose/) for tutorial 1. No
-  repository clone: `pnpx @facetapp/cli setup-dev` pulls the images.
+  repository clone: `pnpx @facetapp/cli dev:install` pulls the images.
 - Node.js 20+ for tutorials 1 and 4 (the CLI and the coding agent). The rest
   need nothing beyond a browser.
 

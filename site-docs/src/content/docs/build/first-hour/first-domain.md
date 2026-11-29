@@ -6,7 +6,7 @@ audience: [author]
 features: [DOM-01, DOM-02, DOM-03, DOM-04, DOM-16, DOM-21, FE-10, FE-03, AI-02]
 sidebar:
   order: 2
-verified_at: 11202ad
+verified_at: eccc9f8
 ---
 
 You model the Brightwater equipment domain: the categories of gear, the
@@ -21,7 +21,7 @@ typed fields, and a kanban board of maintenance tickets.
 **You need:** [Facet running and the admin signed
 in](/build/first-hour/run-facet/) — tutorial 1 ends there. Creating domains
 needs an administrator account, and the seeded `admin` role holds it. On a
-`setup-dev` instance that is `admin@example.tld` / `admin`.
+`dev:install` instance that is `admin@example.tld` / `admin`.
 
 *The path your domain takes from a private draft to the live workspace.*
 

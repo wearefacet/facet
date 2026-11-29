@@ -6,7 +6,7 @@ audience: [developer, author]
 features: [AI-05, APP-04, AI-04]
 sidebar:
   order: 6
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 Nadia Bertrand runs Brightwater's operations, and one question returns every
@@ -63,7 +63,7 @@ lists one URL per role she holds:
 
 The API answers the same list. Every API call presents its own credential, and
 the CLI pins one to a role you hold. From the folder where you ran
-`setup-dev`, ask for a `manager` key (sign in as the admin in your browser and
+`dev:install`, ask for a `manager` key (sign in as the admin in your browser and
 elect the manager role on the consent screen):
 
 ```sh

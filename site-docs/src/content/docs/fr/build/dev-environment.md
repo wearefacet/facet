@@ -6,7 +6,7 @@ audience: [developer]
 features: [PLT-01, PLT-16, IAM-12, DOM-24]
 sidebar:
   order: 2
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 Trois types de travail exigent Facet lancé depuis les sources :
@@ -22,14 +22,14 @@ Trois types de travail exigent Facet lancé depuis les sources :
   CLI tournent tous contre une pile locale.
 
 Si vous voulez seulement essayer le produit, arrêtez-vous là : lancez la
-pile de conteneurs en une commande — `facet-cli setup-dev`, décrit dans
+pile de conteneurs en une commande — `facet-cli dev:install`, décrit dans
 [Exécuter Facet](/fr/build/first-hour/run-facet/) — ou suivez
 [Déployer en production](/fr/admin/install/production/). Cette page est la
 voie des sources, pour quand vous modifiez le backend, le frontend ou la
 CLI elle-même.
 
 :::tip
-`facet-cli setup-dev` dresse une instance de dev en conteneurs sans cloner
+`facet-cli dev:install` dresse une instance de dev en conteneurs sans cloner
 le dépôt. Il crée aussi par défaut un dossier surveillé `domains/`.
 Utilisez cette page quand vous devez modifier le code de Facet lui-même.
 :::

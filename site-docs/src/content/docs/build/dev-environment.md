@@ -6,7 +6,7 @@ audience: [developer]
 features: [PLT-01, PLT-16, IAM-12, DOM-24]
 sidebar:
   order: 2
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 Three kinds of work need Facet running from source:
@@ -22,13 +22,13 @@ Three kinds of work need Facet running from source:
   all run against a local stack.
 
 If you only want to try the product, stop here: run the container stack
-with one command — `facet-cli setup-dev`, described in
+with one command — `facet-cli dev:install`, described in
 [Run Facet](/build/first-hour/run-facet/) — or follow
 [Deploy to production](/admin/install/production/). This page is the source
 route, for when you change the backend, the frontend, or the CLI itself.
 
 :::tip
-`facet-cli setup-dev` stands up a container dev instance without a clone.
+`facet-cli dev:install` stands up a container dev instance without a clone.
 It also creates a `domains/` watch folder by default. Use this page when
 you need to modify Facet's own code.
 :::

@@ -6,7 +6,7 @@ audience: [admin]
 features: [IAM-06, RBC-01, RBC-02, RBC-04, RBC-05, FE-11]
 sidebar:
   order: 5
-verified_at: eee55a2
+verified_at: eccc9f8
 ---
 
 Un nouvel employé rejoint l’entrepôt de Brightwater : Pat Mardell. Il a
@@ -36,7 +36,7 @@ périmètre de lignes.
 
 - [Le tutoriel 1](/fr/build/first-hour/run-facet/) — une instance en marche
   avec un compte administrateur (`admin@example.tld` / `admin` sur une
-  instance `setup-dev`). L’exemple Brightwater est chargé
+  instance `dev:install`). L’exemple Brightwater est chargé
   ([le tutoriel 2](/fr/build/first-hour/first-domain/) le fait ; le `load.sh`
   de l’exemple le fait aussi).
 - `curl` et `pnpx @facetapp/cli` pour l’étape API, qui lie deux clés API à
@@ -109,12 +109,12 @@ pas masqué par un vide, il est absent.
 
 La même requête depuis l’API montre le même filtre. Chaque appel API présente
 son propre identifiant, et la CLI en délivre un lié à un rôle que vous
-portez. Gardez la clé admin de `setup-dev` sous un nom qui lui est propre,
+portez. Gardez la clé admin de `dev:install` sous un nom qui lui est propre,
 puis liez une clé `warehouse` pour Pat — la CLI ne demande rien à Nadia, car
 l’identifiant est lié à un rôle, pas à une personne :
 
 ```sh
-cd /path/to/your/setup-dev/folder
+cd /path/to/your/dev-stack/folder
 AP_ADMIN_KEY=$(pnpx @facetapp/cli apikey)
 PAT_KEY=$(pnpx @facetapp/cli connect --role warehouse >/dev/null && pnpx @facetapp/cli apikey)
 HOST=$(pnpx @facetapp/cli host)
