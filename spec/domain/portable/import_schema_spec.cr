@@ -152,6 +152,56 @@ describe "Domain::Portable import schema gate (F09-01)" do
     end
   end
 
+  # Regression: the schema gate hydrates the currency registry before it
+  # runs `Document::Validation`. The money type's `registered?` rule reads
+  # the in-process snapshot, and a CLI import process never warmed it — the
+  # first version of this gate refused every bundled money value with
+  # "must be a registered currency" (observed on the e2e fixture import).
+  it "accepts a bundled money value once the registry is hydrated" do
+    with_db do |db|
+      schema_reseed_core(db)
+
+      money_def = %({
+        "doctype": "Widget",
+        "domain": "schemasrc",
+        "schema_version": 1,
+        "fields": {
+          "name": {"type": "string", "required": true},
+          "price": {"type": "money"}
+        }
+      })
+      bundle = schema_bundle("schemasrc", money_def,
+        schema_document("schemasrc.Widget", "schemasrc.Widget.priced", %({"name": "W", "price": {"value": "12.50", "currency": "USD"}})))
+
+      # A cold registry is the CLI import's starting state: `registered?`
+      # reads only the in-process snapshot, which a fresh process has not
+      # loaded. The spec truncation also wiped the seeded `core.Currency`
+      # rows, so create the ticker the bundle uses.
+      Facet::Doctype::Seed.ensure_doctype(db, "core", "Currency")
+      Facet::Document::Create.create_from_parsed(
+        db,
+        "core",
+        "Currency",
+        JSON.parse(%({"ticker": "USD", "name": "US Dollar", "symbol": "$", "digits": 2})),
+        Facet::RBAC::AuthContext.system,
+        "system",
+        doc_id: "USD",
+        skip_authorization: true,
+      ).should be_a(Facet::Document::Create::Result)
+      Facet::Util::Currency.reset!
+      Facet::Currency::Registry.mark_stale
+
+      result = Facet::Domain::Portable::Import.call(db, bundle)
+      result.should be_a(Facet::Domain::Portable::Import::Result)
+      result.as(Facet::Domain::Portable::Import::Result).documents_created.should eq(1)
+
+      db.query_one(
+        "SELECT content->'price'->>'currency' FROM projections WHERE domain = 'schemasrc' AND doc_type = 'Widget' AND id = 'schemasrc.Widget.priced'",
+        as: String
+      ).should eq("USD")
+    end
+  end
+
   it "imports a row whose reference target has not landed yet (multi-part import stays legal)" do
     with_db do |db|
       schema_reseed_core(db)

@@ -24,6 +24,7 @@ require "../../util/script_helpers"
 require "../../document/projection_gucs"
 require "../../document/display_name"
 require "../../document/unique_constraint"
+require "../../currency"
 require "../../document/validation"
 require "../../document/apply_defaults"
 require "../../document/normalize"
@@ -688,7 +689,7 @@ module Facet
             # at a target that lands in a later bundle (the documented
             # cross-domain tolerance). Returns the normalized content the
             # rest of the row pipeline consumes.
-            content = validate_document_schema!(defn, target_qualified, doc_id, content, source_file)
+            content = validate_document_schema!(txn, defn, target_qualified, doc_id, content, source_file)
             # Secret-leaf gate (B-370) — the write door's type-layer check
             # and adoption step. A bundled row skips the document pipeline,
             # so without this a plaintext string or a forged marker in a
@@ -746,12 +747,19 @@ module Facet
         # so the read-only and replicated field gates the caller-write path
         # applies do not reject a snapshot that carries them.
         private def self.validate_document_schema!(
+          txn : DB::Connection,
           defn : Doctype::DoctypeDefinition,
           target_qualified : String,
           doc_id : String,
           content : JSON::Any,
           source_file : String?,
         ) : JSON::Any
+          # Hydrate the currency registry before validation: the money type's
+          # `registered?` rule reads the in-process snapshot, and a CLI
+          # import process never warmed it (the REST write door does this in
+          # `Create.validate_and_prepare_document`). Without it every bundled
+          # money value fails with "must be a registered currency".
+          Currency::Registry.ensure_fresh(txn)
           document = Document::ApplyDefaults.call(content, defn)
           document = Document::Normalize.call(document, defn)
           errors = Document::Validation.validate(document, defn, allow_system_writes: true)
