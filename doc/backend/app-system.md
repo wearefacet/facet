@@ -361,6 +361,8 @@ A `confidential` app has a backend component and can also act as a machine calle
 
 Key issuance is keyed on `client_type`: `App::ApiKeys.issue` refuses a non-`confidential` app (422 "App is not a backend app"). The first-party CLI registration is `public` and holds no service identity — the CLI signs in through OAuth, and the elected role comes from the consent screen.
 
+Backend app keys are issued and rotated on the app's **Settings** tab (`/Configure/apps/:slug/settings`), not on the setup wizard alone. The key section appears as soon as the client type is `confidential` — flipping an existing app on that tab reveals it without a reload — and the same tab owns the `service_role_id` the key needs.
+
 There is no parallel key subsystem: no new table, no new token format, no second verify path. `api_keys.app_id` (part of migration `0010_api_keys.sql`, `NULL` for self-service keys) is the only storage addition, and keys never enter the event log — the established credential precedent.
 
 ### Provisioning (`App::ServiceAccounts`)
