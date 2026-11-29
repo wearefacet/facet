@@ -73,6 +73,7 @@
 	"nav_logout": "Logout",
 	"nav_toggle_theme": "Toggle theme",
 	"nav_domain_summary": "{domains} domains · {doctypes} doctypes",
+	"nav_domains_aria": "Domain",
 	"nav_search_doctype_aria": "Find a doctype",
 	"nav_search_doctype_placeholder": "Find a doctype",
 	"nav_search_empty": "No match",

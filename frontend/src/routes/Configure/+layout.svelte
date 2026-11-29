@@ -405,7 +405,10 @@
 	>
 		{#snippet nav()}
 			<nav class="sections">
-				{#each sections as section (section.label)}
+				<!-- Key on the section id, never the heading: `currencies` and
+				     `audit` share the SYSTEM label, so a label key collides
+				     (`each_key_duplicate`). -->
+				{#each sections as section (section.id)}
 					<div class="section">
 						<span class="section-label">{section.label}</span>
 						<ul>

@@ -199,7 +199,13 @@
 		<!-- ── Domain selector ──────────────────────────────── -->
 		{#if domains}
 			<Select.Root type="single" value={activeDomainId} onValueChange={handleDomainSelect}>
-				<Select.Trigger class="domain">
+				<!-- The label is `aria-label` on the trigger: in the collapsed
+				     rail the visible text is hidden, which would leave the
+				     combobox with no accessible name (axe `button-name`). -->
+				<Select.Trigger
+					class="domain"
+					aria-label={activeDomain ? activeDomain.label : m.nav_domains_aria()}
+				>
 					<span class="dot" style={activeDomain ? `background:${activeDomain.color}` : ''}></span>
 					<div class="tx">
 						<div class="t">{activeDomain ? activeDomain.label : ''}</div>
@@ -429,6 +435,8 @@
 
 <style>
 	/* ── Collapsed rail hiding ────────────────────────────── */
+	/* The collapsed rail hides the domain label and its chevron. The trigger
+	   keeps an `aria-label`, so the combobox still has an accessible name. */
 	:global(.rail-collapsed .domain .tx),
 	:global(.rail-collapsed .domain .chev),
 	:global(.rail-collapsed .grp),

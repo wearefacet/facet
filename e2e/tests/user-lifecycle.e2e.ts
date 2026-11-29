@@ -30,6 +30,10 @@ import { test, expect, type Browser, type BrowserContext, type Locator, type Pag
  *
  * The temp password displays exactly once (reveal-once dialog) and is read
  * in the same step that generated it; no fixture stores it.
+ *
+ * The last phase pins the per-section Configure gate (F04-01): a role that
+ * may manage access but holds no schema write reaches `/Configure/access`
+ * and never `/Configure/domains`.
  */
 
 const ACCOUNT_EMAIL = 'nia@example.tld';
@@ -38,6 +42,16 @@ const PERMANENT_PASSWORD = 'Orchid-Lantern-Vault-42';
 
 /** The accounts table's `search` box (FilterBar). */
 const SEARCH = { placeholder: 'Search…' } as const;
+
+/** CSRF marker every write route requires. */
+const CSRF_HEADERS = { 'X-Requested-With': 'XMLHttpRequest' } as const;
+
+/** The access-steward role: role management plus the metadata reads the
+ *  role editor renders. It holds no `core.DocType` write (F04-01). */
+const STEWARD_ROLE = 'access_steward';
+const STEWARD_ROLE_REF = `iam.Roles.${STEWARD_ROLE}`;
+const STEWARD_EMAIL = 'steward@example.tld';
+const STEWARD_NAME = 'Sol Steiner';
 
 type JarCookie = Awaited<ReturnType<BrowserContext['cookies']>>[number];
 
@@ -134,7 +148,97 @@ async function setAccountStatus(page: Page, statusLabel: 'Disabled' | 'Active'):
 	await expect(page).toHaveURL(/\/iam\/Account\/[^/]+$/);
 }
 
-test('user lifecycle: create, bootstrap, disable, recover', async ({ page, browser }) => {
+/**
+ * POSTs a role document. The role id is `iam.Roles.<name>` (the create
+ * hook derives it), so the steward role is addressable by `STEWARD_ROLE_REF`.
+ */
+async function createRole(
+	request: import('@playwright/test').APIRequestContext,
+	name: string,
+	level: number,
+	permissions: Array<Record<string, unknown>>
+): Promise<void> {
+	const response = await request.post('/Api/iam/Roles', {
+		headers: CSRF_HEADERS,
+		data: { name, level, description: `E2E: ${name}`, permissions }
+	});
+	const body = await response.text();
+	expect(
+		response.ok(),
+		`creating the ${name} role must succeed (HTTP ${response.status()}): ${body.slice(0, 400)}`
+	).toBe(true);
+}
+
+/**
+ * Creates an account, assigns it one role, and mints its temporary
+ * password (revealed once). Returns the temp password.
+ */
+async function createAccountWithRole(
+	request: import('@playwright/test').APIRequestContext,
+	email: string,
+	displayName: string,
+	roleRef: string
+): Promise<string> {
+	const created = await request.post('/Api/iam/Account', {
+		headers: CSRF_HEADERS,
+		data: { email, name: displayName }
+	});
+	const createdBody = await created.text();
+	expect(
+		created.ok(),
+		`creating the ${email} account must succeed (HTTP ${created.status()}): ${createdBody.slice(0, 400)}`
+	).toBe(true);
+	const id = String((JSON.parse(createdBody) as { meta: { id: string } }).meta.id);
+
+	const assigned = await request.patch(`/Api/iam/Account/${id}`, {
+		headers: CSRF_HEADERS,
+		data: { roles: [roleRef], default_role: roleRef }
+	});
+	expect(
+		assigned.ok(),
+		`assigning ${roleRef} to ${email} must succeed (HTTP ${assigned.status()}): ${(await assigned.text()).slice(0, 400)}`
+	).toBe(true);
+
+	const temp = await request.post(`/Api/iam/accounts/${id}/temporary-password`, {
+		headers: CSRF_HEADERS,
+		data: {}
+	});
+	const tempBody = await temp.text();
+	expect(
+		temp.ok(),
+		`minting the temporary password for ${email} must succeed (HTTP ${temp.status()}): ${tempBody.slice(0, 300)}`
+	).toBe(true);
+	const password = (JSON.parse(tempBody) as { temporary_password?: unknown }).temporary_password;
+	expect(typeof password === 'string' && password.length > 8).toBe(true);
+	return String(password);
+}
+
+/**
+ * Logs a fresh context in through the real login flow (temp password →
+ * forced change → session). Mirrors the account-under-test login above.
+ */
+async function loginThroughUi(
+	browser: Browser,
+	email: string,
+	tempPassword: string
+): Promise<BrowserContext> {
+	const context = await anonymousContext(browser);
+	const page = await context.newPage();
+	await openLoginPage(page);
+	await page.getByLabel('Email').fill(email);
+	await page.getByLabel('Password').fill(tempPassword);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+
+	await expect(page.getByRole('heading', { name: 'Set a new password' })).toBeVisible();
+	await page.getByLabel('Current password').fill(tempPassword);
+	await page.locator('input[id="input-New password"]').fill(PERMANENT_PASSWORD);
+	await page.getByLabel('Confirm new password').fill(PERMANENT_PASSWORD);
+	await page.getByRole('button', { name: 'Save password and continue' }).click();
+	await expect(page).not.toHaveURL(/\/Login/);
+	return context;
+}
+
+test('user lifecycle: create, bootstrap, disable, recover', async ({ page, browser, request }) => {
 	// ── 1. The admin creates the account ────────────────────────────────
 	await test.step('admin creates the account with the accounts form', async () => {
 		await page.goto('/Configure/access/accounts');
@@ -357,5 +461,51 @@ test('user lifecycle: create, bootstrap, disable, recover', async ({ page, brows
 		).toBeVisible();
 
 		await recovery.close();
+	});
+
+	// ── 10. The Configure shell gates per section (F04-01) ──────────────
+	await test.step('an access steward reaches Configure/access but not Configure/domains', async () => {
+		// The steward manages roles and renders the role editor, which needs
+		// the `core.DocType` / `core.Domain` metadata reads — never their
+		// writes. Under the old shell gate (`core.DocType update`) this role
+		// could not open Configure at all.
+		await createRole(request, STEWARD_ROLE, 15, [
+			{ action: 'read', on: 'iam.Roles' },
+			{ action: 'create', on: 'iam.Roles' },
+			{ action: 'update', on: 'iam.Roles' },
+			{ action: 'delete', on: 'iam.Roles' },
+			{ action: 'read', on: 'iam.Account' },
+			{ action: 'update', on: 'iam.Account' },
+			{ action: 'read', on: 'core.DocType' },
+			{ action: 'read', on: 'core.Domain' }
+		]);
+		const tempPassword = await createAccountWithRole(
+			request,
+			STEWARD_EMAIL,
+			STEWARD_NAME,
+			STEWARD_ROLE_REF
+		);
+		const steward = await loginThroughUi(browser, STEWARD_EMAIL, tempPassword);
+		const stewardPage = steward.pages()[0];
+
+		// The section the steward holds renders.
+		await stewardPage.goto('/Configure/access/roles');
+		await expect(stewardPage.getByRole('heading', { name: 'Roles' })).toBeVisible();
+		// The schema section is absent from the sidebar — the role holds no
+		// `core.DocType` write.
+		await expect(stewardPage.getByRole('button', { name: 'Domains', exact: true })).toHaveCount(0);
+
+		// A typed URL cannot bypass the navigation filter: the section's own
+		// guard answers 403.
+		const forbidden = await stewardPage.goto('/Configure/domains');
+		expect(forbidden?.status(), 'the schema section refuses the steward').toBe(403);
+
+		// The shell entry opens for this role (it holds one section), and a
+		// bare /Configure lands on the section it may open.
+		await stewardPage.goto('/');
+		await stewardPage.getByRole('button', { name: /Configure/ }).click();
+		await expect(stewardPage).toHaveURL(/\/Configure\/access\/roles$/);
+
+		await steward.close();
 	});
 });
