@@ -74,6 +74,21 @@
 	};
 
 	/**
+	 * Definition with one `file` field — the fallback form must render the
+	 * `DvtInputFile` uploader, not a raw textbox holding the artifact id.
+	 */
+	const fileFieldDef: DoctypeDef = {
+		doctype: 'Widget',
+		domain: 'crm',
+		fields: [
+			{ key: 'label', type: 'string' },
+			{ key: 'attachment', type: 'file', title: 'Attachment' }
+		],
+		children: [],
+		actions: []
+	};
+
+	/**
 	 * Definition mirroring the server-stamped field shapes of the system
 	 * doctypes (`core.Webhook.secret`/`account_id`, `app.App.client_id`): a
 	 * read-only field the backend rejects in input with a 422, and a
@@ -234,6 +249,39 @@
 			<DocumentForm
 				mode="create"
 				def={stampedDef}
+				view={{ kind: 'form', template: null }}
+				{driver}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!-- F10-04: a `file` field in the fallback form renders the DvtInputFile
+	uploader (a synthesized `input-file` node), not a raw textbox holding the
+	artifact id. -->
+<Story
+	name="FallbackRendersFileUploader"
+	parameters={{
+		// The embedded DvtInputFile drop zone carries the component's known
+		// a11y backlog (its own stories override the same) — fix there, then drop.
+		a11y: { test: 'todo' }
+	}}
+	play={async ({ canvasElement }) => {
+		await sleep(50);
+		const canvas = within(canvasElement);
+		// The uploader's drop zone renders with its attach affordance…
+		await expect(canvas.getByText('Attachment')).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.doc_file_attach_aria() })).toBeVisible();
+		// …and no textbox is labelled for the file field (the `label` string
+		// field keeps its own textbox; the artifact id is never typed by hand).
+		expect(canvas.queryByRole('textbox', { name: 'Attachment' })).toBeNull();
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;">
+			<DocumentForm
+				mode="create"
+				def={fileFieldDef}
 				view={{ kind: 'form', template: null }}
 				{driver}
 			/>

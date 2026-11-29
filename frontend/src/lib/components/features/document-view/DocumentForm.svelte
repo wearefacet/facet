@@ -10,6 +10,7 @@
 	import DocumentViewTemplate from '$lib/components/features/document-view/DocumentViewTemplate.svelte';
 	import DvtRelation from '$lib/components/features/document-view/DvtRelation.svelte';
 	import DvtInputSecret from '$lib/components/features/document-view/DvtInputSecret.svelte';
+	import DvtInputFile from '$lib/components/features/document-view/DvtInputFile.svelte';
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import Input from '$lib/components/primitives/forms/Input.svelte';
 	import Select from '$lib/components/primitives/forms/Select.svelte';
@@ -34,7 +35,12 @@
 	import { DataSourceError } from '$lib/datasource/types';
 	import { toBannerError, errorMessage } from '$lib/datasource/bannerError.js';
 	import type { DocumentResponse, ValidationError } from '$lib/datasource/types';
-	import type { TemplateNode, InputSecretNode, RelationNode } from '$lib/template-types';
+	import type {
+		TemplateNode,
+		InputSecretNode,
+		InputFileNode,
+		RelationNode
+	} from '$lib/template-types';
 	import type { FieldDef, DoctypeDef, MoneyValue, PeriodValue } from '$lib/doctype/types.js';
 	import { humanize, parseDoctypeDef } from '$lib/doctype/types.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
@@ -230,6 +236,18 @@
 	function secretNode(field: FieldDef): InputSecretNode {
 		return {
 			type: 'input-secret',
+			field: field.key,
+			label: field.title ?? humanize(field.key),
+			required: field.required
+		};
+	}
+
+	/** Build the `input-file` node the fallback form feeds to `DvtInputFile` —
+	 *  the same uploader the DVT path renders, so a `file` field never falls
+	 *  back to a raw textbox holding the artifact id. */
+	function fileNode(field: FieldDef): InputFileNode {
+		return {
+			type: 'input-file',
 			field: field.key,
 			label: field.title ?? humanize(field.key),
 			required: field.required
@@ -895,6 +913,16 @@
 								{def}
 								{fieldErrors}
 								{registerFieldStage}
+							/>
+						{:else if field.type === 'file'}
+							<!-- A `file` field stores an artifact id — upload through the same
+							     uploader the DVT path uses, never a raw textbox. -->
+							<DvtInputFile
+								template={fileNode(field)}
+								document={mode === 'create' ? emptyDoc : (doc as DocumentResponse)}
+								{values}
+								{def}
+								{fieldErrors}
 							/>
 						{:else if field.type === 'url'}
 							<Input
