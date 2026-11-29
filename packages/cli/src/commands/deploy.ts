@@ -3,6 +3,7 @@
 
 import path from 'node:path';
 import { loadContext } from './context.js';
+import { requireDeployConfig } from '../config.js';
 import { loadBuildFiles, buildDeployBody } from '../deploy.js';
 
 export interface DeployFlags {
@@ -25,12 +26,13 @@ export function appUrl(instanceUrl: string, host: string): string {
 /** Uploads the build folder as a new deployment of the configured app. */
 export async function runDeploy(root: string, flags: DeployFlags = {}): Promise<void> {
 	const { config, instanceUrl, api } = loadContext(root, flags.target);
+	const { app: appSlug, outDir: outDirField } = requireDeployConfig(config, root);
 	const activate = flags.activate !== false;
-	const outDir = path.resolve(root, config.outDir);
+	const outDir = path.resolve(root, outDirField);
 
-	console.log(`Deploying "${config.outDir}" to ${instanceUrl} (target of app "${config.app}")…`);
+	console.log(`Deploying "${outDirField}" to ${instanceUrl} (target of app "${appSlug}")…`);
 
-	const appId = await api.resolveAppId(config.app);
+	const appId = await api.resolveAppId(appSlug);
 	const app = await api.readApp(appId);
 	const host = typeof app.data.host === 'string' ? app.data.host : undefined;
 

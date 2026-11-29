@@ -10,12 +10,17 @@ export interface TargetConfig {
 	url: string;
 }
 
-/** Parsed and validated content of `facet.config.json`. */
+/**
+ * Parsed and validated content of `facet.config.json`. `app` and `outDir`
+ * are deploy-only: a dev stack writes targets and no app, so commands that
+ * only resolve a target (`connect`, `host`, `apikey`, ...) must load fine
+ * without them. `deploy` enforces them through `requireDeployConfig`.
+ */
 export interface FacetConfig {
-	/** The app slug, for example `brw-plans`. */
-	app: string;
-	/** The build folder to upload, relative to the project root. */
-	outDir: string;
+	/** The app slug, for example `brw-plans`. Deploy only. */
+	app?: string;
+	/** The build folder to upload, relative to the project root. Deploy only. */
+	outDir?: string;
 	/** Whether the deployment serves as a single-page app. Defaults to true. */
 	spa: boolean;
 	/** Named instances, for example `{ "staging": { "url": "..." } }`. */
@@ -113,8 +118,8 @@ function parseConfig(data: unknown, file: string): FacetConfig {
 	}
 	const doc = data as Record<string, unknown>;
 
-	const app = requireString(doc, 'app', file, `Set "app" to the app slug.`);
-	const outDir = requireString(doc, 'outDir', file, `Set "outDir" to the build folder.`);
+	const app = optionalString(doc, 'app', file);
+	const outDir = optionalString(doc, 'outDir', file);
 
 	const spa = doc['spa'] === undefined ? true : doc['spa'];
 	if (typeof spa !== 'boolean') {
@@ -148,6 +153,41 @@ function parseConfig(data: unknown, file: string): FacetConfig {
 	}
 
 	return { app, outDir, spa, targets, defaultTarget };
+}
+
+/**
+ * Returns the deploy fields, or raises the actionable `ConfigError` when the
+ * config carries no app. The deploy-family commands call this (`deploy`,
+ * `releases`, `rollback`); commands that only resolve a target do not.
+ */
+export function requireDeployConfig(
+	config: FacetConfig,
+	root: string
+): { app: string; outDir: string } {
+	const file = configPath(root);
+	const app = requireString({ app: config.app }, 'app', file, `Set "app" to the app slug.`);
+	const outDir = requireString(
+		{ outDir: config.outDir },
+		'outDir',
+		file,
+		`Set "outDir" to the build folder.`
+	);
+	return { app, outDir };
+}
+
+function optionalString(
+	doc: Record<string, unknown>,
+	field: string,
+	file: string
+): string | undefined {
+	const value = doc[field];
+	if (value === undefined) {
+		return undefined;
+	}
+	if (typeof value !== 'string' || value === '') {
+		throw new ConfigError(`${file} field "${field}" must be a non-empty string.`);
+	}
+	return value;
 }
 
 function requireString(

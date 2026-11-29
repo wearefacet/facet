@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { loadContext } from './context.js';
+import { requireDeployConfig } from '../config.js';
 
 /** Points `active_deployment` at the deployment with the given revision. */
 export async function runRollback(
@@ -10,6 +11,7 @@ export async function runRollback(
 	targetName?: string
 ): Promise<void> {
 	const { config, api } = loadContext(root, targetName);
+	const { app: appSlug } = requireDeployConfig(config, root);
 
 	const revision = Number(revisionArg);
 	if (!Number.isInteger(revision) || revision < 0) {
@@ -18,7 +20,7 @@ export async function runRollback(
 		);
 	}
 
-	const appId = await api.resolveAppId(config.app);
+	const appId = await api.resolveAppId(appSlug);
 	const deployments = await api.listDeployments(appId);
 	const target = deployments.data.find((row) => row.data.revision === revision);
 

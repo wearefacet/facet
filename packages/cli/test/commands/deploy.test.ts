@@ -112,6 +112,16 @@ describe('deploy', () => {
 		expect(logs.join('\n')).toContain('Active at https://plans.facet.example.com');
 	});
 
+	it('rejects a targets-only config, which carries no app to deploy', async () => {
+		writeFileSync(
+			configPath(root),
+			JSON.stringify({ targets: { dev: { url: INSTANCE } }, defaultTarget: 'dev' })
+		);
+
+		await expect(runDeploy(root, {})).rejects.toThrow(/has no "app" value/);
+		expect(apiFake.deploy).not.toHaveBeenCalled();
+	});
+
 	it('plumbs --no-activate into the upload body', async () => {
 		seedBuild();
 		apiFake.resolveAppId.mockResolvedValue('app.App.01H');

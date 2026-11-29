@@ -41,8 +41,9 @@ The new documentation site, a performance pass on the paths the 2026-11-27 load 
 - **`setup-dev`** scaffolds, starts, and seeds a local dev instance from the GHCR images — no repository clone. It writes `compose.yml`, `config.dev.yml`, `.env` (mode 600), `Caddyfile.prod`, `facet.config.json`, and a `.gitignore`, then fetches the user's API key.
 - **`connect`** signs in over OAuth and can issue a user-owned API key pinned to the active role, stored per folder (mode 600, gitignored). **`apikey`** prints the stored token for shell substitution. **`host`** prints the resolved instance URL with no trailing slash, so a request URL stays in one piece next to `$(facet-cli apikey)`.
 - A new image-only compose stack (`docker/compose.ghcr.yml` + `docker/.env.ghcr.example`) pulls the published GHCR images and never builds. A `v*` release attaches `compose.yml`, `Caddyfile.prod`, and `.env.example` to the GitHub release, so an install needs no clone.
+- **The API-key step works on the dev config.** `facet.config.json` accepts a config with no `app`/`outDir` — those are deploy-only, and `deploy`, `releases`, and `rollback` enforce them. `dev:install` writes a targets-only config, so `connect`, `host`, `apikey`, and `whoami` no longer fail with `has no "app" value`.
 
-This CLI release is **0.1.0**. `packages/cli/package.json` keeps `0.1.0`, so tag `cli-v0.1.0` and approve the staged package in the npm console.
+This CLI work ships in `@facetapp/cli@0.3.0` (tag `cli-v0.3.0`). The targets-only config fix follows in `0.3.1` (tag `cli-v0.3.1`).
 
 ### Performance
 
