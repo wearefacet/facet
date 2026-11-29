@@ -30,8 +30,8 @@ end
 
 # Template-gate fixtures. A root object without a `type` discriminator cannot
 # render — the validator reports it as an `:error`. Duplicate relation column
-# keys collapse to the first occurrence in the renderer — a `:warning`, never
-# a refusal. File-scoped private defs — see the top-level-defs rule in
+# keys and unknown node types are `:error`s too: the template must be valid.
+# File-scoped private defs — see the top-level-defs rule in
 # doc/backend/workflow.md.
 private def malformed_template : String
   %({"columns": 2})
@@ -39,6 +39,10 @@ end
 
 private def duplicate_columns_template : String
   %({"type": "relation", "label": "Items", "doctype": "other.Thing", "view": "table", "source": {"kind": "children", "rel": "things"}, "columns": [{"key": "name", "label": "Name"}, {"key": "name", "label": "Copy"}]})
+end
+
+private def unknown_node_template : String
+  %({"type": "root", "children": []})
 end
 
 # Helper: create a minimal core.DocType document and return its ID
@@ -330,7 +334,9 @@ describe "core.DocumentView" do
   # the write doors run `Document::ViewTemplateGate` (the
   # `Doctype::ViewTemplateValidator` pass against the parent doctype
   # definition). `:error` issues answer 422 with the issue list; `:warning`
-  # issues (duplicate relation column keys included) stay non-blocking.
+  # issues stay non-blocking. The template must be valid: an unknown node
+  # type, a `relation.source.rel` that names no relationship, and a
+  # duplicate relation column key are all refusals.
   # ────────────────────────────────────────────────────────────────────
   describe "template gate" do
     it "refuses a malformed template on the nested create with a 422 naming the problem" do
@@ -352,25 +358,34 @@ describe "core.DocumentView" do
       details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("ghost_field") }.should be_true
     end
 
-    it "keeps duplicate relation column keys warning-only on the nested create" do
+    it "refuses duplicate relation column keys on the nested create" do
       doctype_id = create_test_doctype_id
       result = create_view_via_http(doctype_id, "view", duplicate_columns_template)
-      assert_http_status(result[:resp], 201)
-      result[:data]["data"]["template"]["columns"].as_a.size.should eq(2)
+      assert_http_status(result[:resp], 422)
+
+      details = result[:data]["details"].as_a
+      details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("duplicate relation column") }.should be_true
     end
 
-    it "refuses the filed repro: bare-string and keyless relation columns, duplicates stay out of the refusal" do
+    it "refuses an unknown node type on the nested create" do
+      doctype_id = create_test_doctype_id
+      result = create_view_via_http(doctype_id, "view", unknown_node_template)
+      assert_http_status(result[:resp], 422)
+
+      details = result[:data]["details"].as_a
+      details.any? { |d| d["code"].as_s == "template" && d["message"].as_s.includes?("unknown template node type 'root'") }.should be_true
+    end
+
+    it "refuses the filed repro: bare-string, keyless, and duplicate relation columns" do
       doctype_id = create_test_doctype_id
       template = %({"type": "relation", "label": "R", "doctype": "other.Thing", "source": {"kind": "children", "rel": "things"}, "columns": ["bare-str-col", {"label": "nokey"}, {"key": "f_string", "label": "A"}, {"key": "f_string", "label": "B"}]})
       result = create_view_via_http(doctype_id, "view", template)
       assert_http_status(result[:resp], 422)
 
       details = result[:data]["details"].as_a
-      # The two `:error` shapes are named; the duplicate key is a `:warning`
-      # and never appears in the refusal.
       details.any? { |d| d["message"].as_s.includes?("must be an object with 'key'") }.should be_true
       details.any? { |d| d["message"].as_s.includes?("missing a non-empty 'key'") }.should be_true
-      details.any? { |d| d["message"].as_s.downcase.includes?("duplicate") }.should be_false
+      details.any? { |d| d["message"].as_s.includes?("duplicate relation column") }.should be_true
     end
 
     it "refuses a malformed template on the flat PATCH" do

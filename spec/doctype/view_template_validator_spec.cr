@@ -134,10 +134,10 @@ module Facet::Doctype
       issues.first.message.should contain("the node is empty")
     end
 
-    it "warns on an unknown node type" do
+    it "errors on an unknown node type" do
       issues = ViewTemplateValidator.validate(JSON.parse(%({"type": "marquee", "value": "x"})))
       issues.size.should eq(1)
-      issues.first.severity.should eq(:warning)
+      issues.first.severity.should eq(:error)
       issues.first.message.should contain("unknown template node type 'marquee'")
     end
 
@@ -385,7 +385,7 @@ module Facet::Doctype
       issues.size.should eq(0)
     end
 
-    it "warns on duplicate relation column keys (F10-M)" do
+    it "errors on duplicate relation column keys (F10-M)" do
       issues = ViewTemplateValidator.validate(JSON.parse(%({
         "type": "relation", "label": "Deals", "doctype": "crm.Deal",
         "source": { "kind": "children", "rel": "deals" },
@@ -398,10 +398,10 @@ module Facet::Doctype
         ]
       })))
       issues.size.should eq(2)
-      issues.all?(&.severity.==(:warning)).should be_true
+      issues.all?(&.severity.==(:error)).should be_true
       issues[0].path.should eq("template.columns.1.key")
       issues[0].message.should contain("duplicate relation column 'stage'")
-      issues[0].message.should contain("collapses duplicates to the first occurrence")
+      issues[0].message.should contain("never renders")
       issues[1].path.should eq("template.columns.2.key")
     end
 
@@ -416,8 +416,8 @@ module Facet::Doctype
         ]
       })))
       errors = ViewTemplateValidator.errors(issues)
-      errors.size.should eq(1)
-      errors.first.path.should eq("template.children.0.field")
+      errors.size.should eq(2)
+      errors.map(&.path).should eq(["template.children.0.field", "template.children.1"])
     end
 
     # ── Definition-aware binding checks ───────────────────────────
@@ -953,7 +953,7 @@ module Facet::Doctype
 
     # ── Relation target + column bindings (F10-03) ────────────────────
 
-    it "warns when a children relation names no relationship" do
+    it "errors when a children relation names no relationship" do
       with_db do |db|
         ensure_domain(db, "vtvrel")
         parent = relation_parent_definition
@@ -966,7 +966,7 @@ module Facet::Doctype
         })), parent)
         rel_issues = issues.select { |i| i.path == "template.source.rel" }
         rel_issues.size.should eq(1)
-        rel_issues.first.severity.should eq(:warning)
+        rel_issues.first.severity.should eq(:error)
         rel_issues.first.message.should contain("'nope'")
       end
     end

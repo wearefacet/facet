@@ -18,15 +18,21 @@ module Facet
     # accepts any nested shape. This gate runs
     # `Doctype::ViewTemplateValidator` against the parent doctype's
     # definition and refuses the `:error` issues (nodes the frontend cannot
-    # render or the form cannot save) with a 422 at the document write
-    # doors. The assistant write tools run the same validator before their
-    # mutations, so every door that stores a view now blocks malformed
-    # trees.
+    # render, the form cannot save, or the doctype graph cannot resolve)
+    # with a 422 at the document write doors. The assistant write tools run
+    # the same validator before their mutations, so every door that stores a
+    # view blocks malformed trees. An unknown node type, a `relation.source`
+    # `rel` that names no child relationship, and a duplicate relation
+    # column key are all refusals.
     #
     # `:warning` issues stay non-blocking: the assistant door reports them
     # in its success payload, `Doctype::Check` names them post-hoc, and the
-    # renderer normalizes the shapes it can (duplicate relation column keys
-    # included — the first occurrence wins).
+    # renderer normalizes the shapes it can.
+    #
+    # A view `kind` is not validated here: the `kind` enum carries the
+    # standard names, and a custom name (`customView`) is a valid choice for
+    # future partial rendering. The node vocabulary inside the template is
+    # closed, the `kind` name is not.
     module ViewTemplateGate
       # Validates a whole `core.DocumentView` content object — reads its
       # `template` key and checks it. Used by the create door. The update
