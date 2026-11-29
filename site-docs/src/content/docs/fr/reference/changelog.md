@@ -65,6 +65,17 @@ par une étape de validation : un mainteneur approuve la version dans la
 console npm avant sa mise en ligne. Chaque release ouvre une GitHub Release
 avec des notes générées.
 
+La version d’un paquet est indépendante de la version du projet. Une version
+du projet (par exemple `v0.2.3`) ne dit rien de `@facetapp/cli` : lisez le
+`package.json` du paquet et le registre npm, pas le titre de `CHANGELOG.md`.
+Un tag git ne prouve pas non plus une release — un tag dont la publication en
+attente n’a jamais été approuvée laisse la version hors de npm. Pour
+confirmer ce qui est réellement publié :
+
+```bash
+npm view @facetapp/cli version dist-tags
+```
+
 ## Notes de version
 
 Le fichier `CHANGELOG.md` à la racine du dépôt contient les notes de chaque
