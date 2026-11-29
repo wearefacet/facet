@@ -194,7 +194,7 @@
 		<!-- ── Domain selector ──────────────────────────────── -->
 		{#if domains}
 			<Select.Root type="single" value={activeDomainId} onValueChange={handleDomainSelect}>
-				<Select.Trigger class="domain">
+				<Select.Trigger class="domain" aria-label={m.nav_domain_select_aria()}>
 					<span class="dot" style={activeDomain ? `background:${activeDomain.color}` : ''}></span>
 					<div class="tx">
 						<div class="t">{activeDomain ? activeDomain.label : ''}</div>
