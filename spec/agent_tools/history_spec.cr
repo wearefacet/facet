@@ -175,8 +175,8 @@ describe "AgentTools::History" do
       result = call_tool(ctx, "get_links", %({"domain": "#{domain}", "doctype": "Link", "doc_id": "#{doc_id}"}))
       links = result.as_h["data"].as_a
       links.should_not be_empty
-      # The URN prefix for the target doctype: `urn:facet:<domain>:<Doctype>:<id>`.
-      links.any?(&.as_s.includes?(":#{domain}:Person:")).should be_true
+      # The URN prefix for the target doctype: `urn:facet:<domain>.<Doctype>.<id>`.
+      links.any?(&.as_s.includes?("urn:facet:#{domain}.Person.")).should be_true
       meta = result.as_h["meta"].as_h
       meta["id"].as_s.should eq(doc_id)
     end
@@ -212,7 +212,7 @@ describe "AgentTools::History" do
         items.size.should eq(2)
         doctypes = items.map(&.as_h["doc_type"].as_s).sort!
         doctypes.should eq(["Project", "Task"])
-        result.as_h["meta"].as_h["target"].as_s.should eq("urn:facet:#{domain}:#{team_dt}:#{team.id}")
+        result.as_h["meta"].as_h["target"].as_s.should eq("urn:facet:#{domain}.#{team_dt}.#{team.id}")
         result.as_h["meta"].as_h["capped"].as_bool.should be_false
 
         # The label rides every stub row — null here, because the fixture

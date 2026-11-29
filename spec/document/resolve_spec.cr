@@ -35,7 +35,7 @@ describe Facet::Document::Resolve do
         [
           Facet::Document::DocURI.from_projection_id("mcpresolve", "Gadget", a.id).to_s,
           Facet::Document::DocURI.from_projection_id("mcpresolve", "Gadget", b.id).to_s,
-          "urn:facet:mcpresolve:Gadget:01UNKNOWN000000000000000000",
+          "urn:facet:mcpresolve.Gadget.01UNKNOWN000000000000000000",
         ],
         Facet::RBAC::AuthContext.system,
       )

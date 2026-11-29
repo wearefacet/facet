@@ -210,7 +210,7 @@ describe "Document::Presenter on write responses" do
       # The child meta identifies the persisted row and carries its real
       # timestamps — never fabricated clock reads.
       child_id = child["meta"]["id"].as_s
-      child["meta"]["uri"].as_s.should eq("urn:facet:#{domain}:#{parent}Log:#{child_id}")
+      child["meta"]["uri"].as_s.should eq("urn:facet:#{domain}.#{parent}Log.#{child_id}")
       child_proj = Facet::Mutation::Client.fetch_projection(db, domain, "#{parent}Log", child_id)
       child["meta"]["created_at"].as_s.should eq(child_proj.created_at.to_rfc3339)
       child["meta"]["updated_at"].as_s.should eq(child_proj.updated_at.to_rfc3339)

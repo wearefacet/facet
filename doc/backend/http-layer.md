@@ -338,7 +338,7 @@ See `src/document/create_with_children.cr` for the compound contract and
   "data": { "status": "active", "job_title": "Engineer", "salary": 75000 },
   "meta": {
     "id": "hr.Employee.abc123",
-    "uri": "urn:facet:hr:Employee:abc123",
+    "uri": "urn:facet:hr.Employee.abc123",
     "mid": "01J...",
     "domain": "hr",
     "doc_type": "Employee",

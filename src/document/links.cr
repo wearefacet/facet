@@ -28,7 +28,7 @@ module Facet
     # precomputed array). This keeps markdown link parsing out of PL/pgSQL.
     #
     # The GUC carries a JSON array of URN strings (e.g.
-    # `["urn:facet:hr:Employee:01J5X…","urn:facet:catalog:Product:01J…"]`).
+    # `["urn:facet:hr.Employee.01J5X…","urn:facet:catalog.Product.01J…"]`).
     # The trigger reads it via `current_setting('harness.mutation_links', true)`
     # and stores it directly into the `links` column. When no links are
     # present, the GUC is set to `"[]"`.
@@ -93,13 +93,12 @@ module Facet
         end
       end
 
-      # Extracts URNs from a single reference field.
+      # Extracts URNs from a single reference field. The stored value is
+      # already the full dotted path `{domain}.{Doctype}.{id}` (for a
+      # polymorphic field the doctype rides in the value), so the URN is
+      # simply `urn:facet:` + that path — no field target needed.
       private def self.extract_reference_field(value : JSON::Any, field : Doctype::FieldDefinition, urns : Array(String)) : Nil
-        target = field.qualified_doctype
-        return if target.nil?
-        parts = target.split('.', 2)
-        return unless parts.size == 2
-        extract_reference_value(value, parts[0], parts[1], urns)
+        extract_reference_value(value, urns)
       end
 
       # Recurses into an array field's items.
@@ -132,23 +131,24 @@ module Facet
 
       # Extracts URNs from a reference field value. Accepts either a single
       # string or an array of strings (for `collection: true`).
-      private def self.extract_reference_value(value : JSON::Any, domain : String, doctype : String, urns : Array(String)) : Nil
+      private def self.extract_reference_value(value : JSON::Any, urns : Array(String)) : Nil
         raw = value.raw
         case raw
         when String
-          append_urn_from_reference(raw, domain, doctype, urns)
+          append_urn_from_reference(raw, urns)
         when Array(JSON::Any)
           raw.each do |el|
-            append_urn_from_reference(el.to_s, domain, doctype, urns) if el.raw.is_a?(String)
+            append_urn_from_reference(el.to_s, urns) if el.raw.is_a?(String)
           end
         end
       end
 
-      # Appends a URN for a single reference value if the value parses to
-      # a valid `DocURI`.
-      private def self.append_urn_from_reference(value : String, domain : String, doctype : String, urns : Array(String)) : Nil
-        uri = DocURI.from_projection_id(domain, doctype, value)
-        urns << uri.to_s if uri.valid?
+      # Appends the URN for a single reference value. The value is the
+      # dotted path `{domain}.{Doctype}.{id}`; the URN is `urn:facet:` +
+      # that path, emitted only when it parses to a valid `DocURI`.
+      private def self.append_urn_from_reference(value : String, urns : Array(String)) : Nil
+        uri = DocURI.parse(value)
+        urns << uri.to_s if uri && uri.valid?
       end
 
       # Extracts URNs from a longtext (markdown) value. Two passes:

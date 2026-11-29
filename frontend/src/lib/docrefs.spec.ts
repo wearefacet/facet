@@ -15,9 +15,9 @@ import {
 const ULID = '01J5X2QK7M8N9P0R1S2T3V4W5X';
 
 describe('docUrn / parseDocUrn round-trip', () => {
-	it('round-trips a document through the colon form', () => {
+	it('round-trips a document through the URN form', () => {
 		const urn = docUrn('crm', 'Company', ULID);
-		expect(urn).toBe(`urn:facet:crm:Company:${ULID}`);
+		expect(urn).toBe(`urn:facet:crm.Company.${ULID}`);
 		expect(parseDocUrn(urn)).toEqual({ domain: 'crm', doctype: 'Company', id: ULID });
 	});
 
@@ -38,17 +38,17 @@ describe('docUrn / parseDocUrn round-trip', () => {
 	it('rejects malformed segments', () => {
 		expect(parseDocUrn('urn:facet::Company:01')).toBeNull();
 		expect(parseDocUrn('urn:facet:crm::01')).toBeNull();
-		expect(parseDocUrn('urn:facet:crm:Company:')).toBeNull();
+		expect(parseDocUrn('urn:facet:crm.Company.')).toBeNull();
 		expect(parseDocUrn('urn:facet:CRM:Company:01')).toBeNull();
 		expect(parseDocUrn('urn:facet:crm:company:01')).toBeNull();
-		expect(parseDocUrn('urn:facet:crm:Company:bad id')).toBeNull();
+		expect(parseDocUrn('urn:facet:crm.Company.bad id')).toBeNull();
 	});
 });
 
 describe('docRefMarkdown / showRoute', () => {
 	it('builds a plain-label markdown link', () => {
 		expect(docRefMarkdown('crm', 'Company', ULID, 'Acme Corp')).toBe(
-			`[Acme Corp](urn:facet:crm:Company:${ULID})`
+			`[Acme Corp](urn:facet:crm.Company.${ULID})`
 		);
 	});
 

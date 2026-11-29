@@ -1249,7 +1249,7 @@ export class MockDataSource<T = Record<string, unknown>> implements DataSource<T
 		return Promise.resolve({
 			data: clone(items),
 			meta: {
-				target: `urn:facet:${this.domain}:${this.docType}:${id}`,
+				target: `urn:facet:${this.domain}.${this.docType}.${id}`,
 				total: items.length,
 				capped: registered.length > items.length
 			}

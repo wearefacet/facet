@@ -322,7 +322,7 @@ target document's label; plain mode returns `null`.
   "data": { "name": "Alice" },
   "meta": {
     "id": "01HRR...",
-    "uri": "urn:facet:hr:Employee:01HRR...",
+    "uri": "urn:facet:hr.Employee.01HRR...",
     "mid": "01XYZ...",
     "domain": "hr",
     "doc_type": "Employee",

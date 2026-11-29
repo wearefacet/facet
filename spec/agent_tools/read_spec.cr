@@ -556,7 +556,7 @@ describe "AgentTools::Read" do
         row["data"].as_h["gadget"].as_s.should eq("#{domain}.#{gadget_dt}.#{gadget.id}")
         resolved = result.as_h["resolved"].as_h
         resolved.size.should eq(1)
-        entry = resolved["urn:facet:#{domain}:#{gadget_dt}:#{gadget.id}"].as_h
+        entry = resolved["urn:facet:#{domain}.#{gadget_dt}.#{gadget.id}"].as_h
         entry["id"].as_s.should eq(gadget.id)
         entry["domain"].as_s.should eq(domain)
         entry["doc_type"].as_s.should eq(gadget_dt)
@@ -575,7 +575,7 @@ describe "AgentTools::Read" do
           "domain": "#{domain}", "doctype": "#{widget_dt}", "doc_id": "#{widget.id}", "expand": ["gadget"]
         }))
         resolved = result.as_h["resolved"].as_h
-        resolved["urn:facet:#{domain}:#{gadget_dt}:#{gadget.id}"].as_h["data"].as_h["name"].as_s.should eq("G1")
+        resolved["urn:facet:#{domain}.#{gadget_dt}.#{gadget.id}"].as_h["data"].as_h["name"].as_s.should eq("G1")
       end
     end
 
@@ -678,7 +678,7 @@ describe "AgentTools::Read" do
         result = call_tool(ctx, "get_document", %({
           "domain": "#{domain}", "doctype": "HoldWidget", "doc_id": "#{widget.id}", "expand": ["held"]
         }))
-        entry = result.as_h["resolved"].as_h["urn:facet:#{domain}:Secret:#{secret.id}"].as_h
+        entry = result.as_h["resolved"].as_h["urn:facet:#{domain}.Secret.#{secret.id}"].as_h
         entry["data"].as_h["name"].as_s.should eq("S")
         entry["data"].as_h.has_key?("salary").should be_false
       end
@@ -869,9 +869,9 @@ describe "AgentTools::Read" do
 
         result = call_tool(ctx, "resolve_refs", %({
           "refs": [
-            "urn:facet:#{domain}:#{gadget_dt}:#{g1.id}",
-            "urn:facet:#{domain}:#{widget_dt}:#{w1.id}",
-            "urn:facet:#{domain}:#{gadget_dt}:01UNKNOWN000000000000000000"
+            "urn:facet:#{domain}.#{gadget_dt}.#{g1.id}",
+            "urn:facet:#{domain}.#{widget_dt}.#{w1.id}",
+            "urn:facet:#{domain}.#{gadget_dt}.01UNKNOWN000000000000000000"
           ]
         }))
         items = result.as_h["data"].as_a
@@ -889,7 +889,7 @@ describe "AgentTools::Read" do
         ctx = build_context(db, "iam.Roles.viewer")
 
         result = call_tool(ctx, "resolve_refs", %({
-          "refs": ["urn:facet:#{domain}:#{gadget_dt}:#{g1.id}"], "fields": ["name"]
+          "refs": ["urn:facet:#{domain}.#{gadget_dt}.#{g1.id}"], "fields": ["name"]
         }))
         content = result.as_h["data"].as_a.first.as_h["data"].as_h
         content["name"].as_s.should eq("G1")
@@ -905,7 +905,7 @@ describe "AgentTools::Read" do
 
         expect_raises(Facet::AgentTools::InvalidParams, /'ghost'/) do
           call_tool(ctx, "resolve_refs", %({
-            "refs": ["urn:facet:#{domain}:#{gadget_dt}:#{g1.id}"], "fields": ["ghost"]
+            "refs": ["urn:facet:#{domain}.#{gadget_dt}.#{g1.id}"], "fields": ["ghost"]
           }))
         end
       end
@@ -915,7 +915,7 @@ describe "AgentTools::Read" do
       with_db do |db|
         cap = Facet::Config.instance.mcp.max_result_rows
         ctx = build_context(db, "iam.Roles.viewer")
-        refs = Array.new(cap + 1) { |i| "urn:facet:x:Y:#{i}" }
+        refs = Array.new(cap + 1) { |i| "urn:facet:x.Y.#{i}" }
 
         ex = expect_raises(Facet::AgentTools::Capped) do
           call_tool(ctx, "resolve_refs", %({"refs": #{refs.to_json}}))
@@ -944,8 +944,8 @@ describe "AgentTools::Read" do
 
         result = call_tool(ctx, "resolve_refs", %({
           "refs": [
-            "urn:facet:#{domain}:#{scoped_dt}:#{visible.id}",
-            "urn:facet:#{domain}:#{scoped_dt}:#{hidden.id}"
+            "urn:facet:#{domain}.#{scoped_dt}.#{visible.id}",
+            "urn:facet:#{domain}.#{scoped_dt}.#{hidden.id}"
           ]
         }))
         items = result.as_h["data"].as_a

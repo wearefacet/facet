@@ -74,7 +74,7 @@ describe "Backrefs HTTP endpoint" do
     end
 
     meta = body["meta"]
-    meta["target"].as_s.should eq("urn:facet:bref:Team:#{team_id}")
+    meta["target"].as_s.should eq("urn:facet:bref.Team.#{team_id}")
     meta["total"].raw.should be_a(Int64 | Int32)
     meta["capped"].as_bool.should be_false
   end

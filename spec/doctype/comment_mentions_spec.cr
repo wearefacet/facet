@@ -88,7 +88,7 @@ describe "core.Comment mention notifications" do
 
       create_mention_comment(
         db, mention_actor_ctx(db, author), "iam.Account.#{host}",
-        "Ping [Alice](urn:facet:iam:Account:#{alice}) and [Bob](urn:facet:iam:Account:#{bob}).",
+        "Ping [Alice](urn:facet:iam.Account.#{alice}) and [Bob](urn:facet:iam.Account.#{bob}).",
       )
 
       rows = mention_notification_rows(db)
@@ -120,7 +120,7 @@ describe "core.Comment mention notifications" do
 
       create_mention_comment(
         db, mention_actor_ctx(db, author), "iam.Account.#{host}",
-        "Note to [myself](urn:facet:iam:Account:#{author}) and [Bob](urn:facet:iam:Account:#{bob}).",
+        "Note to [myself](urn:facet:iam.Account.#{author}) and [Bob](urn:facet:iam.Account.#{bob}).",
       )
 
       rows = mention_notification_rows(db)
@@ -137,7 +137,7 @@ describe "core.Comment mention notifications" do
 
       result = create_mention_comment(
         db, mention_actor_ctx(db, author), "iam.Account.#{host}",
-        "Ping [Ghost](urn:facet:iam:Account:#{ghost}).",
+        "Ping [Ghost](urn:facet:iam.Account.#{ghost}).",
       )
       result.projection.content["body"].as_s.should contain("Ghost")
 
@@ -156,7 +156,7 @@ describe "core.Comment mention notifications" do
 
       create_mention_comment(
         db, mention_actor_ctx(db, author), "iam.Account.#{host}",
-        "Twice [Alice](urn:facet:iam:Account:#{alice}) and again urn:facet:iam:Account:#{alice} bare.",
+        "Twice [Alice](urn:facet:iam.Account.#{alice}) and again urn:facet:iam.Account.#{alice} bare.",
       )
 
       rows = mention_notification_rows(db)
@@ -176,7 +176,7 @@ describe "core.Comment mention notifications" do
 
       create_mention_comment(
         db, mention_actor_ctx(db, author), "iam.Account.#{host}",
-        "Ping [Alice](urn:facet:iam:Account:#{alice}).",
+        "Ping [Alice](urn:facet:iam.Account.#{alice}).",
       )
 
       rows = mention_notification_rows(db)
@@ -194,7 +194,7 @@ describe "core.Comment mention notifications" do
 
       result = Facet::Document::Create.call(
         db, "core", "Comment",
-        %({"target": "iam.Account.#{host}", "body": "Ping [Alice](urn:facet:iam:Account:#{alice})."}),
+        %({"target": "iam.Account.#{host}", "body": "Ping [Alice](urn:facet:iam.Account.#{alice})."}),
         Facet::RBAC::AuthContext.system, allow_system_writes: true, skip_authorization: true)
       result.should be_a(Facet::Document::Create::Result)
 
@@ -212,13 +212,13 @@ describe "core.Comment mention notifications" do
 
       comment = create_mention_comment(
         db, mention_actor_ctx(db, author), "iam.Account.#{host}",
-        "Ping [Alice](urn:facet:iam:Account:#{alice}).",
+        "Ping [Alice](urn:facet:iam.Account.#{alice}).",
       )
 
       # Bob joins; Alice stays. Alice must not hear again — one row total.
       update_mention_comment(
         db, mention_actor_ctx(db, author), comment.projection.id,
-        "Ping [Alice](urn:facet:iam:Account:#{alice}) and [Bob](urn:facet:iam:Account:#{bob}).",
+        "Ping [Alice](urn:facet:iam.Account.#{alice}) and [Bob](urn:facet:iam.Account.#{bob}).",
       )
 
       rows = mention_notification_rows(db)
@@ -234,7 +234,7 @@ describe "core.Comment mention notifications" do
       alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
 
-      body = "Ping [Alice](urn:facet:iam:Account:#{alice})."
+      body = "Ping [Alice](urn:facet:iam.Account.#{alice})."
       comment = create_mention_comment(db, mention_actor_ctx(db, author), "iam.Account.#{host}", body)
       update_mention_comment(db, mention_actor_ctx(db, author), comment.projection.id, body)
 
@@ -256,7 +256,7 @@ describe "core.Comment mention notifications" do
       # Add — net-new, notifies.
       update_mention_comment(
         db, mention_actor_ctx(db, author), comment_id,
-        "Ping [Alice](urn:facet:iam:Account:#{alice}).",
+        "Ping [Alice](urn:facet:iam.Account.#{alice}).",
       )
       mention_rows_for(mention_notification_rows(db), alice).size.should eq(1)
 
@@ -267,7 +267,7 @@ describe "core.Comment mention notifications" do
       # Re-add — net-new again against the mention-free old body.
       update_mention_comment(
         db, mention_actor_ctx(db, author), comment_id,
-        "Back: [Alice](urn:facet:iam:Account:#{alice}).",
+        "Back: [Alice](urn:facet:iam.Account.#{alice}).",
       )
       mention_rows_for(mention_notification_rows(db), alice).size.should eq(2)
     end
@@ -288,7 +288,7 @@ describe "core.Comment mention notifications" do
       # sentence period — the trailing dot is prose, not the id.
       create_mention_comment(
         db, mention_actor_ctx(db, author), "iam.Account.#{host}",
-        "Hey [@Jean](urn:facet:iam:Account:#{jean}) and again urn:facet:iam:Account:#{jean}.",
+        "Hey [@Jean](urn:facet:iam.Account.#{jean}) and again urn:facet:iam.Account.#{jean}.",
       )
 
       rows = mention_rows_for(mention_notification_rows(db), jean)
@@ -315,7 +315,7 @@ describe "core.Comment mention notifications" do
       # `DocURI` validation with the id whole.
       create_mention_comment(
         db, mention_actor_ctx(db, author), "iam.Account.#{jean}",
-        "Ping [Alice](urn:facet:iam:Account:#{alice}).",
+        "Ping [Alice](urn:facet:iam.Account.#{alice}).",
       )
 
       rows = mention_rows_for(mention_notification_rows(db), alice)
@@ -345,7 +345,7 @@ describe "core.Comment mention notifications" do
 
       update_mention_comment(
         db, mention_actor_ctx(db, author), comment.projection.id,
-        "Now: [@Jean](urn:facet:iam:Account:#{jean}).",
+        "Now: [@Jean](urn:facet:iam.Account.#{jean}).",
       )
 
       rows = mention_rows_for(mention_notification_rows(db), jean)

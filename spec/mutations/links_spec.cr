@@ -68,26 +68,26 @@ describe "Projection links column" do
     it "populates links from a reference field value" do
       with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
         proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
-        proj.links.should eq JSON.parse(%(["urn:facet:hr:Employee:01AAA"]))
+        proj.links.should eq JSON.parse(%(["urn:facet:hr.Employee.01AAA"]))
       end
     end
 
     it "populates links from markdown links in a longtext field" do
-      body = %({"notes": "See [Alice](urn:facet:hr:Employee:01BBB)."})
+      body = %({"notes": "See [Alice](urn:facet:hr.Employee.01BBB)."})
       with_workorder_doc(body) do |db, doc_id|
         proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
-        proj.links.should eq JSON.parse(%(["urn:facet:hr:Employee:01BBB"]))
+        proj.links.should eq JSON.parse(%(["urn:facet:hr.Employee.01BBB"]))
       end
     end
 
     it "merges URNs from reference and longtext fields, deduplicated" do
       body = %({
         "assignee": "hr.Employee.01AAA",
-        "notes": "Cc [Alice](urn:facet:hr:Employee:01AAA) and [Bob](urn:facet:hr:Employee:01BBB)."
+        "notes": "Cc [Alice](urn:facet:hr.Employee.01AAA) and [Bob](urn:facet:hr.Employee.01BBB)."
       })
       with_workorder_doc(body) do |db, doc_id|
         proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
-        proj.links.should eq JSON.parse(%(["urn:facet:hr:Employee:01AAA","urn:facet:hr:Employee:01BBB"]))
+        proj.links.should eq JSON.parse(%(["urn:facet:hr.Employee.01AAA","urn:facet:hr.Employee.01BBB"]))
       end
     end
 
@@ -100,12 +100,12 @@ describe "Projection links column" do
 
     it "lands an account-URN mention and a cross-doctype reference link from a longtext" do
       account_id = Facet::Util::ScriptHelpers.ulid
-      body = %({"notes": "Mention [Alice](urn:facet:iam:Account:#{account_id}) and see [the owner](urn:facet:hr:Employee:01AAA)."})
+      body = %({"notes": "Mention [Alice](urn:facet:iam.Account.#{account_id}) and see [the owner](urn:facet:hr.Employee.01AAA)."})
       with_workorder_doc(body) do |db, doc_id|
         proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
         # Both colon-form URNs land: the account mention (iam.Account) and
         # the document reference to another doctype (hr.Employee).
-        proj.links.should eq JSON.parse(%(["urn:facet:iam:Account:#{account_id}","urn:facet:hr:Employee:01AAA"]))
+        proj.links.should eq JSON.parse(%(["urn:facet:iam.Account.#{account_id}","urn:facet:hr.Employee.01AAA"]))
       end
     end
   end
@@ -122,7 +122,7 @@ describe "Projection links column" do
         update.should be_a(Facet::Document::Update::Result)
 
         proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
-        proj.links.should eq JSON.parse(%(["urn:facet:hr:Employee:01BBB"]))
+        proj.links.should eq JSON.parse(%(["urn:facet:hr.Employee.01BBB"]))
       end
     end
 
@@ -144,18 +144,18 @@ describe "Projection links column" do
       with_workorder_doc(%({"notes": "no links yet"})) do |db, doc_id|
         update = Facet::Document::Update.call(
           db, "links-test", "WorkOrder", doc_id,
-          %({"notes": "Now [linked](urn:facet:hr:Employee:01CCC)."}),
+          %({"notes": "Now [linked](urn:facet:hr.Employee.01CCC)."}),
           Facet::RBAC::AuthContext.system,
         )
         update.should be_a(Facet::Document::Update::Result)
 
         proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
-        proj.links.should eq JSON.parse(%(["urn:facet:hr:Employee:01CCC"]))
+        proj.links.should eq JSON.parse(%(["urn:facet:hr.Employee.01CCC"]))
       end
     end
 
     it "drops a URN when the markdown link is removed from a longtext" do
-      body = %({"notes": "See [Alice](urn:facet:hr:Employee:01AAA)."})
+      body = %({"notes": "See [Alice](urn:facet:hr.Employee.01AAA)."})
       with_workorder_doc(body) do |db, doc_id|
         update = Facet::Document::Update.call(
           db, "links-test", "WorkOrder", doc_id,
@@ -184,7 +184,7 @@ describe "Projection links column" do
         # retention) so per-emit RBAC checks can scope-evaluate `deleted`
         # events. The payload is cleared later by
         # `Cron::TombstoneContentPrune` after the retention window.
-        proj.links.should eq JSON.parse(%(["urn:facet:hr:Employee:01AAA"]))
+        proj.links.should eq JSON.parse(%(["urn:facet:hr.Employee.01AAA"]))
         proj.content.should eq JSON.parse(%({"assignee": "hr.Employee.01AAA"}))
       end
     end
@@ -215,7 +215,7 @@ describe "Projection links column" do
         proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
         # After rollback to the create state, the assignee should be back
         # to 01AAA and links recomputed.
-        proj.links.should eq JSON.parse(%(["urn:facet:hr:Employee:01AAA"]))
+        proj.links.should eq JSON.parse(%(["urn:facet:hr.Employee.01AAA"]))
       end
     end
   end
@@ -232,7 +232,7 @@ describe "Projection links column" do
              AND deleted_at IS NULL \
              AND links @> $3::jsonb",
           "links-test", "WorkOrder",
-          %(["urn:facet:hr:Employee:01AAA"]),
+          %(["urn:facet:hr.Employee.01AAA"]),
           as: String,
         )
         results.should contain(doc_id)

@@ -19,7 +19,7 @@ skill).
 
 | Markdown | Renders as |
 | --- | --- |
-| `[label](urn:facet:domain:Doctype:id)` | document capsule — opens the document |
+| `[label](urn:facet:domain.Doctype.id)` | document capsule — opens the document |
 | `[filename](urn:facet:artifact:id)` | file capsule — downloads the file |
 | `![](urn:facet:artifact:id)` | image, served by the download gateway |
 | ` ```mermaid ` fenced block | the diagram, rendered for every reader |
@@ -33,7 +33,7 @@ skill).
    `urn:facet:` + domain + doctype + bare id. Use an id from a tool
    result. Never invent one.
 
-       [Acme Ltd](urn:facet:crm:Company:01J5X...)
+       [Acme Ltd](urn:facet:crm.Company.01J5X...)
 
 The capsule shows the target's live display name. The stored label is
 a fallback — it shows only when the target is deleted or

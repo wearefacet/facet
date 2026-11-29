@@ -70,7 +70,7 @@ describe "normalize-on-write storage contract" do
         create_norm_doctype(db, domain, dt,
           %({"company": {"type": "reference", "doctype": "#{domain}.Company"}}))
         result = create_norm_doc(db, domain, dt,
-          %({"company": "urn:facet:#{domain}:Company:#{company_id}"}))
+          %({"company": "urn:facet:#{domain}.Company.#{company_id}"}))
 
         created = result.as(Facet::Document::Create::Result)
         created.projection.content["company"].as_s.should eq("#{domain}.Company.#{company_id}")
@@ -84,7 +84,7 @@ describe "normalize-on-write storage contract" do
         create_norm_doctype(db, domain, dt,
           %({"company": {"type": "reference", "doctype": "#{domain}.Company"}}))
 
-        result = create_norm_doc(db, domain, dt, %({"company": "urn:facet:#{domain}:Company"}))
+        result = create_norm_doc(db, domain, dt, %({"company": "urn:facet:not-a-path"}))
         err = result.as(Facet::ServiceError)
         err.status.should eq(422)
         err.details.not_nil!.first.message.should contain("well-formed facet document URN")
@@ -99,7 +99,7 @@ describe "normalize-on-write storage contract" do
           %({"company": {"type": "reference", "doctype": "#{domain}.Company"}}))
 
         result = create_norm_doc(db, domain, dt,
-          %({"company": "urn:facet:#{domain}:Company:01ABC?state=01XYZ"}))
+          %({"company": "urn:facet:#{domain}.Company.01ABC?state=01XYZ"}))
         err = result.as(Facet::ServiceError)
         err.status.should eq(422)
         err.details.not_nil!.first.message.should contain("state-pinned")

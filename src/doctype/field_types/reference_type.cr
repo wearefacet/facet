@@ -30,7 +30,7 @@ module Facet
       #
       # - `null` and non-string values pass through unchanged; `#validate`
       #   surfaces the appropriate error.
-      # - A well-formed stateless facet URN (`urn:facet:hr:Employee:01ABC`)
+      # - A well-formed stateless facet URN (`urn:facet:hr.Employee.01ABC`)
       #   is converted to the dotted `{domain}.{Doctype}.{id}` form, so it
       #   resolves like the equivalent qualified value. A malformed or
       #   `?state=`-pinned URN passes through unchanged; `#validate`
@@ -372,14 +372,15 @@ module Facet
       end
 
       # Resolves a `urn:facet:` reference value to its dotted storage form
-      # (`{domain}.{Doctype}.{opaque}`). Returns `nil` when the string is
-      # not a facet URN, is malformed, or carries a `?state=` q-component —
-      # a state-pinned URN has no qualified-form equivalent. Public because
-      # `Document::Normalize.action_args` shares the same conversion rule
-      # for action-arg reference values (that path has no
-      # `FieldDefinition` to call the instance hook with).
+      # (`{domain}.{Doctype}.{id}`). Under the `urn:facet:{path}` grammar the
+      # conversion is the prefix strip — the URN body IS the storage path.
+      # Returns `nil` when the string is not a facet URN, is malformed, or
+      # carries a `?state=` q-component — a state-pinned URN has no
+      # storage-form equivalent. Public because `Document::Normalize.action_args`
+      # shares the same conversion rule for action-arg reference values
+      # (that path has no `FieldDefinition` to call the instance hook with).
       def self.urn_to_storage(raw : String) : String?
-        return nil unless raw.starts_with?("urn:")
+        return nil unless raw.starts_with?(Document::DocURI::PREFIX)
         uri = Document::DocURI.parse(raw)
         return nil if uri.nil? || uri.state
         "#{uri.domain}.#{uri.doctype}.#{uri.opaque}"

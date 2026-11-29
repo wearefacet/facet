@@ -4,39 +4,41 @@
 # Facet::Document::DocURI — canonical document reference.
 #
 # A `DocURI` is the standard, unique, human-readable string that references
-# a single Facet document. It follows the URN syntax (RFC 8141):
+# a single Facet document. Its shape is `urn:facet:` followed by the
+# document's dotted path `{domain}.{Doctype}.{id}` — the same path a
+# reference field stores in JSONB:
 #
-#   urn:facet:{domain}:{Doctype}:{opaque}
+#   urn:facet:{domain}.{Doctype}.{id}
 #
 # Optionally followed by a q-component that pins the reference to a
 # specific historical state of the document:
 #
-#   urn:facet:{domain}:{Doctype}:{opaque}?state={mutation_ulid}
+#   urn:facet:{domain}.{Doctype}.{id}?state={mutation_ulid}
 #
 # Examples:
 #
-#   urn:facet:hr:Employee:01J5X2…
-#   urn:facet:core:DocType:hr.Employee      # DocType registration
-#   urn:facet:core:Domain:hr                # Domain registration
-#   urn:facet:hr:Employee:01J5X2…?state=01J5Y…
+#   urn:facet:hr.Employee.01J5X2…
+#   urn:facet:core.DocType.hr.Employee    # DocType registration
+#   urn:facet:core.Domain.hr              # Domain registration
+#   urn:facet:hr.Employee.01J5X2…?state=01J5Y…
 #
 # `domain` and `Doctype` follow the same naming rules enforced at doctype
-# registration (see `Doctype::DoctypeDefinition`). The `opaque` segment is the
-# document's locally-unique id — typically a ULID for user documents, the
-# account's email for `iam.Account` (named-id create), the qualified
-# `{domain}.{Doctype}` for `core.DocType` registrations, or the
-# bare domain name for `core.Domain` registrations.
+# registration (see `Doctype::DoctypeDefinition`). Everything after the
+# second dot is the document's `projections.id`, verbatim — typically a ULID
+# for user documents, the account's email for `iam.Account` (named-id
+# create), or a seed id such as `1`. It is never reshaped.
 #
-# The URN form is *derivable* from the stored `projections.id`, which is
-# the legacy dotted form `{domain}.{Doctype}.{opaque}` (or the legacy
-# two-segment `{domain}.{Doctype}` for `core.DocType`/`core.Domain`).
-# Use `DocURI.from_projection_id` to derive from storage, and
-# `DocURI.to_projection_id` to convert back to the storage form.
+# The URN is derivable from the stored `projections.id`: build the dotted
+# path `{domain}.{Doctype}.{id}`. Use `DocURI.from_projection_id` to derive
+# from storage, and `DocURI.to_projection_id` to convert back.
 
 module Facet::Document
   struct DocURI
     # URN namespace identifier (RFC 8141 NID).
     NID = "facet"
+
+    # The full `urn:facet:` prefix.
+    PREFIX = "urn:#{NID}:"
 
     # Matches the registered doctype `domain` rule:
     # lowercase alphanumeric with dashes, may start with `_` (draft),
@@ -47,11 +49,11 @@ module Facet::Document
     # CamelCase alphanumeric, cannot start with a digit.
     DOCTYPE_RE = /^[A-Z][a-zA-Z0-9]*$/
 
-    # Matches the opaque id portion. Named-id documents store a derived
-    # natural key — `iam.Account` stores the account's email, stripped and
-    # downcased (`Document::Create.resolve_doc_id`) — so the set carries the
-    # email punctuation (`@ . _ - +`), not just ULID alphanumerics. `:` and
-    # `?` stay reserved by the URI grammar.
+    # Matches the opaque id portion (everything after `{domain}.{Doctype}.`).
+    # Named-id documents store a derived natural key — `iam.Account` stores
+    # the account's email, stripped and downcased (`Document::Create.resolve_doc_id`)
+    # — so the set carries the email punctuation (`@ . _ - +`), not just
+    # ULID alphanumerics. `:` and `?` stay reserved by the URI grammar.
     OPAQUE_RE = /^[A-Za-z0-9._%@+-]+$/
 
     getter domain : String
@@ -71,52 +73,41 @@ module Facet::Document
 
     # Parses a string into a `DocURI`, or returns `nil` on malformed input.
     #
-    # Accepts both the canonical URN form (`urn:facet:hr:Employee:opaque`)
-    # and the legacy dotted storage form (`hr.Employee.opaque`,
-    # `hr.Employee`), so callers can pass either `meta.uri` or `meta.id`.
+    # Accepts both the canonical URN form (`urn:facet:hr.Employee.opaque`)
+    # and the dotted storage form (`hr.Employee.opaque`, `hr.Employee`), so
+    # callers can pass either `meta.uri` or `meta.id`.
     def self.parse(str : String) : self?
       return nil if str.empty?
 
-      # Canonical URN form.
-      if str.starts_with?("urn:#{NID}:")
-        return parse_urn(str)
+      # Canonical URN form: strip the prefix, parse the dotted path.
+      if str.starts_with?(PREFIX)
+        return parse_path(str[PREFIX.size..-1]?)
       end
 
-      # Legacy dotted storage form: split on `.` and reassemble.
-      parse_dotted(str)
+      # Dotted storage form.
+      parse_path(str)
     end
 
     # Derives a `DocURI` from a stored `projections.id`.
     #
-    # For regular documents the id is a bare ULID (the opaque segment).
-    # Legacy three-segment ids (`domain.Doctype.opaque`) have their prefix
-    # stripped for backward compatibility.
-    # The two special cases are:
-    # - `core.DocType` registrations: id is `{domain}.{Doctype}` (e.g. `hr.Employee`)
-    # - `core.Domain` registrations: id is the bare domain name (e.g. `hr`)
+    # The id is the opaque segment, verbatim — the URN is
+    # `urn:facet:{domain}.{Doctype}.{id}`. A seed row whose stored id is
+    # itself dotted (`crm.Company.1`) yields
+    # `urn:facet:crm.Company.crm.Company.1`; no prefix is stripped, so the
+    # URN round-trips back to the stored id that `Resolve` looks up.
     def self.from_projection_id(domain : String, doctype : String, id : String) : self
-      # Strip legacy three-segment prefix if present.
-      prefix = "#{domain}.#{doctype}."
-      if id.starts_with?(prefix)
-        return new(domain, doctype, id[prefix.size..-1])
-      end
       new(domain, doctype, id)
     end
 
-    # Converts this URI back to the `projections.id` storage form.
-    #
-    # The two special cases are preserved:
-    # - `core.DocType` registrations store the qualified doctype id directly
-    #   (e.g. `hr.Employee`).
-    # - `core.Domain` registrations store the bare domain name (e.g. `hr`).
-    # - All other documents store the opaque id directly (a bare ULID).
+    # Converts this URI back to the `projections.id` storage form — the
+    # opaque segment, which is the stored id verbatim.
     def to_projection_id : String
       @opaque
     end
 
     # Returns the canonical URN string, including `?state=` when set.
     def to_s(io : IO) : Nil
-      io << "urn:" << NID << ":" << @domain << ":" << @doctype << ":" << @opaque
+      io << PREFIX << @domain << '.' << @doctype << '.' << @opaque
       if s = @state
         io << "?state=" << s
       end
@@ -132,56 +123,45 @@ module Facet::Document
         (s.nil? || !s.empty?)
     end
 
-    # Parses the canonical URN form: `urn:facet:domain:Doctype:opaque[?state=…]`
-    private def self.parse_urn(str : String) : self?
-      # Strip the `urn:facet:` prefix.
-      rest = str[(NID.size + 5)..-1]? # "urn:" + NID + ":"
-      return nil if rest.nil? || rest.empty?
+    # Parses a dotted path `{domain}.{Doctype}.{id}[?state=…]` into a
+    # `DocURI`. The path splits on the first two dots only: the id is
+    # everything after them, whole — a named id may itself contain dots (an
+    # `iam.Account` id is the account's email, a seed id is dotted).
+    private def self.parse_path(path : String?) : self?
+      return nil if path.nil? || path.empty?
 
-      # Split off q-component first, if present.
-      state = nil
-      if qpos = rest.index('?')
-        q = rest[(qpos + 1)..-1]
-        rest = rest[0...qpos]
-        # Only `state=…` is supported.
-        return nil unless q.starts_with?("state=")
-        state = q[6..-1]?
-        return nil if state.nil? || state.empty?
+      path, state = split_state(path)
+      return nil if path.nil?
+
+      first = path.index('.')
+      return nil unless first && first > 0
+      second = path.index('.', first + 1)
+      # A two-segment path (`domain.Doctype`) is a meta-doctype id
+      # (`core.DocType`, `core.Domain`): the opaque is the whole path.
+      unless second
+        uri = new(path[0...first], path[(first + 1)..], path, state)
+        return uri.valid? ? uri : nil
       end
+      return nil unless second > first + 1
+      id = path[(second + 1)..]
+      return nil if id.empty?
 
-      # NSS segments: domain, doctype, opaque joined by `:`.
-      # The opaque part may contain `.` (for qualified ids) but not `:`.
-      parts = rest.split(':', limit: 4)
-      return nil unless parts.size == 3
-      domain, doctype, opaque = parts
-      uri = new(domain, doctype, opaque, state)
+      uri = new(path[0...first], path[(first + 1)...second], id, state)
       uri.valid? ? uri : nil
     end
 
-    # Parses the legacy dotted storage form.
-    #
-    # - `domain.Doctype.opaque` — the id is the tail after the first two
-    #   dots, whole: named ids may themselves contain dots (an `iam.Account`
-    #   id is the account's email). The same split the document pipeline's
-    #   qualified-reference check applies.
-    # - `domain.Doctype` (special: doctype id, domain id)
-    #   — disambiguated by requiring the doctype name to be CamelCase
-    #     and the domain name to be lower_case.
-    private def self.parse_dotted(str : String) : self?
-      parts = str.split('.', limit: 3)
-      case parts.size
-      when 3
-        domain, doctype, opaque = parts
-      when 2
-        # `core.DocType` style: opaque == the whole two-segment id.
-        domain, doctype = parts
-        opaque = str
-      else
-        return nil
-      end
+    # Splits the `?state=…` q-component off a path. Returns `{path, state}`,
+    # or `{nil, nil}` when the q-component is malformed (only `state=…` with a
+    # non-empty value is supported).
+    private def self.split_state(path : String) : {String?, String?}
+      qpos = path.index('?')
+      return {path, nil} if qpos.nil?
 
-      uri = new(domain, doctype, opaque)
-      uri.valid? ? uri : nil
+      q = path[(qpos + 1)..]
+      return {nil, nil} unless q.starts_with?("state=")
+      state = q[6..-1]?
+      return {nil, nil} if state.nil? || state.empty?
+      {path[0...qpos], state}
     end
   end
 end

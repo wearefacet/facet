@@ -42,7 +42,7 @@ Two surfaces mount on the show route (`/[domain]/[doctype]/[id]`):
 ```typescript
 const refs = await driver.domain('hr').doctype('Team').doc(id).backrefs({ items: 50 });
 // refs.data   => [{ id, domain, doc_type, display_name }]  (stub rows)
-// refs.meta   => { target: 'urn:facet:hr:Team:…', total, capped }
+// refs.meta   => { target: 'urn:facet:hr.Team.…', total, capped }
 ```
 
 Authorization is server-side and matches the rest of the read surface: a

@@ -248,7 +248,7 @@ describe('DocumentDataSource — backrefs() URL shapes', () => {
 			return new Response(
 				JSON.stringify({
 					data: [],
-					meta: { target: 'urn:facet:crm:Deal:crm.Deal.1', total: 0, capped: false }
+					meta: { target: 'urn:facet:crm.Deal.crm.Deal.1', total: 0, capped: false }
 				}),
 				{
 					status: 200,
@@ -266,7 +266,7 @@ describe('DocumentDataSource — backrefs() URL shapes', () => {
 		const call = calls.at(-1);
 		expect(call?.init?.method ?? 'GET').toBe('GET');
 		expect(call?.url).toBe('/Api/crm/Deal/crm.Deal.1/backrefs');
-		expect(res.meta.target).toBe('urn:facet:crm:Deal:crm.Deal.1');
+		expect(res.meta.target).toBe('urn:facet:crm.Deal.crm.Deal.1');
 		expect(res.meta.capped).toBe(false);
 	});
 
@@ -506,7 +506,7 @@ describe('MockDataSource — backrefs', () => {
 			{ id: 'p1', domain: 'bref', doc_type: 'Project', display_name: 'Apollo' },
 			{ id: 'n1', domain: 'other', doc_type: 'Note', display_name: null }
 		]);
-		expect(res.meta.target).toBe('urn:facet:bref:Team:t1');
+		expect(res.meta.target).toBe('urn:facet:bref.Team.t1');
 		expect(res.meta.total).toBe(2);
 		expect(res.meta.capped).toBe(false);
 	});
