@@ -24,6 +24,17 @@ private def post_export(domain : String, doctype : String, query : String, csrf 
   call_api_raw(request)
 end
 
+# POSTs a JSON body to the flat export route — used to prove the route
+# refuses a body instead of dropping it silently.
+private def post_export_with_body(domain : String, doctype : String, query : String, body : String) : HTTP::Client::Response
+  headers = HTTP::Headers{
+    "Content-Type"     => "application/json",
+    "X-Requested-With" => "XMLHttpRequest",
+  }
+  request = HTTP::Request.new("POST", "/Api/#{domain}/#{doctype}/export?#{query}", headers: headers, body: body)
+  call_api_raw(request)
+end
+
 # Posts one view-export enqueue: the JSON body is the transport, so the
 # helper takes the body text and the headers the test wants to vary.
 private def post_export_view(
@@ -237,6 +248,27 @@ describe Facet::ImportExport::Routes do
         post_export(domain, dt, "format=csv&page=2").status_code.should eq(422)
         post_export(domain, dt, "format=csv&per_page=10").status_code.should eq(422)
         post_export(domain, dt, "format=csv&items=10").status_code.should eq(422)
+      end
+    end
+
+    it "answers 422 naming export_view when the request carries a JSON body" do
+      install_enqueue_only_manager
+      with_temp_doctype("rtexpbody", "Invoice") do |db, domain, dt|
+        create_route_doctype(db, domain, dt, %({"status": {"type": "string", "filters": ["comparison"]}}))
+
+        response = post_export_with_body(domain, dt, "format=csv", %({"filters": {"status__eq": "active"}}))
+        response.status_code.should eq(422)
+        body_json(response)["error"].as_s.should contain("export_view")
+      end
+    end
+
+    it "still enqueues when the request body is empty" do
+      install_enqueue_only_manager
+      with_temp_doctype("rtexpnobody", "Invoice") do |db, domain, dt|
+        create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+
+        response = post_export_with_body(domain, dt, "format=csv", "")
+        response.status_code.should eq(202)
       end
     end
 

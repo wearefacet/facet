@@ -41,6 +41,7 @@ The import format is an explicit `format=csv|json` query param when present, els
 - Missing doctype → `404`. A `member_of` child or a sidecar doctype → `422` (the flat-refusal guard).
 - Filters compile once against the definition — a malformed money filter answers `422` with the param named. The raw filter hash rides the payload and compiles again at execution time.
 - `sort`, `page`, `per_page`, and `items` → `422`. The keyset contract fixes the output to id order; silent acceptance would make a wrong export look correct.
+- A non-empty request body → `422`. The flat route reads filters from the query string only; a JSON body would be dropped and the export would run unfiltered. The error names `…/export_view` as the route that takes a JSON payload. An empty body (`Content-Length: 0`) still enqueues.
 
 Filters arrive as `filters[field__op]=value` (the list action's bracket form) or bare `field__op=value` query params. Array values ride JSON-encoded and decode through the same `HTTP::ListRequest.decode_filter_value` decoder the list action uses — `filters[sku__in]=["A","B"]` arrives as a real array (B-108); other values keep the raw string form. An unrecognised filter key answers `422` naming the key with the filterable list (`Unknown filter field 'bogus' (filterable: …)`) — the same loud contract the list filters enforce; a wrong export must not look correct.
 
