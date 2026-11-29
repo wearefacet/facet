@@ -168,7 +168,7 @@ module Facet
       # caller answers a missing row with 404.
       def self.rename(db : DB::Connection, id : String, title : String?) : Bool
         row = if title
-                db.query_one?("UPDATE agent_conversations SET context = jsonb_set(context, '{title}', to_jsonb($2)) WHERE id = $1 RETURNING id", id, title) { |rs| rs.read(String) }
+                db.query_one?("UPDATE agent_conversations SET context = jsonb_set(context, '{title}', to_jsonb($2::text)) WHERE id = $1 RETURNING id", id, title) { |rs| rs.read(String) }
               else
                 db.query_one?("UPDATE agent_conversations SET context = context - 'title' WHERE id = $1 RETURNING id", id) { |rs| rs.read(String) }
               end
