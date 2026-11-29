@@ -199,13 +199,10 @@
 		<!-- ── Domain selector ──────────────────────────────── -->
 		{#if domains}
 			<Select.Root type="single" value={activeDomainId} onValueChange={handleDomainSelect}>
-				<!-- The label is `aria-label` on the trigger: in the collapsed
-				     rail the visible text is hidden, which would leave the
+				<!-- `aria-label` on the trigger: in the collapsed rail the
+				     visible label text is hidden, which would otherwise leave the
 				     combobox with no accessible name (axe `button-name`). -->
-				<Select.Trigger
-					class="domain"
-					aria-label={activeDomain ? activeDomain.label : m.nav_domains_aria()}
-				>
+				<Select.Trigger class="domain" aria-label={m.nav_domain_select_aria()}>
 					<span class="dot" style={activeDomain ? `background:${activeDomain.color}` : ''}></span>
 					<div class="tx">
 						<div class="t">{activeDomain ? activeDomain.label : ''}</div>
