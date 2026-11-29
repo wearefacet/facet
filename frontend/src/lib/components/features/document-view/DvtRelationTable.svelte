@@ -205,6 +205,23 @@
 		if (!parsed) return;
 		onreferenceclick(parsed);
 	}
+
+	/**
+	 * The document a row opens: the declared `referenceField` value when the
+	 * relation names one, otherwise the row's own document. A `filter`-source
+	 * relation (`source: {kind: filter, field: deal_id}`) has no single
+	 * reference field, but its rows ARE documents of the relation doctype —
+	 * so the row opens itself. The peek then renders the doctype's
+	 * `quickView` template, or the generic field list when it declares none
+	 * (`QuickViewHost`). Without this a row is inert and the default peek is
+	 * unreachable.
+	 */
+	function rowReference(row: RelationRow): string | undefined {
+		const declared = rowCapsuleReference(row, template.referenceField);
+		if (declared) return declared;
+		if (!relationDef || !row.meta.id) return undefined;
+		return `${relationDef.domain}.${relationDef.doctype}.${row.meta.id}`;
+	}
 </script>
 
 {#if viewMode === 'table'}
@@ -226,13 +243,16 @@
 			</thead>
 			<tbody>
 				{#each rows as row (row.meta.id)}
-					{@const ref = template.referenceField
-						? rowCapsuleReference(row, template.referenceField)
-						: undefined}
+					{@const ref = rowReference(row)}
+					<!-- The row keeps its table semantics (`role="row"` is implicit).
+					     An earlier version put `role="button"` on the `<tr>`, which
+					     removed every row from the table's accessibility tree — the
+					     click affordance rides `tabindex` and the keydown handler
+					     instead, so the row stays a row. -->
 					<tr
 						class="dvt-relation-tr"
-						role={ref ? 'button' : undefined}
-						tabindex={ref ? 0 : undefined}
+						class:clickable={ref && onreferenceclick}
+						tabindex={ref && onreferenceclick ? 0 : undefined}
 						onclick={ref && onreferenceclick ? () => fireReferenceClick(ref) : undefined}
 						onkeydown={ref && onreferenceclick
 							? (e) => {
@@ -334,9 +354,13 @@
 	}
 
 	.dvt-relation-tr {
-		cursor: pointer;
 		border-bottom: 1px solid var(--border);
 		transition: background 0.1s;
+	}
+
+	/* Only a row that opens a document reads as interactive. */
+	.dvt-relation-tr.clickable {
+		cursor: pointer;
 	}
 
 	/* Odd rows get the faint surface tint. The gold hover tint stays
@@ -345,7 +369,7 @@
 		background: var(--surface-2);
 	}
 
-	.dvt-relation-tr:hover {
+	.dvt-relation-tr.clickable:hover {
 		background: var(--accent-weak);
 	}
 

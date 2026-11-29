@@ -121,6 +121,23 @@
 		]
 	} as unknown as RelationNode;
 
+	// A `filter`-source relation: no `referenceField`, so the row has no
+	// single reference to open. The row must still open its OWN document —
+	// the peek then renders the doctype's `quickView` template, or the
+	// generic field list when it declares none (F10-08).
+	const filterSourceTemplate: RelationNode = {
+		type: 'relation',
+		label: 'Activities',
+		doctype: 'crm.CompanyMembership',
+		source: { kind: 'filter', field: 'company_id' },
+		view: 'table',
+		limit: 25,
+		columns: [
+			{ key: 'role', label: 'Role' },
+			{ key: 'billing_contact', label: 'Billing' }
+		]
+	};
+
 	function sleep(ms: number): Promise<void> {
 		return new Promise((resolve) => setTimeout(resolve, ms));
 	}
@@ -194,6 +211,48 @@
 			domain: 'crm',
 			doctype: 'Contact',
 			id: 'crm.Contact.1'
+		});
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DvtRelationTable
+				rows={args.rows}
+				template={args.template}
+				viewMode={args.viewMode}
+				parentId={args.parentId}
+				{driver}
+				relationDef={args.relationDef}
+				onreferenceclick={args.onreferenceclick}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="FilterSourceRowOpensItsOwnDocument"
+	args={{
+		template: filterSourceTemplate,
+		rows,
+		parentId: 'crm.Company.1',
+		viewMode: 'table',
+		relationDef,
+		driver,
+		onreferenceclick: fn()
+	}}
+	play={async ({ canvasElement, args }) => {
+		await sleep(200);
+		const canvas = within(canvasElement);
+		// No `referenceField`: every row is still a click target, and a click
+		// opens the row's own document under the relation doctype. The row
+		// keeps its table semantics, so it is found by `row`, not `button`.
+		const bodyRows = canvas.getAllByRole('row').slice(1); // drop the header
+		await expect(bodyRows.length).toBe(3);
+		await userEvent.click(bodyRows[0]);
+		await expect(args.onreferenceclick).toHaveBeenCalledWith({
+			domain: 'crm',
+			doctype: 'CompanyMembership',
+			id: 'crm.CompanyMembership.m1'
 		});
 	}}
 >
