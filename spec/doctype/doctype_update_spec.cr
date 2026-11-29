@@ -1057,5 +1057,46 @@ module Facet::Doctype
         end
       end
     end
+
+    # F09-04: the unique precheck message. A duplicated empty string used to
+    # print nothing after "already share values:", and the count reported
+    # distinct duplicated values rather than affected rows.
+    it "names an empty duplicate and reports affected rows in the unique precheck" do
+      with_temp_doctype("uniqmsg") do |db, domain, dt|
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"code": {"type": "string"}}))
+
+        # Two rows share the empty string; three rows share "dup".
+        ["", "", "dup", "dup", "dup"].each do |value|
+          Facet::Document::Create.call(db, domain, dt, %({"code": #{value.to_json}}), Facet::RBAC::AuthContext.system)
+            .should be_a(Facet::Document::Create::Result)
+        end
+
+        # A `unique` add is non-additive on a same-version PUT (the shape
+        # guard rejects it first), so exercise the precheck with a version
+        # bump — the path a real operator takes. A v1→v2 bump needs its
+        # migration entry, which needs a script; the doctype gets one.
+        script = <<-LUA
+          local export = {}
+          function export.migrate_from_1(ctx) end
+          return export
+          LUA
+        body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"code": {"type": "string", "unique": true}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+        result = Update.call(db, doctype_id, body, Facet::RBAC::AuthContext.system)
+
+        case result
+        in Facet::ServiceError
+          result.status.should eq(422)
+          error = result.details.not_nil!.find! { |e| e.code == "unique" }
+          # Five affected rows across two duplicated values: the count is rows,
+          # not distinct values, and the grammar is plural.
+          error.message.should contain("cannot set unique: 5 documents already share values:")
+          # The empty value renders as a named placeholder, never as nothing.
+          error.message.should contain("⟨empty⟩")
+          error.message.should contain("dup")
+        in Update::Result
+          fail "Expected the unique precheck to reject the update"
+        end
+      end
+    end
   end
 end

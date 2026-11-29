@@ -30,6 +30,10 @@ module Facet
       # The count stays exact; only the sample is capped.
       MAX_SAMPLE = 5
 
+      # Placeholder for a duplicated empty string, so the message never
+      # trails off after "already share values:" with nothing visible.
+      EMPTY_LABEL = "⟨empty⟩"
+
       # Returns one validation error per newly-unique field that already
       # holds duplicate values among live rows. `current_def` is the
       # stored definition, `definition` the incoming one.
@@ -45,11 +49,14 @@ module Facet
           next if current_def.fields[field_name]?.try(&.unique)
 
           if dupes = duplicate_values(db, definition.domain, definition.doctype, field_name)
-            sample = dupes.first(MAX_SAMPLE).join(", ")
-            count_note = dupes.size > MAX_SAMPLE ? " (and #{dupes.size - MAX_SAMPLE} more)" : ""
+            values = dupes.map(&.first)
+            row_count = dupes.sum(&.last)
+            sample = values.first(MAX_SAMPLE).map { |v| v.empty? ? EMPTY_LABEL : v }.join(", ")
+            count_note = values.size > MAX_SAMPLE ? " (and #{values.size - MAX_SAMPLE} more)" : ""
             errors << ValidationError.new(
               field: field_name,
-              message: "cannot set unique: #{dupes.size} documents already share values: #{sample}#{count_note}",
+              message: "cannot set unique: #{row_count} document#{row_count == 1 ? "" : "s"} " \
+                       "already share values: #{sample}#{count_note}",
               code: "unique",
             )
           end
@@ -58,17 +65,19 @@ module Facet
         errors
       end
 
-      # Returns the values that appear on more than one live row, or `nil`
-      # when the field is duplicate-free. Only scalar JSON values
-      # participate — null, absent, and non-scalar values are never
-      # constrained, matching `Document::UniqueConstraint` and the index
-      # (PostgreSQL treats NULLs as distinct in a btree unique index).
+      # Returns the duplicated `{value, row_count}` pairs, or `nil` when the
+      # field is duplicate-free. Only scalar JSON values participate — null,
+      # absent, and non-scalar values are never constrained, matching
+      # `Document::UniqueConstraint` and the index (PostgreSQL treats NULLs as
+      # distinct in a btree unique index). The row count is the number of live
+      # rows that share a duplicated value, so the message reports affected
+      # documents rather than distinct values.
       private def self.duplicate_values(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         field_name : String,
-      ) : Array(String)?
+      ) : Array({String, Int64})?
         rows = db.query_all(
           <<-SQL,
             SELECT content->>'#{field_name}' AS value, COUNT(*) AS n
@@ -83,7 +92,7 @@ module Facet
           as: {String, Int64}
         )
 
-        rows.map { |value, _| value }
+        rows.empty? ? nil : rows
       end
     end
   end
