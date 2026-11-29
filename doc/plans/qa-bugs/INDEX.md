@@ -290,13 +290,12 @@ Verification here is source review, read-only, at HEAD `837a855`. The report
 carried 41 items across F01→F10. Files exist for the 21 verified CONFIRMED,
 PARTIAL, or by-design-with-a-doc-gap findings. The rest are recorded below.
 
-Headline: eleven findings are fixed on branch `fix/assistant-conversation-rename-cast` (PR #5) — their report files are removed and listed under "Fixed in this sweep". Four further decision items stay filed: F09-02, F04-01, F09-03, F10-01. F10-07 and F10-08 wait on a documentation decision and stay filed. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
+Headline: eleven findings are fixed on branch `fix/assistant-conversation-rename-cast` (PR #5) — their report files are removed and listed under "Fixed in this sweep". Three further decision items stay filed: F04-01, F09-03, F10-01. F10-07 and F10-08 wait on a documentation decision and stay filed. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
 
 ### Filed — open
 
 | ID | Sev | Verdict | Finding | File |
 |---|---|---|---|---|
-| F09-02 | 🟠 | CONFIRMED + decision | `migrate:down` on `0011_secrets.sql` drops every password hash | [F09-02](F09-02.md) |
 | F04-01 | 🟠 | CONFIRMED + decision | Every `/Configure/*` page requires `core.DocType update` | [F04-01](F04-01.md) |
 | F09-03 | 🟡 | PARTIAL + decision | A stored `migrations` map blocks same-version edits (client echo vs backend guard) | [F09-03](F09-03.md) |
 | F10-07 | 🟡 | INFIRMED + doc decision | `$key` / `$value` work; the synthetic scope is undocumented | [F10-07](F10-07.md) |
@@ -352,6 +351,7 @@ Landed on branch `fix/assistant-conversation-rename-cast` (PR #5). The report fi
 | F09-05 | Brief drift | No `/Api/Indexes` retry route exists; `index:retry` is the CLI. |
 | F09-06 | By design | The dev watcher ignores a child without `bundle.yml` (`domain_watcher.cr:259`). |
 | F10-03 | By design | A `null` subfield is RFC 7386 merge-delete; the array half is fixed. |
+| F09-02 | By design | `migrate:down` reverts a migration and drops what it created; losing the data of a reverted migration is its expected behaviour. |
 | F10-02 | Fixed | `/check` materialises the view rows before validating (`check.cr`), so a `children`-source relation no longer desyncs the cursor. |
 | F10-05 | By design | A money value whose magnitude rounds to zero drops its sign (`format.ts`, pinned by `format.spec.ts`); the stored value is untouched. |
 | F10-10 | Observation | A role without `core.Currency` read gets the ticker instead of the symbol — the non-disclosure-correct degradation. |
