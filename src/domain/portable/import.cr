@@ -1060,8 +1060,9 @@ module Facet
         # an editor-driven `$force` update does. It does NOT relax the
         # migrations guard here, and the version rules in
         # `validate_version_gate!` (no decrease, no jump past +1) stay
-        # enforced. The guard order (migrations, removed fields, type
-        # changes, data shape) matches `Doctype::Update`. Raises
+        # enforced. The migrations guard fires only on a key the stored map
+        # lacks, so a bundle that echoes the stored map passes; a field
+        # change renders ahead of the migrations note. Raises
         # `ImportError` on any rejection.
         private def self.check_same_version_guards(
           current_def : Doctype::DoctypeDefinition,

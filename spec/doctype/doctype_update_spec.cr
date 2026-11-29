@@ -415,6 +415,90 @@ module Facet::Doctype
       end
     end
 
+    # ── A stored migration map does not block a same-version edit (F09-03) ──
+
+    it "accepts a same-version update that echoes the stored migrations map (F09-03)" do
+      with_temp_doctype("mig") do |db, domain, dt|
+        doctype_id = bump_to_v2_with_migration(db, domain, dt)
+
+        # The Builder round-trip: GET the stored definition, change only
+        # `display_name`, PUT it back. The body carries the stored
+        # `migrations` map unchanged — it declares nothing new, so it is
+        # not a violation.
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx) end
+          function export.migrate_from_1(ctx)
+            ctx.root.priority = ctx.root.priority or 'normal'
+          end
+          return export
+        LUA
+        echoed = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "display_name": "{{ title }}", "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}, "priority": {"type": "string"}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+
+        result = Update.call(db, doctype_id, echoed, Facet::RBAC::AuthContext.system)
+        assert_update_ok(result)
+
+        proj = Mutation::Client.fetch_projection(db, "core", "DocType", doctype_id)
+        stored_defn = DoctypeDefinition.from_json(proj.content)
+        stored_defn.schema_version.should eq(2)
+        stored_defn.display_name.should eq("{{ title }}")
+        stored_defn.migrations.should eq({"1" => "migrate_from_1"})
+      end
+    end
+
+    it "rejects a same-version update that adds a migration key the stored map lacks (F09-03)" do
+      with_temp_doctype("mig") do |db, domain, dt|
+        doctype_id = bump_to_v2_with_migration(db, domain, dt)
+
+        # A new key at an unchanged version is still refused: the caller is
+        # trying to author a migration without bumping the version.
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx) end
+          function export.migrate_from_1(ctx) end
+          function export.migrate_from_2(ctx) end
+          return export
+        LUA
+        added = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}, "priority": {"type": "string"}}, "migrations": {"1": "migrate_from_1", "2": "migrate_from_2"}, "script": #{script.to_json}})
+
+        result = Update.call(db, doctype_id, added, Facet::RBAC::AuthContext.system)
+        case result
+        in Facet::ServiceError
+          result.status.should eq(422)
+          result.message.should contain("must not include migrations")
+        in Update::Result
+          fail "Expected error"
+        end
+      end
+    end
+
+    it "names the field, not the echoed migrations map, when both are present (F09-03)" do
+      with_temp_doctype("mig") do |db, domain, dt|
+        doctype_id = bump_to_v2_with_migration(db, domain, dt)
+
+        # `priority` is dropped (a real field change) while the body still
+        # echoes the stored migrations map. The actionable reason is the
+        # field removal; the message must name it.
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx) end
+          function export.migrate_from_1(ctx) end
+          return export
+        LUA
+        dropped = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+
+        result = Update.call(db, doctype_id, dropped, Facet::RBAC::AuthContext.system)
+        case result
+        in Facet::ServiceError
+          result.status.should eq(422)
+          result.message.should contain("cannot remove fields: priority")
+          result.message.should_not contain("must not include migrations")
+        in Update::Result
+          fail "Expected error"
+        end
+      end
+    end
+
     it "rejects a same-version update that drops the script while migrations are carried (B-301)" do
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = bump_to_v2_with_migration(db, domain, dt)

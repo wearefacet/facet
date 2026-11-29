@@ -483,14 +483,14 @@ module Facet
         db.query_one?("SELECT (content->>'schema_version')::int FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1", doctype_id, as: Int32) || 1
       end
 
-      # Strips the `migrations` map from a same-version seed body. The PUT
-      # contract reserves `migrations` for breaking bumps: a body at the
-      # stored version must declare none, and the update merges the stored
-      # map back (B-301). The seed file still carries the map — a fresh
-      # database needs it — so the reconcile body drops it only when the
-      # stored version matches. At a version bump the map rides through
-      # and lands the new gap entry; at a stored-ahead mismatch it rides
-      # too and the version gate answers the loud failure.
+      # Strips the `migrations` map from a same-version seed body. The seed
+      # file still carries the map — a fresh database needs it — but at the
+      # stored version the map declares nothing new, and the update merges
+      # the stored map back (B-301). Dropping it keeps the reconcile body
+      # minimal; the same-version guard would accept it either way, since it
+      # refuses only a key the stored map lacks. At a version bump the map
+      # rides through and lands the new gap entry; at a stored-ahead
+      # mismatch it rides too and the version gate answers the loud failure.
       private def self.reconcile_body(db : DB::Connection, doctype_id : String, content : String) : String
         parsed = JSON.parse(content)
         seed_version = parsed["schema_version"]?.try(&.as_i?) || 1
