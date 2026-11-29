@@ -91,7 +91,10 @@ describe "Domain::Portable import secret-leaf gate (B-370)" do
       err = result.as(Facet::ServiceError)
       err.status.should eq(422)
       err.message.should contain("sgtarget.Vault#v1")
-      err.message.should contain("Secret field validation failed")
+      # The schema gate (F09-01) runs before the secret-leaf gate and runs
+      # the same `SecretType#validate` shape check, so a plaintext value is
+      # refused by whichever of the two sees it first. Both name the field.
+      err.message.should match(/Schema validation failed|Secret field validation failed/)
       err.details.not_nil!.first.field.should eq("api_key")
       err.details.not_nil!.first.message.should contain("must be a stage handle")
 

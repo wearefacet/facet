@@ -24,6 +24,9 @@ require "../../util/script_helpers"
 require "../../document/projection_gucs"
 require "../../document/display_name"
 require "../../document/unique_constraint"
+require "../../document/validation"
+require "../../document/apply_defaults"
+require "../../document/normalize"
 require "../../replication/sync_pull"
 require "../../util/projections"
 require "../publish_gate"
@@ -676,6 +679,16 @@ module Facet
           validate_document_authoring!(txn, target_qualified, doc_id, content, meta, source_file)
           defn = Doctype::DefinitionStore.fetch(txn, target_qualified)
           if defn
+            # Schema gate (F09-01) — the write door's structural pass, minus
+            # the reference-existence check. A bundled row skipped
+            # `Document::Validation` entirely, so an enum value outside the
+            # set, an undeclared field, or a missing default landed in a
+            # live domain. Reference existence stays unenforced on purpose:
+            # a domain may be imported in several parts, so a row may point
+            # at a target that lands in a later bundle (the documented
+            # cross-domain tolerance). Returns the normalized content the
+            # rest of the row pipeline consumes.
+            content = validate_document_schema!(defn, target_qualified, doc_id, content, source_file)
             # Secret-leaf gate (B-370) — the write door's type-layer check
             # and adoption step. A bundled row skips the document pipeline,
             # so without this a plaintext string or a forged marker in a
@@ -714,6 +727,36 @@ module Facet
             meta: meta.to_json,
             actioner_id: actioner_id,
           )
+        end
+
+        # Runs the write door's structural validation on one bundled row
+        # (F09-01): defaults, normalization, then `Document::Validation`
+        # (required, unknown, server-owned, read-only and type checks).
+        #
+        # The reference-existence check (`Document::ReferenceCheck`) is
+        # deliberately absent. A domain may be imported in several parts,
+        # and a bundle may order a consumer before its producer, so a row
+        # that names a target landing later in another bundle is legal.
+        # `doc/backend/portable-domains.md` states the same rule for
+        # cross-domain references. The money-currency lifecycle check is
+        # skipped too: a bundle is a snapshot, so a stored-but-deactivated
+        # ticker must still land.
+        #
+        # `allow_system_writes: true` — the import actioner is `system:*`,
+        # so the read-only and replicated field gates the caller-write path
+        # applies do not reject a snapshot that carries them.
+        private def self.validate_document_schema!(
+          defn : Doctype::DoctypeDefinition,
+          target_qualified : String,
+          doc_id : String,
+          content : JSON::Any,
+          source_file : String?,
+        ) : JSON::Any
+          document = Document::ApplyDefaults.call(content, defn)
+          document = Document::Normalize.call(document, defn)
+          errors = Document::Validation.validate(document, defn, allow_system_writes: true)
+          raise_row_error!(target_qualified, doc_id, source_file, "Schema validation failed", errors)
+          document
         end
 
         # ── Helpers — persistence ────────────────────────────────────────

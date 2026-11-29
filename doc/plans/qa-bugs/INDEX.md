@@ -290,13 +290,12 @@ Verification here is source review, read-only, at HEAD `837a855`. The report
 carried 41 items across F01→F10. Files exist for the 21 verified CONFIRMED,
 PARTIAL, or by-design-with-a-doc-gap findings. The rest are recorded below.
 
-Headline: ten findings are fixed on branch `fix/assistant-conversation-rename-cast` (PR #5) — their report files are removed and listed under "Fixed in this sweep". Five further decision items stay filed: F09-01, F09-02, F04-01, F09-03, F10-01. F10-07 and F10-08 wait on a documentation decision and stay filed. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
+Headline: eleven findings are fixed on branch `fix/assistant-conversation-rename-cast` (PR #5) — their report files are removed and listed under "Fixed in this sweep". Four further decision items stay filed: F09-02, F04-01, F09-03, F10-01. F10-07 and F10-08 wait on a documentation decision and stay filed. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
 
 ### Filed — open
 
 | ID | Sev | Verdict | Finding | File |
 |---|---|---|---|---|
-| F09-01 | 🔴 | CONFIRMED + decision | `domain:import` persists documents without schema validation | [F09-01](F09-01.md) |
 | F09-02 | 🟠 | CONFIRMED + decision | `migrate:down` on `0011_secrets.sql` drops every password hash | [F09-02](F09-02.md) |
 | F04-01 | 🟠 | CONFIRMED + decision | Every `/Configure/*` page requires `core.DocType update` | [F04-01](F04-01.md) |
 | F09-03 | 🟡 | PARTIAL + decision | A stored `migrations` map blocks same-version edits (client echo vs backend guard) | [F09-03](F09-03.md) |
@@ -320,6 +319,7 @@ Landed on branch `fix/assistant-conversation-rename-cast` (PR #5). The report fi
 | F10-06 | `capsule` hydrates a reference; `input-list` refuses an array-of-reference. |
 | F10-09 | An enum cell reads the declared `values[].label`. |
 | F08-02 | Canonical URN is `urn:facet:{domain}.{Doctype}.{id}`; the stored id is the opaque segment verbatim. |
+| F09-01 | The import runs the write door's structural pass on every bundled row (defaults, normalization, required/unknown/type checks); reference existence stays unenforced for multi-part imports. |
 
 ### Not filed — infirmed, brief drift, or no in-repo action
 
