@@ -28,6 +28,7 @@ private def binding_definition
       "is_remote": {"type": "boolean"},
       "tags": {"type": "array", "items": {"type": "string"}},
       "scores": {"type": "array", "items": {"type": "integer"}},
+      "owners": {"type": "array", "items": {"type": "reference", "doctype": "iam.Account"}},
       "members": {"type": "array", "items": {"type": "object", "properties": {
         "name": {"type": "string"}
       }}},
@@ -580,6 +581,19 @@ module Facet::Doctype
       # the control the override forces.
       issues.map(&.message).join(' ').should contain("use 'input' — it renders 'input-select' for this field type")
       issues.map(&.message).join(' ').should contain("use 'input' — it renders 'input-text' for this field type")
+    end
+
+    it "errors on input-list bound to an array of references (F10-06)" do
+      template = JSON.parse(%({
+        "type": "col",
+        "children": [
+          { "type": "input-list", "field": "owners", "label": "Owners" }
+        ]
+      }))
+      issues = ViewTemplateValidator.validate(template, binding_definition)
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:error)
+      issues.first.message.should contain("items are 'reference'")
     end
 
     it "warns on input-list bound to a non-array or to object-item arrays" do

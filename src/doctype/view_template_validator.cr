@@ -611,6 +611,17 @@ module Facet
         return if item_type.nil? # free-form array — accept
         return if LIST_ITEM_TYPES.includes?(item_type)
 
+        # A reference list cannot round-trip through the string chip editor:
+        # it would store bare tokens, losing the label the read side hydrates.
+        # Refuse the binding (an `:error`, not a warning) until a picker-based
+        # reference list editor exists.
+        if item_type == "reference"
+          issues << Issue.new(:error, join(path, "field"),
+            "'input-list' node edits '#{field}' whose items are 'reference' — the list editor produces strings; " \
+            "a reference list has no picker-based editor yet")
+          return
+        end
+
         issues << Issue.new(:warning, join(path, "field"),
           "'input-list' node edits '#{field}' whose items are '#{item_type}' — the list editor produces strings")
       end
