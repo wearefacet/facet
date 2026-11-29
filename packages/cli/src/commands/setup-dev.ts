@@ -3,21 +3,26 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import {
+	composeProjectName,
 	instanceUrl,
+	parseStackMarker,
 	renderCaddyfile,
 	renderCompose,
 	renderDevConfig,
 	renderEnv,
 	renderFacetConfig,
 	renderGitignore,
-	type DevStackInput
+	renderStackMarker,
+	type DevStackInput,
+	type StackMarker
 } from '../devcompose.js';
 import { generateJwtSigningKey, generateSecret } from '../util.js';
 import { confirm, confirmDefaultYes, prompt, type PromptFn } from './context.js';
 
-/** Raised when the folder already holds a stack and `--force` is absent. */
+/** Raised for every failure the user can act on. */
 export class SetupError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -50,12 +55,16 @@ export interface SetupDevOptions {
 	noStart?: boolean;
 	/** Do not run the API-key (connect) step. */
 	noKey?: boolean;
-	/** Overwrite existing stack files. */
+	/** Recreate containers and pull images. Data and secrets are kept. */
 	force?: boolean;
+	/** Wipe containers, volumes, and the database, then rebuild. Data is lost. */
+	reset?: boolean;
 	/** Non-interactive: take every default, never prompt. */
 	yes?: boolean;
 	/** Test seams. */
 	runner?: Runner;
+	/** Probes whether a TCP port is free; injectable so tests never bind. */
+	portFree?: (port: number) => Promise<boolean>;
 	/** Replaces the connect step; receives the instance URL. */
 	connect?: (instanceUrl: string) => Promise<void>;
 }
@@ -63,72 +72,148 @@ export interface SetupDevOptions {
 interface Answers {
 	hostname: string;
 	port: number;
-	watchPath?: string;
+	/** Host folder to watch, relative to the stack; `undefined` turns it off. */
+	watchFolder?: string;
 }
 
+/** The default watcher folder — where folder-authored domain bundles live. */
+const DEFAULT_WATCH_FOLDER = 'domains';
+
+/** Files `dev:install` owns. Their presence marks an existing stack. */
+const STACK_FILES = [
+	'compose.yml',
+	'.env',
+	'config.dev.yml',
+	'Caddyfile.prod',
+	'facet.config.json'
+];
+
+/** Marker file recording what the stack has done. */
+const MARKER_FILE = '.facet-stack.json';
+
+/** The project name older releases hard-coded in `compose.yml`. */
+const LEGACY_PROJECT_NAME = 'facet-dev';
+
 /**
- * Takes an empty folder to a running dev instance: writes the GHCR stack
- * (compose, dev config, `.env`, Caddyfile, `facet.config.json`), initializes
- * git, starts the stack, seeds the known dev admin, and fetches the user's
- * API key. The Facet environment itself is the target — no app deploy is set
- * up, so the generated `facet.config.json` carries targets only.
+ * Takes a folder to a running dev instance, and repairs an existing one:
+ * writes the GHCR stack (compose, dev config, `.env`, Caddyfile, facet
+ * config), initializes git, converges the containers, seeds the known dev
+ * admin once, and fetches the user's API key.
+ *
+ * Re-running is safe. Secrets are read from the existing `.env` (Postgres
+ * bakes the password into its volume at first init), and the seed is guarded
+ * by a marker, because `db_reset` drops the database. Only `--reset` destroys
+ * data, and it never touches the watched folder.
  */
 export async function runSetupDev(options: SetupDevOptions = {}): Promise<void> {
 	const root = path.resolve(options.dir ?? process.cwd());
 	const ask = options.promptFn ?? prompt;
 	const runner = options.runner ?? defaultRunner;
+	const probe = options.portFree ?? portFree;
+
+	if (options.reset === true && options.force === true) {
+		throw new SetupError(
+			'--reset and --force cannot be combined. --reset already recreates everything.'
+		);
+	}
 
 	// ── Pre-flight ───────────────────────────────────────────────────────
 	requireDocker(runner, root);
 
-	const answers = await resolveAnswers(options, ask);
+	const existing = readExistingStack(root);
+	// Captured before any write: the marker is rewritten below, and the seed
+	// decision must reflect what the stack had when this run started. A reset
+	// wiped the database, so it always reseeds.
+	const alreadySeeded = options.reset !== true && existing.marker?.seededAt !== undefined;
+	const answers = await resolveAnswers(options, ask, existing.marker);
 
-	// Rewriting an existing stack keeps its secrets. Postgres bakes the password
-	// into the data volume at first init and `master_key` decrypts secrets
-	// already stored in the database, so fresh values would leave a started
-	// stack unable to authenticate. A brand-new folder, or one that never got
-	// secrets, generates them.
-	const existing = options.force === true ? readExistingSecrets(root) : undefined;
+	// A port already held by this very stack is not a conflict: the container
+	// that owns it is recreated below.
+	const portOwnedByStack = existing.marker !== undefined;
+	if (!portOwnedByStack && !(await probe(answers.port))) {
+		throw new SetupError(
+			`Port ${answers.port} is already in use. Pick another with --port <1-65535>.`
+		);
+	}
+
+	const projectName = existing.marker?.projectName ?? chooseProjectName(root);
+
+	// `--reset` wipes containers and volumes, but never the watched folder:
+	// it holds the user's domain bundles, not stack state.
+	if (options.reset === true) {
+		await confirmReset(root, projectName, runner, options, ask);
+	}
+
 	const input: DevStackInput = {
 		hostname: answers.hostname,
 		port: answers.port,
 		version: process.env['FACET_VERSION'] ?? 'latest',
-		postgresPassword: existing?.postgresPassword ?? generateSecret(),
-		jwtSigningKey: existing?.jwtSigningKey ?? generateJwtSigningKey(),
-		...(answers.watchPath !== undefined ? { watchPath: '/watch' } : {})
+		postgresPassword: existing.password ?? generateSecret(),
+		jwtSigningKey: existing.jwtSigningKey ?? generateJwtSigningKey(),
+		projectName,
+		...(answers.watchFolder !== undefined ? { watchFolder: answers.watchFolder } : {})
 	};
 
 	// ── Write the stack ──────────────────────────────────────────────────
 	mkdirSync(root, { recursive: true });
-	guardExisting(root, options.force === true);
-
 	writeFileSync(path.join(root, 'compose.yml'), renderCompose(input));
 	writeFileSync(path.join(root, '.env'), renderEnv(input), { mode: 0o600 });
 	writeFileSync(path.join(root, 'config.dev.yml'), renderDevConfig(input));
 	writeFileSync(path.join(root, 'Caddyfile.prod'), renderCaddyfile());
 	writeFileSync(path.join(root, 'facet.config.json'), renderFacetConfig(input));
-	if (answers.watchPath !== undefined) {
-		mkdirSync(path.join(root, 'domains'), { recursive: true });
-		writeFileSync(path.join(root, 'domains', '.gitkeep'), '');
+	if (answers.watchFolder !== undefined) {
+		mkdirSync(path.join(root, answers.watchFolder), { recursive: true });
+		writeFileSync(path.join(root, answers.watchFolder, '.gitkeep'), '');
 	}
+	writeMarker(root, {
+		projectName,
+		...(alreadySeeded ? { seededAt: existing.marker?.seededAt } : {}),
+		...(answers.watchFolder !== undefined ? { watchFolder: answers.watchFolder } : {})
+	});
 	console.log(`Wrote the dev stack in ${root}.`);
 
-	prepareGit(root, runner, options.force === true);
+	prepareGit(root, runner, answers.watchFolder);
 
 	if (options.noStart === true) {
-		console.log('Skipped start (--no-start). Run "docker compose up -d" when ready.');
+		console.log(
+			'Skipped start (--no-start). Run "facet-cli dev:status", then "facet-cli dev:install".'
+		);
 		return;
 	}
 
 	// ── Start + bootstrap ────────────────────────────────────────────────
+	const upArgs =
+		options.force === true
+			? ['compose', 'up', '-d', '--wait', '--force-recreate']
+			: ['compose', 'up', '-d', '--wait'];
+	if (options.force === true) {
+		console.log('Pulling images…');
+		mustSucceed(runner('docker', ['compose', 'pull'], root), 'docker compose pull');
+	}
 	console.log('Starting the stack (docker compose up -d --wait)…');
-	mustSucceed(runner('docker', ['compose', 'up', '-d', '--wait'], root), 'docker compose up');
+	mustSucceed(runner('docker', upArgs, root), 'docker compose up');
 
-	console.log('Seeding the dev admin (db_reset --yes seed:dev)…');
-	mustSucceed(
-		runner('docker', ['compose', 'run', '--rm', 'backend', 'db_reset', '--yes', 'seed:dev'], root),
-		'db_reset seed:dev'
-	);
+	// Seeding drops the database (`db_reset`), so it runs exactly once per
+	// volume. The marker is written only after a successful seed, which makes
+	// a run that died here resume at this step.
+	if (alreadySeeded) {
+		console.log('Skipping the seed: this stack already seeded.');
+	} else {
+		console.log('Seeding the dev admin (db_reset --yes seed:dev)…');
+		mustSucceed(
+			runner(
+				'docker',
+				['compose', 'run', '--rm', 'backend', 'db_reset', '--yes', 'seed:dev'],
+				root
+			),
+			'db_reset seed:dev'
+		);
+		writeMarker(root, {
+			projectName,
+			seededAt: new Date().toISOString(),
+			...(answers.watchFolder !== undefined ? { watchFolder: answers.watchFolder } : {})
+		});
+	}
 
 	// ── Report ───────────────────────────────────────────────────────────
 	printSummary(input, answers);
@@ -170,78 +255,136 @@ function requireDocker(runner: Runner, cwd: string): void {
 	}
 }
 
-async function resolveAnswers(options: SetupDevOptions, ask: PromptFn): Promise<Answers> {
+/**
+ * Asks the questions a stack needs. An existing stack keeps its previous
+ * answers as the defaults, so a repair run is Enter, Enter, Enter.
+ */
+async function resolveAnswers(
+	options: SetupDevOptions,
+	ask: PromptFn,
+	marker: StackMarker | undefined
+): Promise<Answers> {
+	const defaultHostname = options.hostname ?? 'facet.localhost';
+	const defaultPort = options.port === undefined ? 3443 : options.port;
+
+	if (options.yes) {
+		return {
+			hostname: defaultHostname,
+			port: defaultPort,
+			watchFolder:
+				options.watch === false
+					? undefined
+					: (options.watch ?? marker?.watchFolder ?? DEFAULT_WATCH_FOLDER)
+		};
+	}
+
 	const hostname =
-		options.hostname ??
-		(options.yes ? 'facet.localhost' : await ask('Hostname', 'facet.localhost'));
-	const portAnswer =
-		options.port !== undefined
-			? String(options.port)
-			: options.yes
-				? '3443'
-				: await ask('HTTPS port', '3443');
+		(await ask('Public hostname for this instance', defaultHostname)) || defaultHostname;
+	const portAnswer = (await ask('HTTPS port', String(defaultPort))) || String(defaultPort);
 	const port = Number.parseInt(portAnswer, 10);
 	if (!Number.isInteger(port) || port <= 0 || port > 65535) {
 		throw new SetupError(`Invalid port "${portAnswer}". Pass --port <1-65535>.`);
 	}
 
-	let watchPath: string | undefined;
+	let watchFolder: string | undefined;
 	if (options.watch === false) {
-		watchPath = undefined;
+		watchFolder = undefined;
 	} else if (typeof options.watch === 'string') {
-		watchPath = options.watch;
-	} else if (options.yes) {
-		watchPath = 'domains';
-	} else if (await confirmDefaultYes('Watch a folder for domain bundles?', ask)) {
-		watchPath = (await ask('Watch folder', 'domains')) || 'domains';
-	}
-
-	return { hostname, port, watchPath };
-}
-
-const STACK_FILES = [
-	'compose.yml',
-	'.env',
-	'config.dev.yml',
-	'Caddyfile.prod',
-	'facet.config.json'
-];
-
-/** Refuses to clobber an existing stack unless `--force`. */
-function guardExisting(root: string, force: boolean): void {
-	if (force) {
-		return;
-	}
-	const present = STACK_FILES.filter((file) => existsSync(path.join(root, file)));
-	if (present.length > 0) {
-		throw new SetupError(
-			`${root} already holds a dev stack (${present.join(', ')}). ` +
-				`Re-run with --force to overwrite, or pick another --dir.`
+		watchFolder = options.watch;
+	} else {
+		const answer = await ask(
+			'Folder for your own doctypes — edit YAML here and Facet reloads them live. Leave empty to skip',
+			marker?.watchFolder ?? DEFAULT_WATCH_FOLDER
 		);
+		watchFolder = answer === '' ? undefined : answer;
 	}
+
+	return { hostname, port, watchFolder };
 }
 
-/** The secrets an existing `.env` carries, when it carries them. */
-interface ExistingSecrets {
-	postgresPassword?: string;
+/**
+ * The project name for a stack: a previous name if the folder carries one,
+ * otherwise a per-folder name. A stack created by an older release hard-codes
+ * `facet-dev` and owns `facet-dev_*` volumes — it keeps that name, so the
+ * upgrade does not orphan its data.
+ */
+function chooseProjectName(root: string): string {
+	const marker = readExistingStack(root).marker;
+	if (marker !== undefined) {
+		return marker.projectName;
+	}
+	if (existsSync(path.join(root, 'compose.yml')) && existsSync(path.join(root, '.env'))) {
+		return LEGACY_PROJECT_NAME;
+	}
+	return composeProjectName(root);
+}
+
+/** Asks before destroying data, then tears the stack down. */
+async function confirmReset(
+	root: string,
+	projectName: string,
+	runner: Runner,
+	options: SetupDevOptions,
+	ask: PromptFn
+): Promise<void> {
+	if (options.yes !== true) {
+		const watchFolder = readExistingStack(root).marker?.watchFolder;
+		const kept = watchFolder === undefined ? '' : ` Your ${watchFolder}/ folder is kept.`;
+		const ok = await confirm(
+			`--reset deletes the database and every container volume of "${projectName}".${kept} Continue?`,
+			ask
+		);
+		if (!ok) {
+			throw new SetupError('Reset cancelled. Nothing was changed.');
+		}
+	}
+	console.log(`Tearing down "${projectName}" (docker compose down -v)…`);
+	mustSucceed(runner('docker', ['compose', 'down', '-v'], root), 'docker compose down');
+}
+
+/** Probes a TCP port: resolves true when nothing listens on it. */
+function portFree(port: number): Promise<boolean> {
+	return new Promise((resolve) => {
+		const server = net.createServer();
+		server.once('error', () => resolve(false));
+		server.once('listening', () => server.close(() => resolve(true)));
+		server.listen(port, '0.0.0.0');
+	});
+}
+
+/** What an existing stack folder carries. */
+interface ExistingStack {
+	marker?: StackMarker;
+	password?: string;
 	jwtSigningKey?: string;
 }
 
 /**
- * Reads the secrets a previous run wrote, so `--force` rewrites the stack files
- * without rotating them. Missing or unreadable values are left undefined and
- * generated fresh by the caller.
+ * Reads the marker and the secrets of an existing stack. A stack with secrets
+ * that cannot be read fails loud: silently generating new ones would leave the
+ * database unreachable, which is a confusing error far from its cause.
  */
-function readExistingSecrets(root: string): ExistingSecrets {
-	const file = path.join(root, '.env');
-	if (!existsSync(file)) {
-		return {};
+function readExistingStack(root: string): ExistingStack {
+	const envFile = path.join(root, '.env');
+	const markerFile = path.join(root, MARKER_FILE);
+	const marker = existsSync(markerFile)
+		? parseStackMarker(readFileSync(markerFile, 'utf8'))
+		: undefined;
+
+	if (!existsSync(envFile)) {
+		return { ...(marker !== undefined ? { marker } : {}) };
 	}
-	const env = parseEnvFile(readFileSync(file, 'utf8'));
+	const env = parseEnvFile(readFileSync(envFile, 'utf8'));
 	const password = env.get('POSTGRES_PASSWORD');
 	const jwt = env.get('JWT_SIGNING_KEY');
+	if (password === undefined || password === '') {
+		throw new SetupError(
+			`${envFile} has no usable POSTGRES_PASSWORD. Run "facet-cli dev:install --reset" to rebuild the stack, or delete ${root} and retry.`
+		);
+	}
 	return {
-		postgresPassword: password === undefined || password === '' ? undefined : password,
+		...(marker !== undefined ? { marker } : {}),
+		password,
 		jwtSigningKey: jwt === undefined || jwt === '' ? undefined : jwt
 	};
 }
@@ -272,12 +415,16 @@ function parseEnvFile(body: string): Map<string, string> {
 	return values;
 }
 
+function writeMarker(root: string, marker: StackMarker): void {
+	writeFileSync(path.join(root, MARKER_FILE), renderStackMarker(marker));
+}
+
 /**
  * `git init` when the folder is not inside a repo, and write `.gitignore`
  * when it is absent. Inside an existing repo, the `.gitignore` is only
  * written when missing, so a host project's file is never clobbered.
  */
-function prepareGit(root: string, runner: Runner, force: boolean): void {
+function prepareGit(root: string, runner: Runner, watchFolder?: string): void {
 	if (!insideGitRepo(root)) {
 		const code = runner('git', ['init'], root);
 		if (code !== 0) {
@@ -285,8 +432,8 @@ function prepareGit(root: string, runner: Runner, force: boolean): void {
 		}
 	}
 	const gitignore = path.join(root, '.gitignore');
-	if (force || !existsSync(gitignore)) {
-		writeFileSync(gitignore, renderGitignore());
+	if (!existsSync(gitignore)) {
+		writeFileSync(gitignore, renderGitignore(watchFolder));
 	}
 }
 
@@ -319,8 +466,11 @@ function printSummary(input: DevStackInput, answers: Answers): void {
 	console.log(
 		'  Admin:      admin@example.tld / admin  (dev credential — never use in production)'
 	);
-	console.log(`  Watcher:    ${answers.watchPath === undefined ? 'off' : './domains'}`);
-	console.log('  Stop:       docker compose down');
+	console.log(
+		`  Doctypes:   ${answers.watchFolder === undefined ? 'off' : `./${answers.watchFolder} (edit YAML here, reloads live)`}`
+	);
+	console.log(`  Project:    ${input.projectName}`);
+	console.log('  Status:     facet-cli dev:status');
+	console.log('  Stop:       facet-cli dev:stop');
 	console.log('  API calls:  Authorization: Bearer $(facet-cli apikey)');
-	console.log('');
 }

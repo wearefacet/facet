@@ -8,7 +8,9 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { errorMessage } from './util.js';
 import { runInit, type InitOptions } from './commands/init.js';
-import { runSetupDev } from './commands/setup-dev.js';
+import { runSetupDev, type SetupDevOptions } from './commands/setup-dev.js';
+import { runDevStatus } from './commands/dev-status.js';
+import { runDevStop } from './commands/dev-stop.js';
 import { runConnect } from './commands/connect.js';
 import { runApikey } from './commands/apikey.js';
 import { runHost } from './commands/host.js';
@@ -25,6 +27,34 @@ const { version } = require('../package.json') as { version: string };
 /** Options every command accepts for picking the instance. */
 interface TargetOptions {
 	target?: string;
+}
+
+/** Raw commander options for `dev:install` and its deprecated alias. */
+interface DevInstallOptions {
+	dir?: string;
+	hostname?: string;
+	port?: string;
+	watch?: string | boolean;
+	start?: boolean;
+	key?: boolean;
+	force?: boolean;
+	reset?: boolean;
+	yes?: boolean;
+}
+
+/** Turns commander's raw option bag into the `runSetupDev` options. */
+function toSetupOptions(opts: DevInstallOptions): SetupDevOptions {
+	return {
+		dir: opts.dir,
+		hostname: opts.hostname,
+		port: opts.port === undefined ? undefined : Number.parseInt(opts.port, 10),
+		watch: opts.watch === false ? false : (opts.watch as string | undefined),
+		noStart: opts.start === false,
+		noKey: opts.key === false,
+		force: opts.force,
+		reset: opts.reset,
+		yes: opts.yes
+	};
 }
 
 /**
@@ -59,40 +89,67 @@ export function createProgram(): Command {
 		.action(action((opts: InitOptions) => runInit(process.cwd(), opts)));
 
 	program
-		.command('setup-dev')
-		.description('Scaffold, start, and seed a local dev instance, then fetch an API key.')
-		.option('--dir <path>', 'Folder to scaffold (default: current directory).')
-		.option('--hostname <name>', 'Edge hostname (default: facet.localhost).')
-		.option('--port <n>', 'Edge HTTPS port (default: 3443).')
-		.option('--watch <dir>', 'Folder to watch for domain bundles (default: domains).')
-		.option('--no-watch', 'Do not set up the domain watcher.')
+		.command('dev:install')
+		.description('Create or repair a local dev instance (idempotent).')
+		.option('--dir <path>', 'Folder to hold the stack (default: current directory).')
+		.option('--hostname <name>', 'Public hostname (default: facet.localhost).')
+		.option('--port <n>', 'HTTPS port (default: 3443).')
+		.option('--watch <dir>', 'Folder for your own doctypes (default: domains).')
+		.option('--no-watch', 'Do not watch a folder for doctypes.')
 		.option('--no-start', 'Write the stack files but do not start it.')
 		.option('--no-key', 'Do not fetch an API key after the stack starts.')
-		.option('--force', 'Rewrite an existing dev stack in the folder, keeping its secrets.')
+		.option('--force', 'Recreate containers and pull images. Data and secrets are kept.')
+		.option(
+			'--reset',
+			'Delete the database and all volumes, then rebuild. Keeps the doctype folder.'
+		)
+		.option('--yes', 'Non-interactive: take every default.')
+		.action(action((opts: DevInstallOptions) => runSetupDev(toSetupOptions(opts))));
+
+	// Older releases shipped this name. It stays a hidden alias so scripts and
+	// documentation written against it keep working.
+	program
+		.command('setup-dev', { hidden: true })
+		.description('Deprecated alias for dev:install.')
+		.option('--dir <path>', 'Folder to hold the stack (default: current directory).')
+		.option('--hostname <name>', 'Public hostname (default: facet.localhost).')
+		.option('--port <n>', 'HTTPS port (default: 3443).')
+		.option('--watch <dir>', 'Folder for your own doctypes (default: domains).')
+		.option('--no-watch', 'Do not watch a folder for doctypes.')
+		.option('--no-start', 'Write the stack files but do not start it.')
+		.option('--no-key', 'Do not fetch an API key after the stack starts.')
+		.option('--force', 'Recreate containers and pull images. Data and secrets are kept.')
+		.option(
+			'--reset',
+			'Delete the database and all volumes, then rebuild. Keeps the doctype folder.'
+		)
 		.option('--yes', 'Non-interactive: take every default.')
 		.action(
-			action(
-				(opts: {
-					dir?: string;
-					hostname?: string;
-					port?: string;
-					watch?: string | boolean;
-					start?: boolean;
-					key?: boolean;
-					force?: boolean;
-					yes?: boolean;
-				}) =>
-					runSetupDev({
-						dir: opts.dir,
-						hostname: opts.hostname,
-						port: opts.port === undefined ? undefined : Number.parseInt(opts.port, 10),
-						watch: opts.watch === false ? false : (opts.watch as string | undefined),
-						noStart: opts.start === false,
-						noKey: opts.key === false,
-						force: opts.force,
-						yes: opts.yes
-					})
-			)
+			action((opts: DevInstallOptions) => {
+				console.error('warning: "setup-dev" is deprecated; use "dev:install".');
+				return runSetupDev(toSetupOptions(opts));
+			})
+		);
+
+	program
+		.command('dev:status')
+		.description('Show whether the local dev stack is present and healthy.')
+		.option('--dir <path>', 'Folder holding the stack (default: current directory).')
+		.action(
+			action(async (opts: { dir?: string }) => {
+				process.exitCode = runDevStatus({ dir: opts.dir });
+			})
+		);
+
+	program
+		.command('dev:stop')
+		.description('Stop the local dev stack. Data is kept.')
+		.option('--dir <path>', 'Folder holding the stack (default: current directory).')
+		.option('--remove', 'Remove the containers too, keeping every volume.')
+		.action(
+			action(async (opts: { dir?: string; remove?: boolean }) => {
+				process.exitCode = runDevStop({ dir: opts.dir, remove: opts.remove });
+			})
 		);
 
 	program

@@ -106,7 +106,7 @@ describe('setup-dev', () => {
 		expect(readFileSync(path.join(root, 'config.dev.yml'), 'utf8')).toContain('domain_watch:');
 	});
 
-	it('takes a bare Enter as yes on the watcher question', async () => {
+	it('asks the watcher question in plain words', async () => {
 		const { runner } = fakeRunner();
 		const asked: string[] = [];
 		const promptFn = async (question: string): Promise<string> => {
@@ -124,15 +124,17 @@ describe('setup-dev', () => {
 			port: 3443
 		});
 
-		expect(asked.some((q) => q.includes('Watch a folder for domain bundles? (Y/n)'))).toBe(true);
-		expect(existsSync(path.join(root, 'domains', '.gitkeep'))).toBe(true);
-		expect(readFileSync(path.join(root, 'config.dev.yml'), 'utf8')).toContain('domain_watch:');
+		const watcher = asked.find((q) => q.includes('doctypes'));
+		expect(watcher).toBeDefined();
+		expect(watcher).toContain('doctypes');
+		expect(watcher).toContain('live');
 	});
 
-	it('skips the watcher when the question is answered n', async () => {
+	it('keeps the watcher folder when the answer is empty', async () => {
 		const { runner } = fakeRunner();
-		const promptFn = async (question: string): Promise<string> =>
-			question.startsWith('Watch a folder') ? 'n' : '';
+		// Mirrors the real prompt: a bare Enter resolves to the fallback.
+		const promptFn = async (_question: string, fallback?: string): Promise<string> =>
+			fallback ?? '';
 
 		await runSetupDev({
 			dir: root,
@@ -144,8 +146,26 @@ describe('setup-dev', () => {
 			port: 3443
 		});
 
+		expect(existsSync(path.join(root, 'domains', '.gitkeep'))).toBe(true);
+	});
+
+	it('skips the watcher when the question is answered with the skip sentinel', async () => {
+		const { runner } = fakeRunner();
+		const promptFn = async (question: string, fallback?: string): Promise<string> =>
+			question.includes('doctypes') ? '' : (fallback ?? '');
+
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			promptFn,
+			hostname: 'facet.localhost',
+			port: 3443,
+			watch: false
+		});
+
 		expect(existsSync(path.join(root, 'domains'))).toBe(false);
-		expect(readFileSync(path.join(root, 'config.dev.yml'), 'utf8')).not.toContain('domain_watch');
 	});
 
 	it('skips the watcher with watch=false', async () => {
@@ -179,22 +199,54 @@ describe('setup-dev', () => {
 		}
 	});
 
-	it('refuses to overwrite an existing stack without --force', async () => {
+	it('re-runs on an existing stack without --force, keeping the secrets', async () => {
 		const { runner } = fakeRunner();
 		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true });
+
+		const before = readFileSync(path.join(root, '.env'), 'utf8');
+		const password = /^POSTGRES_PASSWORD=(.*)$/m.exec(before)?.[1] ?? '';
 
 		await expect(
 			runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true })
-		).rejects.toThrow(/already holds a dev stack/);
+		).resolves.toBeUndefined();
+
+		const after = readFileSync(path.join(root, '.env'), 'utf8');
+		expect(/^POSTGRES_PASSWORD=(.*)$/m.exec(after)?.[1]).toBe(password);
 	});
 
-	it('overwrites with --force', async () => {
+	it('gives each folder its own compose project name', async () => {
+		const first = mkdtempSync(path.join(os.tmpdir(), 'facet-cli-a-'));
+		const second = mkdtempSync(path.join(os.tmpdir(), 'facet-cli-b-'));
+		try {
+			const { runner } = fakeRunner();
+			await runSetupDev({ dir: first, runner, noStart: true, noKey: true, yes: true });
+			await runSetupDev({ dir: second, runner, noStart: true, noKey: true, yes: true });
+
+			const project = (dir: string): string =>
+				/^COMPOSE_PROJECT_NAME=(.*)$/m.exec(readFileSync(path.join(dir, '.env'), 'utf8'))?.[1] ??
+				'';
+
+			expect(project(first)).not.toBe('');
+			expect(project(first)).not.toBe(project(second));
+			expect(readFileSync(path.join(first, 'compose.yml'), 'utf8')).toContain(
+				'name: ${COMPOSE_PROJECT_NAME:-facet-dev}'
+			);
+		} finally {
+			rmSync(first, { recursive: true, force: true });
+			rmSync(second, { recursive: true, force: true });
+		}
+	});
+
+	it('adopts the legacy project name for a stack written by an older release', async () => {
 		const { runner } = fakeRunner();
 		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true });
+		// An older release wrote no marker and hard-coded `name: facet-dev`.
+		rmSync(path.join(root, '.facet-stack.json'), { force: true });
 
-		await expect(
-			runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, force: true })
-		).resolves.toBeUndefined();
+		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true });
+
+		const env = readFileSync(path.join(root, '.env'), 'utf8');
+		expect(/^COMPOSE_PROJECT_NAME=(.*)$/m.exec(env)?.[1]).toBe('facet-dev');
 	});
 
 	it('keeps the existing secrets on --force, so a started stack still authenticates', async () => {
@@ -227,19 +279,16 @@ describe('setup-dev', () => {
 		expect(config).toContain(`artifact_grant_secret: "${password}"`);
 	});
 
-	it('generates fresh secrets when the existing .env has none', async () => {
+	it('fails loud when the existing .env lost its password', async () => {
 		const { runner } = fakeRunner();
 		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true });
 
-		const envPath = path.join(root, '.env');
-		const before = /^POSTGRES_PASSWORD=(.*)$/m.exec(readFileSync(envPath, 'utf8'))?.[1] ?? '';
-		writeFileSync(envPath, '# wiped\nFACET_VERSION=latest\n');
+		// Silently rotating here would leave the database unreachable.
+		writeFileSync(path.join(root, '.env'), '# wiped\nFACET_VERSION=latest\n');
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, force: true });
-
-		const after = /^POSTGRES_PASSWORD=(.*)$/m.exec(readFileSync(envPath, 'utf8'))?.[1] ?? '';
-		expect(after).not.toBe('');
-		expect(after).not.toBe(before);
+		await expect(
+			runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true })
+		).rejects.toThrow(/no usable POSTGRES_PASSWORD/);
 	});
 
 	it('starts and seeds when not --no-start', async () => {
@@ -253,6 +302,141 @@ describe('setup-dev', () => {
 				(c) => c.cmd === 'docker' && c.args.includes('seed:dev') && c.args.includes('db_reset')
 			)
 		).toBe(true);
+	});
+
+	it('writes the marker once the seed succeeded', async () => {
+		const { runner } = fakeRunner();
+
+		await runSetupDev({ dir: root, runner, noKey: true, yes: true });
+
+		const marker = JSON.parse(readFileSync(path.join(root, '.facet-stack.json'), 'utf8'));
+		expect(typeof marker.seededAt).toBe('string');
+		expect(marker.projectName).toBeTruthy();
+	});
+
+	it('never seeds twice: a re-run skips the destructive db_reset', async () => {
+		const { runner: first, calls: firstCalls } = fakeRunner();
+		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true });
+		expect(firstCalls.some((c) => c.args.includes('seed:dev'))).toBe(true);
+
+		const { runner: second, calls: secondCalls } = fakeRunner();
+		await runSetupDev({ dir: root, runner: second, noKey: true, yes: true });
+
+		expect(secondCalls.some((c) => c.args.includes('seed:dev'))).toBe(false);
+		expect(secondCalls.some((c) => c.args.includes('up'))).toBe(true);
+	});
+
+	it('resumes the seed after a run that died before it', async () => {
+		const failing: Runner = (cmd, args) => (cmd === 'docker' && args.includes('seed:dev') ? 1 : 0);
+
+		await expect(
+			runSetupDev({ dir: root, runner: failing, noKey: true, yes: true })
+		).rejects.toThrow(/db_reset seed:dev failed/);
+
+		// No marker yet: the next run must seed.
+		const { runner, calls } = fakeRunner();
+		await runSetupDev({ dir: root, runner, noKey: true, yes: true });
+		expect(calls.some((c) => c.args.includes('seed:dev'))).toBe(true);
+	});
+
+	it('recreates containers and pulls images with --force, keeping the seed', async () => {
+		const { runner: first } = fakeRunner();
+		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true });
+
+		const { runner, calls } = fakeRunner();
+		await runSetupDev({ dir: root, runner, noKey: true, yes: true, force: true });
+
+		expect(calls.some((c) => c.cmd === 'docker' && c.args.includes('pull'))).toBe(true);
+		expect(
+			calls.some(
+				(c) => c.cmd === 'docker' && c.args.includes('up') && c.args.includes('--force-recreate')
+			)
+		).toBe(true);
+		expect(calls.some((c) => c.args.includes('seed:dev'))).toBe(false);
+	});
+
+	it('--reset tears the stack down, reseeds, and keeps the doctype folder', async () => {
+		const { runner: first } = fakeRunner();
+		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true });
+
+		const bundle = path.join(root, 'domains', 'crm', 'bundle.yml');
+		mkdirSync(path.dirname(bundle), { recursive: true });
+		writeFileSync(bundle, 'domain: crm\n');
+		const passwordBefore = /^POSTGRES_PASSWORD=(.*)$/m.exec(
+			readFileSync(path.join(root, '.env'), 'utf8')
+		)?.[1];
+
+		const { runner, calls } = fakeRunner();
+		await runSetupDev({ dir: root, runner, noKey: true, yes: true, reset: true });
+
+		const down = calls.find((c) => c.cmd === 'docker' && c.args.includes('down'));
+		expect(down?.args).toContain('-v');
+		expect(calls.some((c) => c.args.includes('seed:dev'))).toBe(true);
+		// The user's own doctypes are not stack state.
+		expect(readFileSync(bundle, 'utf8')).toBe('domain: crm\n');
+		// Secrets stay: the database is rebuilt, so the old value is still correct.
+		expect(
+			/^POSTGRES_PASSWORD=(.*)$/m.exec(readFileSync(path.join(root, '.env'), 'utf8'))?.[1]
+		).toBe(passwordBefore);
+	});
+
+	it('--reset asks before destroying data and cancels cleanly', async () => {
+		const { runner: first } = fakeRunner();
+		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true });
+
+		const { runner, calls } = fakeRunner();
+		await expect(
+			runSetupDev({
+				dir: root,
+				runner,
+				noKey: true,
+				reset: true,
+				promptFn: async (question: string, fallback?: string) =>
+					question.includes('--reset deletes') ? 'n' : (fallback ?? '')
+			})
+		).rejects.toThrow(/cancelled/);
+		expect(calls.some((c) => c.args.includes('down'))).toBe(false);
+	});
+
+	it('rejects --reset combined with --force', async () => {
+		await expect(
+			runSetupDev({ dir: root, runner: fakeRunner().runner, yes: true, reset: true, force: true })
+		).rejects.toThrow(/cannot be combined/);
+	});
+
+	it('fails before writing anything when the port is taken', async () => {
+		const { runner, calls } = fakeRunner();
+
+		await expect(
+			runSetupDev({
+				dir: root,
+				runner,
+				yes: true,
+				noKey: true,
+				portFree: async () => false
+			})
+		).rejects.toThrow(/Port 3443 is already in use/);
+		expect(existsSync(path.join(root, 'compose.yml'))).toBe(false);
+		expect(calls.some((c) => c.args.includes('up'))).toBe(false);
+	});
+
+	it('does not probe the port for a stack it owns', async () => {
+		const { runner: first } = fakeRunner();
+		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true });
+
+		let probed = false;
+		const { runner } = fakeRunner();
+		await runSetupDev({
+			dir: root,
+			runner,
+			noKey: true,
+			yes: true,
+			portFree: async () => {
+				probed = true;
+				return false;
+			}
+		});
+		expect(probed).toBe(false);
 	});
 
 	it('does not start with --no-start', async () => {

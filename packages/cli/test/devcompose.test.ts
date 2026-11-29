@@ -3,13 +3,16 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	composeProjectName,
 	instanceUrl,
+	parseStackMarker,
 	renderCaddyfile,
 	renderCompose,
 	renderDevConfig,
 	renderEnv,
 	renderFacetConfig,
 	renderGitignore,
+	renderStackMarker,
 	type DevStackInput
 } from '../src/devcompose.js';
 
@@ -18,7 +21,8 @@ const base: DevStackInput = {
 	port: 3443,
 	version: 'latest',
 	postgresPassword: 'pg-secret',
-	jwtSigningKey: '-----BEGIN EC PRIVATE KEY-----\nMHc\n-----END EC PRIVATE KEY-----'
+	jwtSigningKey: '-----BEGIN EC PRIVATE KEY-----\nMHc\n-----END EC PRIVATE KEY-----',
+	projectName: 'facet-dev-demo-abc123'
 };
 
 describe('devcompose', () => {
@@ -47,7 +51,7 @@ describe('devcompose', () => {
 		});
 
 		it('mounts the watch folder when watching', () => {
-			const compose = renderCompose({ ...base, watchPath: '/watch' });
+			const compose = renderCompose({ ...base, watchFolder: 'domains' });
 			expect(compose).toContain('./domains:/watch:ro');
 		});
 	});
@@ -106,7 +110,7 @@ describe('devcompose', () => {
 		});
 
 		it('writes the watcher at the container path when watching', () => {
-			const config = renderDevConfig({ ...base, watchPath: '/watch' });
+			const config = renderDevConfig({ ...base, watchFolder: 'domains' });
 			expect(config).toContain('domain_watch:');
 			expect(config).toContain('path: /watch');
 		});
@@ -128,9 +132,63 @@ describe('devcompose', () => {
 	});
 
 	it('gitignores the env and local key files', () => {
-		const ignore = renderGitignore();
+		const ignore = renderGitignore('domains');
 		expect(ignore).toContain('.env');
 		expect(ignore).toContain('.facet.local.json');
+		expect(ignore).toContain('.facet-stack.json');
 		expect(ignore).toContain('domains/');
+	});
+
+	it('ignores only the watched folder that exists', () => {
+		expect(renderGitignore()).not.toContain('domains/');
+		expect(renderGitignore('my-doctypes')).toContain('my-doctypes/');
+	});
+
+	describe('compose project name', () => {
+		it('is readable and lower-case', () => {
+			const name = composeProjectName('/home/me/My Facet Stack');
+			expect(name).toMatch(/^[a-z0-9_-]+$/);
+			expect(name.startsWith('facet-dev-my-facet-stack-')).toBe(true);
+		});
+
+		it('differs for two folders with the same basename', () => {
+			expect(composeProjectName('/a/superfacet')).not.toBe(composeProjectName('/b/superfacet'));
+		});
+
+		it('is stable for the same folder', () => {
+			expect(composeProjectName('/a/superfacet')).toBe(composeProjectName('/a/superfacet'));
+		});
+
+		it('falls back to a readable slug for an unusable folder name', () => {
+			expect(composeProjectName('/a/+++')).toMatch(/^facet-dev-stack-[0-9a-f]{6}$/);
+		});
+
+		it('rides in .env and the compose name field', () => {
+			expect(renderEnv(base)).toContain('COMPOSE_PROJECT_NAME=facet-dev-demo-abc123');
+			expect(renderCompose(base)).toContain('name: ${COMPOSE_PROJECT_NAME:-facet-dev}');
+		});
+	});
+
+	describe('stack marker', () => {
+		it('round-trips the seed state', () => {
+			const marker = {
+				projectName: 'facet-dev-demo-abc123',
+				seededAt: '2026-11-29T03:17:00.000Z',
+				watchFolder: 'domains'
+			};
+			expect(parseStackMarker(renderStackMarker(marker))).toEqual(marker);
+		});
+
+		it('reads a never-seeded marker', () => {
+			expect(parseStackMarker(renderStackMarker({ projectName: 'x' }))).toEqual({
+				projectName: 'x'
+			});
+		});
+
+		it('returns undefined for malformed content', () => {
+			expect(parseStackMarker('not json')).toBeUndefined();
+			expect(parseStackMarker('null')).toBeUndefined();
+			expect(parseStackMarker('{"seededAt":"x"}')).toBeUndefined();
+		});
 	});
 });

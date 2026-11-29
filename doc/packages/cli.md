@@ -13,7 +13,9 @@ All paths are relative to `packages/cli/`:
 | `src/index.ts` | Commander program: the ten commands, one error boundary per action |
 | `src/commands/context.ts` | Config + target resolution into a `CommandContext`; readline prompts |
 | `src/commands/init.ts` | `facet.config.json` writer; flag, piped-stdin, and interactive answers; app lookup + create offer |
-| `src/commands/setup-dev.ts` | `setup-dev`: scaffold the GHCR dev stack, start it, seed the dev admin, fetch an API key |
+| `src/commands/setup-dev.ts` | `dev:install` (alias `setup-dev`): create or repair the GHCR dev stack, seed the dev admin once, fetch an API key |
+| `src/commands/dev-status.ts` | `dev:status`: read-only report of project, URL, seed time, service health, and volumes; exit `1` when absent or unhealthy |
+| `src/commands/dev-stop.ts` | `dev:stop`: stop the stack, keeping every volume (`--remove` drops the containers too) |
 | `src/commands/connect.ts` | `connect`: sign in, then optionally issue and store a project API key (pinned to the active role, or `--role`) |
 | `src/commands/apikey.ts` | `apikey`: print the stored project API key for shell substitution |
 | `src/commands/host.ts` | `host`: print the resolved target's instance URL for shell substitution |
@@ -27,7 +29,7 @@ All paths are relative to `packages/cli/`:
 | `src/auth.ts` | `~/.config/facet/auth.json` storage, `FACET_TOKEN` precedence, refresh |
 | `src/keyfile.ts` | `.facet.local.json` storage — per-folder user API keys, mode 600 |
 | `src/config.ts` | `facet.config.json` load + validate + target resolution |
-| `src/devcompose.ts` | Pure builders for the `setup-dev` stack files (compose, `.env`, `config.dev.yml`, Caddyfile, facet config, gitignore) |
+| `src/devcompose.ts` | Pure builders for the `dev:install` stack files (compose, `.env`, `config.dev.yml`, Caddyfile, facet config, gitignore, stack marker) and the per-folder compose project name |
 | `src/deploy.ts` | Build-folder walk + multipart body builder |
 | `src/login.ts` | PKCE flow: client-info, loopback callback server, token exchange |
 
@@ -48,9 +50,19 @@ commands ──> api.ts ──> auth.ts      (token resolution + refresh)
 - `api.ts` wraps one `fetch` per request, maps error bodies into `ApiError` (`error` name + joined `details[].message`), and retries once through `refreshSession` on a 401. A 401 after a failed refresh raises `AuthError` with the re-login hint.
 - `login.ts` resolves the CLI's own registration through `GET /OAuth/client-info?slug=facet-cli` (public route on the backend), then runs authorization code + PKCE S256 against a one-shot loopback server on an ephemeral `127.0.0.1` port. Sessions are keyed by instance URL.
 
-## Dev environment (`setup-dev`)
+## Dev environment (`dev:install`)
 
-`setup-dev` takes an empty folder to a running dev instance without a repository clone. It writes the image-only stack in dev mode, starts it, seeds the known dev admin, and fetches the user's API key. The Facet environment is the target — no app deploy is set up, so the generated `facet.config.json` carries `targets` only.
+`dev:install` takes a folder to a running dev instance without a repository clone. It writes the image-only stack in dev mode, starts it, seeds the known dev admin, and fetches the user's API key. The Facet environment is the target — no app deploy is set up, so the generated `facet.config.json` carries `targets` only.
+
+The command is idempotent. Re-running it repairs a broken stack and keeps the data:
+
+- **Secrets come from the existing `.env`.** Postgres bakes the password into `pg-data` at first init, and `secrets.master_key` decrypts values already stored in the database, so rotating either would break a started stack. A `.env` whose `POSTGRES_PASSWORD` is missing fails loud instead of silently generating a new one.
+- **The seed runs once.** `db_reset` drops the database, so a `.facet-stack.json` marker records `seededAt` after the first successful seed. A run that died before the seed leaves no `seededAt`, so the next run resumes there. `--reset` clears the marker and reseeds.
+- **Containers converge.** `docker compose up -d --wait` is idempotent; `--force` adds `pull` and `--force-recreate`.
+- **Each folder owns a Compose project.** `COMPOSE_PROJECT_NAME` in `.env` (folder name plus a short path hash) scopes containers, networks, and volumes, so two stacks on one machine never collide. A stack written by a release before `0.3.0` hard-coded `facet-dev`; it adopts that name so its volumes are not orphaned.
+- **The HTTPS port is checked before anything is written**, so a busy port cannot leave a half-built stack. A stack that owns its port is not probed — its own container holds it.
+
+`--reset` deletes containers, volumes, and the database, then rebuilds. It never touches the doctype folder: that holds the user's YAML, not stack state.
 
 The generated files:
 
@@ -58,15 +70,18 @@ The generated files:
 | ---- | ------- |
 | `compose.yml` | GHCR images, `APP_ENV=dev`, `FACET_CONFIG_FILE=/app/config.dev.yml`, the dev config mounted |
 | `config.dev.yml` | Only the loader-required sections plus dev values: `mail.adapter: dev`, `iam.secure_cookies: false`, `event.url` at the `redis` service, artifact store at `/data/store` |
-| `.env` | Generated `POSTGRES_PASSWORD` and `JWT_SIGNING_KEY` (P-256 PEM), mode 600 |
+| `.env` | `COMPOSE_PROJECT_NAME`, `FACET_VERSION`, `FACET_HOSTNAME`, `HTTPS_PORT`, and the generated `POSTGRES_PASSWORD` and `JWT_SIGNING_KEY` (P-256 PEM), mode 600 |
 | `Caddyfile.prod` | The edge config |
 | `facet.config.json` | `targets: { dev: { url } }`, `defaultTarget: dev` |
-| `.gitignore` | `.env`, `.facet.local.json`, `domains/`, build and OS ignores |
-| `domains/` | The watch folder (opt-in, default on) |
+| `.facet-stack.json` | `projectName`, `seededAt` once the seed succeeded, `watchFolder` |
+| `.gitignore` | `.env`, `.facet.local.json`, `.facet-stack.json`, the doctype folder, build and OS ignores |
+| `domains/` | The doctype folder (default on, `--no-watch` turns it off) |
 
 The backend must boot as `APP_ENV=dev` because `facet seed:dev` refuses production (`src/iam/seed.cr`), and the known credential needs the dev seed. The mounted `config.dev.yml` sidesteps the shipped production example the entrypoint would otherwise render (`FACET_CONFIG_FILE` wins in `Config.resolve_config_path`). The template is self-contained (not a copy of the repo `config.dev.yml`), so it does not drift with the backend config schema; only the loader-required keys are emitted.
 
-Steps: pre-flight `docker compose version`, prompt hostname/port/watch folder (skipped with `--yes`), write the files, `git init` when the folder is not already in a repo, `docker compose up -d --wait`, `docker compose run --rm backend db_reset --yes seed:dev`, then the `connect` flow. `--no-start` writes only; `--no-key` skips the key; `--force` overwrites an existing stack.
+Steps: pre-flight `docker compose version` and the port probe, prompt hostname/port/doctype folder (skipped with `--yes`), write the files, `git init` when the folder is not already in a repo, `docker compose up -d --wait`, `docker compose run --rm backend db_reset --yes seed:dev` unless the marker says the stack seeded, then the `connect` flow. `--no-start` writes only; `--no-key` skips the key; `--force` pulls images and recreates containers; `--reset` runs `docker compose down -v` first.
+
+`dev:status` reads the stack without side effects. `dev:stop` runs `docker compose stop` (`down` with `--remove`), never touching volumes.
 
 ## Connect and API keys
 

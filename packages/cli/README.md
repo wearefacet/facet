@@ -5,7 +5,7 @@ Command-line interface for [Facet](https://github.com/wearefacet/facet). It depl
 No install step is required. Run it through pnpx, pinned to the current release:
 
 ```
-pnpx @facetapp/cli@0.2.2 <command>
+pnpx @facetapp/cli@0.3.0 <command>
 ```
 
 Requires Node 20 or newer.
@@ -14,10 +14,12 @@ Requires Node 20 or newer.
 
 ```
 npm install -g @facetapp/cli
-facet-cli setup-dev
+facet-cli dev:install
 ```
 
-`setup-dev` scaffolds a complete dev instance in the current folder — the GHCR stack in dev mode, a generated `.env`, `config.dev.yml`, `facet.config.json`, and a git repo — then starts it, seeds the known dev admin, and fetches your API key. No repository clone and no local toolchain: Docker with Compose is the only prerequisite.
+`dev:install` creates a complete dev instance in the current folder — the GHCR stack in dev mode, a generated `.env`, `config.dev.yml`, `facet.config.json`, and a git repo — then starts it, seeds the known dev admin, and fetches your API key. No repository clone and no local toolchain: Docker with Compose is the only prerequisite.
+
+Re-run it whenever something breaks: it repairs the stack and keeps your data. `dev:status` tells you what is running, `dev:stop` stops it, and `dev:install --reset` wipes it and starts over.
 
 For an app deploy project instead, the manual path is:
 
@@ -66,27 +68,58 @@ For CI and automation, skip the browser flow and set `FACET_TOKEN` to an access 
 
 ## Commands
 
-### setup-dev
+### dev:install
 
 ```
-pnpx @facetapp/cli setup-dev [--dir <path>] [--hostname <name>] [--port <n>]
-                             [--watch <dir>|--no-watch] [--no-start] [--no-key]
-                             [--force] [--yes]
+pnpx @facetapp/cli dev:install [--dir <path>] [--hostname <name>] [--port <n>]
+                              [--watch <dir>|--no-watch] [--no-start] [--no-key]
+                              [--force] [--reset] [--yes]
 ```
 
-Takes an empty folder to a running dev instance:
+Takes a folder to a running dev instance, and repairs an existing one:
 
-1. Checks Docker with Compose.
-2. Asks the hostname (default `facet.localhost`), the HTTPS port (default `3443`), and whether to watch a folder for domain bundles (default yes, folder `domains`). `--yes` takes every default without prompting.
-3. Writes `compose.yml`, `config.dev.yml`, `.env` (generated secrets, mode 600), `Caddyfile.prod`, `facet.config.json`, `.gitignore`, and the `domains/` folder when watching. Runs `git init` when the folder is not already in a repository.
+1. Checks Docker with Compose, and that the HTTPS port is free.
+2. Asks the public hostname (default `facet.localhost`), the HTTPS port (default `3443`), and which folder holds your own doctypes (default `domains`). `--yes` takes every default without prompting.
+3. Writes `compose.yml`, `config.dev.yml`, `.env` (generated secrets, mode 600), `Caddyfile.prod`, `facet.config.json`, `.facet-stack.json`, `.gitignore`, and the doctype folder. Runs `git init` when the folder is not already in a repository.
 4. Starts the stack (`docker compose up -d --wait`) and seeds the known dev admin (`db_reset --yes seed:dev`).
 5. Prints the URL and the credential `admin@example.tld` / `admin`, then fetches an API key through the `connect` flow.
 
-The generated `facet.config.json` targets the fresh instance (`defaultTarget: dev`), so `connect`, `apikey`, and `whoami` work at once. It carries no `app` — this sets up the Facet environment, not an app deploy; add an app slug with `init` or by hand when you deploy a build.
+**Re-running is safe.** The command keeps the secrets in `.env` and seeds only once per stack, so a repair never touches your data. A run that failed part-way resumes at the step that failed.
 
-`--no-start` writes the files only. `--no-key` skips the API key. `--force` overwrites an existing stack in the folder. `--dir` picks the folder (default: current directory).
+| Flag           | Effect                                                                | Data                     |
+| -------------- | --------------------------------------------------------------------- | ------------------------ |
+| _(none)_       | Repair: reuse secrets, converge containers, seed only if never seeded | Kept                     |
+| `--force`      | Pull images and recreate containers                                   | **Kept**                 |
+| `--reset`      | Delete containers, volumes, and the database, then rebuild and reseed | **Lost**, confirms first |
+| `--no-start`   | Write the stack files only                                            | —                        |
+| `--no-key`     | Skip the API key                                                      | —                        |
+| `--dir <path>` | Folder that holds the stack (default: current directory)              | —                        |
+
+`--reset` never touches your doctype folder: that holds your YAML, not stack state.
+
+Each folder gets its own Compose project (`COMPOSE_PROJECT_NAME` in `.env`), so several stacks can run side by side — give each one its own `--port`.
+
+The generated `facet.config.json` targets the instance (`defaultTarget: dev`), so `connect`, `apikey`, and `whoami` work at once. It carries no `app` — this sets up the Facet environment, not an app deploy; add an app slug with `init` or by hand when you deploy a build.
 
 The dev credential is for throwaway local data only — the platform refuses `seed:dev` in production.
+
+### dev:status
+
+```
+pnpx @facetapp/cli dev:status [--dir <path>]
+```
+
+Prints the project name, URL, seed time, doctype folder, service health, and volumes. It changes nothing. The exit code is `1` when the stack is absent or a service is unhealthy, so scripts can gate on it.
+
+### dev:stop
+
+```
+pnpx @facetapp/cli dev:stop [--dir <path>] [--remove]
+```
+
+Stops the stack and keeps every volume, so `dev:install` starts the same data again. `--remove` removes the containers too, still keeping the volumes. To wipe data, use `dev:install --reset`.
+
+`setup-dev` remains available as a hidden alias for `dev:install`.
 
 ### init
 
@@ -205,8 +238,10 @@ Points the app's `active_deployment` at the deployment with the given revision. 
 | `Run "pnpx @facetapp/cli login" to sign in again.` | The session expired or was revoked, and refresh failed. Sign in again.                           |
 | `No app with slug "x" on <instance>`               | The config's `app` slug matches no app on the instance. Create it or fix the slug.               |
 | `init needs answers` / `init needs an app slug`    | No terminal, no flags, and no piped stdin. Pass `--app`, pipe the answers, or run in a terminal. |
-| `Docker with Compose is required`                  | `setup-dev` needs Docker. Install it and retry.                                                  |
-| `already holds a dev stack`                        | `setup-dev` found stack files in the folder. Re-run with `--force` or pick another `--dir`.      |
+| `Docker with Compose is required`                  | `dev:install` needs Docker. Install it and retry.                                                |
+| `Port 3443 is already in use`                      | Another program holds the port. Pick another with `--port <n>`.                                  |
+| `has no usable POSTGRES_PASSWORD`                  | The stack `.env` lost its secret. Run `dev:install --reset`, or delete the folder and retry.     |
+| `Reset cancelled`                                  | `--reset` asked before deleting data and the answer was no. Nothing changed.                     |
 | `No API key stored for <instance>`                 | `apikey` found no key in `.facet.local.json`. Run `connect` and choose to store one.             |
 | `The stored API key … expired`                     | The key's `expires_at` passed. Run `connect` again to issue a fresh one.                         |
 | `The build folder "x" does not exist`              | `outDir` points at a missing folder. Check the config.                                           |

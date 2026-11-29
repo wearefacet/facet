@@ -12,6 +12,8 @@ const PACKAGE_VERSION = JSON.parse(
 
 vi.mock('../src/commands/init.js', () => ({ runInit: vi.fn() }));
 vi.mock('../src/commands/setup-dev.js', () => ({ runSetupDev: vi.fn() }));
+vi.mock('../src/commands/dev-status.js', () => ({ runDevStatus: vi.fn() }));
+vi.mock('../src/commands/dev-stop.js', () => ({ runDevStop: vi.fn() }));
 vi.mock('../src/commands/connect.js', () => ({ runConnect: vi.fn() }));
 vi.mock('../src/commands/apikey.js', () => ({ runApikey: vi.fn() }));
 vi.mock('../src/commands/host.js', () => ({ runHost: vi.fn() }));
@@ -24,6 +26,8 @@ vi.mock('../src/commands/rollback.js', () => ({ runRollback: vi.fn() }));
 
 import { runInit } from '../src/commands/init.js';
 import { runSetupDev } from '../src/commands/setup-dev.js';
+import { runDevStatus } from '../src/commands/dev-status.js';
+import { runDevStop } from '../src/commands/dev-stop.js';
 import { runConnect } from '../src/commands/connect.js';
 import { runApikey } from '../src/commands/apikey.js';
 import { runHost } from '../src/commands/host.js';
@@ -36,7 +40,10 @@ import { runRollback } from '../src/commands/rollback.js';
 
 const COMMANDS = [
 	'init',
+	'dev:install',
 	'setup-dev',
+	'dev:status',
+	'dev:stop',
 	'connect',
 	'apikey',
 	'host',
@@ -95,8 +102,8 @@ describe('cli program', () => {
 		expect(flags).toContain('--server <url>');
 	});
 
-	it('declares the setup-dev flags', () => {
-		const flags = findCommand(createProgram(), 'setup-dev').options.map((option) => option.flags);
+	it('declares the dev:install flags', () => {
+		const flags = findCommand(createProgram(), 'dev:install').options.map((option) => option.flags);
 		for (const flag of [
 			'--dir <path>',
 			'--hostname <name>',
@@ -106,10 +113,27 @@ describe('cli program', () => {
 			'--no-start',
 			'--no-key',
 			'--force',
+			'--reset',
 			'--yes'
 		]) {
 			expect(flags).toContain(flag);
 		}
+	});
+
+	it('hides the deprecated setup-dev alias from help', () => {
+		const alias = findCommand(createProgram(), 'setup-dev');
+		expect(alias._hidden).toBe(true);
+	});
+
+	it('declares the dev:status and dev:stop flags', () => {
+		const program = createProgram();
+		expect(findCommand(program, 'dev:status').options.map((option) => option.flags)).toEqual([
+			'--dir <path>'
+		]);
+		expect(findCommand(program, 'dev:stop').options.map((option) => option.flags)).toEqual([
+			'--dir <path>',
+			'--remove'
+		]);
 	});
 
 	it('expects a required revision argument on rollback', () => {
@@ -211,8 +235,8 @@ describe('cli program', () => {
 			expect(runConnect).toHaveBeenCalledWith(process.cwd(), 'prod', { role: 'warehouse' });
 		});
 
-		it('routes setup-dev and its flags to its runner', async () => {
-			await run('setup-dev', '--dir', '/tmp/x', '--port', '3444', '--no-watch', '--no-start');
+		it('routes dev:install and its flags to its runner', async () => {
+			await run('dev:install', '--dir', '/tmp/x', '--port', '3444', '--no-watch', '--no-start');
 			expect(runSetupDev).toHaveBeenCalledWith({
 				dir: '/tmp/x',
 				hostname: undefined,
@@ -221,12 +245,13 @@ describe('cli program', () => {
 				noStart: true,
 				noKey: false,
 				force: undefined,
+				reset: undefined,
 				yes: undefined
 			});
 		});
 
-		it('defaults setup-dev to start and key', async () => {
-			await run('setup-dev', '--yes');
+		it('defaults dev:install to start and key', async () => {
+			await run('dev:install', '--yes');
 			expect(runSetupDev).toHaveBeenCalledWith({
 				dir: undefined,
 				hostname: undefined,
@@ -235,8 +260,32 @@ describe('cli program', () => {
 				noStart: false,
 				noKey: false,
 				force: undefined,
+				reset: undefined,
 				yes: true
 			});
+		});
+
+		it('routes --reset to the runner', async () => {
+			await run('dev:install', '--reset', '--yes');
+			expect(runSetupDev).toHaveBeenCalledWith(expect.objectContaining({ reset: true, yes: true }));
+		});
+
+		it('runs the same runner through the deprecated alias and warns', async () => {
+			const errors: unknown[] = [];
+			vi.spyOn(console, 'error').mockImplementation((message) => errors.push(message));
+
+			await run('setup-dev', '--yes');
+
+			expect(runSetupDev).toHaveBeenCalledWith(expect.objectContaining({ yes: true }));
+			expect(errors.join(' ')).toContain('deprecated');
+		});
+
+		it('routes dev:status and dev:stop to their runners', async () => {
+			await run('dev:status', '--dir', '/tmp/x');
+			expect(runDevStatus).toHaveBeenCalledWith({ dir: '/tmp/x' });
+
+			await run('dev:stop', '--dir', '/tmp/x', '--remove');
+			expect(runDevStop).toHaveBeenCalledWith({ dir: '/tmp/x', remove: true });
 		});
 
 		it('prints command failures to stderr and fails the run', async () => {
