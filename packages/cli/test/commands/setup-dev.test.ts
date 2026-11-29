@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -187,6 +195,51 @@ describe('setup-dev', () => {
 		await expect(
 			runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, force: true })
 		).resolves.toBeUndefined();
+	});
+
+	it('keeps the existing secrets on --force, so a started stack still authenticates', async () => {
+		const { runner } = fakeRunner();
+		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true });
+
+		const envPath = path.join(root, '.env');
+		const before = readFileSync(envPath, 'utf8');
+		const password = /^POSTGRES_PASSWORD=(.*)$/m.exec(before)?.[1] ?? '';
+		const jwt = /^JWT_SIGNING_KEY=(.*)$/m.exec(before)?.[1] ?? '';
+
+		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, force: true });
+
+		const after = readFileSync(envPath, 'utf8');
+		expect(/^POSTGRES_PASSWORD=(.*)$/m.exec(after)?.[1]).toBe(password);
+		expect(/^JWT_SIGNING_KEY=(.*)$/m.exec(after)?.[1]).toBe(jwt);
+	});
+
+	it('carries the kept password into the dev config secrets', async () => {
+		const { runner } = fakeRunner();
+		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true });
+
+		const envPath = path.join(root, '.env');
+		const password = /^POSTGRES_PASSWORD=(.*)$/m.exec(readFileSync(envPath, 'utf8'))?.[1] ?? '';
+
+		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, force: true });
+
+		const config = readFileSync(path.join(root, 'config.dev.yml'), 'utf8');
+		expect(config).toContain(`master_key: "${password}"`);
+		expect(config).toContain(`artifact_grant_secret: "${password}"`);
+	});
+
+	it('generates fresh secrets when the existing .env has none', async () => {
+		const { runner } = fakeRunner();
+		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true });
+
+		const envPath = path.join(root, '.env');
+		const before = /^POSTGRES_PASSWORD=(.*)$/m.exec(readFileSync(envPath, 'utf8'))?.[1] ?? '';
+		writeFileSync(envPath, '# wiped\nFACET_VERSION=latest\n');
+
+		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, force: true });
+
+		const after = /^POSTGRES_PASSWORD=(.*)$/m.exec(readFileSync(envPath, 'utf8'))?.[1] ?? '';
+		expect(after).not.toBe('');
+		expect(after).not.toBe(before);
 	});
 
 	it('starts and seeds when not --no-start', async () => {

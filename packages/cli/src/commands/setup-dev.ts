@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
 	instanceUrl,
@@ -82,12 +82,19 @@ export async function runSetupDev(options: SetupDevOptions = {}): Promise<void> 
 	requireDocker(runner, root);
 
 	const answers = await resolveAnswers(options, ask);
+
+	// Rewriting an existing stack keeps its secrets. Postgres bakes the password
+	// into the data volume at first init and `master_key` decrypts secrets
+	// already stored in the database, so fresh values would leave a started
+	// stack unable to authenticate. A brand-new folder, or one that never got
+	// secrets, generates them.
+	const existing = options.force === true ? readExistingSecrets(root) : undefined;
 	const input: DevStackInput = {
 		hostname: answers.hostname,
 		port: answers.port,
 		version: process.env['FACET_VERSION'] ?? 'latest',
-		postgresPassword: generateSecret(),
-		jwtSigningKey: generateJwtSigningKey(),
+		postgresPassword: existing?.postgresPassword ?? generateSecret(),
+		jwtSigningKey: existing?.jwtSigningKey ?? generateJwtSigningKey(),
 		...(answers.watchPath !== undefined ? { watchPath: '/watch' } : {})
 	};
 
@@ -212,6 +219,57 @@ function guardExisting(root: string, force: boolean): void {
 				`Re-run with --force to overwrite, or pick another --dir.`
 		);
 	}
+}
+
+/** The secrets an existing `.env` carries, when it carries them. */
+interface ExistingSecrets {
+	postgresPassword?: string;
+	jwtSigningKey?: string;
+}
+
+/**
+ * Reads the secrets a previous run wrote, so `--force` rewrites the stack files
+ * without rotating them. Missing or unreadable values are left undefined and
+ * generated fresh by the caller.
+ */
+function readExistingSecrets(root: string): ExistingSecrets {
+	const file = path.join(root, '.env');
+	if (!existsSync(file)) {
+		return {};
+	}
+	const env = parseEnvFile(readFileSync(file, 'utf8'));
+	const password = env.get('POSTGRES_PASSWORD');
+	const jwt = env.get('JWT_SIGNING_KEY');
+	return {
+		postgresPassword: password === undefined || password === '' ? undefined : password,
+		jwtSigningKey: jwt === undefined || jwt === '' ? undefined : jwt
+	};
+}
+
+/**
+ * Parses the `KEY=VALUE` lines `renderEnv` writes. Values are trimmed and may
+ * be double-quoted; a quoted value keeps its `\n` escapes verbatim, matching
+ * what `renderEnv` emits for the PEM key.
+ */
+function parseEnvFile(body: string): Map<string, string> {
+	const values = new Map<string, string>();
+	for (const raw of body.split('\n')) {
+		const line = raw.trim();
+		if (line === '' || line.startsWith('#')) {
+			continue;
+		}
+		const eq = line.indexOf('=');
+		if (eq === -1) {
+			continue;
+		}
+		const key = line.slice(0, eq).trim();
+		let value = line.slice(eq + 1).trim();
+		if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+			value = value.slice(1, -1);
+		}
+		values.set(key, value);
+	}
+	return values;
 }
 
 /**

@@ -68,7 +68,7 @@ export function createProgram(): Command {
 		.option('--no-watch', 'Do not set up the domain watcher.')
 		.option('--no-start', 'Write the stack files but do not start it.')
 		.option('--no-key', 'Do not fetch an API key after the stack starts.')
-		.option('--force', 'Overwrite an existing dev stack in the folder.')
+		.option('--force', 'Rewrite an existing dev stack in the folder, keeping its secrets.')
 		.option('--yes', 'Non-interactive: take every default.')
 		.action(
 			action(
