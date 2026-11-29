@@ -351,6 +351,7 @@ Landed on branch `fix/assistant-conversation-rename-cast` (PR #5). The report fi
 | F09-05 | Brief drift | No `/Api/Indexes` retry route exists; `index:retry` is the CLI. |
 | F09-06 | By design | The dev watcher ignores a child without `bundle.yml` (`domain_watcher.cr:259`). |
 | F10-03 | By design | A `null` subfield is RFC 7386 merge-delete; the array half is fixed. |
+| F06-01 | By design | The audit UI renders the `session` channel as `facet`; the wire value and every filter stay `session`. `mutation.md` now states the label. |
 | F09-02 | By design | `migrate:down` reverts a migration and drops what it created; losing the data of a reverted migration is its expected behaviour. |
 | F10-02 | Fixed | `/check` materialises the view rows before validating (`check.cr`), so a `children`-source relation no longer desyncs the cursor. |
 | F10-05 | By design | A money value whose magnitude rounds to zero drops its sign (`format.ts`, pinned by `format.spec.ts`); the stored value is untouched. |
