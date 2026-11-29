@@ -679,6 +679,51 @@ module Facet::Doctype
       ViewTemplateValidator.validate(template, binding_definition).should be_empty
     end
 
+    it "types `$value` inside a scalar array so a child input dispatches on the item type (F10-07)" do
+      # `scores` is an array of integer. A `$value` binding carries the item
+      # schema, so an `input-toggle` on it is the same affinity mismatch as
+      # an `input-toggle` on a plain integer field — the scope is typed, not
+      # an unknown free-for-all.
+      template = JSON.parse(%({
+        "type": "array", "field": "scores", "children": [
+          { "type": "input-toggle", "field": "value", "label": "Score" }
+        ]
+      }))
+      issues = ViewTemplateValidator.validate(template, binding_definition)
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:warning)
+      issues.first.message.should contain("binds 'value' of type 'integer'")
+      issues.first.message.should contain("use 'input' — it renders 'input-text' for this field type")
+    end
+
+    it "types `$value` inside a dict over a dictionary field (F10-07)" do
+      # `metadata` is a dictionary whose values are strings. A child
+      # `input-toggle` on `$value` must hit the same affinity warning a
+      # `input-toggle` on a plain string field hits.
+      template = JSON.parse(%({
+        "type": "dict", "field": "metadata", "children": [
+          { "type": "field", "label": "Key", "value": "$key" },
+          { "type": "input-toggle", "field": "value", "label": "Value" }
+        ]
+      }))
+      issues = ViewTemplateValidator.validate(template, binding_definition)
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:warning)
+      issues.first.message.should contain("use 'input' — it renders 'input-text' for this field type")
+    end
+
+    it "accepts `$key` and `$value` inside a dict over a free-form object (F10-07)" do
+      # An object with no declared `properties` has no value shape, so the
+      # entry value stays untyped and a binding on it is not provably wrong.
+      template = JSON.parse(%({
+        "type": "dict", "field": "config", "children": [
+          { "type": "field", "label": "Key", "value": "$key" },
+          { "type": "field", "label": "Value", "value": "$value" }
+        ]
+      }))
+      ViewTemplateValidator.validate(template, binding_definition).should be_empty
+    end
+
     it "accepts an if node over any resolvable field type" do
       # `if` tests truthiness or equality — it does not iterate, so any
       # field type (boolean, array, object) is a legitimate conditional.

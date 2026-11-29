@@ -739,8 +739,11 @@ module Facet
       end
 
       # Scope inside an `array` wrapper: the item schema's declared
-      # properties. A scalar item is read as the synthetic `value`; a
-      # free-form item yields a scope of unknown bindings.
+      # properties. A scalar item is read as the synthetic `value` carrying
+      # the item's own declared type, so a child `field` node bound to
+      # `$value` dispatches to the typed renderer (enum badge, money,
+      # reference capsule). A free-form item yields a scope of unknown
+      # bindings.
       private def self.derive_array_scope(
         obj : Hash(String, JSON::Any),
         scope : Hash(String, FieldDefinition),
@@ -754,13 +757,17 @@ module Facet
         props = properties_or_nil(items.properties)
         return props unless props.nil?
         return unknown_scope if free_form_scope?(items.type.try(&.type_name))
-        synthetic_scope("value")
+        synthetic_scope({"value" => items})
       end
 
       # Scope inside a `dict` wrapper: the frontend renders each entry
       # through a synthetic document whose only keys are `key` and `value`.
       # The wrapper iterates an object or dictionary value — a free-form
-      # object (no declared `properties`) included.
+      # object (no declared `properties`) included. `key` is a string; an
+      # object carries its declared `properties` as the value shape, and a
+      # dictionary carries its declared `dictionary_value`. `value` keeps
+      # that declared type so a child `field` node bound to `$value`
+      # dispatches to the typed renderer instead of the raw fallback.
       private def self.derive_dict_scope(
         obj : Hash(String, JSON::Any),
         scope : Hash(String, FieldDefinition),
@@ -771,16 +778,39 @@ module Facet
         return nil if resolved.nil?
         type_name = resolved.type.try(&.type_name)
         return nil unless {"object", "dictionary"}.includes?(type_name)
-        synthetic_scope("key", "value")
+
+        value_field = type_name == "dictionary" ? dictionary_value_field(resolved) : object_value_field(resolved)
+        synthetic_scope({"key" => KEY_FIELD, "value" => value_field})
       end
+
+      # The `value` shape of a `dictionary` field iterated by a `dict`: its
+      # declared `dictionary_value`. An undeclared value shape yields the
+      # untyped entry.
+      private def self.dictionary_value_field(resolved : FieldDefinition) : FieldDefinition
+        resolved.dictionary_value || FieldDefinition.untyped
+      end
+
+      # The `value` shape of an `object` field iterated by a `dict`: its
+      # declared `properties` become an anonymous object definition, so a
+      # child binding can descend (`$value.name`). A free-form object yields
+      # the untyped entry — its keys are not declared anywhere.
+      private def self.object_value_field(resolved : FieldDefinition) : FieldDefinition
+        props = properties_or_nil(resolved.properties)
+        return FieldDefinition.untyped if props.nil?
+        FieldDefinition.new(type: ObjectType.new, properties: props)
+      end
+
+      # The `key` of a dict entry is always a string.
+      private KEY_FIELD = FieldDefinition.new(type: StringType.new)
 
       # A field type whose value shape the definition does not declare.
       private def self.free_form_scope?(type_name : String?) : Bool
         type_name.nil? || FREE_FORM_SCOPE_TYPES.includes?(type_name)
       end
 
-      # A field with no declared type, used for synthetic scope entries.
-      private UNTYPED_FIELD = FieldDefinition.new
+      # A field with no declared type, used to mark a synthetic scope entry
+      # whose existence is known but whose type is not.
+      private UNTYPED_FIELD = FieldDefinition.untyped
 
       # A scope where every name is valid: the value comes from a source the
       # definition does not describe, so a binding cannot be proven wrong.
@@ -788,12 +818,10 @@ module Facet
         Hash(String, FieldDefinition).new(UNTYPED_FIELD)
       end
 
-      # A scope holding only the synthetic entry names the frontend creates
-      # (`key` / `value`). They are untyped — only their existence is known.
-      private def self.synthetic_scope(*names : String) : Hash(String, FieldDefinition)
-        scope = Hash(String, FieldDefinition).new
-        names.each { |name| scope[name] = UNTYPED_FIELD }
-        scope
+      # A scope holding the synthetic entry names the frontend creates, each
+      # mapped to the field definition that describes its value shape.
+      private def self.synthetic_scope(entries : Hash(String, FieldDefinition)) : Hash(String, FieldDefinition)
+        entries
       end
 
       private def self.properties_or_nil(props : Hash(String, FieldDefinition)?) : Hash(String, FieldDefinition)?

@@ -290,14 +290,13 @@ Verification here is source review, read-only, at HEAD `837a855`. The report
 carried 41 items across F01→F10. Files exist for the 21 verified CONFIRMED,
 PARTIAL, or by-design-with-a-doc-gap findings. The rest are recorded below.
 
-Headline: twelve findings are fixed on branch `fix/assistant-conversation-rename-cast` (PR #5) — their report files are removed and listed under "Fixed in this sweep". Two further decision items stay filed: F04-01, F10-01. F10-07 and F10-08 wait on a documentation decision and stay filed. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
+Headline: thirteen findings are fixed on branch `fix/assistant-conversation-rename-cast` (PR #5) — their report files are removed and listed under "Fixed in this sweep". Two further decision items stay filed: F04-01, F10-01. F10-08 waits on a surface decision and stays filed. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
 
 ### Filed — open
 
 | ID | Sev | Verdict | Finding | File |
 |---|---|---|---|---|
 | F04-01 | 🟠 | CONFIRMED + decision | Every `/Configure/*` page requires `core.DocType update` | [F04-01](F04-01.md) |
-| F10-07 | 🟡 | INFIRMED + doc decision | `$key` / `$value` work; the synthetic scope is undocumented | [F10-07](F10-07.md) |
 | F10-08 | 🟡 | BY DESIGN + surface decision | A relation row with no `quickView` is inert (not a click target) | [F10-08](F10-08.md) |
 | F10-01 / F02-02 | 🟡 | CONFIRMED + decision | The DVT authoring door admits unknown node types, `rel`, and duplicate columns | [F10-01](F10-01.md) |
 
@@ -319,6 +318,7 @@ Landed on branch `fix/assistant-conversation-rename-cast` (PR #5). The report fi
 | F08-02 | Canonical URN is `urn:facet:{domain}.{Doctype}.{id}`; the stored id is the opaque segment verbatim. |
 | F09-01 | The import runs the write door's structural pass on every bundled row (defaults, normalization, required/unknown/type checks); reference existence stays unenforced for multi-part imports. |
 | F09-03 | The same-version migrations guard fires only on a key the stored map lacks, so a `GET`→`PUT` round-trip is accepted; a field change renders ahead of the migrations note. |
+| F10-07 | A `dict` / scalar-`array` entry value keeps its declared type, so `$value` renders typed instead of raw text. |
 
 ### Not filed — infirmed, brief drift, or no in-repo action
 
