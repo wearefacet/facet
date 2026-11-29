@@ -290,7 +290,7 @@ Verification here is source review, read-only, at HEAD `837a855`. The report
 carried 41 items across F01→F10. Files exist for the 21 verified CONFIRMED,
 PARTIAL, or by-design-with-a-doc-gap findings. The rest are recorded below.
 
-Headline: sixteen findings are fixed on branch `fix/assistant-conversation-rename-cast` (PR #5) — their report files are removed and listed under "Fixed in this sweep". No decision item remains open. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
+Headline: sixteen findings are fixed on branch `fix/qa-sweep-2026-11-24` (PR #5) — their report files are removed and listed under "Fixed in this sweep". No decision item remains open. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
 
 ### Filed — open
 
@@ -298,7 +298,7 @@ None.
 
 ### Fixed in this sweep
 
-Landed on branch `fix/assistant-conversation-rename-cast` (PR #5). The report files were removed.
+Landed on branch `fix/qa-sweep-2026-11-24` (PR #5). The report files were removed.
 
 | ID | Fix |
 |---|---|
