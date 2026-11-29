@@ -12,7 +12,7 @@ require "../support/redis_helper"
 # per-client bucket (per-`client_id` alone) nor starve every other user
 # behind the same NAT (per-IP alone).
 #
-# Sliding-window counter in Redis using the same `incr` + windowed-TTL
+# Fixed-window counter in Redis using the same `incr` + windowed-TTL
 # pattern as `IAM::LoginThrottle.increment_ip_attempts`. The cap and window
 # are overridable in tests so we don't have to issue 30 requests.
 
@@ -82,7 +82,7 @@ describe "OAuth::RateLimiter" do
 end
 
 # The per-IP variant backs the unauthenticated endpoints that have no
-# client_id to key on — dynamic client registration. Same sliding-window
+# client_id to key on — dynamic client registration. Same fixed-window
 # counter, bucket namespaced by the scope so a registration counter can
 # never collide with a token counter for the same IP.
 describe "OAuth::RateLimiter.check_ip" do

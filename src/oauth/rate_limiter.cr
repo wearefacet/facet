@@ -31,9 +31,13 @@ module Facet
     #
     # ## Implementation
     #
-    # A sliding-window counter in Redis using the same `incr` + windowed-TTL
+    # A fixed-window counter in Redis using the same `incr` + windowed-TTL
     # pattern as `IAM::LoginThrottle.increment_ip_attempts`: the first request
-    # in a window sets the TTL; the counter auto-expires when the window ends.
+    # in a window sets the TTL; the counter auto-expires when the window ends
+    # and the next request starts a fresh window. A fixed window admits up to
+    # `2 × cap` requests across a window boundary — harmless here, because the
+    # real protection for a one-shot code exchange is PKCE, single-use codes,
+    # and refresh rotation.
     # The window is 5 minutes, the cap is 30 requests (default) — both
     # configurable in `iam.jwt` (leaving the rate-limit tuning close to the
     # token-TTL tuning it logically pairs with).
