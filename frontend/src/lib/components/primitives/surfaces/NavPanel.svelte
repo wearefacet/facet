@@ -11,7 +11,7 @@
 	import { resolve } from '$app/paths';
 	import DoctypeIcon from '../data/DoctypeIcon.svelte';
 	import SidebarShell from './SidebarShell.svelte';
-	import Can from './Can.svelte';
+	import { availableSections, landingRoute } from '$lib/configure/sections.js';
 	import { getCount, getCountsVersion, loadForDomain } from '$lib/navCounts.svelte';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import '../shared.css';
@@ -60,8 +60,13 @@
 	} & IdentityProps = $props();
 
 	function handleConfigure() {
-		goto(resolve('/Configure/domains'));
+		goto(resolve(landingRoute() ?? '/'));
 	}
+
+	// True when the active role may open at least one Configure section. The
+	// entry stays hidden for a role holding none of the section keys, so it
+	// never routes to a shell that would redirect straight back.
+	const configureAvailable = $derived(availableSections().length > 0);
 
 	// Selecting a domain in the sidebar navigates to that domain's live
 	// dashboard (`/{domain}`). The local `activeDomainId` write gives the
@@ -395,7 +400,11 @@
 				{/each}
 			{/if}
 
-			<Can doctype="core.DocType" action="update">
+			<!-- Configure opens for any role holding at least one section key
+			     (see `$lib/configure/sections.ts`); the shell then filters the
+			     sidebar and guards each section. An access steward who holds no
+			     schema write still reaches the Configure surfaces they own. -->
+			{#if configureAvailable}
 				<div class="configrow">
 					<button
 						class="nav-btn"
@@ -412,7 +421,7 @@
 						>
 					</button>
 				</div>
-			</Can>
+			{/if}
 		</nav>
 	{/snippet}
 	{@render children?.()}

@@ -172,6 +172,44 @@
 	{/snippet}
 </Story>
 
+<Story
+	name="AccessSteward"
+	args={{ collapsed: false }}
+	play={async ({ canvasElement }) => {
+		// F04-01: a role that manages access but holds no schema write still
+		// gets the Configure entry. The shell then filters the sections, so the
+		// steward lands on Access rather than the domain list.
+		setPermissions({
+			'iam.Roles': ['create', 'update', 'delete', 'read'],
+			'iam.Account': ['update', 'read'],
+			'core.DocType': ['read'],
+			'core.Domain': ['read']
+		});
+		const canvas = within(canvasElement);
+		// The Configure row is a nav button whose title names the mode.
+		const configure = await canvas.findByTitle('Configure');
+		await expect(configure).not.toBeNull();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="position:relative;width:260px;height:90vh;min-height:600px;overflow:hidden">
+				<NavPanelInner
+					collapsed={args.collapsed}
+					domains={navModel}
+					{driver}
+					bind:activeDomainId
+					activeDoctype={pinnedDoctype}
+					account={{ id: 'u1', display_name: 'Sam Steward' }}
+					activeRole="Access steward"
+				/>
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading domains…</p>
+		{/if}
+	{/snippet}
+</Story>
+
 <Story name="Collapsed" args={{ collapsed: true }}>
 	{#snippet template(args)}
 		{#if loaded}
