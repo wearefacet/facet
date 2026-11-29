@@ -290,7 +290,7 @@ Verification here is source review, read-only, at HEAD `837a855`. The report
 carried 41 items across F01→F10. Files exist for the 21 verified CONFIRMED,
 PARTIAL, or by-design-with-a-doc-gap findings. The rest are recorded below.
 
-Headline: nine findings are fixed on branch `fix/assistant-conversation-rename-cast` (PR #5) — their report files are removed and listed under "Fixed in this sweep". **F08-02** waits on a product decision. Five further decision items were never picked up in this pass and stay filed: F09-01, F09-02, F04-01, F09-03, F10-01. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
+Headline: ten findings are fixed on branch `fix/assistant-conversation-rename-cast` (PR #5) — their report files are removed and listed under "Fixed in this sweep". Five further decision items stay filed: F09-01, F09-02, F04-01, F09-03, F10-01. F10-07 and F10-08 wait on a documentation decision and stay filed. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
 
 ### Filed — open
 
@@ -300,8 +300,9 @@ Headline: nine findings are fixed on branch `fix/assistant-conversation-rename-c
 | F09-02 | 🟠 | CONFIRMED + decision | `migrate:down` on `0011_secrets.sql` drops every password hash | [F09-02](F09-02.md) |
 | F04-01 | 🟠 | CONFIRMED + decision | Every `/Configure/*` page requires `core.DocType update` | [F04-01](F04-01.md) |
 | F09-03 | 🟡 | PARTIAL + decision | A stored `migrations` map blocks same-version edits (client echo vs backend guard) | [F09-03](F09-03.md) |
+| F10-07 | 🟡 | INFIRMED + doc decision | `$key` / `$value` work; the synthetic scope is undocumented | [F10-07](F10-07.md) |
+| F10-08 | 🟡 | BY DESIGN + surface decision | A relation row with no `quickView` is inert (not a click target) | [F10-08](F10-08.md) |
 | F10-01 / F02-02 | 🟡 | CONFIRMED + decision | The DVT authoring door admits unknown node types, `rel`, and duplicate columns | [F10-01](F10-01.md) |
-| F08-02 | 🟡 | CONFIRMED + decision | Seeded short-id documents are unresolvable by their canonical URN | [F08-02](F08-02.md) |
 
 ### Fixed in this sweep
 
@@ -318,6 +319,7 @@ Landed on branch `fix/assistant-conversation-rename-cast` (PR #5). The report fi
 | F10-04 | The fallback form renders `file` through the uploader. |
 | F10-06 | `capsule` hydrates a reference; `input-list` refuses an array-of-reference. |
 | F10-09 | An enum cell reads the declared `values[].label`. |
+| F08-02 | Canonical URN is `urn:facet:{domain}.{Doctype}.{id}`; the stored id is the opaque segment verbatim. |
 
 ### Not filed — infirmed, brief drift, or no in-repo action
 
@@ -350,6 +352,9 @@ Landed on branch `fix/assistant-conversation-rename-cast` (PR #5). The report fi
 | F09-05 | Brief drift | No `/Api/Indexes` retry route exists; `index:retry` is the CLI. |
 | F09-06 | By design | The dev watcher ignores a child without `bundle.yml` (`domain_watcher.cr:259`). |
 | F10-03 | By design | A `null` subfield is RFC 7386 merge-delete; the array half is fixed. |
+| F10-02 | Fixed | `/check` materialises the view rows before validating (`check.cr`), so a `children`-source relation no longer desyncs the cursor. |
+| F10-05 | By design | A money value whose magnitude rounds to zero drops its sign (`format.ts`, pinned by `format.spec.ts`); the stored value is untouched. |
+| F10-10 | Observation | A role without `core.Currency` read gets the ticker instead of the symbol — the non-disclosure-correct degradation. |
 
 
 40 findings were filed in the 2026-11-17 sweep; 27 were resolved in this repo on 2026-11-18 and 13 belonged to the external QA repo (their files were removed the same day). This folder held no open findings from that sweep.
