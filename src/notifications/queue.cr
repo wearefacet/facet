@@ -25,7 +25,8 @@ module Facet
       body : String,
       data : JSON::Any,
       actions : Array(Action),
-      doc_ref : String?
+      doc_ref : String?,
+      app_id : String?
 
     # Deferred write path for notifications: producers validate and
     # enqueue at send time; the owning operation drains the queue after
@@ -67,6 +68,7 @@ module Facet
         data : JSON::Any = JSON::Any.new({} of String => JSON::Any),
         actions : Array(Action) = [] of Action,
         doc_ref : String? = nil,
+        app_id : String? = nil,
       ) : Pending
         Send.validate!(account_id, kind, title, icon, actions)
         validate_doc_ref!(doc_ref)
@@ -86,6 +88,7 @@ module Facet
           data: data,
           actions: actions,
           doc_ref: doc_ref,
+          app_id: app_id,
         )
         queue << pending
         pending
@@ -130,7 +133,7 @@ module Facet
                 db, entry.account_id, n_domain, n_doc_type, n_doc_id,
                 entry.kind, entry.title,
                 icon: entry.icon, body: entry.body, data: entry.data,
-                actions: entry.actions,
+                actions: entry.actions, app_id: entry.app_id,
               )
             end
           rescue ex : Exception

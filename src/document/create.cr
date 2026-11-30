@@ -282,7 +282,7 @@ module Facet
         # same queue the create hook uses; the drain below applies it after
         # the mutation persists. A create names no recipient row yet, so the
         # recipient read gate runs at drain time (`Mention.drain_gate`).
-        Mention.notify_create(db, defn, domain, doc_type, finalized.document, finalized.pending, auth_context, authorize_path)
+        Mention.notify_create(db, defn, domain, doc_type, finalized.document, finalized.pending, auth_context, authorize_path, provenance)
 
         # 4. Persist and publish. A `ServiceError` here is secret adoption
         # rejecting the document; the notification queue still drains (the

@@ -238,7 +238,7 @@ module Facet
             # hook's queue, drained after the mutation persists. The row is
             # live inside this transaction, so the recipient read gate runs
             # here.
-            Mention.notify_update(txn, defn, domain, doc_type, doc_id, current, merged, pending, auth_context, authorize_path)
+            Mention.notify_update(txn, defn, domain, doc_type, doc_id, current, merged, pending, auth_context, authorize_path, provenance)
 
             result = finalize_and_persist(span, txn, defn, domain, doc_type, doc_id, actioner_id, auth_context, cause, provenance, mut_id, reentrant, current, merged, projection)
 

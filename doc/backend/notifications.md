@@ -41,11 +41,12 @@ the preference is off, and re-enabling shows what accrued. See
 | `body` | text | Longer text, defaults to empty string |
 | `data` | jsonb | Structured context, defaults to `{}`. The reserved `download` key (a same-origin path) stages a file the recipient's panel offers as a download — the export jobs write it; see [`frontend/notifications.md`](../frontend/notifications.md) |
 | `actions` | jsonb | Array of action descriptors, defaults to `[]` |
+| `app_id` | text | The `app.App` whose token produced the notification (`oauth_app` / `app_api_key` channel); `NULL` means Facet itself — a browser session, MCP, a personal API key, or an internal write. Indexed (`notifications_app_idx`), so an app lists its own notifications with a plain filter. No FK |
 | `read_at` | timestamp | Nullable — `NULL` means unread |
 | `actioned_at` | timestamp | Nullable — set on the first successful action; `NULL` means the actions are still live |
 | `created_at` | timestamp | `now()` at insert |
 
-Indexes: `notifications_account_unread_idx` (partial, `(account_id, created_at DESC, id DESC)` `WHERE read_at IS NULL`) serves the unread badge; `notifications_account_all_idx` (full, same columns) serves the paginated list. Ordering is always `created_at DESC, id DESC` — the ULID tiebreaker makes pagination deterministic for rows sharing a millisecond. This is an invariant of the API; no `sort` parameter is accepted.
+Indexes: `notifications_account_unread_idx` (partial, `(account_id, created_at DESC, id DESC)` `WHERE read_at IS NULL`) serves the unread badge; `notifications_account_all_idx` (full, same columns) serves the paginated list; `notifications_app_idx` (`(app_id, created_at DESC, id DESC)` `WHERE app_id IS NOT NULL`) serves the per-app list. Ordering is always `created_at DESC, id DESC` — the ULID tiebreaker makes pagination deterministic for rows sharing a millisecond. This is an invariant of the API; no `sort` parameter is accepted.
 
 Action descriptors are `{ key, label, variant?, confirm? }`. Every descriptor is a named doctype action on the notification's source document — the descriptor does not repeat the document reference. Keys starting with `__` are reserved; `__read` is the dismiss control and only lives on the HTTP route (`Send` rejects them at write time).
 
@@ -142,6 +143,7 @@ Mentions are engine-agnostic and live in `src/document/mention.cr` (`Document::M
 - **Create** notifies every mention. **Update** notifies net-new ids only, on a real text change per field — a mention kept through an edit stays silent; a removed and re-added one notifies again (the diff is per field, so a field the patch did not touch contributes nothing).
 - **Title:** `<actor label> mentioned you[ on <host label>]` — the actor label from the caller's `iam.Account` (`name`, falling back to the stored `display_name`), the host label from the first non-empty conventional name field of the mutated document. Both clipped to 80 chars.
 - **Routing:** `doc_ref = nil`, so the notification points at the document being mutated; `kind = "comment_mention"`, `icon = "at-sign"`.
+- **Origin:** a notification records **whether an app wrote it**, not which surface the writer used. The `app_id` column names the `app.App` behind an app token or app-owned API key; `NULL` means Facet itself (a browser session, MCP, a personal API key, or an internal write). An app write also stages `data.origin` (`{app_id, app_name}`) for the frontend chip. The column is indexed, so `List.list(..., app_id: "<id>")` and `GET /Api/notifications?app=<id>` list one app's notifications.
 - **Read gate:** a mentioned account that cannot read the document gets nothing, so a mention never discloses it. On an update the row is live and the recipient's read gate runs before the enqueue. On a create the row is not visible yet, so the producer marks the pending entry and the queue drain runs the same gate once the row exists (`Mention.drain_gate`); a refusal drops the notification.
 
 Degradation is total, by design: every label lookup and every enqueue is guarded, so a failed label lookup degrades the title (the suffix drops; a failed actor lookup yields "Someone mentioned you") and a failed send drops that one notification — neither can fail the document write. An unknown recipient account fails the enqueue check, is contained the same way, and logs.
@@ -190,8 +192,8 @@ All under `/Api/notifications`, authenticated via the JWT `sub` claim. The SQL `
 
 | Method | Path | Handler | Notes |
 |---|---|---|---|
-| `GET` | `/Api/notifications` | `Notification::List.list` | `?unread=true&kind=...&page=1&per_page=20` |
-| `GET` | `/Api/notifications/unread_count` | `Notification::List.unread_count` | `{"count": N}` |
+| `GET` | `/Api/notifications` | `Notification::List.list` | `?unread=true&kind=...&app=<app id>&page=1&per_page=20` |
+| `GET` | `/Api/notifications/unread_count` | `Notification::List.unread_count` | `{"count": N}`; `?app=<app id>` narrows to one app |
 | `POST` | `/Api/notifications/:id/read` | `Notification::MarkRead.mark_read` | `{"id": ..., "read_at": ...}`; 404 on unknown/not-owned id |
 | `POST` | `/Api/notifications/read_all` | `Notification::MarkRead.mark_all_read` | `{"marked": N}` |
 | `POST` | `/Api/notifications/:id/actions/:key` | `Notification::InvokeAction.invoke_action` | Body is the optional argument object; 200 on success, 403 on RBAC denial, 409 when the notification already fired an action, 422 on unknown key, 404 on unknown/not-owned notification |

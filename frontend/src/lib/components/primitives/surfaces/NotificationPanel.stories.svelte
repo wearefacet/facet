@@ -37,6 +37,7 @@
 		read_at: null,
 		actioned_at: null,
 		created_at: minutesAgo(5),
+		app_id: null,
 		...over
 	});
 </script>
@@ -272,6 +273,37 @@
 		await expect(args.ondownload).toHaveBeenCalledOnce();
 		await expect(args.ondownload).toHaveBeenCalledWith(args.notifications![0]);
 		await expect(canvas.queryByText('Action taken')).toBeNull();
+	}}
+/>
+
+<Story
+	name="ShowsOriginApp"
+	args={{
+		unreadCount: 2,
+		notifications: [
+			makeItem({
+				id: 'n-orig-facet',
+				title: 'Mentioned in SHP-1042',
+				body: 'Kara mentioned you in a comment.',
+				icon: 'at-sign'
+			}),
+			makeItem({
+				id: 'n-orig-app',
+				title: 'Mentioned in SHP-1043',
+				body: 'The intake app mentioned you.',
+				icon: 'at-sign',
+				app_id: '01JAPP',
+				data: { origin: { app_id: '01JAPP', app_name: 'Intake' } }
+			})
+		]
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The app write names the app.
+		await expect(canvas.getByText('Intake')).toBeVisible();
+		// A Facet write (`app_id` null) renders no chip — the chip is the only
+		// "Intake" text, so a facet row adds none.
+		await expect(canvas.queryByText('facet')).toBeNull();
 	}}
 />
 

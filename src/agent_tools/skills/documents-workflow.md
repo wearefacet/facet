@@ -41,6 +41,21 @@ act → verify.
 The system rejects invalid content with a field-by-field details array —
 fix the named fields, not the whole payload.
 
+## Side effects of a write
+
+A write is not always silent. Two longtext effects reach real people:
+
+- **An account mention notifies.** An `iam.Account` URN in any
+  `longtext` field — `[Alice](urn:facet:iam.Account.alice@example.com)` —
+  sends the mentioned account a notification. A create notifies every
+  mention; an update notifies only the ids new to the text. The writer
+  is skipped, and a recipient who cannot read the document gets
+  nothing. Add a mention only when the user asked for one; resolve the
+  account id first. The `longtext` skill has the full rule set.
+- **Every notification shows its origin.** A notification records whether
+  an app produced it or Facet itself did, so a reader can tell an
+  app-made ping from a person's.
+
 ## Labels
 
 - Name documents by their label. Every tool result carries the label in

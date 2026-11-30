@@ -1,7 +1,7 @@
 ---
 title: Longtext
-description: "Writing longtext fields — markdown that renders live content. Document capsules, file links, images, and mermaid diagrams, the traps that break a capsule, and the verify step."
-tags: [longtext, markdown, links, urn, images, mermaid]
+description: "Writing longtext fields — markdown that renders live content. Document capsules, file links, images, mermaid diagrams, account mentions (which notify), the traps that break a capsule, and the verify step."
+tags: [longtext, markdown, links, urn, images, mermaid, mentions, notifications]
 surfaces: [workspace, mcp]
 ---
 
@@ -20,6 +20,7 @@ skill).
 | Markdown | Renders as |
 | --- | --- |
 | `[label](urn:facet:domain.Doctype.id)` | document capsule — opens the document |
+| `[label](urn:facet:iam.Account.id)` | account mention — a chip, and it **notifies** the account |
 | `[filename](urn:facet:artifact:id)` | file capsule — downloads the file |
 | `![](urn:facet:artifact:id)` | image, served by the download gateway |
 | ` ```mermaid ` fenced block | the diagram, rendered for every reader |
@@ -38,6 +39,29 @@ skill).
 The capsule shows the target's live display name. The stored label is
 a fallback — it shows only when the target is deleted or
 unresolvable. So a short label is fine.
+
+## Mention an account
+
+A mention is an `iam.Account` URN in any `longtext` field. It renders as
+a chip and it sends a notification to the mentioned account:
+
+    [Alice Chen](urn:facet:iam.Account.alice@example.com)
+
+Rules — they hold for every doctype, every surface (UI, REST, these
+tools), and every write path:
+
+- **Create notifies every mention.** **Update notifies net-new ids
+  only** — a mention kept through an edit stays silent; a removed and
+  re-added one notifies again.
+- **A self-mention never notifies.** The writer is always skipped.
+- **A recipient who cannot read the document gets nothing.** The
+  notification never discloses a document the account cannot open.
+- **The account id is the account's email, lowercased.** Resolve it
+  first (`search_documents` or `list_documents` on `iam.Account`) — never
+  invent one. A bare mention (`urn:facet:iam.Account.id` outside a link)
+  also notifies, but the editor shows it as plain text, so wrap it.
+- **Mentioning is a real side effect.** Do not add a mention to a
+  document unless the user asked for one — it pings a real person.
 
 ## Link a file or image
 
@@ -78,9 +102,8 @@ Keep diagrams small — a reader scrolls past them in the field body.
 - **No state pin.** A URN with `?state=` names a historical version,
   not the live document. It renders as a plain link, not a capsule.
   Link to the live document.
-- **A mention is not a notification.** An `iam.Account` URN renders as
-  a mention chip. In a comment sidecar a mention notifies the account;
-  in a plain longtext field it does not.
+- **A bare URN is a dead capsule** (see above) — and a bare mention
+  still notifies even though it renders as plain text.
 
 ## Verify
 
@@ -91,3 +114,6 @@ After a write that adds links, confirm they landed:
   the id.
 - `get_links` on the document — your URNs must appear in `data`.
 - `list_artifact_refs` on the artifact — the document must appear.
+- A mention needs no check tool: the notification is sent by the write
+  itself. If you must confirm the target, resolve the account URN with
+  `resolve_refs`.

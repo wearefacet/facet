@@ -74,6 +74,8 @@ module Facet
         only_unread = env.params.query["unread"]? == "true"
         kind = env.params.query["kind"]?
         kind = nil if kind.try(&.empty?)
+        app_id = env.params.query["app"]?
+        app_id = nil if app_id.try(&.empty?)
 
         page = int_query_param(env, "page", 1)
         per_page = int_query_param(env, "per_page", List::DEFAULT_PER_PAGE)
@@ -84,7 +86,7 @@ module Facet
 
         items, count, more = Database.with_db(:read_only) do |db|
           List.list(db, account_id, only_unread: only_unread, kind: kind,
-            page: page, per_page: per_page)
+            page: page, per_page: per_page, app_id: app_id)
         end
 
         Facet::HTTP::Helpers.write_json(env, 200, list_body(items, count, more))
@@ -94,8 +96,11 @@ module Facet
         account_id = Facet::HTTP::Helpers.require_account(env)
         return if account_id.nil?
 
+        app_id = env.params.query["app"]?
+        app_id = nil if app_id.try(&.empty?)
+
         count = Database.with_db(:read_only) do |db|
-          List.unread_count(db, account_id)
+          List.unread_count(db, account_id, app_id: app_id)
         end
 
         Facet::HTTP::Helpers.write_json(env, 200, {count: count})
@@ -223,6 +228,7 @@ module Facet
           read_at:     item.read_at.try(&.to_rfc3339),
           actioned_at: item.actioned_at.try(&.to_rfc3339),
           created_at:  item.created_at.to_rfc3339,
+          app_id:      item.app_id,
         }
       end
 

@@ -65,7 +65,7 @@
 	"nav_open_notification_aria": "Open {title}",
 	"nav_download_notification_aria": "Download {title}",
 	"nav_action_taken": "Action taken",
-	"nav_notification_origin": "Created from {channel}",
+	"nav_notification_origin": "Created by {app}",
 	"nav_load_more": "Load more",
 	"nav_sidebar_expand": "Expand sidebar",
 	"nav_sidebar_collapse": "Collapse sidebar",

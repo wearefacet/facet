@@ -13,10 +13,12 @@ private def build_pending(
   body : String = "",
   data : JSON::Any = JSON.parse("{}"),
   actions : Array(Facet::Notification::Action) = [] of Facet::Notification::Action,
+  app_id : String? = nil,
 ) : Facet::Notification::Pending
   Facet::Notification::Pending.new(
     account_id: account_id, kind: kind, title: title,
     icon: icon, body: body, data: data, actions: actions, doc_ref: doc_ref,
+    app_id: app_id,
   )
 end
 

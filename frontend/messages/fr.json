@@ -65,7 +65,7 @@
 	"nav_open_notification_aria": "Ouvrir {title}",
 	"nav_download_notification_aria": "Télécharger {title}",
 	"nav_action_taken": "Action effectuée",
-	"nav_notification_origin": "Créée depuis {channel}",
+	"nav_notification_origin": "Créée par {app}",
 	"nav_load_more": "Charger plus",
 	"nav_sidebar_expand": "Développer la barre latérale",
 	"nav_sidebar_collapse": "Réduire la barre latérale",

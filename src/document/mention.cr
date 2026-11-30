@@ -7,6 +7,7 @@ require "../notifications"
 require "../rbac"
 require "../iam/helpers"
 require "../doctype/doctype_definition"
+require "../mutation/provenance"
 
 module Facet
   module Document
@@ -42,6 +43,11 @@ module Facet
     #   not visible yet, so the same gate runs at drain time instead (see
     #   `drain_gate`).
     # - A missing account fails the enqueue check and is dropped.
+    # - Every notification carries its **origin**: the `notifications.app_id`
+    #   column names the `app.App` that wrote it, and `NULL` means Facet
+    #   itself. An app write also stages `data.origin` (`{app_id, app_name}`)
+    #   for the frontend chip. The column is indexed, so an app lists its own
+    #   notifications with a plain filter.
     #
     # The producer only enqueues: the owning flow drains the queue after
     # its mutation persists (see `Notification::Queue.drain`).
@@ -59,6 +65,11 @@ module Facet
       # drain-time recipient gate can find it again without a second scan.
       private GATE_DATA_KEY = "__mention_gate"
 
+      # The `data` key carrying an app notification's origin — the app that
+      # wrote it. Absent on a Facet write. The authoritative, queryable signal
+      # is the `app_id` column; this key only feeds the frontend chip.
+      ORIGIN_DATA_KEY = "origin"
+
       # Emits the mention notifications for a created document. `content`
       # is the document as it is about to be persisted.
       def self.notify_create(
@@ -70,13 +81,14 @@ module Facet
         queue : Array(Notification::Pending),
         auth_context : RBAC::AuthContext?,
         authorize_path : Array(String)? = nil,
+        provenance : Mutation::Provenance? = nil,
       ) : Nil
         return unless notifying?(auth_context)
         mentioned = scan_fields(definition, content, nil)
         return if mentioned.empty?
 
         emit(db, domain, doc_type, nil, content, mentioned, queue,
-          auth_context.as(RBAC::AuthContext).account_id, authorize_path)
+          auth_context.as(RBAC::AuthContext), authorize_path, provenance)
       end
 
       # Emits the mention notifications net-new in an update. `before` is
@@ -92,13 +104,14 @@ module Facet
         queue : Array(Notification::Pending),
         auth_context : RBAC::AuthContext?,
         authorize_path : Array(String)? = nil,
+        provenance : Mutation::Provenance? = nil,
       ) : Nil
         return unless notifying?(auth_context)
         fresh = scan_fields(definition, after, before)
         return if fresh.empty?
 
         emit(db, domain, doc_type, doc_id, after, fresh, queue,
-          auth_context.as(RBAC::AuthContext).account_id, authorize_path)
+          auth_context.as(RBAC::AuthContext), authorize_path, provenance)
       end
 
       # True when a `Pending` this module enqueued on a create carries the
@@ -200,20 +213,24 @@ module Facet
         content : JSON::Any,
         mentioned : Array(String),
         queue : Array(Notification::Pending),
-        actor : String,
+        auth : RBAC::AuthContext,
         authorize_path : Array(String)?,
+        provenance : Mutation::Provenance?,
       ) : Nil
+        actor = auth.account_id
         actor_name = account_label(db, actor) || "Someone"
         title = "#{actor_name} mentioned you"
         if host_name = host_label(content)
           title = "#{title} on #{host_name}"
         end
+        origin_app = (provenance || Mutation::Provenance.from(auth)).app
+        origin = origin_app.try { |app_id| origin_data(db, app_id) }
 
         mentioned.each do |account_id|
           next if account_id == actor
           next if doc_id && !recipient_can_read?(db, account_id, domain, doc_type, doc_id, authorize_path)
 
-          enqueue_mention(db, queue, account_id, title, drain_gated: doc_id.nil?)
+          enqueue_mention(db, queue, account_id, title, origin_app, origin, drain_gated: doc_id.nil?)
         end
       end
 
@@ -222,17 +239,19 @@ module Facet
         queue : Array(Notification::Pending),
         account_id : String,
         title : String,
+        app_id : String?,
+        origin : JSON::Any?,
         drain_gated : Bool,
       ) : Nil
-        data = if drain_gated
-                 JSON::Any.new({GATE_DATA_KEY => JSON::Any.new(true)} of String => JSON::Any)
-               else
-                 JSON::Any.new({} of String => JSON::Any)
-               end
+        fields = {} of String => JSON::Any
+        fields[GATE_DATA_KEY] = JSON::Any.new(true) if drain_gated
+        fields[ORIGIN_DATA_KEY] = origin if origin
+        data = JSON::Any.new(fields)
         Notification::Queue.enqueue(
           queue, db, account_id, "comment_mention", title,
           icon: "at-sign",
           data: data,
+          app_id: app_id,
         )
       rescue ex : Exception
         Log.warn do
@@ -279,6 +298,31 @@ module Facet
         return nil if best_role.nil?
 
         RBAC::AuthContext.authenticated(account_id, best_role.as(RBAC::ActiveRole))
+      rescue
+        nil
+      end
+
+      # The origin object staged on an app-written notification: the
+      # `app.App` id plus its label. Facet's own writes stage none — a
+      # missing origin reads as Facet itself, the same signal as a `NULL`
+      # `app_id` column.
+      private def self.origin_data(db : DB::Connection, app_id : String) : JSON::Any
+        fields = {"app_id" => JSON::Any.new(app_id)}
+        if app_name = app_label(db, app_id)
+          fields["app_name"] = JSON::Any.new(app_name)
+        end
+        JSON::Any.new(fields)
+      end
+
+      # The `app.App` display name — its `name` field. Degrades to nil, so a
+      # failed lookup drops the label and keeps the id.
+      private def self.app_label(db : DB::Connection, app_id : String) : String?
+        label = db.query_one?(
+          "SELECT NULLIF(content->>'name', '') FROM projections " \
+          "WHERE domain = 'app' AND doc_type = 'App' AND id = $1 AND deleted_at IS NULL",
+          app_id, as: String?)
+        return nil if label.nil? || label.empty?
+        clip_label(label)
       rescue
         nil
       end

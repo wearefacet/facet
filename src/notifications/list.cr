@@ -25,7 +25,8 @@ module Facet
       actions : Array(Action),
       read_at : Time?,
       actioned_at : Time?,
-      created_at : Time
+      created_at : Time,
+      app_id : String?
 
     # Read paths for notifications: the paginated list and the unread
     # badge count. Both are scoped to a single account — there is no
@@ -46,6 +47,9 @@ module Facet
       #
       # `only_unread: true` filters on `read_at IS NULL`.
       # `kind: "..."` filters by kind (optional).
+      # `app_id: "..."` filters by the producing `app.App` (optional) — an
+      # app lists its own notifications with its own id. Facet's own rows
+      # carry `NULL` and are not matched by an `app_id` filter.
       # `per_page` defaults to 20, clamped to 1..100.
       #
       # Returns `{items, count, more}` where `count` is the number of
@@ -62,6 +66,7 @@ module Facet
         kind : String? = nil,
         page : Int32 = 1,
         per_page : Int32 = DEFAULT_PER_PAGE,
+        app_id : String? = nil,
       ) : {Array(Item), Int32, Bool}
         raise ArgumentError.new("Notification list account_id is required") if account_id.blank?
         raise ArgumentError.new("Notification list page must be positive") if page < 1
@@ -75,6 +80,10 @@ module Facet
         if kind
           params << kind
           conditions << "kind = $#{params.size}"
+        end
+        if app_id
+          params << app_id
+          conditions << "app_id = $#{params.size}"
         end
 
         # Capped count from the page offset: the caller learns the real
@@ -102,7 +111,7 @@ module Facet
 
         rows = db.query_all(
           "SELECT id, account_id, domain, doc_type, doc_id, kind, icon, title, body,
-                  data, actions, read_at, actioned_at, created_at
+                  data, actions, read_at, actioned_at, created_at, app_id
            FROM notifications
            WHERE #{conditions.join(" AND ")}
            ORDER BY created_at DESC, id DESC
@@ -123,9 +132,10 @@ module Facet
           read_at = rs.read(Time?)
           actioned_at = rs.read(Time?)
           created_at = rs.read(Time)
+          row_app_id = rs.read(String?)
           Item.new(
             id, row_account_id, domain, doc_type, doc_id, row_kind, icon,
-            title, body, data, actions, read_at, actioned_at, created_at,
+            title, body, data, actions, read_at, actioned_at, created_at, row_app_id,
           )
         end
 
@@ -135,8 +145,15 @@ module Facet
 
       # Unread count for the account — cheap query for the badge,
       # served by the partial unread index.
-      def self.unread_count(db : DB::Connection, account_id : String) : Int32
+      def self.unread_count(db : DB::Connection, account_id : String, app_id : String? = nil) : Int32
         raise ArgumentError.new("Notification unread_count account_id is required") if account_id.blank?
+
+        if app_id
+          return db.scalar(
+            "SELECT count(*) FROM notifications WHERE account_id = $1 AND read_at IS NULL AND app_id = $2",
+            account_id, app_id,
+          ).as(Int64).to_i32
+        end
 
         db.scalar(
           "SELECT count(*) FROM notifications WHERE account_id = $1 AND read_at IS NULL",

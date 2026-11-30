@@ -23,20 +23,30 @@ The script path needs one Lua call; the mention path needs no code at all.
 
 ## Before you start
 
-- **For @mentions:** you write a comment on any document — see [Comments
-  and attachments](/use/documents/comments-attachments/).
+- **For @mentions:** you write a longtext field on any document — a comment
+  is one; see [Comments and
+  attachments](/use/documents/comments-attachments/).
 - **For scripted notifications:** you write Lua in a doctype script or a
   hook.
 
 ## Mention a person
 
-Type `@` in a comment and pick a name from the list. The person receives a
-notification that links back to the document. Three rules keep it quiet:
+Type `@` in any longtext field — a comment, a ticket's notes, a free-form
+body — and pick a name from the list. The person receives a notification
+that links back to the document. Every doctype with a longtext field
+behaves the same way, through the UI, the REST API, an agent, or a
+script. Three rules keep it quiet:
 
 - Mentioning yourself sends nothing.
 - Only a picked mention sends; plain text with an `@` does not.
 - An edit notifies only the people who are new to the text — a mention kept
   through an edit stays silent.
+
+A mention also never discloses what the person cannot open: a recipient
+without read access to the document gets no notification.
+
+Each notification shows whether it came from an app or from Facet itself,
+so a reader can tell an app-made ping from a person's.
 
 ## Turn the panel on or off
 
@@ -122,8 +132,9 @@ ticket. The entry stays unread until he reads or dismisses it.
 
 **A mention produced no notification.**
 
-You mentioned yourself, or the name was typed as plain text instead of
-picked from the list. Only a chip mention sends.
+You mentioned yourself, the name was typed as plain text instead of
+picked from the list, or the person cannot read the document. Only a chip
+mention sends, and never to someone the document is hidden from.
 
 **The bell shows nothing new.**
 

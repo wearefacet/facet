@@ -175,6 +175,9 @@ Rendering rules:
   `secondary`.
 - Unread rows show an accent dot and bold title; `RelativeTime` renders the
   age of `created_at`.
+- A row whose `app_id` is set shows a chip under the body naming the app
+  that produced it (from `data.origin.app_name`, falling back to the id).
+  A row with `app_id` null came from Facet itself and shows no chip.
 - The icon resolves through the doctype Lucide catalog, with a `Bell`
   fallback for names that do not match.
 - When `actioned_at` is set, every action button renders disabled and an
