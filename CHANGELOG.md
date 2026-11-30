@@ -54,6 +54,8 @@ The 2026-11-24 QA sweep: sixteen confirmed findings closed, plus the follow-up f
 - The app detail Settings tab reveals its API-key controls as soon as the client type is switched to confidential, instead of after a reload.
 - The domain selector carries an accessible name in the collapsed sidebar rail.
 - The domain-selector label no longer leaves a `button-name` accessibility violation on the dashboard.
+- **The grid creates a child through the parent.** A `member_of` doctype's ghost row appends the parent column when the view config omits it, holds the draft until the parent is named (the same required gate the create form applies), and sends the create through the parent's nested route — the flat POST the backend refuses with `422`. A definition whose `children` entry no longer declares the relation answers the create form's broken-link message before any server call. Existing rows keep the parent column read-only.
+- **The grid's reference picker opens its record menu outside the grid.** The menu's portal flip scheduled the placement before the showing flag settled, and the guard read the stale value, so the menu never left the cell and a short grid's scroll box cut it to nothing. The flip now assigns the flag first, the portalled menu spans its field's width, and the cell's failure label joins the portalled panels.
 
 ### Documentation
 

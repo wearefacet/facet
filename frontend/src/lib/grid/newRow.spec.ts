@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, expect, it } from 'vitest';
-import type { FieldDef } from '$lib/doctype/types.js';
+import type { DoctypeDef, FieldDef } from '$lib/doctype/types.js';
 import type { GridColumn } from './types.js';
-import { draftDirty, missingRequired, newRowBody, newRowDefaults } from './newRow.js';
+import { draftDirty, missingRequired, newRowBody, newRowDefaults, newRowFields } from './newRow.js';
 
 const col = (key: string, extra?: Partial<GridColumn>): GridColumn => ({
 	key,
@@ -98,5 +98,35 @@ describe('draftDirty', () => {
 		expect(draftDirty({ count: 0 })).toBe(true);
 		expect(draftDirty({ flag: false })).toBe(true);
 		expect(draftDirty({ title: 'Deal' })).toBe(true);
+	});
+});
+
+describe('newRowFields', () => {
+	const base = {
+		doctype: 'Task',
+		domain: 'todo',
+		fields: [field('title', { required: true })]
+	} as unknown as DoctypeDef;
+
+	it('passes an aggregate root’s fields through untouched', () => {
+		expect(newRowFields(base)).toEqual(base.fields);
+	});
+
+	it('appends the composition parent as a required reference for a child', () => {
+		const child = { ...base, member_of: 'Project' } as unknown as DoctypeDef;
+		const fields = newRowFields(child);
+		expect(fields).toHaveLength(2);
+		expect(fields[1]).toMatchObject({
+			key: 'parent_id',
+			type: 'reference',
+			doctype: 'todo.Project',
+			required: true
+		});
+		// The gate holds until the parent is named — the create-form rule.
+		const columns = [col('title'), col('parent_id')];
+		expect(missingRequired({}, columns, fields)).toEqual([fields[0], fields[1]]);
+		expect(missingRequired({ title: 'T', parent_id: 'todo.Project.1' }, columns, fields)).toEqual(
+			[]
+		);
 	});
 });

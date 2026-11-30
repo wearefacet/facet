@@ -15,7 +15,8 @@
  * No DOM, no datasource — the Vitest `server` project covers it directly.
  */
 
-import type { FieldDef } from '$lib/doctype/types.js';
+import type { DoctypeDef, FieldDef } from '$lib/doctype/types.js';
+import { parentFieldDef } from '$lib/doctype/filters.js';
 import { isWritableField } from './fieldTypes.js';
 import type { GridColumn } from './types.js';
 
@@ -55,6 +56,20 @@ export function newRowDefaults(columns: GridColumn[], fields: FieldDef[]): Recor
 		if (filled(field.default)) defaults[col.key] = field.default;
 	}
 	return defaults;
+}
+
+/**
+ * The schema the ghost row's gates read — the doctype's fields plus, for an
+ * owned-child doctype, the composition parent as a required reference. The
+ * backend refuses a child create that names no parent (the flat route answers
+ * 422 by design, the nested route takes it from the URL), so the draft row
+ * holds until the parent column is named — the same gate the create form's
+ * parent picker applies.
+ */
+export function newRowFields(doctype: DoctypeDef): FieldDef[] {
+	const parent = parentFieldDef(doctype);
+	if (!parent) return doctype.fields;
+	return [...doctype.fields, { ...parent, required: true }];
 }
 
 /**

@@ -64,6 +64,10 @@ export interface PortalFloaterSpec {
 	/** Whether the panel is showing. A hidden panel places nothing; the
 	 *  flip to `true` re-places it (the reference picker's class toggle). */
 	active?: boolean;
+	/** Copy the anchor's width onto the panel — the reference picker's
+	 *  record menu, which in flow spans its field and at body level would
+	 *  otherwise stretch to the viewport. */
+	matchAnchorWidth?: boolean;
 }
 
 export function portalFloater(
@@ -81,6 +85,7 @@ export function portalFloater(
 	const parent = node.parentElement;
 	let anchor: HTMLElement | null = spec.anchor ?? parent;
 	let active = spec.active ?? true;
+	let matchWidth = spec.matchAnchorWidth ?? false;
 	let frame: number | null = null;
 
 	function place(): void {
@@ -90,6 +95,9 @@ export function portalFloater(
 		node.style.visibility = 'hidden';
 		document.body.appendChild(node);
 		const a = anchor.getBoundingClientRect();
+		// The width applies before the measurements — the record menu spans
+		// its anchor in flow, and the clamp math reads the applied width.
+		if (matchWidth) node.style.width = `${a.width}px`;
 		const w = node.offsetWidth;
 		// Measure at the natural height first — the cap below may shrink it.
 		node.style.maxHeight = '';
@@ -135,8 +143,12 @@ export function portalFloater(
 		update(next: PortalFloaterSpec): void {
 			anchor = next.anchor ?? parent;
 			const nowActive = next.active ?? true;
-			if (nowActive && !active) schedule();
+			matchWidth = next.matchAnchorWidth ?? matchWidth;
+			const wasActive = active;
 			active = nowActive;
+			// Assign before scheduling — schedule() reads `active`, and the
+			// reference picker's first open flips it through this path.
+			if (nowActive && !wasActive) schedule();
 		},
 		destroy(): void {
 			if (frame != null) cancelAnimationFrame(frame);

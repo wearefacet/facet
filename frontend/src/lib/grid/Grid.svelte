@@ -39,7 +39,7 @@
 	import TableToolbar from '$lib/table/TableToolbar.svelte';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
-	import { parentColumnFieldDef } from '$lib/doctype/filters.js';
+	import { parentColumnFieldDef, parentFieldDef } from '$lib/doctype/filters.js';
 	import { hashColor } from '$lib/utils/color.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { isTypingTarget } from '$lib/shortcuts.svelte';
@@ -61,9 +61,17 @@
 	import { createWriteQueue } from './writeQueue.js';
 	import { valueEquals, coercePaste } from './coerce.js';
 	import { WRITABLE_FIELD_TYPES } from './fieldTypes.js';
-	import { missingRequired, newRowBody, newRowDefaults, draftDirty } from './newRow.js';
-	import { placeFloater } from './floatPlacement.js';
+	import {
+		missingRequired,
+		newRowBody,
+		newRowDefaults,
+		newRowFields,
+		draftDirty
+	} from './newRow.js';
+	import { portalFloater } from './floatPlacement.js';
 	import { rowMatchesFilters } from './filterMatch.js';
+	import { resolveParentRel } from '$lib/doctype/parentLink.js';
+	import { DoctypeRegistry } from '$lib/datasource/DoctypeRegistry.js';
 	import { renderValidationError } from '$lib/datasource/validationMessages.js';
 	import { loadViewState, updateViewState } from '$lib/collectionView/viewState.js';
 	import CellEditor from './editors/CellEditor.svelte';
@@ -71,7 +79,7 @@
 	import type { GridColumn, GridProps } from './types.js';
 
 	let {
-		columns,
+		columns: viewColumns,
 		datasource,
 		doctype = undefined,
 		driver = undefined,
@@ -93,6 +101,22 @@
 		live = true,
 		persistKey = null
 	}: GridProps<T> = $props();
+
+	// ── The rendered column set ──────────────────────────────────────
+	//
+	// An owned-child doctype always carries the system parent column: the
+	// ghost row's create must name a parent (the flat create answers 422
+	// without one), and a child's listing always shows its owner — the same
+	// rule the fallback listing applies. The column appends last when the
+	// view config omits it, so every authored index stays put.
+	const columns = $derived.by<GridColumn[]>(() => {
+		const parent = doctype ? parentColumnFieldDef(doctype) : undefined;
+		if (!parent || viewColumns.some((col) => col.key === parent.key)) return viewColumns;
+		return [
+			...viewColumns,
+			{ key: parent.key, label: parent.title ?? parent.key, sortable: false }
+		];
+	});
 
 	// ── Layout math — sticky frozen columns ──────────────────────────────
 
@@ -745,14 +769,15 @@
 
 	/** The writable columns' declared defaults — the draft row's preview. */
 	const newDefaults = $derived(
-		canCreateRow && doctype ? newRowDefaults(columns, doctype.fields) : {}
+		canCreateRow && doctype ? newRowDefaults(columns, newRowFields(doctype)) : {}
 	);
 
 	/** The required-no-default fields the draft still misses (column-backed
-	 *  ones — the client gate's only honest scope). */
+	 *  ones — the client gate's only honest scope). The schema adds the
+	 *  composition parent as required for an owned-child doctype. */
 	const newMissingKeys = $derived.by<Set<string>>(() => {
 		if (!canCreateRow || !doctype) return new Set();
-		return new Set(missingRequired(newDraft, columns, doctype.fields).map((f) => f.key));
+		return new Set(missingRequired(newDraft, columns, newRowFields(doctype)).map((f) => f.key));
 	});
 
 	const newDirty = $derived(canCreateRow && draftActive && draftDirty(newDraft));
@@ -774,11 +799,13 @@
 
 	/** The draft row's per-column writability — the column flag plus the
 	 *  field gates. The row's grant is the viewer's `create`, not `update`
-	 *  (a create-only role still types the draft row). */
+	 *  (a create-only role still types the draft row). The parent column
+	 *  resolves writable through {@link newFieldFor} — the ghost row names
+	 *  the composition parent; existing rows never do. */
 	function newCellWritable(col: GridColumn): boolean {
 		if (!doctype || col.editable === false) return false;
 		if (SYSTEM_TS_KEYS.has(col.key)) return false;
-		const field = fieldFor(col);
+		const field = newFieldFor(col);
 		if (!field || field.read_only || field.write_only) return false;
 		return WRITABLE_FIELD_TYPES.has(field.type);
 	}
@@ -822,6 +849,41 @@
 	}
 
 	/**
+	 * The ghost row's create call. An owned-child doctype routes through the
+	 * parent's nested route (`doc(parent).children(rel)`) — the flat create
+	 * answers 422 by design, the nested one stamps `meta.parent_id` from the
+	 * URL. The draft's `parent_id` names the parent row; the parent
+	 * definition's `children` map supplies the relation key, resolved through
+	 * the same helpers the create form uses. A composition link the parent
+	 * definition does not declare (the `Doctype::Check` `:composition`
+	 * break) refuses with the form's broken-link message instead of a doomed
+	 * server round-trip.
+	 */
+	async function createGhostRow(body: Record<string, unknown>): Promise<DocumentResponse<T>> {
+		const parentId = body['parent_id'];
+		const memberOf = doctype?.member_of;
+		if (!doctype || !driver || !memberOf || typeof parentId !== 'string' || parentId === '') {
+			return datasource.create(body as T);
+		}
+		const parentQualified = `${doctype.domain}.${memberOf}`;
+		const raw =
+			driver.getDoctypeDefinition(parentQualified) ??
+			(await DoctypeRegistry.cached(driver)).doctypeDefinitions.get(parentQualified);
+		const rel = raw ? resolveParentRel(raw, doctype.doctype) : null;
+		if (!rel) {
+			throw new DataSourceError(422, m.doc_form_parent_broken({ doctype: memberOf }));
+		}
+		const content = { ...body };
+		delete content['parent_id'];
+		return driver
+			.domain(doctype.domain)
+			.doctype(memberOf)
+			.doc(parentId)
+			.children(rel)
+			.create(content) as Promise<DocumentResponse<T>>;
+	}
+
+	/**
 	 * One draft cell's commit — stage into the draft, then create as soon
 	 * as the client gate passes. A blocked create (required fields still
 	 * missing) stays silent after the first heads-up: the missing cells
@@ -850,7 +912,7 @@
 			newErrors = cleared;
 		}
 
-		const missing = missingRequired(newDraft, columns, doctype.fields);
+		const missing = missingRequired(newDraft, columns, newRowFields(doctype));
 		if (missing.length > 0) {
 			// One heads-up when the row first blocks; the inline hints on the
 			// missing cells carry the rest (a toast per commit is noise).
@@ -877,7 +939,7 @@
 		creating = true;
 		const action = ++actionSeq;
 		try {
-			const saved = await datasource.create(body as T);
+			const saved = await createGhostRow(body);
 			// Flatten the created projection onto the row shape, the same
 			// fold the loader applies to list items.
 			const createdRow = flattenDocument(saved);
@@ -1793,6 +1855,19 @@
 		return doctype.fields.find((f) => f.key === col.key) ?? null;
 	}
 
+	/** The draft row's field for a column — the display resolution plus one
+	 *  override: the parent column resolves WRITABLE here. Existing rows keep
+	 *  the read-only capsule (the backend has no move-to-another-parent
+	 *  write), but the ghost row must name a parent to create at all — the
+	 *  same required parent picker the create form mounts. */
+	function newFieldFor(col: GridColumn): FieldDef | null {
+		if (doctype && col.key === 'parent_id') {
+			const parent = parentFieldDef(doctype);
+			if (parent) return parent;
+		}
+		return fieldFor(col);
+	}
+
 	/** `data` (computed) columns show the fx badge — never editable. */
 	function isComputed(col: GridColumn): boolean {
 		return fieldFor(col)?.type === 'data';
@@ -2016,7 +2091,6 @@
 							class:in-range={inRange && !isFocus}
 							class:focused={isFocus}
 							class:cell-error={errText != null}
-							class:cell-tip-open={showTip}
 							class:editing={isEditing}
 							style={sticky != null ? `left: ${sticky}px` : ''}
 							role="gridcell"
@@ -2032,7 +2106,7 @@
 						>
 							{#if isEditing}
 								<CellEditor
-									field={fieldFor(col)!}
+									field={newFieldFor(col)!}
 									label={col.label}
 									{value}
 									seed={editing!.seed}
@@ -2044,9 +2118,18 @@
 							{:else if draftActive && hasValue}
 								<FieldValue
 									{value}
-									fieldType={fieldFor(col)?.type ?? null}
-									fieldDef={fieldFor(col)}
-								/>
+									fieldType={newFieldFor(col)?.type ?? null}
+									fieldDef={newFieldFor(col)}
+								>
+									{#snippet referenceCell(ref, fd)}
+										<Capsule
+											{driver}
+											reference={ref}
+											qualifiedDoctype={fd?.doctype}
+											onreferenceclick={onReferenceClick}
+										/>
+									{/snippet}
+								</FieldValue>
 							{:else if newMissingKeys.has(col.key) && newDirty}
 								<!-- The invalid state's inline cue: the row stages values
 								     but cannot create until the required field is named
@@ -2060,7 +2143,7 @@
 								</span>
 							{/if}
 							{#if showTip && errText}
-								<span class="error-tip" use:placeFloater>{errText}</span>
+								<span class="error-tip" use:portalFloater={{}}>{errText}</span>
 							{/if}
 						</div>
 					{/each}
@@ -2177,7 +2260,6 @@
 								class:saving={cellEntry?.status === 'saving'}
 								class:cell-error={cellEntry?.status === 'error'}
 								class:cell-fading={cellEntry?.fading === true}
-								class:cell-tip-open={showTip}
 								class:stale={isComputed(col) && savingRows.has(rowId)}
 								class:editing={isEditing}
 								style={sticky != null ? `left: ${sticky}px` : ''}
@@ -2207,7 +2289,7 @@
 									{@render dataCell(item, col, rowId, c)}
 								{/if}
 								{#if showTip && cellEntry}
-									<span class="error-tip" use:placeFloater>{cellEntry.message}</span>
+									<span class="error-tip" use:portalFloater={{}}>{cellEntry.message}</span>
 								{/if}
 							</div>
 						{/each}
@@ -2746,16 +2828,15 @@
 		box-shadow: inset 0 0 0 2px var(--danger);
 	}
 
-	/* The failing cell's reason — a floating label under the cell. It shows
+	/* The failing cell's reason — a floating label near the cell. It shows
 	   only while the pointer sits on the failing cell, and hides the moment
 	   the pointer leaves (the frame stays). Text renders through the
-	   validation catalogue when the 422 names the field. The placeFloater
-	   action flips it above the cell when the grid's box would cut it. */
+	   validation catalogue when the 422 names the field. The panel portals to
+	   the document body with the pickers' viewport-aware placement — a short
+	   grid's scroll box would cut it, and the tip follows a hover (it hides
+	   on scroll), so the inline floaters' scroll-with-the-grid rule does not
+	   apply to it. */
 	.error-tip {
-		position: absolute;
-		top: calc(100% + 6px);
-		left: 0;
-		z-index: 6;
 		max-width: 280px;
 		padding: 6px 10px;
 		border: 1px solid var(--danger);
@@ -2768,26 +2849,6 @@
 		white-space: normal;
 		text-align: left;
 		pointer-events: none;
-	}
-
-	/* The label escapes the cell's own clipping — only while it shows, so a
-	   long rejected value never paints over its neighbours in the idle
-	   state. */
-	.g-cell.cell-tip-open {
-		overflow: visible;
-	}
-
-	/* The flip classes come from the placeFloater action at runtime — they
-	   never appear in this template, so the selectors target them through
-	   `:global` (a plain class selector would be pruned as unused). */
-	.error-tip:global(.open-up) {
-		top: auto;
-		bottom: calc(100% + 6px);
-	}
-
-	.error-tip:global(.open-right) {
-		left: auto;
-		right: 0;
 	}
 
 	/* A paste mark's fade phase — the frame eases out over the fade window
