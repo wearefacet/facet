@@ -90,6 +90,21 @@
 			]
 		}
 	];
+
+	// Two domains, so the domain selector can be exercised: each row must be a
+	// real link so the browser offers "open in a new tab" and middle-click works.
+	const twoDomains: NavDomain[] = [
+		...mockDomains,
+		{
+			id: 'finance',
+			label: 'Finance',
+			color: 'var(--dt-shipment)',
+			doctypes: [
+				{ qualified: 'finance.Invoice', label: 'Invoice', color: 'var(--dt-shipment)' },
+				{ qualified: 'finance.Payment', label: 'Payment', color: 'var(--dt-shipment)' }
+			]
+		}
+	];
 </script>
 
 <Story
@@ -261,6 +276,39 @@
 	{#snippet template(args)}
 		<div style="position:relative;width:260px;height:90vh;min-height:600px;overflow:hidden">
 			<NavPanelInner collapsed={args.collapsed} domains={mockDomains} />
+		</div>
+	{/snippet}
+</Story>
+
+<!-- QB-2026-11-30-08: each domain row is a real link, so the browser's
+     context menu offers "open in a new tab" and middle-click works. The
+     disclosure opens first; then each row's `href` is the domain route. -->
+<Story
+	name="DomainLinks"
+	args={{ collapsed: false }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The disclosure starts closed: its list is inert and not yet in the
+		// accessibility tree. Opening it (a native <details> toggle) exposes the
+		// domain links.
+		await userEvent.click(await canvas.findByLabelText(m.nav_domain_select_aria()));
+		const details = canvasElement.querySelector<HTMLDetailsElement>('details.domain-switch');
+		await expect(details?.open).toBe(true);
+
+		for (const [label, id] of [
+			['Logistics Ops', 'logistics'],
+			['Finance', 'finance']
+		] as const) {
+			// The count badge joins the link's accessible name, hence the regex.
+			const link = await canvas.findByRole('link', { name: new RegExp(`^${label}\\b`) });
+			await expect(link.tagName).toBe('A');
+			await expect(link.getAttribute('href')).toBe(`/${id}`);
+		}
+	}}
+>
+	{#snippet template(args)}
+		<div style="position:relative;width:260px;height:90vh;min-height:600px;overflow:hidden">
+			<NavPanelInner collapsed={args.collapsed} domains={twoDomains} />
 		</div>
 	{/snippet}
 </Story>

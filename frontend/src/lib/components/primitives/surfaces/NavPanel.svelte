@@ -5,7 +5,7 @@
 	import * as m from '$lib/paraglide/messages';
 	import { untrack } from 'svelte';
 	import { flattenNavDoctypes, type NavDomain, type NavDoctype } from '$lib/navTypes';
-	import { Select, Tooltip, Popover } from 'bits-ui';
+	import { Tooltip, Popover } from 'bits-ui';
 	import { ChevronDown, ChevronRight, Search, Pin, Settings } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -68,15 +68,16 @@
 	// never routes to a shell that would redirect straight back.
 	const configureAvailable = $derived(availableSections().length > 0);
 
-	// Selecting a domain in the sidebar navigates to that domain's live
-	// dashboard (`/{domain}`). The local `activeDomainId` write gives the
-	// doctype list immediate feedback before `goto` resolves; the root layout's
-	// URL-sync effect re-confirms the same value once navigation lands, so the
-	// click is not clobbered. Navigation always issues to `/iam` so the user
-	// can return to the dashboard from any deep page of the same domain.
-	function handleDomainSelect(id: string) {
+	// Each domain row is a real `<a href>`: SvelteKit intercepts a plain click
+	// (client-side navigation), while the browser handles Ctrl/Cmd-click and
+	// middle-click natively (new tab). The local `activeDomainId` write gives
+	// the doctype list immediate feedback before navigation lands; the root
+	// layout's URL-sync effect re-confirms the same value. The write is skipped
+	// for a modified click, because the current tab does not navigate then.
+	function handleDomainClick(event: MouseEvent, id: string) {
+		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
+			return;
 		activeDomainId = id;
-		goto(resolve('/[domain=notApi]', { domain: id }));
 	}
 
 	const activeDomain = $derived(
@@ -197,12 +198,12 @@
 >
 	{#snippet nav()}
 		<!-- ── Domain selector ──────────────────────────────── -->
+		<!-- A native disclosure holding real links. Every domain row is an
+		     `<a href>`: the browser context menu offers "open in a new tab",
+		     and Ctrl/Cmd-click and middle-click work without extra code. -->
 		{#if domains}
-			<Select.Root type="single" value={activeDomainId} onValueChange={handleDomainSelect}>
-				<!-- `aria-label` on the trigger: in the collapsed rail the
-				     visible label text is hidden, which would otherwise leave the
-				     combobox with no accessible name (axe `button-name`). -->
-				<Select.Trigger class="domain" aria-label={m.nav_domain_select_aria()}>
+			<details class="domain-switch" data-testid="domain-switch">
+				<summary class="domain" aria-label={m.nav_domain_select_aria()}>
 					<span class="dot" style={activeDomain ? `background:${activeDomain.color}` : ''}></span>
 					<div class="tx">
 						<div class="t">{activeDomain ? activeDomain.label : ''}</div>
@@ -214,25 +215,25 @@
 						</div>
 					</div>
 					<span class="chev"><ChevronDown size={14} stroke-width={2} /></span>
-				</Select.Trigger>
-				<Select.Portal>
-					<Select.Content class="domain-dropdown menu-surface" align="start" sideOffset={4}>
-						<Select.Viewport>
-							{#each domains as d (d.id)}
-								<Select.Item value={d.id} class="domain-item menu-item">
-									{#snippet children({ selected: _selected, highlighted })}
-										<span class="dot" style={`background:${d.color}`}></span>
-										<span class="domain-item-label" class:domain-item-highlighted={highlighted}
-											>{d.label}</span
-										>
-										<span class="domain-item-count">{flattenNavDoctypes(d.doctypes).length}</span>
-									{/snippet}
-								</Select.Item>
-							{/each}
-						</Select.Viewport>
-					</Select.Content>
-				</Select.Portal>
-			</Select.Root>
+				</summary>
+				<ul class="domain-dropdown menu-surface">
+					{#each domains as d (d.id)}
+						<li>
+							<a
+								class="domain-item menu-item"
+								class:domain-item-active={d.id === activeDomainId}
+								href={resolve('/[domain=notApi]', { domain: d.id })}
+								aria-current={d.id === activeDomainId ? 'page' : undefined}
+								onclick={(e) => handleDomainClick(e, d.id)}
+							>
+								<span class="dot" style={`background:${d.color}`}></span>
+								<span class="domain-item-label">{d.label}</span>
+								<span class="domain-item-count">{flattenNavDoctypes(d.doctypes).length}</span>
+							</a>
+						</li>
+					{/each}
+				</ul>
+			</details>
 		{/if}
 
 		<!-- ── Nav search ───────────────────────────────────── -->
@@ -432,8 +433,8 @@
 
 <style>
 	/* ── Collapsed rail hiding ────────────────────────────── */
-	/* The collapsed rail hides the domain label and its chevron. The trigger
-	   keeps an `aria-label`, so the combobox still has an accessible name. */
+	/* The collapsed rail hides the domain label and its chevron. The summary
+	   keeps an `aria-label`, so the disclosure still has an accessible name. */
 	:global(.rail-collapsed .domain .tx),
 	:global(.rail-collapsed .domain .chev),
 	:global(.rail-collapsed .grp),
@@ -455,8 +456,22 @@
 		padding: 9px 0;
 	}
 
+	/* In the collapsed rail the disclosure opens as a floating panel: the rail
+	   is too narrow for the list, and the panel would otherwise clip. */
+	:global(.rail-collapsed .domain-dropdown) {
+		left: calc(100% + 6px);
+		right: auto;
+		width: 220px;
+		top: 0;
+	}
+
 	/* ── Domain ───────────────────────────────────────────── */
-	/* `Select.Trigger` renders the <button>, so the rule must be :global. */
+	/* The summary renders the closed disclosure row. The `display` of the
+	   native marker is removed so the row keeps its layout. */
+	.domain-switch {
+		position: relative;
+	}
+
 	:global(.domain) {
 		margin: 12px 12px 8px;
 		padding: 8px 10px;
@@ -471,13 +486,23 @@
 		color: inherit;
 		text-align: left;
 		width: calc(100% - 24px);
+		list-style: none;
+	}
+
+	:global(.domain)::-webkit-details-marker {
+		display: none;
 	}
 
 	:global(.domain:hover) {
 		border-color: var(--border-strong);
 	}
 
-	:global(.domain[data-state='open']) {
+	:global(.domain:focus-visible) {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+
+	.domain-switch[open] :global(.domain) {
 		border-color: var(--accent);
 		box-shadow: 0 0 0 3px var(--accent-weak);
 	}
@@ -507,28 +532,48 @@
 		color: var(--text-3);
 		display: flex;
 		align-items: center;
+		transition: transform 0.15s;
 	}
 
-	/* ── Domain dropdown (portal-rendered) — surface + item base are shared */
-	:global(.domain-dropdown) {
+	.domain-switch[open] :global(.domain .chev) {
+		transform: rotate(180deg);
+	}
+
+	/* ── Domain dropdown — the in-flow list under the disclosure ── */
+	/* The list scrolls inside the panel: `overflow` on an ancestor would
+	   otherwise clip it. */
+	.domain-dropdown {
+		position: absolute;
+		top: calc(100% - 4px);
+		left: 12px;
+		right: 12px;
 		z-index: 200;
-		min-width: var(--bits-select-trigger-width);
 		max-height: 320px;
 		overflow-y: auto;
+		margin: 0;
 	}
 
-	:global(.menu-item.domain-item) {
+	.domain-dropdown li {
+		list-style: none;
+	}
+
+	.domain-dropdown a {
+		text-decoration: none;
+		color: inherit;
+	}
+
+	.menu-item.domain-item {
 		gap: 10px;
 		margin: 0;
 	}
 
-	:global(.domain-item[data-selected]) {
+	.domain-item.domain-item-active {
 		background: var(--accent-weak);
 		color: var(--accent-ink);
 		font-weight: 600;
 	}
 
-	:global(.domain-item .dot) {
+	.domain-item .dot {
 		width: 8px;
 		height: 8px;
 		border-radius: 2px;
