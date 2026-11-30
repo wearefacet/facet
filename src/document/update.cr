@@ -23,6 +23,7 @@ require "../artifact/owners"
 require "./normalize"
 require "./search"
 require "./links"
+require "./mention"
 require "./reference_check"
 require "./file_mime_check"
 require "./money_currency_check"
@@ -231,6 +232,13 @@ module Facet
             if err = hook_error
               next err
             end
+
+            # 7a. Mention notifications: the net-new account URNs in the
+            # longtext fields the patch changed notify once. Enqueued on the
+            # hook's queue, drained after the mutation persists. The row is
+            # live inside this transaction, so the recipient read gate runs
+            # here.
+            Mention.notify_update(txn, defn, domain, doc_type, doc_id, current, merged, pending, auth_context, authorize_path)
 
             result = finalize_and_persist(span, txn, defn, domain, doc_type, doc_id, actioner_id, auth_context, cause, provenance, mut_id, reentrant, current, merged, projection)
 

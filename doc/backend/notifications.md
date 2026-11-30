@@ -134,20 +134,19 @@ local ok, sent = pcall(
 
 A bare `doc_ref` without the `domain.Doctype` prefix is rejected at send time, so the producer is explicit about all three coordinates. An explicit qualified string lets a producer point at a different document (e.g. a comment notification pointing at its parent conversation). The notification id is not exposed — notifications are not referenced from the document system.
 
-## Seeded producer — `comment_mention`
+## Producer — `comment_mention` (every longtext field)
 
-`data/seeds/core.Comment/script.lua` ships the one seeded notification producer: a mention scan in the `core.Comment` create and update hooks.
+Mentions are engine-agnostic and live in `src/document/mention.cr` (`Document::Mention`), not in Lua. The write pipeline calls the module directly, so every doctype with a `longtext` field notifies its mentions — comments, tickets, notes — through the UI, the REST API, the agent tools, and automation alike. The `core.Comment` hook no longer scans for mentions; it keeps the author and thread rules only.
 
-- **Scan:** every `urn:facet:iam.Account.` URN in `body` (link and bare forms), deduped. Account ids are the account's email, lowercased (named-id create), so the scan accepts the practical email charset (`@ . _ - +` beside the alphanumerics) and trims a trailing `.` or `-` — bare-form sentence punctuation no real id ends with. The scan is a heuristic; the enqueue-time account existence check is the validator, and an overrun fails there, contained. The author is skipped; system contexts (no actor) never notify.
-- **Create** notifies every mention. **Update** notifies net-new ids only, on a real body change — a mention kept through an edit stays silent; a removed and re-added one notifies again (the hook diffs the previous body's scan).
-- **Title:** `<actor label> mentioned you[ on <host label>]` — the actor label from the caller's account document, the host label from the comment's `target` document (first non-empty conventional name field — the Lua surface cannot render a doctype's `display_name` template). Both clipped to 80 chars.
-- **Routing:** `doc_ref` is the comment's qualified `target`, so the notification points at the host document; `kind = "comment_mention"`, `icon = "at-sign"`.
+- **Scan:** every `urn:facet:iam.Account.` URN in any `longtext` field of the stored document (link and bare forms), deduped. Account ids are the account's email, lowercased (named-id create), so the scan accepts the practical email charset (`@ . _ + -` beside the alphanumerics) and trims a trailing `.` or `-` — bare-form sentence punctuation no real id ends with. The scan is a heuristic; the enqueue-time account existence check is the validator, and an overrun fails there, contained. The author is skipped; system contexts never notify.
+- **Create** notifies every mention. **Update** notifies net-new ids only, on a real text change per field — a mention kept through an edit stays silent; a removed and re-added one notifies again (the diff is per field, so a field the patch did not touch contributes nothing).
+- **Title:** `<actor label> mentioned you[ on <host label>]` — the actor label from the caller's `iam.Account` (`name`, falling back to the stored `display_name`), the host label from the first non-empty conventional name field of the mutated document. Both clipped to 80 chars.
+- **Routing:** `doc_ref = nil`, so the notification points at the document being mutated; `kind = "comment_mention"`, `icon = "at-sign"`.
+- **Read gate:** a mentioned account that cannot read the document gets nothing, so a mention never discloses it. On an update the row is live and the recipient's read gate runs before the enqueue. On a create the row is not visible yet, so the producer marks the pending entry and the queue drain runs the same gate once the row exists (`Mention.drain_gate`); a refusal drops the notification.
 
-Degradation is total, by design: every fetch and every send is `pcall`-wrapped, so a failed label lookup degrades the title (the suffix drops; a failed actor lookup yields "Someone mentioned you") and a failed send drops that one notification — neither can fail the comment. An unknown recipient account fails `Send.validate!` at enqueue, is contained the same way, and logs.
+Degradation is total, by design: every label lookup and every enqueue is guarded, so a failed label lookup degrades the title (the suffix drops; a failed actor lookup yields "Someone mentioned you") and a failed send drops that one notification — neither can fail the document write. An unknown recipient account fails the enqueue check, is contained the same way, and logs.
 
-Cross-domain note: the host-label lookup is a `document.get` across domains — subject to the domain-grant ceiling like any cross-domain read. A deployment without an active `iam → core` grant degrades every title to the no-suffix form.
-
-Specs: `spec/doctype/comment_mentions_spec.cr` (create/update/author-skip/degrade matrix).
+Specs: `spec/doctype/comment_mentions_spec.cr` (create/update/author-skip/degrade matrix on `core.Comment`) and `spec/document/mention_spec.cr` (the producer on an arbitrary doctype, plus the scan).
 
 ## Event emission
 
@@ -206,7 +205,8 @@ All under `/Api/notifications`, authenticated via the JWT `sub` claim. The SQL `
 - `spec/notifications/invoke_action_spec.cr` — dispatch envelope, RBAC denial, ownership, dismissal.
 - `spec/notifications/routes_spec.cr` — auth, CSRF, isolation, action route matrix.
 - `spec/document/lua_notification_helpers_spec.cr` — the Lua producer: hook contexts, `doc_ref` resolution (including `doc_ref = nil` from a create hook), send-time rejection, notify-then-fail, ambient-transaction drain, and dispatch target.
-- `spec/doctype/comment_mentions_spec.cr` — the seeded `comment_mention` producer: create notifies every mention, update notifies net-new ids only, the author is skipped, system contexts stay silent, and the pcall degrades (failed label lookup, failed send) without failing the comment.
+- `spec/doctype/comment_mentions_spec.cr` — the `comment_mention` producer on `core.Comment`: create notifies every mention, update notifies net-new ids only, the author is skipped, system contexts stay silent, and the degradation paths (unknown account, unreadable actor label) never fail the comment.
+- `spec/document/mention_spec.cr` — the producer is doctype-agnostic (a mention in any longtext field notifies) and the account-URN scan (link and bare forms, dedupe, trailing punctuation).
 
 ## Design decisions
 

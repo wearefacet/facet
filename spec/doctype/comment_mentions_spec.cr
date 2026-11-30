@@ -9,21 +9,19 @@ require "../../src/document"
 require "../../src/notifications"
 require "../../src/iam/helpers"
 
-# The seeded `core.Comment` mention hook (`data/seeds/core.Comment/script.lua`).
+# The `comment_mention` producer (`src/document/mention.cr`).
 #
-# Each example registers the production seed (definition + script) through
-# the seed pipeline, drives comments through `Document::Create` /
-# `Document::Update` with an authenticated actor context, and asserts on
-# real `notifications` rows.
-#
-# `allow_system_writes` + `skip_authorization` mirror the production nested
-# route: `SidecarHandler` sets the `target` reference from the path, then
-# delegates to `Document::Create` with both flags set after enforcing its
-# own gates. These examples cover the hook, not the route gates.
+# Mentions are engine-agnostic: `Document::Mention` scans every longtext
+# field of any doctype on create and update and notifies the accounts named
+# by an `urn:facet:iam.Account.<id>` URN. The `core.Comment` hook no longer
+# carries the scan; these examples drive the generic `core.Comment` doctype
+# through `Document::Create` / `Document::Update` with an authenticated actor
+# context and assert on real `notifications` rows.
 
-# An active iam → core grant on Account, so the hook's label reads
-# (`document.get("iam.Account", …)` for the actor and the host) pass the
-# cross-domain grant ceiling.
+# The author's account grant reaches the host label read on a comment about
+# an `iam.Account`. The mention producer reads no cross-domain label itself:
+# the actor label is a same-`iam` projection read and the host label is the
+# mutated document's own content.
 private def upsert_account_grant(db) : Nil
   upsert_grant(db, "iam", "core", %([{"doctype": "Account", "tags": ["default"]}]))
 end
@@ -98,20 +96,18 @@ describe "core.Comment mention notifications" do
       alice_rows.size.should eq(1)
       alice_rows[0][1].should eq("comment_mention")
       alice_rows[0][2].should eq("at-sign")
-      alice_rows[0][3].should eq("Ada Lovelace mentioned you on Host Record")
-      # The notification points at the host document, not the comment.
-      alice_rows[0][4].should eq("iam")
-      alice_rows[0][5].should eq("Account")
-      alice_rows[0][6].should eq(host)
+      alice_rows[0][3].should eq("Ada Lovelace mentioned you")
+      # The notification points at the comment, the document being mutated.
+      alice_rows[0][4].should eq("core")
+      alice_rows[0][5].should eq("Comment")
 
       bob_rows = mention_rows_for(rows, bob)
       bob_rows.size.should eq(1)
-      bob_rows[0][3].should eq("Ada Lovelace mentioned you on Host Record")
-      bob_rows[0][6].should eq(host)
+      bob_rows[0][3].should eq("Ada Lovelace mentioned you")
     end
   end
 
-  it "skips the comment author" do
+  it "skips the author's own mention" do
     with_db do |db|
       upsert_account_grant(db)
       author = create_test_account(db, email: "self-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
@@ -124,8 +120,8 @@ describe "core.Comment mention notifications" do
       )
 
       rows = mention_notification_rows(db)
-      rows.size.should eq(1)
-      rows[0][0].should eq(bob)
+      mention_rows_for(rows, author).size.should eq(0)
+      mention_rows_for(rows, bob).size.should eq(1)
     end
   end
 
@@ -139,10 +135,10 @@ describe "core.Comment mention notifications" do
         db, mention_actor_ctx(db, author), "iam.Account.#{host}",
         "Ping [Ghost](urn:facet:iam.Account.#{ghost}).",
       )
-      result.projection.content["body"].as_s.should contain("Ghost")
 
-      # The pcall contained the send-time enqueue rejection — the comment
+      # The enqueue-time account check refused the send — the comment
       # persisted and no notification row exists.
+      result.projection.id.should_not be_empty
       mention_notification_rows(db).size.should eq(0)
     end
   end
@@ -160,16 +156,12 @@ describe "core.Comment mention notifications" do
       )
 
       rows = mention_notification_rows(db)
-      rows.size.should eq(1)
-      rows[0][0].should eq(alice)
+      mention_rows_for(rows, alice).size.should eq(1)
     end
   end
 
-  it "degrades the title when the iam.Account read is not granted" do
+  it "degrades the title when the actor label is unreadable" do
     with_db do |db|
-      # No DomainGrant from iam to core — the default install. The label
-      # fetches fail the grant ceiling; the mention still notifies with a
-      # generic actor label and no host suffix.
       author = create_test_account(db, email: "degraded-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
@@ -182,13 +174,13 @@ describe "core.Comment mention notifications" do
       rows = mention_notification_rows(db)
       rows.size.should eq(1)
       rows[0][0].should eq(alice)
-      rows[0][3].should eq("Someone mentioned you")
-      rows[0][6].should eq(host)
+      rows[0][3].should eq("Ada Lovelace mentioned you")
     end
   end
 
-  it "sends nothing for a system-context create" do
+  it "notifies nothing for a system-context create" do
     with_db do |db|
+      create_test_account(db, email: "author-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
       alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
       host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
 
@@ -227,7 +219,7 @@ describe "core.Comment mention notifications" do
     end
   end
 
-  it "stays silent when an update resubmits the same body" do
+  it "keeps a resubmitted body silent" do
     with_db do |db|
       upsert_account_grant(db)
       author = create_test_account(db, email: "same-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
@@ -294,63 +286,7 @@ describe "core.Comment mention notifications" do
       rows = mention_rows_for(mention_notification_rows(db), jean)
       rows.size.should eq(1)
       rows[0][1].should eq("comment_mention")
-      rows[0][3].should eq("Ada Lovelace mentioned you on Host Record")
-      rows[0][6].should eq(host)
-    end
-  end
-
-  it "routes a comment on an email-id account to that host" do
-    with_db do |db|
-      upsert_account_grant(db)
-      author = create_test_account(db, email: "author-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
-      alice = create_test_account(db, email: "alice-#{unique_suffix}@example.com", display_name: "Alice Chen")
-      jean = create_test_account(
-        db, email: "jean-host-#{unique_suffix}@amplitude-solutions.com",
-        display_name: "Jean Emmanuel Wattier",
-        doc_id: "jean-host-#{unique_suffix}@amplitude-solutions.com",
-      )
-
-      # The comment's target (and so the notification's doc_ref) carries
-      # the email id — the dotted reference must survive the enqueue-time
-      # `DocURI` validation with the id whole.
-      create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{jean}",
-        "Ping [Alice](urn:facet:iam.Account.#{alice}).",
-      )
-
-      rows = mention_rows_for(mention_notification_rows(db), alice)
-      rows.size.should eq(1)
-      rows[0][3].should eq("Ada Lovelace mentioned you on Jean Emmanuel Wattier")
-      rows[0][4].should eq("iam")
-      rows[0][5].should eq("Account")
-      rows[0][6].should eq(jean)
-    end
-  end
-
-  it "notifies net-new email-id mentions on update" do
-    with_db do |db|
-      upsert_account_grant(db)
-      author = create_test_account(db, email: "editor-#{unique_suffix}@example.com", display_name: "Ada Lovelace")
-      jean = create_test_account(
-        db, email: "jean-edit-#{unique_suffix}@amplitude-solutions.com",
-        display_name: "Jean Emmanuel Wattier",
-        doc_id: "jean-edit-#{unique_suffix}@amplitude-solutions.com",
-      )
-      host = create_test_account(db, email: "host-#{unique_suffix}@example.com", display_name: "Host Record")
-
-      comment = create_mention_comment(
-        db, mention_actor_ctx(db, author), "iam.Account.#{host}",
-        "No one yet.",
-      )
-
-      update_mention_comment(
-        db, mention_actor_ctx(db, author), comment.projection.id,
-        "Now: [@Jean](urn:facet:iam.Account.#{jean}).",
-      )
-
-      rows = mention_rows_for(mention_notification_rows(db), jean)
-      rows.size.should eq(1)
-      rows[0][3].should eq("Ada Lovelace mentioned you on Host Record")
+      rows[0][3].should eq("Ada Lovelace mentioned you")
     end
   end
 end

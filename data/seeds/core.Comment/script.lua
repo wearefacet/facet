@@ -19,29 +19,11 @@
 --     changes. It is read_only in the definition, so callers can never set
 --     it directly.
 --
--- Mentions notify. An account URN in the body (`urn:facet:iam.Account.`
--- plus the id segment, in link or bare form) sends the named account one
--- `comment_mention` notification routed to the host document. Account ids
--- are the account's email, lowercased (named-id create), so the id segment
--- carries `@` and the email punctuation, not just a ULID's alphanumerics.
--- Create notifies every mention; update notifies net-new ids only, on a
--- real body change — a mention kept through an edit stays silent, a removed
--- and re-added one notifies again. The author never notifies themself.
--- System contexts never notify. Every fetch and every send is pcall-guarded:
--- a failed label lookup degrades the title, a failed send drops one
--- mention, and neither can fail the comment.
+-- Mentions are not handled here. `Document::Mention` notifies the accounts
+-- named by an `urn:facet:iam.Account.<id>` URN in any longtext field of any
+-- doctype, driven by the write pipeline — see doc/backend/notifications.md.
 
 local export = {}
-
--- Label cap. The `notifications.title` column holds 256 chars; two clipped
--- labels plus the fixed words always fit.
-local LABEL_CHARS = 80
-
--- Fields probed, in order, for a document label. The Lua surface cannot
--- render a doctype's `display_name` template, so the label is the first
--- non-empty conventional name field on the content. No match — no label,
--- and the title omits the suffix.
-local LABEL_FIELDS = { "display_name", "title", "name" }
 
 -- Reference values arrive normalized to the qualified storage form
 -- (`core.Comment.<id>`); `document.get` expects the bare opaque id.
@@ -55,83 +37,6 @@ local function fetch_comment_content(id)
     local ok, proj = pcall(document.get, "Comment", id)
     if not ok then return nil end
     return util.json_decode(proj.content)
-end
-
--- Splits a qualified reference value into domain, doctype, and id. The id
--- segment may itself contain a dot, so the tail stays whole.
-local function split_qualified_ref(ref)
-    if type(ref) ~= "string" then return nil end
-    local domain, doctype, id = ref:match("^([^.]+)%.([^.]+)%.(.+)$")
-    if domain == nil then return nil end
-    return domain, doctype, id
-end
-
--- Clips to LABEL_CHARS characters without splitting a code point.
-local function clip_label(value)
-    local len = utf8.len(value)
-    if len == nil or len <= LABEL_CHARS then return value end
-    local offset = utf8.offset(value, LABEL_CHARS + 1)
-    return offset and value:sub(1, offset - 1) or value
-end
-
--- One label from a live document. Cross-domain reads are grant-gated; a
--- denied or failed read returns nil and the caller degrades.
-local function document_label(qualified_doctype, id)
-    local ok, proj = pcall(document.get, qualified_doctype, id)
-    if not ok or type(proj) ~= "table" or proj.deleted_at ~= nil then return nil end
-    local ok_json, content = pcall(util.json_decode, proj.content)
-    if not ok_json or type(content) ~= "table" then return nil end
-    for _, field in ipairs(LABEL_FIELDS) do
-        local value = content[field]
-        if type(value) == "string" and value ~= "" then
-            return clip_label(value)
-        end
-    end
-    return nil
-end
-
--- Distinct account ids mentioned in a body: the URN prefix followed by an
--- id segment, in markdown link or bare form. Returns a set.
---
--- Account ids are the account's email, lowercased (named-id create), so
--- the scan accepts the practical email charset (`@ . _ - +` beside the
--- alphanumerics) and trims a trailing `.` or `-` — bare-form sentence
--- punctuation, and no real id ends with either. The scan stays a
--- heuristic: the enqueue-time account existence check is the validator,
--- and a scan overrun fails there, contained.
-local function mentioned_accounts(text)
-    local found = {}
-    if type(text) ~= "string" then return found end
-    for raw in text:gmatch("urn:facet:iam%.Account%.([%w@%.%+%-_]+)") do
-        local id = raw:gsub("[%.%-]+$", "")
-        if #id > 0 then found[id] = true end
-    end
-    return found
-end
-
--- Sends one comment_mention notification per mentioned account, author
--- excepted. The notification routes to the host document through the
--- comment's qualified target.
-local function notify_mentions(actor_id, target, mentioned)
-    if next(mentioned) == nil then return end
-    if type(target) ~= "string" then return end
-
-    local actor_name = document_label("iam.Account", actor_id) or "Someone"
-    local title = actor_name .. " mentioned you"
-
-    local domain, doctype, id = split_qualified_ref(target)
-    if domain ~= nil then
-        local host_name = document_label(domain .. "." .. doctype, id)
-        if host_name ~= nil then
-            title = title .. " on " .. host_name
-        end
-    end
-
-    for account_id in pairs(mentioned) do
-        if account_id ~= actor_id then
-            pcall(notification.send, account_id, target, "comment_mention", title, { icon = "at-sign" })
-        end
-    end
 end
 
 function export.create(ctx)
@@ -156,8 +61,6 @@ function export.create(ctx)
         return
     end
     ctx.root.author = ctx.actor.id
-
-    notify_mentions(ctx.actor.id, ctx.root["target"], mentioned_accounts(ctx.root["body"]))
 end
 
 function export.update(ctx)
@@ -187,17 +90,6 @@ function export.update(ctx)
     if body_changed then
         ctx.root["edited_at"] = ctx.now
     end
-
-    -- Net-new mentions only, and only on a real body change. System
-    -- contexts never notify.
-    if ctx.actor == nil or ctx.actor.system then return end
-    if not body_changed or old == nil then return end
-    local old_mentions = mentioned_accounts(old["body"])
-    local fresh = {}
-    for id in pairs(mentioned_accounts(new_body)) do
-        if not old_mentions[id] then fresh[id] = true end
-    end
-    notify_mentions(ctx.actor.id, ctx.root["target"], fresh)
 end
 
 return export

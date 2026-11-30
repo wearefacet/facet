@@ -22,6 +22,7 @@ require "../currency"
 require "./normalize"
 require "./search"
 require "./links"
+require "./mention"
 require "./reference_check"
 require "./file_mime_check"
 require "./money_currency_check"
@@ -275,6 +276,13 @@ module Facet
         in LifecycleOutcome
           # continue
         end
+
+        # 3b. Mention notifications: every account URN in a longtext field of
+        # the finalized document notifies once. The producer enqueues on the
+        # same queue the create hook uses; the drain below applies it after
+        # the mutation persists. A create names no recipient row yet, so the
+        # recipient read gate runs at drain time (`Mention.drain_gate`).
+        Mention.notify_create(db, defn, domain, doc_type, finalized.document, finalized.pending, auth_context, authorize_path)
 
         # 4. Persist and publish. A `ServiceError` here is secret adoption
         # rejecting the document; the notification queue still drains (the

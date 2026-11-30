@@ -5,6 +5,7 @@ require "json"
 require "../database"
 require "./send"
 require "../document/uri"
+require "../document/mention"
 
 module Facet
   module Notification
@@ -110,6 +111,20 @@ module Facet
         pending.each do |entry|
           begin
             n_domain, n_doc_type, n_doc_id = resolve(entry, domain, doc_type, self_doc_id)
+
+            # A mention enqueued on a create names no recipient row yet, so
+            # its read gate deferred to here: the document is visible now
+            # and the mentioned account must be able to open it. A refusal
+            # drops the notification like any other drain failure.
+            if Document::Mention.gated?(entry) &&
+               !Document::Mention.drain_gate(db, entry.account_id, n_domain, n_doc_type, n_doc_id)
+              Log.debug do
+                "notification drain skipped for account #{entry.account_id}, " \
+                "kind #{entry.kind.inspect}: mention recipient cannot read the document"
+              end
+              next
+            end
+
             Database.with_transaction(db) do
               Send.send(
                 db, entry.account_id, n_domain, n_doc_type, n_doc_id,

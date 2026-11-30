@@ -8,8 +8,8 @@
  * canonical URN (`urn:facet:iam.Account.<id>`). The label keeps
  * the trigger glyph (`@Name`), so raw markdown — audit lists, source mode,
  * plain-text renderers — still reads as a mention. `Document::Links`
- * extracts the URN on save, and the seeded `core.Comment` hook notifies
- * mentioned accounts (see `doc/backend/notifications.md`).
+ * extracts the URN on save, and `Document::Mention` notifies the mentioned
+ * accounts from any longtext field (see `doc/backend/notifications.md`).
  *
  * The URN is `urn:facet:` + the dotted path — the same path a `reference`
  * field stores (`iam.Account.<id>`), so a mention URN and the equivalent
