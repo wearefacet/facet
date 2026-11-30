@@ -28,6 +28,15 @@ module Facet
         1
       end
 
+      # One backfill at a time. A run holds a worker slot for its whole
+      # scan; a second concurrent scan would double the read load for no
+      # gain (both passes converge on the same values). The cap rides the
+      # enqueue and applies from the worker's next start — the same rule
+      # `Document::ImportJob.max_concurrent` follows.
+      def self.max_concurrent : Int32?
+        1
+      end
+
       Log = ::Log.for("facet.replication.backfill_job")
 
       # Executes one claimed backfill row. A `ServiceError` from the service

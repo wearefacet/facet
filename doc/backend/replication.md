@@ -294,7 +294,29 @@ Backfill.call(db, consumer_domain, consumer_doctype) : Result | ServiceError
 
 `Replication::BackfillJob` (`kind: replication_backfill`) runs it as a
 background job; `POST /Api/core/DocType/:id/backfill` enqueues it from the
-maintenance surface (see [`http-layer.md`](http-layer.md)).
+maintenance surface (see [`http-layer.md`](http-layer.md)). The job kind
+caps itself at one concurrent run (`BackfillJob.max_concurrent`) — two scans
+would double the read load for the same convergent result.
+
+### `Replication::ActivationBackfill`
+
+Enqueues the backfill when a grant becomes active (QB-07): the consumer
+becomes entitled to the data, so the mirrors that stayed null while the
+grant was inactive should appear.
+
+```crystal
+ActivationBackfill.enqueue(db, producer, consumer, account_id, role_id = nil) : Array(String)
+```
+
+- Scans the consumer domain's `core.DocType` rows (`fetch_uncached`) and keeps
+every doctype with a `replicate` field whose `via` reference targets the
+producer.
+- Inserts one `replication_backfill` job row per doctype, skipping a doctype
+that already carries a `pending` or `running` backfill row.
+- Runs inside the caller's transaction: the `activate` route and
+`Grants::PublishTickets` call it in the same transaction as the `active`
+flag write, so a rolled-back write leaves no job.
+- A no-op when `jobs.auto_backfill_on_grant` is false.
 
 ### `Replication::Manager`
 

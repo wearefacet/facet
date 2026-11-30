@@ -117,6 +117,12 @@ module Facet
       # publish (see `PublishDocuments`). `nil` carries no documents — the
       # default, and the only mode for a draft used purely as a design
       # sandbox.
+      #
+      # `publisher_holds_acceptance` overrides the D11 verdict that the
+      # caller's `auth_context` would produce: `nil` (default) derives it
+      # from the principal, `true`/`false` pins it. The override exists for
+      # system-attributed publishes (CLI, import) that act on a real
+      # operator's behalf — the caller resolved the right already.
       def self.call(
         db : DB::Connection,
         draft_domain_id : String,
@@ -125,6 +131,7 @@ module Facet
         overwrite : Bool = false,
         auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
         documents : PublishDocuments::Selection? = nil,
+        publisher_holds_acceptance : Bool? = nil,
       ) : Result | Facet::ServiceError
         Facet::Telemetry.trace "domain.publish" do |span|
           span["draft_domain"] = draft_domain_id
@@ -239,7 +246,7 @@ module Facet
           #    each producer's subtree. D11: a publisher holding the
           #    acceptance right files active; anyone else files inactive.
           #    A system-attributed publish (no real caller) files inactive.
-          publisher_holds_acceptance = publisher_holds_acceptance_right?(db, auth_context)
+          publisher_holds_acceptance = resolve_acceptance(db, auth_context, publisher_holds_acceptance)
           grant_tickets = Grants::PublishTickets.file(
             db, target_name, draft_definitions, draft_hooks,
             publisher_holds_acceptance, actioner_id,
@@ -392,6 +399,16 @@ module Facet
         when RBAC::CanResult::All, RBAC::CanResult::Scoped then true
         else                                                    false
         end
+      end
+
+      # The effective verdict: a pinned override wins; otherwise derive it
+      # from the principal.
+      private def self.resolve_acceptance(
+        db : DB::Connection,
+        auth_context : RBAC::AuthContext,
+        override : Bool?,
+      ) : Bool
+        override.nil? ? publisher_holds_acceptance_right?(db, auth_context) : override
       end
 
       # Parses a domain's hooks from its `core.Domain` content. Serves two

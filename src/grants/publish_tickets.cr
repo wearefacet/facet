@@ -12,6 +12,7 @@ require "../mutation/json_diff"
 require "../util/script_helpers"
 require "../event/publisher"
 require "../hooks/definition"
+require "../replication/activation_backfill"
 require "./validator"
 
 module Facet
@@ -100,6 +101,7 @@ module Facet
           row = fetch_grant_row(db, producer, consumer)
           if row.nil?
             create_grant(db, producer, consumer, resource_pairs(per_doctype), active: publisher_holds_acceptance, actioner_id: actioner_id)
+            enqueue_activation_backfill(db, producer, consumer, actioner_id) if publisher_holds_acceptance
             tickets << Ticket.new(producer: producer, filed: true, active: publisher_holds_acceptance, dropped: false, edges: edges)
             next
           end
@@ -112,6 +114,7 @@ module Facet
           # deactivated grant stays deactivated.
           new_active = row.active ? publisher_holds_acceptance : false
           patch_grant(db, row.id, merged, new_active, actioner_id)
+          enqueue_activation_backfill(db, producer, consumer, actioner_id) if new_active
           tickets << Ticket.new(
             producer: producer, filed: false, active: new_active,
             dropped: row.active && !new_active, edges: edges,
@@ -344,6 +347,19 @@ module Facet
           "resources": #{resources.map { |doctype, tags| {doctype: doctype, tags: tags} }.to_json},
           "active": #{active}
         }))
+      end
+
+      # A grant that lands active opens the consumer's mirror rows; the
+      # publish filed it, so it also queues the backfill (same call the
+      # manual activation route runs). `actioner_id` rides the payload as
+      # the jobs-table requester.
+      private def self.enqueue_activation_backfill(
+        db : DB::Connection,
+        producer : String,
+        consumer : String,
+        actioner_id : String,
+      ) : Nil
+        Replication::ActivationBackfill.enqueue(db, producer, consumer, actioner_id)
       end
     end
   end
