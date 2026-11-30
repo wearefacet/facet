@@ -12,7 +12,7 @@ Plans are temporary. A plan retires into the docs it produced.
 | [`documentation/`](documentation/)                                  | Documentation website — whole-doc plan split into dispatchable work packages (see [`documentation/README.md`](documentation/README.md)) |
 | [`longtext-mermaid.md`](longtext-mermaid.md)                                | Mermaid diagrams in longtext markdown (planned — the skill corpus already documents the behaviour) |
 | [`passkey-mfa-channel.md`](passkey-mfa-channel.md)                          | Passkey (WebAuthn) as an MFA channel — feasibility study, five open decisions in §8 |
-| [`qa-bugs/`](qa-bugs/)                                              | F-series QA findings (naive sweeps 2026-11-17 through 2026-11-20) with per-finding verification (see [`qa-bugs/INDEX.md`](qa-bugs/INDEX.md)) |
+| [`qa-bugs/`](qa-bugs/)                                              | QA findings with per-finding verification — the F-series naive sweeps (2026-11-17 through 2026-11-20) and the 2026-11-30 `quality-assurance` issue re-verification (see [`qa-bugs/INDEX.md`](qa-bugs/INDEX.md)) |
 | [`role-templates.md`](role-templates.md)                    | Role templates — compose a role from reusable concern bundles; rights + scope merge at authoring time, drift check for compliance (draft — seven open decisions in §8) |
 | [`structure-readability.md`](structure-readability.md)                      | Source structure readability refactor          |
 | [`test-baseline-restore.md`](test-baseline-restore.md)                      | Per-example test baseline restore — snapshot instead of re-seed (draft — precursors implemented, see §8) |
