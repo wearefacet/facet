@@ -1,8 +1,8 @@
 # Links — document-to-document back-references
 
-**Files:** `src/document/links.cr`, `src/document/backrefs.cr`, `src/document/uri.cr`, `db/migrations/0001_document_store.sql`
+**Files:** `src/document/links.cr`, `src/document/backrefs.cr`, `src/document/uri.cr`, `db/migrations/0001_document_store.sql`, `db/migrations/0014_document_links.sql`
 
-Every projection row carries a `links` column: a JSON array of canonical `urn:facet:…` URN strings referencing documents that this document points to. It enables the inverse query "which documents reference document *X?*" without a scan, via a partial GIN index.
+Every projection row carries a `links` column: a JSON array of canonical `urn:facet:…` URN strings referencing documents that this document points to. It enables the inverse query "which documents reference document *X?*" through a normalized `document_links` table kept in sync with it.
 
 The `links` value is **precomputed in Crystal** from the post-mutation document content and handed to the PL/pgSQL mutation trigger through a transaction-local GUC. The trigger only stores the array — no URN parsing or markdown scanning happens in SQL.
 
@@ -104,25 +104,76 @@ The extraction rules live in code, so a change to the scanner only reaches store
 
 ## Indexing
 
+The outbound list lives in `projections.links`. The inverse query reads
+`document_links` (`db/migrations/0014_document_links.sql`), one row per
+(target, source) pair:
+
 ```sql
--- db/migrations/0001_document_store.sql
-CREATE INDEX IF NOT EXISTS idx_projections_links_gin
-  ON projections USING gin (links jsonb_path_ops)
-  WHERE deleted_at IS NULL;
+CREATE TABLE document_links (
+  target      text         NOT NULL,
+  src_domain  varchar(128) NOT NULL,
+  src_doctype varchar(128) NOT NULL,
+  src_id      text         NOT NULL,
+  PRIMARY KEY (target, src_domain, src_doctype, src_id),
+  FOREIGN KEY (src_domain, src_doctype, src_id)
+    REFERENCES projections (domain, doc_type, id) ON DELETE CASCADE
+);
+CREATE INDEX idx_document_links_src ON document_links (src_domain, src_doctype, src_id);
 ```
 
-Partial GIN with `jsonb_path_ops` (smaller index, supports only `@>` containment). The `deleted_at IS NULL` filter excludes tombstoned documents, matching the common query shape.
+`target` leads the primary key, so a backref lookup touches only the rows
+that reference the target. `idx_document_links_src` serves the other
+direction — the trigger's delete of one source row's links. The foreign key
+cascades on a hard delete of a projection row; the application soft-deletes
+today, so the cascade is a guard, not a live path.
+
+The former partial GIN index `idx_projections_links_gin` is dropped. It
+served one scoped `links @> needle` scan per readable doctype, and
+PostgreSQL misestimated the `doctype × links` correlation — a doctype with
+no referrer planned to a primary-key walk over the whole doctype.
+
+### Synchronization
+
+One trigger on `projections` keeps the table in sync:
+
+```sql
+CREATE TRIGGER trg_sync_document_links
+  AFTER INSERT OR UPDATE OF links, deleted_at ON projections
+  FOR EACH ROW EXECUTE FUNCTION sync_document_links();
+```
+
+On a tombstone (`deleted_at` set) the trigger deletes the source row's link
+rows; otherwise it replaces them with the set derived from `NEW.links`. The
+`UPDATE OF links, deleted_at` clause limits firing to the updates that can
+change the set; a same-value update still runs the delete-and-reinsert,
+which keeps the table self-healing (a reproject rebuilds a drifted table
+with no special path). The trigger sits on `projections`, not inside the
+`projection_from_*` functions, because the write-time coalescing path
+(`src/document/coalesce.cr`) bypasses the mutation triggers and advances
+the projection with a plain `UPDATE`. Every writer of `links` or
+`deleted_at` reaches the table: the mutation triggers, the coalescing
+advance, every soft-delete sweep, and `Cron::TombstoneContentPrune`.
+
+A tombstone keeps `projections.links` (payload retention, see
+[mutation.md](mutation.md#tombstone-content-retention)) but carries no
+`document_links` row — a deleted document is not a live referrer. The
+migration backfills the table from the live rows (`deleted_at IS NULL`) in
+the same transaction that creates it, under the `ACCESS EXCLUSIVE` lock the
+`CREATE TABLE` takes on `projections`.
 
 ### Querying back-references
 
 ```sql
-SELECT id FROM projections
- WHERE domain = $1 AND doc_type = $2
-   AND deleted_at IS NULL
-   AND links @> $3::jsonb;
+SELECT p.id, p.doc_type, p.domain, p.display_name
+  FROM document_links l
+  JOIN projections p
+    ON p.domain = l.src_domain AND p.doc_type = l.src_doctype AND p.id = l.src_id
+ WHERE l.target = $1 AND l.src_domain = $2 AND l.src_doctype = $3
+   AND p.deleted_at IS NULL;
 ```
 
-`$3` is a JSON array containing the target URN, e.g. `'["urn:facet:hr.Employee.01AAA"]'`.
+`$1` is the target URN, e.g. `urn:facet:hr.Employee.01AAA`. The per-doctype
+list scope clauses follow, AND-composed, starting at placeholder 4.
 
 ### Querying back-references over HTTP
 
@@ -134,16 +185,19 @@ domain, doctype, doc_id, limit: 100)` returns
 1. Target read gate first — `Document::Read.call`. A caller with no read
    grant on the target doctype at all answers `403`; a missing, tombstoned,
    or invisible target raises one non-disclosing `NotFound`.
-2. Target URN via `Document::DocURI.from_projection_id`; needle =
-   `["<urn>"]`.
-3. Fan-out over every readable `(domain, doctype)` pair
+2. Target URN via `Document::DocURI.from_projection_id`.
+3. Referring pairs: `SELECT DISTINCT src_domain, src_doctype FROM
+   document_links WHERE target = $1`. This set is internal — never exposed
+   with counts.
+4. Fan-out over every readable `(domain, doctype)` pair
    (`RBAC::ReadEnforcer.readable_doctypes`, all domains — backlinks cross
-   domains). Per pair: the containment query above with that doctype's
-   `list_where_clauses` AND-composed, so a referrer row never leaks past the
-   caller's list visibility.
-4. Stops at `limit`; `capped` reports honestly that the result set reached
+   domains), keeping the enumeration's order and skipping the pairs absent
+   from step 3. A doctype with no referrer is never queried. Per pair: the
+   join query above with that doctype's `list_where_clauses` AND-composed,
+   so a referrer row never leaks past the caller's list visibility.
+5. Stops at `limit`; `capped` reports honestly that the result set reached
    it. Exact-URN match: a `?state=`-pinned link is a distinct reference.
-5. Pure read — no mutation, no events.
+6. Pure read — no mutation, no events.
 
 The MCP tool `get_backrefs` (`src/agent_tools/history.cr`) delegates to the
 service with `mcp.max_result_rows` as the limit; the HTTP endpoint

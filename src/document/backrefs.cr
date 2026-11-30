@@ -13,12 +13,19 @@ module Facet
     # Service answering the inverse of the `links` column: which live
     # documents point at X?
     #
-    # Every projection row carries `links` — the canonical `urn:facet:…`
-    # URNs the document references (see `doc/backend/links.md`). The inverse
-    # query runs per readable doctype over the partial GIN index
-    # `idx_projections_links_gin` (`links @> '["<target urn>"]'`), with each
-    # doctype's list scope AND-composed, so a referrer row can never leak
-    # past the caller's list visibility.
+    # `projections.links` carries the canonical `urn:facet:…` URNs a
+    # document references (see `doc/backend/links.md`). The `document_links`
+    # table mirrors it one row per (target, source) — kept in sync by the
+    # `trg_sync_document_links` trigger on `projections` — and serves this
+    # query. `target` leads the primary key, so the fan-out first asks which
+    # `(domain, doctype)` pairs reference the target, then reads only those
+    # referrer rows. A doctype with no referrer is never queried.
+    #
+    # The candidate pairs intersect the caller's readable doctypes, in the
+    # readable enumeration's order. Each pair's list scope is AND-composed
+    # exactly as the list endpoints compose it, so a referrer row can never
+    # leak past the caller's list visibility. The pairs and their counts
+    # stay internal — the response carries only the referrer stub rows.
     #
     # The target read gate runs first: a missing, tombstoned, or denied
     # target is one `NotFound` for a grant holder who cannot see it (the
@@ -28,9 +35,10 @@ module Facet
     # denial `Document::Read` answers with).
     #
     # Match is on the exact URN string: a `?state=`-pinned link is a
-    # distinct reference from a link to the live document. Tombstoned
-    # referrers are excluded by the partial index; `deleted_at IS NULL`
-    # stays in the query for clarity.
+    # distinct reference from a link to the live document. A tombstone
+    # carries no `document_links` row (the trigger drops the source row's
+    # links when `deleted_at` is set); `deleted_at IS NULL` stays in the
+    # query as the second guard.
     #
     # Pure read: no mutation, no events. Serves the MCP `get_backrefs` tool
     # and the HTTP `GET|QUERY /Api/:domain/:doctype/:id/backrefs` endpoint.
@@ -66,12 +74,13 @@ module Facet
         return read_result if read_result.is_a?(Facet::ServiceError)
 
         target_urn = DocURI.from_projection_id(domain, doc_type, doc_id).to_s
-        needle = JSON::Any.new([JSON::Any.new(target_urn)]).to_json
+        referring = referring_doctypes(db, target_urn)
 
         items = [] of Item
         RBAC::ReadEnforcer.readable_doctypes(db, auth_context).each do |(ref_domain, ref_doctype)|
           break if items.size >= limit
-          items.concat(backrefs_of_doctype(db, auth_context, ref_domain, ref_doctype, needle, limit - items.size))
+          next unless referring.includes?({ref_domain, ref_doctype})
+          items.concat(backrefs_of_doctype(db, auth_context, ref_domain, ref_doctype, target_urn, limit - items.size))
         end
 
         Result.new(items: items, target_urn: target_urn, capped: limit > 0 && items.size >= limit)
@@ -79,14 +88,27 @@ module Facet
 
       # ── Private ──────────────────────────────────────────────────────────
 
+      # The `(domain, doctype)` pairs that hold at least one live link row
+      # for `target_urn`. Drives the fan-out: a pair absent from this set
+      # is never queried. Internal — never exposed with counts.
+      private def self.referring_doctypes(db : DB::Connection, target_urn : String) : Set({String, String})
+        rows = db.query_all(
+          "SELECT DISTINCT src_domain, src_doctype FROM document_links WHERE target = $1",
+          target_urn,
+          as: {String, String},
+        )
+        rows.to_set
+      end
+
       # Runs the per-doctype backref query. The scope clauses start at
-      # placeholder 4 (after domain, doc_type, and the URN needle).
+      # placeholder 4 (after the target URN, the source domain, and the
+      # source doctype).
       private def self.backrefs_of_doctype(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
         ref_domain : String,
         ref_doctype : String,
-        needle : String,
+        target_urn : String,
         limit : Int32,
       ) : Array(Item)
         return [] of Item if limit <= 0
@@ -95,14 +117,24 @@ module Facet
           db, ref_domain, ref_doctype, auth_context, start_idx: 4
         )
         where = String.build do |sql|
-          sql << "domain = $1 AND doc_type = $2 AND deleted_at IS NULL AND links @> $3::jsonb"
+          sql << "l.target = $1 AND l.src_domain = $2 AND l.src_doctype = $3 AND p.deleted_at IS NULL"
           scope_clauses.each { |clause| sql << " AND " << clause }
         end
-        params = [ref_domain, ref_doctype, needle] of ::DB::Any
+        params = [target_urn, ref_domain, ref_doctype] of ::DB::Any
         params.concat(scope_params)
 
         rows = db.query_all(
-          "SELECT id, doc_type, domain, display_name FROM projections WHERE #{where} ORDER BY id ASC LIMIT #{limit}",
+          <<-SQL,
+            SELECT p.id, p.doc_type, p.domain, p.display_name
+            FROM document_links l
+            JOIN projections p
+              ON p.domain = l.src_domain AND p.doc_type = l.src_doctype AND p.id = l.src_id
+            WHERE #{where}
+            ORDER BY l.src_id ASC
+            LIMIT #{limit}
+          SQL
+
+
           args: params,
           as: {String, String, String, String?},
         )

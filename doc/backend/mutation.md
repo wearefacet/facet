@@ -410,7 +410,7 @@ resolves no parent.
 
 ## `links`
 
-Storing deduplicated URN back-references. Precomputed in Crystal from `reference` and `longtext` fields, staged on the `harness.mutation_links` GUC, and persisted by the mutation trigger. See [`links.md`](links.md).
+Storing deduplicated URN back-references. Precomputed in Crystal from `reference` and `longtext` fields, staged on the `harness.mutation_links` GUC, and persisted by the mutation trigger. A trigger on `projections` mirrors the column into the `document_links` table, which serves the inverse query. See [`links.md`](links.md).
 
 ---
 

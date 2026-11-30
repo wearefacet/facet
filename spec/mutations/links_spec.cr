@@ -6,6 +6,8 @@ require "../../src/document"
 require "../../src/mutation/client"
 require "../../src/rbac"
 require "../../src/audit"
+require "../../src/cron/tombstone_content_prune"
+require "../../src/doctype/reproject"
 
 # Integration specs for the `links` column on projections.
 #
@@ -61,6 +63,13 @@ def with_workorder_doc(initial_body : String, &)
 
     yield db, doc.projection.id
   end
+end
+
+# Returns the `document_links` targets of one source document, sorted.
+def link_targets(db, domain : String, doc_type : String, doc_id : String) : Array(String)
+  db.query_all(
+    "SELECT target FROM document_links WHERE src_domain = $1 AND src_doctype = $2 AND src_id = $3 ORDER BY target",
+    domain, doc_type, doc_id, as: String)
 end
 
 describe "Projection links column" do
@@ -220,21 +229,129 @@ describe "Projection links column" do
     end
   end
 
-  describe "GIN index — containment queries" do
-    it "supports finding documents that link to a given URN" do
-      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
-        # The GIN index supports the `@>` containment operator on the
-        # `links` jsonb column. We query for documents linking to a
-        # specific URN.
-        results = db.query_all(
-          "SELECT id FROM projections \
-           WHERE domain = $1 AND doc_type = $2 \
-             AND deleted_at IS NULL \
-             AND links @> $3::jsonb",
-          "links-test", "WorkOrder",
-          %(["urn:facet:hr.Employee.01AAA"]),
-          as: String,
+  describe "document_links table" do
+    it "mirrors links on create" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA", "notes": "[Bob](urn:facet:hr.Employee.01BBB)"})) do |db, doc_id|
+        link_targets(db, "links-test", "WorkOrder", doc_id).should eq(
+          ["urn:facet:hr.Employee.01AAA", "urn:facet:hr.Employee.01BBB"],
         )
+      end
+    end
+
+    it "replaces the rows when links change on update" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
+        Facet::Document::Update.call(
+          db, "links-test", "WorkOrder", doc_id,
+          %({"assignee": "hr.Employee.01BBB"}),
+          Facet::RBAC::AuthContext.system,
+        )
+        link_targets(db, "links-test", "WorkOrder", doc_id).should eq(["urn:facet:hr.Employee.01BBB"])
+      end
+    end
+
+    it "keeps the rows when an update does not touch links" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
+        Facet::Document::Update.call(
+          db, "links-test", "WorkOrder", doc_id,
+          %({"notes": "plain text, no link"}),
+          Facet::RBAC::AuthContext.system,
+        )
+        link_targets(db, "links-test", "WorkOrder", doc_id).should eq(["urn:facet:hr.Employee.01AAA"])
+      end
+    end
+
+    it "drops the rows on delete while the tombstone keeps its links payload" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
+        Facet::Document::Delete.call(db, "links-test", "WorkOrder", doc_id, Facet::RBAC::AuthContext.system)
+
+        link_targets(db, "links-test", "WorkOrder", doc_id).should be_empty
+        proj = Facet::Mutation::Client.fetch_projection(db, "links-test", "WorkOrder", doc_id)
+        proj.links.should eq JSON.parse(%(["urn:facet:hr.Employee.01AAA"]))
+      end
+    end
+
+    it "restores the rows on a rollback to the create" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
+        Facet::Document::Update.call(
+          db, "links-test", "WorkOrder", doc_id,
+          %({"assignee": "hr.Employee.01BBB"}),
+          Facet::RBAC::AuthContext.system,
+        )
+        create_mut_id = db.query_one(
+          "SELECT id FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 ORDER BY idx ASC LIMIT 1",
+          "links-test", "WorkOrder", doc_id, as: String)
+
+        Facet::Audit::Rollback.call(db, create_mut_id, Facet::RBAC::AuthContext.system)
+        link_targets(db, "links-test", "WorkOrder", doc_id).should eq(["urn:facet:hr.Employee.01AAA"])
+      end
+    end
+
+    it "syncs through the write-time coalescing path" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
+        # Two plain same-actor updates inside the coalesce window fold into
+        # one mutation row; the projection is advanced by the manual UPDATE
+        # under the bypass GUC, and the `projections` trigger still fires.
+        Facet::Document::Update.call(
+          db, "links-test", "WorkOrder", doc_id,
+          %({"assignee": "hr.Employee.01BBB"}),
+          Facet::RBAC::AuthContext.system,
+        )
+        Facet::Document::Update.call(
+          db, "links-test", "WorkOrder", doc_id,
+          %({"notes": "[C](urn:facet:hr.Employee.01CCC)"}),
+          Facet::RBAC::AuthContext.system,
+        )
+        link_targets(db, "links-test", "WorkOrder", doc_id).should eq(
+          ["urn:facet:hr.Employee.01BBB", "urn:facet:hr.Employee.01CCC"],
+        )
+      end
+    end
+
+    it "leaves no rows behind when the tombstone payload is pruned" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
+        Facet::Document::Delete.call(db, "links-test", "WorkOrder", doc_id, Facet::RBAC::AuthContext.system)
+        db.exec("UPDATE projections SET deleted_at = now() - interval '1 day' WHERE domain = $1 AND doc_type = $2 AND id = $3",
+          "links-test", "WorkOrder", doc_id)
+
+        Facet::Cron::TombstoneContentPrune.prune(db, retention_days: 1).should be >= 1
+        link_targets(db, "links-test", "WorkOrder", doc_id).should be_empty
+        db.query_one(
+          "SELECT links FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3",
+          "links-test", "WorkOrder", doc_id, as: JSON::Any).should eq JSON.parse("[]")
+      end
+    end
+
+    it "cascades on a hard delete of the source projection row" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
+        db.exec("DELETE FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3",
+          "links-test", "WorkOrder", doc_id)
+        link_targets(db, "links-test", "WorkOrder", doc_id).should be_empty
+      end
+    end
+  end
+
+  describe "document_links table — reproject" do
+    it "rebuilds the rows when the doctype is reprojected" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
+        # Simulate a drifted link set: wipe the rows behind the trigger's
+        # back, then reproject. The snapshot mutation rewrites `links`, and
+        # the trigger rebuilds `document_links` from it.
+        db.exec("DELETE FROM document_links WHERE src_domain = $1 AND src_doctype = $2 AND src_id = $3",
+          "links-test", "WorkOrder", doc_id)
+        link_targets(db, "links-test", "WorkOrder", doc_id).should be_empty
+
+        Facet::Doctype::Reproject.call(db, "links-test.WorkOrder", batch_size: 10, workers: 1, limit: 10) { }
+        link_targets(db, "links-test", "WorkOrder", doc_id).should eq(["urn:facet:hr.Employee.01AAA"])
+      end
+    end
+  end
+
+  describe "document_links — containment queries" do
+    it "finds the documents that link to a given URN" do
+      with_workorder_doc(%({"assignee": "hr.Employee.01AAA"})) do |db, doc_id|
+        results = db.query_all(
+          "SELECT src_id FROM document_links WHERE target = $1 AND src_domain = $2 AND src_doctype = $3",
+          "urn:facet:hr.Employee.01AAA", "links-test", "WorkOrder", as: String)
         results.should contain(doc_id)
       end
     end
