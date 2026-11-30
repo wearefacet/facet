@@ -3,6 +3,7 @@
 
 <script lang="ts">
 	import { page } from '$app/state';
+	import { resolve } from '$app/paths';
 
 	import RelativeTime from '../../primitives/data/RelativeTime.svelte';
 	import Button from '../../primitives/actions/Button.svelte';
@@ -241,7 +242,9 @@
 				<span class="dot" style={`background:${d.color ?? 'var(--text-3)'}`} aria-hidden="true"
 				></span>
 				<div class="row-main">
-					<p class="row-name row-name-lg">{d.label}</p>
+					<a class="row-name row-name-lg" href={resolve('/[domain=notApi]', { domain: d.id })}>
+						{d.label}
+					</a>
 					<p class="row-sub">
 						{m.configure_domains_doctypes_short({
 							count: flattenNavDoctypes(d.doctypes).length
@@ -382,6 +385,16 @@
 
 	.row-name-lg {
 		font-size: 15px;
+	}
+
+	/* The published row name is a real anchor: a plain click navigates
+	 * client-side (SvelteKit), a modified or middle click opens a new tab. */
+	a.row-name {
+		text-decoration: none;
+	}
+
+	a.row-name:hover {
+		text-decoration: underline;
 	}
 
 	.row-sub {
