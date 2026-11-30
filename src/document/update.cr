@@ -157,7 +157,7 @@ module Facet
             #      the in-process snapshot, which rebuilds here only after the
             #      Pub/Sub subscriber marked it stale.
             Currency::Registry.ensure_fresh(txn)
-            parsed = parse_and_validate_patch(txn, span, domain, doc_type, body, reentrant, auth_context, allow_computed_writes)
+            parsed = parse_and_validate_patch(txn, span, domain, doc_type, doc_id, body, reentrant, auth_context, allow_computed_writes)
             next Telemetry.record_error(span, parsed) if parsed.is_a?(Facet::ServiceError)
             defn, patch = parsed
 
@@ -481,6 +481,7 @@ module Facet
         span,
         domain : String,
         doc_type : String,
+        doc_id : String,
         body : String,
         reentrant : Bool,
         auth_context : RBAC::AuthContext,
@@ -516,11 +517,56 @@ module Facet
         # 3a. Normalize canonical formats (e.g. \r\n → \n in longtext)
         # before validation, so subsequent diffing sees only `\n`.
         patch = Document::Normalize.call(patch, defn)
+
+        # 3a'. Drop the stale references from a `core.CollectionView`
+        # config before the patch is validated and merged: a key the
+        # parent doctype no longer declares is stale, not invalid, so a
+        # save drops it instead of trapping the caller on a `422`
+        # (see `CollectionViewGate.prune`).
+        patch = prune_collection_view_patch(db, doc_id, defn, patch)
+
         if validation_error = validate_patch(db, patch, defn, reentrant, auth_context, allow_computed_writes)
           return validation_error
         end
 
         {defn, patch}
+      end
+
+      # Prunes the stale references from a `core.CollectionView` patch
+      # before it is validated and merged. Returns the patch unchanged
+      # when the doctype is not `core.CollectionView`, the patch carries
+      # no `config`, or the config has nothing stale. The parent doctype
+      # comes from the stored row and the surface from the patch (the
+      # only place a write can change it).
+      private def self.prune_collection_view_patch(
+        db : DB::Connection,
+        doc_id : String,
+        defn : Doctype::DoctypeDefinition,
+        patch : JSON::Any,
+      ) : JSON::Any
+        return patch unless defn.domain == "core" && defn.doctype == "CollectionView"
+        patch_h = patch.as_h?
+        return patch unless patch_h
+        submitted = patch_h["config"]?
+        return patch unless submitted
+
+        # The parent link lives on `meta.parent_id` — the patch carries no
+        # parent. Read it from the stored row.
+        parent_id = db.query_one?(
+          "SELECT meta->>'parent_id' FROM projections WHERE domain = 'core' " \
+          "AND doc_type = 'CollectionView' AND id = $1 AND deleted_at IS NULL",
+          doc_id,
+          as: String?,
+        )
+        return patch unless parent_id
+
+        surface = patch_h["surface"]?.try(&.as_s?)
+        pruned = CollectionViewGate.prune(db, parent_id, submitted, surface)
+        return patch unless pruned
+
+        next_patch = patch_h.dup
+        next_patch["config"] = pruned
+        JSON::Any.new(next_patch)
       end
 
       # Parses the request body as JSON. Returns the parsed patch, or a
@@ -675,7 +721,7 @@ module Facet
         doc_type : String,
         merged : JSON::Any,
         projection : Mutation::Client::Projection?,
-        patch : JSON::Any?,
+        patch : JSON::Any,
       ) : Facet::ServiceError?
         if {domain, doc_type} == {"core", "CollectionView"}
           return validate_collection_view_config?(db, span, merged, projection, patch)
@@ -693,21 +739,27 @@ module Facet
       # `config` field, so a rename of a view whose template went stale
       # after a parent-doctype change still passes. The gate validates the
       # SUBMITTED config (replace-on-write, see `REPLACE_ON_WRITE_FIELDS`),
-      # never the merge product.
+      # never the merge product. A key the parent doctype no longer declares
+      # is stale — the pipeline pruned it from the patch before validation
+      # (see `prune_collection_view_patch` and `CollectionViewGate.prune`).
       private def self.validate_collection_view_config?(
         db : DB::Connection,
         span,
         merged : JSON::Any,
         projection : Mutation::Client::Projection?,
-        patch : JSON::Any?,
+        patch : JSON::Any,
       ) : Facet::ServiceError?
-        submitted = patch.try(&.as_h?).try(&.["config"]?)
+        submitted = patch.as_h?.try(&.["config"]?)
         return nil unless submitted
 
         parent_id = projection.try(&.meta.as_h?).try(&.["parent_id"]?).try(&.as_s?)
         # The surface may arrive in the same patch or come from the stored
         # content; either way it is not part of the replaced tree.
-        surface = patch.try(&.as_h?).try(&.["surface"]?).try(&.as_s?) || merged["surface"]?.try(&.as_s?)
+        surface = patch.as_h?.try(&.["surface"]?).try(&.as_s?) || merged["surface"]?.try(&.as_s?)
+
+        # The pipeline already pruned the stale keys from the patch before
+        # validation (`prune_collection_view_patch`), so this validates the
+        # clean tree.
         errors = CollectionViewGate.errors(db, parent_id, submitted, surface)
         errors += collection_view_title_template_errors(db, parent_id, submitted)
         return nil if errors.empty?
@@ -729,9 +781,9 @@ module Facet
         span,
         merged : JSON::Any,
         projection : Mutation::Client::Projection?,
-        patch : JSON::Any?,
+        patch : JSON::Any,
       ) : Facet::ServiceError?
-        submitted = patch.try(&.as_h?).try(&.["template"]?)
+        submitted = patch.as_h?.try(&.["template"]?)
         return nil unless submitted
 
         parent_id = projection.try(&.meta.as_h?).try(&.["parent_id"]?).try(&.as_s?)

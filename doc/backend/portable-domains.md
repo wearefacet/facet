@@ -290,7 +290,7 @@ For each doctype in the bundle, the target's live DocumentViews are compared by 
 
 ### Collection-view reconciliation (merge branch)
 
-General `core.CollectionView` rows are matched by `content.name`. Bundled views not on the target are created; existing views with differing content are updated. **Target-only general views are never deleted** — general views are live-authored (mirrors the publish action: CollectionView rows are out of scope for the domain definition) and may carry user customisations the bundle does not know about. The operator must delete unwanted views explicitly.
+General `core.CollectionView` rows are matched by `content.name`. Bundled views not on the target are created; existing views with differing content are updated. **Target-only general views are never deleted** — general views are live-authored (they may carry user customisations the bundle does not know about). The operator must delete unwanted views explicitly. Overwrite publish never adds or deletes a general view either, but it prunes each one to the new doctype shape (a dropped field's column goes — see [`draft-domains.md`](draft-domains.md) → DocumentView reconciliation).
 
 ### Side effects
 

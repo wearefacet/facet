@@ -8,6 +8,7 @@
 	import ConfirmDialog from '$lib/components/primitives/surfaces/ConfirmDialog.svelte';
 	import * as m from '$lib/paraglide/messages';
 	import { createMockDriver } from '$lib/datasource/mock-seed.js';
+	import { collectionViewsCache } from '$lib/datasource/clientCache.js';
 	import { MockDataSource } from '$lib/datasource/MockDataSource.js';
 	import { parseDoctypeDef, type DoctypeDef } from '$lib/doctype/types.js';
 	import { resolveColumnLabel } from '$lib/doctype/columnLabel.js';
@@ -192,6 +193,30 @@
 	}
 
 	const deleteDriver = deleteTestDriverOf(createMockDriver());
+
+	// ── StaleColumn fixture (QB-2026-11-30-13) ──────────────────────────
+	//
+	// A saved view that still columns a field the doctype no longer carries —
+	// the shape a republished domain leaves behind when the prune has not run
+	// (or a view written against the old shape). The renderer must drop the
+	// dead column, not render it empty. A dedicated driver keeps the
+	// regression out of the shared `All Deals` fixture.
+	const staleColumnDriver = createMockDriver();
+	// Seed the stale view through the child collection (the same path the
+	// saved-views fetch reads), so the mock stores it under the parent. The
+	// list cache is keyed by parent id and shared across stories in this file,
+	// so drop it before the story reads the list.
+	staleColumnDriver
+		.domain('core')
+		.doctype('DocType')
+		.doc('crm.Deal')
+		.children('collection_view')
+		.create({
+			name: 'Stale',
+			surface: 'table',
+			config: { columns: [{ key: 'title', label: 'Deal' }, { key: 'telephone', label: 'Telephone' }] }
+		})
+		.then(() => collectionViewsCache.invalidate('crm.Deal'));
 </script>
 
 <script lang="ts">
@@ -246,6 +271,49 @@
 			>
 				<ListView
 					{driver}
+					doctype={dealDef}
+					parentDocId="crm.Deal"
+					pageSize={25}
+					viewerId="iam.Account.viewer"
+				/>
+			</div>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<!--
+	QB-2026-11-30-13: a saved view that columns a field the doctype no longer
+	carries. The dead column must not render (a stale view left by a republish
+	must not brick the surface). The fixture view carries `title` (live) and
+	`telephone` (dropped); only `Deal` renders.
+-->
+
+<Story
+	name="StaleColumnDropped"
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const canvas = within(canvasElement);
+		// The list cache is global and warm from the `Default` story — drop it and
+		// refetch so the stale view is listed.
+		collectionViewsCache.invalidate('crm.Deal');
+		await sleep(400);
+		await fireEvent.click(canvas.getByRole('tab', { name: 'Stale' }));
+		await sleep(120);
+		const labels = canvas
+			.getAllByRole('columnheader')
+			.map((h) => h.textContent?.trim() ?? '');
+		// The live column renders; the dead one is dropped, never rendered empty.
+		await expect(labels.some((l) => l.startsWith('Deal'))).toBe(true);
+		await expect(labels.some((l) => l.includes('Telephone'))).toBe(false);
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={adminManifest}>
+			<div
+				style="position: relative; width: 100%; height: 80vh; min-height: 500px; overflow: hidden; padding: 24px;"
+			>
+				<ListView
+					driver={staleColumnDriver}
 					doctype={dealDef}
 					parentDocId="crm.Deal"
 					pageSize={25}

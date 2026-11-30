@@ -15,22 +15,26 @@ require "../replication/validator_spec" # brings this spec's describe blocks
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
-# Re-registers the core.DocType definition for `core.Domain`. The global
-# TRUNCATE before each example wipes the seeded `core.DocType` projection,
-# so any spec that exercises `Document::Update.call` on `core.Domain` must
-# re-create the definition first.
-def seed_core_domain_doctype(db)
-  defn_path = File.join(__DIR__, "..", "..", "data", "seeds", "core.Domain", "definition.yml")
+# Re-registers a seed doctype definition (`core.Domain`, `core.CollectionView`,
+# …). The global TRUNCATE before each example wipes the seeded `core.DocType`
+# projections, so any spec that exercises `Document::Update.call` on such a
+# doctype must re-create the definition first.
+def seed_core_doctype(db, name)
+  defn_path = File.join(__DIR__, "..", "..", "data", "seeds", "core.#{name}", "definition.yml")
   yaml = YAML.parse(File.read(defn_path))
   json_any = Facet::Doctype::YamlHelper.to_json_any(yaml)
   defn = Facet::Doctype::DoctypeDefinition.from_json(json_any)
   Facet::Mutation::Client.create(
     db, "core", "DocType",
-    doc_id: "core.Domain",
+    doc_id: "core.#{name}",
     content: defn.to_json,
     actioner_id: "system",
   )
-  Facet::Doctype::DefinitionStore.invalidate("core.Domain")
+  Facet::Doctype::DefinitionStore.invalidate("core.#{name}")
+end
+
+def seed_core_domain_doctype(db)
+  seed_core_doctype(db, "Domain")
 end
 
 # Creates a draft domain via the Draft module and returns its name.
@@ -114,19 +118,26 @@ def fetch_document_views_by_kind(db, doctype_id)
   end.to_h
 end
 
-# Creates a `core.CollectionView` child of the qualified doctype id.
-# `owner_id` omitted → general (shared) view; set → personal view.
-def create_collection_view(db, doctype_id, owner_id = nil)
-  content = if owner_id
-              %({"name": "v-#{unique_suffix}", "surface": "table", "owner_id": "#{owner_id}"})
-            else
-              %({"name": "v-#{unique_suffix}", "surface": "table"})
-            end
+# Creates a `core.CollectionView` child of the qualified doctype id and
+# returns its projection id. `owner_id` omitted → general (shared) view; set
+# → personal view. `config` is the optional raw `config` JSON fragment.
+def create_collection_view(db, doctype_id, owner_id = nil, config = nil)
+  body = {"name" => JSON::Any.new("v-#{unique_suffix}"), "surface" => JSON::Any.new("table")}
+  body["owner_id"] = JSON::Any.new(owner_id) if owner_id
+  body["config"] = JSON.parse(config) if config
   Facet::Mutation::Client.create(
     db, "core", "CollectionView",
-    content: content,
+    content: JSON::Any.new(body).to_json,
     meta: %({"parent_id": "#{doctype_id}"}),
     actioner_id: "system:test",
+  )
+  # `Mutation::Client.create` returns the mutation ULID, not the document id —
+  # read the freshly created row back.
+  db.query_one(
+    "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'CollectionView' " \
+    "AND meta->>'parent_id' = $1 AND deleted_at IS NULL ORDER BY id DESC LIMIT 1",
+    doctype_id,
+    as: String,
   )
 end
 
@@ -1290,6 +1301,106 @@ module Facet::Domain
           live = Facet::Mutation::Client.fetch_projection(db, "core", "DocType", "orders.Machine")
           live.content["schema_version"].as_i.should eq(1)
           live.content["fields"]["brand"]["doctype"].as_s.should eq("orders.Brand")
+        end
+      end
+
+      it "prunes a live general CollectionView of the columns a republish dropped" do
+        with_db do |db|
+          # The reported scenario: the live domain's Widget carries a
+          # `telephone` field and a general table view columns it. The draft
+          # drops `telephone` for `mobile` / `company` (a structural change:
+          # version bump + migration). After the overwrite publish, the live
+          # view must no longer name `telephone` and must save cleanly.
+          draft = seed_live_and_draft(
+            db,
+            live_fields: %({"name": {"type": "string"}, "telephone": {"type": "string"}}),
+            draft_fields: %({"name": {"type": "string"}, "mobile": {"type": "string"}, "company": {"type": "string"}}),
+            draft_version: 2,
+            draft_migrations: %({"1": "migrate_from_1"}),
+            draft_script: "local export = {}; function export.migrate_from_1(ctx) end; return export",
+          )
+
+          view_id = create_collection_view(
+            db, "orders.Widget",
+            config: %({"columns": [{"key": "name"}, {"key": "telephone"}]}),
+          )
+
+          result = Facet::Database.with_transaction do |txn|
+            Publish.call(txn, draft, "orders", actioner_id: "user-1", overwrite: true)
+          end
+          result.should be_a(Publish::Result)
+
+          content = Facet::Mutation::Client.fetch_content(db, "core", "CollectionView", view_id)
+          keys = content["config"]["columns"].as_a.map(&.["key"].as_s)
+          keys.should_not contain("telephone")
+          keys.should eq(["name"])
+
+          # The view saves cleanly after the republish: adding a new column
+          # re-validates the whole config and no longer trips on a dead key.
+          seed_core_doctype(db, "CollectionView")
+          saved = Facet::Document::Update.call(
+            db, "core", "CollectionView", view_id,
+            %({"config": {"columns": [{"key": "name"}, {"key": "mobile"}, {"key": "company"}]}}),
+            Facet::RBAC::AuthContext.system,
+          )
+          case saved
+          when Facet::Document::Update::Result
+            saved.projection.content["config"]["columns"].as_a.map(&.["key"].as_s).should eq(["name", "mobile", "company"])
+          else
+            fail "expected the view save to succeed: #{saved}"
+          end
+        end
+      end
+
+      it "clears a live general CollectionView config whose every column was dropped" do
+        with_db do |db|
+          draft = seed_live_and_draft(
+            db,
+            live_fields: %({"telephone": {"type": "string"}}),
+            draft_fields: %({"name": {"type": "string"}}),
+            draft_version: 2,
+            draft_migrations: %({"1": "migrate_from_1"}),
+            draft_script: "local export = {}; function export.migrate_from_1(ctx) end; return export",
+          )
+
+          view_id = create_collection_view(
+            db, "orders.Widget",
+            config: %({"columns": [{"key": "telephone"}]}),
+          )
+
+          Facet::Database.with_transaction do |txn|
+            Publish.call(txn, draft, "orders", actioner_id: "user-1", overwrite: true)
+          end.should be_a(Publish::Result)
+
+          # An empty column list would render an empty table — the key is
+          # cleared so the renderer's fallback lists the doctype's fields.
+          content = Facet::Mutation::Client.fetch_content(db, "core", "CollectionView", view_id)
+          content["config"]["columns"]?.should be_nil
+        end
+      end
+
+      it "leaves a personal CollectionView untouched on overwrite publish" do
+        with_db do |db|
+          draft = seed_live_and_draft(
+            db,
+            live_fields: %({"name": {"type": "string"}, "telephone": {"type": "string"}}),
+            draft_fields: %({"name": {"type": "string"}}),
+            draft_version: 2,
+            draft_migrations: %({"1": "migrate_from_1"}),
+            draft_script: "local export = {}; function export.migrate_from_1(ctx) end; return export",
+          )
+
+          view_id = create_collection_view(
+            db, "orders.Widget", owner_id: "acc_alice",
+            config: %({"columns": [{"key": "telephone"}]}),
+          )
+
+          Facet::Database.with_transaction do |txn|
+            Publish.call(txn, draft, "orders", actioner_id: "user-1", overwrite: true)
+          end.should be_a(Publish::Result)
+
+          content = Facet::Mutation::Client.fetch_content(db, "core", "CollectionView", view_id)
+          content["config"]["columns"].as_a.map(&.["key"].as_s).should eq(["telephone"])
         end
       end
 

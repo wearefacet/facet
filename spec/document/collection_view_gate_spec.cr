@@ -18,7 +18,9 @@ require "json"
 #   - kanban custom mode without lanes → 422 `config.kanban.lanes`
 #   - calendar with a discriminator that is not a date field → 422
 #   - calendar with a discriminator that serves `gte` + `lte` → saved
-#   - table with an unknown column key → 422
+#   - table with an unknown column key → the stale key is dropped on save
+#     (a field the parent doctype no longer declares is stale, not invalid)
+#   - a stale grid sort entry is dropped on save
 #   - the `parent_id` system column and the reserved `parent_id__eq`
 #     filter validate on an owned-child doctype only
 #   - grid: columns, Σ aggregates, editability, frozen bounds, filters, sort
@@ -209,10 +211,25 @@ describe "CollectionView config write gate" do
     cv_gate_created_id(cv_gate_create(parent_id, "calendar", config)).should_not be_empty
   end
 
-  it "rejects a table column key absent from the parent doctype" do
+  it "drops a stale table column key absent from the parent doctype" do
     parent_id = cv_gate_parent_doctype("CvGateTableBad", cv_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "ghost"}]}))
-    cv_gate_expect_422(cv_gate_create(parent_id, "table", config), "config.columns.1.key")
+    # A key the parent doctype no longer declares is stale, not invalid: the
+    # save drops it instead of trapping the caller on a `422`.
+    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "table", config))
+    content = with_db { |db| Facet::Mutation::Client.fetch_content(db, "core", "CollectionView", doc_id) }
+    keys = content["config"]["columns"].as_a.map(&.["key"].as_s)
+    keys.should eq(["name"])
+  end
+
+  it "drops a stale table config down to the fallback when every column is stale" do
+    parent_id = cv_gate_parent_doctype("CvGateTableAllStale", cv_fields)
+    config = JSON.parse(%({"columns": [{"key": "ghost"}]}))
+    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "table", config))
+    content = with_db { |db| Facet::Mutation::Client.fetch_content(db, "core", "CollectionView", doc_id) }
+    # An empty column list is refused — the key is dropped so the renderer's
+    # fallback lists the doctype's fields.
+    content["config"]["columns"]?.should be_nil
   end
 
   it "rejects a table view with no columns" do
@@ -233,10 +250,14 @@ describe "CollectionView config write gate" do
     cv_gate_created_id(cv_gate_create(parent_id, "table", config)).should_not be_empty
   end
 
-  it "rejects the parent_id column on an aggregate-root doctype" do
+  it "drops the parent_id column on an aggregate-root doctype" do
     parent_id = cv_gate_parent_doctype("CvGateRootCol", cv_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "parent_id"}]}))
-    cv_gate_expect_422(cv_gate_create(parent_id, "table", config), "config.columns.1.key")
+    # A root's rows never carry `parent_id` — the stale column is dropped.
+    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "table", config))
+    content = with_db { |db| Facet::Mutation::Client.fetch_content(db, "core", "CollectionView", doc_id) }
+    keys = content["config"]["columns"].as_a.map(&.["key"].as_s)
+    keys.should eq(["name"])
   end
 
   it "validates the submitted config on an update" do
@@ -271,10 +292,13 @@ describe "CollectionView config write gate" do
     cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
   end
 
-  it "rejects a grid column key absent from the parent doctype" do
+  it "drops a stale grid column key absent from the parent doctype" do
     parent_id = cv_gate_parent_doctype("CvGateGridCol", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "ghost"}]}))
-    cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.columns.1.key")
+    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "grid", config))
+    content = with_db { |db| Facet::Mutation::Client.fetch_content(db, "core", "CollectionView", doc_id) }
+    keys = content["config"]["columns"].as_a.map(&.["key"].as_s)
+    keys.should eq(["name"])
   end
 
   it "rejects a grid view with no columns" do
@@ -365,10 +389,14 @@ describe "CollectionView config write gate" do
     cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.grid.filters.parent_id__eq")
   end
 
-  it "rejects an unknown grid sort field" do
+  it "drops an unknown grid sort field" do
     parent_id = cv_gate_parent_doctype("CvGateGridSort", cv_grid_fields)
-    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"sort": ["-ghost"]}}))
-    cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.grid.sort.0")
+    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"sort": ["-ghost", "-name"]}}))
+    # The stale sort entry is dropped, the sortable one is kept.
+    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "grid", config))
+    content = with_db { |db| Facet::Mutation::Client.fetch_content(db, "core", "CollectionView", doc_id) }
+    sort = content["config"]["grid"]["sort"].as_a.map(&.as_s)
+    sort.should eq(["-name"])
   end
 
   it "rejects an unsortable grid sort field" do

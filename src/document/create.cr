@@ -416,6 +416,12 @@ module Facet
         # Normalize canonical formats (e.g. \r\n → \n in longtext)
         document = Document::Normalize.call(document, definition)
 
+        # Drop the stale references from a `core.CollectionView` config — a
+        # key the parent doctype does not declare is stale, not invalid, so a
+        # create drops it instead of answering `422 unknown_field` (see
+        # `CollectionViewGate.prune`).
+        document = prune_collection_view_document(db, definition, document, parent_id)
+
         # The read-only gate already ran on the raw caller body above. The
         # materialized defaults are in the document now; the gate must not
         # re-run (B-349).
@@ -472,6 +478,31 @@ module Facet
         end
 
         document
+      end
+
+      # Prunes the stale references from a `core.CollectionView` document
+      # before it is validated. Returns the document unchanged when the
+      # doctype is not `core.CollectionView`, it carries no `config`, or the
+      # config has nothing stale.
+      private def self.prune_collection_view_document(
+        db : DB::Connection,
+        definition : Doctype::DoctypeDefinition,
+        document : JSON::Any,
+        parent_id : String?,
+      ) : JSON::Any
+        return document unless definition.domain == "core" && definition.doctype == "CollectionView"
+        doc_h = document.as_h?
+        return document unless doc_h
+        submitted = doc_h["config"]?
+        return document unless submitted
+
+        surface = doc_h["surface"]?.try(&.as_s?)
+        pruned = CollectionViewGate.prune(db, parent_id, submitted, surface)
+        return document unless pruned
+
+        next_doc = doc_h.dup
+        next_doc["config"] = pruned
+        JSON::Any.new(next_doc)
       end
 
       # The authoring-time validators that sit between structural

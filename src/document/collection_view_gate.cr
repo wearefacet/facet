@@ -35,6 +35,17 @@ module Facet
     # The field rules mirror the frontend pickers (`discriminatorFields`,
     # `groupableFields`), which read the derived operator set — the same set
     # `FieldDefinition#operators` exposes here.
+    #
+    # ## Stale keys
+    #
+    # A stored config outlives the fields it names: a republished doctype
+    # drops a field the view still columns, and the renderer then shows a
+    # dead column that no longer renders. Such a key is **stale**, not
+    # invalid. The write doors run `prune` over the submitted config before
+    # `validate`, so a save drops the stale entry instead of answering
+    # `422 unknown_field` and trapping the user in a view they cannot
+    # save. Only a key the caller adds while it is already unknown is
+    # refused.
     module CollectionViewGate
       # Calendar discriminator types — the range types fetch their window
       # with no field filter (native range), the others need `gte` + `lte`.
@@ -158,6 +169,50 @@ module Facet
         errors
       end
 
+      # Drops the stale references from a `core.CollectionView` config —
+      # every column whose key the parent doctype no longer declares, every
+      # `grid.sort` entry that names one, a calendar `discriminator` the
+      # definition cannot serve, and a kanban `group_by` it cannot group.
+      # Returns `nil` when the config carries nothing stale.
+      #
+      # A republished doctype drops fields a live view still names; the
+      # stale entry is not invalid, it is outdated. `prune` lets a save drop
+      # it instead of answering `422 unknown_field`, and lets publish
+      # converge the live views to the new shape.
+      def self.prune(
+        db : DB::Connection,
+        parent_id : String?,
+        config : JSON::Any,
+        surface : String?,
+      ) : JSON::Any?
+        return nil unless parent_id
+        return nil unless surface
+
+        case defn = Doctype::DefinitionStore.fetch!(db, parent_id)
+        when Doctype::DoctypeDefinition
+          prune(config, surface, defn)
+        else
+          nil
+        end
+      end
+
+      # The pure prune rule set: `config` against `surface` and the parent
+      # doctype definition. No database access — `prune` resolves the
+      # parent and delegates here. Returns `nil` when the config carries no
+      # stale reference (a value comparison, so a rebuilt-but-equal tree is
+      # not reported as stale).
+      def self.prune(
+        config : JSON::Any,
+        surface : String?,
+        parent_definition : Doctype::DoctypeDefinition,
+      ) : JSON::Any?
+        return nil unless surface
+        pruned = prune_config(config, surface, parent_definition)
+        return nil unless pruned
+        return nil if pruned == config
+        pruned
+      end
+
       private def self.validate_table(
         config : JSON::Any,
         defn : Doctype::DoctypeDefinition,
@@ -176,7 +231,7 @@ module Facet
         validate_columns(config, defn, errors, "grid")
 
         columns = config["columns"]?.try(&.as_a?)
-        return if columns.nil? # absent or empty — already reported
+        return if columns.nil? || columns.empty? # fallback / empty — nothing to walk
 
         columns.each_with_index do |column, index|
           validate_grid_column(column, defn, index, errors)
@@ -186,9 +241,15 @@ module Facet
         validate_grid_settings(grid, columns.size, defn, errors) if grid
       end
 
-      # The shared column walk: at least one column, and every `key` names a
-      # declared parent field or a system timestamp. Shared by the table and
-      # the grid — the grid keeps the table's columns on a surface switch.
+      # The shared column walk: every `key` names a declared parent field or
+      # a system timestamp. Shared by the table and the grid — the grid keeps
+      # the table's columns on a surface switch.
+      #
+      # A config with no `columns` at all passes here: the renderer's fallback
+      # lists the doctype's fields, and this is the state the stale-key prune
+      # leaves when every saved column named a dropped field
+      # (`CollectionViewGate.prune`). A present-but-empty array is refused —
+      # it renders an empty table.
       private def self.validate_columns(
         config : JSON::Any,
         defn : Doctype::DoctypeDefinition,
@@ -196,7 +257,8 @@ module Facet
         surface : String,
       ) : Nil
         columns = config["columns"]?.try(&.as_a?)
-        if columns.nil? || columns.empty?
+        return if columns.nil?
+        if columns.empty?
           errors << ValidationError.new(
             field: "config.columns",
             message: "a #{surface} view needs at least one column",
@@ -451,6 +513,143 @@ module Facet
           message: "field '#{col}' cannot sort the grid — its type has no sort expression",
           code: "unsortable_field",
         )
+      end
+
+      # ── Stale-key pruning ───────────────────────────────────────────────
+
+      # `surface` and its surface-specific rules — the create and update
+      # doors call this once over the submitted config before `validate`.
+      private def self.prune_config(
+        config : JSON::Any,
+        surface : String,
+        defn : Doctype::DoctypeDefinition,
+      ) : JSON::Any?
+        case surface
+        when "table", "grid"
+          prune_columns(config, defn)
+        when "calendar"
+          prune_calendar(config, defn)
+        when "kanban"
+          prune_kanban(config, defn)
+        else
+          nil
+        end
+      end
+
+      # Drops the column entries whose key the definition no longer carries.
+      # Returns `nil` when every key survives, and a config with no `columns`
+      # when the prune emptied it — the renderer's fallback then lists the
+      # doctype's fields. A config that already carries no `columns` is left
+      # alone (idempotent: `prune` runs twice on the create path).
+      private def self.prune_columns(
+        config : JSON::Any,
+        defn : Doctype::DoctypeDefinition,
+      ) : JSON::Any?
+        obj = config.as_h?
+        return nil unless obj
+
+        columns = obj["columns"]?.try(&.as_a?)
+        return nil unless columns
+
+        kept = columns.select { |column| column_key_known?(column, defn) }
+        changed = kept.size != columns.size
+
+        # A grid's sort entries name columns too — a dropped column must not
+        # keep a sort the list endpoint would refuse as `unknown_sort_field`.
+        sort = obj["grid"]?.try(&.as_h?).try(&.["sort"]?).try(&.as_a?)
+        kept_sort = sort.try { |entries| entries.select { |entry| sort_entry_known?(entry, defn) } }
+        sort_changed = sort && kept_sort && kept_sort.size != sort.size
+        changed = true if sort_changed
+
+        return nil unless changed
+
+        next_obj = obj.dup
+        if kept.empty?
+          # Empty columns are refused by the table rule — drop the key so
+          # the renderer's fallback lists the doctype's fields instead.
+          next_obj.delete("columns")
+        else
+          next_obj["columns"] = JSON::Any.new(kept)
+        end
+        if sort && kept_sort && sort_changed
+          grid = obj["grid"].as_h
+          next_grid = grid.dup
+          next_grid["sort"] = JSON::Any.new(kept_sort)
+          next_obj["grid"] = JSON::Any.new(next_grid)
+        end
+        # Return the config only when it actually changed — a rebuilt tree
+        # equal to the input is not stale.
+        next_any = JSON::Any.new(next_obj)
+        return nil if next_any == config
+        next_any
+      end
+
+      # A column survives when it carries no key (the required-field rule
+      # owns that case) or its key is still known.
+      private def self.column_key_known?(
+        column : JSON::Any,
+        defn : Doctype::DoctypeDefinition,
+      ) : Bool
+        key = column["key"]?.try(&.as_s?)
+        key.nil? || key.empty? || field_known?(defn, key)
+      end
+
+      # A `grid.sort` entry survives when it is not a string (the shape rule
+      # owns that case) or names a known field.
+      private def self.sort_entry_known?(
+        entry : JSON::Any,
+        defn : Doctype::DoctypeDefinition,
+      ) : Bool
+        key = entry.as_s?
+        return true unless key
+        col = key.starts_with?("-") ? key[1..] : key
+        col.empty? || field_known?(defn, col)
+      end
+
+      # Clears a calendar discriminator the definition no longer serves, so
+      # the view falls back to the renderer's default date field instead of
+      # a discriminator the calendar cannot plot.
+      private def self.prune_calendar(
+        config : JSON::Any,
+        defn : Doctype::DoctypeDefinition,
+      ) : JSON::Any?
+        obj = config.as_h?
+        return nil unless obj
+        calendar = obj["calendar"]?.try(&.as_h?)
+        return nil unless calendar
+        discriminator = calendar["discriminator"]?.try(&.as_s?)
+        return nil if discriminator.nil? || discriminator.empty?
+        return nil if serves_calendar_window?(defn, discriminator)
+
+        next_calendar = calendar.dup
+        next_calendar.delete("discriminator")
+        next_obj = obj.dup
+        next_obj["calendar"] = JSON::Any.new(next_calendar)
+        JSON::Any.new(next_obj)
+      end
+
+      # Clears a kanban `group_by` the definition no longer serves. The
+      # lane definition that hangs off it is left to `validate` — a stale
+      # group-by is what traps the save, and dropping it surfaces the
+      # required-field rule the editor already renders.
+      private def self.prune_kanban(
+        config : JSON::Any,
+        defn : Doctype::DoctypeDefinition,
+      ) : JSON::Any?
+        obj = config.as_h?
+        return nil unless obj
+        kanban = obj["kanban"]?.try(&.as_h?)
+        return nil unless kanban
+        return nil unless kanban["mode"]?.try(&.as_s?) == "values"
+        group_by = kanban["group_by"]?.try(&.as_s?)
+        return nil if group_by.nil? || group_by.empty?
+        return nil if groupable_field?(defn, group_by)
+
+        next_kanban = kanban.dup
+        next_kanban.delete("group_by")
+        next_obj = obj.dup
+        next_obj["kanban"] = JSON::Any.new(next_kanban)
+        JSON::Any.new(next_obj)
       end
 
       # True when `key` names a declared parent field, a system timestamp, or

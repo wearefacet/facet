@@ -35,6 +35,7 @@
 	import { confirm } from '$lib/confirm.svelte';
 	import { getPinnedCollectionViews, togglePinnedCollectionView } from '$lib/settings.svelte.js';
 	import { collectionViewDeepLinkSlugs } from '$lib/collectionView/slug.js';
+	import { dropUnknownFilter } from '$lib/collectionView/config.js';
 	import {
 		loadViewState,
 		updateViewState,
@@ -349,6 +350,22 @@
 	}
 
 	/**
+	 * True when the backend listing accepts the column key: a declared doctype
+	 * field, a system timestamp / actor column, or the system `parent_id` column
+	 * on an owned child. A key no longer in the schema (a republished doctype
+	 * dropped it) is stale — the saved column is dropped rather than rendered
+	 * empty. Mirrors the backend `CollectionViewGate.field_known?` rule.
+	 */
+	function columnKeyKnown(key: string): boolean {
+		if (key === 'parent_id') return Boolean(doctype.member_of);
+		return (
+			doctype.fields.some((f) => f.key === key) ||
+			SYSTEM_TIMESTAMP_FIELD_DEFS.some((f) => f.key === key) ||
+			SYSTEM_ACTOR_FIELD_DEFS.some((f) => f.key === key)
+		);
+	}
+
+	/**
 	 * True when the backend list sort accepts the column key: a doctype
 	 * field of a sortable type, or the system timestamp columns a saved
 	 * view's config may carry. Unknown keys (removed fields) never sort —
@@ -367,9 +384,14 @@
 	 * A saved column may carry no `label` — a view written by REST, an agent, or
 	 * an import stores the key alone, while the editor resolves `key → title`
 	 * before saving. `resolveColumnLabel` applies one rule at render time so both
-	 * doors show the same header: `label ?? field.title ?? humanize(key)`. */
+	 * doors show the same header: `label ?? field.title ?? humanize(key)`.
+	 *
+	 * A saved column whose key is no longer a field (a republished doctype
+	 * dropped it) is stale — it is dropped so a dead column never renders. When
+	 * every saved column is stale, the listing falls back to the doctype's
+	 * fields instead of an empty table. */
 	const columns = $derived.by<Column<Record<string, unknown>>[]>(() => {
-		const cfg = activeView?.config?.columns;
+		const cfg = activeView?.config?.columns?.filter((c) => columnKeyKnown(c.key));
 		const cols: Column<Record<string, unknown>>[] =
 			cfg && cfg.length > 0
 				? cfg.map((c) => ({
@@ -499,9 +521,14 @@
 	 * persisted toolbar map, then the page's URL filters (a shared deep link
 	 * is explicit intent). The `{#key}` wrapper remounts the surface per
 	 * view, so the seed lands once per activation.
+	 *
+	 * A stored filter whose field the doctype no longer carries (a
+	 * republished doctype dropped it) is dropped by `dropUnknownFilter` —
+	 * the backend answers `422` for an unknown filter key, which would
+	 * brick the surface.
 	 */
 	const gridFilters = $derived.by(() => {
-		const base = activeView?.config?.grid?.filters ?? {};
+		const base = dropUnknownFilter(activeView?.config?.grid?.filters ?? {}, doctype.fields);
 		const id = activeItem?.id;
 		const stored =
 			id !== undefined
@@ -523,13 +550,26 @@
 		updateViewState(viewStateStorageKey(parentDocId, id, 'live'), { sort: null, filters: next });
 	}
 
+	/**
+	 * The grid's frozen-column count, clamped to the columns actually shown.
+	 * A stored `frozen` wider than the live columns (a republished doctype
+	 * dropped some) would pin columns that no longer exist — clamp it.
+	 */
+	const gridFrozen = $derived.by(() => {
+		const frozen = activeView?.config?.grid?.frozen ?? 0;
+		return Math.max(0, Math.min(frozen, gridColumns.length));
+	});
+
 	/** Per-view runtime sort overrides — view id → the last header click. */
 	let gridSorts = $state(new Map<string, SortState>());
 
 	const gridSort = $derived.by<SortState>(() => {
 		const override = activeItem ? gridSorts.get(activeItem.id) : undefined;
 		if (override) return override;
-		const first = activeView?.config?.grid?.sort?.[0];
+		const first = activeView?.config?.grid?.sort?.find((entry) => {
+			const key = entry.startsWith('-') ? entry.slice(1) : entry;
+			return isSortableColumnKey(key);
+		});
 		if (!first) return { key: 'updated_at', desc: true };
 		return { key: first.startsWith('-') ? first.slice(1) : first, desc: first.startsWith('-') };
 	});
@@ -858,7 +898,7 @@
 						onFilterChange={handleGridFilterChange}
 						sort={gridSort}
 						onSort={handleGridSort}
-						frozen={activeView.config?.grid?.frozen ?? 0}
+						frozen={gridFrozen}
 						{rowKey}
 						{pageSize}
 						allowCreate={activeView.config?.grid?.allow_create === true}

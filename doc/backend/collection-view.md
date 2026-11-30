@@ -76,6 +76,23 @@ stored object instead of merging into it (see [mutation.md](mutation.md) →
 Write-time coalescing and the `Document::Update` replace-on-write set), so the
 gate validates the submitted config, never a merge product.
 
+### Stale keys
+
+A stored config outlives the fields it names: a republished doctype drops a
+field the view still columns. Such a key is **stale**, not invalid. Before the
+gate runs, both write doors prune the submitted config
+(`CollectionViewGate.prune`): a `config.columns[].key` the parent doctype no
+longer declares is dropped (and, for a grid, so is a `config.grid.sort` entry
+naming one); a calendar `discriminator` or a kanban `group_by` the definition
+can no longer serve is cleared. When every saved column was stale,
+`config.columns` is cleared, so the renderer's fallback lists the new fields
+(an explicit empty array is still refused). A save therefore drops a dead
+reference instead of answering `422 unknown_field`, and the client renderer
+(`ListView.svelte`) drops a dead column from `config.columns` at render time so
+the view never shows it. Overwrite publish runs the same prune over every
+**general** view of the republished doctype — see
+[draft-domains.md](draft-domains.md) → DocumentView reconciliation.
+
 ## Title template validation
 
 On every create, and on an update whose patch touches `config`, the calendar
