@@ -30,10 +30,12 @@
 	} = $props();
 
 	const content = $derived(getDocContent(document));
-	// Eagerly initialise so values[field] is never undefined at render time.
-	// svelte-ignore state_referenced_locally — intentional initial seeding:
-	// the form owner (DocumentForm) seeds its bag once from the loaded
-	// document; later content updates must not clobber user edits.
+
+	// Seed the bag once from the loaded document: ColorInput binds `value`, so
+	// the entry must be a string when the field mounts (an `undefined` entry
+	// would show the bindable fallback). Later content updates must not clobber
+	// user edits.
+	// svelte-ignore state_referenced_locally — intentional initial seeding.
 	if (values && values[template.field] === undefined) {
 		values[template.field] = content[template.field] ?? '';
 	}
@@ -46,6 +48,8 @@
 
 <div class="dvt-input-color" {...rest}>
 	{#if values}
+		<!-- Two-way binding, not `value` + `onchange`: the field must publish the
+		     committed hex back into the form bag, or Save sends the old value. -->
 		<ColorInput
 			label={template.label}
 			placeholder={template.placeholder}

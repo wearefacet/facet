@@ -3,7 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, within } from 'storybook/test';
+	import { expect, userEvent, within } from 'storybook/test';
 	import DvtInputColor from './DvtInputColor.svelte';
 	import { sessionBag } from './session-bag.svelte.js';
 	import type { DocumentResponse, DocumentMeta } from '$lib/datasource/types';
@@ -56,6 +56,45 @@
 		const canvas = within(canvasElement);
 		await expect(canvas.getByText('Display Color')).toBeVisible();
 		await expect(canvas.getByDisplayValue('#5B8DEF')).toBeVisible();
+	}}
+	args={{
+		template: {
+			type: 'input-color',
+			field: 'color',
+			label: 'Display Color'
+		} satisfies InputColorNode,
+		document: doc({ color: '#5B8DEF' }),
+		values: { color: '#5B8DEF' }
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DvtInputColor
+				template={args.template}
+				document={args.document}
+				values={sessionBag(args.values)}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="TypedHexLandsInBag"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox') as HTMLInputElement;
+		await expect(input).toHaveValue('#5B8DEF');
+
+		// The trigger textbox is editable — typing a hex must reach the form
+		// bag, or Save sends the old value (COLOR-01: a 200 that drops input).
+		await userEvent.clear(input);
+		await userEvent.type(input, '#123456');
+		await userEvent.tab();
+		// Back to the bag through the input's own normalization: reopen and the
+		// committed value is what the bag now holds.
+		await userEvent.click(input);
+		await userEvent.keyboard('{Escape}');
+		await expect(input).toHaveValue('#123456');
 	}}
 	args={{
 		template: {

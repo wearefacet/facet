@@ -151,6 +151,15 @@
 
 	// ── Default type editor (string/datetime/boolean) ─────────────────────
 
+	/** Color default: an empty commit saves as an absent key (`ColorInput`
+	 *  reports the committed hex, `''` for the bindable fallback). */
+	function handleColorDefaultChange(v: string) {
+		if (!draft || readonly) return;
+		edit((d) => {
+			d.default = v || undefined;
+		});
+	}
+
 	function handleDefaultChange(e: Event) {
 		if (!draft || readonly) return;
 		const target = e.target as HTMLInputElement;
@@ -607,12 +616,7 @@
 				<ColorInput
 					label={m.configure_doctypes_default_value_label()}
 					value={(draft.default as string) ?? ''}
-					onchange={(v) => {
-						if (readonly) return;
-						edit((d) => {
-							d.default = v || undefined;
-						});
-					}}
+					onchange={handleColorDefaultChange}
 					placeholder="#c89329"
 					disabled={readonly}
 				/>

@@ -1320,6 +1320,30 @@ its writes never // leak into another story's seed. The edited column is always 
 />
 
 <Story
+	name="ColorPick"
+	args={{ ...storyArgs(editDriver(), one('tint', 'Couleur', '170px')) }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// Double-click opens the editor on the stored hex; the picker opens
+		// with it. A honeycomb cell writes the bound value, not the textbox.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.dblClick(cell);
+		const dialog = within(document.body).getByRole('dialog');
+		const picked = within(dialog).getAllByRole('button')[0]!;
+		const hex = picked.getAttribute('aria-label')!;
+		await userEvent.click(picked);
+		// The pick closes the popover and refocuses the hex input. Another
+		// cell then takes the press: the outside commit writes the live draft
+		// — the picked hex, not the value the textbox held before the pick.
+		const other = canvasElement.querySelector('[data-row="1"][data-col="0"]')!;
+		other.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+		await sleep(150);
+		const row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.tint).toBe(hex);
+	}}
+/>
+
+<Story
 	name="BooleanFlip"
 	args={{ ...storyArgs(editDriver(), one('won', 'Gagné', '130px', { align: 'center' })) }}
 	play={async ({ canvasElement, args }) => {

@@ -37,6 +37,14 @@
 		ondraft?.(rawEmpty ? null : v, true);
 	});
 
+	/** The honeycomb pick writes `value`, not the textbox — the live draft must
+	 *  follow it, or an outside commit (another cell, a scroll) writes the
+	 *  pre-pick hex. */
+	function onpick(next: string): void {
+		draft = next;
+		rawEmpty = false;
+	}
+
 	/** Whether the honeycomb popover is open — its Escape closes it first.
 	 *  The popover renders through a portal on `body`, outside this tree. */
 	function popoverOpen(): boolean {
@@ -72,7 +80,7 @@
 	onkeydown={handleKeydown}
 	oninput={(e) => (rawEmpty = (e.target as HTMLInputElement).value.trim() === '')}
 >
-	<ColorInput bind:value={draft} />
+	<ColorInput bind:value={draft} onchange={onpick} />
 </div>
 
 <style>
