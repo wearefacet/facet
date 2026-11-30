@@ -2,6 +2,52 @@
 
 Notable changes to Facet. The project is pre-1.0: a release can contain breaking changes.
 
+## 0.2.5 — beta (2026-11-30)
+
+The 2026-11-30 QA sweep, plus the follow-up fixes it turned up. Mentions notify from every longtext field, every listing carries a bulk-action bar, projection rows name the account that created and last wrote them, and a replication backfill repairs a lost event. The WebSocket stays alive through an idle proxy and no longer raises a false refresh chip.
+
+**Deployment notes**
+
+- **Migration `0012_projection_audit_actors.sql` adds two columns to `projections`.** `created_by` and `last_updated_by` are nullable `text` columns that mirror `mutations.actioner_id`; the migration backfills them from the mutation log, indexes them, and redefines the projection triggers so every write stamps them. `NULL` means system (a seed, a machine principal, or a row whose history was compacted). The `-- DOWN` section restores the `0001` trigger bodies before it drops the columns. Run `facet migrate` as usual.
+- **Mentions now notify from every longtext field, not only comments.** The account-mention scan moved from the `core.Comment` Lua hook into the write pipeline (`Document::Mention`). A doctype with a longtext field now sends notifications on create and update through the UI, the REST API, the agent tools, and automation alike. The `core.Comment` hook keeps only the author and thread rules.
+- **The `created_by` / `last_updated_by` list filters accept `eq`, `ne`, `match`, and `in`, and the two names are reserved in doctype validation.** A custom doctype that declares a field named `created_by` or `last_updated_by` must rename it before it can be saved again.
+- No environment-variable or config change.
+
+### Documents
+
+- **Every longtext mention notifies.** A mention is an `urn:facet:iam.Account.<id>` URN, in link or bare form, inside any longtext field. A create notifies every mention; an update notifies net-new ids only, diffed per field on a real text change. The actor is skipped (a self-mention never notifies) and system contexts (seeding, sweeps, imports) stay silent. The recipient must be able to read the document: on an update the row is live, so the read gate runs before the enqueue; on a create the pending entry is marked and the queue drain runs the same gate once the row is visible. Every label lookup and enqueue degrades without failing the write.
+- **Projection rows carry their creator and last writer.** `created_by` names the actor of the first `create` mutation of the current lifecycle; `last_updated_by` names the actor of the most recent mutation. A list can filter and sort on both, and the response `meta` carries both ids (REST and agent tools). Write-time coalescing advances `last_updated_by`. The frontend folds both onto the row as a read-only `iam.Account` reference, appends **Created By** / **Last Updated By** to every default listing, and shows a resolved actor line in the peek drawer.
+
+### Replication
+
+- **A backfill job repairs a lost event.** Replication is event-driven and at-most-once, so a source mutation whose event is lost leaves consumer replica fields stale until the source is touched again. `POST /Api/core/DocType/:id/backfill` re-pulls every replicate field of every live document of one consumer doctype and writes one partial-patch update per stale row with a replication cause; an in-sync row writes nothing. It answers `422` when the doctype declares no replicate field. `maintenance_status` now reports `replicated_fields`, and the maintenance page gains a **Backfill replicas** action, disarmed at zero. The pass repairs existing consumer rows and never creates one.
+
+### Workspace UI
+
+- **Bulk actions on the listing surfaces.** The table and the grid wire their checkbox selection into one shared bulk bar: Delete plus one button per doctype action the caller may run. An action joins only when every required argument has a renderer and it carries no `states` gate, since one argument bag is collected for every row. The writes are a sequential frontend queue — one document mutation per row, each its own transaction; a per-row failure stays selected and the toast reports the split. The selection clears when the visible set changes identity (a page, a sort, a filter, a tab switch), so a hidden selection never rides into a destructive write. Trash mode and the bootstrap domains offer no bulk write.
+- **The document form makes unsaved edits loud.** The form saves only on an explicit save. A dirty form shows an **Unsaved changes** marker on the header and a hint line, guards Back/Cancel and every in-app navigation with the shared `unsavedEdits` gate, and keeps the `beforeunload` guard for a tab close or reload.
+- **A color typed into the color field reaches the form.** `DvtInputColor` now binds its value back into the form state, so a hex typed into the textbox is saved instead of silently sending the old value. A honeycomb pick writes the picked hex, not the pre-pick draft.
+- **The grid's file cell shows the filename.** The grid forwards `fetchArtifact` to its field renderer, so a file column shows the dense file cell like the table instead of the bare artifact ULID.
+- **Sidebar links follow the doctype id.** A doctype link is built from the qualified id, not the display label, so a multi-word label (`Field Lab`) no longer produces a `/shop/Field%20Lab` 404.
+- **Open a domain in a new tab.** The sidebar domain selector is a native disclosure of anchors, so Ctrl/Cmd-click and middle-click open a domain in a new tab. A plain click still navigates through the app, and the collapsed rail opens the list as a floating panel.
+- **A republished domain no longer traps stale view columns.** Publish overwrite prunes every general `CollectionView` of a republished doctype to the new definition (dead columns, grid sort entries, calendar discriminator, kanban group-by); personal views are untouched. A save drops a stale key before validation instead of answering `422 unknown_field`, and the list view drops a dead column at render time.
+- **The app settings edit redirect domains plus one callback path.** The app settings and the setup wizard no longer ask for full redirect URIs: they edit a list of redirect domains and one shared callback path (default `/oauth/callback`), and the save composes one `redirect_uris` entry per domain. The read-only credentials panel still shows the full stored URLs.
+
+### Fixed
+
+- **The WebSocket stays alive through an idle proxy.** The client sends a `ping` every 25 seconds while the socket is open, so a background tab or a proxy idle cut no longer drops the socket; the server accepts the frame silently. A reconnect after a drop shorter than 5 seconds fires no reconnect listener, and the grid resyncs page 1 in place on a real reconnect. The Refresh chip now means new rows only (`staleCount > 0`) instead of a spurious reconnect.
+- **The OAuth consent page submits before hydration.** The consent page rebuilt its authorize POST from `page.url.searchParams`, which is empty before hydration completes, so a click in that window posted an authorize request with no query and the backend answered `invalid_request: Missing 'client_id'`. The load now returns the authorize query it fetched the consent payload with, and the page builds its POST, its displayed `redirect_uri`, and its retry navigation from that value. `ConsentScreen` additionally refuses to submit without a consent or MCP payload.
+- **The assistant composer keeps its draft.** The composer text is persisted per conversation in `sessionStorage` and restored on mount, so a close/reopen no longer discards a typed-but-unsent prompt.
+- **A long URL is readable.** `StringListEditor` chips carry a `title` with the full value and an opt-in copyable mode (click copies, with a short confirmation); the redirect-URI and allowed-origin editors use it. The read-only credentials pills gain a `title` and wrap instead of clipping.
+- **Publish lands on the live domain.** `publishDraft` waits out the WebSocket burst, runs `invalidateAll` so the root layout rebuilds the nav model, then navigates to the live domain; A rejected invalidation falls back to `/Builder`.
+- **The delete confirmation keeps its code visible.** `DangerZone` and `DeleteDomainDialog` render the code to retype in a persistent copyable block and check a human name — the domain's `core.Domain.name` and the doctype name — never the generated or draft-prefixed id.
+
+### Documentation
+
+- `doc/ops/release.md` adds the project release checklist: every file that carries the project version, and where a version must not go. The README badge, the `AGENTS.md` release note, and the docker `FACET_VERSION` examples are aligned to `0.2.4`.
+- The generated filter-operator reference pages (EN and FR) document the actor-column filters.
+- The frontend workflow doc names `DvtInputColor` as the `bind:value` exception.
+
 ## 0.2.4 — beta (2026-11-30)
 
 The 2026-11-24 QA sweep: sixteen confirmed findings closed, plus the follow-up fixes the review and a full end-to-end run against a real stack turned up.
