@@ -10,6 +10,7 @@
 	import { setPermissions } from '$lib/permissions.svelte';
 	import { parseDoctypeDef, type DoctypeDef } from '$lib/doctype/types.js';
 	import type { GridColumn } from '$lib/grid/types.js';
+	import type { ArtifactGrant } from '$lib/artifacts.js';
 	import type { DataSource } from '$lib/datasource/interface.js';
 	import { wallToUtcIso, type Wall } from '$lib/zonedTime.js';
 	import { displayTimezone } from '$lib/settings.svelte';
@@ -505,6 +506,39 @@
 	/** Wait long enough for the page fetch to settle. */
 	const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+	/**
+	 * The file-cell story's fixture — a `GridDoc` doctype carrying a `file`
+	 * field. The story passes a synthetic `fetchArtifact` so the dense
+	 * `FileCell` resolves the filename without a network call.
+	 */
+	const FILE_ARTIFACT_ID = '06H2QPNSDGX7PGWN6WGTDYXABM';
+
+	function syntheticArtifactFetch(id: string): Promise<ArtifactGrant> {
+		return Promise.resolve({ id, filename: 'logo.png', url: '/A/x' });
+	}
+
+	function makeFileDriver(): {
+		driver: MockDataDriver;
+		ds: DataSource<Record<string, unknown>>;
+	} {
+		const d = new MockDataDriver();
+		d.registerDoctype('crm', 'GridDoc', {
+			doctype: 'GridDoc',
+			domain: 'crm',
+			fields: {
+				name: { key: 'name', type: 'string', title: 'Nom', required: true },
+				f_file: { key: 'f_file', type: 'file', title: 'Pièce jointe' }
+			},
+			children: [],
+			actions: []
+		});
+		void d
+			.domain('crm')
+			.doctype('GridDoc', [{ id: 'crm.GridDoc.1', name: 'Spécimen A', f_file: FILE_ARTIFACT_ID }]);
+		const ds = d.domain('crm').doctype('GridDoc') as unknown as DataSource<Record<string, unknown>>;
+		return { driver: d, ds };
+	}
+
 	/** A body row's gutter cell — the row's commit-status indicator. */
 	function gutterOf(canvasElement: HTMLElement, r: number): HTMLElement {
 		const rows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)');
@@ -871,6 +905,32 @@
 		expect(weighted.querySelector('.head-sort')).toBeNull();
 		await userEvent.click(weighted);
 		expect(args.onSort).toHaveBeenCalledTimes(1);
+	}}
+/>
+
+<Story
+	name="FileCellResolvesFilename"
+	args={(() => {
+		const bundle = makeFileDriver();
+		return {
+			columns: [
+				{ key: 'name', label: 'Nom', width: '240px' },
+				{ key: 'f_file', label: 'Pièce jointe', width: '240px' }
+			] as GridColumn[],
+			datasource: bundle.ds,
+			doctype: parseDoctypeDef(bundle.driver.getDoctypeDefinition('crm.GridDoc')!),
+			driver: bundle.driver,
+			rowKey: (item: unknown) => String((item as Record<string, unknown>).id),
+			onRowClick: fn(),
+			fetchArtifact: syntheticArtifactFetch
+		};
+	})()}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="1"]')!;
+		// The grid renders the filename, never the bare artifact id.
+		await waitFor(() => expect(cell.textContent).toContain('logo.png'));
+		expect(cell.textContent).not.toContain(FILE_ARTIFACT_ID);
 	}}
 />
 

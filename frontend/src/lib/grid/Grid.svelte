@@ -63,6 +63,7 @@
 		type WsDocumentEvent
 	} from '$lib/websocket.svelte.js';
 	import { createSelection, type CellRange } from './selection.svelte.js';
+	import { resolveArtifact } from '$lib/artifacts.js';
 	import { cellCopyText, parseTSV, serializeTSV } from './clipboard.js';
 	import { createWriteQueue } from './writeQueue.js';
 	import { valueEquals, coercePaste } from './coerce.js';
@@ -106,7 +107,8 @@
 		selectedActions = undefined,
 		allowCreate = false,
 		live = true,
-		persistKey = null
+		persistKey = null,
+		fetchArtifact
 	}: GridProps<T> = $props();
 
 	// ── The rendered column set ──────────────────────────────────────
@@ -2184,6 +2186,7 @@
 									{value}
 									fieldType={newFieldFor(col)?.type ?? null}
 									fieldDef={newFieldFor(col)}
+									fetchArtifact={fetchArtifact ?? resolveArtifact}
 								>
 									{#snippet referenceCell(ref, fd)}
 										<Capsule
@@ -2429,7 +2432,13 @@
 	{@const value = (item as Record<string, unknown>)[col.key]}
 	{@const field = fieldFor(col)}
 	{@const writable = cellWritable(item, col)}
-	<FieldValue {value} fieldType={field?.type ?? null} fieldDef={field} detectIsoDates>
+	<FieldValue
+		{value}
+		fieldType={field?.type ?? null}
+		fieldDef={field}
+		detectIsoDates
+		fetchArtifact={fetchArtifact ?? resolveArtifact}
+	>
 		{#snippet referenceCell(ref, fd)}
 			<Capsule
 				{driver}
