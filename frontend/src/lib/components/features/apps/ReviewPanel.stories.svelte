@@ -118,7 +118,7 @@
 		// redirect rows — both types sign in through a browser.
 		await expect(canvas.getByText('Service role')).toBeVisible();
 		await expect(canvas.getByText('Allowed origins')).toBeVisible();
-		await expect(canvas.getByText('Redirect URIs')).toBeVisible();
+		await expect(canvas.getByText('Redirect domains')).toBeVisible();
 	}}
 	args={{
 		app: readyApp({

@@ -194,9 +194,9 @@
 		const canvas = within(canvasElement);
 		await expect(canvas.getByLabelText('Display name')).toBeVisible();
 		// Both client types edit the web fields here: a confidential app also
-		// signs in through a browser, so it carries origins and redirect URIs.
+		// signs in through a browser, so it carries origins and redirect domains.
 		await expect(canvas.getByText('Allowed origins')).toBeVisible();
-		await expect(canvas.getByText('Redirect URIs')).toBeVisible();
+		await expect(canvas.getByText('Redirect domains')).toBeVisible();
 	}}
 	args={{
 		app: { meta: { id: 'app.01TEST' }, data: draft({ client_type: 'confidential' }) },

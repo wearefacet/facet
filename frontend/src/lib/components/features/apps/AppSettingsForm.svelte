@@ -15,7 +15,7 @@
 	import SecretRevealPanel from '$lib/components/features/settings/SecretRevealPanel.svelte';
 	import Can from '$lib/components/primitives/surfaces/Can.svelte';
 	import { Trash2 } from '@lucide/svelte';
-	import { validateRedirectUri } from '$lib/app/appValidation';
+	import { validateRedirectDomain, validateRedirectPath, redirectDomainsOf, redirectPathOf, composeRedirectUris, DEFAULT_REDIRECT_PATH } from '$lib/app/appValidation';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import { validateHostname } from '$lib/app/appValidation';
@@ -68,7 +68,8 @@
 	interface AppSettingsDraft {
 		clientType: 'public' | 'confidential';
 		serviceRoleId: string;
-		redirectUris: string[];
+		redirectDomains: string[];
+		redirectPath: string;
 		allowedOrigins: string[];
 		compatibleRoles: string[];
 		noLauncher: boolean;
@@ -82,7 +83,8 @@
 	let draft = $state<AppSettingsDraft>({
 		clientType: 'public',
 		serviceRoleId: '',
-		redirectUris: [],
+		redirectDomains: [],
+		redirectPath: DEFAULT_REDIRECT_PATH,
 		allowedOrigins: [],
 		compatibleRoles: [],
 		noLauncher: false,
@@ -102,7 +104,9 @@
 	$effect(() => {
 		draft.clientType = app.client_type ?? 'public';
 		draft.serviceRoleId = app.service_role_id ?? '';
-		draft.redirectUris = [...(app.redirect_uris ?? [])];
+		const redirectUris = app.redirect_uris ?? [];
+		draft.redirectDomains = redirectDomainsOf(redirectUris);
+		draft.redirectPath = redirectPathOf(redirectUris);
 		draft.allowedOrigins = [...(app.allowed_origins ?? [])];
 		draft.compatibleRoles = [...(app.compatible_roles ?? [])];
 		draft.noLauncher = app.no_launcher ?? false;
@@ -135,6 +139,8 @@
 
 	/** Client-side shape error for the host input; the backend hook stays the authority. */
 	let hostError = $state<string | null>(null);
+	/** Client-side shape error for the redirect-path input. */
+	let redirectPathError = $state<string | null>(null);
 
 	// ── Save (one flat patch per section) ──────────────────────────────
 
@@ -147,7 +153,13 @@
 	}
 
 	async function saveRedirectUris(): Promise<void> {
-		await onSave({ redirect_uris: draft.redirectUris });
+		const pathError = validateRedirectPath(draft.redirectPath);
+		if (pathError) {
+			redirectPathError = pathError;
+			return;
+		}
+		redirectPathError = null;
+		await onSave({ redirect_uris: composeRedirectUris(draft.redirectDomains, draft.redirectPath) });
 	}
 
 	async function saveAllowedOrigins(): Promise<void> {
@@ -316,12 +328,24 @@
 	<div class="field-row">
 		<div class="field-grow">
 			<StringListEditor
-				bind:values={draft.redirectUris}
-				label={m.configure_apps_redirect_uris_label()}
-				placeholder="https://app.example.com/oauth/callback"
-				validator={validateRedirectUri}
-				helper={m.configure_apps_redirect_helper()}
+				bind:values={draft.redirectDomains}
+				label={m.configure_apps_redirect_domains_label()}
+				placeholder="https://app.example.com"
+				validator={validateRedirectDomain}
+				helper={m.configure_apps_redirect_domains_helper()}
 				copyable
+				mono
+			/>
+		</div>
+	</div>
+	<div class="field-row">
+		<div class="field-grow">
+			<Input
+				label={m.configure_apps_redirect_path_label()}
+				bind:value={draft.redirectPath}
+				placeholder={DEFAULT_REDIRECT_PATH}
+				helper={m.configure_apps_redirect_path_helper()}
+				error={redirectPathError ?? undefined}
 			/>
 		</div>
 		<Can doctype="app.App" action="update">

@@ -4,7 +4,7 @@
 | ---------- | --------------------------------------------------------- |
 | Issue      | `quality-assurance.Issue.06H1H41X7CJQ5D31Y4RC41T91P`      |
 | Title      | hovering URLs                                             |
-| Status     | open → **verified**                                       |
+| Status     | verified → **fixed** (readable chip in `2d53f84`; the domain-plus-path form landed next) |
 | Filed      | 2026-11-26                                                |
 | Verified   | 2026-11-30 against `6e3e60e` (branch `0.2.5`)             |
 | Area       | frontend — app settings, `StringListEditor`               |
@@ -54,6 +54,26 @@ We authorize redirect for any domain + path
 
 **Files:** `frontend/src/lib/components/primitives/forms/StringListEditor.svelte`,
 `frontend/src/lib/components/primitives/forms/StringListEditor.stories.svelte`.
+
+## Resolution
+
+The form is redesigned. The Settings tab and the setup wizard now edit:
+
+- **Redirect domains** — a chips list of domains (`scheme://host[:port]`), with
+  the same scheme rule as before (https anywhere, http on localhost).
+- **Redirect path** — one text input, default `/oauth/callback`.
+
+The save composes one `redirect_uris` entry per domain at the shared path
+(`composeRedirectUris`). The backend already matches any path for an entry that
+carries none, so a domain alone authorizes every path; the composed entry pins
+the callback path. No backend or migration change: `redirect_uris` keeps its
+stored shape.
+
+Files: `appValidation.ts` (+ spec), `AppSettingsForm.svelte`, `SetupForm.svelte`,
+`ReviewPanel.svelte`, `StringListEditor.svelte` (monospace input), the message
+files, and the three story files. The read-only `CredentialsPanel` still shows
+the full stored URLs (domain + path) with a `title` and wrap — accurate and
+unchanged.
 
 ## Note
 

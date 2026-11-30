@@ -4,6 +4,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { summarizeGrants, anySensitiveGranted } from '$lib/app/appGrantsMapping';
+	import { redirectDomainsOf } from '$lib/app/appValidation';
 	import type { AppContent, DoctypeCatalogueEntry } from '$lib/app/appTypes';
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import { Check, CircleAlert } from '@lucide/svelte';
@@ -102,8 +103,10 @@
 				editLabel: m.common_edit()
 			},
 			{
-				label: m.configure_apps_redirect_uris_label(),
-				detail: m.configure_apps_uris_count({ count: app.redirect_uris?.length ?? 0 }),
+				label: m.configure_apps_redirect_domains_label(),
+				detail: m.configure_apps_redirect_domains_count({
+					count: redirectDomainsOf(app.redirect_uris).length
+				}),
 				done: Array.isArray(app.redirect_uris) && app.redirect_uris.length > 0,
 				blocking: true,
 				editStep: 'setup',

@@ -5,7 +5,13 @@ import { describe, it, expect } from 'vitest';
 import {
 	toSlug,
 	validateOrigin,
-	validateRedirectUri,
+	validateRedirectDomain,
+	validateRedirectPath,
+	splitRedirectEntry,
+	redirectDomainsOf,
+	redirectPathOf,
+	composeRedirectUris,
+	DEFAULT_REDIRECT_PATH,
 	redirectOriginAllowed,
 	deriveSignInAddress,
 	discoveryPath,
@@ -79,69 +85,154 @@ describe('appValidation — validateOrigin', () => {
 	});
 });
 
-describe('appValidation — validateRedirectUri', () => {
-	it('accepts an absolute https URI', () => {
-		expect(validateRedirectUri('https://crm.acme.com/oauth/callback')).toBeNull();
+describe('appValidation — validateRedirectDomain', () => {
+	it('accepts a bare https domain', () => {
+		expect(validateRedirectDomain('https://crm.acme.com')).toBeNull();
+	});
+
+	it('accepts a domain with a port', () => {
+		expect(validateRedirectDomain('https://crm.acme.com:8443')).toBeNull();
 	});
 
 	it('accepts http on localhost for development', () => {
-		expect(validateRedirectUri('http://localhost:5173/auth/cb')).toBeNull();
-		expect(validateRedirectUri('http://127.0.0.1:5173/auth/cb')).toBeNull();
-		expect(validateRedirectUri('http://[::1]:5173/auth/cb')).toBeNull();
+		expect(validateRedirectDomain('http://localhost:5173')).toBeNull();
+		expect(validateRedirectDomain('http://127.0.0.1:5173')).toBeNull();
+		expect(validateRedirectDomain('http://[::1]:5173')).toBeNull();
+		expect(validateRedirectDomain('http://app.localhost:5173')).toBeNull();
 	});
 
 	it('accepts the loopback wildcard port', () => {
-		expect(validateRedirectUri('http://localhost:*')).toBeNull();
-		expect(validateRedirectUri('http://127.0.0.1:*')).toBeNull();
-		expect(validateRedirectUri('http://[::1]:*')).toBeNull();
-		expect(validateRedirectUri('http://localhost:*/auth/cb')).toBeNull();
+		expect(validateRedirectDomain('http://localhost:*')).toBeNull();
+		expect(validateRedirectDomain('http://127.0.0.1:*')).toBeNull();
+		expect(validateRedirectDomain('http://[::1]:*')).toBeNull();
 	});
 
-	it('rejects a wildcard on a non-loopback host or outside the port', () => {
-		expect(validateRedirectUri('https://crm.acme.com:*')).not.toBeNull();
-		expect(validateRedirectUri('https://*.crm.acme.com/cb')).not.toBeNull();
-		expect(validateRedirectUri('https://localhost:*')).not.toBeNull();
+	it('rejects a wildcard on a non-loopback host', () => {
+		expect(validateRedirectDomain('https://crm.acme.com:*')).not.toBeNull();
+		expect(validateRedirectDomain('https://*.crm.acme.com')).not.toBeNull();
+		expect(validateRedirectDomain('https://localhost:*')).not.toBeNull();
 	});
 
 	it('rejects http on a non-loopback host', () => {
-		expect(validateRedirectUri('http://crm.acme.com/oauth/callback')).not.toBeNull();
+		expect(validateRedirectDomain('http://crm.acme.com')).not.toBeNull();
 	});
 
-	it('rejects a fragment', () => {
-		expect(validateRedirectUri('https://crm.acme.com/cb#frag')).not.toBeNull();
+	it('rejects a path, query, or fragment', () => {
+		expect(validateRedirectDomain('https://crm.acme.com/oauth/callback')).not.toBeNull();
+		expect(validateRedirectDomain('https://crm.acme.com?q=1')).not.toBeNull();
+		expect(validateRedirectDomain('https://crm.acme.com#frag')).not.toBeNull();
 	});
 
 	it('rejects a non-URL', () => {
-		expect(validateRedirectUri('not a url')).not.toBeNull();
+		expect(validateRedirectDomain('not a url')).not.toBeNull();
 	});
 
 	it('rejects an empty value', () => {
-		expect(validateRedirectUri('')).not.toBeNull();
+		expect(validateRedirectDomain('')).not.toBeNull();
+	});
+});
+
+describe('appValidation — validateRedirectPath', () => {
+	it('accepts an absolute callback path', () => {
+		expect(validateRedirectPath('/oauth/callback')).toBeNull();
+		expect(validateRedirectPath('/auth/cb')).toBeNull();
+	});
+
+	it('rejects a path without a leading slash', () => {
+		expect(validateRedirectPath('oauth/callback')).not.toBeNull();
+	});
+
+	it('rejects a query, fragment, space, or wildcard', () => {
+		expect(validateRedirectPath('/cb?x=1')).not.toBeNull();
+		expect(validateRedirectPath('/cb#x')).not.toBeNull();
+		expect(validateRedirectPath('/a b')).not.toBeNull();
+		expect(validateRedirectPath('/cb*')).not.toBeNull();
+	});
+
+	it('rejects an empty value', () => {
+		expect(validateRedirectPath('')).not.toBeNull();
+	});
+});
+
+describe('appValidation — redirect entry split / compose', () => {
+	it('splits a URL-form entry into domain and path', () => {
+		expect(splitRedirectEntry('https://app.example.com/oauth/callback')).toEqual({
+			domain: 'https://app.example.com',
+			path: '/oauth/callback'
+		});
+		expect(splitRedirectEntry('https://app.example.com:8443/cb')).toEqual({
+			domain: 'https://app.example.com:8443',
+			path: '/cb'
+		});
+	});
+
+	it('splits a loopback wildcard entry, keeping the :* in the domain', () => {
+		expect(splitRedirectEntry('http://localhost:*')).toEqual({
+			domain: 'http://localhost:*',
+			path: ''
+		});
+		expect(splitRedirectEntry('http://localhost:*/auth/cb')).toEqual({
+			domain: 'http://localhost:*',
+			path: '/auth/cb'
+		});
+	});
+
+	it('treats a bare domain as pathless', () => {
+		expect(splitRedirectEntry('https://app.example.com')).toEqual({
+			domain: 'https://app.example.com',
+			path: ''
+		});
+	});
+
+	it('collapses a list to its distinct domains', () => {
+		expect(
+			redirectDomainsOf([
+				'https://a.example.com/oauth/callback',
+				'https://a.example.com/other',
+				'http://localhost:5173/oauth/callback'
+			])
+		).toEqual(['https://a.example.com', 'http://localhost:5173']);
+		expect(redirectDomainsOf(undefined)).toEqual([]);
+	});
+
+	it('reads the shared path, defaulting when no entry carries one', () => {
+		expect(redirectPathOf(['https://a.example.com/oauth/callback'])).toBe('/oauth/callback');
+		expect(redirectPathOf(['http://localhost:*'])).toBe(DEFAULT_REDIRECT_PATH);
+		expect(redirectPathOf(undefined)).toBe(DEFAULT_REDIRECT_PATH);
+	});
+
+	it('composes one entry per domain at the path', () => {
+		expect(composeRedirectUris(['https://a.example.com', 'http://localhost:5173'], '/oauth/callback')).toEqual([
+			'https://a.example.com/oauth/callback',
+			'http://localhost:5173/oauth/callback'
+		]);
+	});
+
+	it('drops the suffix when the path is the bare root', () => {
+		expect(composeRedirectUris(['https://a.example.com'], '/')).toEqual(['https://a.example.com']);
 	});
 });
 
 describe('appValidation — redirectOriginAllowed', () => {
 	const origins = ['https://crm.acme.com', 'http://localhost:5173'];
 
-	it('returns true when the redirect origin is in allowed_origins', () => {
-		expect(redirectOriginAllowed('https://crm.acme.com/oauth/callback', origins)).toBe(true);
+	it('returns true when the redirect domain is in allowed_origins', () => {
+		expect(redirectOriginAllowed('https://crm.acme.com', origins)).toBe(true);
 	});
 
 	it('matches localhost dev origins', () => {
-		expect(redirectOriginAllowed('http://localhost:5173/auth/cb', origins)).toBe(true);
+		expect(redirectOriginAllowed('http://localhost:5173', origins)).toBe(true);
 	});
 
 	it('returns false when no origin matches', () => {
-		expect(redirectOriginAllowed('https://evil.example.com/cb', origins)).toBe(false);
+		expect(redirectOriginAllowed('https://evil.example.com', origins)).toBe(false);
 	});
 
 	it('is case-insensitive on the host and tolerates trailing slashes', () => {
-		expect(
-			redirectOriginAllowed('https://CRM.ACME.COM/oauth/callback', ['https://crm.acme.com/'])
-		).toBe(true);
+		expect(redirectOriginAllowed('https://CRM.ACME.COM', ['https://crm.acme.com/'])).toBe(true);
 	});
 
-	it('returns false for a malformed redirect URI', () => {
+	it('returns false for a malformed redirect domain', () => {
 		expect(redirectOriginAllowed('not a url', origins)).toBe(false);
 	});
 

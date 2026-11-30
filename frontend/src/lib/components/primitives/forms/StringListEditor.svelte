@@ -156,6 +156,7 @@
 				<input
 					type="text"
 					class="sle-input"
+					class:sle-input-mono={mono}
 					{placeholder}
 					{disabled}
 					value={draft}
@@ -285,6 +286,10 @@
 		font-size: 13px;
 		color: var(--text);
 		padding: 3px 0;
+	}
+
+	.sle-input-mono {
+		font-family: var(--font-mono);
 	}
 
 	.sle-input::placeholder {
