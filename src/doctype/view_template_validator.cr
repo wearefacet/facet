@@ -95,6 +95,7 @@ module Facet
         "sidebar"          => ["children"],
         "record-meta"      => [] of String,
         "row"              => ["layout", "children"],
+        "action"           => ["action", "label"],
         "relation"         => ["label", "doctype", "source"],
         "input"            => ["field"],
         "input-text"       => ["field", "label"],
@@ -368,6 +369,7 @@ module Facet
         check_array_layout(obj, type, path, issues)
         check_node_bindings(obj, type, path, issues, scope)
         check_url_interpolation(obj, type, path, issues, scope)
+        check_action_node(obj, type, path, issues, owner) if type == "action"
 
         child_scope = scope.nil? ? nil : derive_scope(obj, type, path, issues, scope)
 
@@ -409,6 +411,37 @@ module Facet
         layout = obj["layout"]?.try(&.as_s?)
         return if layout.nil? || layout == "inline" || layout == "stack"
         issues << Issue.new(:warning, join(path, "layout"), "array node layout must be 'inline' or 'stack'")
+      end
+
+      # Validates an `action` node. When a definition scopes the walk, the
+      # named action must exist on the owner doctype — an unknown key
+      # renders a button that can never succeed, so it is an `:error`. The
+      # `variant`, when present, must be one the button knows; a typo falls
+      # back to `secondary`, so it is a `:warning`.
+      private def self.check_action_node(
+        obj : Hash(String, JSON::Any),
+        type : String,
+        path : String,
+        issues : Array(Issue),
+        owner : String?,
+      ) : Nil
+        if (variant = obj["variant"]?.try(&.as_s?)) && !{"primary", "secondary", "danger"}.includes?(variant)
+          issues << Issue.new(:warning, join(path, "variant"),
+            "action node variant must be 'primary', 'secondary', or 'danger' (got '#{variant}')")
+        end
+
+        return if owner.nil?
+        action_key = obj["action"]?.try(&.as_s?)
+        return if action_key.nil? || action_key.empty? # already reported by the required-prop check
+
+        defn = Database.with_connection(:read_only, "*") do |conn|
+          Doctype::DefinitionStore.fetch(conn, owner).as(DoctypeDefinition?)
+        end
+        return if defn.nil? # unresolvable owner — the rest of the walk already reports it
+        return if defn.actions.has_key?(action_key)
+
+        issues << Issue.new(:error, join(path, "action"),
+          "action node references '#{action_key}' which is not a declared action on #{owner}")
       end
 
       # Definition-aware checks for a known node type — dispatches between

@@ -391,6 +391,25 @@
 
 			<div class="show-body" class:with-sidecars={sidecarEntries.length > 0}>
 				<div class="show-content">
+					<!-- iam.Account credential bootstrap (invite, temporary password,
+					     MFA reset). Promoted above the document body so a freshly
+					     created account shows its pending invite first (QB-09). The
+					     panel self-hides when the active role holds none of the
+					     relevant permissions. Known compromise: a generic route names
+					     one doctype — promote to a registry or a DVT node type if a
+					     second doctype ever needs feature panels. -->
+					{#if qualifiedName === 'iam.Account'}
+						<div class="cred-rail">
+							<AccountCredentialActions
+								docId={doc.meta.id}
+								email={typeof doc.data.email === 'string' ? doc.data.email : null}
+								status={typeof doc.data.status === 'string' ? doc.data.status : 'active'}
+								serviceAccount={doc.data.service_account === true}
+								onchanged={refreshDocument}
+							/>
+						</div>
+					{/if}
+
 					{#if view.template}
 						<DocumentViewTemplate
 							template={view.template}
@@ -438,21 +457,6 @@
 								<DvtRelation template={rel.node} document={doc} driver={data.driver} {def} />
 							{/each}
 						{/if}
-					{/if}
-
-					<!-- iam.Account credential bootstrap (invite, temporary password,
-					     MFA reset). The panel self-hides when the active role holds
-					     none of the relevant permissions. Known compromise: a generic
-					     route names one doctype — promote to a registry or a DVT node
-					     type if a second doctype ever needs feature panels. -->
-					{#if qualifiedName === 'iam.Account'}
-						<AccountCredentialActions
-							docId={doc.meta.id}
-							email={typeof doc.data.email === 'string' ? doc.data.email : null}
-							status={typeof doc.data.status === 'string' ? doc.data.status : 'active'}
-							serviceAccount={doc.data.service_account === true}
-							onchanged={refreshDocument}
-						/>
 					{/if}
 
 					<!-- Backlinks — metadata, not a relation table: the section
@@ -503,6 +507,17 @@
 
 	.show-content {
 		max-width: 1040px;
+	}
+
+	/* Credential rail sits first, above the document body. The panel carries
+	 * its own top margin meant for the old mid-page slot; zero it here and
+	 * give the body below a gap instead. */
+	.cred-rail {
+		margin-bottom: 20px;
+	}
+
+	.cred-rail :global(.cred-panel) {
+		margin-top: 0;
 	}
 
 	/* ── Two-column layout when the host declares sidecars ──

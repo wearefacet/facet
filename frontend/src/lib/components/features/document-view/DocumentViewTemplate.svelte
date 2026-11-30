@@ -41,6 +41,7 @@
 	import DvtSidebar from './DvtSidebar.svelte';
 	import DvtRecordMeta from './DvtRecordMeta.svelte';
 	import DvtRow from './DvtRow.svelte';
+	import DvtAction from './DvtAction.svelte';
 	import type { TemplateNode, ReferenceClickHandler } from '$lib/template-types';
 	import type { DocumentResponse } from '$lib/datasource/types';
 	import type { DataDriver } from '$lib/datasource/driver.js';
@@ -98,6 +99,7 @@
 		| typeof DvtSidebar
 		| typeof DvtRecordMeta
 		| typeof DvtRow
+		| typeof DvtAction
 	> = {
 		label: DvtLabel,
 		field: DvtField,
@@ -136,7 +138,8 @@
 		section: DvtSection,
 		sidebar: DvtSidebar,
 		'record-meta': DvtRecordMeta,
-		row: DvtRow
+		row: DvtRow,
+		action: DvtAction
 	};
 
 	let {
@@ -148,7 +151,8 @@
 		fieldErrors,
 		registerFieldStage,
 		onreferenceclick,
-		historyHref
+		historyHref,
+		onactiondone
 	}: {
 		/** The template node to render. */
 		template: TemplateNode;
@@ -196,6 +200,12 @@
 		 * only to `DvtRecordMeta`; other components ignore it.
 		 */
 		historyHref?: string;
+		/**
+		 * Optional completion callback for `action` nodes — the host re-runs its
+		 * load after a successful named-action call so the document reflects the
+		 * change. Forwarded only to `DvtAction`; other nodes ignore it.
+		 */
+		onactiondone?: () => void | Promise<void>;
 	} = $props();
 
 	// Pass `values` through verbatim: when omitted, input nodes and DvtArray's
@@ -215,6 +225,10 @@
 	const stageRegistrarProps = $derived(
 		template.type === 'input-secret' || template.type === 'input' ? { registerFieldStage } : {}
 	);
+
+	// `onactiondone` reaches only the action node; a blind pass to every Comp
+	// would leak the function into DOM attributes on nodes that spread props.
+	const actionDoneProps = $derived(template.type === 'action' ? { onactiondone } : {});
 
 	// Malformed-template guard: an `input-*` node whose `field` binding
 	// cannot render — either missing entirely, or a dotted path. Every input
@@ -255,6 +269,7 @@
 		{def}
 		{fieldErrors}
 		{...stageRegistrarProps}
+		{...actionDoneProps}
 		{onreferenceclick}
 		historyHref={historyHref as never}
 	/>

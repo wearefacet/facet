@@ -22,6 +22,7 @@
 		fieldErrors,
 		registerFieldStage,
 		onreferenceclick,
+		onactiondone,
 		...rest
 	}: {
 		/** The tabs template node. */
@@ -39,6 +40,8 @@
 		registerFieldStage?: FieldStageRegistrar;
 		/** Reference capsule click handler forwarded to children. */
 		onreferenceclick?: ReferenceClickHandler;
+		/** Action completion callback forwarded to nested `action` nodes. */
+		onactiondone?: () => void | Promise<void>;
 	} = $props();
 
 	const tabDefs = $derived(template.tabs.map((t) => ({ label: t.label })));
@@ -65,6 +68,7 @@
 						{fieldErrors}
 						{registerFieldStage}
 						{onreferenceclick}
+						{onactiondone}
 					/>
 				{/each}
 			</TabPane>

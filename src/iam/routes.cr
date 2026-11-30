@@ -672,12 +672,13 @@ module Facet
 
         Facet::HTTP::Helpers.write_json(env, 200, {states: states.map do |s|
           {
-            id:             s.id,
-            has_password:   s.has_password,
-            must_change_pw: s.must_change_pw,
-            mfa_enabled:    s.mfa_enabled,
-            invite_pending: s.invite_pending,
-            federated:      s.federated,
+            id:                  s.id,
+            has_password:        s.has_password,
+            must_change_pw:      s.must_change_pw,
+            mfa_enabled:         s.mfa_enabled,
+            invite_pending:      s.invite_pending,
+            federated:           s.federated,
+            resend_available_at: s.resend_available_at,
           }
         end})
       end

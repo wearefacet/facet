@@ -25,6 +25,7 @@
 		driver,
 		def,
 		onreferenceclick,
+		onactiondone,
 		...rest
 	}: {
 		/** The field template node. */
@@ -38,6 +39,8 @@
 		def?: DoctypeDef;
 		/** Reference capsule click handler forwarded to Capsule. */
 		onreferenceclick?: ReferenceClickHandler;
+		/** Action completion callback forwarded to nested `action` nodes. */
+		onactiondone?: () => void | Promise<void>;
 	} = $props();
 
 	const content = $derived(getDocContent(document));
@@ -106,6 +109,7 @@
 						{driver}
 						{def}
 						{onreferenceclick}
+						{onactiondone}
 					/>
 				{/each}
 			{:else if showReferenceCapsule}

@@ -486,10 +486,16 @@
 
 	/** Navigate after a successful save — back to `?from=` when present
 	 * (the form entry is replaced, so it never stays in history), otherwise
-	 * to the show page. */
+	 * to the show page.
+	 *
+	 * One exception: a freshly created `iam.Account` always lands on its
+	 * show page, even with `?from=`. A new account has an unresolved
+	 * bootstrap (the invite lives on the show page) — returning to the
+	 * listing hides that next step, which is the QB-09 report. */
 	async function navigateAfterSave(savedId: string) {
 		await invalidateAll();
-		if (returnHref) {
+		const isAccountCreate = mode === 'create' && def.domain === 'iam' && def.doctype === 'Account';
+		if (returnHref && !isAccountCreate) {
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- returnHref is the sanitized `?from=` pathname of the host surface, not a route id; the rule cannot see through the query param.
 			await goto(returnHref, { replaceState: true });
 			return;

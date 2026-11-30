@@ -119,6 +119,28 @@ describe "IAM credential-bootstrap routes" do
     end
   end
 
+  it "POST /accounts/:id/invite is 429 when a prior invite is inside the cooldown" do
+    saved = Facet::Config.instance
+    Facet::Config.instance = with_invite_cooldown(saved, 300)
+    begin
+      with_db do |db|
+        target_id = create_test_account(db, email: "cooltarget@example.com")
+        create_test_account(db, email: "operator@example.com", password: "pw-pw-pw")
+        token = login_token("operator@example.com", "pw-pw-pw")
+        headers = bearer_headers(token)
+        headers["X-Requested-With"] = "XMLHttpRequest"
+
+        first = call_api(HTTP::Request.new("POST", "/Api/iam/accounts/#{target_id}/invite", headers: headers))
+        assert_http_status(first, 200)
+
+        second = call_api(HTTP::Request.new("POST", "/Api/iam/accounts/#{target_id}/invite", headers: headers))
+        assert_http_status(second, 429)
+      end
+    ensure
+      Facet::Config.instance = saved
+    end
+  end
+
   it "GET /accounts/credential-states is gated and returns one entry per id" do
     with_db do |db|
       target_id = create_test_account(db, email: "target@example.com")

@@ -110,6 +110,19 @@ module Facet
       )
     end
 
+    # Returns the `set_at` timestamp of one slot, or `nil` when the slot is
+    # empty. The column is written by `upsert` (`now()`) on every write, so
+    # it names the last moment the slot changed — the basis for the invite
+    # cooldown. Reads only the timestamp, never the secret value.
+    def self.last_set_at(db : DB::Connection, doc_ref : String, slot : String) : Time?
+      ref = resolve(doc_ref)
+      db.query_one?(
+        "SELECT set_at FROM secrets WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND slot = $4",
+        ref.domain, ref.doc_type, ref.doc_id, slot,
+        as: Time,
+      )
+    end
+
     # Copies one slot from one document to another.
     #
     # - `hash`: the payload copies as-is (bcrypt is position-independent).

@@ -38,7 +38,11 @@ module Facet
         must_change_pw : Bool,
         mfa_enabled : Bool,
         invite_pending : Bool,
-        federated : Bool
+        federated : Bool,
+        # RFC-3339 UTC moment the cooldown ends and a resend is allowed
+        # again, or nil when no invite was sent yet. The UI disables the
+        # resend button until this passes.
+        resend_available_at : String?
 
       # ── Temporary password ──────────────────────────────────────────
 
@@ -88,6 +92,11 @@ module Facet
       # allowed — the operator may bring the account back through the
       # invite. Returns `first_invite` (true when the account held no
       # `password` slot before the call) so the UI can label the button.
+      #
+      # A second invite inside the cooldown window
+      # (`iam.invite_cooldown_seconds`) is refused with 429 before the
+      # token rotates, so a lagging double-submit can never email twice
+      # nor kill the link the recipient already holds.
       def self.send_invite(
         db : DB::Connection,
         account_id : String,
@@ -96,6 +105,10 @@ module Facet
         account = Helpers.find_account_by_id(db, account_id)
         return Facet::ServiceError.new(422, "Account not found") if account.nil?
         return Facet::ServiceError.new(422, "Service accounts cannot be invited") if account[:service_account]
+
+        if error = cooldown_error(db, account_id)
+          return error
+        end
 
         first_invite = !Helpers.password_slot_exists?(db, account_id)
 
@@ -114,6 +127,25 @@ module Facet
         InviteSent.new(first_invite: first_invite)
       end
 
+      # Returns a 429 `ServiceError` when a previous invite is still inside
+      # the cooldown window, nil when the send may proceed. Reads the
+      # `reset` slot's `set_at` — the moment the last invite (or reset)
+      # wrote the slot. A `0` cooldown disables the guard.
+      private def self.cooldown_error(db : DB::Connection, account_id : String) : Facet::ServiceError?
+        window = Config.invite_cooldown_seconds
+        return nil if window <= 0
+
+        last = Secrets.last_set_at(db, "iam.Account.#{account_id}", "reset")
+        return nil if last.nil?
+
+        remaining = (last + window.seconds) - Time.utc
+        return nil if remaining <= Time::Span.zero
+
+        minutes = ((remaining.total_seconds / 60).ceil).to_i
+        Facet::ServiceError.new(429,
+          "An invitation was sent recently. Try again in #{minutes} minute#{minutes == 1 ? "" : "s"}.")
+      end
+
       # ── Credential states ───────────────────────────────────────────
 
       # One credential-state entry per requested account id — the read
@@ -124,28 +156,35 @@ module Facet
       # `federated` reads the account's `federated_identities` array — the
       # field is written by the inbound-OIDC flow and is absent (hence
       # `false`) for every account until a link exists.
+      #
+      # `resend_available_at` is the moment the invite cooldown ends
+      # (`reset.set_at + iam.invite_cooldown_seconds`), or nil when no
+      # reset slot exists. The value in the past reads as "resend allowed".
       def self.credential_states(db : DB::Connection, account_ids : Array(String)) : Array(CredentialState)
         return [] of CredentialState if account_ids.empty?
 
+        cooldown = Config.invite_cooldown_seconds
         db.query_all(
           <<-SQL,
-            SELECT p.id,
-                   (pw.doc_id IS NOT NULL)                            AS has_password,
-                   COALESCE((p.content->>'must_change_pw')::boolean, false) AS must_change_pw,
-                   COALESCE((p.content->>'mfa_enabled')::boolean, false)    AS mfa_enabled,
-                   (rs.doc_id IS NOT NULL)                            AS invite_pending,
-                   COALESCE(jsonb_array_length(p.content->'federated_identities'), 0) > 0 AS federated
-            FROM projections p
-            LEFT JOIN secrets pw
-              ON pw.domain = 'iam' AND pw.doc_type = 'Account' AND pw.doc_id = p.id AND pw.slot = 'password'
-            LEFT JOIN secrets rs
-              ON rs.domain = 'iam' AND rs.doc_type = 'Account' AND rs.doc_id = p.id AND rs.slot = 'reset'
-             AND rs.mode = 'token' AND rs.expires_at > now()
-            WHERE p.domain = 'iam' AND p.doc_type = 'Account'
-              AND p.deleted_at IS NULL
-              AND p.id = ANY($1)
-          SQL
+	            SELECT p.id,
+	                   (pw.doc_id IS NOT NULL)                            AS has_password,
+	                   COALESCE((p.content->>'must_change_pw')::boolean, false) AS must_change_pw,
+	                   COALESCE((p.content->>'mfa_enabled')::boolean, false)    AS mfa_enabled,
+	                   (rs.doc_id IS NOT NULL)                            AS invite_pending,
+	                   COALESCE(jsonb_array_length(p.content->'federated_identities'), 0) > 0 AS federated,
+	                   rs.set_at + ($2 || ' seconds')::interval          AS resend_available_at
+	            FROM projections p
+	            LEFT JOIN secrets pw
+	              ON pw.domain = 'iam' AND pw.doc_type = 'Account' AND pw.doc_id = p.id AND pw.slot = 'password'
+	            LEFT JOIN secrets rs
+	              ON rs.domain = 'iam' AND rs.doc_type = 'Account' AND rs.doc_id = p.id AND rs.slot = 'reset'
+	             AND rs.mode = 'token' AND rs.expires_at > now()
+	            WHERE p.domain = 'iam' AND p.doc_type = 'Account'
+	              AND p.deleted_at IS NULL
+	              AND p.id = ANY($1)
+	          SQL
           account_ids,
+          cooldown.to_s,
         ) do |rs|
           CredentialState.new(
             id: rs.read(String),
@@ -154,6 +193,7 @@ module Facet
             mfa_enabled: rs.read(Bool),
             invite_pending: rs.read(Bool),
             federated: rs.read(Bool),
+            resend_available_at: rs.read(Time?).try(&.to_utc.to_rfc3339),
           )
         end
       end

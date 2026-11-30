@@ -250,6 +250,64 @@ describe Facet::IAM::Invite do
     end
   end
 
+  # ── Cooldown ────────────────────────────────────────────────────────
+
+  # The suite disables the cooldown by default (config.test.yml); this
+  # block installs a config with the cooldown on and restores it after,
+  # so the other `.send_invite` examples keep sending twice in a row.
+  describe "cooldown" do
+    around_each do |example|
+      saved = Facet::Config.instance
+      Facet::Config.instance = with_invite_cooldown(saved, 300)
+      begin
+        example.run
+      ensure
+        Facet::Config.instance = saved
+      end
+    end
+
+    it "refuses a second invite inside the cooldown window with 429" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "cool@example.com")
+
+        first = capture_stdout { Facet::IAM::Invite.send_invite(db, account_id) }
+        first_token = extract_link_token(first)
+
+        second = Facet::IAM::Invite.send_invite(db, account_id)
+        second.should be_a(Facet::ServiceError)
+        second.as(Facet::ServiceError).status.should eq(429)
+
+        # The first link still works — a refused resend never rotates it.
+        Facet::Secrets.verify(db, "iam.Account.#{account_id}", "reset", first_token).should be_true
+      end
+    end
+
+    it "allows a resend once the cooldown window has passed" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "cool2@example.com")
+        capture_stdout { Facet::IAM::Invite.send_invite(db, account_id) }
+
+        # Age the reset slot beyond the 300s window.
+        db.exec(
+          "UPDATE secrets SET set_at = now() - interval '10 minutes' WHERE domain = 'iam' AND doc_type = 'Account' AND doc_id = $1 AND slot = 'reset'",
+          account_id
+        )
+
+        result = capture_stdout { Facet::IAM::Invite.send_invite(db, account_id) }
+        extract_link_token(result).should_not be_empty
+      end
+    end
+
+    it "allows the first invite with no prior reset slot" do
+      with_db do |db|
+        account_id = create_passwordless_account(db, "first@example.com")
+
+        result = Facet::IAM::Invite.send_invite(db, account_id)
+        result.should be_a(Facet::IAM::Invite::InviteSent)
+      end
+    end
+  end
+
   # ── Credential states ───────────────────────────────────────────────
 
   describe ".credential_states" do
@@ -281,6 +339,22 @@ describe Facet::IAM::Invite do
         invited = states.find!(&.id.==(invited_id))
         invited.has_password.should be_false
         invited.invite_pending.should be_true
+      end
+    end
+
+    it "reports resend_available_at from the reset slot's set_at plus the cooldown" do
+      with_db do |db|
+        account_id = create_passwordless_account(db, "resend@example.com")
+        Facet::IAM::Invite.send_invite(db, account_id)
+
+        # config.test.yml sets invite_cooldown_seconds: 0, so the window
+        # is `set_at + 0` — present but already in the past.
+        states = Facet::IAM::Invite.credential_states(db, [account_id])
+        states.first.resend_available_at.should_not be_nil
+
+        # No reset slot → nil (never invited).
+        bare_id = create_passwordless_account(db, "bare2@example.com")
+        Facet::IAM::Invite.credential_states(db, [bare_id]).first.resend_available_at.should be_nil
       end
     end
 

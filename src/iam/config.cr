@@ -25,6 +25,13 @@ module Facet
         Facet::Config.instance.iam.change_password_expiration
       end
 
+      # Minimum delay (seconds) between two invitation emails for the same
+      # account. Guards against an email storm from a double-submit or a
+      # lagging retry. `0` disables the guard.
+      def self.invite_cooldown_seconds : Int32
+        Facet::Config.instance.iam.invite_cooldown_seconds
+      end
+
       # Whether auth cookies are set with the Secure flag (HTTPS only).
       # Defaults to true; set to false in dev config for plain-HTTP localhost.
       def self.secure_cookies : Bool
@@ -60,6 +67,7 @@ module Facet
       auth : AuthConfig = AuthConfig.new,
       oidc : OidcConfig = OidcConfig.new,
       change_password_expiration : Int32 = 86400,
+      invite_cooldown_seconds : Int32 = 300,
       secure_cookies : Bool = true
 
     record JWTConfig,
@@ -139,6 +147,7 @@ module Facet
         auth: load_auth(iam_raw),
         oidc: load_oidc(iam_raw),
         change_password_expiration: iam_raw["change_password_expiration"]?.try(&.as_i) || 86400,
+        invite_cooldown_seconds: iam_raw["invite_cooldown_seconds"]?.try(&.as_i) || 300,
         secure_cookies: explicit_secure != false,
       )
     end
