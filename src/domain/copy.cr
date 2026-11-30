@@ -143,9 +143,12 @@ module Facet
           # holding the source qualified id (`{from}.{doctype}`). The
           # transformer rewrites `parent_doctype` to the target qualified id
           # (`{to}.{doctype}`); `meta.parent_id` is remapped by the recursion.
+          # It also relinks every `relation` node's `doctype` inside the
+          # view template (`{from}.{Child}` → `{to}.{Child}`), so the form
+          # and show surfaces resolve the child definition under the target.
           source_qualified = definition.qualified_name
           target_qualified = "#{to}.#{definition.doctype}"
-          transformer = make_parent_doctype_transformer(source_qualified, target_qualified)
+          transformer = make_parent_doctype_transformer(source_qualified, target_qualified, from, to)
           Document::Copy.copy_children_of(
             db,
             from_domain: "core",
@@ -315,20 +318,37 @@ module Facet
 
       # Builds a `Document::Copy::ContentTransformer` that rewrites the
       # `parent_doctype` content field from the source qualified id to the
-      # target qualified id. Used when copying a doctype's child documents
-      # (DocumentView, etc.) so their `parent_doctype` reference points to the
+      # target qualified id, and relinks every `doctype` a `relation` node
+      # names inside the view `template` from `{from}.…` to `{to}.…`. Used
+      # when copying a doctype's child documents (DocumentView, etc.) so
+      # their `parent_doctype` and their relation targets point at the
       # doctype under the target domain.
       private def self.make_parent_doctype_transformer(
         source_qualified : String,
         target_qualified : String,
+        from_domain : String,
+        to_domain : String,
       ) : Document::Copy::ContentTransformer
         Document::Copy::ContentTransformer.new do |content, _src, _dst|
           h = content.as_h?
           next content unless h
-          next content unless h["parent_doctype"]?.try(&.as_s?) == source_qualified
+
+          changed = false
           h = h.dup
-          h["parent_doctype"] = JSON::Any.new(target_qualified)
-          JSON::Any.new(h)
+          if h["parent_doctype"]?.try(&.as_s?) == source_qualified
+            h["parent_doctype"] = JSON::Any.new(target_qualified)
+            changed = true
+          end
+          template = h["template"]?
+          if template
+            relinked = PublishGate.relink_document_view_template(template, from_domain, to_domain)
+            unless relinked.to_json == template.to_json
+              h["template"] = relinked
+              changed = true
+            end
+          end
+
+          changed ? JSON::Any.new(h) : content
         end
       end
 

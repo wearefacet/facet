@@ -131,16 +131,25 @@ module Facet
         # Rewrites a bundled `core.DocumentView` content's
         # `parent_doctype` field from the source qualified id to the
         # target — mirrors `Domain::Copy.make_parent_doctype_transformer`.
-        # `kind` is preserved (it is the view's identity).
+        # `kind` is preserved (it is the view's identity). Every `doctype`
+        # a `relation` node names inside the template is relinked from
+        # `{source}.…` to `{target}.…` through the shared
+        # `PublishGate.relink_document_view_template`, so an imported form
+        # resolves its child definitions under the target domain.
         private def self.rewrite_document_view(
           content : JSON::Any,
           target_domain : String,
           kind : String,
           target_qualified : String,
+          source_domain : String,
         ) : JSON::Any
           h = content.as_h? || {} of String => JSON::Any
           h = h.dup
           h["parent_doctype"] = JSON::Any.new(target_qualified) if h["parent_doctype"]?
+          template = h["template"]?
+          if template
+            h["template"] = Facet::Domain::PublishGate.relink_document_view_template(template, source_domain, target_domain)
+          end
           JSON::Any.new(h)
         end
 

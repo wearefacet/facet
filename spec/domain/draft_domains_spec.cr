@@ -46,11 +46,14 @@ end
 # Persists a doctype definition under the given draft domain by writing
 # directly to core.DocType — bypasses Doctype::Create's domain-name regex
 # (which rejects the `_` prefix) the same way Domain::Copy does.
-def create_doctype_in_domain(db, domain, doctype, fields = nil)
+#
+# `extra` is an optional raw JSON fragment merged into the definition root
+# (e.g. `%("children": {...})` or `%("member_of": "Parent")`).
+def create_doctype_in_domain(db, domain, doctype, fields = nil, extra = nil)
   content = if fields
-              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": #{fields}})
+              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": #{fields}#{extra ? ", " + extra : ""}})
             else
-              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": {}})
+              %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "search": "{{ display_name }}", "fields": {}#{extra ? ", " + extra : ""}})
             end
   doc_id = "#{domain}.#{doctype}"
   mut = Facet::Mutation::Client.create(
@@ -84,6 +87,31 @@ def create_document_view(db, doctype_id, kind = "table")
     meta: %({"parent_id": "#{doctype_id}"}),
     actioner_id: "system:test",
   )
+end
+
+# Creates a `core.DocumentView` child of the qualified doctype id with a
+# caller-supplied `template` (raw JSON). Used to prove that publish relinks
+# the `doctype` a `relation` node names inside the template.
+def create_document_view_with_template(db, doctype_id, kind, template_json)
+  Facet::Mutation::Client.create(
+    db, "core", "DocumentView",
+    content: %({"parent_doctype": "#{doctype_id}", "kind": "#{kind}", "template": #{template_json}}),
+    meta: %({"parent_id": "#{doctype_id}"}),
+    actioner_id: "system:test",
+  )
+end
+
+# Returns the live `core.DocumentView` rows of the qualified doctype id,
+# keyed by `kind` → parsed template.
+def fetch_document_views_by_kind(db, doctype_id)
+  db.query_all(
+    "SELECT content->>'kind', content->'template' FROM projections " \
+    "WHERE domain = 'core' AND doc_type = 'DocumentView' " \
+    "AND meta->>'parent_id' = $1 AND deleted_at IS NULL",
+    doctype_id,
+  ) do |rs|
+    {rs.read(String), rs.read(JSON::Any)}
+  end.to_h
 end
 
 # Creates a `core.CollectionView` child of the qualified doctype id.
@@ -820,6 +848,40 @@ module Facet::Domain
         end
       end
 
+      it "relinks the doctype a DocumentView relation node names when copying structure into a draft" do
+        with_db do |db|
+          # Restore the seeded core doctypes so DefinitionStore resolves
+          # core.DocType's `document_view` children (copy_children_of needs it).
+          restore_seeded_baseline(db)
+          Facet::Doctype::DefinitionStore.cache.clear
+
+          Facet::Database.with_transaction do |txn|
+            ensure_domain(txn, "source")
+            create_doctype_in_domain(txn, "source", "Member", %({"name": {"type": "string"}}), %("member_of": "Project"))
+            create_doctype_in_domain(
+              txn, "source", "Project",
+              %({"name": {"type": "string"}}),
+              %("children": {"members": {"doctype": "Member"}}),
+            )
+            create_document_view_with_template(
+              txn, "source.Project", "form",
+              %({"type": "col", "children": [{"type": "relation", "source": {"rel": "members", "kind": "children"}, "doctype": "source.Member", "editable": true}]}),
+            )
+
+            Copy.structure(
+              txn,
+              from: "source",
+              to: "_draftview",
+              draft: true,
+              extra_content: {"source_domain" => JSON::Any.new("source")},
+            )
+          end
+
+          views = fetch_document_views_by_kind(db, "_draftview.Project")
+          views["form"]["children"][0]["doctype"].as_s.should eq("_draftview.Member")
+        end
+      end
+
       it "does NOT copy draft document data (structure-only copy)" do
         with_db do |db|
           Facet::Database.with_transaction do |txn|
@@ -1114,6 +1176,53 @@ module Facet::Domain
 
           # ...cross-domain targets are untouched.
           fields["owner_id"]["doctype"].as_s.should eq("iam.Account")
+        end
+      end
+
+      it "relinks the doctype a DocumentView relation node names to the target domain on fresh publish" do
+        with_db do |db|
+          restore_seeded_baseline(db)
+          Facet::Doctype::DefinitionStore.cache.clear
+
+          result = Facet::Database.with_transaction do |txn|
+            draft = create_draft_domain(txn)
+
+            create_doctype_in_domain(txn, draft, "Member", %({"name": {"type": "string"}}), %("member_of": "Project"))
+            create_doctype_in_domain(
+              txn, draft, "Project",
+              %({"name": {"type": "string"}, "owner_id": {"type": "reference", "doctype": "iam.Account"}}),
+              %("children": {"members": {"doctype": "Member"}}),
+            )
+
+            # A form view whose relation names the draft-qualified child
+            # doctype, plus a view with a relation nested inside a `tabs`
+            # node and a cross-domain relation that must stay untouched.
+            create_document_view_with_template(
+              txn, "#{draft}.Project", "form",
+              %({"type": "col", "children": [{"type": "relation", "label": "Members", "source": {"rel": "members", "kind": "children"}, "doctype": "#{draft}.Member", "editable": true}]}),
+            )
+            create_document_view_with_template(
+              txn, "#{draft}.Project", "view",
+              %({"type": "col", "children": [{"type": "tabs", "tabs": [{"type": "tab", "label": "Members", "children": [{"type": "relation", "source": {"rel": "members", "kind": "children"}, "doctype": "#{draft}.Member"}]}]}, {"type": "relation", "source": {"kind": "filter", "field": "owner_id"}, "doctype": "iam.Account"}]}),
+            )
+
+            Publish.call(txn, draft, "projects", actioner_id: "user-1")
+          end
+          result.should be_a(Publish::Result)
+
+          views = fetch_document_views_by_kind(db, "projects.Project")
+
+          # The form relation follows the identity change...
+          form_relation = views["form"]["children"][0]
+          form_relation["doctype"].as_s.should eq("projects.Member")
+
+          # ...including a relation nested inside `tabs`.
+          nested_relation = views["view"]["children"][0]["tabs"][0]["children"][0]
+          nested_relation["doctype"].as_s.should eq("projects.Member")
+
+          # ...while cross-domain targets are untouched.
+          cross_relation = views["view"]["children"][1]
+          cross_relation["doctype"].as_s.should eq("iam.Account")
         end
       end
 

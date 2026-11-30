@@ -402,7 +402,8 @@ module Facet
             landed << definition
 
             reconcile_document_views(txn, target_qualified, target_domain,
-              bundle.document_views[source_qualified]?, stats, fresh: fresh)
+              bundle.document_views[source_qualified]?, stats, fresh: fresh,
+              source_domain: bundle.source_domain)
             reconcile_collection_views(txn, target_qualified, target_domain,
               bundle.collection_views[source_qualified]?, stats, fresh: fresh)
           end
@@ -543,6 +544,7 @@ module Facet
           stats : Stats,
           *,
           fresh : Bool,
+          source_domain : String,
         ) : Nil
           bundled = bundled_views || [] of {kind: String, entry: Archive::Entry}
           return if bundled.empty?
@@ -552,7 +554,7 @@ module Facet
           desired = bundled.map do |bv|
             ViewReconciler::Desired.new(
               bv[:kind],
-              rewrite_document_view(bv[:entry].content, target_domain, bv[:kind], qualified),
+              rewrite_document_view(bv[:entry].content, target_domain, bv[:kind], qualified, source_domain),
               remap_parent_id(bv[:entry].meta, qualified),
             )
           end
