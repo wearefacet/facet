@@ -3,7 +3,6 @@
 
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
-	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { untrack } from 'svelte';
@@ -16,6 +15,14 @@
 
 	let loading = $state(false);
 	let submitError = $state<ConsentError | null>(null);
+
+	// The authorize query travels with the consent payload: the `+page.ts`
+	// load resolved it from the page URL it was given. It is NOT read from
+	// `page.url` — before SvelteKit hydration completes, the client-side page
+	// store still holds its placeholder URL (`a:`), so a submit that lands in
+	// that window would rebuild the authorize request from an empty query and
+	// the backend would answer `invalid_request: Missing 'client_id'`.
+	const authorizeQuery = $derived(data.authorizeQuery);
 
 	// The backend's authorize POST returns the redirect target + code. Follow
 	// it so the OAuth client receives the code (and the browser leaves the
@@ -34,7 +41,7 @@
 		loading = true;
 		submitError = null;
 		try {
-			const query = page.url.searchParams.toString();
+			const query = authorizeQuery;
 			const target = query ? `/OAuth/authorize?${query}` : '/OAuth/authorize';
 			// untrack: a tracked set on the params would couple the submit handler's
 			// effect context to this scratch object.
@@ -93,11 +100,13 @@
 		// query in its bounce, and it validated this value against the
 		// registered list before rendering consent. Show what will actually
 		// receive the code, not the first registered entry.
-		page.url.searchParams.get('redirect_uri') ??
+		new URLSearchParams(authorizeQuery).get('redirect_uri') ??
 		data.consent?.app.redirect_uris[0]}
 	preselectedRoleId={data.mcp?.pinned_role ?? undefined}
 	onconsent={handleConsent}
 	oncancel={handleCancel}
 	onretry={() =>
-		goto(resolve(`/OAuthConsent?${page.url.searchParams.toString()}`), { invalidateAll: true })}
+		goto(resolve(authorizeQuery ? `/OAuthConsent?${authorizeQuery}` : '/OAuthConsent'), {
+			invalidateAll: true
+		})}
 />

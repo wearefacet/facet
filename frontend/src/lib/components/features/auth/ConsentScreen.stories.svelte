@@ -205,6 +205,30 @@
 	{/snippet}
 </Story>
 
+<!--
+	No payload yet — the state the route shows while its load resolves
+	`consent` / `mcp` (a full page load renders it during SSR). There is no
+	verified client to consent to yet, so the screen offers no Authorize
+	control. This is what makes a click in that window impossible: the route
+	builds its confirm POST from the authorize query the load resolved, and
+	the screen never renders a submit before that payload lands.
+-->
+<Story
+	name="NoPayloadNeverConsents"
+	args={{ onconsent: fn(), oncancel: fn() }}
+	play={async ({ canvasElement, args }) => {
+		const canvas = within(canvasElement);
+		// The verifying state: a title, no consent form, no Authorize control.
+		await expect(canvas.getByRole('heading', { name: m.apps_loading_title() })).toBeVisible();
+		await expect(canvas.queryByRole('button', { name: m.apps_authorize() })).toBeNull();
+		await expect(args.onconsent).not.toHaveBeenCalled();
+	}}
+>
+	{#snippet template(args)}
+		<ConsentScreen preselectedRoleId="production_editor" onconsent={args.onconsent} />
+	{/snippet}
+</Story>
+
 <Story name="Branded">
 	{#snippet template()}
 		<ConsentScreen

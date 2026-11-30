@@ -19,6 +19,13 @@ import type {
  * payload instead of bouncing us back here. The response is either an app
  * consent screen, an MCP consent screen (when the request carries an RFC 8707
  * `resource`), or a structural error.
+ *
+ * The authorize query is returned as `authorizeQuery` and the page builds
+ * its confirm POST from it. The page must not read the query from `page.url`:
+ * before hydration completes the client-side page store still holds its
+ * placeholder URL, so a submit in that window would POST an empty query and
+ * the backend would answer `invalid_request: Missing 'client_id'`. A load
+ * receives the resolved URL on both the server and the client.
  */
 export const load: PageLoad = async ({ url, fetch }) => {
 	const query = url.searchParams.toString();
@@ -41,12 +48,24 @@ export const load: PageLoad = async ({ url, fetch }) => {
 		} catch {
 			/* non-JSON error body — keep the fallback */
 		}
-		return { consent: null, mcp: null, error, state: null };
+		return { consent: null, mcp: null, error, state: null, authorizeQuery: query };
 	}
 
 	const body = await res.json();
 	if (body?.mcp === true) {
-		return { consent: null, mcp: body as MCPScreen, error: null, state: body.state ?? null };
+		return {
+			consent: null,
+			mcp: body as MCPScreen,
+			error: null,
+			state: body.state ?? null,
+			authorizeQuery: query
+		};
 	}
-	return { consent: body as ConsentScreen, mcp: null, error: null, state: body.state ?? null };
+	return {
+		consent: body as ConsentScreen,
+		mcp: null,
+		error: null,
+		state: body.state ?? null,
+		authorizeQuery: query
+	};
 };
