@@ -107,12 +107,11 @@ fichier à nouveau.
 ### 4. Déplacez un domaine entier (auteurs)
 
 Les auteurs de domaine peuvent déplacer la structure d’un domaine entre
-instances. Dans l’espace **Configurer**, ouvrez la liste des domaines :
-**Exporter le bundle** se trouve dans le menu de ligne d’un domaine publié,
-et **Importer un bundle** dans l’en-tête de la page. Un import peut créer le
-domaine sous un nouveau nom, ou fusionner dans un domaine existant. Un bundle
-ne porte que des définitions — les documents ne voyagent pas avec lui. Voir
-[Déplacer des domaines avec des bundles](/fr/build/model/bundles/).
+instances. Dans l’espace **Configurer**, ouvrez la liste des domaines :
+**Importer un bundle** se trouve dans l’en-tête de la page. Un import peut
+créer le domaine sous un nouveau nom, ou fusionner dans un domaine existant.
+Un bundle ne porte que des définitions — les documents ne voyagent pas avec
+lui. Voir [Déplacer des domaines avec des bundles](/fr/build/model/bundles/).
 
 ## Bons fichiers et mauvais fichiers
 

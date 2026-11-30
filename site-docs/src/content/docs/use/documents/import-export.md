@@ -99,11 +99,10 @@ file, keep the `id` column unchanged, and import the file again.
 ### 4. Move a whole domain (authors)
 
 Domain authors can move a domain's structure between instances. In the
-**Configure** area, open the domain list: **Export bundle** sits in the row
-menu of a published domain, and **Import bundle** sits in the page header.
-An import can create the domain under a new name or merge into an existing
-one. A bundle carries definitions only — documents do not move with it. See
-[Move domains with bundles](/build/model/bundles/).
+**Configure** area, open the domain list: **Import bundle** sits in the page
+header. An import can create the domain under a new name or merge into an
+existing one. A bundle carries definitions only — documents do not move with
+it. See [Move domains with bundles](/build/model/bundles/).
 
 ## Good files and bad files
 

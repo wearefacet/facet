@@ -5,16 +5,31 @@ One file per finding. Each file records the finding as filed and its verificatio
 Files exist for findings verified CONFIRMED or PARTIAL. Findings marked INFIRMED or UNVERIFIABLE get no file — the sweep section below records their disposition.
 
 ## QA issues — 2026-11-30 (verified against `6e3e60e`, branch `0.2.5`)
-Four of the thirteen issues in the `quality-assurance` domain with status `verified`. Each has
-one file with the problem and the way to fix it. Verification is source review, read-only.
-Fixes landed for QB-01 to QB-04.
+Thirteen issues in the `quality-assurance` domain. Verification is source review, read-only.
+All thirteen are triaged and their files are removed: seven fixed earlier, three fixed in this sweep (QB-02, QB-09, QB-13), three closed as won't fix (QB-10, QB-11, QB-12).
 
-| File | Issue | Sev | Verified finding |
+### Fixed — files removed
+
+| Issue | Sev | Finding | Fix |
 |---|---|---|---|
-| [QB-2026-11-30-01](QB-2026-11-30-01-assistant-lost-prompt.md) | `06H1E888JMVTZNC8S7N8PXMFM9` bug agent | 🟠 | A typed prompt draft is not kept across an assistant close/reopen; the error asks the user to close and reopen. |
-| [QB-2026-11-30-02](QB-2026-11-30-02-truncated-urls.md) | `06H1H41X7CJQ5D31Y4RC41T91P` hovering URLs | 🟡 | `StringListEditor` chips cap at 32ch with an ellipsis and carry no `title` or click; the full URL is not readable. |
-| [QB-2026-11-30-03](QB-2026-11-30-03-publish-navigation.md) | `06H2Q040Q84EB88J0D2NFDHYW6` publication domain | 🟡 | `publishDraft` goes to `/Builder` after publish; it can go to the live domain after the nav model catches up. |
-| [QB-2026-11-30-04](QB-2026-11-30-04-delete-domain-code.md) | `06H2Q13P5RG96KGTBG0XS17GQ3` delete a published domain | 🟡 | The confirmation code showed only as an input placeholder and was the generated id; it now retypes the domain/doctype name in a persistent block. |
+| `06H1E888JMVTZNC8S7N8PXMFM9` bug agent | 🟠 | A typed prompt draft was not kept across an assistant close/reopen. | `2d53f84` — the draft persists per conversation in `sessionStorage`. |
+| `06H2Q040Q84EB88J0D2NFDHYW6` publication domain | 🟡 | `publishDraft` landed on `/Builder` after publish. | `2d53f84` — it goes to the live domain. |
+| `06H2Q13P5RG96KGTBG0XS17GQ3` delete a published domain | 🟡 | The confirmation code showed only as an input placeholder. | `2d53f84` — a persistent block retypes the domain/doctype name. |
+| QB-05 domain grant backfill | 🟡 | A domain grant did not backfill the mirror rows. | `c4df29f` — a doctype-wide backfill job and maintenance action. |
+| QB-06 document form autosave | 🟡 | The document form hid its unsaved edits. | `4213de2` — manual save with a loud unsaved state. |
+| QB-07 mentions external interface | 🟡 | The mention contract was not documented for external clients. | `148cc83` — mentions are plain markdown on every longtext field, documented. |
+| QB-08 sidebar open in new tab | 🟡 | A sidebar domain did not open in a new tab. | `5589c1b` — the sidebar entry opens a new tab. |
+| QB-02 hovering URLs | 🟡 | Long redirect/CORS URLs were truncated and could not be read. | `2d53f84` (title + copy) then `47ee7b4` — the form edits redirect domains plus one callback path. |
+| QB-09 select (lists) | 🟡 | The document list had no bulk delete. | `3076015` — selection wired into `ListView` with a data-driven bulk bar (v1.1). |
+| QB-13 republish stale view columns | 🟠 | A republished domain kept dead columns and refused new ones. | `83c18d5` — prune stale columns on republish and on save. |
+
+### Won't fix — files removed
+
+| Issue | Sev | Finding | Decision |
+|---|---|---|---|
+| QB-10 send attachments to agent | 🟡 | The chat input has no file picker. | Deferred to an assistant sandbox; multi-media import is ignored until then. |
+| QB-11 dashboard plus button | 🟡 | The per-domain menu was read as "new domain". | The feature is removed; it is not interesting enough. |
+| QB-12 one draft per domain | ⚪ | A second draft of a published domain is refused. | By design — one staging area per live domain; Drop and Publish act on it unambiguously. |
 
 ## Sweep 2026-11-21 — naive F01–F10 against the release `02b67c90` (verified against HEAD `2953fb7`)
 

@@ -65,6 +65,7 @@
 	"nav_open_notification_aria": "Open {title}",
 	"nav_download_notification_aria": "Download {title}",
 	"nav_action_taken": "Action taken",
+	"nav_notification_origin": "Created from {channel}",
 	"nav_load_more": "Load more",
 	"nav_sidebar_expand": "Expand sidebar",
 	"nav_sidebar_collapse": "Collapse sidebar",
@@ -403,7 +404,8 @@
 	"configure_domains_page_title": "Domains · Configure · Facet",
 	"configure_domains_list_title": "Domains",
 	"configure_domains_list_subtitle": "A domain owns its schema, doctypes, and access grants. Published domains are live; drafts are staging copies you publish when ready.",
-	"configure_domains_new_button": "New empty domain",
+	"configure_domains_new_button": "New domain",
+
 	"configure_domains_explain_configure_title": "Configure — no draft needed",
 	"configure_domains_explain_configure_text": "Grants, labels, replication targets, and settings. Applies to the live domain immediately.",
 	"configure_domains_explain_draft_title": "Branch a draft — shape changes",
@@ -416,13 +418,14 @@
 	"configure_domains_open_editor": "Open editor",
 	"configure_domains_review_changes": "Review changes",
 	"configure_domains_drafts_empty": "No drafts in progress.",
+
 	"configure_domains_published_title": "Published",
 	"configure_domains_live_count": "{count} live domains",
 	"configure_domains_filter_placeholder": "Filter domains",
 	"configure_domains_doctypes_short": "{count} doctypes",
-	"configure_domains_empty": "No domains yet — branch from a published domain, or create an empty draft with New empty domain.",
+	"configure_domains_empty": "No domains yet — create a new domain with New domain.",
 	"configure_domains_draft_confirm": "Discard draft “{name}”? This cannot be undone.",
-	"configure_domains_new_draft_item": "New draft",
+
 	"configure_domains_delete_button": "Delete domain",
 	"configure_domains_network_discard_error": "Network error — could not discard",
 	"configure_domains_network_delete_error": "Network error — could not delete domain",
@@ -501,7 +504,7 @@
 	"configure_domains_check_notices_helper": "Informational defaults — the runtime behaves gracefully without them; no action required.",
 	"configure_domains_delete_dialog_title": "Delete {name}",
 	"configure_domains_delete_dialog_desc": "Deletes the domain {id} and everything it owns — doctype definitions, every document, and views. The audit log keeps the domain's history. This can't be undone.",
-	"configure_domains_export_item": "Export bundle",
+
 	"configure_domains_import_button": "Import bundle",
 	"configure_domains_import_title": "Import domain bundle",
 	"configure_domains_import_desc": "Upload a domain bundle (.zip or .tar.gz) exported from a Facet instance. The bundle carries the domain's definitions — doctypes and views, no document data. It creates a new domain, or updates an existing one with merge enabled.",
