@@ -583,6 +583,7 @@ module Facet
         JobsHandlerEntry.new(Facet::Domain::Portable::ImportJob::KIND, Facet::Domain::Portable::ImportJob),
         JobsHandlerEntry.new(Facet::Doctype::ReprojectJob::KIND, Facet::Doctype::ReprojectJob),
         JobsHandlerEntry.new(Facet::Doctype::AheadMigrationJob::KIND, Facet::Doctype::AheadMigrationJob),
+        JobsHandlerEntry.new(Facet::Replication::BackfillJob::KIND, Facet::Replication::BackfillJob),
       ]
     end
   end

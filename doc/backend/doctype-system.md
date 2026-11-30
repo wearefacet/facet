@@ -829,7 +829,8 @@ HTTP surface of `/Configure/platform/maintenance` — the admin maintenance page
 | --- | --- |
 | `POST /Api/core/DocType/:id/reproject` | Enqueues a `doctype_reproject` job. Answers `202 {job_id, status_url}`. |
 | `POST /Api/core/DocType/:id/migrate_ahead` | Enqueues a `doctype_migrate_ahead` job. Same contract. |
-| `GET /Api/core/DocType/:id/maintenance_status` | `{doctype_id, current_version, ahead_count, blocked_count}` — the numbers the page shows before the operator pulls a trigger. |
+| `POST /Api/core/DocType/:id/backfill` | Enqueues a `replication_backfill` job — re-pulls every replica field of every document from its source (repair for a lost replication event). Same contract; answers `422` when the doctype declares no replicate field. |
+| `GET /Api/core/DocType/:id/maintenance_status` | `{doctype_id, current_version, ahead_count, blocked_count, replicated_fields}` — the numbers the page shows before the operator pulls a trigger. `replicated_fields` is `0` when the doctype has no `replicate` field. |
 | `GET /Api/core/DocType/:id/maintenance_jobs?page=&items=` | The doctype's maintenance job rows from `background_jobs`, newest first. `meta.more` is page-relative (fetch one extra row); there is no exact total. Doctype-scoped on purpose: every operator with the gate sees every run of that doctype. |
 
 `:id` is the qualified doctype id (`crm.Company`) — the same form the doctype update and check routes serve.

@@ -248,11 +248,53 @@ ACK-on-arrival: the underlying `Subscriber::Stream` runs with `no_ack: true`.
 A transient DB error during the consumer write is permanent until the next
 source mutation (by design — logged, never retried in v1).
 
+### `Replication::Resolver`
+
+The fail-closed gate for one `replicate` field declaration, shared by
+`Registry#build_binding` and `Backfill` so the two cannot drift.
+
+```crystal
+Resolver.resolve(db, consumer_def, field_name, field_def, rep_config) : Binding | Rejection
+```
+
+A field is copyable only when every gate passes: the `via` field exists, it
+targets a doctype, the source doctype name is well formed, the source field is
+declared, the source field is not a `secret`, and a cross-domain edge is covered
+by an active grant (tag-grain). A same-domain edge needs no grant. The registry
+logs the rejection; the backfill skips the field.
+
 ### `Replication::Queries`
 
 | method | description |
 | --- | --- |
 | `Queries.referencing_docs(db, binding, source_id) -> Array(String)` | Returns the ids of all non-deleted consumer documents whose `via` field equals `source_id`. Backed by the per-reference btree index managed by `Index::Manager` (every `reference`-typed field gets a partial index on `((content->>'<ref_field>'))` scoped to `(domain, doc_type, deleted_at IS NULL)`). |
+
+### `Replication::Backfill`
+
+Repair pass for replicas whose source event was lost. Event delivery is
+at-most-once, so a dropped event leaves a replica stale until the source is
+touched again; this pass re-pulls every replicate field of every live document
+of one consumer doctype from its current source value.
+
+```crystal
+Backfill.call(db, consumer_domain, consumer_doctype) : Result | ServiceError
+```
+
+- Resolves every `replicate` field with the same fail-closed gates the registry
+  applies at build time (`via` field exists, source field declared, source
+  field not a secret, cross-domain grant covers the tags). A field that fails a
+  gate is skipped, never copied.
+- Writes one partial-patch `Document::Update.call` per row, carrying only the
+  fields whose value differs, with a `replication` cause and `reentrant: true`
+  — the same contract `Handler` uses. A row already in sync writes nothing.
+- Returns a `422` when no field resolves (nothing to backfill), a `404` when the
+  doctype is unknown.
+- `Result` carries `total`, `fields`, and `stats` (`processed`, `changed`,
+  `unchanged`, `skipped_no_via`, `failed`, `failed_ids`).
+
+`Replication::BackfillJob` (`kind: replication_backfill`) runs it as a
+background job; `POST /Api/core/DocType/:id/backfill` enqueues it from the
+maintenance surface (see [`http-layer.md`](http-layer.md)).
 
 ### `Replication::Manager`
 

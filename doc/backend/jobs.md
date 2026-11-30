@@ -270,6 +270,7 @@ The handler kinds registered from `main.cr` → `job_handler_entries`:
 | `domain_import` | `Domain::Portable::ImportJob` | once, long lease |
 | `doctype_reproject` | `Doctype::ReprojectJob` | once, long lease |
 | `doctype_migrate_ahead` | `Doctype::AheadMigrationJob` | once, long lease |
+| `replication_backfill` | `Replication::BackfillJob` | once, long lease |
 
 ---
 
