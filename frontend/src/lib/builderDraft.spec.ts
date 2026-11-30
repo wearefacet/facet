@@ -192,7 +192,7 @@ describe('createDraft', () => {
 const publishOk = () => ok({ data: { domain: 'orders', grant_tickets: [] } });
 
 describe('publishDraft', () => {
-	it('routes to /Builder after a publish with no grant tickets', async () => {
+	it('routes to the live domain after a publish with no grant tickets', async () => {
 		mockApiFetch.mockReturnValue(publishOk());
 		setBuilderDraft({ id: '_abc', name: 'Logistics', isDraft: true });
 
@@ -206,18 +206,38 @@ describe('publishDraft', () => {
 			}),
 			{ fetch: undefined }
 		);
-		expect(mockGoto).toHaveBeenCalledOnce();
-		expect(mockGoto).toHaveBeenCalledWith('/Builder');
 		// The publish drops the list caches and re-runs the loads, so the
 		// drafts list, the sidebar, and the published list catch up without
 		// the WS burst.
 		expect(invalidateDomainList).toHaveBeenCalledOnce();
 		expect(invalidateDoctypeRegistry).toHaveBeenCalledOnce();
 		expect(mockInvalidateAll).toHaveBeenCalledOnce();
-		// invalidateAll runs after the goto, the same order as discardDraft.
-		expect(mockGoto.mock.invocationCallOrder[0]).toBeLessThan(
-			mockInvalidateAll.mock.invocationCallOrder[0]
+		// The user lands on the domain they just published, not the builder
+		// landing. The route param carries the name the backend reported.
+		expect(mockResolve).toHaveBeenCalledWith('/[domain=notApi]', { domain: 'orders' });
+		expect(mockGoto).toHaveBeenCalledOnce();
+		expect(mockGoto).toHaveBeenCalledWith('/[domain=notApi]');
+		// invalidateAll runs before the goto: the dashboard resolves its nav
+		// domain from the layout load the invalidation rebuilds.
+		expect(mockInvalidateAll.mock.invocationCallOrder[0]).toBeLessThan(
+			mockGoto.mock.invocationCallOrder[0]
 		);
+	});
+
+	it('falls back to /Builder when the nav-model invalidation fails', async () => {
+		mockApiFetch.mockReturnValue(publishOk());
+		setBuilderDraft({ id: '_abc', name: 'Logistics', isDraft: true });
+		// A newer invalidation aborts this one: the nav model keeps the
+		// pre-publish snapshot, so the live domain would 404.
+		const aborted = Promise.reject(new Error('aborted'));
+		void aborted.catch(() => {});
+		mockInvalidateAll.mockReturnValueOnce(aborted);
+
+		await expect(publishDraft('orders')).resolves.toEqual({ status: 'published', report: null });
+
+		expect(mockGoto).toHaveBeenCalledOnce();
+		expect(mockGoto).toHaveBeenCalledWith('/Builder');
+		expect(mockResolve).toHaveBeenCalledWith('/Builder');
 	});
 
 	it('waits for the recorded WS invalidation before routing away', async () => {
@@ -242,7 +262,7 @@ describe('publishDraft', () => {
 		deferred.resolve();
 		await expect(pending).resolves.toEqual({ status: 'published', report: null });
 		expect(mockGoto).toHaveBeenCalledOnce();
-		expect(mockGoto).toHaveBeenCalledWith('/Builder');
+		expect(mockGoto).toHaveBeenCalledWith('/[domain=notApi]');
 	});
 
 	it('holds the navigation until a burst event recorded after the POST settles', async () => {
@@ -274,7 +294,7 @@ describe('publishDraft', () => {
 			await vi.advanceTimersByTimeAsync(250);
 			await expect(pending).resolves.toEqual({ status: 'published', report: null });
 			expect(mockGoto).toHaveBeenCalledOnce();
-			expect(mockGoto).toHaveBeenCalledWith('/Builder');
+			expect(mockGoto).toHaveBeenCalledWith('/[domain=notApi]');
 		} finally {
 			vi.useRealTimers();
 		}
@@ -346,7 +366,7 @@ describe('publishDraft', () => {
 			{ fetch: undefined }
 		);
 		expect(mockGoto).toHaveBeenCalledOnce();
-		expect(mockGoto).toHaveBeenCalledWith('/Builder');
+		expect(mockGoto).toHaveBeenCalledWith('/[domain=notApi]');
 	});
 
 	it('surfaces the version-gate rejection and does not route', async () => {

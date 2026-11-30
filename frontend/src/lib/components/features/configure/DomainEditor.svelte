@@ -16,6 +16,7 @@
 	import {
 		composeContextSets,
 		contextSetRowsFromMap,
+		domainConfirmWord,
 		type ContextSetRow,
 		type DomainDoc,
 		type DomainEditorContent
@@ -384,6 +385,9 @@
 	let dropError = $state<string | undefined>(undefined);
 
 	const canDrop = $derived(domainDoc !== undefined && !isSystemDomain(domain));
+	/** The word the danger zone asks the user to retype: the domain's own
+	 *  name, not the generated id (a draft id is `_`-prefixed and unmemorable). */
+	const confirmWord = $derived(domainConfirmWord(domainDoc, domain));
 
 	async function handleDrop() {
 		if (!canDrop || dropping) return;
@@ -486,7 +490,7 @@
 									warning={isDraft
 										? m.configure_domains_discard_helper()
 										: m.configure_domains_danger_helper()}
-									confirmTarget={domain}
+									confirmTarget={confirmWord}
 									confirmLabel={isDraft
 										? m.configure_domains_discard_title()
 										: m.configure_domains_delete_button()}

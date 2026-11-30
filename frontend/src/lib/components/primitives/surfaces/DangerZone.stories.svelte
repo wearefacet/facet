@@ -38,9 +38,16 @@
 		const button = canvas.getByRole('button', { name: 'Delete widget' });
 		await expect(button).toBeDisabled();
 
+		// The code stays on screen next to the input — a placeholder alone would
+		// vanish on the first keystroke and leave nothing to retype from.
+		await expect(canvas.getByText('Type this to confirm:')).toBeVisible();
+		await expect(canvas.getByText('crm.Widget', { selector: 'code' })).toBeVisible();
+
 		// A partial match must not arm the button.
 		await typeWhenReady(input, 'crm.Widg');
 		await expect(button).toBeDisabled();
+		// The reference survives the typing.
+		await expect(canvas.getByText('crm.Widget', { selector: 'code' })).toBeVisible();
 
 		await typeWhenReady(input, 'et');
 		await expect(button).toBeEnabled();

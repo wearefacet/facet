@@ -24,6 +24,7 @@
 	let removeValues = $state<string[]>([...seedUris]);
 	let backspaceValues = $state<string[]>(['first-row', 'second-row']);
 	let validatorValues = $state<string[]>([]);
+	let longValues = $state<string[]>([]);
 </script>
 
 <Story
@@ -138,6 +139,28 @@
 				values={validatorValues}
 				validator={(v) => (v.includes(' ') ? 'No spaces allowed' : null)}
 			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="LongValueReachable"
+	args={{ label: 'Redirect URIs' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// A long URL truncates on screen, but its full value stays reachable:
+		// the chip carries a `title` with the untruncated text, and with
+		// `copyable` a click copies it — the tail is the part that differs.
+		const longUri = 'https://very-long-tenant-name.example.com/oauth/callback';
+		longValues = [longUri];
+		const chip = await waitFor(() => canvas.getByText(longUri));
+		await expect(chip).toHaveAttribute('title', longUri);
+		await expect(chip.tagName).toBe('BUTTON');
+	}}
+>
+	{#snippet template(args)}
+		<div class="sle-frame">
+			<StringListEditor label={args.label} values={longValues} copyable />
 		</div>
 	{/snippet}
 </Story>

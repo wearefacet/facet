@@ -17,6 +17,10 @@
 	import { can } from '$lib/permissions.svelte';
 	import { clearDomainCounts } from '$lib/navCounts.svelte';
 	import { onPermissionRefresh } from '$lib/authorization/permissionRefresh.svelte.js';
+	import {
+		domainConfirmWord,
+		type DomainDoc
+	} from '$lib/components/features/configure/domainSecurity.js';
 	import { Plus, GitBranch, Settings } from '@lucide/svelte';
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import PageHeader from '$lib/components/primitives/surfaces/PageHeader.svelte';
@@ -46,6 +50,10 @@
 	// The published domain row pending deletion (drives DeleteDomainDialog).
 	let deleteTarget = $state<NavDomain | undefined>(undefined);
 	let deleteDialogOpen = $state(false);
+	/** The target's `core.Domain` content — the dialog asks the user to retype
+	 *  the document's own name, and the nav row carries only the label. */
+	let deleteTargetDoc = $state<DomainDoc | undefined>(undefined);
+	let deleteTargetSeq = 0;
 	// Draft load / create / discard errors — reported by the list
 	// component's `ondrafterror` callback. The banner sits above the
 	// explain band.
@@ -86,9 +94,23 @@
 		}
 	}
 
-	function openDeleteDialog(domain: NavDomain) {
+	async function openDeleteDialog(domain: NavDomain) {
+		const seq = ++deleteTargetSeq;
 		deleteTarget = domain;
+		deleteTargetDoc = undefined;
 		deleteDialogOpen = true;
+		try {
+			const res = await new DocumentDataDriver('')
+				.domain('core')
+				.doctype('Domain')
+				.doc(domain.id)
+				.show();
+			// A newer open superseded this fetch — the dialog now targets another
+			// domain, so this response must not overwrite its name.
+			if (seq === deleteTargetSeq) deleteTargetDoc = res.data as DomainDoc;
+		} catch {
+			// The read failed — the dialog falls back to the nav label.
+		}
 	}
 
 	// ── Import ───────────────────────────────────────────────────────────
@@ -195,7 +217,13 @@
 
 <DeleteDomainDialog
 	bind:open={deleteDialogOpen}
-	domain={deleteTarget ? { id: deleteTarget.id, label: deleteTarget.label } : undefined}
+	domain={deleteTarget
+		? {
+				id: deleteTarget.id,
+				label: deleteTarget.label,
+				name: domainConfirmWord(deleteTargetDoc, deleteTarget.id)
+			}
+		: undefined}
 	ondeleted={deleteDomain}
 />
 

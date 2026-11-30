@@ -4,7 +4,20 @@ One file per finding. Each file records the finding as filed and its verificatio
 
 Files exist for findings verified CONFIRMED or PARTIAL. Findings marked INFIRMED or UNVERIFIABLE get no file — the sweep section below records their disposition.
 
+## QA issues — 2026-11-30 (verified against `6e3e60e`, branch `0.2.5`)
+Four of the thirteen issues in the `quality-assurance` domain with status `verified`. Each has
+one file with the problem and the way to fix it. Verification is source review, read-only.
+Fixes landed for QB-01 to QB-04.
+
+| File | Issue | Sev | Verified finding |
+|---|---|---|---|
+| [QB-2026-11-30-01](QB-2026-11-30-01-assistant-lost-prompt.md) | `06H1E888JMVTZNC8S7N8PXMFM9` bug agent | 🟠 | A typed prompt draft is not kept across an assistant close/reopen; the error asks the user to close and reopen. |
+| [QB-2026-11-30-02](QB-2026-11-30-02-truncated-urls.md) | `06H1H41X7CJQ5D31Y4RC41T91P` hovering URLs | 🟡 | `StringListEditor` chips cap at 32ch with an ellipsis and carry no `title` or click; the full URL is not readable. |
+| [QB-2026-11-30-03](QB-2026-11-30-03-publish-navigation.md) | `06H2Q040Q84EB88J0D2NFDHYW6` publication domain | 🟡 | `publishDraft` goes to `/Builder` after publish; it can go to the live domain after the nav model catches up. |
+| [QB-2026-11-30-04](QB-2026-11-30-04-delete-domain-code.md) | `06H2Q13P5RG96KGTBG0XS17GQ3` delete a published domain | 🟡 | The confirmation code showed only as an input placeholder and was the generated id; it now retypes the domain/doctype name in a persistent block. |
+
 ## Sweep 2026-11-21 — naive F01–F10 against the release `02b67c90` (verified against HEAD `2953fb7`)
+
 
 Naive full F-series pass run against the first public release (`02b67c90`, tag `v0.2.0`). The
 report was consolidated in one file; verification here is source review, read-only, at HEAD

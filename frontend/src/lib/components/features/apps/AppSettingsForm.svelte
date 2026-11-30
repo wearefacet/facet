@@ -321,6 +321,7 @@
 				placeholder="https://app.example.com/oauth/callback"
 				validator={validateRedirectUri}
 				helper={m.configure_apps_redirect_helper()}
+				copyable
 			/>
 		</div>
 		<Can doctype="app.App" action="update">
@@ -337,6 +338,7 @@
 				placeholder="https://app.example.com"
 				validator={originValidator}
 				helper={m.configure_apps_origins_helper()}
+				copyable
 			/>
 		</div>
 		<Can doctype="app.App" action="update">

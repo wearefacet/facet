@@ -32,11 +32,33 @@
 	} = $props();
 
 	let confirmText = $state('');
+	/** The code was copied last, cleared after a short delay. */
+	let copied = $state(false);
+
+	async function copyTarget(): Promise<void> {
+		try {
+			await navigator.clipboard.writeText(confirmTarget);
+		} catch {
+			// Clipboard unavailable — the code is still readable on screen.
+			return;
+		}
+		copied = true;
+		setTimeout(() => (copied = false), 1500);
+	}
 </script>
 
 <div class="danger-zone">
 	<h4>{title}</h4>
 	<p>{warning}</p>
+	<!-- The code stays on screen while the user types: a placeholder would
+	     vanish on the first keystroke and leave the value unreadable. -->
+	<p class="danger-target">
+		<span>{m.configure_confirm_hint()}</span>
+		<code class="danger-code">{confirmTarget}</code>
+		<button type="button" class="danger-copy" onclick={copyTarget}>
+			{copied ? m.doc_list_copied() : m.doc_list_copy()}
+		</button>
+	</p>
 	<div class="danger-confirm">
 		<input
 			class="danger-input"
@@ -72,6 +94,42 @@
 		font-size: 12.5px;
 		color: var(--text-3);
 		margin: 0 0 13px;
+	}
+	.danger-target {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px;
+		font-size: 12.5px;
+		color: var(--text-3);
+		margin: 0 0 13px;
+	}
+	.danger-code {
+		font-family: var(--font-mono);
+		font-size: 12.5px;
+		color: var(--text);
+		background: var(--surface-2);
+		border: 1px solid var(--border-2);
+		border-radius: var(--r-sm, 4px);
+		padding: 2px 8px;
+		overflow-wrap: anywhere;
+	}
+	.danger-copy {
+		padding: 2px 8px;
+		border: 1px solid var(--border);
+		border-radius: var(--r-sm, 4px);
+		background: var(--surface);
+		color: var(--text-3);
+		font: inherit;
+		font-size: 11.5px;
+		cursor: pointer;
+	}
+	.danger-copy:hover {
+		color: var(--text);
+	}
+	.danger-copy:focus-visible {
+		outline: 2px solid var(--accent-ink);
+		outline-offset: 2px;
 	}
 	.danger-confirm {
 		display: flex;
