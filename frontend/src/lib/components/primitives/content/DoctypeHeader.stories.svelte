@@ -21,7 +21,7 @@
 <Story
 	name="Show"
 	args={{
-		title: 'Acme Corp',
+		titleText: 'Acme Corp',
 		color: '#3b82f6',
 		backHref: '/crm/Company',
 		backLabel: 'Company',
@@ -36,9 +36,9 @@
 	}}
 />
 
-<Story name="WithActions" args={{ title: 'Edit Acme Corp', color: '#3b82f6', version: 3 }}>
+<Story name="WithActions" args={{ titleText: 'Edit Acme Corp', color: '#3b82f6', version: 3 }}>
 	{#snippet template(args)}
-		<DoctypeHeader title={args.title} color={args.color} version={args.version}>
+		<DoctypeHeader titleText={args.titleText} color={args.color} version={args.version}>
 			{#snippet actions()}
 				{@render editAction()}
 			{/snippet}
@@ -48,5 +48,5 @@
 
 <Story
 	name="NoBackLink"
-	args={{ title: 'New Company', color: '#3b82f6', qualifiedName: 'crm.Company' }}
+	args={{ titleText: 'New Company', color: '#3b82f6', qualifiedName: 'crm.Company' }}
 />

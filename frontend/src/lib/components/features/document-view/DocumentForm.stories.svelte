@@ -6,6 +6,7 @@
 	import { expect, userEvent, waitFor, within } from 'storybook/test';
 	import * as m from '$lib/paraglide/messages';
 	import DocumentForm from './DocumentForm.svelte';
+	import ConfirmDialog from '$lib/components/primitives/surfaces/ConfirmDialog.svelte';
 	import { createMockDriver } from '$lib/datasource/mock-seed.js';
 	import { parseDoctypeDef } from '$lib/doctype/types.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
@@ -205,6 +206,22 @@
 			view: { control: 'object' }
 		}
 	});
+
+	// Dedicated driver for the unsaved-changes story — its play types into the
+	// form, so it must not share state with the other stories.
+	const unsavedDriver = createMockDriver();
+
+	/**
+	 * Minimal fallback form (one required text field) for the unsaved-changes
+	 * signals: the dirty marker, the hint line, and the guarded Back/Cancel.
+	 */
+	const unsavedDef: DoctypeDef = {
+		doctype: 'Widget',
+		domain: 'crm',
+		fields: [{ key: 'label', type: 'string', title: 'Label', required: true }],
+		children: [],
+		actions: []
+	};
 
 	/** Wait long enough for the first render to settle in Storybook. */
 	const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -859,6 +876,48 @@
 				view={{ kind: 'form', template: null }}
 				{driver}
 			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!-- QB-2026-11-30-06 (Option A): the form saves on the Save button only, so
+	the unsaved state is loud. Typing marks the form dirty: the header grows an
+	"Unsaved changes" marker and a hint line, and a click on Cancel asks before
+	it drops the edits. Cancelling the question keeps the user on the form with
+their edit intact. -->
+<Story
+	name="UnsavedChangesAreLoud"
+	play={async ({ canvasElement }) => {
+		await sleep(50);
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox');
+
+		// A clean form carries no unsaved signal. (A retry on the shared page
+		// remounts the form, so this stays true on every attempt.)
+		expect(canvasElement.querySelector('[data-unsaved-marker]')).toBeNull();
+		expect(canvasElement.querySelector('[data-unsaved-hint]')).toBeNull();
+
+		// An edit raises both signals: the header marker and the hint line.
+		await userEvent.clear(input);
+		await userEvent.type(input, 'Draft label');
+		await waitFor(() => {
+			expect(canvasElement.querySelector('[data-unsaved-marker]')).not.toBeNull();
+		});
+		expect(canvasElement.querySelector('[data-unsaved-hint]')).not.toBeNull();
+		await expect(canvas.getByText(m.doc_form_unsaved_marker())).toBeVisible();
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;">
+			<DocumentForm
+				mode="create"
+				def={unsavedDef}
+				view={{ kind: 'form', template: null }}
+				driver={unsavedDriver}
+			/>
+			<!-- The form's guard calls the global `confirm()` — the host is mounted
+				by the root layout in the app, so the story mounts it too. -->
+			<ConfirmDialog />
 		</div>
 	{/snippet}
 </Story>

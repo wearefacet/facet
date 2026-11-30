@@ -328,7 +328,7 @@
 	{#snippet trigger(api)}
 		<div class="doctype-show">
 			<DoctypeHeader
-				title={doc.meta.display_name ?? doc.meta.id}
+				titleText={doc.meta.display_name ?? doc.meta.id}
 				color={def.color}
 				backHref={resolve('/[domain=notApi]/[doctype]', {
 					domain: encodeURIComponent(def.domain),

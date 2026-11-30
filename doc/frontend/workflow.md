@@ -868,13 +868,23 @@ src/lib/
         ├── DvtImageArtifact.svelte        # Atomic: file-artifact miniature
         ├── ArtifactImage.svelte           # Shared artifact <img> cell (grant URL fetch)
         ├── DvtInput*.svelte               # Form inputs: auto, text, longtext, select, datetime, toggle, reference, money, file, list, color, secret (stories co-located)
-        ├── DocumentForm.svelte            # Document form: values bag + relation drafts
+        ├── DocumentForm.svelte            # Document form: values bag + relation drafts, explicit save
         ├── DocumentForm.stories.svelte
         ├── SidecarPanel.svelte            # Sidecar rail: 0/1/N entries + tabs
         ├── SidecarPanel.stories.svelte
         ├── SidecarDvtSurface.svelte       # Basic DVT sidecar surface (registry fallback)
         └── SidecarDvtSurface.stories.svelte
 ```
+
+#### Saving: explicit, never automatic
+
+`DocumentForm` writes on an explicit save only — the **Save** button, `Mod+S`, or `Mod+Enter`. It does **not** autosave: every edit lives in the local `values` bag until then. Because the edits are local, the form makes the unsaved state loud:
+
+- The header title grows an **Unsaved changes** marker, and a hint line under the header names the way out (Save).
+- Back/Cancel, any in-app link (sidebar, command palette), and the browser Back button are guarded: a dirty form asks before it leaves. The route-level guard is `onNavigate` (SvelteKit can only cancel a navigation there); the guarded Back/Cancel handler prevents the default, so its click never reaches `onNavigate` — one prompt, not two.
+- A tab close or a reload arms the browser's leave dialog through the shared `unsavedEdits` gate (`src/lib/unsavedEdits.ts`).
+
+Create mode works the same way: a partial row cannot be autosaved, and a successful create navigates away, so the form never stays mounted in a saved-but-dirty state. The role editors (`RbacEditor`, the role Details tab) register the same gate for their own tab navigation.
 
 #### Authoring a template in the Builder
 

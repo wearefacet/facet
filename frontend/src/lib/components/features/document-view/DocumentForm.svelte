@@ -6,7 +6,8 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { Save } from '@lucide/svelte';
+	import { onNavigate } from '$app/navigation';
+	import { Save, TriangleAlert } from '@lucide/svelte';
 	import DocumentViewTemplate from '$lib/components/features/document-view/DocumentViewTemplate.svelte';
 	import DvtRelation from '$lib/components/features/document-view/DvtRelation.svelte';
 	import DvtInputSecret from '$lib/components/features/document-view/DvtInputSecret.svelte';
@@ -49,6 +50,13 @@
 	import { buildFallbackChildRelations } from './fallbackChildRelations.js';
 	import { registerRouteShortcuts } from '$lib/shortcuts.svelte';
 	import { fieldVisible } from '$lib/permissions.svelte';
+	import { confirm } from '$lib/confirm.svelte';
+	import { toast } from '$lib/toast.svelte';
+	import {
+		clearUnsavedEditsGate,
+		setUnsavedEditsGate,
+		hasUnsavedEdits
+	} from '$lib/unsavedEdits.js';
 	import type { FieldStageRegistrar } from './fieldStage.js';
 
 	/**
@@ -59,6 +67,15 @@
 	 * back to one input per scalar field when no template exists). The only
 	 * differences between the two modes are how the values bag is seeded and
 	 * which mutation is issued on save — this component owns the rest.
+	 *
+	 * **Saving is explicit (Option A of QB-2026-11-30-06).** There is no
+	 * autosave: the Save button, `Mod+S` and `Mod+Enter` are the only writes.
+	 * Because the edits sit in the local bag until then, the form makes the
+	 * unsaved state loud — a dirty marker on the header title, a line under
+	 * the header naming the way out, a guarded Back/Cancel, a guard on every
+	 * in-app navigation (any link, the sidebar, the browser Back button) and
+	 * the shared `beforeunload` gate for a tab close or a reload. Leaving
+	 * discards the edits only after the user confirms.
 	 */
 
 	let {
@@ -313,6 +330,119 @@
 		else structuredInvalid[key] = true;
 	}
 
+	// ── Unsaved-changes gate (QB-2026-11-30-06, Option A) ─────────────────
+	//
+	// The form writes only on an explicit save. Until then every edit lives in
+	// `values`, so a departure would drop it silently. The gate below drives
+	// four signals: the header marker, the header hint, the in-app navigation
+	// guard, and the shared `beforeunload` handler (`unsavedEdits.ts`).
+	//
+	// `persisted` is the baseline the save diffs against. In edit mode it is
+	// the loaded content, and `handleSave` advances it after a successful
+	// write. In create mode it starts empty and never advances — a create
+	// navigates away on success.
+
+	/** The synthetic key the form stages editable-relation drafts under — never
+	 * a real content field, so the dirty diff drops it. */
+	const DRAFTS_KEY = '__relation_drafts__';
+
+	// svelte-ignore state_referenced_locally — intentional snapshot: the baseline
+	// pairs with the `values` bag above (a form owns the document it loaded).
+	let persisted = $state<Record<string, unknown>>(doc?.data ?? {});
+
+	/** The bag minus the synthetic relation-draft key, plus the picked parent. */
+	const liveValues = $derived.by<Record<string, unknown>>(() => {
+		const bag: Record<string, unknown> = { ...values };
+		delete bag[DRAFTS_KEY];
+		if (isChildCreate) bag.__parent = parentValue;
+		return bag;
+	});
+
+	const dirty = $derived(Object.keys(buildFormPatch(liveValues, def, persisted)).length > 0);
+	const unsavedGate = () => dirty;
+
+	// Registering from the component body (not an `$effect`) keeps the gate
+	// inert during server rendering; the module's identity check makes the
+	// cleanup harmless on the server.
+	setUnsavedEditsGate(unsavedGate);
+	$effect(() => () => clearUnsavedEditsGate(unsavedGate));
+
+	let leaving = false;
+
+	/** Ask before a departure that drops the edits. `null` means the user
+	 * answered; `false` means they stayed. The cancel path always lands on
+	 * the same question — a `?from=` return would otherwise leave them in
+	 * the form with no way to discard. */
+	async function confirmLeave(): Promise<boolean> {
+		const ok = await confirm({
+			title: m.doc_form_unsaved_title(),
+			message: m.doc_form_unsaved_leave(),
+			confirmLabel: m.admin_discard_button(),
+			cancelLabel: m.common_cancel(),
+			variant: 'danger'
+		});
+		if (ok) leaving = true;
+		return ok;
+	}
+
+	/**
+	 * Navigation guard for one departure — the route guard (`onNavigate`) and
+	 * the guarded Back/Cancel handler both call it. It confirms, then reports
+	 * whether the departure may proceed.
+	 */
+	async function guardNavigation(): Promise<boolean> {
+		if (!hasUnsavedEdits()) return true;
+		if (await confirmLeave()) return true;
+		toast({ message: m.doc_form_unsaved_blocked() });
+		return false;
+	}
+
+	/** Back/Cancel handler — confirms, then hands the click to the anchor. */
+	async function onBackClick(event: MouseEvent | KeyboardEvent): Promise<void> {
+		if (!(event instanceof MouseEvent)) return;
+		if (!dirty || leaving) return;
+		// Modified clicks (new tab, new window) never drop the current view.
+		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+			return;
+		// Preventing the default stops the anchor's client-side navigation, so
+		// `onNavigate` never sees this click — one prompt, not two.
+		event.preventDefault();
+		if (!(await confirmLeave())) {
+			toast({ message: m.doc_form_unsaved_blocked() });
+			return;
+		}
+		// `replaceState` — the abandoned form must not stay in history.
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- backHref is a built pathname (a `?from=` return or the show/list route), not a route id.
+		await goto(backHref, { replaceState: true });
+	}
+
+	// Every other in-app departure — any link in the shell, the sidebar, the
+	// command palette, the browser Back button — passes here before it starts.
+	// SvelteKit can only cancel a navigation inside `onNavigate`, so a refused
+	// departure is re-issued after the confirmation. A successful save clears
+	// the gate, so `navigateAfterSave` never reaches the prompt.
+	onNavigate(async (nav) => {
+		if (!dirty || leaving) return;
+		const to = nav.to?.url;
+		if (to && to.pathname === page.url.pathname && to.search === page.url.search) return;
+		const token = nav.to?.url.href;
+		if (!(await guardNavigation())) return;
+		if (!token) return;
+		// A refused departure is re-issued as a `goto`, not replayed as the
+		// original type: replaying a `popstate` from an `onNavigate` callback
+		// loops on the history entry it is trying to leave.
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the target is the href SvelteKit already resolved for this navigation.
+		void goto(token);
+	});
+
+	// The user can reach a page through history or a stale link; the edits
+	// are gone by then, so only the explanation is left to show.
+	$effect(() => {
+		if (!leaving || !dirty) return;
+		toast({ message: m.doc_form_unsaved_blocked() });
+		leaving = false;
+	});
+
 	const saveLabel = $derived(
 		mode === 'create'
 			? saving
@@ -443,6 +573,10 @@
 				const patch = buildFormPatch(values, def, doc.data);
 				delete patch[DRAFTS_KEY];
 				await driver.domain(def.domain).doctype(def.doctype).doc(doc.meta.id).update(patch);
+				// Advance the dirty baseline so the gate clears without a reload —
+				// a child-row failure below keeps the user on the page, and the
+				// parent edits are saved by then.
+				persisted = { ...persisted, ...patch };
 				savedId = doc.meta.id;
 			}
 
@@ -534,8 +668,6 @@
 	// `doc(parentId).children(rel)`. The contract honors the event-sourcing model —
 	// each child mutation is independent, and partial failures are reported back
 	// to the caller so the form can surface them without losing successful saves.
-
-	const DRAFTS_KEY = '__relation_drafts__';
 
 	/** A `relation` node discovered in the form template. */
 	interface EditableRelation {
@@ -726,14 +858,22 @@
 
 <div class="doctype-form">
 	<DoctypeHeader
-		title={headerTitle}
 		color={def.color}
 		{backHref}
 		backLabel={def.doctype}
 		version={mode === 'edit' ? doc?.meta.version : undefined}
 	>
+		{#snippet title()}
+			<span class="head-title-text">{headerTitle}</span>
+			{#if dirty}
+				<span class="unsaved-marker" data-unsaved-marker>
+					<TriangleAlert size={12} strokeWidth={2.4} aria-hidden="true" />
+					{m.doc_form_unsaved_marker()}
+				</span>
+			{/if}
+		{/snippet}
 		{#snippet actions()}
-			<Button href={backHref} variant="ghost" size="sm" disabled={saving}
+			<Button href={backHref} variant="ghost" size="sm" disabled={saving} onclick={onBackClick}
 				>{m.common_cancel()}</Button
 			>
 			<Button variant="primary" size="sm" disabled={saving} onclick={handleSave}>
@@ -744,6 +884,13 @@
 			</Button>
 		{/snippet}
 	</DoctypeHeader>
+
+	{#if dirty && !errorMsg}
+		<p class="unsaved-hint" role="status" data-unsaved-hint>
+			<TriangleAlert size={14} strokeWidth={2.2} aria-hidden="true" />
+			{m.doc_form_unsaved_hint()}
+		</p>
+	{/if}
 
 	{#if errorMsg}
 		<AlertBanner message={errorMsg} details={generalErrors.map((e) => e.message)} />
@@ -1047,5 +1194,53 @@
 		font-size: 11.5px;
 		color: var(--danger);
 		margin-top: 2px;
+	}
+
+	/* ── Unsaved-changes signals (explicit save) ── */
+	/* The header title keeps the h1 type; the marker rides beside it. */
+	.head-title-text {
+		font: inherit;
+	}
+
+	.unsaved-marker {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		margin-left: 10px;
+		padding: 2px 8px;
+		border-radius: var(--r-pill);
+		border: 1px solid color-mix(in srgb, var(--warn) 38%, transparent);
+		background: var(--warn-weak);
+		color: var(--text);
+		font-family: var(--font-sans);
+		font-size: 11.5px;
+		font-weight: 600;
+		line-height: 18px;
+		letter-spacing: 0;
+		white-space: nowrap;
+		vertical-align: middle;
+	}
+
+	.unsaved-marker :global(svg) {
+		color: var(--warn);
+		flex: none;
+	}
+
+	/* The line under the header names the way out — Save is the only write. */
+	.unsaved-hint {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin: 0;
+		padding: 8px 24px;
+		font-size: 12.5px;
+		color: var(--text);
+		background: var(--warn-weak);
+		border-bottom: 1px solid color-mix(in srgb, var(--warn) 24%, transparent);
+	}
+
+	.unsaved-hint :global(svg) {
+		color: var(--warn);
+		flex: none;
 	}
 </style>
