@@ -14,6 +14,7 @@
  *   ```json
  *   {"action": "subscribe",   "args": ["/hr/Employee/e1"]}
  *   {"action": "unsubscribe", "args": ["/hr/Employee/e1"]}
+ *   {"action": "ping",        "args": []}
  *   ```
  * - **Outgoing (server → client):**
  *   ```json
@@ -57,6 +58,15 @@ type ReconnectListener = () => void;
 /** Close code the server sends when the handshake auth fails. */
 const AUTH_FAILED_CLOSE_CODE = 4401;
 
+/** Heartbeat period — keeps an idle socket alive through proxies and
+ *  background-tab throttling. Must stay below the usual 60s idle cut. */
+const PING_INTERVAL_MS = 25_000;
+
+/** A drop shorter than this missed no frames worth a refresh — the
+ *  reconnect re-opens and re-subscribes on its own. Longer drops (sleep,
+ *  tab discard, a real outage) still fire the reconnect listeners. */
+const RECONNECT_QUIET_MS = 5_000;
+
 /**
  * Probes the cookie session after a socket close.
  *
@@ -88,6 +98,10 @@ async function sessionIsLive(): Promise<boolean> {
 class WebSocketClient {
 	private socket: WebSocket | null = null;
 	private url: string;
+	/** Wall-clock time of the last close that scheduled a reconnect. */
+	private droppedAt = 0;
+	/** Heartbeat timer — pings the server while the socket is open. */
+	private pingTimer: ReturnType<typeof setInterval> | null = null;
 	/** Paths subscribed via `subscribe()`, keyed by path for de-dup. */
 	// untrack on all reads/writes below: this is event bookkeeping, never
 	// render state, and the client's methods run inside component effects —
@@ -146,9 +160,17 @@ class WebSocketClient {
 			// re-fetch the updates they missed. Skip the first open — nothing
 			// was missed before it.
 			if (this.everConnected) {
-				for (const cb of this.reconnectListeners) cb();
+				// A short blip missed nothing — the re-subscribe covers it. Only a
+				// real gap asks listeners to re-fetch. A client that never saw a
+				// close (first open after `connect`) has no drop time: fire.
+				const quiet = this.droppedAt > 0 && Date.now() - this.droppedAt < RECONNECT_QUIET_MS;
+				if (!quiet) {
+					for (const cb of this.reconnectListeners) cb();
+				}
 			}
 			this.everConnected = true;
+			this.droppedAt = 0;
+			this.startHeartbeat();
 		};
 
 		this.socket.onmessage = (e: MessageEvent) => {
@@ -157,6 +179,8 @@ class WebSocketClient {
 
 		this.socket.onclose = (event: CloseEvent) => {
 			this.socket = null;
+			this.stopHeartbeat();
+			this.droppedAt = Date.now();
 			this.handleClose(event.code);
 		};
 
@@ -215,6 +239,21 @@ class WebSocketClient {
 			this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, 10000);
 			this.open();
 		}, this.reconnectDelay);
+	}
+
+	/** Pings the server while the socket is open. Idempotent. */
+	private startHeartbeat(): void {
+		this.stopHeartbeat();
+		this.pingTimer = setInterval(() => {
+			this.send({ action: 'ping', args: [] });
+		}, PING_INTERVAL_MS);
+	}
+
+	private stopHeartbeat(): void {
+		if (this.pingTimer) {
+			clearInterval(this.pingTimer);
+			this.pingTimer = null;
+		}
 	}
 
 	private send(frame: unknown): void {
@@ -318,6 +357,7 @@ class WebSocketClient {
 
 	/** Closes the connection and clears all subscriptions. */
 	disconnect(): void {
+		this.stopHeartbeat();
 		untrack(() => this.subscriptions.clear());
 		if (this.reconnectTimer) {
 			clearTimeout(this.reconnectTimer);
@@ -331,6 +371,7 @@ class WebSocketClient {
 		this.started = false;
 		this.everConnected = false;
 		this.sessionExpired = false;
+		this.droppedAt = 0;
 	}
 }
 

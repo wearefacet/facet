@@ -304,6 +304,14 @@ Collection messages are **hints, not source of truth**:
 - On reconnect after a dropped mailbox, the client MUST re-fetch the full
   list — the server delivers no replay (see Known Limitations).
 
+### Heartbeat
+
+The server sends no ping. The frontend client sends `{"action":"ping","args":[]}`
+about every 25 s while the socket is open. The server accepts the frame
+silently (no reply, no error). The traffic keeps the idle socket alive through
+proxy idle timeouts and background-tab throttling, so the connection does not
+drop — and the reconnect path does not run — while a tab sits unused.
+
 ---
 
 ## Aggregate child-change frames

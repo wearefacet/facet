@@ -105,26 +105,33 @@ describe('WebSocketClient — reconnect hardening', () => {
 	});
 
 	it('fires reconnect callbacks on every later open', () => {
-		const client = getWebSocketClient();
-		const onReopen = vi.fn();
-		const unsub = onWebSocketReconnect(onReopen);
-		client.connect();
-		FakeWebSocket.instances[0].fireOpen();
-		expect(onReopen).not.toHaveBeenCalled();
+		vi.useFakeTimers();
+		try {
+			const client = getWebSocketClient();
+			const onReopen = vi.fn();
+			const unsub = onWebSocketReconnect(onReopen);
+			client.connect();
+			FakeWebSocket.instances[0].fireOpen();
+			expect(onReopen).not.toHaveBeenCalled();
 
-		// Drop and reconnect — no waiting on the backoff timer.
-		FakeWebSocket.instances[0].close();
-		ensureWebSocketConnected();
-		expect(FakeWebSocket.instances.length).toBe(2);
-		FakeWebSocket.instances[1].fireOpen();
+			// Drop and reconnect after a real gap — no waiting on the backoff timer.
+			FakeWebSocket.instances[0].close();
+			vi.advanceTimersByTime(30_000);
+			ensureWebSocketConnected();
+			expect(FakeWebSocket.instances.length).toBe(2);
+			FakeWebSocket.instances[1].fireOpen();
 
-		expect(onReopen).toHaveBeenCalledTimes(1);
-		FakeWebSocket.instances[1].close();
-		ensureWebSocketConnected();
-		FakeWebSocket.instances[2].fireOpen();
+			expect(onReopen).toHaveBeenCalledTimes(1);
+			FakeWebSocket.instances[1].close();
+			vi.advanceTimersByTime(30_000);
+			ensureWebSocketConnected();
+			FakeWebSocket.instances[2].fireOpen();
 
-		expect(onReopen).toHaveBeenCalledTimes(2);
-		unsub();
+			expect(onReopen).toHaveBeenCalledTimes(2);
+			unsub();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('onReconnect returns an unsubscribe function', () => {
@@ -170,6 +177,84 @@ describe('WebSocketClient — reconnect hardening', () => {
 			JSON.stringify({ action: 'subscribe', args: ['/core/DocType'] })
 		);
 		unsub();
+	});
+
+	it('skips reconnect listeners after a short blip (heartbeat-covered drop)', () => {
+		vi.useFakeTimers();
+		try {
+			const client = getWebSocketClient();
+			const onReopen = vi.fn();
+			const unsub = onWebSocketReconnect(onReopen);
+			client.connect();
+			FakeWebSocket.instances[0].fireOpen();
+
+			// Drop and recover inside the quiet window — no re-fetch asked.
+			FakeWebSocket.instances[0].close();
+			vi.advanceTimersByTime(500);
+			ensureWebSocketConnected();
+			FakeWebSocket.instances[1].fireOpen();
+
+			expect(onReopen).not.toHaveBeenCalled();
+			unsub();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('fires reconnect listeners after a drop longer than the quiet window', () => {
+		vi.useFakeTimers();
+		try {
+			const client = getWebSocketClient();
+			const onReopen = vi.fn();
+			const unsub = onWebSocketReconnect(onReopen);
+			client.connect();
+			FakeWebSocket.instances[0].fireOpen();
+
+			FakeWebSocket.instances[0].close();
+			vi.advanceTimersByTime(30_000);
+			ensureWebSocketConnected();
+			FakeWebSocket.instances[1].fireOpen();
+
+			expect(onReopen).toHaveBeenCalledTimes(1);
+			unsub();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('pings the server while the socket is open', () => {
+		vi.useFakeTimers();
+		try {
+			const client = getWebSocketClient();
+			client.connect();
+			FakeWebSocket.instances[0].fireOpen();
+
+			vi.advanceTimersByTime(25_000);
+
+			expect(FakeWebSocket.instances[0].sent).toContainEqual(
+				JSON.stringify({ action: 'ping', args: [] })
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('stops pinging once the socket closes', () => {
+		vi.useFakeTimers();
+		try {
+			const client = getWebSocketClient();
+			client.connect();
+			const socket = FakeWebSocket.instances[0];
+			socket.fireOpen();
+			socket.close();
+			const sentBefore = socket.sent.length;
+
+			vi.advanceTimersByTime(60_000);
+
+			expect(socket.sent.length).toBe(sentBefore);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('clears the pending reconnect backoff on ensureConnected', () => {

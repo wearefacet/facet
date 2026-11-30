@@ -17,7 +17,9 @@
 	reorders or removes a row on screen (R2–R4). A row created here lands at
 	the top, under the ghost create row; a row updated elsewhere is
 	patched in place; rows created by other actors raise a refresh chip
-	instead of inserting.
+	instead of inserting. A socket reconnect re-fetches page 1 in place (no
+	scroll reset, no reorder); the client heartbeat keeps the socket alive
+	through idle periods so the reconnect path only runs on a real drop.
 
 	Editing: a writable column over a writable field, under the viewer's
 	`update` grant, opens the per-type cell editor — Enter / F2 / double-click
@@ -318,7 +320,6 @@
 		loadingMore = false;
 		allLoaded = false;
 		staleCount = 0;
-		staleSinceRefresh = false;
 		filteredIds = new Set();
 		try {
 			// The datasource identity is deliberately untracked: the host
@@ -353,6 +354,43 @@
 			allLoaded = true;
 		} finally {
 			loading = false;
+		}
+	}
+
+	/** Guards a reconnect resync against overlapping runs. */
+	let resyncing = false;
+
+	/** A reconnect (no replay while disconnected) re-fetches page 1 and
+	 *  swaps the rows in place — no scroll reset, no reorder. The buffer
+	 *  keeps a row the fresh page no longer carries; a new row raises the
+	 *  chip instead of inserting (R2). */
+	async function resync(): Promise<void> {
+		if (resyncing) return;
+		resyncing = true;
+		try {
+			const result = await untrack(() => datasource).list({
+				page: 1,
+				items: pageSize,
+				sort: buildSortParam(),
+				filters: buildFilters()
+			});
+			const fresh = new Map(result.data.map(flattenListItem).map((row) => [rowKey(row), row]));
+			const merged = rows.map((row) => {
+				const id = rowKey(row);
+				const next = fresh.get(id);
+				fresh.delete(id);
+				return next ?? row;
+			});
+			// Whatever remains was not in the buffer — a foreign create (R2).
+			rows = merged;
+			totalRows = result.meta.count;
+			totalCapped = result.meta.more;
+			if (fresh.size > 0) staleCount += fresh.size;
+			reapplyPending();
+		} catch {
+			// A failed resync leaves the buffer as it is — the chip stays.
+		} finally {
+			resyncing = false;
 		}
 	}
 
@@ -506,8 +544,6 @@
 
 	/** Rows created elsewhere since the last rebuild — the refresh chip. */
 	let staleCount = $state(0);
-	/** A socket drop or reconnect — the buffer may have missed frames. */
-	let staleSinceRefresh = $state(false);
 	let wsTimer: ReturnType<typeof setTimeout> | null = null;
 	const wsRefreshIds = new Set<string>();
 
@@ -522,10 +558,11 @@
 			if (!isCollectionEvent(event, domain, docType)) return;
 			handleRowEvent(event);
 		});
-		// Delivery is at-most-once with no replay — a drop loses frames. The
-		// chip is the honest answer: one click re-asks the server.
+		// Delivery is at-most-once with no replay — a real gap loses frames,
+		// so re-fetch page 1 in place. The heartbeat keeps the socket alive
+		// through idle periods; this path only runs on a genuine drop.
 		const offReconnect = onWebSocketReconnect(() => {
-			staleSinceRefresh = true;
+			void resync();
 		});
 		return () => {
 			if (wsTimer != null) clearTimeout(wsTimer);
@@ -1920,12 +1957,10 @@
 	{/if}
 
 	<!-- Rows created elsewhere — a chip, never an insert (R2). -->
-	{#if staleCount > 0 || staleSinceRefresh}
+	{#if staleCount > 0}
 		<div class="grid-stale" role="status">
-			{#if staleCount > 0}
-				<span class="stale-count">{m.grid_ws_new_rows({ count: staleCount })}</span>
-				<span class="stale-dot" aria-hidden="true">·</span>
-			{/if}
+			<span class="stale-count">{m.grid_ws_new_rows({ count: staleCount })}</span>
+			<span class="stale-dot" aria-hidden="true">·</span>
 			<button type="button" class="stale-refresh" onclick={() => void rebuild()}>
 				{m.grid_ws_refresh()}
 			</button>
