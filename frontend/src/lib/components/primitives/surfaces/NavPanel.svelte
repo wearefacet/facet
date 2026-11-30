@@ -100,6 +100,16 @@
 		onpin(dt.qualified);
 	}
 
+	// Route params for the live listing route `/{domain}/{doctype}`. The route
+	// segment is the doctype id (the `qualified` suffix after the first dot),
+	// never the display label — a multi-word label (`Field Lab`) is not a valid
+	// doctype id. `resolve` substitutes params verbatim, so the value is encoded.
+	function doctypeHrefParams(domain: NavDomain, dt: NavDoctype) {
+		const dot = dt.qualified.indexOf('.');
+		const doctype = dot >= 0 ? dt.qualified.slice(dot + 1) : dt.qualified;
+		return { domain: encodeURIComponent(domain.id), doctype: encodeURIComponent(doctype) };
+	}
+
 	// ── Tree expansion ─────────────────────────────────────────────────
 	// Subtrees start expanded — the builder must see child doctypes without an
 	// extra click — and the caret collapses a branch. Keyed by qualified name;
@@ -257,20 +267,20 @@
 							{#each filteredPinnedDoctypes as dt (dt.qualified)}
 								<li>
 									<a
-										href={resolve('/[domain=notApi]/[doctype]', {
-											domain: activeDomain.id,
-											doctype: dt.label
-										})}>{dt.label}</a
+										href={resolve(
+											'/[domain=notApi]/[doctype]',
+											doctypeHrefParams(activeDomain, dt)
+										)}>{dt.label}</a
 									>
 								</li>
 							{/each}
 							{#each filteredUnpinnedDoctypes as dt (dt.qualified)}
 								<li>
 									<a
-										href={resolve('/[domain=notApi]/[doctype]', {
-											domain: activeDomain.id,
-											doctype: dt.label
-										})}>{dt.label}</a
+										href={resolve(
+											'/[domain=notApi]/[doctype]',
+											doctypeHrefParams(activeDomain, dt)
+										)}>{dt.label}</a
 									>
 								</li>
 							{/each}
@@ -293,10 +303,7 @@
 								{#snippet child({ props })}
 									<a
 										{...props}
-										href={resolve('/[domain=notApi]/[doctype]', {
-											domain: domain.id,
-											doctype: dt.label
-										})}
+										href={resolve('/[domain=notApi]/[doctype]', doctypeHrefParams(domain, dt))}
 										class="nav-btn"
 										class:on={dt.qualified === activeDoctype}
 										aria-label={dt.label}
@@ -315,10 +322,7 @@
 					</Tooltip.Provider>
 				{:else}
 					<a
-						href={resolve('/[domain=notApi]/[doctype]', {
-							domain: domain.id,
-							doctype: dt.label
-						})}
+						href={resolve('/[domain=notApi]/[doctype]', doctypeHrefParams(domain, dt))}
 						class="nav-btn"
 						class:has-pin={tree && depth === 0}
 						class:on={dt.qualified === activeDoctype}

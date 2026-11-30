@@ -91,6 +91,17 @@
 		}
 	];
 
+	// One domain whose doctype carries a multi-word label, distinct from its id.
+	// Regression guard for SIDEBAR-01: the href must be built from the id.
+	const labelDomain: NavDomain[] = [
+		{
+			id: 'shop',
+			label: 'Shop',
+			color: 'var(--dt-shipment)',
+			doctypes: [{ qualified: 'shop.FieldLab', label: 'Field Lab', color: 'var(--dt-shipment)' }]
+		}
+	];
+
 	// Two domains, so the domain selector can be exercised: each row must be a
 	// real link so the browser offers "open in a new tab" and middle-click works.
 	const twoDomains: NavDomain[] = [
@@ -276,6 +287,27 @@
 	{#snippet template(args)}
 		<div style="position:relative;width:260px;height:90vh;min-height:600px;overflow:hidden">
 			<NavPanelInner collapsed={args.collapsed} domains={mockDomains} />
+		</div>
+	{/snippet}
+</Story>
+
+<!-- SIDEBAR-01: the doctype href carries the doctype id, never the display
+     label. A label with a space (`Field Lab`) is not a valid doctype id, so
+     building the route from the label 404s. Each row's `href` is
+     `/<domain>/<doctype-id>`, encoded. -->
+<Story
+	name="DoctypeHrefUsesId"
+	args={{ collapsed: false }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The label is multi-word; the route must still use the id (`FieldLab`).
+		const link = await canvas.findByRole('link', { name: 'Field Lab' });
+		await expect(link.getAttribute('href')).toBe('/shop/FieldLab');
+	}}
+>
+	{#snippet template(args)}
+		<div style="position:relative;width:260px;height:90vh;min-height:600px;overflow:hidden">
+			<NavPanelInner collapsed={args.collapsed} domains={labelDomain} />
 		</div>
 	{/snippet}
 </Story>
