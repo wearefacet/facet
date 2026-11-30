@@ -103,6 +103,7 @@
 		onRowClick = undefined,
 		onReferenceClick = undefined,
 		toolbarActions = undefined,
+		selectedActions = undefined,
 		allowCreate = false,
 		live = true,
 		persistKey = null
@@ -1966,13 +1967,17 @@
 	{#if doctype}
 		<TableToolbar {doctype} {driver} filters={activeFilters} onFilterChange={handleFilterChange}>
 			{#snippet actions()}
-				<!-- The export snippet reads key/label/filter/sort shapes the two
-					surface column types share; the grid column type narrows it. -->
-				{@render toolbarActions?.({
-					columns: columns as unknown as import('$lib/table/types.js').Column<T>[],
-					filters: buildFilters() ?? {},
-					sort: sort ?? null
-				})}
+				{#if selectable && (selected?.size ?? 0) > 0 && selectedActions}
+					{@render selectedActions({ selected: selected ?? new Set<string>(), rows })}
+				{:else}
+					<!-- The export snippet reads key/label/filter/sort shapes the two
+						surface column types share; the grid column type narrows it. -->
+					{@render toolbarActions?.({
+						columns: columns as unknown as import('$lib/table/types.js').Column<T>[],
+						filters: buildFilters() ?? {},
+						sort: sort ?? null
+					})}
+				{/if}
 			{/snippet}
 		</TableToolbar>
 	{/if}
@@ -2030,7 +2035,7 @@
 						<Checkbox.Root
 							checked={allSelected}
 							indeterminate={someSelected}
-							onclick={onSelectAll}
+							onclick={() => onSelectAll?.(rows.map(rowKey))}
 							class="cbx"
 							aria-label={m.table_select_all_aria()}
 						/>

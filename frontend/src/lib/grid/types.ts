@@ -5,7 +5,8 @@ import type { DataSource } from '$lib/datasource/interface.js';
 import type { DataDriver } from '$lib/datasource/driver.js';
 import type { DoctypeDef } from '$lib/doctype/types.js';
 import type { ReferenceClickHandler } from '$lib/template-types.js';
-import type { SortState, ToolbarActionsArgs } from '$lib/table/types.js';
+import type { ArtifactGrant } from '$lib/artifacts.js';
+import type { SelectedActionsArgs, SortState, ToolbarActionsArgs } from '$lib/table/types.js';
 import type { Snippet } from 'svelte';
 
 /**
@@ -60,8 +61,9 @@ export interface GridProps<T> {
 	selected?: Set<string>;
 	/** Called with the row key when a checkbox is toggled. */
 	onSelect?: (key: string) => void;
-	/** Called when the header checkbox is toggled. */
-	onSelectAll?: () => void;
+	/** Called when the header checkbox is toggled, with the visible row keys
+	 *  (the loaded buffer). The host toggles all of them at once. */
+	onSelectAll?: (visibleIds: string[]) => void;
 	/** Function that returns a stable unique key for a row item. */
 	rowKey: (item: T) => string;
 	/** Fetch-block size for the continuous scroll — the grid loads the rows
@@ -81,6 +83,13 @@ export interface GridProps<T> {
 	/** Snippet receiving the toolbar state (the view-export controls). */
 	toolbarActions?: Snippet<[ToolbarActionsArgs<T>]>;
 	/**
+	 * Bulk-action affordances rendered beside the toolbar's filters when the
+	 * checkbox selection is non-empty. The grid only forwards the snippet;
+	 * `ListView` owns the bar's content. The grid's cell-range selection
+	 * (`selRange`, its own stats chip) is independent and never feeds it.
+	 */
+	selectedActions?: Snippet<[SelectedActionsArgs<T>]>;
+	/**
 	 * Wire the collection WebSocket: a loaded row's remote update patches it
 	 * in place, a remote delete removes it, and rows created elsewhere raise
 	 * the "N new rows · Refresh" chip instead of inserting. Default true;
@@ -94,4 +103,9 @@ export interface GridProps<T> {
 	 * purely in-memory.
 	 */
 	persistKey?: string | null;
+	/**
+	 * Artifact metadata fetch for `file` cells. Defaults to the cached
+	 * `GET /Api/core/artifacts/:id` lookup; stories pass a synthetic one.
+	 */
+	fetchArtifact?: (id: string) => Promise<ArtifactGrant>;
 }

@@ -4,11 +4,11 @@
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
 	import type { DataDriver } from '$lib/datasource/driver.js';
-	import type { DataSource } from '$lib/datasource/interface.js';
+	import type { DataSource, DocumentRef } from '$lib/datasource/interface.js';
 	import type { CollectionSurface, CollectionView } from '$lib/collectionView/types.js';
 	import { page } from '$app/state';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
-	import { isSortableField, type DoctypeDef } from '$lib/doctype/types.js';
+	import { isSortableField, humanize, type ActionDef, type DoctypeDef } from '$lib/doctype/types.js';
 	import {
 		parentColumnFieldDef,
 		SYSTEM_ACTOR_FIELD_DEFS,
@@ -19,13 +19,24 @@
 	import Grid from '$lib/grid/Grid.svelte';
 	import Calendar from '$lib/calendar/Calendar.svelte';
 	import Kanban from '$lib/kanban/Kanban.svelte';
-	import type { Column, ColumnMoveEvent, SortState, ToolbarActionsArgs } from '$lib/table/types.js';
+	import type {
+		Column,
+		ColumnMoveEvent,
+		SelectedActionsArgs,
+		SortState,
+		ToolbarActionsArgs
+	} from '$lib/table/types.js';
 	import type { GridColumn } from '$lib/grid/types.js';
 	import IconButton from '$lib/components/primitives/actions/IconButton.svelte';
 	import Tabs from '$lib/components/primitives/navigation/Tabs.svelte';
 	import CollectionViewEditor from './CollectionViewEditor.svelte';
 	import CollectionViewStarter from './CollectionViewStarter.svelte';
 	import RestoreButton from './RestoreButton.svelte';
+	import ActionArgsDialog, {
+		argControl
+	} from '$lib/components/features/document-view/ActionArgsDialog.svelte';
+	import Button from '$lib/components/primitives/actions/Button.svelte';
+	import { isSystemDomain } from '$lib/systemDomains.js';
 	import Can from '$lib/components/primitives/surfaces/Can.svelte';
 	import QuickViewHost from '$lib/components/primitives/surfaces/QuickViewHost.svelte';
 	import { collectionViewsCache } from '$lib/datasource/clientCache.js';
@@ -461,6 +472,188 @@
 
 	const rowKey = (item: Record<string, unknown>) => String(item.id ?? '');
 
+	// ── Bulk selection ───────────────────────────────────────────────────
+	//
+	// One checkbox selection feeds the shared bulk bar on both surfaces. The
+	// bar offers Delete plus every doctype action the caller may run with a
+	// single argument bag; the writes run as a sequential frontend queue, one
+	// document mutation per row (the store's one-mutation-one-transaction
+	// contract). No batch endpoint exists, by design.
+	let selected = $state<Set<string>>(new Set());
+	/** True while a bulk run is in flight — the bar is disabled meanwhile. */
+	let bulkRunning = $state(false);
+	/** The action whose args the prompt collects; `null` while the prompt is closed. */
+	let bulkAction = $state<ActionDef | null>(null);
+	let bulkArgsOpen = $state(false);
+
+	/** The bootstrap domains (`core`, `iam`, `app`) — the backend refuses to
+	 *  drop them, so no bulk write is offered on their listings. */
+	const systemDomain = $derived(isSystemDomain(doctype.domain));
+
+	/** Trash mode never offers a selection: tombstones are already deleted,
+	 *  and Restore keeps its own per-row surface. */
+	const selectable = $derived(!includeDeleted && !systemDomain);
+
+	/** Delete needs the grant; the system-domain and trash gates are already
+	 *  folded into `selectable`. */
+	const canBulkDelete = $derived(selectable && can(qualifiedDoctype, 'delete'));
+
+	/**
+	 * The doctype actions the bar offers in bulk: the caller holds the grant,
+	 * every required argument has a renderer the args prompt can collect (the
+	 * prompt collects ONE bag that is sent to every selected row), and the
+	 * action carries no state gate (a mixed selection has no single valid
+	 * state). An action whose required arg has no renderer is left out — the
+	 * prompt could not collect it.
+	 */
+	const bulkActions = $derived.by<ActionDef[]>(() => {
+		if (!selectable) return [];
+		return doctype.actions.filter(
+			(act) =>
+				can(qualifiedDoctype, act.key) &&
+				act.args.every((arg) => !arg.required || argControl(arg) !== null) &&
+				act.states === undefined
+		);
+	});
+
+	/** True when the bar has anything to offer beyond Clear. */
+	const hasBulkActions = $derived(canBulkDelete || bulkActions.length > 0);
+
+	function toggleSelected(id: string) {
+		const next = new Set(selected);
+		if (next.has(id)) next.delete(id);
+		else next.add(id);
+		selected = next;
+	}
+
+	/** The header checkbox toggles the visible rows. `visibleIds` is the
+	 *  current page (table) or the loaded buffer (grid). */
+	function toggleSelectAll(visibleIds: string[]) {
+		const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selected.has(id));
+		const next = new Set(selected);
+		for (const id of visibleIds) {
+			if (allSelected) next.delete(id);
+			else next.add(id);
+		}
+		selected = next;
+	}
+
+	/** Table header checkbox — the surface hands the page's row keys. */
+	function toggleSelectAllTable(visibleIds: string[]) {
+		toggleSelectAll(visibleIds);
+	}
+
+	/** Grid header checkbox — the surface hands the loaded buffer's row keys. */
+	function toggleSelectAllGrid(visibleIds: string[]) {
+		toggleSelectAll(visibleIds);
+	}
+
+	/** A page, sort, filter, or tab change drops the selection: a hidden
+	 *  selection must never ride into a destructive write. */
+	function clearSelection() {
+		if (selected.size > 0) selected = new Set();
+	}
+
+	/**
+	 * Run one document write per selected row, sequentially. Sequential — not
+	 * `Promise.all` — because parallel writes on overlapping aggregates risk
+	 * backend deadlocks and a request burst. A per-row failure (a scoped 403,
+	 * a guard 422) is an expected outcome, not a bug: the row stays selected
+	 * and the caller reports the split.
+	 */
+	async function runBulk(
+		ids: string[],
+		run: (ref: DocumentRef<Record<string, unknown>>) => Promise<unknown>
+	): Promise<{ ok: string[]; failed: { id: string; error: unknown }[] }> {
+		const ds = driver.domain(doctype.domain).doctype<Record<string, unknown>>(doctype.doctype);
+		const ok: string[] = [];
+		const failed: { id: string; error: unknown }[] = [];
+		for (const id of ids) {
+			try {
+				await run(ds.doc(id));
+				ok.push(id);
+			} catch (error) {
+				failed.push({ id, error });
+			}
+		}
+		return { ok, failed };
+	}
+
+	/** Shared tail of a bulk run: drop the succeeded ids, refetch, report. */
+	function finishBulk(result: { ok: string[]; failed: { id: string; error: unknown }[] }) {
+		const next = new Set(selected);
+		for (const id of result.ok) next.delete(id);
+		selected = next;
+		restoreSeq += 1;
+		if (result.failed.length === 0) {
+			toast({ message: m.list_bulk_done({ count: result.ok.length }), variant: 'ok' });
+			return;
+		}
+		const first = result.failed[0]?.error;
+		toast({
+			message: m.list_bulk_partial({
+				ok: result.ok.length,
+				failed: result.failed.length,
+				error: first ? errorMessage(first) : ''
+			}),
+			variant: 'error'
+		});
+	}
+
+	async function bulkDelete() {
+		if (bulkRunning || selected.size === 0) return;
+		const ids = [...selected];
+		const ok = await confirm({
+			variant: 'danger',
+			title: m.list_bulk_delete_title({ count: ids.length }),
+			message: m.list_bulk_delete_body({ count: ids.length }),
+			confirmLabel: m.common_delete()
+		});
+		if (!ok) return;
+		bulkRunning = true;
+		try {
+			finishBulk(await runBulk(ids, (ref) => ref.delete()));
+		} finally {
+			bulkRunning = false;
+		}
+	}
+
+	async function runBulkAction(act: ActionDef, args: Record<string, unknown>) {
+		const ids = [...selected];
+		bulkRunning = true;
+		try {
+			finishBulk(await runBulk(ids, (ref) => ref.action(act.key, args)));
+		} finally {
+			bulkRunning = false;
+		}
+	}
+
+	/** A bar action click: collect the args bag first when the action takes
+	 *  any, else run at once. */
+	function onBulkActionClick(act: ActionDef) {
+		if (act.args.length > 0) {
+			bulkAction = act;
+			bulkArgsOpen = true;
+			return;
+		}
+		void runBulkAction(act, {});
+	}
+
+	async function submitBulkArgs(args: Record<string, unknown>): Promise<boolean> {
+		const act = bulkAction;
+		if (!act) return false;
+		await runBulkAction(act, args);
+		bulkArgsOpen = false;
+		bulkAction = null;
+		return true;
+	}
+
+	/**
+	 * The shared bulk bar, rendered into both surfaces' toolbar slot. It
+	 * replaces the host toolbar while the selection is non-empty, so the
+	 * export affordance never competes with a destructive action for space.
+	 */
+
 	function activeSlug(): string {
 		const item = views[active];
 		if (!item) return '';
@@ -478,6 +671,9 @@
 
 	function selectView(index: number) {
 		active = index;
+		// A new tab shows a different listing — a selection from the previous
+		// one must not survive into it.
+		clearSelection();
 		syncUrlToActive();
 	}
 
@@ -547,6 +743,7 @@
 	function handleGridFilterChange(next: Record<string, unknown>) {
 		const id = activeItem?.id;
 		if (id === undefined) return;
+		clearSelection();
 		updateViewState(viewStateStorageKey(parentDocId, id, 'live'), { sort: null, filters: next });
 	}
 
@@ -577,6 +774,9 @@
 	function handleGridSort(key: string) {
 		const id = activeItem?.id;
 		if (!id) return;
+		// A re-sorted buffer shows a different set of rows first — drop the
+		// selection rather than carry a hidden one into a bulk write.
+		clearSelection();
 		const current = gridSorts.get(id) ?? gridSort;
 		const next: SortState =
 			current.key === key ? { key, desc: !current.desc } : { key, desc: false };
@@ -903,6 +1103,11 @@
 						{pageSize}
 						allowCreate={activeView.config?.grid?.allow_create === true}
 						{toolbarActions}
+						{selectable}
+						{selected}
+						onSelect={toggleSelected}
+						onSelectAll={toggleSelectAllGrid}
+						{selectedActions}
 						persistKey={viewStateKey}
 						onRowClick={(row) => {
 							const id = (row as Record<string, unknown>).id;
@@ -922,6 +1127,12 @@
 					{filters}
 					persistKey={viewStateKey}
 					{toolbarActions}
+					{selectable}
+					{selected}
+					onSelect={toggleSelected}
+					onSelectAll={toggleSelectAllTable}
+					{selectedActions}
+					onPageChange={clearSelection}
 					{columnsReorderable}
 					onColumnMove={handleColumnMove}
 					onRowClick={includeDeleted
@@ -936,6 +1147,48 @@
 		</div>
 	{/snippet}
 </QuickViewHost>
+
+<!-- The shared bulk bar, rendered into both surfaces' toolbar slot when the
+	 checkbox selection is non-empty. Delete first (the reported need), then
+	 one button per bulk-safe doctype action. Hidden in trash mode and on the
+	 bootstrap domains (see `selectable`). -->
+{#snippet selectedActions({ selected }: SelectedActionsArgs<Record<string, unknown>>)}
+	<div class="bulk-bar" role="group" aria-label={m.list_bulk_bar_aria()}>
+		<span class="bulk-count">{m.table_selected_count({ count: selected.size })}</span>
+		{#if canBulkDelete}
+			<Button
+				variant="danger"
+				size="sm"
+				disabled={bulkRunning}
+				onclick={() => void bulkDelete()}
+			>
+				{m.common_delete()}
+			</Button>
+		{/if}
+		{#each bulkActions as act (act.key)}
+			<Button
+				size="sm"
+				disabled={bulkRunning}
+				onclick={() => onBulkActionClick(act)}
+			>
+				{act.label ?? humanize(act.key)}
+			</Button>
+		{/each}
+		<Button variant="ghost" size="sm" disabled={bulkRunning} onclick={clearSelection}>
+			{m.list_bulk_clear()}
+		</Button>
+	</div>
+{/snippet}
+
+<!-- Args prompt for a bulk action that takes arguments — one bag for every
+	 selected row. Portalled to <body>; the bar sets the action and opens it. -->
+<ActionArgsDialog
+	bind:open={bulkArgsOpen}
+	action={bulkAction}
+	{driver}
+	domain={doctype.domain}
+	onsubmit={submitBulkArgs}
+/>
 
 <!-- Trailing cell renderer for the trash-mode Restore action column.
 	 Referenced from the `columns` derivation in the script. -->
@@ -1048,5 +1301,22 @@
 		text-align: center;
 		color: var(--text-3);
 		font-size: 13px;
+	}
+
+	/* The bulk bar rendered into either surface's toolbar slot. It replaces the
+	   host toolbar while the selection is non-empty, so it shares the toolbar
+	   row's height and alignment. */
+	.bulk-bar {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+
+	.bulk-count {
+		color: var(--text-2);
+		font-size: 13px;
+		font-weight: 500;
+		white-space: nowrap;
 	}
 </style>

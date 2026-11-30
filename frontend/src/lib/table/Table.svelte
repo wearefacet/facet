@@ -16,7 +16,13 @@
 	import { can } from '$lib/permissions.svelte';
 	import type { ReferenceClickHandler } from '$lib/template-types.js';
 	import { resolveArtifact, type ArtifactGrant } from '$lib/artifacts.js';
-	import type { Column, ColumnMoveEvent, SortState, ToolbarActionsArgs } from './types.js';
+	import type {
+		Column,
+		ColumnMoveEvent,
+		SelectedActionsArgs,
+		SortState,
+		ToolbarActionsArgs
+	} from './types.js';
 	import type { DataSource } from '$lib/datasource/interface.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
@@ -59,7 +65,11 @@
 		/** Called with the header indices when a dragged header drops on another. */
 		onColumnMove,
 		/** Right-aligned action affordances rendered beside the toolbar's filters. */
-		toolbarActions
+		toolbarActions,
+		/** Bulk-action affordances rendered when the selection is non-empty. */
+		selectedActions,
+		/** Called when the visible page changes — the host drops a stale selection. */
+		onPageChange
 	}: {
 		/** Column definitions — purely presentational. */
 		columns: Column<T>[];
@@ -79,8 +89,8 @@
 		selected?: Set<string>;
 		/** Called with the row key when a checkbox is toggled. */
 		onSelect?: (key: string) => void;
-		/** Called when the header checkbox is toggled. */
-		onSelectAll?: () => void;
+		/** Called when the header checkbox is toggled, with the visible row keys. */
+		onSelectAll?: (visibleIds: string[]) => void;
 		/** Function that returns a stable unique key for a row item. */
 		rowKey: (item: T) => string;
 		/**
@@ -131,6 +141,14 @@
 		 * filter map the datasource receives, and the sort) so an export action
 		 * renders exactly what the table shows. */
 		toolbarActions?: import('svelte').Snippet<[ToolbarActionsArgs<T>]>;
+		/**
+		 * Bulk-action affordances rendered beside the toolbar's filters when the
+		 * selection is non-empty. The table only forwards the snippet; `ListView`
+		 * owns the bar's content.
+		 */
+		selectedActions?: import('svelte').Snippet<[SelectedActionsArgs<T>]>;
+		/** Called when the visible page changes — the host drops a stale selection. */
+		onPageChange?: (page: number) => void;
 	} = $props();
 
 	// ── Keyboard row navigation ──────────────────────────────────────────
@@ -646,7 +664,11 @@
 			onFilterChange={handleFilterChange}
 		>
 			{#snippet actions()}
-				{@render toolbarActions?.({ columns, filters: buildFilters() ?? {}, sort: sortState })}
+				{#if selectable && selected.size > 0 && selectedActions}
+					{@render selectedActions({ selected, rows: items })}
+				{:else}
+					{@render toolbarActions?.({ columns, filters: buildFilters() ?? {}, sort: sortState })}
+				{/if}
 			{/snippet}
 		</TableToolbar>
 	{/if}
@@ -662,7 +684,7 @@
 							<Checkbox.Root
 								checked={allSelected}
 								indeterminate={someSelected}
-								onclick={onSelectAll}
+								onclick={() => onSelectAll?.(items.map(rowKey))}
 								class="cbx"
 								aria-label={m.table_select_all_aria()}
 							/>
@@ -782,7 +804,14 @@
 			</label>
 
 			{#if totalPages > 1 || page > 1}
-				<Pagination current={page} total={totalPages} onchange={(p) => (page = p)} />
+				<Pagination
+					current={page}
+					total={totalPages}
+					onchange={(p) => {
+						page = p;
+						onPageChange?.(p);
+					}}
+				/>
 			{/if}
 		</div>
 	{/if}

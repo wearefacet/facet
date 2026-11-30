@@ -104,6 +104,41 @@ System columns). The listing surfaces show them without a schema field:
 - **Not sortable.** The actor columns never sort — the backend list sort has
   no `created_by` key — so `sortableFields` drops them from the sort pickers.
 
+## Bulk actions
+
+The listing surfaces offer a checkbox selection that drives one shared
+bulk bar. `ListView` owns the selection (`selected: Set<string>`), passes
+`selectable` / `selected` / `onSelect` / `onSelectAll` to both `Table` and
+`Grid`, and renders one `selectedActions` snippet into each surface's
+toolbar slot. The surfaces only forward the snippet; the bar's content and
+the writes live in `ListView`.
+
+- **What the bar offers.** Delete (when the caller holds `delete`) plus one
+  button per `doctype.actions` entry the caller may run. An action joins the
+  bar when every required argument has a renderer (`argControl`) and it
+  carries no `states` gate — one argument bag is collected for every selected
+  row, so a per-row value has no meaning. Clear is always present.
+- **Hidden surfaces.** Trash mode (`includeDeleted`) never offers a selection
+  — tombstones are already deleted and Restore keeps its own per-row button.
+  The bootstrap domains (`isSystemDomain`: `core`, `iam`, `app`) hide the bar
+  too: the backend refuses to drop them, so no destructive bulk write is
+  offered there.
+- **The writes are a frontend queue.** No batch endpoint exists. A bulk run
+  calls `delete()` or `action()` once per selected row, sequentially — one
+  document mutation per row, each its own transaction. Parallel calls on
+  overlapping aggregates would risk backend deadlocks. A per-row failure (a
+  scoped 403, a guard 422) is expected: the row stays selected and the toast
+  reports `N done, M failed`.
+- **The selection clears when the visible set changes identity** — the
+  table's page, a sort or filter change, or a tab switch. A hidden selection
+  must never ride into a destructive write. The `Grid` has no pager (it is a
+  virtual infinite-scroll buffer), so only the table's `Pagination` clears on
+  page change. The grid's cell-range selection (its sum/avg stats chip) is a
+  separate, read-only concern and never feeds the bar.
+
+The `selectedActions` snippet receives `SelectedActionsArgs<T>` — the
+selected keys and the visible rows.
+
 ## Deep links
 
 | URL param                 | Meaning                                                                                                 |

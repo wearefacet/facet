@@ -68,6 +68,17 @@ export interface ToolbarActionsArgs<T> {
 	sort: SortState | null;
 }
 
+/** The state the `selectedActions` snippet receives — the selected row keys
+ * and the rows of the visible page, so the bar can name the selection and
+ * label the confirm copy. Both listing surfaces (`Table`, `Grid`) forward it
+ * from their toolbar slot; `ListView` renders the one shared bulk bar. */
+export interface SelectedActionsArgs<T> {
+	/** The checkbox selection — the selected row keys. */
+	selected: ReadonlySet<string>;
+	/** The rows of the visible page (or the loaded grid buffer). */
+	rows: T[];
+}
+
 /** Props accepted by the Table component. */
 export interface TableProps<T> {
 	/** Column definitions. */
@@ -84,8 +95,18 @@ export interface TableProps<T> {
 	selected?: Set<string>;
 	/** Called with the row key when a checkbox is toggled. */
 	onSelect?: (key: string) => void;
-	/** Called when the header checkbox is toggled. */
-	onSelectAll?: () => void;
+	/** Called when the header checkbox is toggled, with the visible row keys
+	 *  (the current page for the table, the loaded buffer for the grid). The
+	 *  host toggles all of them at once. */
+	onSelectAll?: (visibleIds: string[]) => void;
+	/**
+	 * Right-aligned bulk-action affordances rendered beside the toolbar's
+	 * filters when the selection is non-empty. `ListView` renders the shared
+	 * bar here; the table only forwards the snippet.
+	 */
+	selectedActions?: Snippet<[SelectedActionsArgs<T>]>;
+	/** Called when the visible page changes — the host drops a stale selection. */
+	onPageChange?: (page: number) => void;
 	/** Function that returns a stable unique key for a row item. */
 	rowKey: (item: T) => string;
 	/** Number of items per page. Defaults to 25. */
