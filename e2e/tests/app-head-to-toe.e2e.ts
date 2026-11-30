@@ -44,7 +44,11 @@ const COMPANY_LIST_PATH = '/Api/crm/Company';
 const APP_DISPLAY_NAME = 'CrudWorks Portal';
 const APP_SLUG = 'crudworks';
 const APP_HOST = 'app.apps.localhost';
-const APP_REDIRECT_URI = `${APP_ORIGIN}/oauth/callback`;
+// The wizard registers redirects as one domain plus one callback path, and
+// composes the stored entry `domain + path`.
+const APP_REDIRECT_DOMAIN = APP_ORIGIN;
+const APP_REDIRECT_PATH = '/oauth/callback';
+const APP_REDIRECT_URI = `${APP_REDIRECT_DOMAIN}${APP_REDIRECT_PATH}`;
 const APP_ORIGIN_ALLOWED = APP_ORIGIN;
 
 // The assistant window title the fixture configures; the package UI copy the
@@ -300,9 +304,10 @@ test('app head to toe: register, deploy, serve, OAuth DPoP', async ({
 		await origins.fill(APP_ORIGIN_ALLOWED);
 		await origins.press('Enter');
 
-		const redirects = page.getByLabel('Redirect URIs', { exact: true });
-		await redirects.fill(APP_REDIRECT_URI);
-		await redirects.press('Enter');
+		const redirectDomains = page.getByLabel('Redirect domains', { exact: true });
+		await redirectDomains.fill(APP_REDIRECT_DOMAIN);
+		await redirectDomains.press('Enter');
+		await page.getByLabel('Redirect path', { exact: true }).fill(APP_REDIRECT_PATH);
 
 		// The per-URI origin match asserts the allowed-origins list held.
 		await expect(page.getByText('Matches an allowed origin.')).toBeVisible();
@@ -342,7 +347,7 @@ test('app head to toe: register, deploy, serve, OAuth DPoP', async ({
 		// so the authored crm.Company write is stored as two entries: Company
 		// and its inherited child CompanyMembership.
 		await expect(page.getByText('1 origin(s)')).toBeVisible();
-		await expect(page.getByText('1 URI(s)')).toBeVisible();
+		await expect(page.getByText('1 domain(s)')).toBeVisible();
 		await expect(page.getByText('2 grant(s)')).toBeVisible();
 
 		await page.getByRole('button', { name: 'Publish' }).click();

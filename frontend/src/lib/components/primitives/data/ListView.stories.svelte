@@ -199,8 +199,7 @@
 	// One driver for the bulk stories: a delete log and an action log, so the
 	// plays can assert one write per selected row, in order. The mock rejects
 	// an unregistered action, so the `win` handler is registered up front.
-	const bulkLog: { kind: 'delete' | 'action'; id: string; action?: string; args?: unknown }[] =
-		[];
+	const bulkLog: { kind: 'delete' | 'action'; id: string; action?: string; args?: unknown }[] = [];
 
 	function bulkTestDriverOf(base: DataDriver): DataDriver {
 		function wrapRef<T>(id: string, ref: DocumentRef<T>): DocumentRef<T> {
@@ -252,21 +251,24 @@
 		...doc.content,
 		status: 'won'
 	});
-	(bulkBase.domain('crm').doctype<Record<string, unknown>>('Deal') as unknown as {
-		onAction: (name: string, handler: typeof winHandler) => void;
-	}).onAction('win', winHandler);
+	(
+		bulkBase.domain('crm').doctype<Record<string, unknown>>('Deal') as unknown as {
+			onAction: (name: string, handler: typeof winHandler) => void;
+		}
+	).onAction('win', winHandler);
 
 	// The bulk stories share module state (`bulkLog`) and a delete drains rows,
 	// so each write story gets its own driver. `BulkBarHiddenWithoutGrant` only
 	// reads the bar, so it can share.
 	function makeBulkDriver(): DataDriver {
 		const base = createMockDriver();
-		(base.domain('crm').doctype<Record<string, unknown>>('Deal') as unknown as {
-			onAction: (name: string, handler: typeof winHandler) => void;
-		}).onAction('win', winHandler);
+		(
+			base.domain('crm').doctype<Record<string, unknown>>('Deal') as unknown as {
+				onAction: (name: string, handler: typeof winHandler) => void;
+			}
+		).onAction('win', winHandler);
 		return bulkTestDriverOf(base);
 	}
-	const bulkDeleteDriver = bulkDriver;
 	const bulkActionDriver = makeBulkDriver();
 
 	// ── StaleColumn fixture (QB-2026-11-30-13) ──────────────────────────
@@ -289,7 +291,12 @@
 		.create({
 			name: 'Stale',
 			surface: 'table',
-			config: { columns: [{ key: 'title', label: 'Deal' }, { key: 'telephone', label: 'Telephone' }] }
+			config: {
+				columns: [
+					{ key: 'title', label: 'Deal' },
+					{ key: 'telephone', label: 'Telephone' }
+				]
+			}
 		})
 		.then(() => collectionViewsCache.invalidate('crm.Deal'));
 </script>
@@ -374,9 +381,7 @@
 		await sleep(400);
 		await fireEvent.click(canvas.getByRole('tab', { name: 'Stale' }));
 		await sleep(120);
-		const labels = canvas
-			.getAllByRole('columnheader')
-			.map((h) => h.textContent?.trim() ?? '');
+		const labels = canvas.getAllByRole('columnheader').map((h) => h.textContent?.trim() ?? '');
 		// The live column renders; the dead one is dropped, never rendered empty.
 		await expect(labels.some((l) => l.startsWith('Deal'))).toBe(true);
 		await expect(labels.some((l) => l.includes('Telephone'))).toBe(false);

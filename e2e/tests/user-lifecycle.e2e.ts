@@ -247,8 +247,9 @@ test('user lifecycle: create, bootstrap, disable, recover', async ({ page, brows
 		// `Button href` renders `a[role=button]` — the affordance is a
 		// button role even though it navigates.
 		await page.getByRole('button', { name: 'New account' }).click();
-		// The create link carries a `from` return param — the form sends the
-		// admin back to the accounts list after saving.
+		// The create link carries a `from` return param, but a new account
+		// overrides it: it lands on its show page, where the invite and
+		// credential actions live (QB-09).
 		await expect(page).toHaveURL(/\/iam\/Account\/new(\?.*)?$/);
 
 		await page.getByLabel('Email').fill(ACCOUNT_EMAIL);
@@ -257,9 +258,11 @@ test('user lifecycle: create, bootstrap, disable, recover', async ({ page, brows
 		// create hook starts every human account `pending`.
 		await page.getByRole('button', { name: 'Create' }).click();
 
-		// The form honours the `from` return param — saving sends the admin
-		// back to the accounts list, where the new row renders `pending`.
-		await expect(page).toHaveURL(/\/Configure\/access\/accounts$/);
+		await expect(page).toHaveURL(/\/iam\/Account\/[^/]+$/);
+		await expect(page.getByRole('heading', { name: ACCOUNT_NAME }).first()).toBeVisible();
+
+		// The list still carries the new row, rendering `pending`.
+		await page.goto('/Configure/access/accounts');
 		await expect(
 			page.getByRole('row', { name: new RegExp(escapeRegExp(ACCOUNT_NAME)) })
 		).toBeVisible();

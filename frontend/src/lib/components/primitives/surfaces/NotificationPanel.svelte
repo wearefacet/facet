@@ -133,9 +133,9 @@
 	{:else}
 		<ul class="notif-list" role="list">
 			{#each notifications as item (item.id)}
-					{@const Icon = resolveIcon(item.icon)}
-					{@const downloadHref = notificationDownloadUrl(item)}
-					{@const origin = originApp(item)}
+				{@const Icon = resolveIcon(item.icon)}
+				{@const downloadHref = notificationDownloadUrl(item)}
+				{@const origin = originApp(item)}
 				<li
 					class="notif-item"
 					class:unread={item.read_at === null}
@@ -153,17 +153,17 @@
 							<Icon size={14} />
 							{#if item.read_at === null}<span class="notif-dot"></span>{/if}
 						</span>
-							<span class="notif-main-text">
-								<span class="notif-item-title">{item.title}</span>
-								{#if item.body}
-									<span class="notif-item-body">{item.body}</span>
-								{/if}
-								{#if origin}
-									<span class="notif-origin" title={m.nav_notification_origin({ app: origin })}>
-										{origin}
-									</span>
-								{/if}
-							</span>
+						<span class="notif-main-text">
+							<span class="notif-item-title">{item.title}</span>
+							{#if item.body}
+								<span class="notif-item-body">{item.body}</span>
+							{/if}
+							{#if origin}
+								<span class="notif-origin" title={m.nav_notification_origin({ app: origin })}>
+									{origin}
+								</span>
+							{/if}
+						</span>
 						<span class="notif-time">
 							<RelativeTime date={item.created_at} />
 						</span>

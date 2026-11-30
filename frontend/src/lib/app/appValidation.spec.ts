@@ -202,10 +202,9 @@ describe('appValidation — redirect entry split / compose', () => {
 	});
 
 	it('composes one entry per domain at the path', () => {
-		expect(composeRedirectUris(['https://a.example.com', 'http://localhost:5173'], '/oauth/callback')).toEqual([
-			'https://a.example.com/oauth/callback',
-			'http://localhost:5173/oauth/callback'
-		]);
+		expect(
+			composeRedirectUris(['https://a.example.com', 'http://localhost:5173'], '/oauth/callback')
+		).toEqual(['https://a.example.com/oauth/callback', 'http://localhost:5173/oauth/callback']);
 	});
 
 	it('drops the suffix when the path is the bare root', () => {

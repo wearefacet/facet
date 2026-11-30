@@ -8,7 +8,12 @@
 	import type { CollectionSurface, CollectionView } from '$lib/collectionView/types.js';
 	import { page } from '$app/state';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
-	import { isSortableField, humanize, type ActionDef, type DoctypeDef } from '$lib/doctype/types.js';
+	import {
+		isSortableField,
+		humanize,
+		type ActionDef,
+		type DoctypeDef
+	} from '$lib/doctype/types.js';
 	import {
 		parentColumnFieldDef,
 		SYSTEM_ACTOR_FIELD_DEFS,
@@ -515,9 +520,6 @@
 				act.states === undefined
 		);
 	});
-
-	/** True when the bar has anything to offer beyond Clear. */
-	const hasBulkActions = $derived(canBulkDelete || bulkActions.length > 0);
 
 	function toggleSelected(id: string) {
 		const next = new Set(selected);
@@ -1156,21 +1158,12 @@
 	<div class="bulk-bar" role="group" aria-label={m.list_bulk_bar_aria()}>
 		<span class="bulk-count">{m.table_selected_count({ count: selected.size })}</span>
 		{#if canBulkDelete}
-			<Button
-				variant="danger"
-				size="sm"
-				disabled={bulkRunning}
-				onclick={() => void bulkDelete()}
-			>
+			<Button variant="danger" size="sm" disabled={bulkRunning} onclick={() => void bulkDelete()}>
 				{m.common_delete()}
 			</Button>
 		{/if}
 		{#each bulkActions as act (act.key)}
-			<Button
-				size="sm"
-				disabled={bulkRunning}
-				onclick={() => onBulkActionClick(act)}
-			>
+			<Button size="sm" disabled={bulkRunning} onclick={() => onBulkActionClick(act)}>
 				{act.label ?? humanize(act.key)}
 			</Button>
 		{/each}

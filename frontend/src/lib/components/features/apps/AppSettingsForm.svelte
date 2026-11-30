@@ -15,7 +15,14 @@
 	import SecretRevealPanel from '$lib/components/features/settings/SecretRevealPanel.svelte';
 	import Can from '$lib/components/primitives/surfaces/Can.svelte';
 	import { Trash2 } from '@lucide/svelte';
-	import { validateRedirectDomain, validateRedirectPath, redirectDomainsOf, redirectPathOf, composeRedirectUris, DEFAULT_REDIRECT_PATH } from '$lib/app/appValidation';
+	import {
+		validateRedirectDomain,
+		validateRedirectPath,
+		redirectDomainsOf,
+		redirectPathOf,
+		composeRedirectUris,
+		DEFAULT_REDIRECT_PATH
+	} from '$lib/app/appValidation';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import { validateHostname } from '$lib/app/appValidation';

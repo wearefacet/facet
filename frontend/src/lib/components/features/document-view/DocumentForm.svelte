@@ -3,7 +3,7 @@
 
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
-	import { goto, invalidateAll } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { onNavigate } from '$app/navigation';
@@ -488,16 +488,22 @@
 	 * (the form entry is replaced, so it never stays in history), otherwise
 	 * to the show page.
 	 *
+	 * The save is a sanctioned departure: `leaving` is set before `goto`, so
+	 * the route guard above does not ask to discard edits that were just
+	 * written. `invalidateAll` rides the `goto` call — invalidating first
+	 * would re-run this page's load under the form, and a create holds no
+	 * document id to re-load.
+	 *
 	 * One exception: a freshly created `iam.Account` always lands on its
 	 * show page, even with `?from=`. A new account has an unresolved
 	 * bootstrap (the invite lives on the show page) — returning to the
 	 * listing hides that next step, which is the QB-09 report. */
 	async function navigateAfterSave(savedId: string) {
-		await invalidateAll();
+		leaving = true;
 		const isAccountCreate = mode === 'create' && def.domain === 'iam' && def.doctype === 'Account';
 		if (returnHref && !isAccountCreate) {
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- returnHref is the sanitized `?from=` pathname of the host surface, not a route id; the rule cannot see through the query param.
-			await goto(returnHref, { replaceState: true });
+			await goto(returnHref, { replaceState: true, invalidateAll: true });
 			return;
 		}
 		await goto(
@@ -505,7 +511,8 @@
 				domain: encodeURIComponent(def.domain),
 				doctype: encodeURIComponent(def.doctype),
 				id: encodeURIComponent(savedId)
-			})
+			}),
+			{ invalidateAll: true }
 		);
 	}
 

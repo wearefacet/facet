@@ -14,7 +14,6 @@
 		toSlug,
 		validateOrigin,
 		validateRedirectDomain,
-		validateRedirectPath,
 		redirectOriginAllowed,
 		redirectDomainsOf,
 		redirectPathOf,

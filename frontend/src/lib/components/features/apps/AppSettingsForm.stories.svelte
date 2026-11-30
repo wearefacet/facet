@@ -281,7 +281,10 @@
 		await waitFor(() => expect(cbMock(args, 'onSave').mock.calls.length).toBe(1));
 		const patch = cbMock(args, 'onSave').mock.calls[0][0] as Record<string, unknown>;
 		await expect(patch).toEqual({
-			redirect_uris: ['https://time.example.com/oauth/callback', 'https://new.example.com/oauth/callback']
+			redirect_uris: [
+				'https://time.example.com/oauth/callback',
+				'https://new.example.com/oauth/callback'
+			]
 		});
 	}}
 	args={{ app: publicApp(), ...baseArgs() }}
