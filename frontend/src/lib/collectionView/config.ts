@@ -11,7 +11,11 @@
  */
 
 import * as m from '$lib/paraglide/messages';
-import { SYSTEM_TIMESTAMP_FIELD_DEFS, hasOperator } from '$lib/doctype/filters.js';
+import {
+	SYSTEM_TIMESTAMP_FIELD_DEFS,
+	SYSTEM_ACTOR_FIELD_DEFS,
+	hasOperator
+} from '$lib/doctype/filters.js';
 import { humanizeLabel } from '$lib/calendar/discriminator.js';
 import { validateLanes, groupByLaneKeys } from '$lib/kanban/lanes.js';
 import { isSortableField } from '$lib/doctype/types.js';
@@ -124,7 +128,8 @@ export interface CollectionViewDraft {
 export function pickableFields(fields: FieldDef[], parentDef?: FieldDef): FieldDef[] {
 	const base = [
 		...fields.filter((f) => !PICKER_SKIP_TYPES.has(f.type)),
-		...SYSTEM_TIMESTAMP_FIELD_DEFS
+		...SYSTEM_TIMESTAMP_FIELD_DEFS,
+		...SYSTEM_ACTOR_FIELD_DEFS
 	];
 	return parentDef ? [...base, parentDef] : base;
 }
@@ -134,10 +139,14 @@ export function pickableFields(fields: FieldDef[], parentDef?: FieldDef): FieldD
  * types the backend sorts on (through `isSortableField` — the mirror of
  * `Document::List#sort_expression_for` in `src/document/list.cr`). The
  * backend answers `422 unsortable_field` for anything outside the set, so
- * the sort picker must never offer one.
+ * the sort picker must never offer one. The system actor columns
+ * (`created_by` / `last_updated_by`) are text columns the backend does not
+ * sort, so they are dropped here even though their `string` type would pass
+ * the type test.
  */
 export function sortableFields(fields: FieldDef[]): FieldDef[] {
-	return pickableFields(fields).filter((f) => isSortableField(f));
+	const actorKeys = new Set(SYSTEM_ACTOR_FIELD_DEFS.map((f) => f.key));
+	return pickableFields(fields).filter((f) => isSortableField(f) && !actorKeys.has(f.key));
 }
 
 /**

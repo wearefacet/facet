@@ -82,6 +82,28 @@ no back-reference field. The listing surfaces close that gap:
   column key and the reserved `parent_id__eq` grid base filter on owned
   children only — a root doctype's view carrying the key answers `422`.
 
+## System columns in the listing
+
+Every projection row carries four system columns beside `id`: `created_at` /
+`updated_at` (timestamps) and `created_by` / `last_updated_by` (actor ids — the
+`mutations.actioner_id` of the creating and the last-writing mutation, `null`
+for system; see the backend [`http-layer.md`](../backend/http-layer.md) →
+System columns). The listing surfaces show them without a schema field:
+
+- **Row fold.** `Table.loadData` (and the Grid's `flattenListItem` /
+  `flattenDocument`) copies all four from the item `meta` onto the row, so a
+  column keyed `created_by` renders like any other field.
+- **Default columns.** The fallback column set (`showTabs={false}` listings
+  and views with no saved columns) appends `Created By` and `Last Updated By`
+  after the schema columns (and after the parent column on an owned child), so
+  every collection view displays the actors without per-view configuration.
+- **Cell.** The actor id renders as a read-only `iam.Account` reference (the
+  `Table` / `Grid` field resolver swaps the def's type for `reference`); the
+  Capsule hydrates the account label and keeps the raw id when no label
+  resolves.
+- **Not sortable.** The actor columns never sort — the backend list sort has
+  no `created_by` key — so `sortableFields` drops them from the sort pickers.
+
 ## Deep links
 
 | URL param                 | Meaning                                                                                                 |

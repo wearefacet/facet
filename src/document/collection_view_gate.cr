@@ -49,6 +49,16 @@ module Facet
       # discriminators, so the gate resolves them beside the declared fields.
       SYSTEM_TIMESTAMP_FIELDS = Set{"created_at", "updated_at"}
 
+      # System-managed actor columns (`projections.created_by` /
+      # `last_updated_by`). They render as columns and serve text filters,
+      # but — being free-text ids — they are neither sortable nor calendar
+      # discriminators.
+      SYSTEM_ACTOR_FIELDS = Set{"created_by", "last_updated_by"}
+
+      # Operators the system actor columns serve as filters — the compiler's
+      # `ACTOR_OPERATORS` family (`Document::FilterCompiler.allowed_operators`).
+      GRID_ACTOR_FILTER_OPERATORS = Set{"eq", "ne", "match", "in"}
+
       # The system-managed parent-link column (`meta.parent_id`) an owned
       # child's listing may carry. The key mirrors the reserved
       # `parent_id__eq` filter field (`Document::List::PARENT_FILTER_KEY`).
@@ -451,6 +461,7 @@ module Facet
       # the gate keeps refusing it there.
       private def self.field_known?(defn : Doctype::DoctypeDefinition, key : String) : Bool
         return true if SYSTEM_TIMESTAMP_FIELDS.includes?(key)
+        return true if SYSTEM_ACTOR_FIELDS.includes?(key)
         return true if key == PARENT_COLUMN_KEY && defn.member_of
         defn.fields.has_key?(key)
       end
@@ -494,6 +505,10 @@ module Facet
 
         if SYSTEM_TIMESTAMP_FIELDS.includes?(field)
           return GRID_TIMESTAMP_FILTER_OPERATORS.includes?(op_suffix)
+        end
+
+        if SYSTEM_ACTOR_FIELDS.includes?(field)
+          return GRID_ACTOR_FILTER_OPERATORS.includes?(op_suffix)
         end
 
         if field == PARENT_COLUMN_KEY

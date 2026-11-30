@@ -19,7 +19,7 @@ import {
 	type CollectionViewDraft
 } from './config.js';
 import type { CollectionViewColumn } from './types.js';
-import { SYSTEM_TIMESTAMP_FIELD_DEFS } from '$lib/doctype/filters.js';
+import { SYSTEM_TIMESTAMP_FIELD_DEFS, SYSTEM_ACTOR_FIELD_DEFS } from '$lib/doctype/filters.js';
 import type { FieldDef } from '$lib/doctype/types.js';
 
 const field = (key: string, type: FieldDef['type'], extra: Partial<FieldDef> = {}): FieldDef => ({
@@ -70,9 +70,11 @@ const tableDraft = (overrides: Partial<CollectionViewDraft> = {}): CollectionVie
 describe('collectionView/config — editor config helpers', () => {
 	describe('pickableFields', () => {
 		it('drops containers and secrets, keeps computed and flat fields in order', () => {
-			const out = pickableFields(FLAT_FIELDS).filter(
-				(f) => !f.key.startsWith('created_at') && !f.key.startsWith('updated_at')
-			);
+			const systemKeys = new Set([
+				...SYSTEM_TIMESTAMP_FIELD_DEFS.map((f) => f.key),
+				...SYSTEM_ACTOR_FIELD_DEFS.map((f) => f.key)
+			]);
+			const out = pickableFields(FLAT_FIELDS).filter((f) => !systemKeys.has(f.key));
 			expect(out.map((f) => f.key)).toEqual([
 				'title',
 				'value',
@@ -84,9 +86,12 @@ describe('collectionView/config — editor config helpers', () => {
 			]);
 		});
 
-		it('appends the system timestamp defs after the schema fields', () => {
+		it('appends the system timestamp then actor defs after the schema fields', () => {
 			const out = pickableFields(FLAT_FIELDS);
-			const systemKeys = SYSTEM_TIMESTAMP_FIELD_DEFS.map((f) => f.key);
+			const systemKeys = [
+				...SYSTEM_TIMESTAMP_FIELD_DEFS.map((f) => f.key),
+				...SYSTEM_ACTOR_FIELD_DEFS.map((f) => f.key)
+			];
 			expect(out.slice(-systemKeys.length).map((f) => f.key)).toEqual(systemKeys);
 		});
 
@@ -109,9 +114,11 @@ describe('collectionView/config — editor config helpers', () => {
 
 	describe('sortableFields', () => {
 		it('keeps the types the backend sorts on and drops the rest', () => {
-			const out = sortableFields(FLAT_FIELDS).filter(
-				(f) => !f.key.startsWith('created_at') && !f.key.startsWith('updated_at')
-			);
+			const systemKeys = new Set([
+				...SYSTEM_TIMESTAMP_FIELD_DEFS.map((f) => f.key),
+				...SYSTEM_ACTOR_FIELD_DEFS.map((f) => f.key)
+			]);
+			const out = sortableFields(FLAT_FIELDS).filter((f) => !systemKeys.has(f.key));
 			expect(out.map((f) => f.key)).toEqual([
 				'title',
 				'value',
@@ -125,6 +132,11 @@ describe('collectionView/config — editor config helpers', () => {
 		it('keeps the system timestamp columns — the backend sorts them', () => {
 			const out = sortableFields(FLAT_FIELDS);
 			expect(out.filter((f) => f.key === 'created_at' || f.key === 'updated_at').length).toBe(2);
+		});
+
+		it('never offers the system actor columns — the backend does not sort them', () => {
+			const out = sortableFields(FLAT_FIELDS);
+			expect(out.some((f) => f.key === 'created_by' || f.key === 'last_updated_by')).toBe(false);
 		});
 	});
 
@@ -197,7 +209,8 @@ describe('collectionView/config — editor config helpers', () => {
 				'notes',
 				'payload',
 				'expected_close_date',
-				...SYSTEM_TIMESTAMP_FIELD_DEFS.map((f) => f.key)
+				...SYSTEM_TIMESTAMP_FIELD_DEFS.map((f) => f.key),
+				...SYSTEM_ACTOR_FIELD_DEFS.map((f) => f.key)
 			]);
 		});
 

@@ -20,6 +20,12 @@ module Facet
       # ── Data types ──────────────────────────────────────────────────────
 
       # Lightweight projection row for spec / handler assertions.
+      #
+      # `created_by` / `last_updated_by` name the account that created the row
+      # and the account that wrote it last, mirrored from
+      # `mutations.actioner_id` by the projection triggers. `nil` means
+      # "system" — a seed, a machine principal, or a row with no surviving
+      # mutation history. See `doc/backend/http-layer.md` → System columns.
       record Projection,
         domain : String,
         doc_type : String,
@@ -32,7 +38,9 @@ module Facet
         display_name : String?,
         deleted_at : Time?,
         updated_at : Time,
-        created_at : Time
+        created_at : Time,
+        created_by : String? = nil,
+        last_updated_by : String? = nil
 
       struct Projection
         # Returns a copy of this projection with `content` replaced. Used by
@@ -51,6 +59,8 @@ module Facet
             deleted_at: deleted_at,
             updated_at: updated_at,
             created_at: created_at,
+            created_by: created_by,
+            last_updated_by: last_updated_by,
           )
         end
 
@@ -71,6 +81,8 @@ module Facet
             deleted_at: deleted_at,
             updated_at: updated_at,
             created_at: created_at,
+            created_by: created_by,
+            last_updated_by: last_updated_by,
           )
         end
       end
@@ -301,7 +313,7 @@ module Facet
       def self.fetch_projection(db : DB::Connection, domain : String, doc_type : String, id : String) : Projection
         db.query_one(
           <<-SQL,
-            SELECT domain, doc_type, id, content, version, links, meta, state, display_name, deleted_at, updated_at, created_at
+            SELECT domain, doc_type, id, content, version, links, meta, state, display_name, deleted_at, updated_at, created_at, created_by, last_updated_by
             FROM projections
             WHERE domain = $1 AND doc_type = $2 AND id = $3
           SQL
@@ -319,7 +331,9 @@ module Facet
             display_name: rs.read(String?),
             deleted_at: rs.read(Time?),
             updated_at: rs.read(Time),
-            created_at: rs.read(Time)
+            created_at: rs.read(Time),
+            created_by: rs.read(String?),
+            last_updated_by: rs.read(String?)
           )
         end
       end

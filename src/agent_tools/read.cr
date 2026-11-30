@@ -48,8 +48,9 @@ module Facet
     # envelope.
     module Read
       # Filter keys outside the doctype's field set that `Document::List`
-      # accepts. Mirrors `Document::List::SYSTEM_TIMESTAMP_FIELDS`.
-      SYSTEM_FILTER_FIELDS = ["search", "id", "created_at", "updated_at"]
+      # accepts. Mirrors `Document::List::SYSTEM_TIMESTAMP_FIELDS` and
+      # `SYSTEM_ACTOR_FIELDS`.
+      SYSTEM_FILTER_FIELDS = ["search", "id", "created_at", "updated_at", "created_by", "last_updated_by"]
 
       # Per-doctype match cap for `search_documents` — a wide fan-out must
       # not multiply the row cap by the doctype count.
@@ -804,6 +805,9 @@ module Facet
           "version"    => JSON::Any.new(proj.version.to_i64),
           "created_at" => JSON::Any.new(proj.created_at.to_rfc3339),
           "updated_at" => JSON::Any.new(proj.updated_at.to_rfc3339),
+          # Actor ids mirror the mutation log; null means system.
+          "created_by"      => (proj.created_by ? JSON::Any.new(proj.created_by.as(String)) : JSON::Any.new(nil)),
+          "last_updated_by" => (proj.last_updated_by ? JSON::Any.new(proj.last_updated_by.as(String)) : JSON::Any.new(nil)),
         } of String => JSON::Any
         # A child document reports its parent link so an agent can walk the
         # composition tree in both directions (same rule as REST meta).

@@ -592,7 +592,7 @@ describe Facet::Document::FilterCompiler do
   end
 
   it "lists the filterable fields in the unknown-field message (B-20)" do
-    expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /filterable: active, age, created_at, day, delay, deleted_at, id, name, price, score, search, starts, status, tags, updated_at, window/) do
+    expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /filterable: active, age, created_at, created_by, day, delay, deleted_at, id, last_updated_by, name, price, score, search, starts, status, tags, updated_at, window/) do
       compile_one(definition, {"ghost" => jv("x")})
     end
   end

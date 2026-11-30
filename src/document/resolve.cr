@@ -127,7 +127,7 @@ module Facet
         params : Array(::DB::Any),
       ) : Array(Mutation::Client::Projection)
         db.query_all(
-          "SELECT domain, doc_type, id, content, version, links, meta, state, display_name, deleted_at, updated_at, created_at " \
+          "SELECT domain, doc_type, id, content, version, links, meta, state, display_name, deleted_at, updated_at, created_at, created_by, last_updated_by " \
           "FROM projections WHERE #{where_sql} ORDER BY id ASC",
           args: params,
         ) do |rs|
@@ -144,6 +144,8 @@ module Facet
             deleted_at: rs.read(Time?),
             updated_at: rs.read(Time),
             created_at: rs.read(Time),
+            created_by: rs.read(String?),
+            last_updated_by: rs.read(String?),
           )
         end
       end

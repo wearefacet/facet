@@ -172,7 +172,7 @@ frontend/
 │   │   │   │   ├── content/     # Avatar, Markdown, Card, DoctypeHeader, Logo
 	│   │   │   │   ├── forms/       # Input, Select, Toggle, CodeEditor, TagPicker, CalendarPanel, StringListEditor, ReferenceListEditor, StructuredInput (+ calendarGrid / durationMath / moneyFormat / structuredSchema helpers)
 │   │   │   │   ├── navigation/  # Link, Tabs, TabPane, Pagination, FilterBar
-	│   │   │   │   └── surfaces/    # AppShell, Topbar, NavPanel, Panel, QuickView, PageHeader, ConfirmDialog, ToastHost, DangerZone, Can, SidebarShell, PreviewBanner, NotFoundPage, ChapterNav (+ chapterScroll.svelte.ts) (+ documentIdentity.ts / QvIdentity.ts identity helpers)
+	│   │   │   │   └── surfaces/    # AppShell, Topbar, NavPanel, Panel, QuickView, PageHeader, ConfirmDialog, ToastHost, DangerZone, Can, SidebarShell, PreviewBanner, NotFoundPage, ChapterNav (+ chapterScroll.svelte.ts) (+ documentIdentity.ts / QvIdentity.ts identity helpers / actorLabel.ts)
 │   │   │   ├── features/    # Feature-owned UI, one subfolder per feature:
 │   │   │   │   ├── admin/       # RbacEditor, NewRoleDialog, RoleAssignmentEditor, RoleMemberRow + account admin (AccountCredentialActions, TemporaryPasswordPanel)
 │   │   │   │   ├── apps/        # OAuth app admin — SetupForm, CredentialsPanel, ReviewPanel, DeployPanel, AppSettingsForm
@@ -581,7 +581,7 @@ A `DataSource` represents a doctype (e.g. `"hr.Employee"`) and offers two levels
 
 All methods return data in the same `{ data, meta }` response shape as the Facet API:
 
-- **Single document** (show, create, update, action): `{ data: T, meta: DocumentMeta }` where `DocumentMeta` has `{ id, mid, domain, doc_type, version, schema_version, created_at, updated_at }`.
+- **Single document** (show, create, update, action): `{ data: T, meta: DocumentMeta }` where `DocumentMeta` has `{ id, mid, domain, doc_type, version, schema_version, created_at, updated_at, created_by?, last_updated_by? }` (`created_by` / `last_updated_by` are the actor ids mirrored from the mutation log, `null` for system).
 - **List**: `{ data: Array<{ data: T, meta: DocumentMeta }>, meta: { count, more } }` — each item uses the same `{ data, meta }` response shape as single-document endpoints. The `meta` includes `id`, `domain`, `doc_type`, `version`, etc. `count` is the real number of matching rows from the page offset, truncated at 1000; `more` is `true` only when counting was truncated. Derive next-page presence from `data.length === itemsPerPage`, not from `more`.
 - **Delete**: `Promise<void>`.
 

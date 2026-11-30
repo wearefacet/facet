@@ -109,6 +109,34 @@ export const SYSTEM_TIMESTAMP_FIELD_DEFS: readonly FieldDef[] = [
 ];
 
 /**
+ * Virtual {@link FieldDef}s for the projection's system actor columns
+ * (`created_by`, `last_updated_by`) — the account id of the creating and the
+ * last-writing mutation, mirrored from `mutations.actioner_id`. The value is
+ * a plain account id; the Table and Grid render it as a read-only
+ * `iam.Account` reference (a label-hydrating Capsule) through their field
+ * resolver, and the filter bar offers the text family (`eq` / `ne` / `match`)
+ * the backend routes through a dedicated WHERE branch on the `projections`
+ * columns (see `Document::FilterCompiler#build_actor_clauses`). They are
+ * never sortable — the backend answers `422` for a sort on them.
+ */
+export const SYSTEM_ACTOR_FIELD_DEFS: readonly FieldDef[] = [
+	{
+		key: 'created_by',
+		type: 'string',
+		title: 'Created By',
+		operators: ['eq', 'ne', 'match'],
+		read_only: true
+	},
+	{
+		key: 'last_updated_by',
+		type: 'string',
+		title: 'Last Updated By',
+		operators: ['eq', 'ne', 'match'],
+		read_only: true
+	}
+];
+
+/**
  * Virtual {@link FieldDef} for the system-managed parent link
  * (`meta.parent_id`) of an owned-child doctype.
  *

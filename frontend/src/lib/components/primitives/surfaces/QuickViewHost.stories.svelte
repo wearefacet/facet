@@ -129,6 +129,35 @@
 		}
 		return linkedIds;
 	}
+
+	/**
+	 * A membership whose projection carries explicit actor ids — the backend
+	 * mirrors `mutations.actioner_id` onto `created_by` / `last_updated_by`.
+	 * `CREATOR_ID` is a bare account ULID with no `iam.Account` row in the mock,
+	 * so the drawer resolves it to the raw id (the fallback). `EDITOR_ID` is a
+	 * machine principal, which keeps its raw name. The values are stamped
+	 * directly on the mock record (the mock write path stamps `system`).
+	 */
+	const CREATOR_ID = '01JCREATOR0000000000000000A';
+	const EDITOR_ID = 'system:replication';
+	let actorId: string | null = null;
+
+	async function ensureActorSeed(): Promise<string> {
+		if (actorId === null) {
+			const ds = driver.domain('crm').doctype('CompanyMembership');
+			const created = await ds.create({ name: 'primary at Acme Ltd' });
+			actorId = created.meta.id;
+			// The mock's internal record map — reach the record to stamp the
+			// actor fields the backend trigger would have written.
+			const store = ds as unknown as { docs: Map<string, Record<string, unknown>> };
+			const record = store.docs.get(actorId);
+			if (record) {
+				record.created_by = CREATOR_ID;
+				record.last_updated_by = EDITOR_ID;
+			}
+		}
+		return actorId;
+	}
 </script>
 
 <!--
@@ -340,6 +369,44 @@
 									api.openReference({ domain: 'crm', doctype: 'CompanyMembership', id: ids.first })}
 							>
 								Open linked document
+							</button>
+						{/snippet}
+					</QuickViewHost>
+				</div>
+			{/await}
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<!--
+	The identity block shows the creating and last-writing actors from the
+	document meta (`created_by` / `last_updated_by`). A bare account ULID with no
+	resolvable label keeps the raw id; a machine principal keeps its raw name.
+-->
+<Story
+	name="ShowsCreatedAndLastUpdatedBy"
+	play={async () => {
+		await ensureActorSeed();
+		const canvas = within(document.body);
+		await userEvent.click(canvas.getByRole('button', { name: 'Open actor document' }));
+		await waitFor(() => expect(canvas.getByText(m.common_created_by())).toBeVisible());
+		await expect(canvas.getByText(m.common_last_updated_by())).toBeVisible();
+		await expect(canvas.getByText(CREATOR_ID)).toBeVisible();
+		await expect(canvas.getByText(EDITOR_ID)).toBeVisible();
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={{ 'crm.CompanyMembership': ['update'] }}>
+			{#await ensureActorSeed() then id}
+				<div style="min-height: 480px; padding: 16px;">
+					<QuickViewHost {driver} rootDef={STUB_ROOT_DEF} rootParentDocId="crm.Company">
+						{#snippet trigger(api)}
+							<button
+								type="button"
+								onclick={() =>
+									api.openReference({ domain: 'crm', doctype: 'CompanyMembership', id })}
+							>
+								Open actor document
 							</button>
 						{/snippet}
 					</QuickViewHost>

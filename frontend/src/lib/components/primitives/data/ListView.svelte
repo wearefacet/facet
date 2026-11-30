@@ -9,9 +9,12 @@
 	import { page } from '$app/state';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
 	import { isSortableField, type DoctypeDef } from '$lib/doctype/types.js';
-	import { parentColumnFieldDef } from '$lib/doctype/filters.js';
+	import {
+		parentColumnFieldDef,
+		SYSTEM_ACTOR_FIELD_DEFS,
+		SYSTEM_TIMESTAMP_FIELD_DEFS
+	} from '$lib/doctype/filters.js';
 	import { resolveColumnLabel } from '$lib/doctype/columnLabel.js';
-	import { SYSTEM_TIMESTAMP_FIELD_DEFS } from '$lib/doctype/filters.js';
 	import Table from '$lib/table/Table.svelte';
 	import Grid from '$lib/grid/Grid.svelte';
 	import Calendar from '$lib/calendar/Calendar.svelte';
@@ -323,7 +326,10 @@
 	/** Fallback columns derived from the doctype's flat (top-level) fields.
 	 *  An owned-child doctype (`member_of` set) appends the system parent
 	 *  column — the one link back to the owning document the schema does
-	 *  not carry — so a child's default listing always shows its parent. */
+	 *  not carry — so a child's default listing always shows its parent.
+	 *  Every listing then appends the system actor columns (`Created By` /
+	 *  `Last Updated By`), so the creating and last-writing account show in
+	 *  every collection view without per-view configuration. */
 	function fallbackColumns(): Column<Record<string, unknown>>[] {
 		const visible = doctype.fields.filter((f) => !skipTypes.has(f.type));
 		const capped = visible.slice(0, 8);
@@ -335,6 +341,9 @@
 		const parent = parentColumnFieldDef(doctype);
 		if (parent) {
 			cols.push({ key: parent.key, label: parent.title ?? parent.key, sortable: false });
+		}
+		for (const actor of SYSTEM_ACTOR_FIELD_DEFS) {
+			cols.push({ key: actor.key, label: actor.title ?? actor.key, sortable: false });
 		}
 		return cols;
 	}

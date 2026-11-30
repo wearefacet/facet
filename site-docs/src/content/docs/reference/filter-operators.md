@@ -131,6 +131,18 @@ Serves: created_at, updated_at, deleted_at.
 | `lte` | scalar | Column is earlier than or at the given timestamp. |
 | `ne` | scalar | Column differs from the given timestamp. |
 
+## Actor system columns
+
+Serves: created_by, last_updated_by.
+Each is the `mutations.actioner_id` of the creating and the last-writing mutation (a bare account id, or a machine principal such as `system`). A `NULL` value means system.
+
+| Operator | Value shape | Meaning |
+|---|---|---|
+| `eq` | scalar | Actor id equals the given id (an account id or a machine principal such as `system`). |
+| `in` | array | Actor id equals one of the array entries, at most 100. |
+| `match` | scalar | Actor id contains the given term, case-insensitive. |
+| `ne` | scalar | Actor id differs from the given id. |
+
 ## Search
 
 `search` is a keyword of the grammar, not a field.

@@ -129,6 +129,18 @@ Sert : created_at, updated_at, deleted_at.
 | `lte` | scalar | Column is earlier than or at the given timestamp. |
 | `ne` | scalar | Column differs from the given timestamp. |
 
+## ## Colonnes système d’acteur
+
+Sert : created_by, last_updated_by.
+Chaque colonne porte le `mutations.actioner_id` de la mutation de création et de la dernière mutation (un identifiant de compte, ou un principal machine tel que `system`). Une valeur `NULL` signifie système.
+
+| Opérateur | Forme de la valeur | Signification |
+|---|---|---|
+| `eq` | scalar | Actor id equals the given id (an account id or a machine principal such as `system`). |
+| `in` | array | Actor id equals one of the array entries, at most 100. |
+| `match` | scalar | Actor id contains the given term, case-insensitive. |
+| `ne` | scalar | Actor id differs from the given id. |
+
 ## Recherche
 
 `search` est un mot-clé de la grammaire, pas un champ.

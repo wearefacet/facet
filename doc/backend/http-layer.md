@@ -290,9 +290,20 @@ All document responses use a unified **`{ data, meta }`** response shape:
 - **`data`** — the document's user-defined content fields (the projection's `content` column).
 - **`meta`** — system metadata (identity, versioning, timestamps). Never user-writable.
 
-**`meta` fields:** `id` (document ID, legacy dotted form), `uri` (canonical URN, see [`document.md`](document.md#documentdocuri)), `mid` (last mutation ULID), `domain`, `doc_type`, `version`, `schema_version`, `display_name` (doctype-defined human label, `null` when no template is declared), `created_at`, `updated_at`.
+**`meta` fields:** `id` (document ID, legacy dotted form), `uri` (canonical URN, see [`document.md`](document.md#documentdocuri)), `mid` (last mutation ULID), `domain`, `doc_type`, `version`, `schema_version`, `display_name` (doctype-defined human label, `null` when no template is declared), `created_at`, `updated_at`, `created_by`, `last_updated_by` (actor ids — the `mutations.actioner_id` of the creating and the last-writing mutation, `null` for system; see [System columns](#system-columns)).
 
 `mid` is the last mutation ULID. It changes on every mutation. It is not a document handle: a read by `mid` answers 404. Use `id` as the handle.
+
+#### System columns
+
+Every projection row carries four system columns beside `id`: `created_at` / `updated_at` (tz-naive UTC timestamps) and `created_by` / `last_updated_by` (actor ids). The actor ids mirror `mutations.actioner_id`: `created_by` is the `actioner_id` of the first `create` mutation of the document's current lifecycle, `last_updated_by` is the `actioner_id` of the most recent mutation (create / update / delete / snapshot). Both are nullable — `NULL` means system: a seed, a machine principal (`system:rollback`, `system:migration`, …), or a row whose mutation history predates migration `0012` and was compacted away. The projection triggers maintain them in the same transaction as the content (migration `0012_projection_audit_actors.sql`); write-time coalescing advances `last_updated_by` to the merged mutation's actor.
+
+All four are filterable and sortable through the same system-column grammar as `id`:
+
+- `created_at` / `updated_at` / `deleted_at` — `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `between` (tz-naive UTC timestamps; ISO-8601 inputs with a timezone offset are normalized to UTC).
+- `created_by` / `last_updated_by` — `eq`, `ne`, `match` (case-insensitive contains on the text id), `in` (an array of ids). Text columns: no ordering operator, no `between`.
+
+The frontend renders the actor ids as read-only `iam.Account` references (the label hydrates from the account, the raw id shows when it does not resolve) and shows them in every collection view and the peek drawer.
 
 **Media type.** Every 2xx response that carries a JSON body — document create/read/update/action, list and aggregate, audit list/rollback, grants, domain lifecycle — answers `Content-Type: application/json`. Kemal's `InitHandler` stamps `text/html` on every response before dispatch; `JsonErrorHandler` corrects that default on a 2xx body, and the shared writers (`Helpers.write_result`, `write_json`, the list writers) set it explicitly. A `204 No Content` (delete) keeps no body and no media type.
 
@@ -345,7 +356,9 @@ See `src/document/create_with_children.cr` for the compound contract and
     "version": 1,
     "schema_version": 1,
     "created_at": "2025-01-01T00:00:00Z",
-    "updated_at": "2025-01-01T00:00:00Z"
+    "updated_at": "2025-01-01T00:00:00Z",
+    "created_by": "01J8ZK3FQ7YV0R2M4N6P8Q0S2T",
+    "last_updated_by": null
   }
 }
 ```
@@ -575,7 +588,7 @@ When both a JSON body and query string are present, they are **merged** — quer
 
   Reference fields (`type: reference`, single value) accept both id forms in `__eq` and `__ne`: the bare row id (`meta.id`) and the fully qualified reference token (`{domain}.{Doctype}.{id}`) — the same duality `Document::RowAccess.canonical_doc_id` resolves on single-document routes. A qualified value normalizes down to the bare id, and the clause matches the bare and re-qualified stored forms together. A polymorphic reference (no declared `doctype:` — e.g. the sidecar `target`) has no prefix to derive and keeps the exact match on the caller's value.
 
-  Filter field names must match a doctype `field` that declares a `filters` capability, **or** be one of the system columns exposed as filter targets on every doctype: `id`, `created_at`, `updated_at`, `deleted_at`. A declared field without `filters` has no index and answers 422 (`unsupported_filter_operator`). The capability is opt-in at authoring time; no authoring door applies a default — see [`doctype-system.md`](doctype-system.md#filter-capabilities-filter_capabilitycr). The system-column filters do **not** route through `FilterSet` (whose LHS is `content->>'field'`); `Document::List#build_system_clauses` generates direct comparison clauses against the `projections` columns. `id` accepts `__eq`/`__ne`/`__match`/`__gt`/`__gte`/`__lt`/`__lte`/`__between`/`__in` (lexicographic ULID comparison — chronological by embedded timestamp). `created_at`/`updated_at`/`deleted_at` accept `__eq`/`__ne`/`__gt`/`__gte`/`__lt`/`__lte`/`__between`; `__match` is refused with 422 (`unsupported_filter_operator`) because `ILIKE` has no useful semantics on a `timestamp` column (B-20 — the strict grammar refuses the key instead of degrading to FALSE). `deleted_at` is only meaningful on the trash listing (`?deleted=true`) — live rows always have it NULL. ISO-8601 inputs with timezone offsets are normalized to UTC RFC-3339 before binding (see Time / Timezone in [`workflow.md`](workflow.md)).
+  Filter field names must match a doctype `field` that declares a `filters` capability, **or** be one of the system columns exposed as filter targets on every doctype: `id`, `created_at`, `updated_at`, `deleted_at`, `created_by`, `last_updated_by`. A declared field without `filters` has no index and answers 422 (`unsupported_filter_operator`). The capability is opt-in at authoring time; no authoring door applies a default — see [`doctype-system.md`](doctype-system.md#filter-capabilities-filter_capabilitycr). The system-column filters do **not** route through `FilterSet` (whose LHS is `content->>'field'`); `Document::List#build_system_clauses` generates direct comparison clauses against the `projections` columns. `id` accepts `__eq`/`__ne`/`__match`/`__gt`/`__gte`/`__lt`/`__lte`/`__between`/`__in` (lexicographic ULID comparison — chronological by embedded timestamp). `created_at`/`updated_at`/`deleted_at` accept `__eq`/`__ne`/`__gt`/`__gte`/`__lt`/`__lte`/`__between`; `__match` is refused with 422 (`unsupported_filter_operator`) because `ILIKE` has no useful semantics on a `timestamp` column (B-20 — the strict grammar refuses the key instead of degrading to FALSE). `created_by`/`last_updated_by` accept `__eq`/`__ne`/`__match`/`__in` (text columns; `__match` is the escaped contains form, an ordering operator is refused). `deleted_at` is only meaningful on the trash listing (`?deleted=true`) — live rows always have it NULL. ISO-8601 inputs with timezone offsets are normalized to UTC RFC-3339 before binding (see Time / Timezone in [`workflow.md`](workflow.md)).
 
   The reserved `parent_id__eq` key scopes the listing to one parent's owned children — the same `meta->>'parent_id' = $n` clause (backed by `idx_projections_parent`) the nested child route drives through `NestedPathResolver`. `Document::List#extract_parent_filter` strips the key before field-filter compilation. The value may be the bare parent doc id or its fully qualified reference token — the anchored `domain.{member_of}.` prefix is stripped, the same convention `Document::ReferenceCheck.strip_qualified_id` uses. The doctype must be an owned child (`member_of` set — otherwise 422, since such rows never carry `parent_id`), a non-string value answers 422, and on a nested child route the key must agree with the path's parent (a conflict answers 422). Other `parent_id__*` suffixes reach the field grammar and 422 as unknown fields.
 

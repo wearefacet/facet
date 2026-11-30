@@ -9,7 +9,7 @@
 	import FieldValue from '$lib/components/primitives/data/FieldValue.svelte';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
-	import { parentColumnFieldDef } from '$lib/doctype/filters.js';
+	import { parentColumnFieldDef, SYSTEM_ACTOR_FIELD_DEFS } from '$lib/doctype/filters.js';
 	import { hashColor } from '$lib/utils/color.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { toast } from '$lib/toast.svelte.js';
@@ -374,6 +374,8 @@
 						id: item.meta.id,
 						created_at: item.meta.created_at,
 						updated_at: item.meta.updated_at,
+						created_by: item.meta.created_by ?? null,
+						last_updated_by: item.meta.last_updated_by ?? null,
 						...(item.meta.parent_id ? { parent_id: item.meta.parent_id } : {}),
 						...item.data
 					}) as T
@@ -558,6 +560,10 @@
 	/** System-managed timestamp columns synthesized by `loadData`. */
 	const SYSTEM_TS_KEYS = new Set(['created_at', 'updated_at']);
 
+	/** System-managed actor columns synthesized by `loadData` (a read-only
+	 *  `iam.Account` reference; `null` renders as a blank cell = system). */
+	const SYSTEM_ACTOR_KEYS = new Set(['created_by', 'last_updated_by']);
+
 	/**
 	 * Resolve the {@link FieldDef} backing this column. Synthetic timestamp
 	 * columns (`created_at` / `updated_at`) are treated as `datetime` even
@@ -570,6 +576,12 @@
 		if (!doctype) return null;
 		if (SYSTEM_TS_KEYS.has(col.key)) {
 			return { key: col.key, type: 'datetime' };
+		}
+		if (SYSTEM_ACTOR_KEYS.has(col.key)) {
+			const def = SYSTEM_ACTOR_FIELD_DEFS.find((f) => f.key === col.key);
+			// Render the account id as a read-only reference so the cell hydrates
+			// the `iam.Account` label (the Capsule fallback keeps the raw id).
+			return def ? { ...def, type: 'reference', doctype: 'iam.Account' } : null;
 		}
 		if (col.key === 'parent_id') return parentColumnFieldDef(doctype) ?? null;
 		return doctype.fields.find((f) => f.key === col.key) ?? null;
