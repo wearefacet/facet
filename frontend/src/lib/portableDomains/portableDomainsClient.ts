@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 /**
- * Portable-domain API client — the thin wrapper over the concern's four
- * machine routes (`POST /Api/core/Domain/:id/export`, `POST /Api/core/Domain/import`,
- * `GET /Api/core/Domain/import_export/:id`, `GET /Api/core/Domain/import_export/:id/download`).
+ * Portable-domain API client — the thin wrapper over the import side of
+ * the concern's routes (`POST /Api/core/Domain/import`,
+ * `GET /Api/core/Domain/import_export/:id`).
  *
  * Pure logic, no framework imports: every function takes an injectable
  * `fetchImpl`, so the status-poll engine and the response shapes are
@@ -12,8 +12,7 @@
  * Components pass `apiFetch` (which carries token refresh / 401 recovery).
  *
  * Over HTTP a bundle is definition-only — an archive carrying a documents
- * section refuses at enqueue — and an export captures a published domain
- * only (a draft refuses with `422`).
+ * section refuses at enqueue.
  */
 
 import * as m from '$lib/paraglide/messages';
@@ -30,19 +29,10 @@ export interface EnqueueResult {
 export interface JobStatus {
 	id: string;
 	status: 'pending' | 'running' | 'succeeded' | 'failed';
-	/** Export success: artifact coordinates. Import success: the counters report. */
+	/** The job result — for an import, the counters report. */
 	result?: Record<string, unknown> | null;
 	/** The expected-failure message (the version gate, a `409` conflict, …). */
 	error?: string | null;
-}
-
-/** Export success report (`result` of a succeeded export job). */
-export interface DomainExportResult {
-	artifact_id: string;
-	doctype_count: number;
-	document_view_count: number;
-	collection_view_count: number;
-	format: string;
 }
 
 /** Import success report (`result` of a succeeded import job). */
@@ -87,23 +77,6 @@ async function parseError(response: Response): Promise<PortableDomainError> {
 }
 
 // ── Enqueue ────────────────────────────────────────────────────────────
-
-/** Enqueues one export job for a published domain. The POST follows the
- * CSRF rule — the caller supplies the `fetchImpl` (apiFetch adds the
- * credentials), and this sets the `X-Requested-With` header the backend
- * demands. */
-export async function enqueueDomainExport(
-	fetchImpl: FetchImpl,
-	domain: string
-): Promise<EnqueueResult> {
-	const response = await fetchImpl(`/Api/core/Domain/${encodeURIComponent(domain)}/export`, {
-		method: 'POST',
-		headers: { 'X-Requested-With': 'XMLHttpRequest' }
-	});
-	if (!response.ok) throw await parseError(response);
-	const body = await response.json();
-	return { jobId: body.job_id, statusUrl: body.status_url };
-}
 
 /** Uploads one bundle archive (zip or tar.gz). `into` renames the target
  * domain; `merge` selects the upsert branch against an existing target. */
@@ -176,20 +149,6 @@ export async function pollJob(
 
 // ── Terminal-result normalisers ────────────────────────────────────────
 
-/** The terminal-status shape the toast flow branches on. */
-export function exportResultOf(
-	result: Record<string, unknown> | null | undefined
-): DomainExportResult | null {
-	if (
-		result &&
-		typeof result === 'object' &&
-		typeof (result as unknown as DomainExportResult).doctype_count === 'number'
-	) {
-		return result as unknown as DomainExportResult;
-	}
-	return null;
-}
-
 /** The terminal-status shape the dialog branches on. */
 export function importReportOf(
 	result: Record<string, unknown> | null | undefined
@@ -202,10 +161,6 @@ export function importReportOf(
 		return result as unknown as DomainImportReport;
 	}
 	return null;
-}
-
-export function domainDownloadUrl(jobId: string): string {
-	return `/Api/core/Domain/import_export/${jobId}/download`;
 }
 
 // ── File helper (client-side guard only — never authoritative) ────────
