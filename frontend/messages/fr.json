@@ -1464,6 +1464,7 @@
 	"doc_md_nothing": "Rien à prévisualiser.",
 	"doc_md_collapse": "Réduire",
 	"doc_md_expand": "Développer",
+	"doc_md_lightbox_close": "Fermer l'image",
 	"doc_md_ref_slash_group": "Référence",
 	"doc_md_ref_slash_item": "Référencer un document…",
 	"doc_md_ref_people": "Personnes",

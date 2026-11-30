@@ -27,6 +27,9 @@
 	 * ```
 	 */
 	import { onMount } from 'svelte';
+	import { X } from '@lucide/svelte';
+	import { expandable } from '../expandable.js';
+	import '../shared.css';
 	import { Crepe, type CrepeConfig } from '@milkdown/crepe';
 	import { getMarkdown, replaceAll } from '@milkdown/kit/utils';
 	import { editorViewCtx } from '@milkdown/kit/core';
@@ -138,6 +141,9 @@
 	// svelte-ignore state_referenced_locally — seeded from the initial prop;
 	// the effect below owns all subsequent updates.
 	let isReadonly = readonly;
+	// Full-size viewer for a rendered image block. Readonly surfaces only:
+	// edit-mode clicks keep the caret. `null` = closed.
+	let lightbox = $state<{ src: string; alt: string } | null>(null);
 
 	/** Resolved uploader — the prop when given, the standalone artifact
 	 *  upload otherwise. Both return the URL/URN the editor inserts. */
@@ -1010,10 +1016,18 @@
 		};
 		// Readonly surfaces have no editable link mark (Milkdown sanitizes the
 		// URN scheme to `href=""`), so capsule clicks are delegated here and
-		// routed to the download gateway.
+		// routed to the download gateway. An image-block click opens the same
+		// image at full size in the lightbox overlay.
 		const onClick = (e: MouseEvent) => {
 			if (!isReadonly) return;
-			const target = (e.target as HTMLElement | null)?.closest('[data-artifact-id]');
+			const el = e.target as HTMLElement | null;
+			const img = el?.closest<HTMLImageElement>('.milkdown-image-block img');
+			if (img) {
+				e.preventDefault();
+				lightbox = { src: img.getAttribute('src') ?? '', alt: img.alt };
+				return;
+			}
+			const target = el?.closest('[data-artifact-id]');
 			const id = target?.getAttribute('data-artifact-id');
 			if (!id) return;
 			e.preventDefault();
@@ -1261,6 +1275,30 @@
 	{/if}
 </div>
 
+{#if lightbox}
+	<!-- Scrim is a sibling of the panel root, never a child — see shared.css.
+	     Escape and scrim click close; the panel is the content column. -->
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="fullscreen-overlay" onclick={() => (lightbox = null)}></div>
+	<div
+		class="md-lightbox fullscreen-panel"
+		use:expandable={{ active: true, onescape: () => (lightbox = null) }}
+	>
+		<button
+			type="button"
+			class="md-lightbox-close"
+			onclick={() => (lightbox = null)}
+			aria-label={m.doc_md_lightbox_close()}
+			title={m.doc_md_lightbox_close()}
+		>
+			<X size={16} />
+		</button>
+		<img class="md-lightbox-img" src={lightbox.src} alt={lightbox.alt} />
+		{#if lightbox.alt}<p class="md-lightbox-caption">{lightbox.alt}</p>{/if}
+	</div>
+{/if}
+
 <style>
 	.milkdown-host {
 		display: flex;
@@ -1286,6 +1324,65 @@
 	.milkdown-root {
 		flex: 1 1 auto;
 		min-height: 0;
+	}
+
+	/* ── Full-size image lightbox ────────────────────────────────────────
+	 * Reuses the shared scrim + fixed panel shell (`fullscreen-panel`);
+	 * the image fits inside the panel, never overflowing the viewport. */
+	.md-lightbox {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 10px;
+		padding: 40px;
+		overflow: auto;
+	}
+
+	.md-lightbox-img {
+		max-width: 100%;
+		max-height: 100%;
+		object-fit: contain;
+	}
+
+	.md-lightbox-caption {
+		margin: 0;
+		font-size: 12px;
+		color: var(--text-3);
+		text-align: center;
+	}
+
+	.md-lightbox-close {
+		position: absolute;
+		top: 8px;
+		right: 8px;
+		z-index: 1;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 26px;
+		height: 26px;
+		padding: 0;
+		border: 1px solid var(--border);
+		border-radius: var(--r-sm);
+		background: var(--surface);
+		color: var(--text-3);
+		cursor: pointer;
+		transition:
+			background 0.12s,
+			color 0.12s,
+			border-color 0.12s;
+	}
+
+	.md-lightbox-close:hover {
+		background: var(--sunken);
+		color: var(--text);
+		border-color: var(--border-strong);
+	}
+
+	.md-lightbox-close:focus-visible {
+		outline: 2px solid var(--accent-ink);
+		outline-offset: 1px;
 	}
 
 	/* ── Reference picker popup ──────────────────────────────────────────

@@ -1464,6 +1464,7 @@
 	"doc_md_nothing": "Nothing to preview.",
 	"doc_md_collapse": "Collapse",
 	"doc_md_expand": "Expand",
+	"doc_md_lightbox_close": "Close image",
 	"doc_md_ref_slash_group": "Reference",
 	"doc_md_ref_slash_item": "Reference a document…",
 	"doc_md_ref_people": "People",

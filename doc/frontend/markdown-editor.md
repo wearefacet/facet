@@ -54,6 +54,7 @@ Display contract — the URN is the source of truth; only DOM rendering resolves
 - Image position renders as an `<img>` whose src Crepe's `proxyDomURL` resolves through the gateway.
 - Link position renders as a **capsule** (`.md-artifact-capsule-link`, a pill labelled by the link text) via an inline decoration; the decoration carries `data-artifact-id`.
 - In edit mode, clicking a capsule places the caret (the URN never becomes an href — Milkdown's link mark sanitizes unknown schemes to `href=""`). In readonly mode, a click delegate on the wrapper opens the download gateway in a new tab.
+- In readonly mode, clicking an image block opens it at full size in a lightbox: a fixed overlay (the shared `fullscreen-overlay` scrim + `fullscreen-panel` shell) showing the same gateway src, closed by Escape, a scrim click, or the close button. Edit-mode image clicks keep the caret.
 - Bare mentions (a URN not in link syntax) render as plain text — see the engine limits above.
 
 `$lib/artifacts.ts` owns the upload + URN halves of the contract: `uploadArtifactAsUrn` / `postArtifact` (upload), `parseArtifactUrn` / `artifactUrn` / `artifactDownloadUrl` / `resolveArtifactUrl` (URN helpers).
