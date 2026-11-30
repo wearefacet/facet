@@ -133,6 +133,41 @@ module Facet
         JSON::Any.new(h)
       end
 
+      # Relinks the `doctype` every node names inside a `core.DocumentView`
+      # template. A `relation` node carries an authoring-time `doctype`
+      # (e.g. `"{domain}.Member"`) the frontend resolves the child
+      # definition from; it must follow the identity change exactly like a
+      # field's `doctype`. Every string value under the `doctype` key is
+      # rewritten, at any depth (a relation can sit inside `tabs`, `row`,
+      # `section`, `if`, …). Cross-domain targets (`iam.Account`) and bare
+      # names carry no `{from}.` prefix and stay untouched.
+      #
+      # Shared by the publish, draft-copy, and portable-import doors so the
+      # three cannot drift apart.
+      def self.relink_document_view_template(template : JSON::Any, from : String, to : String) : JSON::Any
+        return template if from == to
+        relink_template_nodes(template, from, to)
+      end
+
+      private def self.relink_template_nodes(value : JSON::Any, from : String, to : String) : JSON::Any
+        case raw = value.raw
+        when Hash(String, JSON::Any)
+          h = {} of String => JSON::Any
+          raw.each do |key, child|
+            h[key] = if key == "doctype" && (target = child.as_s?)
+                       JSON::Any.new(relink_leading_segment(target, from, to))
+                     else
+                       relink_template_nodes(child, from, to)
+                     end
+          end
+          JSON::Any.new(h)
+        when Array(JSON::Any)
+          JSON::Any.new(raw.map { |child| relink_template_nodes(child, from, to) })
+        else
+          value
+        end
+      end
+
       # Rewrites same-domain reference targets inside a definition's
       # `fields` map. Recurses through the three sub-schema-bearing slots
       # (`items`, `properties`, and `values` on a `dictionary` field) so

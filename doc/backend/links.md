@@ -14,7 +14,7 @@ The `links` value is **precomputed in Crystal** from the post-mutation document 
 
 | `type_name` | Contribution |
 |---|---|
-| `reference` | The string value (or each string in an array, when `collection: true`) is read as a `projections.id`-style identifier and canonicalized into a URN via `DocURI.from_projection_id(domain, doctype, value)`, using the field's declared `doctype` (cross-domain form `hr.Employee` or same-domain form `Employee`). Bare ULIDs, qualified `{domain}.{Doctype}.{id}` ids, and two-segment `{domain}.{Doctype}` ids are all accepted. |
+| `reference` | The string value (or each string in an array, when `collection: true`) is already the dotted path `{domain}.{Doctype}.{id}` (a polymorphic field carries the doctype in the value); the URN is `urn:facet:` + that path via `DocURI.parse`. |
 | `longtext` | The body is scanned twice: inline markdown links `[label](url)` whose URL parses as a valid `DocURI` (the dotted URL form `hr.Employee.01AAA` included), plus bare `urn:facet:` tokens anywhere in the text (autolinks, reference definitions, links with a title, labels containing `]`). Non-URN URLs (`https://…`) are silently ignored. |
 | `array`, `object` (with `properties`), `dictionary` (with typed values) | Recurse into the nested schema using the same rules. |
 
@@ -64,7 +64,7 @@ labels).
 ```text
 GUC name : harness.mutation_links
 Scope    : transaction-local (set with set_config(..., true))
-Value    : JSON array string, e.g. '["urn:facet:hr:Employee:01AAA"]'
+Value    : JSON array string, e.g. '["urn:facet:hr.Employee.01AAA"]'
 Default  : '[]' when no links are present, OR when the doctype has no
            registered definition (e.g. core.Domain)
 ```
@@ -122,7 +122,7 @@ SELECT id FROM projections
    AND links @> $3::jsonb;
 ```
 
-`$3` is a JSON array containing the target URN, e.g. `'["urn:facet:hr:Employee:01AAA"]'`.
+`$3` is a JSON array containing the target URN, e.g. `'["urn:facet:hr.Employee.01AAA"]'`.
 
 ### Querying back-references over HTTP
 
@@ -157,20 +157,20 @@ frontend's backlinks panel and delete-confirmation warning consume it through
 
 ## URN form
 
-`DocURI` (defined in `src/document/uri.cr`) follows RFC 8141. Canonical form:
+`DocURI` (defined in `src/document/uri.cr`) follows RFC 8141. Canonical form — the URN is `urn:facet:` followed by the document's dotted path, the same path a reference field stores in JSONB:
 
 ```
-urn:facet:{domain}:{Doctype}:{opaque}[?state={mutation_ulid}]
+urn:facet:{domain}.{Doctype}.{id}[?state={mutation_ulid}]
 ```
 
 Invariants:
 
 - `domain` matches `^_?[a-z0-9][a-z0-9\-]*$` (lowercase alphanumeric with dashes, may start with `_` for drafts).
 - `Doctype` matches `^[A-Z][a-zA-Z0-9]*$` (CamelCase).
-- `opaque` matches `^[A-Za-z0-9._%@+-]+$` — typically a ULID, but `core.DocType` and `core.Domain` registrations use the qualified `{domain}.{Doctype}` or the bare domain name respectively, and `iam.Account` rows use the account's lowercased email (named-id create; `:` and `?` stay reserved by the URI grammar). The dotted reference form takes the id as the tail after the first two dots, so an email id keeps its own dots.
+- `id` is everything after the second dot, verbatim — the stored `projections.id`. Typically a ULID, but `core.DocType` and `core.Domain` registrations use the qualified `{domain}.{Doctype}` or the bare domain name respectively, `iam.Account` rows use the account's lowercased email (named-id create; `?` stays reserved by the URI grammar), and a seed row may carry a dotted id such as `1`. The path splits on the first two dots only, so an id keeps its own dots.
 - Optional `?state={mutation_ulid}` q-component pins the reference to a historical state of the document. For `links` extraction the q-component is preserved verbatim if present (so a link to a historical state and a link to the current state of the same document are **distinct** URNs).
 
-`DocURI.parse` accepts both the canonical URN form and the legacy dotted storage form (`hr.Employee.01J5X…`, `hr.Employee`), so existing reference field values that predate the URN scheme still work.
+`DocURI.parse` accepts both the canonical URN form and the dotted storage form (`hr.Employee.01J5X…`, `hr.Employee`), so a caller can pass either `meta.uri` or `meta.id`.
 
 ---
 

@@ -379,19 +379,22 @@ module Facet
       end
 
       # Guard order (Doctype::Update and the portable import both keep it):
-      # 1. same-version migrations guard (never bypassed),
-      # 2. without $force: field-removal check,
-      # 3. without $force: field-type-change check,
-      # 4. without $force: the generic data-shape catch-all — every
+      # 1. without $force: field-removal check,
+      # 2. without $force: field-type-change check,
+      # 3. without $force: the generic data-shape catch-all — every
       #    remaining non-additive `Doctype::Structure.data_shape_changes`
       #    entry (nested sub-schema edits, `collection` flips, constraints,
       #    enum key removal/reorder, reference surface, `children`,
       #    `member_of`). Additive changes stay legal: a new field key, a new
       #    enum key, a new nested property key, a new `children` entry.
+      # 4. the same-version migrations guard (never bypassed): a migration
+      #    key the stored map does not already hold.
       #
       # The rules live on `Doctype::DefinitionGate`; `DefinitionGate.render`
-      # produces the message in guard order, and this method maps it to a
-      # `ServiceError`.
+      # produces the messages in this order, and this method maps the first
+      # to a `ServiceError`. A field change is the actionable reason, so it
+      # renders ahead of the migrations note — a PUT that edits a field and
+      # echoes the stored map names the field, not the map it carried back.
       private def self.check_same_version_guards(current_def : DoctypeDefinition, definition : DoctypeDefinition, is_breaking : Bool, force : Bool) : Facet::ServiceError?
         violations = DefinitionGate.same_version_violations(current_def, definition, is_breaking, force)
         return nil if violations.nil?

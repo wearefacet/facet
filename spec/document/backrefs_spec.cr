@@ -40,7 +40,7 @@ describe Facet::Document::Backrefs do
       r = result.as(Facet::Document::Backrefs::Result)
       r.items.size.should eq(2)
       r.items.map(&.doc_type).sort!.should eq(["Project", "Task"])
-      r.target_urn.should eq("urn:facet:#{domain}:#{team_dt}:#{team.id}")
+      r.target_urn.should eq("urn:facet:#{domain}.#{team_dt}.#{team.id}")
       r.capped.should be_false
 
       # The label rides every stub row — null here, because the fixture

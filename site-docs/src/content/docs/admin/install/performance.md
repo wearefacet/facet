@@ -24,7 +24,7 @@ deployment runs depends mainly on how your database is set up. See
 
 | | |
 |---|---|
-| Facet version | 0.2.3 (backend + frontend Docker images, default config) |
+| Facet version | 0.2.4 (backend + frontend Docker images, default config) |
 | Machine | AMD Strix-class workstation, a single box running Facet, PostgreSQL and the load generator |
 | Topology | **1** Facet process, **1** PostgreSQL instance, Caddy at the edge |
 | Memory limit | 10 GB for the Facet container |
@@ -177,7 +177,7 @@ Put your sizing effort into **PostgreSQL**.
 
 ## Getting these numbers
 
-- Install **0.2.3 or later**. The indexes and planner statistics these
+- Install **0.2.3 or later** (0.2.4 is current). The indexes and planner statistics these
   numbers depend on are created automatically on a fresh install.
 - **Run `ANALYZE projections;` after a large initial import.** PostgreSQL
   needs fresh statistics to plan queries well. Autovacuum gets there on its
@@ -191,6 +191,6 @@ Put your sizing effort into **PostgreSQL**.
 ## Related
 
 - [System requirements](/admin/install/requirements/) — what a host needs to run Facet.
-- [Upgrade Facet](/admin/keep-running/upgrades/) — the deployment notes each release carries, including 0.2.3.
+- [Upgrade Facet](/admin/keep-running/upgrades/) — the deployment notes each release carries, including 0.2.3 and 0.2.4.
 - [Health, metrics and logs](/admin/keep-running/monitoring/) — the counters to watch under load.
 - [Limits](/reference/limits/) — the exact caps and the config keys behind them.

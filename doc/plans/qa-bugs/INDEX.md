@@ -283,7 +283,79 @@ Verdict meaning:
 - **INFIRMED** — the claim does not hold at this commit.
 - **UNVERIFIABLE** — the target file lives outside this repo.
 
-## Summary
+## Sweep 2026-11-24 — naive F01–F10 against `87c53645` (verified against HEAD `837a855`)
+
+Naive full F-series pass run against `87c53645` (above the 11-19/20/21 bases).
+Verification here is source review, read-only, at HEAD `837a855`. The report
+carried 41 items across F01→F10. Files exist for the 21 verified CONFIRMED,
+PARTIAL, or by-design-with-a-doc-gap findings. The rest are recorded below.
+
+Headline: sixteen findings are fixed on branch `fix/qa-sweep-2026-11-24` (PR #5) — their report files are removed and listed under "Fixed in this sweep". No decision item remains open. The rest are recorded below as not filed (infirmed, brief drift, by design, or no in-repo action).
+
+### Filed — open
+
+None.
+
+### Fixed in this sweep
+
+Landed on branch `fix/qa-sweep-2026-11-24` (PR #5). The report files were removed.
+
+| ID | Fix |
+|---|---|
+| F01-01 / F08-01 | `rename` bind cast to `to_jsonb($2::text)`; rename specs added. |
+| F02-05 | `POST …/export` refuses a non-empty body with `422` naming `…/export_view`. |
+| F07-01 | The key section follows the draft client type, not the loaded document. |
+| F07-05 | Docs call the rate limiter a fixed window. |
+| F08-03 | `mcp.md` scopes the bare-role `400` to the MCP branch. |
+| F09-04 | Unique-conflict message reports affected rows and names an empty value. |
+| F10-04 | The fallback form renders `file` through the uploader. |
+| F10-06 | `capsule` hydrates a reference; `input-list` refuses an array-of-reference. |
+| F10-09 | An enum cell reads the declared `values[].label`. |
+| F08-02 | Canonical URN is `urn:facet:{domain}.{Doctype}.{id}`; the stored id is the opaque segment verbatim. |
+| F09-01 | The import runs the write door's structural pass on every bundled row (defaults, normalization, required/unknown/type checks); reference existence stays unenforced for multi-part imports. |
+| F09-03 | The same-version migrations guard fires only on a key the stored map lacks, so a `GET`→`PUT` round-trip is accepted; a field change renders ahead of the migrations note. |
+| F10-07 | A `dict` / scalar-`array` entry value keeps its declared type, so `$value` renders typed instead of raw text. |
+| F10-08 | Every relation-table row is a click target; a filter-source row opens its own document, reaching the default peek. |
+| F04-01 | `/Configure/*` is gated per section (`src/lib/configure/sections.ts`): each section has one key, the shell redirects only when no section is available, and each section's `+layout.ts` answers `403` on a typed URL without its key. An access steward (roles/accounts) reaches Configure without a schema write; `rbac.md` documents the section table and the steward recipe. |
+| F10-01 / F02-02 | The template must be valid: an unknown node type, a `relation.source.rel` that names no relationship, and a duplicate relation column key are `:error` (422 at every write door). A view `kind` may carry a custom name; the node vocabulary stays closed. `workflow.md` states that `any` is a field type, not a node type. |
+
+### Not filed — infirmed, brief drift, or no in-repo action
+
+| ID | Verdict | Disposition |
+|---|---|---|
+| F01-02 | INFIRMED | The `color` branch already guards `(draft.default as string) ?? ''` (`DoctypeTypeEditor.svelte:609`). |
+| F01-03 | INFIRMED | No auto-created CollectionView exists; `Doctype::Create` creates none by design (`create.cr:249`). |
+| F02-01 | By design | `filters` stays opt-in; documented. |
+| F02-03 | By design | The node vocabulary lives in `doc/frontend/workflow.md` → Template node types. |
+| F02-04 | INFIRMED | The alert shows the headline; `details[]` ride the response and the form's inline field errors. |
+| F02-06 | INFIRMED | The welcome tour's Done button runs the close intent (fixed in the 2026-11-18 sweep, F01-03). |
+| F04 OBS-2 | Harness | Transient fetch failure on the forced-password UI; same class as F05-01. |
+| F04 OBS-3 | By design | `iam.Account` ids are the email by design; the seeded admin carries a ULID (documented). |
+| F04 OBS-4 | Brief drift | Action calls take a body; the route contract is documented. |
+| F04 OBS-5 | By design | The role-line dropdown is the scope selector (documented). |
+| F04 OBS-6 | Brief drift | The nested grant route is documented; the flat refusal is correct. |
+| F05-01 | Harness | `net::ERR_NETWORK_CHANGED` surfaces the browser's fetch message; a retry is a resubmit. |
+| F05-02 | By design | A roleless account gets `NoRoleScreen` (`+layout.svelte:774`); there is no workspace to reach. |
+| F05-03 | By design | A revoked key stays listed with a `Revoked` badge (`ApiKeyManager.svelte:163`), pinned by the stories. |
+| F06-02 | Brief drift | `mutations.retention_overrides` is file-only by design (`system-settings.md:338`). |
+| F06-03 | By design | The audit API sorts `-emitted_at` by design (`list.cr:765`). |
+| F06-04 | Not arrangeable | The degenerate rollback case is spec-suite-only. |
+| F07-02 | INFIRMED | `packages/sdk/dist` is gitignored (`.gitignore`); the shipped package builds it. |
+| F07-03 | Brief drift | `/healthcheck` answers a 404 JSON that names `/Healthcheck` (`caddy/Caddyfile:123`). |
+| F07-04 | Not a defect | RFC 7591 ids are usable through the MCP branch only; the refusal names the branch. |
+| F07-06 | Brief drift | The CLI session path is documented (`packages/cli/README.md:63`). |
+| F07-07 | Observation | `Cron::WebhookReconcile` repaired the missed enqueue — reconcile proven live. |
+| F08-04 | INFIRMED | `Doctype::Check` warns when a template contains no `{{` (`check.cr:265`). |
+| F08-05 / F09-07 | Harness | The e2e entrypoint reseeds on every start (`e2e/docker/backend-entrypoint.sh`); documented in `e2e/README.md:80`. |
+| F09-05 | Brief drift | No `/Api/Indexes` retry route exists; `index:retry` is the CLI. |
+| F09-06 | By design | The dev watcher ignores a child without `bundle.yml` (`domain_watcher.cr:259`). |
+| F10-03 | By design | A `null` subfield is RFC 7386 merge-delete; the array half is fixed. |
+| F06-01 | By design | The audit UI renders the `session` channel as `facet`; the wire value and every filter stay `session`. `mutation.md` now states the label. |
+| F09-02 | By design | `migrate:down` reverts a migration and drops what it created; losing the data of a reverted migration is its expected behaviour. |
+| F10-02 | Fixed | `/check` materialises the view rows before validating (`check.cr`), so a `children`-source relation no longer desyncs the cursor. |
+| F10-05 | By design | A money value whose magnitude rounds to zero drops its sign (`format.ts`, pinned by `format.spec.ts`); the stored value is untouched. |
+| F10-10 | Observation | A role without `core.Currency` read gets the ticker instead of the symbol — the non-disclosure-correct degradation. |
+
 
 40 findings were filed in the 2026-11-17 sweep; 27 were resolved in this repo on 2026-11-18 and 13 belonged to the external QA repo (their files were removed the same day). This folder held no open findings from that sweep.
 

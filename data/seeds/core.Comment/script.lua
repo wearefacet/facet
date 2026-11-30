@@ -19,7 +19,7 @@
 --     changes. It is read_only in the definition, so callers can never set
 --     it directly.
 --
--- Mentions notify. An account URN in the body (`urn:facet:iam:Account:`
+-- Mentions notify. An account URN in the body (`urn:facet:iam.Account.`
 -- plus the id segment, in link or bare form) sends the named account one
 -- `comment_mention` notification routed to the host document. Account ids
 -- are the account's email, lowercased (named-id create), so the id segment
@@ -102,7 +102,7 @@ end
 local function mentioned_accounts(text)
     local found = {}
     if type(text) ~= "string" then return found end
-    for raw in text:gmatch("urn:facet:iam:Account:([%w@%.%+%-_]+)") do
+    for raw in text:gmatch("urn:facet:iam%.Account%.([%w@%.%+%-_]+)") do
         local id = raw:gsub("[%.%-]+$", "")
         if #id > 0 then found[id] = true end
     end

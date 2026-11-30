@@ -2,26 +2,52 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import { resolveInterpolated, getDocContent } from '$lib/template-resolve';
+	import {
+		resolveInterpolated,
+		getDocContent,
+		resolveRaw,
+		isReferenceField
+	} from '$lib/template-resolve';
 	import type { CapsuleNode, ReferenceClickHandler } from '$lib/template-types';
 	import type { DocumentResponse } from '$lib/datasource/types';
+	import type { DataDriver } from '$lib/datasource/driver.js';
+	import type { DoctypeDef } from '$lib/doctype/types.js';
+	import Capsule from '$lib/components/primitives/data/Capsule.svelte';
 
 	let {
 		template,
 		document,
-		onreferenceclick: _onreferenceclick,
+		driver,
+		def,
+		onreferenceclick,
 		...rest
 	}: {
 		/** The capsule template node. */
 		template: CapsuleNode;
 		/** The full document response — `data` is used for field resolution. */
 		document: DocumentResponse;
-		/** Reference capsule click handler forwarded by parent. */
+		/** Driver for reference hydration. When omitted, references render as text. */
+		driver?: DataDriver;
+		/** Doctype definition — used to detect reference-typed values. */
+		def?: DoctypeDef;
+		/** Reference capsule click handler forwarded to `Capsule`. */
 		onreferenceclick?: ReferenceClickHandler;
 	} = $props();
 
 	const content = $derived(getDocContent(document));
 	const display = $derived(resolveInterpolated(template.value, content));
+
+	// When the bound `$key` token resolves to a declared `reference` field,
+	// render a hydrated Capsule (the target's display_name) instead of the raw
+	// stored id — the same treatment `DvtField` gives a reference. The text pill
+	// stays the fallback for interpolated strings and non-reference fields.
+	const referenceMatch = $derived(isReferenceField(template.value, def));
+	const referenceValue = $derived(
+		referenceMatch ? resolveRaw(referenceMatch.fieldKey, content) : undefined
+	);
+	const showReferenceCapsule = $derived(
+		!!referenceMatch && typeof referenceValue === 'string' && referenceValue.length > 0
+	);
 
 	// Truncate long labels the same way the `Capsule` primitive does: the
 	// visible text is cut at 32 chars with an ellipsis, and the full value
@@ -37,7 +63,14 @@
 
 <!-- An empty resolution (missing field, unbound token, no value) renders
      nothing — an empty pill reads as a visual bug, not as data. -->
-{#if visibleLabel}
+{#if showReferenceCapsule}
+	<Capsule
+		{driver}
+		reference={referenceValue as string}
+		qualifiedDoctype={referenceMatch!.qualifiedDoctype}
+		{onreferenceclick}
+	/>
+{:else if visibleLabel}
 	<span class="dvt-capsule" {...rest} title={tooltipTitle}>{visibleLabel}</span>
 {/if}
 

@@ -5,7 +5,13 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ConfigError, configPath, loadConfig, resolveTarget } from '../src/config.js';
+import {
+	ConfigError,
+	configPath,
+	loadConfig,
+	requireDeployConfig,
+	resolveTarget
+} from '../src/config.js';
 
 let root: string;
 
@@ -67,16 +73,29 @@ describe('loadConfig', () => {
 		expect(() => loadConfig(root)).toThrow(/must hold a JSON object/);
 	});
 
-	it('rejects a config with no app value', () => {
-		writeConfig({ outDir: 'build' });
+	it('loads a targets-only config, as a dev stack writes it', () => {
+		writeConfig({
+			targets: { dev: { url: 'https://facet.localhost:3443' } },
+			defaultTarget: 'dev'
+		});
 
-		expect(() => loadConfig(root)).toThrow(/"app"/);
+		const config = loadConfig(root);
+
+		expect(config.app).toBeUndefined();
+		expect(config.outDir).toBeUndefined();
+		expect(resolveTarget(config).url).toBe('https://facet.localhost:3443');
 	});
 
-	it('rejects a config with no outDir value', () => {
-		writeConfig({ app: 'brw-plans' });
+	it('rejects an empty app value', () => {
+		writeConfig({ app: '', outDir: 'build' });
 
-		expect(() => loadConfig(root)).toThrow(/"outDir"/);
+		expect(() => loadConfig(root)).toThrow(/"app" must be a non-empty string/);
+	});
+
+	it('rejects a non-string outDir value', () => {
+		writeConfig({ app: 'brw-plans', outDir: 42 });
+
+		expect(() => loadConfig(root)).toThrow(/"outDir" must be a non-empty string/);
 	});
 
 	it('rejects a non-boolean spa value', () => {
@@ -89,6 +108,29 @@ describe('loadConfig', () => {
 		writeConfig({ app: 'brw-plans', outDir: 'build', targets: { prod: {} } });
 
 		expect(() => loadConfig(root)).toThrow(/Target "prod"/);
+	});
+});
+
+describe('requireDeployConfig', () => {
+	it('returns the deploy fields from a full config', () => {
+		writeConfig(BASE_CONFIG);
+
+		expect(requireDeployConfig(loadConfig(root), root)).toEqual({
+			app: 'brw-plans',
+			outDir: 'build'
+		});
+	});
+
+	it('rejects a targets-only config with the app hint', () => {
+		writeConfig({ targets: { dev: { url: 'https://facet.localhost:3443' } } });
+
+		expect(() => requireDeployConfig(loadConfig(root), root)).toThrow(/has no "app" value/);
+	});
+
+	it('rejects a config with an app but no outDir', () => {
+		writeConfig({ app: 'brw-plans' });
+
+		expect(() => requireDeployConfig(loadConfig(root), root)).toThrow(/has no "outDir" value/);
 	});
 });
 

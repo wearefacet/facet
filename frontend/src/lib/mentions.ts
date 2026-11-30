@@ -5,23 +5,22 @@
  * Account mentions — the people half of the markdown `@` reference picker.
  *
  * A mention is an ordinary markdown link whose URL is the account's
- * canonical colon-form URN (`urn:facet:iam:Account:<id>`). The label keeps
+ * canonical URN (`urn:facet:iam.Account.<id>`). The label keeps
  * the trigger glyph (`@Name`), so raw markdown — audit lists, source mode,
  * plain-text renderers — still reads as a mention. `Document::Links`
  * extracts the URN on save, and the seeded `core.Comment` hook notifies
  * mentioned accounts (see `doc/backend/notifications.md`).
  *
- * The stored form is the URN colon form — NOT the dotted reference form
- * (`iam.Account.<id>`) that `reference` field values use, and never the
- * `facet://` scheme: `DocURI.parse` and `Document::Links` accept the colon
- * form only. This module owns that asymmetry.
+ * The URN is `urn:facet:` + the dotted path — the same path a `reference`
+ * field stores (`iam.Account.<id>`), so a mention URN and the equivalent
+ * reference value agree.
  */
 
 import { DocumentDataSource } from './datasource/DocumentDataSource.js';
 import { DataSourceError } from './datasource/types.js';
 
 /** URN prefix of a live account reference — the colon storage form. */
-export const ACCOUNT_URN_PREFIX = 'urn:facet:iam:Account:';
+export const ACCOUNT_URN_PREFIX = 'urn:facet:iam.Account.';
 
 /** Rows the pinned People group shows — matches the search group cap. */
 export const ACCOUNT_SEARCH_LIMIT = 5;

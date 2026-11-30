@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: BUSL-1.1
+// Copyright (c) 2026 Amplitude Solutions Ltd
+
+/**
+ * The Configure shell's section table — one row per top-level section of
+ * `/Configure/*`, with the single permission key that opens it.
+ *
+ * The shell is URL-driven: any `/Configure/*` path renders it. Each section
+ * groups pages that share one backend concern, and each concern has its own
+ * gate on the server. This table mirrors that split on the client so the
+ * shell, the sidebar, the command palette, and the per-section route guards
+ * all read one source of truth.
+ *
+ * A section is available when the active role holds its key. The shell
+ * redirects to `/` only when **no** section is available; a typed URL under a
+ * section the role lacks is refused by that section's own `+layout.ts` guard
+ * (`requireSection` in `sectionGuards.ts`). This is the F04-01 fix: "manage
+ * access" no longer implies "change every doctype schema".
+ *
+ * The keys are UI hints, not a security boundary — every backend route
+ * re-checks its own grant. See `permissions.svelte.ts` for the matcher.
+ */
+
+import { can } from '$lib/permissions.svelte.js';
+
+/** The stable section ids — each is also the first URL segment under `/Configure`. */
+export type ConfigureSectionId =
+	| 'domains'
+	| 'apps'
+	| 'access'
+	| 'currencies'
+	| 'audit'
+	| 'platform';
+
+/** The landing routes of the Configure sections — the closed set the shell and
+ *  the sidebar navigate to. Typed as a union so `resolve()` accepts it. */
+export type ConfigureLanding =
+	| '/Configure/domains'
+	| '/Configure/apps'
+	| '/Configure/access/roles'
+	| '/Configure/currencies'
+	| '/Configure/audit'
+	| '/Configure/platform/settings';
+
+/** One Configure section: its id, its gate, and its landing route. */
+export interface ConfigureSection {
+	/** Stable id — also the first URL segment under `/Configure`. */
+	id: ConfigureSectionId;
+	/** The qualified doctype (or `*.*` wildcard) the section gates on. */
+	doctype: string;
+	/** The action required on `doctype`. */
+	action: string;
+	/** Where the section lands when the shell or the sidebar opens it. */
+	landing: ConfigureLanding;
+}
+
+/**
+ * The sections, in sidebar order.
+ *
+ * - `domains` — the schema surfaces (domains, doctypes, views, grants): a
+ *   `core.DocType` write, the historical shell gate.
+ * - `apps` — app registration and credentials: an `app.App` write.
+ * - `access` — roles, assignments, accounts: an `iam.Roles` write. The
+ *   access steward also needs `read core.DocType` and `read core.Domain` to
+ *   render the role editor's doctype registry (metadata reads, no schema
+ *   write — see `doc/backend/rbac.md` → Configure sections).
+ * - `currencies` — the `core.Currency` catalogue: a `core.Currency` write.
+ * - `audit` — the global audit log: an admin wildcard read (the backend's
+ *   global mode requires `read *.*`, see `src/audit/list.cr`).
+ * - `platform` — operator surfaces (settings, indexes, maintenance,
+ *   artifacts): an admin wildcard read.
+ */
+export const CONFIGURE_SECTIONS: readonly ConfigureSection[] = [
+	{ id: 'domains', doctype: 'core.DocType', action: 'update', landing: '/Configure/domains' },
+	{ id: 'apps', doctype: 'app.App', action: 'update', landing: '/Configure/apps' },
+	{ id: 'access', doctype: 'iam.Roles', action: 'update', landing: '/Configure/access/roles' },
+	{
+		id: 'currencies',
+		doctype: 'core.Currency',
+		action: 'update',
+		landing: '/Configure/currencies'
+	},
+	{ id: 'audit', doctype: '*.*', action: 'read', landing: '/Configure/audit' },
+	{ id: 'platform', doctype: '*.*', action: 'read', landing: '/Configure/platform/settings' }
+] as const;
+
+/** The section with this id, or `undefined`. */
+export function sectionById(id: string): ConfigureSection | undefined {
+	return CONFIGURE_SECTIONS.find((section) => section.id === id);
+}
+
+/**
+ * The section a pathname belongs to. A bare `/Configure` (or `/Configure/`)
+ * resolves to `null` — the landing page picks the first available section.
+ * An unknown first segment also resolves to `null` (SvelteKit's 404 handles a
+ * genuinely unknown path).
+ */
+export function sectionForPathname(pathname: string): ConfigureSection | null {
+	const segment = pathname.split('/').filter(Boolean)[1];
+	if (!segment) return null;
+	return sectionById(segment) ?? null;
+}
+
+/** True when the section's key is held by the active role. */
+export function sectionAvailable(section: ConfigureSection): boolean {
+	return can(section.doctype, section.action);
+}
+
+/** The sections the active role may open, in sidebar order. */
+export function availableSections(): ConfigureSection[] {
+	return CONFIGURE_SECTIONS.filter(sectionAvailable);
+}
+
+/**
+ * The route the Configure shell lands on: the first available section's
+ * landing, or `null` when the role holds no section at all.
+ */
+export function landingRoute(): ConfigureLanding | null {
+	return availableSections()[0]?.landing ?? null;
+}

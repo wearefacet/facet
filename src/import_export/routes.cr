@@ -92,6 +92,19 @@ module Facet
       private def self.handle_export_enqueue(env)
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
+        # The flat export reads its filters from the query string only. A body
+        # would be dropped silently and the export would run unfiltered — a
+        # wrong export that looks correct. Refuse it and point at the route
+        # that does take a JSON payload.
+        if body = HTTP::Helpers.parse_body(env)
+          unless body.strip.empty?
+            return HTTP::Helpers.error_response(
+              env, 422,
+              "…/export reads filters from the query string; the request body must be empty. " \
+              "Use …/export_view for a JSON payload (columns, sort, filters).")
+          end
+        end
+
         domain = env.params.url["domain"]
         doc_type = env.params.url["doctype"]
 

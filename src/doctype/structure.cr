@@ -313,19 +313,21 @@ module Facet
     # 1. `schema_version` never decreases.
     # 2. `schema_version` jumps at most +1 (a breaking change, carrying a
     #    migration per version gap).
-    # 3. A same-version edit must be additive. The migrations guard is never
-    #    bypassed; `$force` relaxes only the destructive data-shape
+    # 3. A same-version edit must be additive. The migrations guard refuses
+    #    only a migration key the stored map does not already hold, and is
+    #    never bypassed; `$force` relaxes only the destructive data-shape
     #    rejections (field removal, type change, remaining shape changes).
     #
     # `check` returns structured violations. `render` produces the
-    # message strings in guard order; `style` selects the caller's
+    # message strings, a field change first; `style` selects the caller's
     # historical wording. `Update` maps the first message to a
     # `ServiceError`. The import prefixes it with the qualified doctype
     # id and raises `ImportError`.
     module DefinitionGate
-      # The same-version guard outcome, in guard order. `migrations_present`
-      # is checked even under `$force`; the remaining three are collected
-      # only when the edit is not forced.
+      # The same-version guard outcome. `migrations_present` reports a
+      # migration key the stored map does not hold; it is checked even
+      # under `$force`, while the remaining three are collected only when
+      # the edit is not forced.
       record SameVersionViolations,
         migrations_present : Bool,
         removed_fields : Array(String),
@@ -351,6 +353,14 @@ module Facet
       # only issue would be the data-shape rejections. All checks are pure
       # structure comparisons, so collecting every violation has no side
       # effects; the renderers short-circuit in guard order.
+      #
+      # What the edit CHANGES decides the verdict, not what the body
+      # echoes. A same-version PUT that round-trips the stored definition
+      # carries the stored `migrations` map back; that map declares nothing
+      # the stored one lacks, so it is not a violation and
+      # `merge_stored_migrations` carries it forward unchanged. Only an
+      # entry the stored map does not already hold — a caller trying to add
+      # a migration at an unchanged version — trips the migrations guard.
       def self.same_version_violations(
         current_def : DoctypeDefinition,
         new_def : DoctypeDefinition,
@@ -359,7 +369,7 @@ module Facet
       ) : SameVersionViolations?
         return nil if is_breaking
 
-        migrations_present = !new_def.migrations.empty?
+        migrations_present = new_migration_keys(current_def, new_def)
         return SameVersionViolations.new(true, [] of String, [] of {field: String, from: String?, to: String?}, [] of String) if force && migrations_present
         return nil if force
 
@@ -377,6 +387,13 @@ module Facet
         )
       end
 
+      # True when the incoming definition declares a migration key the
+      # stored definition does not already hold. A key both maps share is
+      # a carried-over entry, not an authored one.
+      private def self.new_migration_keys(current_def : DoctypeDefinition, new_def : DoctypeDefinition) : Bool
+        new_def.migrations.each_key.any? { |key| !current_def.migrations.has_key?(key) }
+      end
+
       # Caller style for `render`. Each gate caller keeps its historical
       # message wording, so no user-visible text changes in this refactor.
       enum Style
@@ -384,20 +401,19 @@ module Facet
         Import
       end
 
-      # Renders same-version guard rejections as message strings, in guard
-      # order. `style` selects the historical wording of the caller. Callers
-      # map the first string to their own error type: `Update` wraps it in a
+      # Renders same-version guard rejections as message strings. `style`
+      # selects the historical wording of the caller. Callers map the first
+      # string to their own error type: `Update` wraps it in a
       # `ServiceError`; the import prefixes the qualified doctype id and
       # raises `ImportError`.
+      #
+      # A field change is the actionable reason and renders first: a PUT
+      # that both edits a field and echoes the stored migrations map must
+      # name the field, not the map it merely carried back. The migrations
+      # message follows, and is the only one when the map is the sole
+      # problem (a new key at an unchanged version).
       def self.render(violations : SameVersionViolations, style : Style) : Array(String)
         messages = [] of String
-
-        if violations.migrations_present
-          messages << case style
-          in .update? then "Non-breaking update (same schema_version) must not include migrations"
-          in .import? then "same-version edit must not include migrations (use schema_version + 1)"
-          end
-        end
 
         unless violations.removed_fields.empty?
           messages << "#{prefix(style)}cannot remove fields: #{violations.removed_fields.sort.join(", ")}. Use schema_version bump with a migration, or pass $force: true#{suffix(style)}"
@@ -409,6 +425,13 @@ module Facet
 
         unless violations.shape_labels.empty?
           messages << "#{prefix(style)}cannot change the doctype's data shape: #{violations.shape_labels.join("; ")}. Use schema_version bump with a migration, or pass $force: true#{suffix(style)}"
+        end
+
+        if violations.migrations_present
+          messages << case style
+          in .update? then "Non-breaking update (same schema_version) must not include migrations"
+          in .import? then "same-version edit must not include migrations (use schema_version + 1)"
+          end
         end
 
         messages

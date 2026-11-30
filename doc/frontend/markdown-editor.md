@@ -60,7 +60,7 @@ Display contract — the URN is the source of truth; only DOM rendering resolves
 
 ## Mentions and references
 
-One trigger opens one picker in every markdown surface: `@` (primary), `[[` (alias), and the `/` slash menu's "Reference a document…" command (the launcher — the Crepe slash menu cannot host the flow, block-start only, but it can open the same picker after clearing the `/…` text). A pick inserts a markdown link whose URL is the target's canonical colon-form URN; rendering turns the link into a chip with a live label. The producer side — the `comment_mention` notification — lives in [`backend/notifications.md`](../backend/notifications.md).
+One trigger opens one picker in every markdown surface: `@` (primary), `[[` (alias), and the `/` slash menu's "Reference a document…" command (the launcher — the Crepe slash menu cannot host the flow, block-start only, but it can open the same picker after clearing the `/…` text). A pick inserts a markdown link whose URL is the target's canonical URN (`urn:facet:{domain}.{Doctype}.{id}`); rendering turns the link into a chip with a live label. The producer side — the `comment_mention` notification — lives in [`backend/notifications.md`](../backend/notifications.md).
 
 Trigger rules (a `handleTextInput` prop on the ProseMirror view):
 

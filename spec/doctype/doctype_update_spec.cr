@@ -415,6 +415,90 @@ module Facet::Doctype
       end
     end
 
+    # ── A stored migration map does not block a same-version edit (F09-03) ──
+
+    it "accepts a same-version update that echoes the stored migrations map (F09-03)" do
+      with_temp_doctype("mig") do |db, domain, dt|
+        doctype_id = bump_to_v2_with_migration(db, domain, dt)
+
+        # The Builder round-trip: GET the stored definition, change only
+        # `display_name`, PUT it back. The body carries the stored
+        # `migrations` map unchanged — it declares nothing new, so it is
+        # not a violation.
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx) end
+          function export.migrate_from_1(ctx)
+            ctx.root.priority = ctx.root.priority or 'normal'
+          end
+          return export
+        LUA
+        echoed = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "display_name": "{{ title }}", "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}, "priority": {"type": "string"}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+
+        result = Update.call(db, doctype_id, echoed, Facet::RBAC::AuthContext.system)
+        assert_update_ok(result)
+
+        proj = Mutation::Client.fetch_projection(db, "core", "DocType", doctype_id)
+        stored_defn = DoctypeDefinition.from_json(proj.content)
+        stored_defn.schema_version.should eq(2)
+        stored_defn.display_name.should eq("{{ title }}")
+        stored_defn.migrations.should eq({"1" => "migrate_from_1"})
+      end
+    end
+
+    it "rejects a same-version update that adds a migration key the stored map lacks (F09-03)" do
+      with_temp_doctype("mig") do |db, domain, dt|
+        doctype_id = bump_to_v2_with_migration(db, domain, dt)
+
+        # A new key at an unchanged version is still refused: the caller is
+        # trying to author a migration without bumping the version.
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx) end
+          function export.migrate_from_1(ctx) end
+          function export.migrate_from_2(ctx) end
+          return export
+        LUA
+        added = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}, "priority": {"type": "string"}}, "migrations": {"1": "migrate_from_1", "2": "migrate_from_2"}, "script": #{script.to_json}})
+
+        result = Update.call(db, doctype_id, added, Facet::RBAC::AuthContext.system)
+        case result
+        in Facet::ServiceError
+          result.status.should eq(422)
+          result.message.should contain("must not include migrations")
+        in Update::Result
+          fail "Expected error"
+        end
+      end
+    end
+
+    it "names the field, not the echoed migrations map, when both are present (F09-03)" do
+      with_temp_doctype("mig") do |db, domain, dt|
+        doctype_id = bump_to_v2_with_migration(db, domain, dt)
+
+        # `priority` is dropped (a real field change) while the body still
+        # echoes the stored migrations map. The actionable reason is the
+        # field removal; the message must name it.
+        script = <<-LUA
+          local export = {}
+          function export.create(ctx) end
+          function export.migrate_from_1(ctx) end
+          return export
+        LUA
+        dropped = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"title": {"type": "string", "required": true}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+
+        result = Update.call(db, doctype_id, dropped, Facet::RBAC::AuthContext.system)
+        case result
+        in Facet::ServiceError
+          result.status.should eq(422)
+          result.message.should contain("cannot remove fields: priority")
+          result.message.should_not contain("must not include migrations")
+        in Update::Result
+          fail "Expected error"
+        end
+      end
+    end
+
     it "rejects a same-version update that drops the script while migrations are carried (B-301)" do
       with_temp_doctype("mig") do |db, domain, dt|
         doctype_id = bump_to_v2_with_migration(db, domain, dt)
@@ -1054,6 +1138,47 @@ module Facet::Doctype
           result.details.not_nil!.any? { |e| e.code == "schema" && e.message.includes?("domain") && e.message.includes?(rogue) }.should be_true
         in Update::Result
           fail "Expected the strict live-domain rejection"
+        end
+      end
+    end
+
+    # F09-04: the unique precheck message. A duplicated empty string used to
+    # print nothing after "already share values:", and the count reported
+    # distinct duplicated values rather than affected rows.
+    it "names an empty duplicate and reports affected rows in the unique precheck" do
+      with_temp_doctype("uniqmsg") do |db, domain, dt|
+        doctype_id = create_v1_fields_doctype(db, domain, dt, %({"code": {"type": "string"}}))
+
+        # Two rows share the empty string; three rows share "dup".
+        ["", "", "dup", "dup", "dup"].each do |value|
+          Facet::Document::Create.call(db, domain, dt, %({"code": #{value.to_json}}), Facet::RBAC::AuthContext.system)
+            .should be_a(Facet::Document::Create::Result)
+        end
+
+        # A `unique` add is non-additive on a same-version PUT (the shape
+        # guard rejects it first), so exercise the precheck with a version
+        # bump — the path a real operator takes. A v1→v2 bump needs its
+        # migration entry, which needs a script; the doctype gets one.
+        script = <<-LUA
+          local export = {}
+          function export.migrate_from_1(ctx) end
+          return export
+          LUA
+        body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 2, "search": "{{ display_name }}", "fields": {"code": {"type": "string", "unique": true}}, "migrations": {"1": "migrate_from_1"}, "script": #{script.to_json}})
+        result = Update.call(db, doctype_id, body, Facet::RBAC::AuthContext.system)
+
+        case result
+        in Facet::ServiceError
+          result.status.should eq(422)
+          error = result.details.not_nil!.find! { |e| e.code == "unique" }
+          # Five affected rows across two duplicated values: the count is rows,
+          # not distinct values, and the grammar is plural.
+          error.message.should contain("cannot set unique: 5 documents already share values:")
+          # The empty value renders as a named placeholder, never as nothing.
+          error.message.should contain("⟨empty⟩")
+          error.message.should contain("dup")
+        in Update::Result
+          fail "Expected the unique precheck to reject the update"
         end
       end
     end

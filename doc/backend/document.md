@@ -48,21 +48,21 @@ src/document/
 
 ## Document::DocURI (`src/document/uri.cr`)
 
-A `DocURI` is the canonical, unique, human-readable string referencing a single Facet document. It follows the URN syntax (RFC 8141):
+A `DocURI` is the canonical, unique, human-readable string referencing a single Facet document. It follows the URN syntax (RFC 8141) — `urn:facet:` followed by the document's dotted path:
 
 ```
-urn:facet:{domain}:{Doctype}:{opaque}[?state={mutation_ulid}]
+urn:facet:{domain}.{Doctype}.{id}[?state={mutation_ulid}]
 ```
 
-The URN is **derivable** from the stored `projections.id` (the legacy dotted form `{domain}.{Doctype}.{opaque}`). The HTTP layer exposes it as `meta.uri` on every single-document response (see [HTTP Layer → Response shapes](http-layer.md#response-shapes)). It is not stored separately.
+The URN is **derivable** from the stored `projections.id`: build the path `{domain}.{Doctype}.{id}`, where `id` is the stored id verbatim. The HTTP layer exposes it as `meta.uri` on every single-document response (see [HTTP Layer → Response shapes](http-layer.md#response-shapes)). It is not stored separately.
 
 ### Examples
 
 ```
-urn:facet:hr:Employee:01J5X2ABC            # regular document
-urn:facet:core:DocType:hr.Employee         # DocType registration
-urn:facet:core:Domain:hr                   # Domain registration
-urn:facet:hr:Employee:01J5X2ABC?state=01J5Y…  # pinned to a mutation
+urn:facet:hr.Employee.01J5X2ABC            # regular document
+urn:facet:core.DocType.hr.Employee         # DocType registration
+urn:facet:core.Domain.hr                   # Domain registration
+urn:facet:hr.Employee.01J5X2ABC?state=01J5Y…  # pinned to a mutation
 ```
 
 ### Public API

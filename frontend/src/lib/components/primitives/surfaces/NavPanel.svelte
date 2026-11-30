@@ -11,7 +11,7 @@
 	import { resolve } from '$app/paths';
 	import DoctypeIcon from '../data/DoctypeIcon.svelte';
 	import SidebarShell from './SidebarShell.svelte';
-	import Can from './Can.svelte';
+	import { availableSections, landingRoute } from '$lib/configure/sections.js';
 	import { getCount, getCountsVersion, loadForDomain } from '$lib/navCounts.svelte';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import '../shared.css';
@@ -60,8 +60,13 @@
 	} & IdentityProps = $props();
 
 	function handleConfigure() {
-		goto(resolve('/Configure/domains'));
+		goto(resolve(landingRoute() ?? '/'));
 	}
+
+	// True when the active role may open at least one Configure section. The
+	// entry stays hidden for a role holding none of the section keys, so it
+	// never routes to a shell that would redirect straight back.
+	const configureAvailable = $derived(availableSections().length > 0);
 
 	// Selecting a domain in the sidebar navigates to that domain's live
 	// dashboard (`/{domain}`). The local `activeDomainId` write gives the
@@ -194,6 +199,9 @@
 		<!-- ── Domain selector ──────────────────────────────── -->
 		{#if domains}
 			<Select.Root type="single" value={activeDomainId} onValueChange={handleDomainSelect}>
+				<!-- `aria-label` on the trigger: in the collapsed rail the
+				     visible label text is hidden, which would otherwise leave the
+				     combobox with no accessible name (axe `button-name`). -->
 				<Select.Trigger class="domain" aria-label={m.nav_domain_select_aria()}>
 					<span class="dot" style={activeDomain ? `background:${activeDomain.color}` : ''}></span>
 					<div class="tx">
@@ -395,7 +403,11 @@
 				{/each}
 			{/if}
 
-			<Can doctype="core.DocType" action="update">
+			<!-- Configure opens for any role holding at least one section key
+			     (see `$lib/configure/sections.ts`); the shell then filters the
+			     sidebar and guards each section. An access steward who holds no
+			     schema write still reaches the Configure surfaces they own. -->
+			{#if configureAvailable}
 				<div class="configrow">
 					<button
 						class="nav-btn"
@@ -412,7 +424,7 @@
 						>
 					</button>
 				</div>
-			</Can>
+			{/if}
 		</nav>
 	{/snippet}
 	{@render children?.()}
@@ -420,6 +432,8 @@
 
 <style>
 	/* ── Collapsed rail hiding ────────────────────────────── */
+	/* The collapsed rail hides the domain label and its chevron. The trigger
+	   keeps an `aria-label`, so the combobox still has an accessible name. */
 	:global(.rail-collapsed .domain .tx),
 	:global(.rail-collapsed .domain .chev),
 	:global(.rail-collapsed .grp),

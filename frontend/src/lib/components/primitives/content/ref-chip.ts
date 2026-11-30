@@ -66,9 +66,9 @@ export type RefChipDeps = {
 	docrefColor: (qualified: string) => string | undefined;
 };
 
-/** A chip-shaped URN: an `iam.Account` mention or a colon-form document
- *  URN. Artifact URNs (four segments) and state-pinned URNs (`…?state=…`)
- *  parse as null on both halves — they are not chips. */
+/** A chip-shaped URN: an `iam.Account` mention or a document URN
+ *  (`urn:facet:{domain}.{Doctype}.{id}`). Artifact URNs and state-pinned
+ *  URNs (`…?state=…`) parse as null on both halves — they are not chips. */
 function isChipUrn(href: string): boolean {
 	return parseAccountUrn(href) !== null || parseDocUrn(href) !== null;
 }
@@ -234,7 +234,7 @@ const refChipSchema = $nodeSchema('ref_chip', () => ({
 	// No marks on the chip — the label lives in the `label` attribute.
 	marks: '',
 	attrs: {
-		// Canonical colon-form URN — unsanitized (the SAFE_PROTOCOLS
+		// Canonical document/mention URN — unsanitized (the SAFE_PROTOCOLS
 		// sanitizer only touches link marks).
 		href: { default: '' },
 		// Stored label — the mention keeps the `@` glyph. Round-trips.

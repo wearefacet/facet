@@ -24,17 +24,19 @@ module Facet
     # This validator walks the tree and reports those failure classes
     # plus shape problems, so they are caught at authoring time:
     #
-    # - `:error`   — the frontend cannot render the node or the form
-    #                cannot save: missing required property, wrong shape,
-    #                an `input` / `input-*` binding that cannot resolve
-    #                (dotted path, unknown field) or targets a
-    #                container/computed field. Assistant write tools
+    # - `:error`   — the template is not valid: the frontend cannot render
+    #                the node or the form cannot save it. Covers a missing
+    #                required property, a wrong shape, an unknown node type
+    #                (nothing renders it), an `input` / `input-*` binding
+    #                that cannot resolve (dotted path, unknown field) or
+    #                targets a container/computed field, a `relation`
+    #                whose `source.rel` names no child relationship, and a
+    #                duplicate relation column key. Assistant write tools
     #                reject the mutation on any `:error`.
-    # - `:warning` — the node renders but degrades (unknown node type,
-    #                empty `options`, unusable `relation.source`,
-    #                unresolved wrapper `field`, input/field-type
-    #                affinity mismatch, an interpolation or relation
-    #                column that names no field).
+    # - `:warning` — the node renders but degrades (empty `options`,
+    #                unknown `relation.view`, an input/field-type affinity
+    #                mismatch, a `read_only` binding, an interpolation or
+    #                relation column that names no field).
     #
     # When a `DoctypeDefinition` is passed, the walk additionally tracks
     # the *resolution scope* — the set of fields an input at this point
@@ -64,7 +66,12 @@ module Facet
       record Issue, severity : Symbol, path : String, message : String
 
       # Node type → required property names. A node type absent from the
-      # map is unknown to the frontend and is reported as a warning.
+      # map is unknown to the frontend and is reported as an error.
+      #
+      # The map is the closed vocabulary of the renderer registry
+      # (`DocumentViewTemplate.svelte`). A `DocumentView` `kind` may carry a
+      # custom name (`customView`), but the template tree inside it must use
+      # these node types.
       REQUIRED = {
         "tabs"             => ["tabs"],
         "label"            => ["value"],
@@ -350,7 +357,7 @@ module Facet
 
         required = REQUIRED[type]?
         if required.nil?
-          issues << Issue.new(:warning, path, "unknown template node type '#{type}' — the frontend renders nothing for it")
+          issues << Issue.new(:error, path, "unknown template node type '#{type}' — the frontend renders nothing for it")
           return
         end
 
@@ -611,6 +618,17 @@ module Facet
         return if item_type.nil? # free-form array — accept
         return if LIST_ITEM_TYPES.includes?(item_type)
 
+        # A reference list cannot round-trip through the string chip editor:
+        # it would store bare tokens, losing the label the read side hydrates.
+        # Refuse the binding (an `:error`, not a warning) until a picker-based
+        # reference list editor exists.
+        if item_type == "reference"
+          issues << Issue.new(:error, join(path, "field"),
+            "'input-list' node edits '#{field}' whose items are 'reference' — the list editor produces strings; " \
+            "a reference list has no picker-based editor yet")
+          return
+        end
+
         issues << Issue.new(:warning, join(path, "field"),
           "'input-list' node edits '#{field}' whose items are '#{item_type}' — the list editor produces strings")
       end
@@ -728,8 +746,11 @@ module Facet
       end
 
       # Scope inside an `array` wrapper: the item schema's declared
-      # properties. A scalar item is read as the synthetic `value`; a
-      # free-form item yields a scope of unknown bindings.
+      # properties. A scalar item is read as the synthetic `value` carrying
+      # the item's own declared type, so a child `field` node bound to
+      # `$value` dispatches to the typed renderer (enum badge, money,
+      # reference capsule). A free-form item yields a scope of unknown
+      # bindings.
       private def self.derive_array_scope(
         obj : Hash(String, JSON::Any),
         scope : Hash(String, FieldDefinition),
@@ -743,13 +764,17 @@ module Facet
         props = properties_or_nil(items.properties)
         return props unless props.nil?
         return unknown_scope if free_form_scope?(items.type.try(&.type_name))
-        synthetic_scope("value")
+        synthetic_scope({"value" => items})
       end
 
       # Scope inside a `dict` wrapper: the frontend renders each entry
       # through a synthetic document whose only keys are `key` and `value`.
       # The wrapper iterates an object or dictionary value — a free-form
-      # object (no declared `properties`) included.
+      # object (no declared `properties`) included. `key` is a string; an
+      # object carries its declared `properties` as the value shape, and a
+      # dictionary carries its declared `dictionary_value`. `value` keeps
+      # that declared type so a child `field` node bound to `$value`
+      # dispatches to the typed renderer instead of the raw fallback.
       private def self.derive_dict_scope(
         obj : Hash(String, JSON::Any),
         scope : Hash(String, FieldDefinition),
@@ -760,16 +785,39 @@ module Facet
         return nil if resolved.nil?
         type_name = resolved.type.try(&.type_name)
         return nil unless {"object", "dictionary"}.includes?(type_name)
-        synthetic_scope("key", "value")
+
+        value_field = type_name == "dictionary" ? dictionary_value_field(resolved) : object_value_field(resolved)
+        synthetic_scope({"key" => KEY_FIELD, "value" => value_field})
       end
+
+      # The `value` shape of a `dictionary` field iterated by a `dict`: its
+      # declared `dictionary_value`. An undeclared value shape yields the
+      # untyped entry.
+      private def self.dictionary_value_field(resolved : FieldDefinition) : FieldDefinition
+        resolved.dictionary_value || FieldDefinition.untyped
+      end
+
+      # The `value` shape of an `object` field iterated by a `dict`: its
+      # declared `properties` become an anonymous object definition, so a
+      # child binding can descend (`$value.name`). A free-form object yields
+      # the untyped entry — its keys are not declared anywhere.
+      private def self.object_value_field(resolved : FieldDefinition) : FieldDefinition
+        props = properties_or_nil(resolved.properties)
+        return FieldDefinition.untyped if props.nil?
+        FieldDefinition.new(type: ObjectType.new, properties: props)
+      end
+
+      # The `key` of a dict entry is always a string.
+      private KEY_FIELD = FieldDefinition.new(type: StringType.new)
 
       # A field type whose value shape the definition does not declare.
       private def self.free_form_scope?(type_name : String?) : Bool
         type_name.nil? || FREE_FORM_SCOPE_TYPES.includes?(type_name)
       end
 
-      # A field with no declared type, used for synthetic scope entries.
-      private UNTYPED_FIELD = FieldDefinition.new
+      # A field with no declared type, used to mark a synthetic scope entry
+      # whose existence is known but whose type is not.
+      private UNTYPED_FIELD = FieldDefinition.untyped
 
       # A scope where every name is valid: the value comes from a source the
       # definition does not describe, so a binding cannot be proven wrong.
@@ -777,12 +825,10 @@ module Facet
         Hash(String, FieldDefinition).new(UNTYPED_FIELD)
       end
 
-      # A scope holding only the synthetic entry names the frontend creates
-      # (`key` / `value`). They are untyped — only their existence is known.
-      private def self.synthetic_scope(*names : String) : Hash(String, FieldDefinition)
-        scope = Hash(String, FieldDefinition).new
-        names.each { |name| scope[name] = UNTYPED_FIELD }
-        scope
+      # A scope holding the synthetic entry names the frontend creates, each
+      # mapped to the field definition that describes its value shape.
+      private def self.synthetic_scope(entries : Hash(String, FieldDefinition)) : Hash(String, FieldDefinition)
+        entries
       end
 
       private def self.properties_or_nil(props : Hash(String, FieldDefinition)?) : Hash(String, FieldDefinition)?
@@ -942,7 +988,8 @@ module Facet
       # on a referenced document — a different mutation target the toggle
       # does not write — so the flag is a no-op there. Warns so the author
       # is not left with a silent no-op. A repeated `key` renders one column
-      # (the frontend keeps the first occurrence), so it warns too.
+      # (the frontend keeps the first occurrence), so it is an error too —
+      # the second entry can never render.
       #
       # When a definition scopes the walk and the row doctype resolves, a
       # column key that names no field on it warns: the cell renders empty.
@@ -972,8 +1019,8 @@ module Facet
           end
 
           if seen_keys.includes?(key)
-            issues << Issue.new(:warning, "#{col_path}.key",
-              "duplicate relation column '#{key}' — the renderer collapses duplicates to the first occurrence")
+            issues << Issue.new(:error, "#{col_path}.key",
+              "duplicate relation column '#{key}' — the renderer collapses duplicates to the first occurrence, so this column never renders")
           else
             seen_keys << key
           end
@@ -1014,8 +1061,9 @@ module Facet
       # `children` targets the child declared by `source.rel` on the owning
       # doctype, or on any doctype declaring `member_of` back at the owner (a
       # template authored on the child lists its siblings). `filter` targets
-      # the relation's own `doctype`. An unresolvable target is a `:warning`:
-      # the renderer prints an unknown-relationship placeholder.
+      # the relation's own `doctype`. An unresolvable `rel` is an `:error`:
+      # the template is not valid against the doctype graph, so the write
+      # doors refuse it.
       private def self.validate_relation_source(
         obj : Hash(String, JSON::Any),
         h : Hash(String, JSON::Any),
@@ -1046,7 +1094,7 @@ module Facet
 
       # The doctype a `children` relation names by `rel`, looked up on the
       # owning doctype's `children` and on the doctypes declaring
-      # `member_of` back at it. Emits a `:warning` when nothing matches.
+      # `member_of` back at it. Emits an `:error` when nothing matches.
       private def self.resolve_child_relation(
         rel : String,
         source_path : String,
@@ -1059,7 +1107,7 @@ module Facet
           Doctype::DefinitionStore.fetch(conn, owner).as(DoctypeDefinition?)
         end
         if defn.nil?
-          issues << Issue.new(:warning, "#{source_path}.rel",
+          issues << Issue.new(:error, "#{source_path}.rel",
             "relation source names the child relationship '#{rel}' — the owning doctype '#{owner}' is not available to resolve it")
           return nil
         end
@@ -1073,8 +1121,8 @@ module Facet
 
         found = resolve_member_child(rel, defn)
         if found.nil?
-          issues << Issue.new(:warning, "#{source_path}.rel",
-            "relation source names no child relationship '#{rel}' on '#{owner}' — the renderer prints an unknown-relationship placeholder")
+          issues << Issue.new(:error, "#{source_path}.rel",
+            "relation source names no child relationship '#{rel}' on '#{owner}'")
         end
         found
       end

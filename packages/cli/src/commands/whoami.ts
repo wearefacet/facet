@@ -22,7 +22,11 @@ export async function runWhoami(root: string, targetName?: string): Promise<void
 	console.log(`account:  ${who}`);
 	console.log(`role:     ${me.active_role}`);
 
-	const appId = await api.resolveAppId(config.app);
+	const appId = config.app === undefined ? undefined : await api.resolveAppId(config.app);
+	if (appId === undefined) {
+		console.log('app:      none (facet.config.json has no "app")');
+		return;
+	}
 	const app = await api.readApp(appId);
 
 	const activeId =

@@ -3,8 +3,11 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect } from 'storybook/test';
+	import { expect, within, waitFor } from 'storybook/test';
 	import DvtCapsule from './DvtCapsule.svelte';
+	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
+	import type { DataDriver } from '$lib/datasource/driver.js';
+	import type { DoctypeDef } from '$lib/doctype/types.js';
 	import type { DocumentMeta } from '$lib/datasource/types';
 
 	const { Story } = defineMeta({
@@ -32,6 +35,24 @@
 			} satisfies DocumentMeta
 		};
 	}
+
+	/** A def with a single reference field to `shop.Brand`. */
+	const refDef: DoctypeDef = {
+		domain: 'shop',
+		doctype: 'Product',
+		fields: [{ key: 'brand', type: 'reference', doctype: 'shop.Brand' }],
+		children: [],
+		actions: []
+	};
+
+	/** Driver with one seeded `shop.Brand` row — the reference resolves to its
+	 *  display name (`Acme Brand`) once the capsule hydrates. */
+	function refDriver(): DataDriver {
+		const driver = new MockDataDriver();
+		driver.domain('shop').doctype('Brand', [{ id: 'brand-1', name: 'Acme Brand' }]);
+		return driver;
+	}
+	const seeded = refDriver();
 </script>
 
 <Story
@@ -119,6 +140,28 @@
 	{#snippet template(args)}
 		<div class="dvt-story-frame">
 			<DvtCapsule template={args.template} document={args.document} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="ReferenceHydratesDisplayName"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// F10-06: a capsule bound to a reference field hydrates the target's
+		// display name — the raw stored id never shows.
+		await waitFor(() => expect(canvas.getByText('Acme Brand')).toBeVisible());
+		expect(canvas.queryByText('shop.Brand.brand-1')).toBeNull();
+	}}
+>
+	{#snippet template()}
+		<div class="dvt-story-frame">
+			<DvtCapsule
+				template={{ type: 'capsule', value: '$brand' }}
+				document={doc({ brand: 'shop.Brand.brand-1' })}
+				def={refDef}
+				driver={seeded}
+			/>
 		</div>
 	{/snippet}
 </Story>

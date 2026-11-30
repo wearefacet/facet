@@ -5,6 +5,7 @@
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import DvtDict from './DvtDict.svelte';
 	import type { DocumentMeta } from '$lib/datasource/types';
+	import type { DoctypeDef } from '$lib/doctype/types.js';
 
 	const { Story } = defineMeta({
 		title: 'Components/Features/DocumentView/DvtDict',
@@ -15,6 +16,30 @@
 			document: { control: 'object' }
 		}
 	});
+
+	/** A def whose `tags` dictionary maps a key to an enum value, so a
+	 *  child `field` on `$value` dispatches to the enum badge rather than
+	 *  printing the raw key. */
+	const enumDictDef: DoctypeDef = {
+		doctype: 'Widget',
+		domain: 'crm',
+		fields: [
+			{
+				key: 'tags',
+				type: 'dictionary',
+				dictionaryValue: {
+					key: 'value',
+					type: 'enum',
+					values: [
+						{ key: 'active', label: 'Active' },
+						{ key: 'archived', label: 'Archived' }
+					]
+				}
+			}
+		],
+		children: [],
+		actions: []
+	};
 
 	function doc(data: Record<string, unknown>) {
 		return {
@@ -88,6 +113,28 @@
 	{#snippet template(args)}
 		<div class="dvt-story-frame">
 			<DvtDict template={args.template} document={args.document} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="TypedValue"
+	args={{
+		template: {
+			type: 'dict',
+			field: 'tags',
+			children: [
+				{ type: 'field', label: 'Key', value: '$key' },
+				{ type: 'field', label: 'Value', value: '$value' }
+			]
+		},
+		document: doc({ tags: { first: 'active', second: 'archived' } }),
+		def: enumDictDef
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DvtDict template={args.template} document={args.document} def={args.def} />
 		</div>
 	{/snippet}
 </Story>

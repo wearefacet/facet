@@ -22,8 +22,11 @@ The shared tool catalogue these routes serve lives in `src/agent_tools.cr` +
 - **The role parameter carries the qualified role id.** The authorize `role`
   parameter and the URL slug hold the qualified projection id
   (`iam.Roles.admin`), never the bare role name — bare names are ambiguous
-  across domains. A bare name answers `400 invalid_request` naming the shape
-  ("the role parameter is the qualified role id, e.g. `iam.Roles.admin`").
+  across domains. On the MCP branch (`resource` names a per-role endpoint), a
+  `role` value that names no role document answers `400 invalid_request`
+  naming the shape ("the role parameter is the qualified role id, e.g.
+  `iam.Roles.admin`"). A request without `resource` is the app-delegation
+  branch: it never reads `role`, and its refusals use `access_denied`.
 - **MCP is not an app.** No `app.App` row backs it, no grant intersection
   applies (`app_grant_permits?` is never invoked), and the regular
   role-only RBAC enforcement applies exactly as on REST.

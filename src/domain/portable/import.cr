@@ -24,6 +24,10 @@ require "../../util/script_helpers"
 require "../../document/projection_gucs"
 require "../../document/display_name"
 require "../../document/unique_constraint"
+require "../../currency"
+require "../../document/validation"
+require "../../document/apply_defaults"
+require "../../document/normalize"
 require "../../replication/sync_pull"
 require "../../util/projections"
 require "../publish_gate"
@@ -398,7 +402,8 @@ module Facet
             landed << definition
 
             reconcile_document_views(txn, target_qualified, target_domain,
-              bundle.document_views[source_qualified]?, stats, fresh: fresh)
+              bundle.document_views[source_qualified]?, stats, fresh: fresh,
+              source_domain: bundle.source_domain)
             reconcile_collection_views(txn, target_qualified, target_domain,
               bundle.collection_views[source_qualified]?, stats, fresh: fresh)
           end
@@ -539,6 +544,7 @@ module Facet
           stats : Stats,
           *,
           fresh : Bool,
+          source_domain : String,
         ) : Nil
           bundled = bundled_views || [] of {kind: String, entry: Archive::Entry}
           return if bundled.empty?
@@ -548,7 +554,7 @@ module Facet
           desired = bundled.map do |bv|
             ViewReconciler::Desired.new(
               bv[:kind],
-              rewrite_document_view(bv[:entry].content, target_domain, bv[:kind], qualified),
+              rewrite_document_view(bv[:entry].content, target_domain, bv[:kind], qualified, source_domain),
               remap_parent_id(bv[:entry].meta, qualified),
             )
           end
@@ -676,6 +682,16 @@ module Facet
           validate_document_authoring!(txn, target_qualified, doc_id, content, meta, source_file)
           defn = Doctype::DefinitionStore.fetch(txn, target_qualified)
           if defn
+            # Schema gate (F09-01) — the write door's structural pass, minus
+            # the reference-existence check. A bundled row skipped
+            # `Document::Validation` entirely, so an enum value outside the
+            # set, an undeclared field, or a missing default landed in a
+            # live domain. Reference existence stays unenforced on purpose:
+            # a domain may be imported in several parts, so a row may point
+            # at a target that lands in a later bundle (the documented
+            # cross-domain tolerance). Returns the normalized content the
+            # rest of the row pipeline consumes.
+            content = validate_document_schema!(txn, defn, target_qualified, doc_id, content, source_file)
             # Secret-leaf gate (B-370) — the write door's type-layer check
             # and adoption step. A bundled row skips the document pipeline,
             # so without this a plaintext string or a forged marker in a
@@ -714,6 +730,43 @@ module Facet
             meta: meta.to_json,
             actioner_id: actioner_id,
           )
+        end
+
+        # Runs the write door's structural validation on one bundled row
+        # (F09-01): defaults, normalization, then `Document::Validation`
+        # (required, unknown, server-owned, read-only and type checks).
+        #
+        # The reference-existence check (`Document::ReferenceCheck`) is
+        # deliberately absent. A domain may be imported in several parts,
+        # and a bundle may order a consumer before its producer, so a row
+        # that names a target landing later in another bundle is legal.
+        # `doc/backend/portable-domains.md` states the same rule for
+        # cross-domain references. The money-currency lifecycle check is
+        # skipped too: a bundle is a snapshot, so a stored-but-deactivated
+        # ticker must still land.
+        #
+        # `allow_system_writes: true` — the import actioner is `system:*`,
+        # so the read-only and replicated field gates the caller-write path
+        # applies do not reject a snapshot that carries them.
+        private def self.validate_document_schema!(
+          txn : DB::Connection,
+          defn : Doctype::DoctypeDefinition,
+          target_qualified : String,
+          doc_id : String,
+          content : JSON::Any,
+          source_file : String?,
+        ) : JSON::Any
+          # Hydrate the currency registry before validation: the money type's
+          # `registered?` rule reads the in-process snapshot, and a CLI
+          # import process never warmed it (the REST write door does this in
+          # `Create.validate_and_prepare_document`). Without it every bundled
+          # money value fails with "must be a registered currency".
+          Currency::Registry.ensure_fresh(txn)
+          document = Document::ApplyDefaults.call(content, defn)
+          document = Document::Normalize.call(document, defn)
+          errors = Document::Validation.validate(document, defn, allow_system_writes: true)
+          raise_row_error!(target_qualified, doc_id, source_file, "Schema validation failed", errors)
+          document
         end
 
         # ── Helpers — persistence ────────────────────────────────────────
@@ -1017,8 +1070,9 @@ module Facet
         # an editor-driven `$force` update does. It does NOT relax the
         # migrations guard here, and the version rules in
         # `validate_version_gate!` (no decrease, no jump past +1) stay
-        # enforced. The guard order (migrations, removed fields, type
-        # changes, data shape) matches `Doctype::Update`. Raises
+        # enforced. The migrations guard fires only on a key the stored map
+        # lacks, so a bundle that echoes the stored map passes; a field
+        # change renders ahead of the migrations note. Raises
         # `ImportError` on any rejection.
         private def self.check_same_version_guards(
           current_def : Doctype::DoctypeDefinition,

@@ -135,8 +135,8 @@ not a valid diagram
 	const ADA_ID = '01HZZZZZZZZZZZZZZZZZZZZZAA';
 	const COMPANY_ID = '01HZZZZZZZZZZZZZZZZZZZZZAC';
 	const EMPLOYEE_ID = '01HZZZZZZZZZZZZZZZZZZZZZAE';
-	const ADA_URN = `urn:facet:iam:Account:${ADA_ID}`;
-	const COMPANY_URN = `urn:facet:crm:Company:${COMPANY_ID}`;
+	const ADA_URN = `urn:facet:iam.Account.${ADA_ID}`;
+	const COMPANY_URN = `urn:facet:crm.Company.${COMPANY_ID}`;
 	const COMPANY_URL = `/crm/Company/${COMPANY_ID}`;
 	const DELETED_ID = '01HZZZZZZZZZZZZZZZZZZZZZDE';
 	const FORBIDDEN_ID = '01HZZZZZZZZZZZZZZZZZZZZZFO';
@@ -873,7 +873,7 @@ not a valid diagram
 	{#snippet template()}
 		<div style="max-width:760px;min-height:200px;padding:24px">
 			<Markdown
-				value={`Context: [Secret Doc](urn:facet:crm:Company:${FORBIDDEN_ID}).`}
+				value={`Context: [Secret Doc](urn:facet:crm.Company.${FORBIDDEN_ID}).`}
 				sources={mockSources}
 			/>
 		</div>
@@ -896,7 +896,7 @@ not a valid diagram
 	{#snippet template()}
 		<div style="max-width:760px;min-height:200px;padding:24px">
 			<Markdown
-				value={`See [Gone Doc](urn:facet:crm:Company:${DELETED_ID}).`}
+				value={`See [Gone Doc](urn:facet:crm.Company.${DELETED_ID}).`}
 				sources={mockSources}
 			/>
 		</div>
@@ -1048,7 +1048,7 @@ not a valid diagram
 	{#snippet template(args)}
 		<div style="max-width:760px;min-height:200px;padding:24px">
 			<Markdown
-				value={`See [Gone Doc](urn:facet:crm:Company:${DELETED_ID}) and [Secret Doc](urn:facet:crm:Company:${FORBIDDEN_ID}).`}
+				value={`See [Gone Doc](urn:facet:crm.Company.${DELETED_ID}) and [Secret Doc](urn:facet:crm.Company.${FORBIDDEN_ID}).`}
 				sources={mockSources}
 				onReferenceClick={(e) => args.onReferenceClick?.(e)}
 			/>

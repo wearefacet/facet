@@ -380,6 +380,44 @@ describe "Assistant Conversation Routes" do
       data.first["archived_at"].as_s.should_not be_empty
     end
 
+    it "renames a conversation through the title door and reads it back" do
+      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      id = JSON.parse(create_response.body)["data"]["id"].as_s
+
+      rename = patch_json("/Api/assistant/conversations/#{id}", %({"title": "Quarterly plan"}))
+      assert_http_status(rename, 200)
+      JSON.parse(rename.body)["data"]["title"].as_s.should eq("Quarterly plan")
+
+      # The title survives a fresh read, so the jsonb write reached storage.
+      read_back = get_json("/Api/assistant/conversations/#{id}")
+      assert_http_status(read_back, 200)
+      JSON.parse(read_back.body)["data"]["title"].as_s.should eq("Quarterly plan")
+    end
+
+    it "overwrites an auto-title when the rename door runs again" do
+      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      id = JSON.parse(create_response.body)["data"]["id"].as_s
+
+      patch_json("/Api/assistant/conversations/#{id}", %({"title": "First name"}))
+      rename = patch_json("/Api/assistant/conversations/#{id}", %({"title": "Second name"}))
+      assert_http_status(rename, 200)
+      JSON.parse(rename.body)["data"]["title"].as_s.should eq("Second name")
+    end
+
+    it "clears the title when the body carries title null" do
+      create_response = post_json("/Api/assistant/conversations", conversation_body)
+      id = JSON.parse(create_response.body)["data"]["id"].as_s
+
+      patch_json("/Api/assistant/conversations/#{id}", %({"title": "Temporary"}))
+      cleared = patch_json("/Api/assistant/conversations/#{id}", %({"title": null}))
+      assert_http_status(cleared, 200)
+      JSON.parse(cleared.body)["data"]["title"].raw.should be_nil
+
+      read_back = get_json("/Api/assistant/conversations/#{id}")
+      assert_http_status(read_back, 200)
+      JSON.parse(read_back.body)["data"]["title"].raw.should be_nil
+    end
+
     it "answers 422 when the body carries no boolean archived field" do
       create_response = post_json("/Api/assistant/conversations", conversation_body)
       id = JSON.parse(create_response.body)["data"]["id"].as_s

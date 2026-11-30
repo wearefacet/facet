@@ -56,4 +56,15 @@ describe('host', () => {
 		await expect(runHost(root, 'nope')).rejects.toThrow(/Unknown target "nope"/);
 		expect(written).toBe('');
 	});
+
+	it('prints the URL from a targets-only config, as a dev stack writes it', async () => {
+		writeFileSync(
+			configPath(root),
+			JSON.stringify({ targets: { dev: { url: INSTANCE } }, defaultTarget: 'dev' })
+		);
+
+		await runHost(root);
+
+		expect(written).toBe(`${INSTANCE}\n`);
+	});
 });

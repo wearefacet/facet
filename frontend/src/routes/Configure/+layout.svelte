@@ -51,12 +51,19 @@
 	import { getActiveRole, getAvailableRoles } from '$lib/role.svelte';
 	import { switchActiveRole } from '$lib/auth.svelte';
 	import { can } from '$lib/permissions.svelte.js';
+	import { availableSections } from '$lib/configure/sections.js';
+	import type { ConfigureSectionId } from '$lib/configure/sections.js';
 	import { onPermissionRefresh } from '$lib/authorization/permissionRefresh.svelte.js';
 	import { bellProps } from '$lib/notifications.svelte';
 	import { getAssistantOpen, toggleAssistantOpen } from '$lib/assistantOpen.svelte';
 
 	type LayoutData = {
 		domains: NavDomain[];
+		/** Ids of the Configure sections the active role may open (see
+		 * `$lib/configure/sections.ts`). Computed by the shell load. */
+		configureSections?: string[];
+		/** The landing route for a bare `/Configure` visit. */
+		configureLanding?: string;
 		account?: { id: string; display_name: string } | null;
 		activeRole?: string | null;
 		availableRoles?: string[];
@@ -104,23 +111,35 @@
 	const activeRole = $derived(getActiveRole() ?? data.activeRole ?? null);
 	const availableRoles = $derived(getAvailableRoles() ?? data.availableRoles ?? []);
 
+	// The sections the active role may open, read from the live permission
+	// store (not the load snapshot) so a role switch re-filters the sidebar
+	// and palette without a reload. `availableSections()` is the same table
+	// the shell load and the per-section guards use.
+	const allowedSectionIds = $derived(new Set(availableSections().map((s) => s.id)));
+
 	const sections = $derived.by(() => {
 		const pathname = page.url.pathname;
 		// Highlight rule: a section is active when the current pathname starts
 		// with the section's root. Sub-items inherit highlight from their
-		// parent section.
-		const all: { label: string; items: ConfigureNavItem[] }[] = [
+		// parent section. Each group carries the id of the Configure section
+		// that gates it (see `$lib/configure/sections.ts`); a group whose id is
+		// not in `allowedSectionIds` is dropped, so the sidebar mirrors the
+		// per-section gates exactly.
+		const all: { id: ConfigureSectionId; label: string; items: ConfigureNavItem[] }[] = [
 			{
+				id: 'domains',
 				label: m.configure_section_configure(),
 				items: [
 					{ label: m.configure_domains_list_title(), route: '/Configure/domains', icon: Boxes }
 				]
 			},
 			{
+				id: 'apps',
 				label: m.configure_section_apps(),
 				items: [{ label: m.configure_apps_title(), route: '/Configure/apps', icon: AppWindow }]
 			},
 			{
+				id: 'access',
 				label: m.configure_section_access(),
 				items: [
 					{ label: m.configure_roles_title(), route: '/Configure/access/roles', icon: KeyRound },
@@ -137,11 +156,16 @@
 				]
 			},
 			{
+				id: 'currencies',
 				label: m.configure_section_system(),
 				items: [
-					{ label: m.configure_currencies_nav(), route: '/Configure/currencies', icon: Coins },
-					{ label: m.audit_page_header(), route: '/Configure/audit', icon: ScrollText }
+					{ label: m.configure_currencies_nav(), route: '/Configure/currencies', icon: Coins }
 				]
+			},
+			{
+				id: 'audit',
+				label: m.configure_section_system(),
+				items: [{ label: m.audit_page_header(), route: '/Configure/audit', icon: ScrollText }]
 			}
 		];
 		// PLATFORM - operator-level technical surfaces (settings, index
@@ -150,10 +174,11 @@
 		// item is additionally gated on its own doctype read: the settings
 		// expose infrastructure details (SMTP host, assistant endpoint) that
 		// app-facing roles do not need, and the seed carves
-		// core.SystemSettings out of the editor/viewer wildcard read — an
+		// core.SystemSettings out of the editor/viewer wildcard read - an
 		// ungated item would render a 403 page for them (the permission
 		// manifest aggregates `read *.*` without resolving except lists).
-		const platform: { label: string; items: ConfigureNavItem[] } = {
+		const platform: { id: ConfigureSectionId; label: string; items: ConfigureNavItem[] } = {
+			id: 'platform',
 			label: m.configure_section_platform(),
 			items: [
 				...(can('core.SystemSettings', 'read')
@@ -182,16 +207,21 @@
 				}
 			]
 		};
-		return all.concat(can('*.*', 'read') ? [platform] : []).map((section) => ({
-			...section,
-			items: section.items.map((item) => ({
-				...item,
-				active:
-					item.route === '/Configure/audit'
-						? pathname.startsWith(item.route)
-						: pathname === item.route || pathname.startsWith(item.route + '/')
-			}))
-		}));
+		// `currencies` and `audit` share the SYSTEM heading; both render only
+		// when their own key is held, so an access-only role sees neither.
+		return all
+			.concat([platform])
+			.filter((section) => allowedSectionIds.has(section.id))
+			.map((section) => ({
+				...section,
+				items: section.items.map((item) => ({
+					...item,
+					active:
+						item.route === '/Configure/audit'
+							? pathname.startsWith(item.route)
+							: pathname === item.route || pathname.startsWith(item.route + '/')
+				}))
+			}));
 	});
 
 	const crumbs = $derived<Crumb[]>(buildCrumbs(page.url.pathname));
@@ -227,51 +257,62 @@
 		// The icons reuse the sidebar rows' own Lucide marks (kebab-case), so a
 		// palette row and its sidebar twin read as the same destination. The
 		// exit has no destination mark — it renders the signature diamond.
-		const routes: ConfigurePaletteRoute[] = [
-			{
+		const routes: ConfigurePaletteRoute[] = [];
+		if (allowedSectionIds.has('domains')) {
+			routes.push({
 				id: 'domains',
 				label: m.configure_domains_list_title(),
 				route: '/Configure/domains',
 				icon: 'boxes'
-			},
-			{
+			});
+		}
+		if (allowedSectionIds.has('apps')) {
+			routes.push({
 				id: 'apps',
 				label: m.configure_apps_title(),
 				route: '/Configure/apps',
 				icon: 'app-window'
-			},
-			{
-				id: 'roles',
-				label: m.configure_roles_title(),
-				route: '/Configure/access/roles',
-				icon: 'key-round'
-			},
-			{
-				id: 'assignments',
-				label: m.configure_assignments_title(),
-				route: '/Configure/access/assignments',
-				icon: 'users'
-			},
-			{
-				id: 'accounts',
-				label: m.configure_accounts_title(),
-				route: '/Configure/access/accounts',
-				icon: 'user-cog'
-			},
-			{
+			});
+		}
+		if (allowedSectionIds.has('access')) {
+			routes.push(
+				{
+					id: 'roles',
+					label: m.configure_roles_title(),
+					route: '/Configure/access/roles',
+					icon: 'key-round'
+				},
+				{
+					id: 'assignments',
+					label: m.configure_assignments_title(),
+					route: '/Configure/access/assignments',
+					icon: 'users'
+				},
+				{
+					id: 'accounts',
+					label: m.configure_accounts_title(),
+					route: '/Configure/access/accounts',
+					icon: 'user-cog'
+				}
+			);
+		}
+		if (allowedSectionIds.has('currencies')) {
+			routes.push({
 				id: 'currencies',
 				label: m.configure_currencies_nav(),
 				route: '/Configure/currencies',
 				icon: 'coins'
-			},
-			{
+			});
+		}
+		if (allowedSectionIds.has('audit')) {
+			routes.push({
 				id: 'audit',
 				label: m.audit_page_header(),
 				route: '/Configure/audit',
 				icon: 'scroll-text'
-			}
-		];
-		if (can('*.*', 'read')) {
+			});
+		}
+		if (allowedSectionIds.has('platform')) {
 			if (can('core.SystemSettings', 'read')) {
 				routes.push({
 					id: 'settings',
@@ -364,7 +405,10 @@
 	>
 		{#snippet nav()}
 			<nav class="sections">
-				{#each sections as section (section.label)}
+				<!-- Key on the section id, never the heading: `currencies` and
+				     `audit` share the SYSTEM label, so a label key collides
+				     (`each_key_duplicate`). -->
+				{#each sections as section (section.id)}
 					<div class="section">
 						<span class="section-label">{section.label}</span>
 						<ul>

@@ -780,6 +780,7 @@ class MockDocumentRef<T = Record<string, unknown>> implements DocumentRef<T> {
 
 class MockChildDataSource<T = Record<string, unknown>> implements DataSource<T> {
 	private readonly prefix: string;
+	private readonly parentId: string;
 
 	constructor(
 		private readonly store: MockDataSource<T>,
@@ -787,10 +788,28 @@ class MockChildDataSource<T = Record<string, unknown>> implements DataSource<T> 
 		private readonly relName: string
 	) {
 		this.prefix = `${parentId}.${relName}`;
+		this.parentId = parentId;
 	}
 
 	private childId(id: string): string {
 		return `${this.prefix}.${id}`;
+	}
+
+	/** The doctype the created child mints as — the parent definition's
+	 *  `children` entry names it (the real nested route's resolution). Falls
+	 *  back to the store's doctype when no definition declares the relation. */
+	private childDocType(): string {
+		const raw = this.store.definitions?.get(`${this.store.domain}.${this.store.docType}`);
+		const entry = raw
+			? (raw['children'] as Record<string, unknown> | undefined)?.[this.relName]
+			: undefined;
+		const target =
+			entry && typeof entry === 'object' ? (entry as Record<string, unknown>)['doctype'] : null;
+		return typeof target === 'string' && target.length > 0
+			? target.includes('.')
+				? target.slice(target.indexOf('.') + 1)
+				: target
+			: this.store.docType;
 	}
 
 	list(params?: ListParams): Promise<ListResponse<T>> {
@@ -811,11 +830,14 @@ class MockChildDataSource<T = Record<string, unknown>> implements DataSource<T> 
 		const now_ = now();
 		const doc = makeDoc(
 			this.store.domain,
-			this.store.docType,
+			this.childDocType(),
 			fullId,
 			content as unknown as Record<string, unknown>,
 			now_
 		);
+		// The nested route stamps `meta.parent_id` on the created child and
+		// mints the row for the CHILD doctype — the mock mirrors both.
+		doc.parent_id = this.parentId;
 		doc.mutations.push(
 			makeMutation(
 				doc,
@@ -1249,7 +1271,7 @@ export class MockDataSource<T = Record<string, unknown>> implements DataSource<T
 		return Promise.resolve({
 			data: clone(items),
 			meta: {
-				target: `urn:facet:${this.domain}:${this.docType}:${id}`,
+				target: `urn:facet:${this.domain}.${this.docType}.${id}`,
 				total: items.length,
 				capped: registered.length > items.length
 			}

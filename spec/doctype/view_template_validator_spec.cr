@@ -28,6 +28,7 @@ private def binding_definition
       "is_remote": {"type": "boolean"},
       "tags": {"type": "array", "items": {"type": "string"}},
       "scores": {"type": "array", "items": {"type": "integer"}},
+      "owners": {"type": "array", "items": {"type": "reference", "doctype": "iam.Account"}},
       "members": {"type": "array", "items": {"type": "object", "properties": {
         "name": {"type": "string"}
       }}},
@@ -133,10 +134,10 @@ module Facet::Doctype
       issues.first.message.should contain("the node is empty")
     end
 
-    it "warns on an unknown node type" do
+    it "errors on an unknown node type" do
       issues = ViewTemplateValidator.validate(JSON.parse(%({"type": "marquee", "value": "x"})))
       issues.size.should eq(1)
-      issues.first.severity.should eq(:warning)
+      issues.first.severity.should eq(:error)
       issues.first.message.should contain("unknown template node type 'marquee'")
     end
 
@@ -384,7 +385,7 @@ module Facet::Doctype
       issues.size.should eq(0)
     end
 
-    it "warns on duplicate relation column keys (F10-M)" do
+    it "errors on duplicate relation column keys (F10-M)" do
       issues = ViewTemplateValidator.validate(JSON.parse(%({
         "type": "relation", "label": "Deals", "doctype": "crm.Deal",
         "source": { "kind": "children", "rel": "deals" },
@@ -397,10 +398,10 @@ module Facet::Doctype
         ]
       })))
       issues.size.should eq(2)
-      issues.all?(&.severity.==(:warning)).should be_true
+      issues.all?(&.severity.==(:error)).should be_true
       issues[0].path.should eq("template.columns.1.key")
       issues[0].message.should contain("duplicate relation column 'stage'")
-      issues[0].message.should contain("collapses duplicates to the first occurrence")
+      issues[0].message.should contain("never renders")
       issues[1].path.should eq("template.columns.2.key")
     end
 
@@ -415,8 +416,8 @@ module Facet::Doctype
         ]
       })))
       errors = ViewTemplateValidator.errors(issues)
-      errors.size.should eq(1)
-      errors.first.path.should eq("template.children.0.field")
+      errors.size.should eq(2)
+      errors.map(&.path).should eq(["template.children.0.field", "template.children.1"])
     end
 
     # ── Definition-aware binding checks ───────────────────────────
@@ -582,6 +583,19 @@ module Facet::Doctype
       issues.map(&.message).join(' ').should contain("use 'input' — it renders 'input-text' for this field type")
     end
 
+    it "errors on input-list bound to an array of references (F10-06)" do
+      template = JSON.parse(%({
+        "type": "col",
+        "children": [
+          { "type": "input-list", "field": "owners", "label": "Owners" }
+        ]
+      }))
+      issues = ViewTemplateValidator.validate(template, binding_definition)
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:error)
+      issues.first.message.should contain("items are 'reference'")
+    end
+
     it "warns on input-list bound to a non-array or to object-item arrays" do
       template = JSON.parse(%({
         "type": "col",
@@ -660,6 +674,51 @@ module Facet::Doctype
       template = JSON.parse(%({
         "type": "array", "field": "tags", "children": [
           { "type": "label", "value": "$value" }
+        ]
+      }))
+      ViewTemplateValidator.validate(template, binding_definition).should be_empty
+    end
+
+    it "types `$value` inside a scalar array so a child input dispatches on the item type (F10-07)" do
+      # `scores` is an array of integer. A `$value` binding carries the item
+      # schema, so an `input-toggle` on it is the same affinity mismatch as
+      # an `input-toggle` on a plain integer field — the scope is typed, not
+      # an unknown free-for-all.
+      template = JSON.parse(%({
+        "type": "array", "field": "scores", "children": [
+          { "type": "input-toggle", "field": "value", "label": "Score" }
+        ]
+      }))
+      issues = ViewTemplateValidator.validate(template, binding_definition)
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:warning)
+      issues.first.message.should contain("binds 'value' of type 'integer'")
+      issues.first.message.should contain("use 'input' — it renders 'input-text' for this field type")
+    end
+
+    it "types `$value` inside a dict over a dictionary field (F10-07)" do
+      # `metadata` is a dictionary whose values are strings. A child
+      # `input-toggle` on `$value` must hit the same affinity warning a
+      # `input-toggle` on a plain string field hits.
+      template = JSON.parse(%({
+        "type": "dict", "field": "metadata", "children": [
+          { "type": "field", "label": "Key", "value": "$key" },
+          { "type": "input-toggle", "field": "value", "label": "Value" }
+        ]
+      }))
+      issues = ViewTemplateValidator.validate(template, binding_definition)
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:warning)
+      issues.first.message.should contain("use 'input' — it renders 'input-text' for this field type")
+    end
+
+    it "accepts `$key` and `$value` inside a dict over a free-form object (F10-07)" do
+      # An object with no declared `properties` has no value shape, so the
+      # entry value stays untyped and a binding on it is not provably wrong.
+      template = JSON.parse(%({
+        "type": "dict", "field": "config", "children": [
+          { "type": "field", "label": "Key", "value": "$key" },
+          { "type": "field", "label": "Value", "value": "$value" }
         ]
       }))
       ViewTemplateValidator.validate(template, binding_definition).should be_empty
@@ -894,7 +953,7 @@ module Facet::Doctype
 
     # ── Relation target + column bindings (F10-03) ────────────────────
 
-    it "warns when a children relation names no relationship" do
+    it "errors when a children relation names no relationship" do
       with_db do |db|
         ensure_domain(db, "vtvrel")
         parent = relation_parent_definition
@@ -907,7 +966,7 @@ module Facet::Doctype
         })), parent)
         rel_issues = issues.select { |i| i.path == "template.source.rel" }
         rel_issues.size.should eq(1)
-        rel_issues.first.severity.should eq(:warning)
+        rel_issues.first.severity.should eq(:error)
         rel_issues.first.message.should contain("'nope'")
       end
     end

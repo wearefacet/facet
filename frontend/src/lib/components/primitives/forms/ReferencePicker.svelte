@@ -538,10 +538,14 @@
 				destroy() {}
 			};
 		}
-		const portalled = portalFloater(node, { anchor: rootEl, active: open });
+		const portalled = portalFloater(node, {
+			anchor: rootEl,
+			active: open,
+			matchAnchorWidth: true
+		});
 		return {
 			update(nextOpen: boolean) {
-				portalled.update({ anchor: rootEl, active: nextOpen });
+				portalled.update({ anchor: rootEl, active: nextOpen, matchAnchorWidth: true });
 			},
 			destroy: portalled.destroy
 		};

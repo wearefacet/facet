@@ -117,7 +117,7 @@ module Facet
           ),
           Registry::Entry.new(
             name: "resolve_refs",
-            description: "Resolve a batch of document URNs (urn:facet:domain:Doctype:id — the inline links of longtext fields, links entries, or reference values) to documents in one call. Returns {data, meta}: one stub row per found document ({data: content, meta: {id, domain, doc_type, display_name, ...}}), tombstoned / denied / unknown URNs omitted (non-disclosing). Pass 'fields' to project each resolved content to the named fields. The list is capped at max_result_rows — a longer list raises.",
+            description: "Resolve a batch of document URNs (urn:facet:domain.Doctype.id — the inline links of longtext fields, links entries, or reference values) to documents in one call. Returns {data, meta}: one stub row per found document ({data: content, meta: {id, domain, doc_type, display_name, ...}}), tombstoned / denied / unknown URNs omitted (non-disclosing). Pass 'fields' to project each resolved content to the named fields. The list is capped at max_result_rows — a longer list raises.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {
@@ -473,9 +473,8 @@ module Facet
       end
 
       # Collects the distinct target URNs the expand fields point at, over
-      # the page's rows. Reference values are stored qualified
-      # (`{domain}.{Doctype}.{id}`) but callers may hold bare ids —
-      # `DocURI.from_projection_id` canonicalizes both forms.
+      # the page's rows. A reference value is the full dotted path
+      # (`{domain}.{Doctype}.{id}`), so its URN is `urn:facet:` + that path.
       private def self.row_urns(
         items : Array(Mutation::Client::Projection),
         expand : Array(String),
@@ -489,11 +488,8 @@ module Facet
           if content
             expand.each do |name|
               field = definition.fields[name]
-              target = field.qualified_doctype
-              next if target.nil?
-              parts = target.split('.', 2)
-              next unless parts.size == 2
-              append_reference_urns(urns, content[name]?, parts[0], parts[1])
+              next unless field.reference?
+              append_reference_urns(urns, content[name]?)
             end
           end
           urns.uniq!
@@ -503,22 +499,22 @@ module Facet
 
       # Appends the canonical URN(s) for a reference field value — a single
       # string, or an array when the field is `collection: true`.
-      private def self.append_reference_urns(urns : Array(String), value : JSON::Any?, domain : String, doctype : String) : Nil
+      private def self.append_reference_urns(urns : Array(String), value : JSON::Any?) : Nil
         return if value.nil?
         case raw = value.raw
         when String
-          append_urn(urns, raw, domain, doctype)
+          append_urn(urns, raw)
         when Array
           raw.each do |el|
-            append_urn(urns, el.to_s, domain, doctype) if el.raw.is_a?(String)
+            append_urn(urns, el.to_s) if el.raw.is_a?(String)
           end
         end
       end
 
-      private def self.append_urn(urns : Array(String), value : String, domain : String, doctype : String) : Nil
+      private def self.append_urn(urns : Array(String), value : String) : Nil
         return if value.empty?
-        uri = Document::DocURI.from_projection_id(domain, doctype, value)
-        urns << uri.to_s if uri.valid?
+        uri = Document::DocURI.parse(value)
+        urns << uri.to_s if uri && uri.valid?
       end
 
       # Resolves the collected URNs through `Document::Resolve` and builds

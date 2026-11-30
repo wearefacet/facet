@@ -50,11 +50,13 @@ pnpx @facetapp/cli deploy --note "first build"
 
 | Field           | Required | Meaning                                                             |
 | --------------- | -------- | ------------------------------------------------------------------- |
-| `app`           | yes      | The app slug on the Facet instance, for example `myapp`.            |
-| `outDir`        | yes      | The build folder to upload, relative to the project root.           |
+| `app`           | deploy   | The app slug on the Facet instance, for example `myapp`.            |
+| `outDir`        | deploy   | The build folder to upload, relative to the project root.           |
 | `spa`           | no       | Whether the deployment serves as a single-page app. Default `true`. |
 | `targets`       | no       | Named Facet instances. Each carries one `url`.                      |
 | `defaultTarget` | no       | The target used when no `--target` flag is passed.                  |
+
+`app` and `outDir` are needed only by the deploy-family commands (`deploy`, `releases`, `rollback`). `connect`, `login`, `host`, `apikey`, and `whoami` read the target alone, so a targets-only config — as `dev:install` writes — works with them.
 
 Pick a target with `--target <name>`. Without the flag the CLI uses `defaultTarget`; with neither, the command fails and lists the available targets.
 

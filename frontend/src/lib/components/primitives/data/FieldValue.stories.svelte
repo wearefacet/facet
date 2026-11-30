@@ -234,3 +234,46 @@
 		await expect(canvas.getByText('0s')).toBeVisible();
 	}}
 />
+
+<!-- F10-09: an enum renders its declared `values[].label` when present, and
+	falls back to the humanized key otherwise — the same text DvtHeader's status
+	chip shows, so two renderers of one value agree. -->
+<Story
+	name="EnumUsesDeclaredLabel"
+	args={{
+		value: 'active',
+		fieldType: 'enum' as const,
+		fieldDef: {
+			key: 'status',
+			type: 'enum',
+			values: [
+				{ key: 'active', label: 'Active subscriber' },
+				{ key: 'draft', label: 'Draft' }
+			]
+		} satisfies FieldDef
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The declared label wins over the humanized key.
+		await expect(canvas.getByText('Active subscriber')).toBeVisible();
+		expect(canvas.queryByText('Active')).toBeNull();
+	}}
+/>
+
+<Story
+	name="EnumFallsBackToHumanizedKey"
+	args={{
+		value: 'in_review',
+		fieldType: 'enum' as const,
+		fieldDef: {
+			key: 'status',
+			type: 'enum',
+			values: [{ key: 'in_review' }]
+		} satisfies FieldDef
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// No declared label — the humanized key is the fallback.
+		await expect(canvas.getByText('In Review')).toBeVisible();
+	}}
+/>

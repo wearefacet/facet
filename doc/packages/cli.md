@@ -52,7 +52,7 @@ commands ──> api.ts ──> auth.ts      (token resolution + refresh)
 
 ## Dev environment (`dev:install`)
 
-`dev:install` takes a folder to a running dev instance without a repository clone. It writes the image-only stack in dev mode, starts it, seeds the known dev admin, and fetches the user's API key. The Facet environment is the target — no app deploy is set up, so the generated `facet.config.json` carries `targets` only.
+`dev:install` takes a folder to a running dev instance without a repository clone. It writes the image-only stack in dev mode, starts it, seeds the known dev admin, and fetches the user's API key. The Facet environment is the target — no app deploy is set up, so the generated `facet.config.json` carries `targets` only. `app` and `outDir` are deploy-only: `loadConfig` accepts a config without them, and the deploy-family commands (`deploy`, `releases`, `rollback`) enforce them through `requireDeployConfig`. The API-key step therefore works on a targets-only dev config.
 
 The command is idempotent. Re-running it repairs a broken stack and keeps the data:
 

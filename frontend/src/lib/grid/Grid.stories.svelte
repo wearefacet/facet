@@ -425,6 +425,77 @@
 		return { driver, ds };
 	}
 
+	/**
+	 * The child-create fixture — a `GridProject` aggregate whose definition
+	 * declares the `tasks` children entry, and a `GridTask` member
+	 * (`member_of: GridProject`). The ghost row's create resolves the
+	 * relation key from the parent definition and routes through the nested
+	 * route, so the fixture mirrors both sides of the composition link.
+	 */
+	function makeChildDriver(): MockDataDriver {
+		const d = new MockDataDriver();
+		d.registerDoctype('crm', 'GridProject', {
+			doctype: 'GridProject',
+			domain: 'crm',
+			icon: 'folder',
+			fields: {
+				name: { key: 'name', type: 'string', title: 'Projet', required: true }
+			},
+			search: '{{ name }}',
+			children: { tasks: { doctype: 'GridTask', collection: true } },
+			actions: []
+		});
+		void d.domain('crm').doctype('GridProject', [
+			{ id: 'crm.GridProject.1', name: 'Site vitrine' },
+			{ id: 'crm.GridProject.2', name: 'Refonte intranet' }
+		]);
+		d.registerDoctype('crm', 'GridTask', {
+			doctype: 'GridTask',
+			domain: 'crm',
+			icon: 'check-square',
+			member_of: 'GridProject',
+			fields: {
+				title: { key: 'title', type: 'string', title: 'Tâche', required: true },
+				done: { key: 'done', type: 'boolean', title: 'Faite' }
+			},
+			search: '{{ title }}',
+			children: [],
+			actions: []
+		});
+		void d.domain('crm').doctype('GridTask', [
+			{ id: 'crm.GridProject.1.tasks.1', title: 'Maquette accueil', done: false },
+			{ id: 'crm.GridProject.2.tasks.1', title: 'Audit contenu', done: true }
+		]);
+		void d.domain('core').doctype('DocType', [
+			{ id: 'crm.GridProject', doctype: 'GridProject', domain: 'crm' },
+			{ id: 'crm.GridTask', doctype: 'GridTask', domain: 'crm' }
+		]);
+		return d;
+	}
+
+	/** The child-create stories' schema + arg set — the task doctype, a
+	 *  title/done strip WITHOUT the parent column (the grid appends it), and
+	 *  the ghost line on. */
+	function childStoryArgs() {
+		const driver = makeChildDriver();
+		const raw = driver.getDoctypeDefinition('crm.GridTask');
+		if (!raw) throw new Error('Missing GridTask definition');
+		const ds = driver.domain('crm').doctype('GridTask') as unknown as DataSource<
+			Record<string, unknown>
+		>;
+		return {
+			columns: [
+				{ key: 'title', label: 'Tâche', width: '260px' },
+				{ key: 'done', label: 'Faite', width: '110px', align: 'center' }
+			] as GridColumn[],
+			datasource: ds,
+			doctype: parseDoctypeDef(raw),
+			driver,
+			rowKey: (item: unknown) => String((item as Record<string, unknown>).id),
+			allowCreate: true
+		};
+	}
+
 	/** Read one row's content back through a datasource. */
 	async function stored(ds: DataSource<unknown>, id: string): Promise<Record<string, unknown>> {
 		const res = await ds.doc(id).show();
@@ -1341,19 +1412,22 @@ its writes never // leak into another story's seed. The edited column is always 
 		// for the catalogue).
 		expect(cell.textContent).toContain('boom deal');
 		expect(cell.className).toContain('cell-error');
-		expect(cell.querySelector('.error-tip')?.textContent).toContain('pris');
+		// The failure label portals to the document body — a short grid's
+		// scroll box would cut it.
+		const tip = () => document.querySelector('.error-tip');
+		expect(tip()?.textContent).toContain('pris');
 		await userEvent.unhover(cell);
-		expect(cell.querySelector('.error-tip')).toBeNull();
+		expect(tip()).toBeNull();
 		await userEvent.hover(cell);
-		expect(cell.querySelector('.error-tip')?.textContent).toContain('pris');
+		expect(tip()?.textContent).toContain('pris');
 		await userEvent.unhover(cell);
-		expect(cell.querySelector('.error-tip')).toBeNull();
+		expect(tip()).toBeNull();
 		// Escape reverts — the typed text drops, the stored value returns,
 		// the label goes with the error.
 		await userEvent.keyboard('{Escape}');
 		await sleep(100);
 		expect(cell.className).not.toContain('cell-error');
-		expect(cell.querySelector('.error-tip')).toBeNull();
+		expect(tip()).toBeNull();
 		expect(cell.textContent).not.toContain('boom deal');
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(row.title).toBe('Déploiement plateforme qualité Meridian');
@@ -1454,14 +1528,17 @@ its writes never // leak into another story's seed. The edited column is always 
 		const badEnum = canvasElement.querySelector('[data-row="0"][data-col="1"]')!;
 		expect(badEnum.className).toContain('cell-error');
 		await userEvent.hover(badEnum);
-		expect(badEnum.querySelector('.error-tip')?.textContent).toBe('Pick a value from the list');
+		// The failure label portals to the document body — a short grid's
+		// scroll box would cut it.
+		const tip = () => document.querySelector('.error-tip');
+		expect(tip()?.textContent).toBe('Pick a value from the list');
 		const badMoney = canvasElement.querySelector('[data-row="0"][data-col="2"]')!;
 		expect(badMoney.className).toContain('cell-error');
 		await userEvent.hover(badMoney);
-		expect(badMoney.querySelector('.error-tip')?.textContent).toBe('Enter an amount like 1200.50');
-		expect(badEnum.querySelector('.error-tip')).toBeNull();
+		expect(tip()?.textContent).toBe('Enter an amount like 1200.50');
+		await userEvent.unhover(badEnum);
 		await userEvent.unhover(badMoney);
-		expect(badMoney.querySelector('.error-tip')).toBeNull();
+		expect(tip()).toBeNull();
 		// The landed row persisted; the failed cells kept their stored values.
 		const first = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(first.title).toBe('Titre A');
@@ -1686,16 +1763,14 @@ its writes never // leak into another story's seed. The edited column is always 
 		expect(ghostTitle.className).toContain('cell-error');
 		// The click left the pointer on the cell, so the failure label shows
 		// with the catalogue text for the details' `unique` code, and hides
-		// when the pointer leaves.
-		expect(ghostTitle.querySelector('.error-tip')?.textContent).toBe(
-			'This value is already in use.'
-		);
+		// when the pointer leaves. The label portals to the document body —
+		// a short grid's scroll box would cut it.
+		const tip = () => document.querySelector('.error-tip');
+		expect(tip()?.textContent).toBe('This value is already in use.');
 		await userEvent.unhover(ghostTitle);
-		expect(ghostTitle.querySelector('.error-tip')).toBeNull();
+		expect(tip()).toBeNull();
 		await userEvent.hover(ghostTitle);
-		expect(ghostTitle.querySelector('.error-tip')?.textContent).toBe(
-			'This value is already in use.'
-		);
+		expect(tip()?.textContent).toBe('This value is already in use.');
 		await userEvent.unhover(ghostTitle);
 		expect(ghostTitle.textContent).toContain('Boom deal');
 		// The refused line holds the pending red with its error frame.
@@ -1799,14 +1874,17 @@ its writes never // leak into another story's seed. The edited column is always 
 		// The click left the pointer on the cell, so the label shows as soon
 		// as the refusal lands; the message renders through the validation
 		// catalogue (the details' `unique` code), and the gutter's native
-		// tooltip carries the same text. It hides when the pointer leaves.
-		expect(cell.querySelector('.error-tip')?.textContent).toBe('This value is already in use.');
+		// tooltip carries the same text. It hides when the pointer leaves. The
+		// label portals to the document body — a short grid's scroll box
+		// would cut it.
+		const tip = () => document.querySelector('.error-tip');
+		expect(tip()?.textContent).toBe('This value is already in use.');
 		await userEvent.unhover(cell);
-		expect(cell.querySelector('.error-tip')).toBeNull();
+		expect(tip()).toBeNull();
 		await userEvent.hover(cell);
-		expect(cell.querySelector('.error-tip')?.textContent).toBe('This value is already in use.');
+		expect(tip()?.textContent).toBe('This value is already in use.');
 		await userEvent.unhover(cell);
-		expect(cell.querySelector('.error-tip')).toBeNull();
+		expect(tip()).toBeNull();
 		expect(gutter.getAttribute('title')).toContain('already in use');
 		expect(gutter.textContent).toContain('1');
 		expect(cell.className).toContain('cell-error');
@@ -1818,7 +1896,7 @@ its writes never // leak into another story's seed. The edited column is always 
 		await userEvent.keyboard('{Enter}');
 		await sleep(1100);
 		expect(cell.className).not.toContain('cell-error');
-		expect(cell.querySelector('.error-tip')).toBeNull();
+		expect(document.querySelector('.error-tip')).toBeNull();
 		expect(gutter.className).not.toContain('gutter-error');
 		expect(gutter.getAttribute('title')).toBeNull();
 		const done = await stored(args.datasource, 'crm.GridDeal.1');
@@ -1849,18 +1927,16 @@ its writes never // leak into another story's seed. The edited column is always 
 		expect(gutter.querySelector('.gutter-spin')).toBeNull();
 		expect(gutter.className).toContain('gutter-error');
 		expect(newCell(canvasElement, 0).className).toContain('cell-error');
-		// The click left the pointer on the cell, so the refusal's label
-		// shows as soon as the refusal lands; it hides when the pointer
-		// leaves.
-		expect(newCell(canvasElement, 0).querySelector('.error-tip')?.textContent).toBe(
-			'This value is already in use.'
-		);
+		// The click left the pointer on the cell, so the refusal's label shows
+		// as soon as the refusal lands; it hides when the pointer leaves. The
+		// label portals to the document body — a short grid's scroll box would
+		// cut it.
+		const tip = () => document.querySelector('.error-tip');
+		expect(tip()?.textContent).toBe('This value is already in use.');
 		await userEvent.unhover(newCell(canvasElement, 0));
-		expect(newCell(canvasElement, 0).querySelector('.error-tip')).toBeNull();
+		expect(tip()).toBeNull();
 		await userEvent.hover(newCell(canvasElement, 0));
-		expect(newCell(canvasElement, 0).querySelector('.error-tip')?.textContent).toBe(
-			'This value is already in use.'
-		);
+		expect(tip()?.textContent).toBe('This value is already in use.');
 		await userEvent.unhover(newCell(canvasElement, 0));
 		expect(await rowCount(args.datasource)).toBe(8);
 		// Fixing the value re-fires the create after the lag.
@@ -1876,5 +1952,120 @@ its writes never // leak into another story's seed. The edited column is always 
 		// The landed row closed the draft; the ghost row is back, dormant.
 		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-pending');
 		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-creating');
+	}}
+/>
+
+<Story
+	name="ChildNewRow"
+	args={{ ...childStoryArgs() }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// The toast stack is shared across stories in this browser session.
+		for (const t of [...getToasts()]) dismissToast(t.id);
+		const canvas = within(canvasElement);
+		// The task view config omits the parent column — the grid appends it
+		// (a child's listing always shows its owner), so the header row holds
+		// title, done, and the appended parent column (the gutter carries no
+		// columnheader role).
+		const headers = [...canvasElement.querySelectorAll('[role="columnheader"]')];
+		expect(headers).toHaveLength(3);
+		expect(headers.at(-1)!.textContent).toContain('GridProject');
+		// Naming the title holds the create: the composition parent is a
+		// required-no-default field the draft still misses (the flat create
+		// would answer 422 — the backend routes children through the nested
+		// route). The heads-up toast names the parent column.
+		await userEvent.click(newCell(canvasElement, 0));
+		await userEvent.keyboard('Tâche enfant');
+		await userEvent.keyboard('{Enter}');
+		await sleep(200);
+		expect(await rowCount(args.datasource)).toBe(2);
+		expect(canvasElement.querySelector('.g-new')!.className).toContain('g-new-pending');
+		expect(canvas.queryByText(/GridProject required/)).toBeTruthy();
+		// The parent cell takes the reference editor — the same picker the
+		// create form mounts. Enter opens the draft cell's editor (the
+		// spreadsheet norm — a click only moves the focus); the editor hands
+		// the focus to the picker's search input, whose focus opens the record
+		// menu. The menu portals to the document body (the `.ref-menu-rec`
+		// class — the picker's hidden type listbox also answers
+		// `[role="listbox"]`).
+		await userEvent.click(newCell(canvasElement, 2));
+		await userEvent.keyboard('{Enter}');
+		const list = await waitFor(() => {
+			const el = document.querySelector('.ref-menu-rec');
+			expect(el).toBeTruthy();
+			// The menu portals to the document body — the grid's scroll box
+			// would cut the in-flow one (the open flip rides the action's
+			// `update`, whose schedule guard once read a stale flag).
+			expect(el!.parentElement).toBe(document.body);
+			return el!;
+		});
+		await waitFor(() => expect(list.querySelectorAll('.ref-opt').length).toBe(2));
+		// Pick the first project — the pick lands in the picker's binding; the
+		// next Enter commits the cell (the wrapper's capture handler).
+		await userEvent.click(list.querySelector('.ref-opt')!);
+		await sleep(100);
+		await userEvent.keyboard('{Enter}');
+		await sleep(300);
+		// The create fired through the parent's nested route: the row count
+		// moved and the created id carries the `{parent}.{rel}.` prefix the
+		// nested route mints — the flat route would have refused with 422.
+		expect(await rowCount(args.datasource)).toBe(3);
+		const newId = await createdId(args.datasource, 'Tâche enfant');
+		expect(newId).toMatch(/\.tasks\./);
+		const created = await stored(args.datasource, newId);
+		expect(created.title).toBe('Tâche enfant');
+		// The row landed at the top of the buffer, under the ghost row, with
+		// the parent capsule resolving from the stamped meta.parent_id.
+		const bodyRows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)');
+		expect(bodyRows).toHaveLength(3);
+		expect(bodyRows[0].textContent).toContain('Tâche enfant');
+		await waitFor(() => expect(bodyRows[0].textContent).toContain('Site vitrine'));
+		// The draft closed; the ghost row is back, dormant — no prompt and no
+		// pending frame (the prompt returns only once the draft re-opens).
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-pending');
+		expect(canvasElement.querySelector('.g-new')!.className).not.toContain('g-new-creating');
+		for (const t of [...getToasts()]) dismissToast(t.id);
+	}}
+/>
+
+<Story
+	name="ChildNewRowNoRel"
+	args={{ ...childStoryArgs() }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		for (const t of [...getToasts()]) dismissToast(t.id);
+		// A broken composition link: the parent definition declares no
+		// `children` entry for this doctype (the `Doctype::Check`
+		// `:composition` break). The create refuses before any server call —
+		// the form's broken-link message, no doomed round-trip.
+		const driver = args.driver as MockDataDriver;
+		const raw = driver.getDoctypeDefinition('crm.GridProject');
+		if (raw) delete raw['children'];
+		await userEvent.click(newCell(canvasElement, 0));
+		await userEvent.keyboard('Tâche orpheline');
+		await userEvent.keyboard('{Enter}');
+		await sleep(150);
+		await userEvent.click(newCell(canvasElement, 2));
+		// Enter opens the draft cell's editor — the picker's search input
+		// takes the focus and its focus opens the record menu.
+		await userEvent.keyboard('{Enter}');
+		const list = await waitFor(() => {
+			const el = document.querySelector('.ref-menu-rec');
+			expect(el).toBeTruthy();
+			expect(el!.parentElement).toBe(document.body);
+			return el!;
+		});
+		await waitFor(() => expect(list.querySelectorAll('.ref-opt').length).toBe(2));
+		await userEvent.click(list.querySelector('.ref-opt')!);
+		await sleep(100);
+		await userEvent.keyboard('{Enter}');
+		await sleep(200);
+		// No create went out; the draft holds under the refusal frame and the
+		// toast carries the broken-link message.
+		expect(await rowCount(args.datasource)).toBe(2);
+		expect(canvasElement.querySelector('.g-new')!.className).toContain('g-new-pending');
+		expect(newCell(canvasElement, 2).className).toContain('cell-error');
+		expect(getToasts().some((t) => t.variant === 'error')).toBe(true);
+		for (const t of [...getToasts()]) dismissToast(t.id);
 	}}
 />

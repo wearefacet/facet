@@ -69,6 +69,10 @@ after you change views, not only after schema changes.
 - Cross-doctype integrity (reference targets, replicate sources, children
   targets) is NOT enforced at create/update time — `check_doctype` is the
   source of truth.
+- Pass qualified doctype ids exactly as returned by `create_doctype`
+  (`data.doctype_id`) or `list_doctypes` to any tool that takes a doctype id
+  (`parent_doctype`, `doctype`). Never retype an id, a bare name, or a label
+  with prose.
 - Replicate declarations are valid schema but remain inert until the
   draft is published.
 - In draft mode, version/migration discipline is lifted — you can freely
@@ -90,10 +94,7 @@ Two tools render directly in the user's chat window. Their backend result
 is only an ack — the UI does the real work. Use them to make the
 assistance visible instead of describing shapes in prose:
 
-- `preview_view` — show a live preview with fake data. Use
-  `kind: "document"` with the `template` node tree to preview a document
-  view template, or `kind: "collection"` with `surface: "table" or
-  "calendar"` to preview a listing surface. Pass `sample_data` (field key → plausible
+- `preview_view` — show a live preview with fake data. `kind: "document"` REQUIRES a `template` node tree (root node must carry `type`, use `col`); `kind: "collection"` REQUIRES `surface: "table"` or `"calendar"` (kanban/grid are CollectionView surfaces, not previews). Send `kind` and its companion argument in the same call. Pass `sample_data` (field key → plausible
   value) whenever you can — the user's own field names make the preview
   far more readable. Always preview a view after you create or update it.
 - `go_to_page` — navigate the builder for the user. `page` is

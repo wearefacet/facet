@@ -6,9 +6,9 @@
  * picker, the doctype label rules, and the chip label resolver.
  *
  * A reference is an ordinary markdown link whose URL is the target's
- * canonical colon-form URN (`urn:facet:{domain}:{Doctype}:{id}`). The label
+ * canonical URN (`urn:facet:{domain}.{Doctype}.{id}`). The label
  * is plain text (no glyph — a mention label is the one that keeps `@`).
- * `DocURI.parse` and `Document::Links` accept the colon form only, so this
+ * `DocURI.parse` and `Document::Links` accept this form, so this
  * module owns the storage form (see `doc/backend/links.md` → URN form).
  *
  * Chip labels resolve live through `show()` with status inspection —
@@ -26,39 +26,44 @@ import { can } from './permissions.svelte';
 /** Rows the scoped mode fetches per doctype. */
 export const SCOPED_SEARCH_LIMIT = 25;
 
-/** Segments of the canonical colon-form document URN: `urn:facet:…`. */
-const URN_SEGMENTS = 5;
+/** The `urn:facet:` prefix every document URN carries. */
+const URN_PREFIX = 'urn:facet:';
 
 /** Backend identifier shapes (doc/backend/links.md → URN form). */
 const DOMAIN_RE = /^_?[a-z0-9][a-z0-9-]*$/;
 const DOCTYPE_RE = /^[A-Z][a-zA-Z0-9]*$/;
-const OPAQUE_RE = /^[A-Za-z0-9._-]+$/;
+const OPAQUE_RE = /^[A-Za-z0-9._@+-]+$/;
 
-/** A parsed colon-form document URN. */
+/** A parsed document URN. */
 export interface DocUrn {
 	domain: string;
 	doctype: string;
 	id: string;
 }
 
-/** Builds the canonical colon-form URN for a document. */
+/** Builds the canonical URN for a document: `urn:facet:{domain}.{Doctype}.{id}`. */
 export function docUrn(domain: string, doctype: string, id: string): string {
-	return `urn:facet:${domain}:${doctype}:${id}`;
+	return `${URN_PREFIX}${domain}.${doctype}.${id}`;
 }
 
 /**
- * Parses a colon-form document URN from a link href. Returns `null` for
- * anything else — artifact URNs (four segments), state-pinned URNs
- * (`…?state=…`, rendered as plain links), and other schemes. Malformed
- * segments never parse: a chip can only name a real document shape.
+ * Parses a document URN from a link href. Returns `null` for anything
+ * else — artifact URNs (`urn:facet:artifact:…`), state-pinned URNs
+ * (`…?state=…`, rendered as plain links), and other schemes. The path
+ * splits on the first two dots only: the id is everything after them,
+ * whole (a seed or named id may itself contain dots).
  */
 export function parseDocUrn(href: string | null | undefined): DocUrn | null {
-	if (!href || !href.startsWith('urn:facet:')) return null;
+	if (!href || !href.startsWith(URN_PREFIX)) return null;
 	if (href.includes('?')) return null;
-	const parts = href.split(':');
-	if (parts.length !== URN_SEGMENTS) return null;
-	const [, scheme, domain, doctype, id] = parts;
-	if (scheme !== 'facet' || domain === 'artifact') return null;
+	const path = href.slice(URN_PREFIX.length);
+	const first = path.indexOf('.');
+	if (first <= 0) return null;
+	const second = path.indexOf('.', first + 1);
+	if (second <= first + 1) return null;
+	const domain = path.slice(0, first);
+	const doctype = path.slice(first + 1, second);
+	const id = path.slice(second + 1);
 	if (!domain || !doctype || !id) return null;
 	if (!DOMAIN_RE.test(domain) || !DOCTYPE_RE.test(doctype) || !OPAQUE_RE.test(id)) return null;
 	return { domain, doctype, id };

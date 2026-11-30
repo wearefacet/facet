@@ -63,6 +63,16 @@ dist-tag and never becomes `latest`. The publish is staged: a maintainer
 approves the version in the npm console before it goes live. Each release
 opens a GitHub Release with generated notes.
 
+A package version is independent of the project version. A project release
+(for example `v0.2.3`) says nothing about `@facetapp/cli`; read the package's
+own `package.json` and the npm registry, not the `CHANGELOG.md` heading. A git
+tag is not proof of a release either — a tag whose staged publish was never
+approved leaves the version off npm. To confirm what is really published:
+
+```bash
+npm view @facetapp/cli version dist-tags
+```
+
 ## Release notes
 
 `CHANGELOG.md` at the repository root holds the notes for every release. It

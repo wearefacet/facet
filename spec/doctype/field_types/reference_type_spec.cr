@@ -103,14 +103,14 @@ module Facet
         it "accepts a facet URN matching the declared doctype" do
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
-          subject.validate(JSON::Any.new("urn:facet:hr:Employee:01ABC"), fd, "manager", errors)
+          subject.validate(JSON::Any.new("urn:facet:hr.Employee.01ABC"), fd, "manager", errors)
           errors.should be_empty
         end
 
         it "rejects a facet URN whose prefix does not match the declared doctype" do
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
-          subject.validate(JSON::Any.new("urn:facet:catalog:Product:1"), fd, "manager", errors)
+          subject.validate(JSON::Any.new("urn:facet:catalog.Product.1"), fd, "manager", errors)
           errors.any? { |e| e.code == "reference_doctype_mismatch" }.should be_true
         end
 
@@ -125,7 +125,7 @@ module Facet
         it "rejects a state-pinned facet URN" do
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
-          subject.validate(JSON::Any.new("urn:facet:hr:Employee:01ABC?state=01XYZ"), fd, "manager", errors)
+          subject.validate(JSON::Any.new("urn:facet:hr.Employee.01ABC?state=01XYZ"), fd, "manager", errors)
           errors.map(&.code).should eq(["invalid_reference_format"])
           errors.first.message.should contain("state-pinned")
         end
@@ -133,7 +133,7 @@ module Facet
         it "accepts a well-formed facet URN on a polymorphic reference" do
           errors = [] of Facet::ValidationError
           fd = FieldDefinition.new(type: ReferenceType.new)
-          subject.validate(JSON::Any.new("urn:facet:hr:Employee:01ABC"), fd, "target", errors)
+          subject.validate(JSON::Any.new("urn:facet:hr.Employee.01ABC"), fd, "target", errors)
           errors.should be_empty
         end
 
@@ -277,13 +277,13 @@ module Facet
 
         it "converts a facet URN to the dotted storage form" do
           fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
-          result = subject.normalize(JSON::Any.new("urn:facet:hr:Employee:01ABC"), fd)
+          result = subject.normalize(JSON::Any.new("urn:facet:hr.Employee.01ABC"), fd)
           result.raw.should eq("hr.Employee.01ABC")
         end
 
         it "converts a facet URN on a polymorphic reference" do
           fd = FieldDefinition.new(type: ReferenceType.new)
-          result = subject.normalize(JSON::Any.new("urn:facet:hr:Employee:01ABC"), fd)
+          result = subject.normalize(JSON::Any.new("urn:facet:hr.Employee.01ABC"), fd)
           result.raw.should eq("hr.Employee.01ABC")
         end
 
@@ -295,13 +295,13 @@ module Facet
 
         it "leaves a state-pinned facet URN unchanged for validation to report" do
           fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee")
-          result = subject.normalize(JSON::Any.new("urn:facet:hr:Employee:01ABC?state=01XYZ"), fd)
-          result.raw.should eq("urn:facet:hr:Employee:01ABC?state=01XYZ")
+          result = subject.normalize(JSON::Any.new("urn:facet:hr.Employee.01ABC?state=01XYZ"), fd)
+          result.raw.should eq("urn:facet:hr.Employee.01ABC?state=01XYZ")
         end
 
         it "converts facet URN elements in a collection" do
           fd = FieldDefinition.new(type: ReferenceType.new, doctype: "hr.Employee", collection: true)
-          result = subject.normalize(JSON.parse(%(["urn:facet:hr:Employee:01ABC"])), fd)
+          result = subject.normalize(JSON.parse(%(["urn:facet:hr.Employee.01ABC"])), fd)
           result.as_a.map(&.raw).should eq(["hr.Employee.01ABC"])
         end
       end

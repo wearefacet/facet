@@ -40,7 +40,9 @@ and falls back to the table.
   inputs (`CellEditor` shell + one editor per type).
 - `frontend/src/lib/grid/fieldTypes.ts` — the field-type capability sets both the surface
   and the editor read (see below).
-- `frontend/src/lib/grid/newRow.ts` — the draft new-row line's draft model (pure logic).
+- `frontend/src/lib/grid/newRow.ts` — the draft new-row line's draft model: the create
+  body, the defaults preview, the required gate over `newRowFields` (the schema with the
+  composition parent appended as required), and the clean/dirty split (pure logic).
 - `frontend/src/lib/grid/Grid.stories.svelte` — Storybook stories (component tests).
 - `frontend/src/lib/components/primitives/data/CollectionViewGridForm.svelte` — the view
   editor's grid form.
@@ -91,7 +93,9 @@ The system `parent_id` column of an owned-child doctype (`member_of` set) rides 
 mechanism as the timestamps: the row fold keeps `meta.parent_id`, `fieldFor` resolves a
 read-only reference def against the parent doctype, and the cell renders the standard
 clickable Capsule (label from the parent's `display_name`, click opens the parent). It never
-edits and never sorts — the header renders plain. See
+edits on an existing row and never sorts — the header renders plain. The grid appends the
+column itself when the view config omits it (a child's listing always shows its owner), and
+the ghost row edits it — the required parent picker the create needs (below). See
 [`list-view.md`](list-view.md) → The parent column for the full contract.
 
 ## Surface
@@ -178,7 +182,12 @@ toolbar pattern (search, filter chips). On top of that it adds:
   booleans are inert until the row exists). A commit stages into the draft, and the
   create fires as soon as the draft satisfies the required-no-default fields the
   columns expose (the client gate — the server re-checks everything on the POST, and
-  its defaults fill the rest). A blocked commit stays silent after one heads-up
+  its defaults fill the rest). On a child doctype (`member_of` set) the gate reads
+  `newRowFields` — the schema with the composition parent as a required reference — so
+  the draft holds until the parent cell is named, and the create routes through the
+  parent's nested route (`children(rel).create`), never the flat POST the backend
+  refuses with 422. A definition whose `children` entry no longer declares the relation
+  answers the create form's broken-link 422 before any server call. A blocked commit stays silent after one heads-up
   toast: the missing cells carry an italic "{field} required" hint, the design's
   "created once named". While the draft is unsaved — staged but blocked, a create in
   flight, or held by a refusal — the whole line takes the faint danger tint and the
@@ -297,17 +306,20 @@ operators, and `grid.sort` entries that exist and are sortable. The frontend
   cells paint no user-agent outline — the focused cell's ring is the one highlight. The
   UA outline would only paint while the window is focused, so it read as a stray
   highlight that vanished on screenshots.
-- The grid's floaters split in two. The inline panels — the floating editor frame and the
-  failure label — scroll with the grid and mount through the `placeFloater` action
-  (`grid/floatPlacement.ts`), which flips them before the first paint when the grid's
-  scroll box would cut them: upward when the room above holds the whole panel (`open-up`),
-  right-aligned when the box cuts its right (`open-right`). The pickers whose list must
-  never clip — the enum listbox and the reference picker's record menu (via its
-  `portalMenus` prop) — portal to the document body through the `portalFloater` action:
-  below the anchor when the panel fits, above when it fits, otherwise on the roomier side
-  with the height capped to the space; shifted into the viewport. The placement is one
-  shot — editors close on grid scroll and window resize, so nothing repositions while a
-  panel is open.
+- The grid's floaters split in two. The inline panels — the floating editor frame (the
+  `longtext` and the datetime-family editors) — scroll with the grid and mount through
+  the `placeFloater` action (`grid/floatPlacement.ts`), which flips them before the
+  first paint when the grid's scroll box would cut them: upward when the room above
+  holds the whole panel (`open-up`), right-aligned when the box cuts its right
+  (`open-right`). The panels whose list or label must never clip — the enum listbox,
+  the reference picker's record menu (via its `portalMenus` prop), and the cell's
+  failure label — portal to the document body through the `portalFloater` action:
+  below the anchor when the panel fits, above when it fits, otherwise on the roomier
+  side with the height capped to the space; shifted into the viewport. The record menu
+  spans its anchor's width (the field's in-flow width); the enum list and the failure
+  label keep their natural width. The placement
+  is one shot — editors close on grid scroll and window resize, so nothing
+  repositions while a panel is open.
 - The picker panels carry global DOM ids (`grid-enum-opt-*`, the picker's listbox ids);
   only one editor opens at a time, so the ids never collide.
 - The stories seed explicit column sets, not `defaultColumns` — the fixture loader sorts

@@ -191,7 +191,13 @@
 
 	// ── API key (backend apps) ─────────────────────────────────────────
 
-	const isConfidential = $derived(app.client_type === 'confidential');
+	// Follow the draft, not the loaded document: the client-type Select writes
+	// `draft.clientType`, while `app.client_type` only updates when the route
+	// load re-runs after a save. Reading the document here would hide the key
+	// controls until a reload — the section must appear the moment the
+	// operator flips the select. The backend gate is unchanged: issuance still
+	// refuses until `service_role_id` is set (the same tab owns it).
+	const isConfidential = $derived(draft.clientType === 'confidential');
 
 	// ── Service role (backend apps) ────────────────────────────────────
 
@@ -242,8 +248,8 @@
 	const appKey = useAppKeyStatus(() => appId);
 	let revealedKey = $state<string | null>(null);
 
-	// Initial status load — re-runs only if the app flips its client type;
-	// the locals it writes are not read inside, so it cannot loop.
+	// Initial status load — re-runs only when the client type flips; the
+	// locals it writes are not read inside, so it cannot loop.
 	$effect(() => {
 		if (isConfidential) void appKey.refresh();
 	});

@@ -2,6 +2,69 @@
 
 Notable changes to Facet. The project is pre-1.0: a release can contain breaking changes.
 
+## 0.2.4 — beta (2026-11-30)
+
+The 2026-11-24 QA sweep: sixteen confirmed findings closed, plus the follow-up fixes the review and a full end-to-end run against a real stack turned up.
+
+**Deployment notes**
+
+- No new migration file. No schema, default, or environment-variable change.
+- **Document-view templates are validated at every write door.** A template that names an unknown node type, an unknown `relation.source.rel`, or a duplicate relation column key is now refused (`422`) instead of stored with a warning. A stored template that already carries one of these must be repaired before it can be saved again. Templates authored before this release that the `/check` report did not flag are unaffected.
+- **The canonical URN is `urn:facet:<domain>.<Doctype>.<id>`.** The previous `urn:facet:<domain>:<Doctype>:<id>` form is no longer emitted. **Document content in the JSONB store does not change** — a reference field still holds `domain.Doctype.id` — so no data migration runs. The `links` column, however, is not recomputed by the upgrade: links and back-references written before this release keep the old colon form and no longer resolve. Re-link the affected documents after the upgrade (a save recomputes a document's links). Instances that do not depend on existing back-references need no action.
+
+### Configure
+
+- **The Configure shell is gated per section.** Each top-level section of `/Configure/*` has its own key — domains and doctypes `update core.DocType`, apps `update app.App`, access `update iam.Roles`, currencies `update core.Currency`, audit and platform `read *.*`. A role opens any section whose key it holds; the sidebar and the command palette render only those, and a typed URL under a section the role lacks answers `403`. Before, the whole shell required `update core.DocType`, so "let this person manage roles" also granted "change every doctype schema". A bare `/Configure` lands on the first available section. An access-steward role (role and account writes plus the `read core.DocType` / `read core.Domain` metadata reads, no schema write) is now a working recipe.
+
+### Documents
+
+- **The URN grammar is one dotted path.** `urn:facet:crm.Company.crm.Company.1` replaces `urn:facet:crm:Company:crm.Company.1`, so a document's canonical URN, the URN its reference values produce, and the URN a client derives from a listed id agree. `resolve_refs`, back-references, inline links, the comment mention scan, and the frontend reference parser all follow the same form. A seeded row whose stored id is itself qualified no longer becomes unresolvable.
+
+### Doctypes
+
+- **Publish relinks the child doctype a view relation names.** A `core.DocumentView` `relation` node carries the child doctype it lists in its own `doctype` property, and publish only rewrote `parent_doctype` — so a draft's view landed on the live domain still naming the draft (`_06h2….Member`). The edit form then resolved no child definition, showed `Schema unavailable` on every row, and refused the save. Publish, `Draft.create_from`, overwrite publish, and the portable import now rewrite that `doctype` to the target domain through one shared helper (`PublishGate.relink_document_view_template`), at any depth inside the template; cross-domain targets are untouched. A view published before this release can still carry a stale id — re-save it (or re-publish its domain) to repair the stored template.
+- **Import validates every bundled row.** The portable-domain import runs the write door's structural pass (defaults, normalization, required, unknown, server-owned, read-only, and type checks, enum membership) on each row, so an enum value outside the declared set, an undeclared field, or a missing required field no longer lands in a live domain. Reference existence stays unenforced on purpose: a domain may be imported in several parts, so a row may name a target that arrives in a later bundle. The import also hydrates the currency registry before validating, so bundled money values resolve their ticker.
+- **A same-version doctype edit is gated on what it changes.** The same-version guard fired on the presence of a `migrations` map in the incoming definition, so a `GET` → `PUT` round-trip that echoed the stored map was refused. It now fires only on a key the stored map lacks.
+- The unique-field precheck names the affected **row** count, not the number of duplicated values, renders a duplicated empty string as `⟨empty⟩`, and gets singular and plural right.
+
+### Document views
+
+- **A template must be valid to be stored.** Unknown node types, an unknown `relation.source.rel`, and duplicate relation column keys are errors at every authoring door (`POST …/document_view` and the flat `PATCH`), not warnings. A view's `kind` name may still be custom.
+- **A `capsule` bound to a reference renders the target's display name** instead of the raw stored id, matching what a `field` node shows. `input-list` on an array-of-reference is refused at authoring until a picker-based list editor exists — the string chip editor could not round-trip the value.
+- **A relation-table row opens its own document.** Every row is a click target; a filter-source row (no single reference field) opens the document it represents and reaches the default peek.
+- A `dict` and a scalar-item `array` entry keep their declared type, so `$value` renders typed (enum badge, money, reference capsule) instead of raw text.
+- **The fallback form renders a `file` field through the uploader** instead of a text box holding the artifact id.
+- **An enum value renders its declared label.** A list cell, a status chip, and an array item all read `values[].label` before falling back to the humanized key, so the same value reads the same everywhere.
+
+### HTTP API
+
+- **`POST …/export` refuses a request body.** The flat export route reads its filters from the query string; a non-empty body now answers `422` naming `…/export_view`, which takes a JSON payload (columns, sort, filters). Before, a body was silently dropped and the export ran unfiltered with `200`.
+
+### Assistant
+
+- The conversation rename door answers again. `PATCH /Api/assistant/conversations/:id {"title": "…"}` failed with a parameter-type error; the bind is now cast to text, the same fix the automatic first-turn title already carried.
+- The domain-builder agent's view tools name their required arguments (the template for a document view, the surface for a collection view, the exact qualified doctype id), so `preview_view` and `create_document_view` stop failing on a missing conditional argument.
+
+### CLI
+
+- **`connect` works on a `dev:install` stack.** The generated `facet.config.json` carries only targets; `app` and `outDir` are now optional at load and required only by `deploy`, `releases`, and `rollback`. `connect`, `host`, `apikey`, and `whoami` read the target alone.
+
+### Fixed
+
+- **The Configure shell no longer crashes on a role that holds both currencies and audit.** The sidebar keyed its sections on the heading, and those two share the SYSTEM heading (`each_key_duplicate`, blank page). It keys on the section id.
+- The app detail Settings tab reveals its API-key controls as soon as the client type is switched to confidential, instead of after a reload.
+- The domain selector carries an accessible name in the collapsed sidebar rail.
+- The domain-selector label no longer leaves a `button-name` accessibility violation on the dashboard.
+- **The grid creates a child through the parent.** A `member_of` doctype's ghost row appends the parent column when the view config omits it, holds the draft until the parent is named (the same required gate the create form applies), and sends the create through the parent's nested route — the flat POST the backend refuses with `422`. A definition whose `children` entry no longer declares the relation answers the create form's broken-link message before any server call. Existing rows keep the parent column read-only.
+- **The grid's reference picker opens its record menu outside the grid.** The menu's portal flip scheduled the placement before the showing flag settled, and the guard read the stale value, so the menu never left the cell and a short grid's scroll box cut it to nothing. The flip now assigns the flag first, the portalled menu spans its field's width, and the cell's failure label joins the portalled panels.
+
+### Documentation
+
+- The OAuth rate limiter is documented as a **fixed** 5-minute window, which is what it is.
+- `mcp.md` scopes the bare-`role` `400 invalid_request` to the MCP branch; the app-delegation branch refuses with `access_denied`.
+- `mutation.md` names the `session` → `facet` label the audit UI renders.
+- `doc/packages/release.md` documents the npm version-bump workflow: the per-package `package.json` is the only place a package version lives, a tag is not proof of a release, and the project version moves independently.
+
 ## 0.2.3 — beta (2026-11-29)
 
 The new documentation site, a performance pass on the paths the 2026-11-27 load review flagged, a new grid listing surface, and a developer-focused CLI. The grid creates rows inline and resizes its columns, filter bounds accept relative dates, and the domain-builder assistant no longer edits core doctypes without an explicit opt-in.
@@ -41,8 +104,9 @@ The new documentation site, a performance pass on the paths the 2026-11-27 load 
 - **`setup-dev`** scaffolds, starts, and seeds a local dev instance from the GHCR images — no repository clone. It writes `compose.yml`, `config.dev.yml`, `.env` (mode 600), `Caddyfile.prod`, `facet.config.json`, and a `.gitignore`, then fetches the user's API key.
 - **`connect`** signs in over OAuth and can issue a user-owned API key pinned to the active role, stored per folder (mode 600, gitignored). **`apikey`** prints the stored token for shell substitution. **`host`** prints the resolved instance URL with no trailing slash, so a request URL stays in one piece next to `$(facet-cli apikey)`.
 - A new image-only compose stack (`docker/compose.ghcr.yml` + `docker/.env.ghcr.example`) pulls the published GHCR images and never builds. A `v*` release attaches `compose.yml`, `Caddyfile.prod`, and `.env.example` to the GitHub release, so an install needs no clone.
+- **The API-key step works on the dev config.** `facet.config.json` accepts a config with no `app`/`outDir` — those are deploy-only, and `deploy`, `releases`, and `rollback` enforce them. `dev:install` writes a targets-only config, so `connect`, `host`, `apikey`, and `whoami` no longer fail with `has no "app" value`.
 
-This CLI release is **0.1.0**. `packages/cli/package.json` keeps `0.1.0`, so tag `cli-v0.1.0` and approve the staged package in the npm console.
+This CLI work ships in `@facetapp/cli@0.3.0` (tag `cli-v0.3.0`). The targets-only config fix follows in `0.3.1` (tag `cli-v0.3.1`).
 
 ### Performance
 

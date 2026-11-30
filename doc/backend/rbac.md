@@ -325,6 +325,32 @@ Rules and edges:
 
 The frontend consumes this unchanged: `DoctypeRegistry` lists `core.DocType` and `buildNavModel` lists `core.Domain` — both now resolve for scoped roles, so granted doctypes render their pages and appear in the nav.
 
+### Configure sections
+
+The `/Configure/*` shell is gated per section. Each top-level section has one key, and a role opens any section whose key it holds. The table lives in `frontend/src/lib/configure/sections.ts`; the shell load, the sidebar, the command palette, and the per-section route guards all read it.
+
+| Section | Key | Surfaces |
+|---|---|---|
+| `domains` | `update core.DocType` | Domains, doctypes, views, grants, builder drafts |
+| `apps` | `update app.App` | App registration, credentials, deployments |
+| `access` | `update iam.Roles` | Roles, assignments, accounts |
+| `currencies` | `update core.Currency` | The currency catalogue |
+| `audit` | `read *.*` | The global audit log (the backend's global mode requires wildcard read, see `src/audit/list.cr`) |
+| `platform` | `read *.*` | System settings, indexes, maintenance, artifacts (each item may add its own key) |
+
+The shell redirects to `/` only when the role holds **no** section. A typed URL under a section the role lacks answers `403` (the section's own `+layout.ts` guard). Before F04-01 the shell required `update core.DocType` for every page, so "let this person manage roles" also granted "change every doctype schema".
+
+**Access steward recipe.** A role that manages access but no schema holds:
+
+| Line | Why |
+|---|---|
+| `create` / `update` / `delete` / `read` on `iam.Roles` | Edit roles and their grants |
+| `read` / `update` on `iam.Account` | Assign roles to accounts |
+| `read core.DocType` | The role editor renders the doctype registry (metadata read, no schema write) |
+| `read core.Domain` | The role editor filters the registry to published domains |
+
+The two metadata reads expose definition content to the steward — the same exposure every wildcard-`read` role already has (see the metadata gate above). They grant no write on `core.DocType`, so the steward cannot change a schema.
+
 ### Named-action conventions
 
 The grammar admits arbitrary named actions alongside the four reserved ones (`read`, `create`, `update`, `delete`). Two subsystem-level conventions are codified as named actions the doctype author opts into by declaring them in the doctype's `actions` map (or, for IAM, by referencing them in route gates). Both reuse the existing permission line shape — no grammar extension was added for them.

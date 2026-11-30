@@ -532,6 +532,12 @@ module Facet
       # by `kind`; a draft view whose template differs from the live one
       # updates the live row in place; a draft-only kind is created; a
       # live-only kind is deleted. CollectionView rows are never touched.
+      #
+      # Each draft template's `relation.doctype` values are relinked from
+      # `{draft_domain}.…` to `{target_name}.…` before the comparison, so
+      # the live rows name the child doctypes under the target domain (the
+      # same rewrite `Domain::Copy` applies on the fresh-publish and draft
+      # paths).
       private def self.reconcile_document_views(
         db : DB::Connection,
         draft_domain : String,
@@ -546,6 +552,7 @@ module Facet
           kind = draft_view["kind"]?.try(&.as_s?) || next
           template = draft_view["template"]?
           template = nil if template.try(&.raw).nil?
+          template = PublishGate.relink_document_view_template(template, draft_domain, target_name) if template
           ViewReconciler::Desired.new(
             kind,
             template || JSON::Any.new(nil),

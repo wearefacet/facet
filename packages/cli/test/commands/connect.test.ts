@@ -120,6 +120,19 @@ describe('connect', () => {
 		expect(logs.join('\n')).toContain('Left no API key');
 	});
 
+	it('connects against a targets-only config, as a dev stack writes it', async () => {
+		writeFileSync(
+			configPath(root),
+			JSON.stringify({ targets: { dev: { url: INSTANCE } }, defaultTarget: 'dev' })
+		);
+
+		await runConnect(root, undefined, { login, apiFactory, promptFn: async () => 'y' });
+
+		expect(login).toHaveBeenCalledWith({ instanceUrl: INSTANCE });
+		expect(createApiKey).toHaveBeenCalledWith(API_KEY_NAME, SESSION.role);
+		expect(readStoredKey(root, INSTANCE)?.key).toBe(CREATED.key);
+	});
+
 	it('asks for the Facet URL when there is no config', async () => {
 		rmSync(configPath(root));
 

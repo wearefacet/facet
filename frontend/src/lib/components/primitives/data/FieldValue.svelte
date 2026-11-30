@@ -155,6 +155,18 @@
 	}
 
 	/**
+	 * Label for an enum field value. The declared `values[].label` wins; the
+	 * humanized key is only the fallback for a key with no declared label.
+	 * Mirrors `DvtHeader`'s status chip so every typed renderer of one value
+	 * shows the same text.
+	 */
+	function enumLabelFor(f: FieldDef | null | undefined, v: unknown): string {
+		const key = String(v ?? '');
+		const entry = f?.values?.find((e) => e.key === key);
+		return entry?.label ?? humanize(key);
+	}
+
+	/**
 	 * Label for one array-item chip. An enum item shows its declared label,
 	 * the same text the scalar `enum` kind renders. An object item
 	 * stringifies — a chip never prints `[object Object]`.
@@ -164,8 +176,7 @@
 		const text = String(item);
 		const itemDef = fieldDef?.items;
 		if (itemDef?.type === 'enum' && itemDef.values) {
-			const entry = itemDef.values.find((e) => e.key === text);
-			return entry?.label ?? humanize(text);
+			return enumLabelFor(itemDef, text);
 		}
 		return text;
 	}
@@ -266,9 +277,9 @@
 	{#if enumCell}
 		{@render enumCell(value)}
 	{:else if enumTint}
-		<Badge label={humanize(String(value))} tint={enumTint} />
+		<Badge label={enumLabelFor(fieldDef, value)} tint={enumTint} />
 	{:else}
-		<Badge label={humanize(String(value))} />
+		<Badge label={enumLabelFor(fieldDef, value)} />
 	{/if}
 {:else if kind === 'boolean'}
 	{#if booleanCell}

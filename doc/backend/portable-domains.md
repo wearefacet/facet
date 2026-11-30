@@ -165,7 +165,7 @@ All three modules are top-level singletons whose entry points return `Result | F
 
 | Method | Returns | Notes |
 |---|---|---|
-| `Import.call(db, bundle, *, merge = false, into = nil)` | `Import::Result \| Facet::ServiceError` | Applies the bundle to the database. The whole import runs in **one outer transaction** — any rejection rolls back every mutation produced so far. The import runs the same authoring validation the document pipeline runs on `iam.Roles`, `core.DomainGrant`, `app.App`, and `core.Domain` rows (B-277), the same battery on every bundled doctype definition (B-302 — see Authoring gate on bundled definitions), and the hard replication invariants — a row that fails one of them rejects the whole import with a `422` that names the doctype and the row. |
+| `Import.call(db, bundle, *, merge = false, into = nil)` | `Import::Result \| Facet::ServiceError` | Applies the bundle to the database. The whole import runs in **one outer transaction** — any rejection rolls back every mutation produced so far. The import runs the write door's structural validation on every bundled document row (F09-01 — defaults, normalization, required/unknown/type checks), the same authoring validation the document pipeline runs on `iam.Roles`, `core.DomainGrant`, `app.App`, and `core.Domain` rows (B-277), the same battery on every bundled doctype definition (B-302 — see Authoring gate on bundled definitions), and the hard replication invariants — a row that fails one of them rejects the whole import with a `422` that names the doctype and the row. |
 
 `Import::Result` carries the resolved `domain` name, a `created` flag (true on fresh import, false on merge), and per-type created / updated / unchanged / deleted counters (plus `documents_created` when the bundle carried documents).
 
@@ -215,9 +215,13 @@ The HTTP surface produces and accepts zip; the import route also accepts tarball
 
 `Import.call` wraps every mutation in **one outer transaction** (`Database.with_transaction(db, ignore_if_set: true)`). Any `ImportError` raised inside aborts the transaction; no partial state remains. The caller receives a `ServiceError` (422 or 409) with the rejection reason.
 
+### Schema validation on bundled documents
+
+A bundled document lands through `Mutation::Client.create`, so the import runs the write door's structural pass itself (F09-01): `Document::ApplyDefaults`, `Document::Normalize`, then `Document::Validation` — required fields, unknown and server-owned keys, and every field type check (enum membership included). The reference-existence check is skipped: a domain may be imported in several parts, so a row may name a target that lands in a later bundle (see Cross-domain references). A row that fails the structural pass aborts the import with a `422` naming the row and the bundle file; nothing lands.
+
 ### Unique constraints on bundled documents
 
-A bundled document lands through `Mutation::Client.create` — the full `Document::Create` validation does not run — but the `unique: true` field constraints do: every document row the import creates is checked with `Document::UniqueConstraint` against the target's live rows (and earlier rows of the same batch) inside the import transaction. A violation aborts the import with a `422` naming the bundle file (`documents/<qualified>/<doc_id>.yml`) and the field; no colliding row lands. A non-colliding merge still succeeds.
+Every document row the import creates is also checked with `Document::UniqueConstraint` against the target's live rows (and earlier rows of the same batch) inside the import transaction. A violation aborts the import with a `422` naming the bundle file (`documents/<qualified>/<doc_id>.yml`) and the field; no colliding row lands. A non-colliding merge still succeeds.
 
 ### Authoring gate on bundled definitions
 
@@ -227,7 +231,7 @@ An empty `script` is "no script": the direct `ScriptValidator` pass only runs wh
 
 ### Secret-leaf gate on bundled documents
 
-A bundled document row bypasses the document pipeline, so the secret gate the write door runs never saw it. The import now runs the same gate on every bundled row (B-370): `SecretType#validate` for the leaf shape (a plaintext string or a malformed marker answers `422` naming the field), then `Secrets::Adoption.call` for handle/marker semantics. A bundle carries no secret material: a stage handle has no staging row on the importing instance, and a shape-valid marker with no matching slot row is a forged state — both refuse with `422`, and the transaction rolls back, so no mutation row persists. The payload is never redacted or rewritten (`mutations` is the replay source). A bundle whose `secret` leaves are absent or `null` imports unchanged. To move a domain that carries set secrets, export it with `--omit-secrets`: every marker becomes `null`, so the bundle imports and the fields land unset (the secret state is lost).
+A bundled document row bypasses the document pipeline, so the secret gate the write door runs never saw it — the schema gate's `Document::Validation` pass runs `SecretType#validate` first, and the import also runs the full secret gate on every bundled row (B-370): `SecretType#validate` for the leaf shape (a plaintext string or a malformed marker answers `422` naming the field), then `Secrets::Adoption.call` for handle/marker semantics. A bundle carries no secret material: a stage handle has no staging row on the importing instance, and a shape-valid marker with no matching slot row is a forged state — both refuse with `422`, and the transaction rolls back, so no mutation row persists. The payload is never redacted or rewritten (`mutations` is the replay source). A bundle whose `secret` leaves are absent or `null` imports unchanged. To move a domain that carries set secrets, export it with `--omit-secrets`: every marker becomes `null`, so the bundle imports and the fields land unset (the secret state is lost).
 
 ### Replication invariant gate
 
@@ -252,7 +256,7 @@ Every unreadable entry aborts the read with an `Archive::Error` naming the path 
 
 ### `--into` rename
 
-`--into targetname` remaps the bundle's `source_domain` to `targetname` before applying. Every qualified doctype id (`{source}.{doctype}` → `{target}.{doctype}`), every doctype `content.domain`, every same-domain reference target declared inside doctype definitions (`fields[*].doctype`, including `items` / `properties` / dictionary `values` sub-schemas — the same relink publish uses, see [`draft-domains.md`](draft-domains.md) → Reference-target relink), every `core.DocumentView` `parent_doctype`, every child `meta.parent_id`, every document id, every reference token inside document content, and every document `meta.parent_id` is rewritten to the target identity. The bundle's `core.Domain` content has its `id` and `draft` fields rewritten too.
+`--into targetname` remaps the bundle's `source_domain` to `targetname` before applying. Every qualified doctype id (`{source}.{doctype}` → `{target}.{doctype}`), every doctype `content.domain`, every same-domain reference target declared inside doctype definitions (`fields[*].doctype`, including `items` / `properties` / dictionary `values` sub-schemas — the same relink publish uses, see [`draft-domains.md`](draft-domains.md) → Reference-target relink), every `core.DocumentView` `parent_doctype` and the `doctype` each relation node names in its `template` (the same view-template relink), every child `meta.parent_id`, every document id, every reference token inside document content, and every document `meta.parent_id` is rewritten to the target identity. The bundle's `core.Domain` content has its `id` and `draft` fields rewritten too.
 
 When multiple bundles are imported in one batch, `--into` accepts a comma-separated list aligned with the positionals (`a.facet-domain,b.facet-domain --into x,y`); each value renames its own bundle. A single `--into` value combined with multiple paths is rejected. `--into` is orthogonal to `--merge` — a bundle can be cloned into a fresh target under a new name, or merged onto an existing target under a new name.
 
@@ -345,6 +349,8 @@ Document creation on import is idempotent: a row whose `(domain, doc_type, id)` 
 ## Cross-domain references
 
 **Cross-domain reference integrity is never enforced.** A bundled doctype's `references` array may target a doctype that does not exist on the importing instance (e.g. an `iam` reference on a freshly-cloned `crm` bundle before `iam` itself is imported). This is by design — Facet documents may reference objects that do not exist; the resolver surfaces them as unresolved links at read time. The import does not validate `references` targets and does not block a bundle that references a missing doctype.
+
+A **document row** is checked for schema shape but not for reference existence, for the same reason: a domain may be imported in several parts, so a row may name a target that lands in a later bundle. `Import` runs the write door's structural pass on every row — defaults, normalization, and `Document::Validation` (required, unknown, server-owned and type checks, enum membership included) — and skips `Document::ReferenceCheck`. A row with an enum value outside the declared set, an undeclared field, or a missing required field is refused with `422` naming the row; a dangling reference lands and resolves as an unresolved link, exactly like any other forward reference.
 
 ---
 

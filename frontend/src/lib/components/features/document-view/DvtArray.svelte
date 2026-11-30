@@ -87,15 +87,19 @@
 
 	// Children of object items resolve bare sub-field keys, so they need the
 	// item schema's definitions: narrow the def to the array item's declared
-	// `properties` (same narrowing as `DvtObject`). Scalar items keep the
-	// root def — their children bind `$value`, not a defined field.
+	// `properties` (same narrowing as `DvtObject`). A scalar item's children
+	// bind `$value`, which carries the item's own declared type — so the def
+	// narrows to a synthetic `value` entry and a child `field` node on
+	// `$value` dispatches to the typed renderer instead of raw text.
 	const itemDef = $derived.by(() => {
 		if (!def) return undefined;
 		const fd = fieldDefFor(def, template.field);
 		if (!fd || fd.type !== 'array') return def;
 		const props = fd.items?.properties;
-		if (!props || props.length === 0) return def;
-		return { ...def, fields: props };
+		if (props && props.length > 0) return { ...def, fields: props };
+		const item = fd.items;
+		if (!item) return def;
+		return { ...def, fields: [{ ...item, key: 'value' }] };
 	});
 
 	/** Remove an item from the form array by index. */
