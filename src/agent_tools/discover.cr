@@ -29,7 +29,7 @@ module Facet
         [
           Registry::Entry.new(
             name: "list_domains",
-            description: "List the live domains (bounded contexts) available in Facet. Draft domains are excluded.",
+            description: "List the live domains (bounded contexts) available in Facet. Draft domains are excluded. Takes no arguments — call it with an empty object.",
             input_schema: JSON.parse(%({"type": "object", "properties": {}, "required": []})),
             requires: :read,
             handler: ->(ctx : Registry::Context, _args : JSON::Any) { list_domains(ctx) },
@@ -61,7 +61,7 @@ module Facet
           ),
           Registry::Entry.new(
             name: "whoami",
-            description: "Read your own identity and access: the account you act as, the mounted role, its permission manifest (doctype -> actions and scope aliases), and the role's visible tags. Fields whose 'view' tags fall outside visible_tags are omitted from ALL results — a field you do not see is access-controlled, not missing data. Read this before probing permissions by trial and error.",
+            description: "Takes no arguments — call it with an empty object. Read your own identity and access: the account you act as, the mounted role, its permission manifest (doctype -> actions and scope aliases), and the role's visible tags. Fields whose 'view' tags fall outside visible_tags are omitted from ALL results — a field you do not see is access-controlled, not missing data. Read this before probing permissions by trial and error.",
             input_schema: JSON.parse(%({"type": "object", "properties": {}, "required": []})),
             requires: :none,
             handler: ->(ctx : Registry::Context, _args : JSON::Any) { whoami(ctx) },
