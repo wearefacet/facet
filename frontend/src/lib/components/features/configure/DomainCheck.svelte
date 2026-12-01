@@ -16,13 +16,28 @@
 		/** Error string surfaced on a failed fetch. */
 		error = undefined,
 		/** Called when the user clicks "Refresh". */
-		onrefresh = () => {}
+		onrefresh = () => {},
+		/** Human label for the domain, substituted for the raw id in
+		 *  domain-level messages (the backend names the domain by id). */
+		domainLabel = undefined
 	}: {
 		check?: DomainCheckResult | undefined;
 		loading?: boolean;
 		error?: string | undefined;
 		onrefresh?: () => void;
+		domainLabel?: string | undefined;
 	} = $props();
+
+	/**
+	 * Swap the raw domain id for its human label in a domain-level message.
+	 * The backend emits `Domain '<id>' …` for `:no_doctypes`; when the caller
+	 * knows the label, the id must not leak into the UI. A no-op when the
+	 * label is absent or equal to the id.
+	 */
+	function humanizeDomainMessage(message: string): string {
+		if (!check || !domainLabel || domainLabel === check.domain) return message;
+		return message.replaceAll(check.domain, domainLabel);
+	}
 
 	const totalIssues = $derived(check?.issue_count ?? 0);
 	const hasDoctypes = $derived((check?.doctypes.length ?? 0) > 0);
@@ -61,7 +76,7 @@
 					{#each check.domain_issues as issue, i (`dom-${i}`)}
 						<li class="issue">
 							<span class="cat mono" data-cat={issue.category}>{issue.category}</span>
-							<span class="msg">{issue.message}</span>
+							<span class="msg">{humanizeDomainMessage(issue.message)}</span>
 						</li>
 					{/each}
 				</ul>

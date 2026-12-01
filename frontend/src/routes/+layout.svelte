@@ -113,6 +113,14 @@
 	const isConfigureRoute = $derived(page.url.pathname.startsWith('/Configure'));
 	// OAuth consent renders bare — no AppShell, no sidebar/topbar.
 	const isConsentRoute = $derived(page.url.pathname.startsWith('/OAuthConsent'));
+	// Auth routes (Login, ResetPassword, ChangePassword) never carry the tour:
+	// a logged-in admin who lands here must not have the modal cover the form
+	// (UIX-02). Prefix match keeps the rule off the other routes.
+	const isAuthRoute = $derived(
+		['/Login', '/ResetPassword', '/ChangePassword'].some(
+			(p) => page.url.pathname === p || page.url.pathname.startsWith(`${p}/`)
+		)
+	);
 	const draftDomain = $derived(page.params.draftDomain ?? getPreviewSession()?.draftId ?? '');
 
 	// Sync activeDomainId from the URL so the sidebar highlights the domain
@@ -840,7 +848,7 @@
 	<!-- Notification panel host — one mount for both shells that render the
 	Topbar bell (live and Configure). Consent renders bare and Builder has
 	no bell, so the panel can open only where the bell exists. -->
-	{#if data.authenticated && !isConsentRoute && hasRole}
+	{#if data.authenticated && !isConsentRoute && !isAuthRoute && hasRole}
 		<NotificationPanelHost
 			onnavigate={handleOpenNotification}
 			ondownload={handleNotificationDownload}

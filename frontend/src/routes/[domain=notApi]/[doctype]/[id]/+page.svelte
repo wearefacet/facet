@@ -21,6 +21,7 @@
 	import BacklinksPanel from '$lib/components/features/document-view/BacklinksPanel.svelte';
 	import SidecarPanel from '$lib/components/features/document-view/SidecarPanel.svelte';
 	import { can } from '$lib/permissions.svelte';
+	import { confirm } from '$lib/confirm.svelte';
 	import { toast } from '$lib/toast.svelte.js';
 	import { recordRecentDocument } from '$lib/recentDocuments.svelte';
 	import { isTypingTarget, registerRouteShortcuts } from '$lib/shortcuts.svelte';
@@ -249,13 +250,20 @@
 		}
 		// Destructive action: confirm before issuing the delete. Keeps the route
 		// explicit (no risky silent path) and matches the redesign brief: Delete
-		// is demoted into the Actions menu with a confirm gate.
+		// is demoted into the Actions menu with a confirm gate. The app dialog
+		// (not a native `confirm()`) keeps the surface consistent, and the copy
+		// states the truth: delete is a soft delete, restorable until retention
+		// prunes it (UIX-04).
 		const name = doc.meta.display_name ?? doc.meta.id;
-		const confirmed = window.confirm(
-			backrefCount > 0
-				? m.doc_delete_confirm_referenced({ name, count: backrefCount })
-				: m.doc_delete_confirm({ name })
-		);
+		const confirmed = await confirm({
+			title: m.doc_delete_confirm_title({ name }),
+			message:
+				backrefCount > 0
+					? m.doc_delete_confirm_referenced({ count: backrefCount })
+					: m.doc_delete_confirm(),
+			confirmLabel: m.common_delete(),
+			variant: 'danger'
+		});
 		if (!confirmed) return;
 		try {
 			await data.driver.domain(def.domain).doctype(def.doctype).doc(doc.meta.id).delete();

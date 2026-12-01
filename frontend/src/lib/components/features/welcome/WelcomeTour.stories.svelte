@@ -398,7 +398,7 @@
 </Story>
 
 <Story
-	name="EarlyEscapeIsSessionOnly"
+	name="EarlyEscapePersistsDismissal"
 	args={{ ...adminArgs }}
 	play={async () => {
 		resetSpies();
@@ -409,10 +409,12 @@
 		expect(body.getByText('A governance layer')).toBeVisible();
 		await expect(document.querySelector('.welcome-overlay')).toHaveAttribute('aria-hidden', 'true');
 
-		// Esc on an earlier step closes for the session only — no write.
+		// Esc on an earlier step closes and persists the dismissal: the flag is
+		// written off so the popup does not re-open at the next navigation
+		// (UIX-02). No CTA navigates.
 		await userEvent.keyboard('{Escape}');
 		await waitFor(() => expect(body.queryByText('A governance layer')).toBeNull());
-		await expect(saveCalls).toEqual([]);
+		await waitFor(() => expect(saveCalls).toEqual([false]));
 		await expect(navigations).toEqual([]);
 	}}
 >
@@ -429,17 +431,18 @@
 </Story>
 
 <Story
-	name="CloseButtonIsSessionOnly"
+	name="CloseButtonPersistsDismissal"
 	args={{ ...adminArgs }}
 	play={async () => {
 		resetSpies();
 		const body = within(document.body);
 		await waitFor(() => expect(body.getByText('A governance layer')).toBeVisible());
 
-		// The close button on an earlier step is session-only: no flag write.
+		// The close button on an earlier step persists the dismissal: the flag
+		// is written off (UIX-02). No CTA navigates.
 		await userEvent.click(body.getByRole('button', { name: 'Close' }));
 		await waitFor(() => expect(body.queryByText('A governance layer')).toBeNull());
-		await expect(saveCalls).toEqual([]);
+		await waitFor(() => expect(saveCalls).toEqual([false]));
 		await expect(navigations).toEqual([]);
 	}}
 >
@@ -508,8 +511,9 @@
 		await userEvent.click(body.getByRole('button', { name: 'Page button' }));
 		await waitFor(() => expect(body.queryByText('A governance layer')).toBeNull());
 		await expect(outsideClicks).toBe(1);
-		// An early-step close is session-only: no flag write, no navigation.
-		await expect(saveCalls).toEqual([]);
+		// An outside click persists the dismissal too: the flag is written off
+		// (UIX-02), and no CTA navigates.
+		await waitFor(() => expect(saveCalls).toEqual([false]));
 		await expect(navigations).toEqual([]);
 	}}
 >
@@ -611,12 +615,13 @@
 			await waitFor(() => expect(document.querySelectorAll('.welcome-overlay').length).toBe(1));
 			await expect(body.getByText('A governance layer')).toBeVisible();
 
-			// The rebuilt dialog is interactive; Esc then closes it for the session.
+			// The rebuilt dialog is interactive; Esc then closes it and persists
+			// the dismissal (the flag writes `false`, UIX-02).
 			await userEvent.click(body.getByRole('button', { name: 'Next' }));
 			await userEvent.keyboard('{Escape}');
 			await waitFor(() => expect(document.querySelector('.welcome-overlay')).toBeNull());
 			await waitFor(() => expect(document.body.style.pointerEvents).not.toBe('none'));
-			await expect(saveCalls).toEqual([]);
+			await waitFor(() => expect(saveCalls).toEqual([false]));
 		} finally {
 			page.route = { id: null };
 		}

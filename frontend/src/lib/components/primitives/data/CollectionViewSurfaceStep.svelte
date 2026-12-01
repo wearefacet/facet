@@ -7,7 +7,7 @@
 
 	/**
 	 * Step 1 of the create flow — the four-surface picker. Every surface is
-	 * selectable (`table`, `calendar`, `kanban`, `grid`; a doctype with no
+	 * selectable (`table`, `kanban`, `calendar`, `grid`; a doctype with no
 	 * date fields of its own still anchors a calendar on its `created_at` /
 	 * `updated_at` meta keys). The selection lives in the parent; this step
 	 * only reports it.
@@ -51,29 +51,6 @@
 	<button
 		type="button"
 		class="cve-surface"
-		class:cve-surface-on={value === 'calendar'}
-		aria-pressed={value === 'calendar'}
-		onclick={() => onselect('calendar')}
-	>
-		<span class="cve-surface-glyph" aria-hidden="true">
-			<svg
-				viewBox="0 0 24 24"
-				width="22"
-				height="22"
-				fill="none"
-				stroke="currentColor"
-				stroke-width="2"
-			>
-				<rect x="3" y="4" width="18" height="18" rx="2" />
-				<path d="M16 2v4M8 2v4M3 10h18" />
-			</svg>
-		</span>
-		<span class="cve-surface-name">{m.list_editor_surface_calendar()}</span>
-		<span class="cve-surface-desc">{m.list_editor_surface_calendar_desc()}</span>
-	</button>
-	<button
-		type="button"
-		class="cve-surface"
 		class:cve-surface-on={value === 'kanban'}
 		aria-pressed={value === 'kanban'}
 		onclick={() => onselect('kanban')}
@@ -94,6 +71,29 @@
 		</span>
 		<span class="cve-surface-name">{m.list_editor_surface_kanban()}</span>
 		<span class="cve-surface-desc">{m.list_editor_kanban_desc()}</span>
+	</button>
+	<button
+		type="button"
+		class="cve-surface"
+		class:cve-surface-on={value === 'calendar'}
+		aria-pressed={value === 'calendar'}
+		onclick={() => onselect('calendar')}
+	>
+		<span class="cve-surface-glyph" aria-hidden="true">
+			<svg
+				viewBox="0 0 24 24"
+				width="22"
+				height="22"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="2"
+			>
+				<rect x="3" y="4" width="18" height="18" rx="2" />
+				<path d="M16 2v4M8 2v4M3 10h18" />
+			</svg>
+		</span>
+		<span class="cve-surface-name">{m.list_editor_surface_calendar()}</span>
+		<span class="cve-surface-desc">{m.list_editor_surface_calendar_desc()}</span>
 	</button>
 	<button
 		type="button"

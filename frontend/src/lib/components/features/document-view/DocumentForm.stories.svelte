@@ -541,7 +541,9 @@ the wire. -->
 		// Add stages a draft row for the relation; the row renders the child
 		// doctype's form template once its view loads.
 		await userEvent.click(
-			canvas.getByRole('button', { name: m.doc_relation_add_aria({ label: 'Experiences' }) })
+			canvas.getByRole('button', {
+				name: m.doc_relation_add_aria({ label: 'Experiences' })
+			})
 		);
 		await waitFor(() => {
 			expect(canvasElement.querySelector('[data-row-id]')).not.toBeNull();

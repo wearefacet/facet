@@ -26,7 +26,7 @@
 	import DoctypeHeader from '$lib/components/primitives/content/DoctypeHeader.svelte';
 	import ReferencePicker from '$lib/components/primitives/forms/ReferencePicker.svelte';
 	import ReferenceListEditor from '$lib/components/primitives/forms/ReferenceListEditor.svelte';
-	import { buildFormCreate, buildFormPatch, coerceFormValue } from '$lib/doctype/formDiff.js';
+	import { buildFormCreate, buildFormPatch, coerceBag } from '$lib/doctype/formDiff.js';
 	import { ensureAbsoluteUrl, urlAdornment, urlFieldError } from '$lib/doctype/urlValue.js';
 	import { seedCreateValues, seedEditValues } from '$lib/doctype/formSeed.js';
 	import { groupFieldErrors } from '$lib/doctype/fieldErrors.js';
@@ -359,19 +359,25 @@
 	// guard, and the shared `beforeunload` handler (`unsavedEdits.ts`).
 	//
 	// `persisted` is the baseline the save diffs against. In edit mode it is
-	// the loaded content, and `handleSave` advances it after a successful
-	// write. In create mode it starts empty; `handleSave` re-seeds it from the
-	// created document (see `persistedIdentity`) — a create that lands on its
-	// show page hands a fresh form the document it just wrote, and a baseline
-	// left empty would mark that clean page dirty.
+	// the loaded content; in create mode it is the seeded bag with field
+	// defaults applied. Either way it is coerced through the same rules the
+	// diff applies, so an untouched form — defaults included — diffs empty and
+	// never fires the gate (UIX-01). `handleSave` advances it after a successful
+	// write.
 
 	/** The synthetic key the form stages editable-relation drafts under — never
 	 * a real content field, so the dirty diff drops it. */
 	const DRAFTS_KEY = '__relation_drafts__';
 
+	/** The synthetic key carrying the picked composition parent on create — a
+	 * routing concern, not content, so the dirty diff drops it too. */
+	const PARENT_KEY = '__parent';
+
 	// svelte-ignore state_referenced_locally — intentional snapshot: the baseline
 	// pairs with the `values` bag above (a form owns the document it loaded).
-	let persisted = $state<Record<string, unknown>>(doc?.data ?? {});
+	let persisted = $state<Record<string, unknown>>(
+		doc ? coerceBag(seedEditValues(def, doc.data), def) : coerceBag(seedCreateValues(def), def)
+	);
 
 	/** The `id:version` identity of the document `persisted` was seeded from. */
 	// svelte-ignore state_referenced_locally — intentional snapshot, paired with
@@ -388,18 +394,22 @@
 		const identity = `${doc.meta.id}:${doc.meta.version}`;
 		if (identity === persistedIdentity) return;
 		persistedIdentity = identity;
-		persisted = doc.data;
+		persisted = coerceBag(seedEditValues(def, doc.data), def);
 	});
 
-	/** The bag minus the synthetic relation-draft key, plus the picked parent. */
+	/** The bag minus the synthetic keys, plus the picked parent. */
 	const liveValues = $derived.by<Record<string, unknown>>(() => {
 		const bag: Record<string, unknown> = { ...values };
 		delete bag[DRAFTS_KEY];
-		if (isChildCreate) bag.__parent = parentValue;
+		if (isChildCreate) bag[PARENT_KEY] = parentValue;
 		return bag;
 	});
 
-	const dirty = $derived(Object.keys(buildFormPatch(liveValues, def, persisted)).length > 0);
+	const dirty = $derived.by(() => {
+		const bag: Record<string, unknown> = { ...liveValues };
+		delete bag[PARENT_KEY];
+		return Object.keys(buildFormPatch(bag, def, persisted)).length > 0;
+	});
 	const unsavedGate = () => dirty;
 
 	// Read-only hooks for the component tests (stories mount this component
@@ -655,13 +665,7 @@
 			// builder coerces (e.g. an explicit `null` against a seeded `''`) must
 			// not keep the form looking dirty.
 			if (saved) {
-				const stored: Record<string, unknown> = {};
-				for (const [key, value] of Object.entries(saved.data)) {
-					stored[key] = coerceFormValue(
-						value,
-						def.fields.find((f) => f.key === key)
-					);
-				}
+				const stored = coerceBag(saved.data, def);
 				createdDoc = { ...saved, data: stored };
 				persisted = stored;
 				persistedIdentity = `${saved.meta.id}:${saved.meta.version}`;

@@ -183,9 +183,9 @@
 		const body = within(document.body);
 
 		await clickWhenReady(body.getByRole('button', { name: 'Export' }));
-		await waitFor(() => expect(body.getByText('CSV — current view')).toBeVisible());
+		await waitFor(() => expect(body.getByText('Export current view as CSV')).toBeVisible());
 
-		await userEvent.click(body.getByText('CSV — current view'));
+		await userEvent.click(body.getByText('Export current view as CSV'));
 
 		await waitFor(() => expect(body.getByText('View export ready.')).toBeVisible());
 		const link = body.getByRole('link', { name: 'Download' });
@@ -227,7 +227,7 @@
 
 		await clickWhenReady(body.getByRole('button', { name: 'Export' }));
 		await waitFor(() => expect(body.getByText('Export as CSV')).toBeVisible());
-		await expect(body.queryByText('CSV — current view')).toBeNull();
+		await expect(body.queryByText('Export current view as CSV')).toBeNull();
 
 		// Close the menu before the story ends — an open Bits UI menu's
 		// unmount cleanup leaves `pointer-events: none` on body and trips the
@@ -252,7 +252,7 @@
 
 		await clickWhenReady(body.getByRole('button', { name: 'Export' }));
 		await waitFor(() => expect(body.getByText('Export as CSV')).toBeVisible());
-		await expect(body.queryByText('CSV — current view')).toBeNull();
+		await expect(body.queryByText('Export current view as CSV')).toBeNull();
 
 		await userEvent.keyboard('{Escape}');
 	}}

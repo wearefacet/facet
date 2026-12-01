@@ -23,11 +23,18 @@
 
 	const ariaLabel = $derived(label ?? field.title ?? field.key);
 
-	/** Focus the input once on mount, caret at the end. */
+	/** Focus the input once on mount. A type-to-edit open carries a `seed`
+	 *  (the typed char) — the caret sits at its end so the next chars append
+	 *  to the replacement. A plain open (double-click / Enter / F2) selects the
+	 *  whole value, so typing replaces it — the spreadsheet convention (UIX-10). */
 	function focusEnd(node: HTMLInputElement): void {
 		node.focus();
-		const n = node.value.length;
-		node.setSelectionRange(n, n);
+		if (seed !== null) {
+			const n = node.value.length;
+			node.setSelectionRange(n, n);
+		} else {
+			node.select();
+		}
 	}
 
 	function publish(): void {

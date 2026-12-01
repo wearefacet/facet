@@ -722,14 +722,14 @@
 		const status = (): string =>
 			section.querySelector('.dvt-relation-status')?.textContent?.trim() ?? '';
 		// Two seeded experience rows are visible.
-		await expect(status()).toBe('2');
+		await expect(status()).toBe('2 row(s)');
 		const addBtn = canvas.getByRole('button', { name: /Add Work Experience/ });
 		await userEvent.click(addBtn);
-		await waitFor(() => expect(status()).toBe('3'));
+		await waitFor(() => expect(status()).toBe('3 row(s)'));
 		// Removing the new draft drops it from both the body and the count.
 		const removeBtns = canvas.getAllByRole('button', { name: /Remove/ });
 		await userEvent.click(removeBtns[removeBtns.length - 1]);
-		await waitFor(() => expect(status()).toBe('2'));
+		await waitFor(() => expect(status()).toBe('2 row(s)'));
 	}}
 >
 	{#snippet template(args)}

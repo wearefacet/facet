@@ -4,6 +4,7 @@
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
 	import { Search, Bell, Sparkles } from '@lucide/svelte';
+	import { modKeyLabel } from '$lib/shortcuts.svelte';
 
 	export interface Crumb {
 		/** Display label. */
@@ -18,7 +19,7 @@
 	let {
 		crumbs = [],
 		searchPlaceholder = m.nav_search_placeholder(),
-		searchKbds = '⌘K',
+		searchKbds = undefined as string | undefined,
 		showSearch = true,
 		onsearch = () => {},
 		assistantLabel = m.assistant_title(),
@@ -32,7 +33,8 @@
 	}: {
 		crumbs?: Crumb[];
 		searchPlaceholder?: string;
-		/** Key hint shown in the search trigger. */
+		/** Key hint shown in the search trigger. Defaults to the platform mod key
+		 * (`⌘K` on macOS, `Ctrl K` elsewhere) — UIX-03. */
 		searchKbds?: string;
 		/** Whether the search trigger renders at all. The trigger must not
 		 * render without a working `onsearch` — a shell with no search target
@@ -63,6 +65,9 @@
 	} = $props();
 
 	const hasNotifications = $derived(notificationsCount > 0);
+	// Platform mod-key hint — `⌘K` on macOS, `Ctrl K` elsewhere (UIX-03). The
+	// explicit prop wins; otherwise resolve from the platform once.
+	const searchKbdsLabel = $derived(searchKbds ?? `${modKeyLabel()}K`);
 </script>
 
 <header class="top">
@@ -85,7 +90,7 @@
 			<button class="search" onclick={onsearch} type="button">
 				<Search size={15} stroke-width={2} />
 				<span class="search-text">{searchPlaceholder}</span>
-				<kbd>{searchKbds}</kbd>
+				<kbd>{searchKbdsLabel}</kbd>
 			</button>
 		{/if}
 

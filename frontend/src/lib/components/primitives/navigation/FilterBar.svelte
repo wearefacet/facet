@@ -564,6 +564,7 @@
 				<div class="chip-op" style="--fit-ch: {fitCh(operatorText(af), 4, CHIP_OP_MAX_CH)}">
 					<Select
 						placeholder="—"
+						ariaLabel={m.list_filter_operator_aria({ field: chipLabel(af) })}
 						options={operatorOptions(af.field)}
 						value={af.op}
 						onValueChange={(v) => changeOperator(af, v as FilterOperator)}
@@ -589,6 +590,10 @@
 					>
 						<Select
 							placeholder="—"
+							ariaLabel={m.list_filter_value_aria({
+								field: chipLabel(af),
+								op: operatorLabel(af.op, af.field)
+							})}
 							options={enumOptions(af.field)}
 							value={(af.value as string) ?? ''}
 							onValueChange={(v) => updateFilter(af.key, v)}
@@ -605,6 +610,10 @@
 					>
 						<Select
 							placeholder="—"
+							ariaLabel={m.list_filter_value_aria({
+								field: chipLabel(af),
+								op: operatorLabel(af.op, af.field)
+							})}
 							options={booleanOptions()}
 							value={displayValue(af)}
 							onValueChange={(v) => updateFilter(af.key, v)}
@@ -621,6 +630,10 @@
 					>
 						<Select
 							placeholder="—"
+							ariaLabel={m.list_filter_value_aria({
+								field: chipLabel(af),
+								op: operatorLabel(af.op, af.field)
+							})}
 							options={currencyOptions}
 							value={displayValue(af)}
 							onValueChange={(v) => updateFilter(af.key, v)}
@@ -629,6 +642,10 @@
 				{:else if af.control === 'reference'}
 					<Select
 						placeholder={m.list_filter_pick_placeholder()}
+						ariaLabel={m.list_filter_value_aria({
+							field: chipLabel(af),
+							op: operatorLabel(af.op, af.field)
+						})}
 						value={String(af.value ?? '')}
 						results={refResults[af.key] ?? []}
 						loading={refLoading[af.key] ?? false}

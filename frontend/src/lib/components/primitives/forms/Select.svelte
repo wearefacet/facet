@@ -98,6 +98,7 @@
 		onblur,
 		onValueChange,
 		renderItem,
+		ariaLabel,
 		...rest
 	}: {
 		label?: string;
@@ -131,6 +132,9 @@
 		onValueChange?: (value: string) => void;
 		/** Custom rendering for each item. Replaces icon+label when set. */
 		renderItem?: import('svelte').Snippet<[item: SelectItem]>;
+		/** Accessible name for the combobox when no visible `label` is given
+		 * (e.g. a compact filter chip). Ignored when `label` is set. */
+		ariaLabel?: string;
 	} = $props();
 
 	// Set when the committed text (Enter / blur) matches no option exactly
@@ -312,6 +316,7 @@
 						{placeholder}
 						class="select-field-input"
 						readonly={!searchable}
+						aria-label={label ? undefined : ariaLabel}
 						aria-invalid={hasError || undefined}
 						aria-describedby={meta.describedBy}
 						oninput={handleInput}

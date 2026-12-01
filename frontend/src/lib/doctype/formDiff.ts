@@ -170,6 +170,31 @@ export function coerceFormValue(value: unknown, field: FieldDef | undefined): un
 }
 
 /**
+ * Coerce a whole values bag the way {@link buildFormPatch} compares it.
+ *
+ * The dirty diff runs the bag through `buildFormPatch`, so the baseline it
+ * compares against must read the same: every declared field coerced, computed /
+ * read-only / replicated fields dropped (the builder skips them), and unknown
+ * keys passed through untouched. This turns the form's initial bag — field
+ * defaults applied on create, the loaded content on edit — into the neutral
+ * baseline an untouched form diffs empty against (UIX-01).
+ */
+export function coerceBag(
+	values: Record<string, unknown>,
+	def: DoctypeDef
+): Record<string, unknown> {
+	const byKey = new Map<string, FieldDef>();
+	for (const f of def.fields) byKey.set(f.key, f);
+	const out: Record<string, unknown> = {};
+	for (const [key, raw] of Object.entries(values)) {
+		const field = byKey.get(key);
+		if (field && (field.type === 'data' || field.read_only || field.replicate)) continue;
+		out[key] = coerceFormValue(raw, field);
+	}
+	return out;
+}
+
+/**
  * Build the PATCH body from the edited values bag and the doctype definition.
  *
  * Only fields declared in the definition AND present in `values` are emitted,

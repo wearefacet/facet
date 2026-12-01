@@ -12,7 +12,7 @@
 	 * for one doctype: one "Import/Export" menu. The Import item opens the
 	 * import dialog, which owns the file pick through the job report; the
 	 * export items enqueue immediately. `view` carries the table's current
-	 * state for the "CSV — current view" export item; `null` (trash mode,
+	 * state for the "Export current view as CSV" export item; `null` (trash mode,
 	 * or a surface with no view export) hides it.
 	 */
 	let {

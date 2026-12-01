@@ -140,6 +140,19 @@
 
 	const parts = $derived(reference ? resolveParts(reference, qualifiedDoctype) : null);
 
+	/**
+	 * True when the reference names a machine principal rather than a stored
+	 * account row (`system:import`, `system:1`, …). The backend stamps these
+	 * actor strings on system-authored mutations; they have no `iam.Account`
+	 * document, so hydrating them 404s and renders a broken capsule (UIX-08).
+	 * Render the literal id instead and skip every fetch.
+	 */
+	function isSystemPrincipal(value: string): boolean {
+		return value === 'system' || value.startsWith('system:');
+	}
+
+	const systemPrincipal = $derived(reference ? isSystemPrincipal(reference) : false);
+
 	// Hydration state: label string + whether the fetch failed. When `driver`
 	// and `reference` are absent, `hydrated` stays `null` and the capsule
 	// renders `label`/`children` as before. `deleted` marks a `410` tombstone
@@ -159,7 +172,7 @@
 	let colorSeq = 0;
 
 	$effect(() => {
-		if (!driver || !parts) {
+		if (!driver || !parts || systemPrincipal) {
 			resolvedColor = null;
 			resolvedIcon = null;
 			return;
@@ -191,7 +204,7 @@
 	});
 
 	$effect(() => {
-		if (!driver || !parts) {
+		if (!driver || !parts || systemPrincipal) {
 			hydrated = null;
 			return;
 		}
@@ -240,7 +253,7 @@
 		})();
 	});
 
-	const displayLabel = $derived(hydrated?.label ?? label);
+	const displayLabel = $derived(hydrated?.label ?? (systemPrincipal ? reference : label));
 	const hasFailed = $derived(hydrated?.failed ?? false);
 	const isDeleted = $derived(hydrated?.deleted ?? false);
 	const cls = $derived(['capsule', `capsule-${tintKey}`].join(' '));
@@ -261,9 +274,9 @@
 	);
 
 	// Capsule is clickable when both a hydrated reference target exists AND a
-	// click handler is wired. Bare `label` capsules (no `reference`) stay
-	// non-interactive — they're display-only badges.
-	const clickable = $derived(!!onreferenceclick && !!parts && !!reference);
+	// click handler is wired. A system principal has no document to open, so it
+	// stays non-interactive (UIX-08).
+	const clickable = $derived(!!onreferenceclick && !!parts && !!reference && !systemPrincipal);
 
 	// Which element renders this capsule: a button (clickable reference), a
 	// link (has `href`), or a plain span. One element keeps the body markup

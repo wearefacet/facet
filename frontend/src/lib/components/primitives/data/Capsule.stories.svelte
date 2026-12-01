@@ -154,6 +154,31 @@
 	}}
 />
 
+<!-- A system principal (`system:import`, `system:1`) has no iam.Account
+     document — the capsule renders the literal id, skips the fetch, shows no
+     failure badge, and stays non-interactive (UIX-08). -->
+<Story
+	name="SystemPrincipal"
+	args={{
+		driver,
+		reference: 'system:import',
+		qualifiedDoctype: 'iam.Account',
+		onreferenceclick: () => {}
+	}}
+	play={async ({ canvasElement }) => {
+		within(canvasElement);
+		// The literal id shows immediately and never changes to a fetch result.
+		await waitFor(() => {
+			const label = canvasElement.querySelector('.capsule');
+			expect(label?.textContent ?? '').toContain('system:import');
+		});
+		// No failure badge (the 404 the fetch would have produced).
+		expect(canvasElement.querySelector('[data-tooltip-trigger]')).toBeNull();
+		// No document to open — renders as a span, not a button.
+		expect(canvasElement.querySelector('button.capsule')).toBeNull();
+	}}
+/>
+
 <!-- Long display_name is truncated to 32 chars with an ellipsis, and the full
      name is exposed via the hover `title` so AT and tooltips can still read it. -->
 <Story

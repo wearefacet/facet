@@ -583,6 +583,7 @@
 								loading={checkLoading}
 								error={checkError}
 								onrefresh={loadCheck}
+								domainLabel={domainDoc.label?.trim() || undefined}
 							/>
 						</div>
 					</div>

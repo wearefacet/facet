@@ -62,6 +62,24 @@
 	{/snippet}
 </Story>
 
+<!-- An opaque alpha (`ff`) is dropped from the shown code — the hue reads
+     without the noise — while the full value stays in the tooltip (UIX-11). -->
+<Story
+	name="OpaqueAlphaDropsSuffix"
+	args={{ value: '#00CC88FF' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await expect(canvas.getByText('#00CC88')).toBeVisible();
+		await expect(canvas.queryByText('#00CC88FF')).toBeNull();
+	}}
+>
+	{#snippet template(args)}
+		<div class="story-frame">
+			<ColorSwatch value={args.value} />
+		</div>
+	{/snippet}
+</Story>
+
 <Story name="RgbFunctional" args={{ value: 'rgb(255, 87, 34)' }}>
 	{#snippet template(args)}
 		<div class="story-frame">

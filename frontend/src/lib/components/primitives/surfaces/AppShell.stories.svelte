@@ -3,6 +3,8 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
+	import { expect, waitFor } from 'storybook/test';
+	import { page } from '@vitest/browser/context';
 	import AppShell from './AppShell.svelte';
 
 	const { Story } = defineMeta({
@@ -156,6 +158,28 @@
 					<p style="color:var(--text-3);font-size:13px;margin:0">
 						Minimal skeleton — no driver data, static rail mockup.
 					</p>
+				</Panel>
+			</div>
+		</AppShell>
+	{/snippet}
+</Story>
+
+<Story
+	name="AutoCollapsesAtPhoneWidth"
+	play={async () => {
+		await page.viewport(480, 800);
+		// At phone width the expanded rail would eat half the content, so the
+		// shell auto-collapses it to the 60px icon rail.
+		await waitFor(() => expect(window.innerWidth).toBeLessThanOrEqual(640));
+		const aside = page.getByRole('complementary');
+		await waitFor(() => expect(aside.element()).toHaveClass(/rail-collapsed/));
+	}}
+>
+	{#snippet template()}
+		<AppShell crumbs={[{ label: 'Facet', href: '#' }]} collapsed={false}>
+			<div class="ws">
+				<Panel>
+					<p style="color:var(--text-3);font-size:13px;margin:0">Phone-width workspace.</p>
 				</Panel>
 			</div>
 		</AppShell>

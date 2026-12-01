@@ -142,6 +142,31 @@
 		collapsed = !collapsed;
 		ontoggle?.(collapsed);
 	}
+
+	// Auto-collapse the rail to its 60px icon rail at phone width, where an
+	// expanded 252px rail eats half the content. This only ever collapses on
+	// a narrow viewport and re-expands the auto-collapse when the viewport
+	// widens again — a manual toggle on a wide screen is never overridden.
+	const PHONE_MAX_WIDTH = 640;
+	let autoCollapsed = $state(false);
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const mq = window.matchMedia(`(max-width: ${PHONE_MAX_WIDTH}px)`);
+		const apply = (narrow: boolean) => {
+			if (narrow && !autoCollapsed) {
+				autoCollapsed = true;
+				collapsed = true;
+			} else if (!narrow && autoCollapsed) {
+				autoCollapsed = false;
+				collapsed = false;
+			}
+		};
+		apply(mq.matches);
+		const onChange = (e: MediaQueryListEvent) => apply(e.matches);
+		mq.addEventListener('change', onChange);
+		return () => mq.removeEventListener('change', onChange);
+	});
 </script>
 
 <div class="app" class:rail-collapsed={collapsed}>

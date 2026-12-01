@@ -17,7 +17,7 @@
 	import DocumentViewTemplate from './DocumentViewTemplate.svelte';
 	import DvtInput from './DvtInput.svelte';
 	import DvtRelationTable from './DvtRelationTable.svelte';
-	import { type DoctypeDef, type FieldDef } from '$lib/doctype/types.js';
+	import { humanize, type DoctypeDef, type FieldDef } from '$lib/doctype/types.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { toast } from '$lib/toast.svelte.js';
 	import { can, fieldVisible } from '$lib/permissions.svelte';
@@ -338,6 +338,19 @@
 		isEditable ? relationDrafts.drafts.filter((d) => !d.deleted).length : (rows?.length ?? 0)
 	);
 
+	/** Child name for the add button ("Add Work Experience"). The relation's
+	 *  own section label wins — it is the human name the section already shows.
+	 *  Fallback to the doctype's last segment with CamelCase split into words
+	 *  (`CandidateExperience` → "Candidate Experience"). Never the raw
+	 *  relationship key (UIX-15). */
+	const childLabel = $derived.by(() => {
+		const label = template.label?.trim();
+		if (label) return label;
+		const segment = template.doctype.split('.').pop() ?? template.doctype;
+		const spaced = segment.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+		return humanize(spaced);
+	});
+
 	/** Build the fake document the inner `DocumentViewTemplate` reads for one
 	 *  draft row. */
 	function rowDocument(draft: ChildDraft): DocumentResponse {
@@ -456,17 +469,18 @@
 		{#if loading || templatesLoading}
 			<span class="dvt-relation-status" aria-live="polite">…</span>
 		{:else if rows !== null}
-			<span class="dvt-relation-status">{visibleRowCount}</span>
+			<span class="dvt-relation-status">{m.doc_relation_row_count({ count: visibleRowCount })}</span
+			>
 		{/if}
 		{#if isEditable && !malformedSource}
 			<button
 				type="button"
 				class="dvt-relation-add"
 				onclick={relationDrafts.addDraft}
-				aria-label={m.doc_relation_add_aria({ label: template.label })}
+				aria-label={m.doc_relation_add_aria({ label: childLabel })}
 			>
 				<Plus size={13} strokeWidth={2} aria-hidden="true" />
-				{m.common_add()}
+				{m.doc_relation_add_named({ label: childLabel })}
 			</button>
 		{/if}
 	</div>

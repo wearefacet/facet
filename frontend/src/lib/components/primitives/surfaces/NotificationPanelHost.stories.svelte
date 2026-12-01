@@ -132,6 +132,30 @@
 />
 
 <Story
+	name="EscapeClosesPanel"
+	play={async ({ canvasElement }) => {
+		stubNotificationFetch();
+		try {
+			await toggleNotificationPanel();
+
+			const canvas = within(canvasElement);
+			await waitFor(() =>
+				expect(canvas.getByText('A leave request awaits your review')).toBeVisible()
+			);
+
+			// Escape closes the panel, like the ✕ and an outside click.
+			await userEvent.keyboard('{Escape}');
+			await waitFor(() =>
+				expect(canvas.queryByRole('button', { name: 'Mark all read' })).toBeNull()
+			);
+		} finally {
+			cleanupStore();
+			restoreFetch();
+		}
+	}}
+/>
+
+<Story
 	name="DownloadsFile"
 	play={async ({ canvasElement, args }) => {
 		stubNotificationFetch(downloadRow);

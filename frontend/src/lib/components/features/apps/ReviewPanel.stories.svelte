@@ -3,8 +3,9 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, fn, userEvent, within } from 'storybook/test';
+	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 	import ReviewPanel from './ReviewPanel.svelte';
+	import { createMockDriver } from '$lib/datasource/mock-seed.js';
 	import type { AppContent, DoctypeCatalogueEntry } from '$lib/app/appTypes';
 
 	/**
@@ -13,8 +14,12 @@
 	 * `onBack` record the calls, and the checklist renders from the fixture
 	 * app. The catalogue fixture carries one sensitive doctype, so the
 	 * consent footnote branch and the sensitive note on the grants row
-	 * render.
+	 * render. The owner row resolves through a mock driver seeded with the
+	 * `iam.Account` fixtures.
 	 */
+
+	/** Fresh driver per iframe — resolves the owner's display name. */
+	const driver = createMockDriver();
 
 	/** The args type erases the Mock; every play casts through this shape. */
 	type AnyMock = { mock: { calls: unknown[][] } };
@@ -91,20 +96,77 @@
 />
 
 <Story
+	name="OwnerResolvedToDisplayName"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The stored `owner_id` is a qualified reference; the row names the
+		// account by display name, never the raw id.
+		await waitFor(() => expect(canvas.getByText(/owned by Alex Okafor/)).toBeVisible());
+		expect(canvas.queryByText(/iam\.Account\./)).toBeNull();
+	}}
+	args={{
+		app: readyApp({ owner_id: 'iam.Account.account_pm_alex' }),
+		appId: 'app.01TEST',
+		catalogue,
+		driver,
+		onBack: fn(async () => {}),
+		onFinish: fn(async (_status: 'draft' | 'active') => {})
+	}}
+/>
+
+<Story
 	name="BlockedPublish"
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 		// No grants: the permissions row blocks, the Publish affordance
-		// shows the open item instead of firing.
+		// shows the open item instead of firing — plus an inline reason.
 		await expect(canvas.getByRole('button', { name: 'Publish' })).toBeDisabled();
-		await expect(canvas.getByText('Complete: Permissions')).toBeVisible();
 		await expect(canvas.getByText('0 grant(s)')).toBeVisible();
+		await expect(canvas.getByText('Add at least one grant to publish.')).toBeVisible();
 		await expect(canvas.getByText('This app has not requested any permissions yet.')).toBeVisible();
 	}}
 	args={{
 		app: readyApp({ grants: [] }),
 		appId: 'app.01TEST',
 		catalogue,
+		onBack: fn(async () => {}),
+		onFinish: fn(async (_status: 'draft' | 'active') => {})
+	}}
+/>
+
+<Story
+	name="BlockedNoOriginsOrGrants"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// No origins and no grants: Publish is disabled and the inline reason
+		// names both gaps in one line.
+		await expect(canvas.getByRole('button', { name: 'Publish' })).toBeDisabled();
+		await expect(
+			canvas.getByText('Add at least one origin and one grant to publish.')
+		).toBeVisible();
+	}}
+	args={{
+		app: readyApp({ allowed_origins: [], grants: [] }),
+		appId: 'app.01TEST',
+		catalogue,
+		onBack: fn(async () => {}),
+		onFinish: fn(async (_status: 'draft' | 'active') => {})
+	}}
+/>
+
+<Story
+	name="OwnerCurrentAccount"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// When the app is owned by the signed-in account, the row names it by
+		// its display name without a driver fetch.
+		await expect(canvas.getByText(/owned by Administrator/)).toBeVisible();
+	}}
+	args={{
+		app: readyApp({ owner_id: 'iam.Account.01H34W642MMJ5HXM9PWRD1Z8EV' }),
+		appId: 'app.01TEST',
+		catalogue,
+		currentAccount: { id: 'iam.Account.01H34W642MMJ5HXM9PWRD1Z8EV', displayName: 'Administrator' },
 		onBack: fn(async () => {}),
 		onFinish: fn(async (_status: 'draft' | 'active') => {})
 	}}

@@ -117,7 +117,7 @@
   content:
     level: 20
     name: viewer
-    description: "Read-only access to all resources. Webhook reads are ownership-scoped: a viewer sees only webhooks their own account created (B-76 arbitration)."
+    description: "Read-only access to all resources. Webhook reads are ownership-scoped: a viewer sees only webhooks their own account created."
     visible_tags: [default]
     connectivity: [mcp, webhook, api, assistant]
     permissions:

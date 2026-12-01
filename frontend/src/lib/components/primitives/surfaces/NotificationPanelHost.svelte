@@ -15,6 +15,7 @@
 		markAllNotificationsRead,
 		fireNotificationAction
 	} from '$lib/notifications.svelte';
+	import { isTypingTarget } from '$lib/shortcuts.svelte';
 
 	let {
 		onnavigate,
@@ -44,7 +45,19 @@
 		await markNotificationRead(item);
 		await ondownload?.(item);
 	}
+
+	// Escape closes the panel, like the ✕ and an outside click. A handler
+	// inside a field owns Escape natively, and an already-handled event is
+	// left alone (the peek drawer, the command palette).
+	function handleKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Escape' || event.defaultPrevented) return;
+		if (!isNotificationPanelOpen()) return;
+		if (isTypingTarget(event.target)) return;
+		closeNotificationPanel();
+	}
 </script>
+
+<svelte:window onkeydown={handleKeydown} />
 
 {#if isNotificationPanelOpen()}
 	<!-- Anchored to the Topbar bell (the `top` grid row is 56px tall).

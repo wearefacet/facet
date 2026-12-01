@@ -4,6 +4,7 @@
 <script lang="ts">
 	import FieldValue from '$lib/components/primitives/data/FieldValue.svelte';
 	import Capsule from '$lib/components/primitives/data/Capsule.svelte';
+	import Markdown from '$lib/components/primitives/content/Markdown.svelte';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { ReferenceClickHandler } from '$lib/template-types';
 	import type { FieldDef, FieldType } from '$lib/doctype/types.js';
@@ -58,6 +59,14 @@
 			? value
 			: null
 	);
+
+	// A `longtext` value is markdown source. The show page renders it as prose
+	// through the shared Markdown primitive, never as the raw source (UIX-12).
+	// The dense table cell (`FieldValue`) keeps the plain-text form — markdown
+	// in a grid cell would blow out the row.
+	const longtextValue = $derived(
+		fieldType === 'longtext' && typeof value === 'string' && value.trim() !== '' ? value : null
+	);
 </script>
 
 <!-- Default reference cell, the table's pattern: one hydrated Capsule per
@@ -74,6 +83,8 @@
 		qualifiedDoctype={fieldDef?.doctype}
 		{onreferenceclick}
 	/>
+{:else if longtextValue !== null}
+	<Markdown value={longtextValue} readonly bare />
 {:else}
 	<FieldValue
 		{value}

@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, it, expect } from 'vitest';
-import { buildFormPatch, buildFormCreate, coerceFormValue } from './formDiff.js';
+import { buildFormPatch, buildFormCreate, coerceFormValue, coerceBag } from './formDiff.js';
+import { seedCreateValues } from './formSeed.js';
 import type { DoctypeDef } from './types.js';
 
 // Minimal doctype mirroring the crm.Task shape that surfaced the bug:
@@ -473,5 +474,29 @@ describe('url field normalization', () => {
 	it('still clears an empty value on update and omits it on create', () => {
 		expect(buildFormPatch({ website: '' }, urlDef).website).toBe(null);
 		expect('website' in buildFormCreate({ website: '' }, urlDef)).toBe(false);
+	});
+});
+
+// `coerceBag` is the dirty-baseline builder: it must coerce the form's
+// initial bag the same way `buildFormPatch` compares it, so an untouched
+// form — defaults included — diffs empty (UIX-01).
+describe('coerceBag', () => {
+	it('coerces a create bag so defaults diff empty against it', () => {
+		const bag = seedCreateValues(taskDef);
+		const baseline = coerceBag(bag, taskDef);
+		// An untouched create form carries no patch against its own baseline.
+		expect(buildFormPatch(bag, taskDef, baseline)).toEqual({});
+	});
+
+	it('drops computed and read-only fields from the baseline', () => {
+		const baseline = coerceBag(
+			{ subject: 'x', computed: 'nope', revision: 3, client_id: 'abc', dept_name: 'D' },
+			taskDef
+		);
+		expect('computed' in baseline).toBe(false);
+		expect('revision' in baseline).toBe(false);
+		expect('client_id' in baseline).toBe(false);
+		expect('dept_name' in baseline).toBe(false);
+		expect(baseline.subject).toBe('x');
 	});
 });

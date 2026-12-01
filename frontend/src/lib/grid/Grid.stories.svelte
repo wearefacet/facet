@@ -3,7 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+	import { expect, fn, fireEvent, userEvent, waitFor, within } from 'storybook/test';
 	import Grid from '$lib/grid/Grid.svelte';
 	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
 	import { MockDataSource } from '$lib/datasource/MockDataSource.js';
@@ -1011,6 +1011,24 @@ its writes never // leak into another story's seed. The edited column is always 
 		// The PATCH went through the datasource — the mock store holds it.
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(row.title).toBe('Nouveau titre');
+	}}
+/>
+
+<Story
+	name="TextTypeReplacesSelectedCell"
+	args={{ ...storyArgs(editDriver(), one('title', 'Opportunité', '300px')) }}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		// A single typed char on a selected cell REPLACES the old value — the
+		// editor opens holding only that char, never `old + char` (UIX-10).
+		// A real keypress delivers one keydown; assert the input is exactly it.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		await fireEvent.keyDown(cell, { key: 'Z' });
+		await sleep(50);
+		const input = cell.querySelector<HTMLInputElement>('input.cell-input')!;
+		expect(input.value).toBe('Z');
+		expect(input.value).not.toContain('Opportunité');
 	}}
 />
 
