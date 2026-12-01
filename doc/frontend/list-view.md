@@ -23,7 +23,7 @@ a separate component — see [`filter-bar.md`](filter-bar.md).
 `core.DocType` through the 60-second TTL cache. Each child is one tab. With
 no children, the strip is not rendered at all — the listing shows the
 **starter screen** (`CollectionViewStarter.svelte`): one card per surface
-(table, kanban, calendar), each opening the view editor with that surface
+(table, kanban, calendar, grid), each opening the view editor with that surface
 preselected. A view created from the starter defaults to **personal**
 (`owner_id` = the viewer). Without the `create` permission the starter
 shows an explanatory note instead of the cards. Trash mode with zero views

@@ -1673,7 +1673,14 @@
 			);
 			refocusCell(range.rowStart, range.colStart);
 		}
-		if (skipped > 0) toast({ message: m.grid_paste_readonly({ count: skipped }) });
+		if (skipped > 0) {
+			toast({
+				message:
+					skipped === 1
+						? m.grid_paste_readonly({ count: skipped })
+						: m.grid_paste_readonly_plural({ count: skipped })
+			});
+		}
 		if (failed > 0) {
 			toast({ message: m.grid_paste_unreadable({ count: failed }), variant: 'error' });
 		}
@@ -1991,7 +1998,11 @@
 	<!-- Rows created elsewhere — a chip, never an insert (R2). -->
 	{#if staleCount > 0}
 		<div class="grid-stale" role="status">
-			<span class="stale-count">{m.grid_ws_new_rows({ count: staleCount })}</span>
+			<span class="stale-count">
+				{staleCount === 1
+					? m.grid_ws_new_rows({ count: staleCount })
+					: m.grid_ws_new_rows_plural({ count: staleCount })}
+			</span>
 			<span class="stale-dot" aria-hidden="true">·</span>
 			<button type="button" class="stale-refresh" onclick={() => void rebuild()}>
 				{m.grid_ws_refresh()}

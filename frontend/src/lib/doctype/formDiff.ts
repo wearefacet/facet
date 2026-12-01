@@ -136,6 +136,24 @@ export function sameValue(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * Whether an update should carry `coerced` over the persisted value for `key`.
+ *
+ * A `false` boolean over a key the content does not carry is not a change: the
+ * form seeds an unset boolean with `false` (a `bind:` target cannot hold
+ * `undefined`), and `false` is what the document reads as for an absent
+ * boolean. Counting it as a change marked every freshly opened edit form dirty.
+ */
+function changedAgainstPersisted(
+	key: string,
+	coerced: unknown,
+	persisted: Record<string, unknown>
+): boolean {
+	if (sameValue(coerced, persisted[key])) return false;
+	if (coerced === false && !(key in persisted)) return false;
+	return true;
+}
+
+/**
  * Coerce one value the way {@link buildFormPatch} does, against its field.
  *
  * Callers that hold a stored document's content need it to read the same as
@@ -185,7 +203,7 @@ export function buildFormPatch(
 			// Unknown to the schema — pass through (the backend will reject if
 			// it doesn't accept unknown fields, but we don't silently drop),
 			// unless it repeats the persisted value.
-			if (persisted && sameValue(raw, persisted[key])) continue;
+			if (persisted && !changedAgainstPersisted(key, raw, persisted)) continue;
 			out[key] = raw;
 			continue;
 		}
@@ -195,7 +213,7 @@ export function buildFormPatch(
 		// sending one back is rejected with a 422 too.
 		if (field.type === 'data' || field.read_only || field.replicate) continue;
 		const coerced = coerceValue(raw, field);
-		if (persisted && sameValue(coerced, persisted[key])) continue;
+		if (persisted && !changedAgainstPersisted(key, coerced, persisted)) continue;
 		out[key] = coerced;
 	}
 

@@ -17,6 +17,18 @@
 	import { wallToUtcIso, type Wall } from '$lib/zonedTime.js';
 	import { displayTimezone } from '$lib/settings.svelte';
 	import { dismissToast, getToasts } from '$lib/toast.svelte';
+	import { getWebSocketClient } from '$lib/websocket.svelte.js';
+
+	/**
+	 * Feed one frame to the shared WebSocket client's dispatcher — the same
+	 * entry point the socket's `message` handler uses. The client is a
+	 * singleton, so the grid's live subscription is the one that receives it.
+	 */
+	function injectFrame(event: Record<string, unknown>): void {
+		(getWebSocketClient() as unknown as { handleMessage: (data: string) => void }).handleMessage(
+			JSON.stringify(event)
+		);
+	}
 
 	// The edit affordances gate on the viewer's `update` grant — the module
 	// grants everything so the editing stories can drive the write path.
@@ -1719,6 +1731,50 @@ its writes never // leak into another story's seed. The edited column is always 
 		await sleep(5400);
 		expect(enumCell.className).toContain('cell-fading');
 		// Clean the shared toast stack for later stories.
+		for (const t of [...getToasts()]) dismissToast(t.id);
+	}}
+/>
+
+<Story
+	name="SingularCounts"
+	args={{ ...storyArgs(editDriver(), pasteColumns), live: true }}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		for (const t of [...getToasts()]) dismissToast(t.id);
+		const domain = dealDef.domain;
+		const docType = dealDef.doctype;
+
+		// One row created elsewhere — the refresh chip reads singular.
+		injectFrame({
+			channel: `fanout:${domain}.${docType}:created`,
+			event: 'created',
+			payload: { id: 'crm.GridDeal.remote-1' },
+			headers: { domain, doc_type: docType }
+		});
+		await waitFor(() => expect(canvasElement.querySelector('.grid-stale')).not.toBeNull());
+		expect(canvasElement.querySelector('.grid-stale')?.textContent).toContain(
+			'1 new row · Refresh'
+		);
+		// A second foreign row switches the chip to the plural form.
+		injectFrame({
+			channel: `fanout:${domain}.${docType}:created`,
+			event: 'created',
+			payload: { id: 'crm.GridDeal.remote-2' },
+			headers: { domain, doc_type: docType }
+		});
+		await waitFor(() =>
+			expect(canvasElement.querySelector('.grid-stale')?.textContent).toContain('2 new rows')
+		);
+
+		// One read-only cell skipped by a paste — the toast reads singular.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		const tsv = 'Titre unique\tinconnu\tcent\t0';
+		const event = new Event('paste', { bubbles: true }) as ClipboardEvent;
+		Object.defineProperty(event, 'clipboardData', { value: { getData: () => tsv } });
+		cell.dispatchEvent(event);
+		await sleep(150);
+		expect(getToasts().map((t) => t.message)).toContain('1 read-only cell skipped');
 		for (const t of [...getToasts()]) dismissToast(t.id);
 	}}
 />

@@ -161,6 +161,18 @@ describe('buildFormPatch with a persisted baseline (minimal patch)', () => {
 		expect('name' in patch).toBe(false);
 	});
 
+	it('treats a false boolean over an absent key as unchanged (an untouched form is clean)', () => {
+		// Regression: the edit form seeds an unset boolean with `false`, and the
+		// dirty diff counted it against the absent persisted key — merely
+		// opening an edit form raised the unsaved-changes gate. A real `false`
+		// over a stored `true` still lands.
+		const persisted = { subject: 'Signed' };
+		expect(buildFormPatch({ subject: 'Signed', active: false }, taskDef, persisted)).toEqual({});
+		expect(buildFormPatch({ active: false }, taskDef, { active: true })).toEqual({
+			active: false
+		});
+	});
+
 	it('compares coerced values (a retyped identical integer is unchanged)', () => {
 		const bag = { ...seededBag(), level: '40' };
 		expect(buildFormPatch(bag, roleDef, persistedRole)).toEqual({});

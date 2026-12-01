@@ -3,6 +3,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { emptyValueFor, seedCreateValues, seedEditValues } from './formSeed.js';
+import { buildFormPatch } from './formDiff.js';
 import type { DoctypeDef } from './types.js';
 
 // Minimal doctype that covers every scalar seed shape, plus a computed
@@ -105,6 +106,15 @@ describe('seedEditValues', () => {
 		expect(bag.active).toBe(false);
 		expect(bag.effort).toBe('');
 		expect(bag.qty).toBe('');
+	});
+
+	it('reads an untouched form as clean even when the content omits a boolean', () => {
+		// Regression: the dirty diff compared the seeded `false` against an
+		// absent persisted key, so merely opening an edit form raised the
+		// unsaved-changes gate. The patch builder drops a `false` that matches
+		// "no value".
+		const persisted = { subject: 'Only the name' };
+		expect(buildFormPatch(seedEditValues(def, persisted), def, persisted)).toEqual({});
 	});
 
 	it('neutral-empties every scalar when the content is missing entirely', () => {
