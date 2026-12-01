@@ -115,6 +115,32 @@ module Facet
         stats : Stats,
         total : Int32
 
+      # Answer of `Reproject.count`: the number of live documents a full run
+      # would stream through.
+      record Count, total : Int32
+
+      # Resolves *qualified_doctype* and counts its live documents without
+      # writing anything. `ReprojectCLI --dry-run` uses it to answer "does
+      # this run work, and how big is it?" before the operator accepts one
+      # audit row per document.
+      #
+      # Returns `Count` on success or `ServiceError` with the same answers
+      # `call` gives before it writes: 400 for a malformed qualified name,
+      # 404 for an unknown doctype.
+      def self.count(db : DB::Connection, qualified_doctype : String, *, limit : Int32? = nil) : Count | Facet::ServiceError
+        dot = qualified_doctype.index('.')
+        return Facet::ServiceError.new(400, "Invalid qualified doctype '#{qualified_doctype}' (expected 'domain.Doctype')") unless dot && dot > 0
+        domain = qualified_doctype[0...dot]
+        doc_type = qualified_doctype[(dot + 1)..]
+
+        defn = Doctype::DefinitionStore.fetch(db, qualified_doctype)
+        return Facet::ServiceError.new(404, "Doctype #{qualified_doctype} not found") unless defn
+
+        total = count_live(db, domain, doc_type)
+        total = limit if limit && limit < total
+        Count.new(total)
+      end
+
       # Re-projects every live document of *qualified_doctype*.
       #
       # Streams rows via a keyset cursor (no full-table load), pushes

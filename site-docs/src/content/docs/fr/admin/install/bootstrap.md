@@ -84,7 +84,7 @@ facet auth:mode hybrid
 | `facet artifacts:prune [--hard]` | Marque comme supprimés les artefacts sans propriétaire. `--hard` retire les lignes et les octets. |
 | `facet artifacts:reconcile [--dry-run]` | Supprime les objets du magasin sans ligne d’artefact, vieux de plus d’une heure. |
 | `facet artifacts:revoke <artifact-id>` | Invalide toutes les URL signées d’un artefact. |
-| `facet doctype:reproject <doctype>` | Recalcule la projection de chaque document en direct d’un doctype. |
+| `facet doctype:reproject <doctype>` | Recalcule la projection de chaque document en direct d’un doctype. Ajoutez `--dry-run` pour les compter d’abord. |
 | `facet doctype:migrate-retry <doctype>` | Efface une erreur de migration et relance la migration en retard. |
 | `facet cron:list` | Affiche la table des tâches cron : id, clé de planification, expression, prochaine exécution (UTC). |
 

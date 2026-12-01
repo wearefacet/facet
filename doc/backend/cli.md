@@ -44,9 +44,9 @@ Multiple commands may be chained and executed in order, e.g. `facet db_reset --y
 
 ## Option-taking commands
 
-`index:retry`, `artifacts:prune`, `artifacts:reconcile`, `artifacts:revoke`, `accounts:create`, `roles:add`, `auth:mode`, `seed:admin`, `domain:export`, and `domain:import` consume the rest of the argument list as their own options (e.g. `facet artifacts:prune --hard`). They must be the **last** command in a chain — anything after them is an option, not a further command. The CLI stops dispatching after an option-taking command, and the chain validator hands it every following token without checking them.
+`index:retry`, `artifacts:prune`, `artifacts:reconcile`, `artifacts:revoke`, `accounts:create`, `roles:add`, `auth:mode`, `seed:admin`, `domain:export`, `domain:import`, `doctype:reproject`, and `doctype:migrate-retry` consume the rest of the argument list as their own options (e.g. `facet artifacts:prune --hard`). They must be the **last** command in a chain — anything after them is an option, not a further command. The CLI stops dispatching after an option-taking command, and the chain validator hands it every following token without checking them.
 
-Chainable commands take no positionals, but they can carry their own dash options inside a chain — `facet db_reset --yes seed:dev` passes `--yes` to `db_reset` and still runs `seed:dev` after it. An unknown flag reaches the command's own option parser, which rejects it before the command executes.
+Chainable commands take no positionals, but they can carry their own dash options inside a chain — `facet db_reset --yes seed:dev` passes `--yes` to `db_reset` and still runs `seed:dev` after it. An unknown or incomplete option is refused by the command's own parser through `Facet::CLI.parse_options` (`src/cli/parse.cr`): one `Error:` line plus the usage block, then exit 1 — never a Crystal backtrace — and before any database work runs.
 
 ### `db_reset`
 
@@ -169,3 +169,19 @@ facet domain:import <path> [--into <domain>] [--merge]
 ```
 
 Reads a portable-domain bundle from `path` (directory or `.tar.gz` / `.tgz`) and applies it to the database. Defaults to fresh-create: refuses with a non-zero exit code if the target domain exists unless `--merge` is passed. `--merge` also creates the domain when it does not exist yet, so it is always safe to pass. `--into` renames the bundle's source domain during import — orthogonal to `--merge`. The whole import runs in one transaction; any rejection (e.g. version-decrease on `--merge`) rolls back every mutation produced so far. Cross-domain reference integrity is never enforced — a doctype may reference a target that does not yet exist on the importing instance. `Event::Publisher.flush` runs at dispatch (see Event publication above), so the imported doctypes' cache fanouts reach any running server. See [`doc/backend/portable-domains.md`](portable-domains.md).
+
+### `doctype:reproject`
+
+```
+facet doctype:reproject <qualified_doctype> [--workers N] [--batch-size N] [--channel-cap N] [--limit N] [--dry-run]
+```
+
+Re-projects every live document of a doctype from its current definition — see [`doctype-system.md`](doctype-system.md) → Doctype::Reproject. A full run writes one `snapshot` mutation per document. `--limit` caps a run for a smoke test; `--dry-run` resolves the doctype and prints how many live documents a run would re-project, writing nothing.
+
+### `doctype:migrate-retry`
+
+```
+facet doctype:migrate-retry <qualified_doctype> [--limit N] [--dry-run]
+```
+
+Clears `meta.migration_error` and re-runs the lazy migration for every marked document of a doctype. `--limit` caps the run for a smoke test; `--dry-run` prints how many documents carry a marker, writing nothing.

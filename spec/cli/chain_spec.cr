@@ -83,11 +83,11 @@ describe "Facet::Migrate::DbResetCLI.parse" do
     Facet::Migrate::DbResetCLI.parse([] of String).assume_yes.should be_false
   end
 
-  it "raises on an unknown flag before the command could run" do
-    expect_raises(OptionParser::InvalidOption) do
-      Facet::Migrate::DbResetCLI.parse(["--nope"])
-    end
-  end
+  # The contract changed from "raises InvalidOption" to "prints a one-line
+  # error plus the usage block, then exits 1": a raised parser error reached
+  # the process as a Crystal backtrace (F09-01). The exit behaviour is
+  # covered end-to-end in `spec/cli/parse_options_spec.cr`, which runs a
+  # child process — an in-process `exit` would end the spec run itself.
 end
 
 describe "Facet::Migrate.ask (confirmation gate)" do

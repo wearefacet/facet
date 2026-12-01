@@ -56,6 +56,35 @@ module Facet
       record Result,
         stats : Stats
 
+      # Answer of `MigrationRetry.count`: the number of live documents that
+      # carry a `meta.migration_error` marker — exactly the set a full run
+      # would scan.
+      record Count, total : Int32
+
+      # Resolves *qualified_doctype* and counts its marked documents without
+      # writing anything. `MigrationRetryCLI --dry-run` uses it. Returns
+      # `Count` on success or `ServiceError` with the same answers `call`
+      # gives: 400 for a malformed qualified name, 404 for an unknown
+      # doctype.
+      def self.count(db : DB::Connection, qualified_doctype : String, *, limit : Int32? = nil) : Count | Facet::ServiceError
+        dot = qualified_doctype.index('.')
+        return Facet::ServiceError.new(400, "Invalid qualified doctype '#{qualified_doctype}' (expected 'domain.Doctype')") unless dot && dot > 0
+        domain = qualified_doctype[0...dot]
+        doc_type = qualified_doctype[(dot + 1)..]
+
+        defn = DefinitionStore.fetch(db, qualified_doctype)
+        return Facet::ServiceError.new(404, "Doctype #{qualified_doctype} not found") unless defn
+
+        total = db.query_one(<<-SQL, domain, doc_type, as: Int64)
+          SELECT count(*) FROM projections
+          WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL
+            AND meta->'migration_error' IS NOT NULL
+        SQL
+        total = total.to_i32
+        total = limit if limit && limit < total
+        Count.new(total)
+      end
+
       # Re-runs lazy migration for every live document of
       # *qualified_doctype* that carries a `meta.migration_error` marker.
       #

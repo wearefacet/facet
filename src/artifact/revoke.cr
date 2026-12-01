@@ -3,6 +3,7 @@
 
 require "option_parser"
 require "pg"
+require "../cli/parse"
 require "../database"
 require "../config"
 require "./grants"
@@ -23,18 +24,14 @@ module Facet
     #   facet artifacts:revoke <artifact-id>
     module RevokeCLI
       def self.run(args : Array(String))
-        artifact_id : String? = nil
-
-        OptionParser.parse(args) do |parser|
+        artifact_id = Facet::CLI.parse_options(args) do |parser|
           parser.banner = "Usage: facet artifacts:revoke <artifact-id>"
 
           parser.on("-h", "--help", "Show help") do
             puts parser
             exit 0
           end
-        end
-
-        artifact_id = args[0]?
+        end.first?
         if artifact_id.nil? || artifact_id.empty?
           puts "Error: an artifact id is required."
           puts "Usage: facet artifacts:revoke <artifact-id>"

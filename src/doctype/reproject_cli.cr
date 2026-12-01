@@ -3,6 +3,7 @@
 
 require "option_parser"
 require "uri"
+require "../cli/parse"
 require "../database"
 require "./reproject"
 
@@ -14,6 +15,7 @@ module Facet
     #   facet doctype:reproject <qualified_doctype>
     #   facet doctype:reproject crm.Company --workers 8
     #   facet doctype:reproject crm.Company --limit 10   # smoke test
+    #   facet doctype:reproject crm.Company --dry-run    # count only
     #
     # Re-stages the `search` / `links` / `display_name` GUCs for every live
     # document of the doctype and writes a content-preserving `snapshot`
@@ -32,55 +34,61 @@ module Facet
         batch_size = Reproject::DEFAULT_BATCH_SIZE
         channel_cap = Reproject::DEFAULT_CHANNEL_CAP
         limit : Int32? = nil
-        qualified : String? = nil
+        dry_run = false
 
-        OptionParser.parse(args) do |parser|
-          parser.banner = "Usage: facet doctype:reproject <qualified_doctype> [options]"
+        positional = Facet::CLI.parse_options(args) do |parser|
+          parser.banner = banner
 
           parser.on("--workers N", "Number of parallel worker fibers (default #{Reproject::DEFAULT_WORKERS})") do |n|
             workers = n.to_i
             if workers < 1
-              abort "Error: --workers must be >= 1"
+              abort "Error: --workers must be >= 1\n#{banner}"
             end
           end
 
           parser.on("--batch-size N", "Producer keyset page size (default #{Reproject::DEFAULT_BATCH_SIZE})") do |n|
             batch_size = n.to_i
             if batch_size < 1
-              abort "Error: --batch-size must be >= 1"
+              abort "Error: --batch-size must be >= 1\n#{banner}"
             end
           end
 
           parser.on("--channel-cap N", "Bounded channel capacity (default #{Reproject::DEFAULT_CHANNEL_CAP})") do |n|
             channel_cap = n.to_i
             if channel_cap < 1
-              abort "Error: --channel-cap must be >= 1"
+              abort "Error: --channel-cap must be >= 1\n#{banner}"
             end
           end
 
           parser.on("--limit N", "Cap the number of documents re-projected (smoke test)") do |n|
-            limit = n.to_i
+            value = n.to_i
+            if value < 1
+              abort "Error: --limit must be >= 1\n#{banner}"
+            end
+            limit = value
+          end
+
+          parser.on("--dry-run", "Resolve the doctype and count its live documents without writing") do
+            dry_run = true
           end
 
           parser.on("-h", "--help", "Show help") do
             puts parser
             exit 0
           end
-
-          parser.unknown_args do |pos|
-            qualified = pos.first?
-          end
         end
 
-        # `qualified` is `String | Nil` here. The `abort` below guarantees the
-        # branch returns, but the compiler cannot infer that, so we rebind to
-        # a guaranteed-non-nil local for the remainder. Crystal narrows the
-        # type to `String` after the `if` returns on the nil branch.
-        qualified_doctype = case q = qualified
-                            when String then q
-                            else
-                              abort "Error: a qualified doctype (e.g. 'crm.Company') is required.\n#{banner}"
-                            end
+        qualified_doctype = positional.first?
+        if qualified_doctype.nil? || qualified_doctype.empty?
+          abort "Error: a qualified doctype (e.g. 'crm.Company') is required.\n#{banner}"
+        end
+
+        # `--dry-run` resolves the doctype and counts the live documents the
+        # full run would re-project, then stops. It writes nothing: no
+        # snapshot mutation, no projection row touched, no audit row added.
+        if dry_run
+          return dry_run_count(qualified_doctype, limit)
+        end
 
         # Size the pool for the producer + workers. The producer runs on the
         # main fiber's pinned connection; each worker checks out its own.
@@ -109,6 +117,28 @@ module Facet
               stats.failed_ids.each { |id| puts "    - #{id}" }
             end
             stats.failed.get.zero? ? 0 : 1
+          in Facet::ServiceError
+            STDERR.puts "Error: #{result.message}"
+            result.status
+          end
+        end
+      end
+
+      # Prints the live-document count for *qualified_doctype* and returns
+      # the exit code: 0 on success, the service error status when the name
+      # is malformed (400) or the doctype is unknown (404). Resolves the
+      # doctype exactly as the real run does, so a dry run also answers
+      # "would this command work?". Uses the default pool — a count needs
+      # one connection, not the producer/worker fan-out.
+      private def self.dry_run_count(qualified_doctype : String, limit : Int32?) : Int32
+        Facet::Database.init
+
+        Facet::Database.with_db do |db|
+          result = Reproject.count(db, qualified_doctype, limit: limit)
+          case result
+          in Reproject::Count
+            puts "Dry-run: #{qualified_doctype} — #{result.total} live document(s) would be re-projected."
+            0
           in Facet::ServiceError
             STDERR.puts "Error: #{result.message}"
             result.status

@@ -3,6 +3,7 @@
 
 require "option_parser"
 require "pg"
+require "../cli/parse"
 require "../database"
 require "../config"
 require "../system_settings/service"
@@ -102,7 +103,7 @@ module Facet
     module PruneCLI
       def self.run(args : Array(String))
         hard = false
-        OptionParser.parse(args) do |parser|
+        Facet::CLI.parse_options(args) do |parser|
           parser.banner = "Usage: facet artifacts:prune [--hard]"
 
           parser.on("--hard", "Purge eligible artifacts (row + object + audit event) instead of soft-deleting") do

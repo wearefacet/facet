@@ -788,10 +788,12 @@ Key properties:
 ### CLI
 
 ```
-facet doctype:reproject <qualified_doctype> [--workers N] [--batch-size N] [--channel-cap N] [--limit N]
+facet doctype:reproject <qualified_doctype> [--workers N] [--batch-size N] [--channel-cap N] [--limit N] [--dry-run]
 ```
 
 The CLI sizes the singleton pool to `workers + 1` connections (crystal-db defaults to the CPU count, which is usually too small) via `initial_pool_size` / `max_pool_size` query params on `DATABASE_URL`. After the run, the summary reports `processed`, `superseded`, `skipped` (migration_error), and `failed` (with ids).
+
+`--dry-run` runs `Reproject.count` instead: it resolves the doctype (400 for a malformed name, 404 for an unknown doctype) and prints the live-document count, then stops. It writes nothing — no snapshot mutation, no projection row, no audit row — so an operator can size a run before accepting one mutation per document. `--limit` also caps the reported count.
 
 ### HTTP + background job
 
