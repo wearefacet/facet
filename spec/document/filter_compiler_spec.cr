@@ -46,18 +46,18 @@ end
 
 def filter_doctype : DoctypeDef
   fields = {
-    "name"   => FieldDef.new(type: Facet::Doctype::StringType.new, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::TextSearch]),
-    "age"    => FieldDef.new(type: Facet::Doctype::IntegerType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
-    "score"  => FieldDef.new(type: Facet::Doctype::IntegerType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
-    "serial" => FieldDef.new(type: Facet::Doctype::IntegerType.new, unique: true),
-    "delay"  => FieldDef.new(type: Facet::Doctype::DurationType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
-    "active" => FieldDef.new(type: Facet::Doctype::BooleanType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
-    "price"  => FieldDef.new(type: Facet::Doctype::MoneyType.new, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::Currency]),
-    "tags"   => FieldDef.new(type: Facet::Doctype::ArrayType.new, filters: [Facet::Doctype::FilterCapability::Membership]),
-    "window" => FieldDef.new(type: Facet::Doctype::PeriodType.new, filters: [Facet::Doctype::FilterCapability::Interval]),
-    "starts" => FieldDef.new(type: Facet::Doctype::DatetimeType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
-    "day"    => FieldDef.new(type: Facet::Doctype::DateType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
-    "status" => FieldDef.new(type: Facet::Doctype::EnumType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
+    "name"    => FieldDef.new(type: Facet::Doctype::StringType.new, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::TextSearch]),
+    "age"     => FieldDef.new(type: Facet::Doctype::IntegerType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
+    "score"   => FieldDef.new(type: Facet::Doctype::IntegerType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
+    "serial"  => FieldDef.new(type: Facet::Doctype::IntegerType.new, unique: true),
+    "delay"   => FieldDef.new(type: Facet::Doctype::DurationType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
+    "active"  => FieldDef.new(type: Facet::Doctype::BooleanType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
+    "price"   => FieldDef.new(type: Facet::Doctype::MoneyType.new, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::Currency]),
+    "tags"    => FieldDef.new(type: Facet::Doctype::ArrayType.new, filters: [Facet::Doctype::FilterCapability::Membership]),
+    "window"  => FieldDef.new(type: Facet::Doctype::PeriodType.new, filters: [Facet::Doctype::FilterCapability::Interval]),
+    "starts"  => FieldDef.new(type: Facet::Doctype::DatetimeType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
+    "day"     => FieldDef.new(type: Facet::Doctype::DateType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
+    "status"  => FieldDef.new(type: Facet::Doctype::EnumType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
     "company" => FieldDef.new(type: Facet::Doctype::ReferenceType.new, doctype: "crm.Company", filters: [Facet::Doctype::FilterCapability::Equality]),
   } of String => FieldDef
   DoctypeDef.new(doctype: "Invoice", domain: "core", fields: fields)

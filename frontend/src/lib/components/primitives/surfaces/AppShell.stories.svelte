@@ -200,7 +200,11 @@
 	}}
 >
 	{#snippet template()}
-		<AppShell crumbs={[{ label: 'Facet', href: '#' }]} collapsed={false} onsearch={() => searchClicks++}>
+		<AppShell
+			crumbs={[{ label: 'Facet', href: '#' }]}
+			collapsed={false}
+			onsearch={() => searchClicks++}
+		>
 			<div class="ws">
 				<Panel>
 					<p style="color:var(--text-3);font-size:13px;margin:0">Search trigger probe.</p>
