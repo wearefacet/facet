@@ -125,7 +125,8 @@ module Facet
       #
       # The user-writable `filters` array is deliberately ignored for
       # references: a reference is an exact-id equality lookup, never a
-      # range or pattern match. Replication and cross-doctype joins rely on
+      # range or pattern match. `eq`, `ne` and `in` all read the stored text
+      # on this same expression. Replication and cross-doctype joins rely on
       # this index existing for every reference field.
       private def self.compute_reference_desired(
         domain : String,

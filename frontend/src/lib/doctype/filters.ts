@@ -210,6 +210,7 @@ export type FilterControlKind =
 	| 'enum'
 	| 'enum-multi'
 	| 'reference'
+	| 'reference-multi'
 	| 'boolean'
 	| 'number'
 	| 'datetime'
@@ -221,8 +222,8 @@ export type FilterControlKind =
  *
  * - `between` on a datetime field → a date/datetime range picker.
  * - `match` → a text input (substring search).
- * - `in` on an enum field → a multi-select (the backend derives `In` for
- *   enum fields; other types fall back to the text control).
+ * - `in` on an enum field → a multi-select; on a reference field → a
+ *   multi-reference picker; other types fall back to the text control.
  * - `eq` / `ne` → type-driven (enum dropdown, reference combobox, boolean
  *   True/False dropdown, number, etc.) — the exclusion filter takes the
  *   same value shape as equality.
@@ -232,7 +233,10 @@ export type FilterControlKind =
  */
 export function controlKindFor(field: FieldDef, op: FilterOperator): FilterControlKind {
 	if (op === 'match') return 'text';
-	if (op === 'in') return (field.type as FieldType) === 'enum' ? 'enum-multi' : 'text';
+	if (op === 'in') {
+		const t = field.type as FieldType;
+		return t === 'enum' ? 'enum-multi' : t === 'reference' ? 'reference-multi' : 'text';
+	}
 	if (op === 'currency') return 'currency';
 	const t = field.type as FieldType;
 	if (t === 'enum') return 'enum';
@@ -262,7 +266,7 @@ export function operatorLabel(op: FilterOperator, field: FieldDef): string {
 		case 'between':
 			return t === 'datetime' ? 'between' : '±';
 		case 'in':
-			return 'is any of';
+			return t === 'enum' || t === 'reference' ? 'is in' : 'is any of';
 		case 'match':
 			return 'contains';
 		case 'currency':

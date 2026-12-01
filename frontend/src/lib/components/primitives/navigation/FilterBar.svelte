@@ -10,6 +10,7 @@
 	import DatetimePicker from '$lib/components/primitives/forms/DatetimePicker.svelte';
 	import FilterMultiSelect from './FilterMultiSelect.svelte';
 	import type { MultiOption } from './FilterMultiSelect.svelte';
+	import FilterMultiReference from './FilterMultiReference.svelte';
 
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DataSource } from '$lib/datasource/interface.js';
@@ -356,30 +357,9 @@
 		refSearchSeq.set(fk, seq);
 		refLoading[fk] = true;
 		try {
-			const displayField = await refDisplayField(field);
-			// The bare `search` key rides the target's search-template corpus —
-			// the same contract the ReferencePicker uses. A `<field>__match` on
-			// the display field would 422 on any target whose display field
-			// declares no text-search capability, and the stale page left behind
-			// would both mislead the pick and trip the blur commit check.
-			const res = await ds.list(q ? { items: 25, filters: { search: q } } : { items: 25 });
+			const options = await searchRefOptions(field, q);
 			if (refSearchSeq.get(fk) !== seq) return;
-			// Two distinct documents can carry the same display_name (a booking's
-			// label template renders its client), so identical labels gain an id
-			// suffix — without it the dropdown offers two indistinguishable rows.
-			refResults[fk] = disambiguateLabels(
-				res.data.map((item) => {
-					const row = item as {
-						meta: { id: string; display_name?: string | null };
-						data: Record<string, unknown>;
-					};
-					return {
-						value: row.meta.id,
-						label: refLabel(row, displayField)
-					};
-				}),
-				(opt) => opt.value
-			);
+			refResults[fk] = options ?? [];
 		} catch {
 			// A failed search must not leave the previous page visible — the
 			// dropdown then lists rows the typed query does not match. Show the
@@ -391,9 +371,53 @@
 		}
 	}
 
+	/**
+	 * The reference picker's server lookup for one query: up to 25 target rows
+	 * labelled for display. Shared by the single (`eq`) and multi (`in`)
+	 * reference controls.
+	 */
+	async function searchRefOptions(field: FieldDef, q: string): Promise<SelectOption[] | undefined> {
+		const ds = refDatasource(field);
+		if (!ds) return undefined;
+		const displayField = await refDisplayField(field);
+		// The bare `search` key rides the target's search-template corpus —
+		// the same contract the ReferencePicker uses. A `<field>__match` on
+		// the display field would 422 on any target whose display field
+		// declares no text-search capability.
+		const res = await ds.list(q ? { items: 25, filters: { search: q } } : { items: 25 });
+		// Two distinct documents can carry the same display_name (a booking's
+		// label template renders its client), so identical labels gain an id
+		// suffix — without it the dropdown offers two indistinguishable rows.
+		return disambiguateLabels(
+			res.data.map((item) => {
+				const row = item as {
+					meta: { id: string; display_name?: string | null };
+					data: Record<string, unknown>;
+				};
+				return {
+					value: row.meta.id,
+					label: refLabel(row, displayField)
+				};
+			}),
+			(opt) => opt.value
+		);
+	}
+
 	// Resolve the label for an already-selected reference whenever the value changes.
 	$effect(() => {
 		for (const af of activeFilters) {
+			if (af.control === 'reference-multi') {
+				const ids = multiValue(af);
+				for (const id of ids) {
+					if (!id) continue;
+					// The cache is keyed by `fieldKey|id`: a multi chip holds many
+					// ids under one filter key, so the chip key alone would collide.
+					const cacheKey = `${af.field.key}|${id}`;
+					if (refLabels[cacheKey] === id) continue;
+					resolveRefLabel(af.field, cacheKey, id);
+				}
+				continue;
+			}
 			if (af.control !== 'reference') continue;
 			const id = af.value as string;
 			if (!id) {
@@ -439,6 +463,36 @@
 		);
 		refLabels[fk] = hit?.label ?? id;
 		updateFilter(fk, id);
+	}
+
+	/** Cache key for one selected id of a `reference-multi` chip. */
+	function refMultiLabelKey(field: FieldDef, id: string): string {
+		return `${field.key}|${id}`;
+	}
+
+	/**
+	 * Add one target id to a `reference-multi` chip's array. A pick already in
+	 * the array is a no-op, and the array never grows past `MAX_IN_VALUES`
+	 * (the bound past which the backend degrades `__in` to always-false).
+	 */
+	function addRefMulti(af: ActiveFilter, id: string) {
+		const current = multiValue(af);
+		if (current.includes(id) || current.length >= MAX_IN_VALUES) return;
+		refLabels[refMultiLabelKey(af.field, id)] = id;
+		updateFilter(af.key, [...current, id]);
+	}
+
+	/** Remove one target id from a `reference-multi` chip's array. */
+	function removeRefMulti(af: ActiveFilter, id: string) {
+		updateFilter(
+			af.key,
+			multiValue(af).filter((x) => x !== id)
+		);
+	}
+
+	/** The display label of one selected target id (the resolved label, or the id). */
+	function refMultiLabel(field: FieldDef, id: string): string {
+		return refLabels[refMultiLabelKey(field, id)] ?? id;
 	}
 
 	// ── Between (range) value helpers ────────────────────────────────────────
@@ -651,6 +705,18 @@
 						loading={refLoading[af.key] ?? false}
 						onsearch={(q) => onRefInput(af.field, af.key, q)}
 						onValueChange={(v) => onRefSelect(af.key, v)}
+					/>
+				{:else if af.control === 'reference-multi'}
+					<FilterMultiReference
+						selected={multiValue(af)}
+						results={(refResults[af.key] ?? []).flatMap((o) => ('value' in o ? [o] : []))}
+						loading={refLoading[af.key] ?? false}
+						max={MAX_IN_VALUES}
+						ariaLabel={m.list_filter_values_aria({ field: chipLabel(af) })}
+						labelFor={(id) => refMultiLabel(af.field, id)}
+						onsearch={(q) => onRefInput(af.field, af.key, q)}
+						onadd={(id) => addRefMulti(af, id)}
+						onremove={(id) => removeRefMulti(af, id)}
 					/>
 				{:else if af.control === 'number' && af.op === 'between'}
 					<input

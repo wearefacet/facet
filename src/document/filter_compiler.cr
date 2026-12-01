@@ -731,12 +731,13 @@ module Facet
           return true
         end
         if Util::FilterClauses.reference_field?(definition, field) &&
-           {"eq", "ne"}.includes?(op_suffix)
+           {"eq", "ne", "in"}.includes?(op_suffix)
           # Reference field with a scalar match — the stored form is
           # qualified (`app.App.<id>`) while clients naturally hold the
           # bare row id (meta.id) and address single-document routes with
           # either form (canonical_doc_id). The clause matches both so the
-          # two surfaces agree.
+          # two surfaces agree. `in` is the set form of the same lookup and
+          # rides the same btree.
           reference_filters[key] = value
           return true
         end

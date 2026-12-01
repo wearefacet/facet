@@ -256,7 +256,7 @@ Filter/comparison operators. Each maps to a URL suffix.
 | `Gt` / `Gte` | `__gt` / `__gte` | greater-than (or equal), numeric / datetime / text |
 | `Lt` / `Lte` | `__lt` / `__lte` | less-than (or equal), numeric / datetime / text |
 | `Between` | `__between` | inclusive range `[start, end]` (numeric / datetime) — scalar form, opposite of range semantics |
-| `In` | `__in` | set membership — the value is a JSON array, and the field matches any entry (stored-key text match on enum and other scalar fields; typed `ANY` match on `integer` / `duration`). At most `Util::FilterSet::MAX_IN_VALUES` (100) entries; an empty or over-cap array degrades to a `FALSE` clause on the REST path. |
+| `In` | `__in` | set membership — the value is a JSON array, and the field matches any entry (stored-key text match on enum, reference, and other scalar fields; typed `ANY` match on `integer` / `duration`). A reference `__in` binds each id in both its bare and its qualified form, so the bare ids a picker returns match the stored qualified token. At most `Util::FilterSet::MAX_IN_VALUES` (100) entries; an empty or over-cap array degrades to a `FALSE` clause on the REST path. |
 | `Contains` | `__contains` | range `@>` — period/dateperiod field contains a point or sub-range; array containment on `array` fields. Only valid on range / membership-capable fields. |
 | `Overlaps` | `__overlaps` | range `&&` — period/dateperiod field intersects another range. Only valid on `period` / `dateperiod` fields. |
 | `Within` | `__within` | range `<@` — period/dateperiod field is contained by another range. Only valid on `period` / `dateperiod` fields. |
@@ -286,6 +286,12 @@ are never authored.
 `Doctype::Validation` rejects incompatible capability/field-type pairs at
 doctype authoring time. The `operators:` input key is not accepted — the
 authoring surface is `filters:` only.
+
+`in` and `ne` are derived on top of `eq` for the type families that ride
+the same btree: `in` on `enum` and `reference`, `ne` on `boolean` and
+`reference`. On every other field type `in` and `ne` are served through the
+type's own family (`comparison` fans out to `ne`; `in` rides the same btree
+as `eq`).
 
 `filters` is opt-in. `FieldDefinition.from_json` reads the key only when the
 definition body carries it — a field without `filters` declares no capability.

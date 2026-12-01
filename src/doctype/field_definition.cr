@@ -207,7 +207,8 @@ module Facet
       # without a capability has no index and is not filterable.
       #
       # Two type-specific supplements ride the same btree as `eq`:
-      # - `in` on enum fields (set membership over the stored key);
+      # - `in` on enum and reference fields (set membership over the stored
+      #   key / id);
       # - `ne` on boolean and reference fields (the "is not" half of a
       #   two-state / pointer field).
       # Both are added only when `eq` is present, so a field that declares
@@ -237,7 +238,9 @@ module Facet
           end
         end
         if seen.includes?(Operator::Eq)
-          ops << Operator::In if enum_type? && !seen.includes?(Operator::In)
+          if (enum_type? || reference?) && !seen.includes?(Operator::In)
+            ops << Operator::In
+          end
           if (boolean_type? || reference?) && !seen.includes?(Operator::Ne)
             ops << Operator::Ne
           end

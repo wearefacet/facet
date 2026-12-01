@@ -101,6 +101,8 @@
 	const currencyFilterCalls: Array<Record<string, unknown>> = [];
 	// Spy capture for the reference combobox story (same seam).
 	const refFilterCalls: Array<Record<string, unknown>> = [];
+	// Spy capture for the reference multi-pick story (same seam).
+	const refMultiFilterCalls: Array<Record<string, unknown>> = [];
 	/** Small settle budget for portalled dropdown interactions. */
 	const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -607,6 +609,60 @@
 					// Record the emission (the assertion seam) and reflect it back
 					// into the bag — the controlled contract a real parent keeps.
 					refFilterCalls.push({ ...next });
+					replaceBag(bag, next);
+				}}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="ReferenceMultiValuePicker"
+	args={{
+		doctype: activityDoctype,
+		filters: { company_id__in: [] }
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		refMultiFilterCalls.length = 0;
+		// The reference chip renders the field title over the 'is in' operator
+		// and a multi-reference picker as the value control.
+		await expect(canvas.getByText('Company')).toBeVisible();
+		const combos = canvas.getAllByRole('combobox');
+		await expect(combos[0]).toHaveValue('is in');
+		const input = combos[1] as HTMLInputElement;
+		// Focusing opens the dropdown and fires the empty-query page fetch.
+		await userEvent.click(input);
+		const body = within(document.body);
+		await waitFor(() => {
+			expect(body.getByRole('option', { name: 'Acme Corp' })).toBeVisible();
+		});
+		// A pick appends to the `company_id__in` array and renders a capsule.
+		await userEvent.click(body.getByRole('option', { name: 'Acme Corp' }));
+		await sleep(40);
+		await waitFor(() => {
+			const emitted = refMultiFilterCalls.at(-1)?.['company_id__in'];
+			expect(emitted).toEqual(['crm.Company.1']);
+		});
+		// Removing the capsule empties the array again. The capsule labels by
+		// the resolved display name once it lands; target by the provisional id
+		// label so the assertion does not race that hydration.
+		await userEvent.click(canvas.getByRole('button', { name: /^Remove (?!filter$)/ }));
+		await sleep(40);
+		await waitFor(() => {
+			expect(refMultiFilterCalls.at(-1)?.['company_id__in']).toEqual([]);
+		});
+	}}
+>
+	{#snippet template(args)}
+		{@const bag = filterBag(args.filters ?? {})}
+		<div style="padding: 24px; background: var(--ground);">
+			<FilterBar
+				doctype={args.doctype}
+				{driver}
+				filters={bag}
+				onFilterChange={(next) => {
+					refMultiFilterCalls.push({ ...next });
 					replaceBag(bag, next);
 				}}
 			/>
