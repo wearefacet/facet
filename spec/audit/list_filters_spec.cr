@@ -167,6 +167,65 @@ describe "Audit::List filter validation (B-145)" do
     end
   end
 
+  it "answers 422 for an unparseable emitted_at value, never the full log" do
+    with_db do |db|
+      ListFilters.create_doc(db, "LFBadTz")
+
+      # A non-date, a broken relative value, an out-of-range calendar date and
+      # a non-string each fail to resolve — the filter would silently drop, so
+      # the service refuses with the accepted shapes instead of returning the
+      # unfiltered log.
+      bad_values = ["not-a-date", "-1x", "2026-02-30", 42]
+      bad_values.each do |bad|
+        ["emitted_at__gte", "emitted_at__lte"].each do |key|
+          result = Facet::Audit::List.call(db, filters: {key => JSON::Any.new(bad)}, auth_context: Facet::RBAC::AuthContext.system)
+
+          error = result.as(Facet::ServiceError)
+          error.status.should eq(422)
+          error.message.should contain("Filter '#{key}' expects an ISO-8601 datetime")
+
+          detail = error.details.try(&.first?)
+          detail.should_not be_nil
+          detail.try(&.field).should eq(key)
+          detail.try(&.code).should eq("unparseable_filter_value")
+        end
+      end
+    end
+  end
+
+  it "accepts a bare calendar date as midnight of that day" do
+    with_db do |db|
+      doc = ListFilters.create_doc(db, "LFBareDate")
+      doc_id = doc.projection.id
+
+      # The row was emitted just now, so today's midnight is in the past.
+      today = Time.utc.to_s("%Y-%m-%d")
+      past = Facet::Audit::List.call(db, domain: LF_DOMAIN, doc_type: "LFBareDate", doc_id: doc_id,
+        filters: {"emitted_at__gte" => JSON::Any.new(today)}, auth_context: Facet::RBAC::AuthContext.system)
+      past.as(Facet::Audit::List::Result).total.should eq(1)
+
+      # Tomorrow's midnight is in the future — the same row is excluded.
+      tomorrow = (Time.utc + 1.day).to_s("%Y-%m-%d")
+      future = Facet::Audit::List.call(db, domain: LF_DOMAIN, doc_type: "LFBareDate", doc_id: doc_id,
+        filters: {"emitted_at__gte" => JSON::Any.new(tomorrow)}, auth_context: Facet::RBAC::AuthContext.system)
+      future.as(Facet::Audit::List::Result).total.should eq(0)
+    end
+  end
+
+  it "answers 422 for an unparseable bare emitted_at value" do
+    with_db do |db|
+      ListFilters.create_doc(db, "LFBadTzBare")
+
+      # A bare key rides the eq form, which `emitted_at` does not serve — the
+      # operator error fires first.
+      result = Facet::Audit::List.call(db, filters: {"emitted_at" => JSON::Any.new("not-a-date")}, auth_context: Facet::RBAC::AuthContext.system)
+
+      error = result.as(Facet::ServiceError)
+      error.status.should eq(422)
+      error.message.should contain("Filter operator 'eq' is not served for field 'emitted_at'")
+    end
+  end
+
   # ── Documented filters keep filtering ──────────────────────────────
 
   it "filters by domain__eq" do

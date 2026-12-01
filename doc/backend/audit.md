@@ -32,7 +32,7 @@ Two modes, selected by the `doc_id` argument:
 | `channel` | `__eq`, `__ne` | Filter by the authentication surface (`session`, `oauth_app`, `app_api_key`, `api_key`, `mcp`, `internal`) |
 | `kind` | `__eq`, `__ne` | Filter by the cause kind (`cause_kind`) |
 | `trace` | `__eq`, `__ne` | Filter by the causal-cluster root (`cause_trace`) — one cluster is one query |
-| `emitted_at` | `__gte`, `__lte` | Date range filter |
+| `emitted_at` | `__gte`, `__lte` | Date range filter. Bounds accept an ISO-8601 datetime, a bare calendar date (`2026-12-31`, read as midnight of that day at the process timezone — UTC), or a relative date (`-7d`) |
 
 Filters ride the bracket form (`filters[<field>__op]=value`) or the QUERY
 body. The GET admission is strict — a bare query parameter such as
@@ -44,10 +44,12 @@ and `doc_id` from the path segments, not from filters.
 builds any SQL. An unknown field answers `422` (`unknown_filter_field`) with
 the filterable list in the message; a known field with an unsupported
 operator answers `422` (`unsupported_filter_operator`) with the allowed set.
-The message and the structured detail (`field`, `code`) follow the same
-shape as the document list's filter errors. A wrong filter key always
-answers `422` — it never returns a silent unfiltered result (B-145, the
-B-20 contract).
+An `emitted_at` bound that resolves to none of an ISO-8601 datetime, a
+calendar date or a relative date answers `422` (`unparseable_filter_value`)
+naming the key and the accepted shapes. The message and the structured detail (`field`, `code`)
+follow the same shape as the document list's filter errors. A wrong filter
+key or an unparseable timestamp value always answers `422` — it never
+returns a silent unfiltered result (B-145, the B-20 contract).
 
 ### Public API
 

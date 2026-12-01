@@ -34,6 +34,20 @@ module Facet
       # `<digits><unit>` components.
       RELATIVE_RE = /\A([+-])?((?:\d+(?:mo|y|w|d|h|m|s))+)\z/
 
+      # A bare calendar date (`2026-12-31`): no time of day, no offset. Read
+      # as midnight in the server timezone (see `server_zone`).
+      DATE_ONLY_RE = /\A(\d{4})-(\d{2})-(\d{2})\z/
+
+      # The timezone a value without an explicit offset is read in — a bare
+      # calendar date, and later any tz-naive client input. It is **not** the
+      # process `TZ`: that pin exists so an accidental `Time.local` cannot
+      # skew a bind, and it must stay UTC. This method is the single seam a
+      # deployment would change to read date-only input in another zone.
+      # Returns UTC today.
+      def self.server_zone : Time::Location
+        Time::Location::UTC
+      end
+
       # One `<digits><unit>` component, anchored at the cursor.
       RELATIVE_COMPONENT_RE = /\A(\d+)(mo|y|w|d|h|m|s)/
 
@@ -126,12 +140,50 @@ module Facet
 
       # Resolves a filter bound: an ISO‑8601 datetime normalizes to UTC
       # RFC‑3339, a well-formed relative date resolves against `anchor`.
-      # Returns `nil` when the value is neither.
+      # Returns `nil` when the value is neither. A bare calendar date is
+      # **not** a datetime here — `resolve_bound_with_date` reads it as
+      # midnight of that day for the surfaces that accept it.
       def self.resolve_bound(value : String, anchor : Time = Time.utc) : String?
         if relative?(value)
           return apply_relative(value, anchor: anchor).to_rfc3339
         end
         to_utc_rfc3339(value)
+      end
+
+      # Like `resolve_bound`, but also reads a bare calendar date
+      # (`2026-12-31`) as midnight of that day at the process timezone.
+      # Reserved for the audit `emitted_at` filter — the document list keeps
+      # `resolve_bound`'s contract (a date-only value on a system timestamp
+      # column degrades to no-match).
+      def self.resolve_bound_with_date(value : String, anchor : Time = Time.utc) : String?
+        date = date_only?(value)
+        if date
+          return midnight_in_server_zone(date[0], date[1], date[2]).to_rfc3339
+        end
+        resolve_bound(value, anchor: anchor)
+      end
+
+      # Parses a bare calendar date (`2026-12-31`) into `{year, month, day}`.
+      # Returns `nil` for any other shape, including an out-of-range date
+      # (`2026-02-30`) — the caller falls through to its ISO‑8601 path.
+      def self.date_only?(value : String) : {Int32, Int32, Int32}?
+        match = DATE_ONLY_RE.match(value)
+        return nil unless match
+
+        year = match[1].to_i
+        month = match[2].to_i
+        day = match[3].to_i
+        return nil unless 1 <= month <= 12
+        return nil unless 1 <= day <= days_in_month(year, month)
+        {year, month, day}
+      end
+
+      # Builds midnight of one calendar day in the server timezone, then
+      # carries it to UTC. `server_zone` is UTC today, so this is UTC
+      # midnight; a deployment that reads date-only input in another zone
+      # changes `server_zone` and every date-only bound moves with it.
+      private def self.midnight_in_server_zone(year : Int32, month : Int32, day : Int32) : Time
+        Time.local(year, month, day, 0, 0, 0, location: server_zone).to_utc
       end
 
       # Moves a resolved bound to the start (`:start`) or the last second
