@@ -4,11 +4,14 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
 	import * as m from '$lib/paraglide/messages';
+	import { Tooltip } from 'bits-ui';
+	import { Trash2 } from '@lucide/svelte';
 	import DoctypeIcon from '../data/DoctypeIcon.svelte';
 	import Field from './Field.svelte';
 	import { splitQualifiedDoctype, splitQualifiedRef } from '$lib/datasource/qualifiedRef.js';
 	import { disambiguateLabels } from '$lib/doctype/labels.js';
 	import { portalFloater } from '$lib/grid/floatPlacement.js';
+	import { DataSourceError } from '$lib/datasource/types.js';
 	/**
 	 * ReferencePicker — two-part composite control for selecting a referenced document.
 	 *
@@ -119,7 +122,7 @@
 	// svelte-ignore state_referenced_locally — seeded from the initial prop;
 	// the forced-sync effect below owns all subsequent updates.
 	let selectedType: string | null = $state(doctype ?? null);
-	let selectedRec: { id: string; label: string } | null = $state(null);
+	let selectedRec: { id: string; label: string; deleted?: boolean } | null = $state(null);
 	let query = $state('');
 	let results: { id: string; label: string }[] = $state([]);
 	let typeOpen = $state(false);
@@ -282,8 +285,17 @@
 			if (my !== hydratingSeq) return; // superseded by a newer value
 			const label = res.meta.display_name ?? fallbackLabel;
 			selectedRec = { id: value, label };
-		} catch {
+		} catch (err) {
 			if (my !== hydratingSeq) return;
+			if (err instanceof DataSourceError && err.status === 410) {
+				// Tombstone: the backend carries the surviving label in the error
+				// body. Render it with the failed marker, not the bare id.
+				const surviving = err.meta?.display_name;
+				const label =
+					typeof surviving === 'string' && surviving.length > 0 ? surviving : fallbackLabel;
+				selectedRec = { id: value, label, deleted: true };
+				return;
+			}
 			// Leave the provisional label in place — the id falls back to itself.
 		}
 	}
@@ -572,6 +584,26 @@
 	</span>
 {/snippet}
 
+<!-- Failed-reference marker — the same slot, tint, and tooltip as Capsule's
+		`statusMarker`. A tombstoned target keeps its surviving label; the marker
+		tells the user the document is gone. -->
+{#snippet deletedMarker()}
+	<Tooltip.Provider>
+		<Tooltip.Root>
+			<Tooltip.Trigger>
+				<Trash2 class="ref-capsule-warn" size={12} strokeWidth={2} aria-hidden="true" />
+				<span class="sr-only">{m.doc_capsule_deleted_note()}</span>
+			</Tooltip.Trigger>
+			<Tooltip.Portal>
+				<Tooltip.Content class="tooltip-pop">
+					{m.doc_capsule_deleted_message()}
+					<Tooltip.Arrow />
+				</Tooltip.Content>
+			</Tooltip.Portal>
+		</Tooltip.Root>
+	</Tooltip.Provider>
+{/snippet}
+
 <div class="ref-wrap" class:ref-error={hasError} id={fieldId} bind:this={rootEl} {...rest}>
 	<Field
 		{label}
@@ -681,6 +713,9 @@
 				>
 					{#if selectedRec}
 						{@render refCapsule(displayLabel(selectedRec), metaFor(selectedRec.id))}
+						{#if selectedRec.deleted}
+							{@render deletedMarker()}
+						{/if}
 						<button
 							class="ref-clear"
 							type="button"
@@ -1003,6 +1038,24 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		min-width: 0;
+	}
+
+	/* Failed-reference marker — same slot and tint as Capsule's. */
+	.ref-capsule-warn {
+		color: var(--danger);
+		flex: 0 0 auto;
+	}
+
+	/* Bits UI renders the tooltip trigger as a `<button>` — inline it so the
+	   icon sits next to the chip label without breaking the row. */
+	.ref-rec :global([data-tooltip-trigger]) {
+		display: inline-flex;
+		align-items: center;
+		padding: 0;
+		margin: 0;
+		border: none;
+		background: transparent;
+		cursor: help;
 	}
 
 	.ref-menu {

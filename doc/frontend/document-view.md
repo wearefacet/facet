@@ -25,7 +25,7 @@ A stored `reference` value is a URN (`crm.Supplier.01HXYZ…`) or a bare id. Sur
 
 - **Relation table, leaf reference column.** A column whose key is a single field declared as `reference` (`leafReferenceColumn`) renders a `Capsule` in the cell. The Capsule receives the `driver`, the stored value, and the field's declared target doctype. It hydrates its own label — the same component and states as a `$field` reference in `DvtField` and the schema-aware table. A click fires `onreferenceclick` with `{ domain, doctype, id }`. A blank value renders the em-dash blank. Without a `driver`, the cell falls back to the typed-cell path and shows the raw id.
 - **Header subtitle, pure reference token.** `subtitle: "$supplier"` with a `reference`-typed field renders one hydrated `Capsule` inline. Click-through uses the header's `onreferenceclick` prop.
-- **Header subtitle, mixed string.** `subtitle: "Supplied by $supplier"` resolves each `reference`-typed token to its label inline. Non-reference tokens interpolate as before. The labels come from the shared resolver; while a label loads, the id portion shows (Capsule's provisional behavior).
+- **Header subtitle, mixed string.** `subtitle: "Supplied by $supplier"` resolves each `reference`-typed token to its label inline. Non-reference tokens interpolate as before. The labels come from the shared resolver; while a label loads, the id portion shows (Capsule's provisional behavior). When a token's target is a tombstone (`410`), the surviving label renders and a deleted marker (trash icon, tooltip) follows the subtitle text — the stale label never stands alone.
 - **Header chips.** A chip bound to a `reference` field (scalar or collection) renders one neutral chip per stored token. The label comes from the shared resolver over the header's driver; while a label loads, the id portion shows; without a driver the stored token shows. A chip bound to a `money` field renders through the same `formatMoneyAmount` + `composeMoneyText` pair as the show page (`Money.svelte`), so one stored `{value, currency}` pair reads the same on every surface (the currency row's symbol, digits, and grouping drive it). A secret marker drops the chip, and any other object or array renders as JSON.
 - **Relation table rows.** Every row is a click target. A `referenceField` names a reference column, and the row opens that target. A `filter`-source relation has no single reference field, so the row opens **its own document** (`<relation doctype>.<row id>`) — the peek then renders the doctype's `quickView` template, or the typed-value fallback rows below when it declares none. The row keeps its table semantics (implicit `role="row"`); the affordance rides `tabindex` and the Enter/Space handler, never a `role` override that would remove the row from the table's accessibility tree.
 - **Typed-value fallback rows.** The show page and the peek drawer render one row per stored field when the doctype has no view template. Those rows go through `DvtValue`; with a `driver`, a `reference` field renders hydrated `Capsule`s (click-through wired to the surface's reference handler) instead of raw `domain.Type.id` tokens (B-132). A single value renders one capsule. A collection reference (a JSON array value) renders one capsule per token — `DvtValue` passes the same `referenceCell` snippet to `FieldValue` that the table passes (F10-F). Driver-less callers keep the plain-text rendering — the tokens joined with `', '`.
@@ -38,9 +38,9 @@ A stored `reference` value is a URN (`crm.Supplier.01HXYZ…`) or a bare id. Sur
 | Export | Contract |
 |---|---|
 | `referenceParts(value, qualifiedDoctype?)` | Splits a reference value into `{ domain, doctype, id }`. A qualified value parses on its own; a bare id pairs with the declared doctype. Returns `null` when neither source names a doctype. |
-| `referenceLabel(driver, refId, qualifiedDoctype?)` | Resolves the display label of one referenced document. The promise never rejects. |
+| `referenceLabel(driver, refId, qualifiedDoctype?)` | Resolves one referenced document to `{ label, deleted }`. The promise never rejects. |
 
-The label rule mirrors `Capsule`: the backend-computed `meta.display_name` first, then the conventional content fields, then the id. The rule lives in `displayLabel` (`documentIdentity.ts`), and the resolver reuses it. A `410` tombstone resolves to the surviving label from the error body. A failed fetch resolves to the stored value and drops the cache entry, so the next render retries.
+The label rule mirrors `Capsule`: the backend-computed `meta.display_name` first, then the conventional content fields, then the id. The rule lives in `displayLabel` (`documentIdentity.ts`), and the resolver reuses it. A `410` tombstone resolves to `{ label: <surviving name>, deleted: true }` — the text surface then renders its failed marker. A failed fetch resolves to the stored value with `deleted: false` and drops the cache entry, so the next render retries.
 
 The cache is a `WeakMap` keyed by driver. One driver instance exists per page load, so the cache is per-page: one fetch per distinct referenced document per page. Concurrent callers share one in-flight promise. The REST driver's `show()` also dedupes and TTL-caches by URL (`documentShowCache`), so repeated capsules for the same document cost one network fetch.
 
@@ -84,6 +84,24 @@ No value leaks on either surface — the mask strips the value server-side; the 
 ## Fallback form field list
 
 When the resolved `kind: form` view carries no template, `DocumentForm.svelte` renders the fallback form: one input per declared field that is editable. Four filters build the list — the form skips computed fields (`type: 'data'`), `read_only` fields, `replicate` fields, and tag-invisible fields (B-176: the RBAC `visible_tags` mask). The rule has no per-field opt-out; a `kind: form` view with a template is the way to control the list.
+
+## Editing reference arrays and structured values
+
+A container-shaped field needs a control that binds its declared shape. Two control families do that, and they exist on different surfaces:
+
+| Field shape | Control | Surface | Bound value |
+|---|---|---|---|
+| `reference` with `collection: true` | `ReferenceListEditor` — removable `Capsule` chips over the stored token array, with an embedded picker as the add control | template path (`input` node) and fallback form | `string[]` of qualified ids |
+| `array` whose `items` are `reference` | the same `ReferenceListEditor` | fallback form | `string[]` of qualified ids |
+| `object`, `array`, `dictionary` | `StructuredInput` — a JSON-text editor that parses the text and validates it against the field schema (`structuredSchema.ts`) | fallback form | the parsed structure, never the raw text |
+
+**`input-list` edits strings only.** It renders `StringListEditor`, which produces string items, so the authoring validator refuses an `input-list` bound to an array-of-reference (`:error`) — the chip editor would store bare tokens and lose the label the read side hydrates. The repair is the auto `input` node: `resolveAutoInput` dispatches a `reference` field to `input-reference`, and `DvtInputReference` renders `ReferenceListEditor` when the field is `collection: true`. A scalar `input-*` node bound to any container is still refused (`:error`) — the control it names produces a scalar, so the payload can never validate.
+
+**No template node edits a free-form structured value.** The auto `input` node never binds `object` / `dictionary` / `array` / `data`: `resolveAutoInput` returns a `not-editable` verdict and `DvtInput` renders a diagnostic naming the wrapper. An `object` wrapper narrows the scope to the object's declared `properties` and edits its sub-fields with scalar `input` nodes; an `array` wrapper does the same per element. A `dictionary` field, and an `object` field that declares no `properties`, therefore has no template editor — the fallback form's `StructuredInput` is the only structured-value editor, so a doctype that must edit one of those fields from a form template needs a fallback form (no `kind: form` template) instead.
+
+**Invalid structured input blocks the save.** While the text does not parse or does not match the schema, the last valid structure stays bound and a field-level error names the offending path. The widget reports each validity flip through `onvaliditychange`, and `handleSave` returns before the mutation until every structured text parses or is blank (B-118). The backend 422 stays the final guard.
+
+**Two field types stay read-only in every form surface.** A computed (`data`) field is never editable — its value comes from Lua. A field whose declared type is not known (no type definition) binds no control, because no editor can produce a value the backend validates.
 
 ## Testing
 

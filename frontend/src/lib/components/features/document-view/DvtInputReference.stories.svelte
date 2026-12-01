@@ -3,7 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, within } from 'storybook/test';
+	import { expect, within, waitFor } from 'storybook/test';
 	import DvtInputReference from './DvtInputReference.svelte';
 	import { sessionBag } from './session-bag.svelte.js';
 	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
@@ -47,6 +47,26 @@
 	}
 
 	const driver = buildDriver();
+
+	/**
+	 * A driver whose `iam.Account.owner-1` is soft-deleted. `show()` answers
+	 * `410` with the surviving `display_name` — the backend tombstone contract
+	 * the form picker and the header subtitle must both render as a failed
+	 * reference, never as a bare id or a stale label.
+	 */
+	function buildDeletedDriver(): MockDataDriver {
+		const driver = new MockDataDriver();
+		driver.domain('iam').doctype('Account', [{ id: 'iam.Account.owner-1', name: 'Umbrella' }]);
+		driver.registerDoctype('iam', 'Account', {
+			domain: 'iam',
+			doctype: 'Account',
+			fields: { name: { type: 'string' } }
+		});
+		void driver.domain('iam').doctype('Account').doc('iam.Account.owner-1').delete();
+		return driver;
+	}
+
+	const deletedDriver = buildDeletedDriver();
 
 	const ownerDef: DoctypeDef = {
 		domain: 'crm',
@@ -111,6 +131,48 @@
 		values: { owner_id: 'iam.Account.owner-1' },
 		def: ownerDef,
 		driver
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DvtInputReference
+				template={args.template}
+				document={args.document}
+				values={sessionBag(args.values)}
+				def={args.def}
+				driver={args.driver}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="DeletedReference"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The edit control keeps the surviving label from the 410 body…
+		await waitFor(() => {
+			const label = canvasElement.querySelector('.ref-capsule-label');
+			expect(label?.textContent ?? '').toBe('Umbrella');
+		});
+		// …and marks it deleted instead of showing the bare id.
+		const chip = canvasElement.querySelector('.ref-rec');
+		expect(chip?.textContent ?? '').not.toContain('iam.Account.owner-1');
+		expect(canvasElement.querySelector('.ref-capsule-warn')).not.toBeNull();
+		await expect(canvas.getByText('Owner')).toBeVisible();
+	}}
+	args={{
+		template: {
+			type: 'input-reference',
+			field: 'owner_id',
+			label: 'Owner',
+			doctype: 'iam.Account',
+			placeholder: 'Search owners…'
+		} satisfies InputReferenceNode,
+		document: doc({ owner_id: 'iam.Account.owner-1' }),
+		values: { owner_id: 'iam.Account.owner-1' },
+		def: ownerDef,
+		driver: deletedDriver
 	}}
 >
 	{#snippet template(args)}

@@ -12,6 +12,18 @@
 
 	const driver = createMockDriver();
 
+	// A driver whose one `iam.Account` is soft-deleted: `show()` answers `410`
+	// with the surviving `display_name`, the backend tombstone contract. The
+	// chip must keep that label and mark it, never fall back to the bare id.
+	const deletedDriver = new MockDataDriver();
+	deletedDriver.domain('iam').doctype('Account', [{ id: 'iam.Account.gone-1', name: 'Umbrella' }]);
+	void deletedDriver.domain('iam').doctype('Account').doc('iam.Account.gone-1').delete();
+	deletedDriver.registerDoctype('iam', 'Account', {
+		domain: 'iam',
+		doctype: 'Account',
+		fields: { name: { type: 'string' } }
+	});
+
 	// A template-less doctype for the IdFallback story (B-296): no
 	// `display_name` and no `search`, so the picker falls back to ids. A
 	// dedicated driver keeps the `core.DocType` list to the one target the
@@ -110,6 +122,33 @@
 			const label = canvasElement.querySelector('.ref-capsule-label');
 			expect(label?.textContent ?? '').toBe('does-not-exist');
 		});
+	}}
+/>
+
+<!--
+	DeletedReference — the stored value points at a tombstone. The chip keeps the
+	surviving label from the `410` body and renders the deleted marker next to it,
+	matching every read surface's failed capsule. The bare id must never show.
+-->
+<Story
+	name="DeletedReference"
+	args={{
+		label: 'Owner',
+		doctype: 'iam.Account',
+		value: 'iam.Account.gone-1',
+		placeholder: 'Search accounts…',
+		driver: deletedDriver
+	}}
+	play={async ({ canvasElement }) => {
+		// The chip keeps the surviving display name from the 410 body.
+		await waitFor(() => {
+			const label = canvasElement.querySelector('.ref-capsule-label');
+			expect(label?.textContent ?? '').toBe('Umbrella');
+		});
+		// The bare id never shows, and the deleted marker is present.
+		const chip = canvasElement.querySelector('.ref-rec');
+		expect(chip?.textContent ?? '').not.toContain('iam.Account.gone-1');
+		expect(canvasElement.querySelector('.ref-capsule-warn')).not.toBeNull();
 	}}
 />
 

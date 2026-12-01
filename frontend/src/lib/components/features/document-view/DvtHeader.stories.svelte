@@ -100,6 +100,14 @@
 	const refDriver = new MockDataDriver();
 	refDriver.domain('crm').doctype('Supplier', [{ id: 'crm.Supplier.1', name: 'Acme Supplies' }]);
 
+	// The same supplier, soft-deleted: `show()` answers `410` with the
+	// surviving `display_name`, the backend tombstone contract.
+	const deletedRefDriver = new MockDataDriver();
+	deletedRefDriver
+		.domain('crm')
+		.doctype('Supplier', [{ id: 'crm.Supplier.1', name: 'Acme Supplies' }]);
+	void deletedRefDriver.domain('crm').doctype('Supplier').doc('crm.Supplier.1').delete();
+
 	const refDef: DoctypeDef = {
 		doctype: 'Company',
 		domain: 'crm',
@@ -428,6 +436,42 @@
 				document={args.document}
 				def={args.def}
 				driver={refDriver}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="SubtitleMixedReferenceDeleted"
+	args={{
+		template: {
+			type: 'header',
+			title: '$name',
+			subtitle: 'Owner: $supplier'
+		},
+		document: doc({ name: 'Initech', supplier: 'crm.Supplier.1' }),
+		def: refDef
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The mixed subtitle keeps the surviving label from the 410 body…
+		await waitFor(() => {
+			expect(canvas.getByText('Owner: Acme Supplies')).toBeVisible();
+		});
+		// …and marks it deleted — the stale label never stands alone.
+		await waitFor(() => {
+			expect(canvasElement.querySelector('.dvt-header-subtitle-warn')).not.toBeNull();
+		});
+		await expect(canvas.queryByText('crm.Supplier.1')).toBeNull();
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DvtHeader
+				template={args.template}
+				document={args.document}
+				def={args.def}
+				driver={deletedRefDriver}
 			/>
 		</div>
 	{/snippet}

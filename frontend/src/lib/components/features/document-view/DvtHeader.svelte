@@ -11,6 +11,9 @@
 		type InterpolationSegment
 	} from '$lib/template-resolve';
 	import { referenceLabel, referenceParts } from '$lib/referenceLabel.js';
+	import { Tooltip } from 'bits-ui';
+	import { Trash2 } from '@lucide/svelte';
+	import * as m from '$lib/paraglide/messages';
 	import type { HeaderNode, ReferenceClickHandler } from '$lib/template-types';
 	import Badge from '$lib/components/primitives/data/Badge.svelte';
 	import Capsule from '$lib/components/primitives/data/Capsule.svelte';
@@ -118,6 +121,9 @@
 	 *  effect below; a lookup miss renders the id portion until the label
 	 *  lands — mirroring Capsule's provisional state. */
 	let refLabels = $state<Map<string, string>>(new Map());
+	/** Stored reference values whose target is a tombstone (`410`) — the
+	 *  text surfaces append the failed marker next to the surviving label. */
+	let deletedRefs = $state<Set<string>>(new Set());
 	let refSeq = 0;
 
 	/** One label-hydration request: a stored token plus its declared target. */
@@ -159,13 +165,18 @@
 		if (targets.length === 0) return;
 		const my = ++refSeq;
 		for (const target of targets) {
-			void referenceLabel(driver, target.value, target.doctype).then((label) => {
+			void referenceLabel(driver, target.value, target.doctype).then((res) => {
 				if (my !== refSeq) return;
-				if (refLabels.get(target.value) === label) return;
+				if (deletedRefs.has(target.value) !== res.deleted) {
+					deletedRefs = res.deleted
+						? new Set([...deletedRefs, target.value])
+						: new Set([...deletedRefs].filter((v) => v !== target.value));
+				}
+				if (refLabels.get(target.value) === res.label) return;
 				// Replace the map — an in-place `set` on the $state Map does not
 				// dirty this derived reliably across the await boundary.
 				const next = new Map(refLabels);
-				next.set(target.value, label);
+				next.set(target.value, res.label);
 				refLabels = next;
 			});
 		}
@@ -191,6 +202,17 @@
 			out += resolveInterpolated(`$${seg.text}`, content);
 		}
 		return out;
+	});
+
+	/** `true` when a reference token in the text subtitle is a tombstone —
+	 *  the failed marker renders next to the interpolated text. */
+	const subtitleHasDeleted = $derived.by<boolean>(() => {
+		if (!driver || subtitleReference) return false;
+		return subtitleSegments.some((seg) => {
+			if (!seg.isToken || !subtitleRefs.some((r) => r.key === seg.text)) return false;
+			const raw = resolveRaw(seg.text, content);
+			return typeof raw === 'string' && deletedRefs.has(raw);
+		});
 	});
 
 	// ── Reference title (B-315) ──────────────────────────────────────────
@@ -397,6 +419,27 @@
 					/>
 				{:else}
 					{subtitleDisplay}
+					{#if subtitleHasDeleted}
+						<Tooltip.Provider>
+							<Tooltip.Root>
+								<Tooltip.Trigger>
+									<Trash2
+										class="dvt-header-subtitle-warn"
+										size={12}
+										strokeWidth={2}
+										aria-hidden="true"
+									/>
+									<span class="sr-only">{m.doc_capsule_deleted_note()}</span>
+								</Tooltip.Trigger>
+								<Tooltip.Portal>
+									<Tooltip.Content class="tooltip-pop">
+										{m.doc_capsule_deleted_message()}
+										<Tooltip.Arrow />
+									</Tooltip.Content>
+								</Tooltip.Portal>
+							</Tooltip.Root>
+						</Tooltip.Provider>
+					{/if}
 				{/if}
 			</span>
 		{/if}
@@ -466,9 +509,30 @@
 	   title is a section-level heading to avoid two h1s on the show page. */
 
 	.dvt-header-subtitle {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
 		font-size: 13px;
 		color: var(--text-2);
 		line-height: 1.4;
+	}
+
+	/* Failed-reference marker — the same slot and tint as Capsule's. */
+	.dvt-header-subtitle :global(.dvt-header-subtitle-warn) {
+		color: var(--danger);
+	}
+
+	/* Bits UI renders the tooltip trigger as a `<button>` — inline it so the
+	   icon sits next to the interpolated text without breaking the line. */
+	.dvt-header-subtitle :global([data-tooltip-trigger]) {
+		display: inline-flex;
+		align-items: center;
+		padding: 0;
+		margin: 0;
+		border: none;
+		background: transparent;
+		color: inherit;
+		cursor: help;
 	}
 
 	/* Without a logo, the subtitle falls to its own line beneath the chips so
