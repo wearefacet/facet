@@ -47,7 +47,7 @@ These carry a version string that a release must not touch:
 | `frontend/package.json` (`0.0.1`) | A private workspace package, never published; not the project version. |
 | `packages/*/package.json` | npm package versions, independent of the project version — see [`../packages/release.md`](../packages/release.md). |
 | `doc/packages/release.md`, `site-docs/.../reference/changelog.md` | `v0.2.3` appears as a **worked example** of project-vs-package version independence. Do not "fix" it. |
-| `site-docs/.../admin/install/performance.md` (and `fr/`) | "0.2.3 or later" is a **minimum version** for the index and statistics. Bump it only when the floor moves, not on every release. |
+| `site-docs/.../admin/install/performance.md` (and `fr/`) | Holds only the **minimum version** for the index and statistics ("0.2.3 or later"). Bump it only when the floor moves, not on every release. The page names no current version. |
 
 ## The trap — a static badge
 

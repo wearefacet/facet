@@ -11,6 +11,17 @@
 	import type { DoctypeDef } from '$lib/doctype/types.js';
 	import * as m from '$lib/paraglide/messages';
 
+	/**
+	 * The default `waitFor` budget in Storybook's Vitest integration is 1 s.
+	 * A hydrated reference capsule needs three asynchronous steps (the drawer's
+	 * registry lookup, the document `show()`, then the capsule's own
+	 * `display_name` fetch), and under a loaded runner that overruns 1 s — the
+	 * story then failed intermittently with "Unable to find role=button". The
+	 * budget is widened here rather than at the assertion, so every wait in the
+	 * file gets the same headroom.
+	 */
+	const HYDRATION_TIMEOUT = 5_000;
+
 	const { Story } = defineMeta({
 		title: 'Components/Primitives/Surfaces/QuickViewHost',
 		component: QuickViewHost,
@@ -344,9 +355,17 @@
 		const title = (name: string) => canvas.getByRole('heading', { name, level: 2 });
 		await userEvent.click(canvas.getByRole('button', { name: 'Open linked document' }));
 		await waitFor(() => expect(title('secondary at Initech')).toBeVisible());
-		// Follow the `manager` reference onto the second document.
-		const manager = await waitFor(() => canvas.getByRole('button', { name: /primary at Initech/ }));
-		await userEvent.click(manager);
+		// Follow the `manager` reference onto the second document. Wait on the
+		// capsule's *content*, not its role: the capsule renders as a button
+		// immediately, with the raw id as a provisional label until the fetch
+		// resolves. Asserting the role alone would pass on the provisional
+		// label and the click would race the hydration.
+		const manager = () =>
+			canvas
+				.getAllByRole('button')
+				.find((button) => button.textContent?.includes('primary at Initech'));
+		await waitFor(() => expect(manager()).toBeTruthy(), { timeout: HYDRATION_TIMEOUT });
+		await userEvent.click(manager()!);
 		await waitFor(() => expect(title('primary at Initech')).toBeVisible());
 		// First Escape: back to the first document, drawer still open.
 		await userEvent.keyboard('{Escape}');

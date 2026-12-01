@@ -34,7 +34,7 @@
  * only when the first diagram mounts.
  */
 
-import { mount, unmount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import { $view } from '@milkdown/kit/utils';
 import { codeBlockSchema } from '@milkdown/kit/preset/commonmark';
 import type { MilkdownPlugin } from '@milkdown/kit/ctx';
@@ -67,6 +67,20 @@ function mountDiagram(target: HTMLElement, source: string): ReturnType<typeof mo
 	return mount(MermaidDiagram, { target, props: { source } });
 }
 
+/**
+ * Pushes a new source into a mounted diagram. `mount` returns an opaque
+ * component instance, and Svelte 5 removed `$set`; a reactive prop wrapper is
+ * the supported replacement. `flushSync` applies the change and runs the
+ * component's `$effect` before it returns — the diagram has re-rendered (or
+ * started to) by the time the debounced call is done.
+ */
+function setSource(instance: ReturnType<typeof mount>, source: string): void {
+	flushSync(() => {
+		const reactive = instance as { source: string };
+		reactive.source = source;
+	});
+}
+
 /** One mounted diagram plus its re-render timer. */
 type Diagram = { timer: ReturnType<typeof setTimeout> | null };
 
@@ -88,7 +102,7 @@ function createReadonlyView(node: ProseNode): NodeView {
 			if (diagram.timer) clearTimeout(diagram.timer);
 			diagram.timer = setTimeout(() => {
 				diagram.timer = null;
-				instance.$set({ source: src });
+				setSource(instance, src);
 			}, RENDER_DEBOUNCE_MS);
 			return true;
 		},
@@ -121,7 +135,7 @@ function createEditView(node: ProseNode): NodeView {
 			diagram.timer = null;
 			// One mounted component, a new source — the component's own effect
 			// re-renders the diagram (it guards a redundant render).
-			instance.$set({ source: src });
+			setSource(instance, src);
 		}, RENDER_DEBOUNCE_MS);
 	};
 

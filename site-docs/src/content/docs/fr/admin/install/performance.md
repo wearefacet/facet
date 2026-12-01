@@ -184,7 +184,7 @@ Concentrez votre effort de dimensionnement sur **PostgreSQL**.
 
 ## Reproduire ces chiffres
 
-- Installez la version **0.2.3 ou plus récente** (0.2.6 est la version courante). Les index et les
+- Installez la version **0.2.3 ou plus récente**. Les index et les
   statistiques du planificateur dont ces chiffres dépendent sont créés
   automatiquement à l’installation.
 - **Lancez `ANALYZE projections;` après un premier import massif.** PostgreSQL

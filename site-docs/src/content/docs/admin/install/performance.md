@@ -177,7 +177,7 @@ Put your sizing effort into **PostgreSQL**.
 
 ## Getting these numbers
 
-- Install **0.2.3 or later** (0.2.6 is current). The indexes and planner statistics these
+- Install **0.2.3 or later**. The indexes and planner statistics these
   numbers depend on are created automatically on a fresh install.
 - **Run `ANALYZE projections;` after a large initial import.** PostgreSQL
   needs fresh statistics to plan queries well. Autovacuum gets there on its
