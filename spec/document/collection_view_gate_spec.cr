@@ -15,9 +15,13 @@ require "json"
 #   - kanban `mode` outside `{values, custom}` → 422 `config.kanban.mode`
 #   - kanban values mode without a `group_by` → 422 `config.kanban.group_by`
 #   - kanban values mode with a group_by that cannot serve `eq` → 422
+#     naming the field and the missing capability (F10-01: the key is not
+#     pruned before validation)
 #   - kanban custom mode without lanes → 422 `config.kanban.lanes`
 #   - calendar with a discriminator that is not a date field → 422
 #   - calendar with a discriminator that serves `gte` + `lte` → saved
+#   - a calendar discriminator / kanban group_by naming an unknown field is
+#     stale and cleared, so the required-field rule fires
 #   - table with an unknown column key → the stale key is dropped on save
 #     (a field the parent doctype no longer declares is stale, not invalid)
 #   - a stale grid sort entry is dropped on save
@@ -178,6 +182,30 @@ describe "CollectionView config write gate" do
     cv_gate_expect_422(cv_gate_create(parent_id, "kanban", config), "config.kanban.group_by")
   end
 
+  it "names the field and the missing capability when a group_by field lacks eq (F10-01)" do
+    fields = cv_fields.dup
+    # A declared enum with no `filters` at all — the F10 `lab` fixture shape.
+    fields["bare"] = cv_gate_field("enum")
+    parent_id = cv_gate_parent_doctype("CvGateKanbanNoCap", fields)
+    config = JSON.parse(%({"kanban": {"mode": "values", "group_by": "bare"}}))
+    err = cv_gate_expect_422(cv_gate_create(parent_id, "kanban", config), "config.kanban.group_by")
+    detail = err.details.not_nil!.find! { |e| e.field == "config.kanban.group_by" }
+    # The key WAS provided: the message must not claim it is absent.
+    detail.message.not_nil!.should_not contain("needs a group-by field")
+    detail.message.not_nil!.should contain("'bare'")
+    detail.message.not_nil!.should contain("equality")
+  end
+
+  it "drops a kanban group_by that names a field absent from the parent doctype" do
+    parent_id = cv_gate_parent_doctype("CvGateKanbanStale", cv_fields)
+    # `ghost` no longer exists — a stale reference is cleared, then the
+    # required-field rule fires.
+    config = JSON.parse(%({"kanban": {"mode": "values", "group_by": "ghost"}}))
+    err = cv_gate_expect_422(cv_gate_create(parent_id, "kanban", config), "config.kanban.group_by")
+    detail = err.details.not_nil!.find! { |e| e.field == "config.kanban.group_by" }
+    detail.message.should eq("values mode needs a group-by field")
+  end
+
   it "rejects kanban custom mode without lanes" do
     parent_id = cv_gate_parent_doctype("CvGateKanbanLanes", cv_fields)
     config = JSON.parse(%({"kanban": {"mode": "custom", "lanes": []}}))
@@ -203,6 +231,27 @@ describe "CollectionView config write gate" do
     parent_id = cv_gate_parent_doctype("CvGateCalCap", fields)
     config = JSON.parse(%({"calendar": {"discriminator": "started"}}))
     cv_gate_expect_422(cv_gate_create(parent_id, "calendar", config), "config.calendar.discriminator")
+  end
+
+  it "names the field and the missing capability when a discriminator lacks comparison (F10-01)" do
+    fields = cv_fields.dup
+    fields["started"] = cv_gate_field("date")
+    parent_id = cv_gate_parent_doctype("CvGateCalNoCap", fields)
+    config = JSON.parse(%({"calendar": {"discriminator": "started"}}))
+    err = cv_gate_expect_422(cv_gate_create(parent_id, "calendar", config), "config.calendar.discriminator")
+    detail = err.details.not_nil!.find! { |e| e.field == "config.calendar.discriminator" }
+    # The key WAS provided: the message must not claim it is absent.
+    detail.message.not_nil!.should_not contain("needs a discriminator field")
+    detail.message.not_nil!.should contain("'started'")
+    detail.message.not_nil!.should contain("comparison")
+  end
+
+  it "drops a calendar discriminator that names a field absent from the parent doctype" do
+    parent_id = cv_gate_parent_doctype("CvGateCalStale", cv_fields)
+    config = JSON.parse(%({"calendar": {"discriminator": "ghost"}}))
+    err = cv_gate_expect_422(cv_gate_create(parent_id, "calendar", config), "config.calendar.discriminator")
+    detail = err.details.not_nil!.find! { |e| e.field == "config.calendar.discriminator" }
+    detail.message.should eq("a calendar view needs a discriminator field")
   end
 
   it "saves a valid calendar view" do

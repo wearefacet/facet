@@ -46,6 +46,12 @@ module Facet
     # `422 unknown_field` and trapping the user in a view they cannot
     # save. Only a key the caller adds while it is already unknown is
     # refused.
+    #
+    # Staleness means the field is **unknown**. A declared field that cannot
+    # serve the surface — a calendar `discriminator` without the window
+    # operators, a kanban `group_by` without `equality` — is an author
+    # mistake: prune keeps it and `validate` answers with the field name and
+    # the capability it lacks.
     module CollectionViewGate
       # Calendar discriminator types — the range types fetch their window
       # with no field filter (native range), the others need `gte` + `lte`.
@@ -171,14 +177,21 @@ module Facet
 
       # Drops the stale references from a `core.CollectionView` config —
       # every column whose key the parent doctype no longer declares, every
-      # `grid.sort` entry that names one, a calendar `discriminator` the
-      # definition cannot serve, and a kanban `group_by` it cannot group.
-      # Returns `nil` when the config carries nothing stale.
+      # `grid.sort` entry that names one, and a calendar `discriminator` or
+      # kanban `group_by` that names a field the definition no longer
+      # declares. Returns `nil` when the config carries nothing stale.
       #
       # A republished doctype drops fields a live view still names; the
       # stale entry is not invalid, it is outdated. `prune` lets a save drop
       # it instead of answering `422 unknown_field`, and lets publish
       # converge the live views to the new shape.
+      #
+      # Staleness is an **unknown field** only. A field the definition still
+      # declares but that cannot serve the surface (an enum without
+      # `equality`, a string `discriminator`) is an author mistake, not a
+      # stale key: prune leaves it in place so `validate` answers with the
+      # field name and the capability it lacks instead of the required-field
+      # sentence (F10-01).
       def self.prune(
         db : DB::Connection,
         parent_id : String?,
@@ -370,7 +383,7 @@ module Facet
         unless groupable_field?(defn, group_by)
           errors << ValidationError.new(
             field: "config.kanban.group_by",
-            message: "group-by '#{group_by}' cannot serve the lanes' equality filter — it must be a writable enum or boolean field with an equality capability",
+            message: "group-by '#{group_by}' cannot serve the lanes' equality filter — it must be a writable enum or boolean field that declares the 'equality' filter capability (declare filters on the field)",
             code: "unsupported_field",
           )
         end
@@ -606,9 +619,10 @@ module Facet
         col.empty? || field_known?(defn, col)
       end
 
-      # Clears a calendar discriminator the definition no longer serves, so
+      # Clears a calendar discriminator the definition no longer declares, so
       # the view falls back to the renderer's default date field instead of
-      # a discriminator the calendar cannot plot.
+      # a discriminator that no longer exists. A declared field that cannot
+      # serve the window is left to `validate`, which names it.
       private def self.prune_calendar(
         config : JSON::Any,
         defn : Doctype::DoctypeDefinition,
@@ -619,7 +633,7 @@ module Facet
         return nil unless calendar
         discriminator = calendar["discriminator"]?.try(&.as_s?)
         return nil if discriminator.nil? || discriminator.empty?
-        return nil if serves_calendar_window?(defn, discriminator)
+        return nil if field_known?(defn, discriminator)
 
         next_calendar = calendar.dup
         next_calendar.delete("discriminator")
@@ -628,10 +642,10 @@ module Facet
         JSON::Any.new(next_obj)
       end
 
-      # Clears a kanban `group_by` the definition no longer serves. The
-      # lane definition that hangs off it is left to `validate` — a stale
-      # group-by is what traps the save, and dropping it surfaces the
-      # required-field rule the editor already renders.
+      # Clears a kanban `group_by` the definition no longer declares, so the
+      # view falls back to the required-field rule the editor already
+      # renders. A declared field that cannot group (wrong type, or no
+      # `equality` capability) is left to `validate`, which names it.
       private def self.prune_kanban(
         config : JSON::Any,
         defn : Doctype::DoctypeDefinition,
@@ -643,7 +657,7 @@ module Facet
         return nil unless kanban["mode"]?.try(&.as_s?) == "values"
         group_by = kanban["group_by"]?.try(&.as_s?)
         return nil if group_by.nil? || group_by.empty?
-        return nil if groupable_field?(defn, group_by)
+        return nil if field_known?(defn, group_by)
 
         next_kanban = kanban.dup
         next_kanban.delete("group_by")

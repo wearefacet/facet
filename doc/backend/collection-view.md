@@ -83,8 +83,8 @@ field the view still columns. Such a key is **stale**, not invalid. Before the
 gate runs, both write doors prune the submitted config
 (`CollectionViewGate.prune`): a `config.columns[].key` the parent doctype no
 longer declares is dropped (and, for a grid, so is a `config.grid.sort` entry
-naming one); a calendar `discriminator` or a kanban `group_by` the definition
-can no longer serve is cleared. When every saved column was stale,
+naming one); a calendar `discriminator` or a kanban `group_by` naming a field
+the definition no longer declares is cleared. When every saved column was stale,
 `config.columns` is cleared, so the renderer's fallback lists the new fields
 (an explicit empty array is still refused). A save therefore drops a dead
 reference instead of answering `422 unknown_field`, and the client renderer
@@ -92,6 +92,12 @@ reference instead of answering `422 unknown_field`, and the client renderer
 the view never shows it. Overwrite publish runs the same prune over every
 **general** view of the republished doctype — see
 [draft-domains.md](draft-domains.md) → DocumentView reconciliation.
+
+Staleness means the field is **unknown**. A field the definition still declares
+but that cannot serve the surface — a `date` without `comparison`, a `string`
+`group_by`, an enum without `equality` — is not stale: prune keeps it and the
+gate answers `422` naming the field and the missing capability, never "the key
+is absent".
 
 ## Title template validation
 
