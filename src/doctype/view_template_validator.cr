@@ -653,12 +653,14 @@ module Facet
 
         # A reference list cannot round-trip through the string chip editor:
         # it would store bare tokens, losing the label the read side hydrates.
-        # Refuse the binding (an `:error`, not a warning) until a picker-based
-        # reference list editor exists.
+        # Refuse the binding (an `:error`, not a warning). The form editor for
+        # a reference list is the auto `input` node: it binds the field's
+        # collection shape and renders `ReferenceListEditor` (capsule chips
+        # over the stored token array plus an embedded picker).
         if item_type == "reference"
           issues << Issue.new(:error, join(path, "field"),
             "'input-list' node edits '#{field}' whose items are 'reference' — the list editor produces strings; " \
-            "a reference list has no picker-based editor yet")
+            "use an 'input' node — it renders the reference picker list for this field type")
           return
         end
 
@@ -670,8 +672,8 @@ module Facet
       private def self.container_field_hint(bound_type : String?) : String
         case bound_type
         when "array"      then "type 'array' — use an 'input-list' node for string arrays, or an 'array' node with child inputs"
-        when "object"     then "type 'object' — use an 'object' wrapper node with child inputs for the sub-fields"
-        when "dictionary" then "type 'dictionary' — dictionary fields have no input control"
+        when "object"     then "type 'object' — use an 'object' wrapper node with child inputs for the sub-fields, or an 'input' node for a schema-checked JSON editor"
+        when "dictionary" then "type 'dictionary' — use an 'input' node for a schema-checked JSON editor"
         when "data"       then "type 'data' — computed fields are read-only"
         else                   "no type definition — the field cannot be edited"
         end

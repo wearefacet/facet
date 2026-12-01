@@ -594,6 +594,7 @@ module Facet::Doctype
       issues.size.should eq(1)
       issues.first.severity.should eq(:error)
       issues.first.message.should contain("items are 'reference'")
+      issues.first.message.should contain("use an 'input' node")
     end
 
     it "warns on input-list bound to a non-array or to object-item arrays" do
