@@ -66,11 +66,13 @@ de sous-protocoles :
 const ws = new WebSocket("wss://facet.localhost:3443/Ws", ["facet-ws-v1", accessToken]);
 ```
 
-Facet répond `101` et renvoie `facet-ws-v1`. Trois transports existent :
+Facet répond `101` et renvoie `facet-ws-v1`. Le serveur accepte un App JWT
+ou une clé statique `fct_` dans la liste de sous-protocoles. Trois
+transports existent :
 
 | Transport | Identifiant | Remarques |
 | --- | --- | --- |
-| Liste de sous-protocoles | App JWT (`typ: "app"`) | La voie navigateur. Les clés statiques `fct_` répondent `4401` ici. |
+| Liste de sous-protocoles | App JWT (`typ: "app"`) ou clé statique `fct_` | La voie navigateur. Le serveur accepte les deux types d’identifiant et renvoie `facet-ws-v1`. |
 | En-tête `Authorization` | Bearer ou schéma DPoP | Pour les clients capables de poser des en-têtes. Le SDK prend un constructeur WebSocket injecté pour cela. |
 | Cookie de session | Session navigateur | Le frontend de Facet lui-même. Le cookie ne voyage pas cross-site. |
 

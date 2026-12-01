@@ -368,9 +368,11 @@ matters; the handler receives frames regardless. Close codes are signals:
 | `4401` | The handle refreshes the credential once and reconnects. A failed refresh raises `AuthError`. |
 | `4403` | The origin is not allowlisted. The handle raises `AuthError` with no retry. |
 
-Browsers offer `["facet-ws-v1", accessToken]` on the subprotocol list. Node
-20 has no global WebSocket; there, pass a header-capable constructor. The
-credential is then sent in the `Authorization` header of the upgrade request:
+Browsers offer `["facet-ws-v1", accessToken]` on the subprotocol list; the
+server accepts an app JWT or a static `fct_` key there. Node 20 has no global
+WebSocket; there, pass a header-capable constructor. The credential is then
+sent in the `Authorization` header of the upgrade request, where a static
+`fct_` key is accepted too:
 
 ```ts
 import { WebSocket } from 'ws'; // npm i -D @types/ws

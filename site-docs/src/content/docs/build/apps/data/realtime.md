@@ -54,11 +54,12 @@ header on an upgrade, so the token rides the subprotocol list:
 const ws = new WebSocket("wss://facet.localhost:3443/Ws", ["facet-ws-v1", accessToken]);
 ```
 
-Facet answers `101` and echoes `facet-ws-v1`. Three transports exist:
+Facet answers `101` and echoes `facet-ws-v1`. The server accepts an app JWT
+or a static `fct_` key on the subprotocol list. Three transports exist:
 
 | Transport | Credential | Notes |
 | --- | --- | --- |
-| Subprotocol list | App JWT (`typ: "app"`) | The browser route. Static `fct_` keys answer `4401` here. |
+| Subprotocol list | App JWT (`typ: "app"`) or static `fct_` key | The browser route. The server accepts both credential kinds and echoes `facet-ws-v1`. |
 | `Authorization` header | Bearer or DPoP scheme | For header-capable clients. The SDK takes an injected WebSocket constructor for it. |
 | Session cookie | Browser session | Facet's own frontend. The cookie does not travel cross-site. |
 

@@ -119,7 +119,8 @@ module Facet
       # credential rides the `Sec-WebSocket-Protocol` handshake header (a
       # browser cannot set `Authorization` on a WebSocket upgrade and the
       # session cookie does not travel cross-site). Only `typ: "app"` JWTs
-      # are accepted on that transport — see `auth_context_from_token`.
+      # and static `fct_` API keys are accepted on that transport — see
+      # `auth_context_from_token`.
       WS_SUBPROTOCOL = "ws-subprotocol"
 
       # Qualified projection id of the role served to credential-less
@@ -252,10 +253,11 @@ module Facet
       #   constructs `AuthContext.app_scoped`. Fail-closed on missing role,
       #   missing/inactive app, or unresolvable grant.
       #
-      # The WebSocket subprotocol transport is app-token-only: a static API
-      # key never rides a URL-adjacent header, and the browser SDK has no use
-      # for the other token kinds. Preview and access tokens presented on
-      # that transport are rejected outright.
+      # The WebSocket subprotocol transport accepts an app token (`typ:
+      # "app"`) or a static API key (`fct_`). A browser client cannot set
+      # `Authorization` on an upgrade, so the subprotocol header is its only
+      # non-cookie channel. Preview and access tokens presented on that
+      # transport are rejected outright.
       #
       # An `aud`-bearing token is rejected outright (see inside the method).
       #
@@ -308,24 +310,22 @@ module Facet
         end
       end
 
-      # Dispatches a static API key for the transport it arrived on. The
-      # WebSocket subprotocol handshake never accepts one: the header is
-      # line-logged by proxies, and a long-lived key must not ride a request
-      # line the way a short-TTL JWT may. Every failure is nil — no detail
-      # about which check failed (anti-enumeration).
+      # Dispatches a static API key for the transport it arrived on. Every
+      # transport accepts a key: a browser client cannot set `Authorization`
+      # on a WebSocket upgrade, so `Sec-WebSocket-Protocol` is its only
+      # non-cookie channel, and the SDK sends the key there. The key runs the
+      # same full verification as the `Authorization: Bearer` path (hash
+      # lookup, revocation, expiry, account status, role assignment). Every
+      # failure is nil — no detail about which check failed (anti-enumeration).
       private def self.api_key_context_for_transport(scheme : String?, token : String) : RBAC::AuthContext?
-        if scheme == WS_SUBPROTOCOL
-          Log.warn { "WS subprotocol rejected a static API key" }
-          return nil
-        end
-
         build_api_key_auth_context(token)
       end
 
       # Transport gate for a decoded JWT: the WebSocket subprotocol handshake
-      # is pinned to app tokens. A static key never reaches here, and the
-      # browser-session/preview kinds are rejected with the transport reason.
-      # Non-WS schemes pass through unchanged.
+      # accepts app tokens only. A static key branches before JWT decoding
+      # (see `api_key_context_for_transport`); the browser-session/preview
+      # kinds are rejected with the transport reason. Non-WS schemes pass
+      # through unchanged.
       private def self.subprotocol_transport_allowed?(scheme : String?, payload : Hash(String, JSON::Any)) : Bool
         return true unless scheme == WS_SUBPROTOCOL
 

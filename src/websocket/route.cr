@@ -20,8 +20,9 @@ module Facet
     # - `Sec-WebSocket-Protocol` — browser apps. The SDK offers
     #   `["#{TOKEN_PROTOCOL}", <app JWT>]` because a browser cannot set
     #   `Authorization` on an upgrade and the `auth_token` cookie does not
-    #   travel cross-site (SameSite=Lax). Only `typ: "app"` JWTs are accepted
-    #   on this transport; `HTTP::AuthHandler` enforces that.
+    #   travel cross-site (SameSite=Lax). The transport accepts a `typ:
+    #   "app"` JWT or a static `fct_` API key; `HTTP::AuthHandler` enforces
+    #   that.
     #
     # Only authenticated connections are upgraded; invalid or missing tokens
     # receive a 4401 close frame. Origin is validated per request against
@@ -47,6 +48,11 @@ module Facet
       # may offer other protocols, and those must not break cookie/header
       # authentication.
       JWT_SHAPE = /^[\w-]+\.[\w-]+\.[\w-]+$/
+
+      # Shape of a static API key (`fct_` plus its Crockford body). A second
+      # credential shape the SDK offers on the subprotocol list, so a browser
+      # client that holds only a static key still connects.
+      API_KEY_SHAPE = /^fct_[\w]+$/
 
       # Register the `ws "/Ws"` route.
       def self.register : Nil
@@ -141,7 +147,7 @@ module Facet
       # the headers that the 101 response is written from.
       #
       # When the request offers the bearer-token entry (`TOKEN_PROTOCOL` plus
-      # a JWT-shaped subprotocol), the token is:
+      # a JWT-shaped or `fct_`-shaped subprotocol), the token is:
       #
       # 1. Stripped from the request `Sec-WebSocket-Protocol` header — no
       #    downstream layer can ever echo it back.
@@ -161,7 +167,7 @@ module Facet
 
           protocols = request.headers["Sec-WebSocket-Protocol"]
           entries = protocols.split(',').map(&.strip)
-          bearer = entries.find(&.matches?(JWT_SHAPE))
+          bearer = entries.find { |entry| credential_entry?(entry) }
 
           if bearer
             request.headers["Sec-WebSocket-Protocol"] = (entries - [bearer]).join(",")
@@ -170,6 +176,12 @@ module Facet
           end
 
           call_next(context)
+        end
+
+        # A credential entry is a JWT or a static API key; a plain protocol
+        # name is neither and stays on the list untouched.
+        private def credential_entry?(entry : String) : Bool
+          entry.matches?(JWT_SHAPE) || entry.matches?(API_KEY_SHAPE)
         end
 
         private def route_token_protocol?(request : ::HTTP::Request) : Bool
