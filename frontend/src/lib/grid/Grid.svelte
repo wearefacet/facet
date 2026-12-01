@@ -2077,12 +2077,10 @@
 					>
 						{#if col.sortable}
 							<button type="button" class="head-sort" onclick={() => handleSort(col.key)}>
-								<span class="head-label" title={col.label}>
-									{col.label}
-									{#if sort?.key === col.key}<span class="sort-arrow" aria-hidden="true">
-											{sort.desc ? '▼' : '▲'}</span
-										>{/if}
-								</span>
+								<span class="head-label" title={col.label}>{col.label}</span>
+								{#if sort?.key === col.key}<span class="sort-arrow" aria-hidden="true"
+										>{sort.desc ? '▼' : '▲'}</span
+									>{/if}
 							</button>
 						{:else}
 							<span class="head-label" title={col.label}>{col.label}</span>
@@ -2749,6 +2747,8 @@
 	.head-label {
 		overflow: hidden;
 		text-overflow: ellipsis;
+		min-width: 0;
+		flex: 0 1 auto;
 	}
 
 	.head-sort {
@@ -2776,6 +2776,8 @@
 	.sort-arrow {
 		color: var(--accent-ink);
 		font-size: 10px;
+		flex: 0 0 auto;
+		line-height: 1;
 	}
 
 	.fx {
