@@ -1016,7 +1016,8 @@
 							<Toggle
 								label={field.title ?? humanize(field.key)}
 								error={fieldError(field.key)}
-								bind:checked={values[field.key] as boolean}
+								checked={(values[field.key] as boolean | undefined) ?? false}
+								onchange={(checked) => (values[field.key] = checked)}
 							/>
 						{:else if field.type === 'enum'}
 							<Select
