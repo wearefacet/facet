@@ -28,6 +28,10 @@
 	// Widget creates, so it must not share state with the other stories.
 	const structuredDriver = createMockDriver();
 
+	// Dedicated driver for the dirty-on-open story — its play writes a Widget
+	// that omits the boolean, so it must not share state with the others.
+	const dirtyOpenDriver = createMockDriver();
+
 	/**
 	 * Definition with one structured field — the B-118 gate surface. The
 	 * fallback form renders `address` through `StructuredInput`, whose parse
@@ -150,6 +154,10 @@
 	// Dedicated driver for the secret-stage story — its play creates a Widget,
 	// so it must not share state with the other stories.
 	const secretDriver = createMockDriver();
+
+	// Dedicated driver for the file-upload create story — its play creates a
+	// Widget while an upload is in flight, so it must not share state.
+	const fileCreateDriver = createMockDriver();
 
 	/**
 	 * F01-5 surface: a doctype whose one field is a single-value reference.
@@ -312,10 +320,98 @@
 	{/snippet}
 </Story>
 
-<!-- B-294: the fallback form's url inputs run the same commit as the
-	template form's `input-text` node — a dotted bare host is completed with
-	the implied scheme, a dotless value is refused with a field error at
-	blur instead of silently reaching the wire. -->
+<!-- F10-03: a create must not race an in-flight file upload. The uploader
+	registers its artifact write with the form (B-191 gate, extended to file
+	uploads), so Create waits for the id to reach the bag, then builds the
+	document WITH the file and advances the clean baseline. Before the fix the
+	create fired with the upload still in flight: the document omitted the
+	file, the late id write re-dirtied the freshly saved form, and the armed
+	guard prompted on the next navigation. -->
+<Story
+	name="CreateWaitsForInFlightFileUpload"
+	parameters={{
+		// The embedded DvtInputFile drop zone carries its known a11y backlog.
+		a11y: { test: 'todo' }
+	}}
+	play={async ({ canvasElement }) => {
+		await sleep(50);
+		const canvas = within(canvasElement);
+		await userEvent.type(canvas.getByRole('textbox'), 'IT');
+
+		// Mock the artifact routes: the POST blocks until the play releases it,
+		// so the upload is still in flight when Create is clicked.
+		const original = window.fetch;
+		const uploadGate: { release: (() => void) | null } = { release: null };
+		window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.includes('/Api/core/artifacts')) {
+				if ((init?.method ?? 'GET') === 'POST') {
+					await new Promise<void>((resolve) => (uploadGate.release = resolve));
+					return new Response(JSON.stringify({ id: 'artifact-1', filename: 'doc.pdf' }), {
+						status: 201,
+						headers: { 'Content-Type': 'application/json' }
+					});
+				}
+				return new Response(JSON.stringify({ id: 'artifact-1', filename: 'doc.pdf', url: '/x' }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+			return original(input, init);
+		}) as typeof fetch;
+
+		try {
+			const before = await fileCreateDriver.domain('crm').doctype('Widget').list({ items: 500 });
+
+			// Attach the file — do not await: the upload is deliberately in flight.
+			const fileInput = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
+			void userEvent.upload(fileInput, new File(['hello'], 'doc.pdf', { type: 'application/pdf' }));
+			await sleep(20);
+
+			// Create while the upload is still pending: the save must not write yet.
+			await userEvent.click(canvas.getByRole('button', { name: 'Create' }));
+			await expect(canvas.getByRole('button', { name: 'Creating…' })).toBeVisible();
+			const duringUpload = await fileCreateDriver
+				.domain('crm')
+				.doctype('Widget')
+				.list({ items: 500 });
+			expect(duringUpload.data.length).toBe(before.data.length);
+
+			// The upload lands — the save proceeds, and the stored document carries
+			// the artifact id (the create waited for it).
+			uploadGate.release?.();
+			await waitFor(async () => {
+				const after = await fileCreateDriver.domain('crm').doctype('Widget').list({ items: 500 });
+				expect(after.data.length).toBe(before.data.length + 1);
+			});
+			const stored = await fileCreateDriver.domain('crm').doctype('Widget').list({ items: 500 });
+			const created = stored.data.find((r) => (r.data as Record<string, unknown>).label === 'IT');
+			expect(created?.data).toMatchObject({ label: 'IT', attachment: 'artifact-1' });
+
+			// The saved form reads clean — no marker, no hint, no armed guard.
+			expect(canvasElement.querySelector('[data-unsaved-marker]')).toBeNull();
+			expect(canvasElement.querySelector('[data-unsaved-hint]')).toBeNull();
+			const unload = new Event('beforeunload', { cancelable: true });
+			window.dispatchEvent(unload);
+			expect(unload.defaultPrevented).toBe(false);
+		} finally {
+			window.fetch = original;
+		}
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;">
+			<DocumentForm
+				mode="create"
+				def={fileFieldDef}
+				view={{ kind: 'form', template: null }}
+				driver={fileCreateDriver}
+			/>
+		</div>
+	{/snippet}
+</Story>
+the implied scheme, a dotless value is refused with a field error at blur instead of silently reaching
+the wire. -->
 <Story
 	name="FallbackUrlBlurGate"
 	play={async ({ canvasElement }) => {
@@ -1037,6 +1133,54 @@ their edit intact. -->
 		expect(fresh.querySelector('[data-unsaved-marker]')).toBeNull();
 		expect(fresh.querySelector('[data-unsaved-hint]')).toBeNull();
 		await unmount(freshApp);
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;"></div>
+	{/snippet}
+</Story>
+
+<!-- The dirty-on-open regression: the edit form seeds an unset boolean with
+	`false` (a `bind:` target cannot hold `undefined`), and the dirty diff used
+to count that `false` against the absent persisted key. Merely opening an
+	edit form therefore raised the unsaved-changes gate. The saved content here
+	omits `enabled`, the state an API-created document has. -->
+<Story
+	name="EditFormOpensCleanWithAbsentBoolean"
+	play={async ({ canvasElement }) => {
+		const created = await dirtyOpenDriver
+			.domain('crm')
+			.doctype('Widget')
+			.create({ label: 'Clean' });
+		const doc = await dirtyOpenDriver.domain('crm').doctype('Widget').doc(created.meta.id).show();
+		expect('enabled' in doc.data).toBe(false);
+
+		const target = document.createElement('div');
+		canvasElement.appendChild(target);
+		const app = mount(DocumentForm, {
+			target,
+			props: {
+				mode: 'edit',
+				def: stampedDef,
+				view: { kind: 'form', template: null },
+				driver: dirtyOpenDriver,
+				document: doc
+			}
+		});
+		await sleep(50);
+		const gate = app as unknown as {
+			unsavedGateState: () => { dirty: boolean; persisted: Record<string, unknown> };
+		};
+		// No keystroke: the gate stays closed and no unsaved signal renders.
+		expect(gate.unsavedGateState().dirty).toBe(false);
+		expect(target.querySelector('[data-unsaved-marker]')).toBeNull();
+		expect(target.querySelector('[data-unsaved-hint]')).toBeNull();
+
+		// A real edit opens the gate.
+		const input = within(target).getByRole('textbox');
+		await userEvent.type(input, '!');
+		await waitFor(() => expect(gate.unsavedGateState().dirty).toBe(true));
+		await unmount(app);
 	}}
 >
 	{#snippet template()}

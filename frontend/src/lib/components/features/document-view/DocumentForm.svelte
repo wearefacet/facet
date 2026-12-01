@@ -314,11 +314,19 @@
 	// plaintext without any handle to adopt.
 	const pendingFieldStages = new Map<string, Promise<void>>();
 
-	const registerFieldStage: FieldStageRegistrar = (field, stage) => {
+	/** The banner text to show if a field's latest stage rejects. */
+	const pendingFieldStageLabels = new Map<string, string>();
+
+	const registerFieldStage: FieldStageRegistrar = (field, stage, failureLabel) => {
 		pendingFieldStages.set(field, stage);
+		if (failureLabel) pendingFieldStageLabels.set(field, failureLabel);
+		else pendingFieldStageLabels.delete(field);
 		stage.then(
 			() => {
-				if (pendingFieldStages.get(field) === stage) pendingFieldStages.delete(field);
+				if (pendingFieldStages.get(field) === stage) {
+					pendingFieldStages.delete(field);
+					pendingFieldStageLabels.delete(field);
+				}
 			},
 			() => {
 				// Keep: the failed stage blocks the next save until superseded.
@@ -577,11 +585,14 @@
 			// the next pass. A failed stage stops the save loudly — the inline
 			// field error carries the reason.
 			for (;;) {
-				const stages = [...pendingFieldStages.values()];
-				if (stages.length === 0) break;
-				const results = await Promise.allSettled(stages);
-				if (results.some((r) => r.status === 'rejected')) {
-					errorMsg = m.doc_secret_stage_failed();
+				const entries = [...pendingFieldStages.entries()];
+				if (entries.length === 0) break;
+				const results = await Promise.allSettled(entries.map(([, stage]) => stage));
+				const failed = results.findIndex((r) => r.status === 'rejected');
+				if (failed !== -1) {
+					// Name the failing field's own banner (a secret stage vs a file
+					// upload); the widget keeps the detailed inline error.
+					errorMsg = pendingFieldStageLabels.get(entries[failed][0]) ?? m.doc_secret_stage_failed();
 					return;
 				}
 			}
@@ -1146,6 +1157,7 @@
 								{values}
 								{def}
 								{fieldErrors}
+								{registerFieldStage}
 							/>
 						{:else if field.type === 'url'}
 							<Input

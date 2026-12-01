@@ -223,7 +223,9 @@
 	// can resolve to one. A blind pass to every Comp would leak the function
 	// into DOM attributes on components that spread unknown props.
 	const stageRegistrarProps = $derived(
-		template.type === 'input-secret' || template.type === 'input' ? { registerFieldStage } : {}
+		template.type === 'input-secret' || template.type === 'input' || template.type === 'input-file'
+			? { registerFieldStage }
+			: {}
 	);
 
 	// `onactiondone` reaches only the action node; a blind pass to every Comp

@@ -12,6 +12,7 @@
 	import type { DoctypeDef } from '$lib/doctype/types.js';
 	import FileArtifact from '$lib/components/primitives/data/FileArtifact.svelte';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
+	import type { FieldStageRegistrar } from './fieldStage.js';
 
 	let {
 		template,
@@ -22,6 +23,7 @@
 		onreferenceclick: _onreferenceclick,
 		uploadFile,
 		fetchArtifact,
+		registerFieldStage,
 		...rest
 	}: {
 		/** The input-file template node. */
@@ -49,6 +51,15 @@
 		 *  filename of an already-stored artifact so the edit surface shows the
 		 *  human filename rather than the raw ULID. */
 		fetchArtifact?: (id: string) => Promise<{ id: string; filename: string; url: string }>;
+		/**
+		 * Registration for in-flight upload work (B-191, extended to file
+		 * uploads). Called once per upload with the owning field path and a
+		 * promise that settles when the upload lands (resolve) or fails
+		 * (reject). The form awaits every registered promise before it diffs the
+		 * values bag, so a create never races the artifact write — the id is in
+		 * the bag before the document is built (F10-03).
+		 */
+		registerFieldStage?: FieldStageRegistrar;
 	} = $props();
 
 	const content = $derived(getDocContent(document));
@@ -134,14 +145,29 @@
 		}
 		uploading = true;
 		uploadError = null;
+		// Register the upload with the form before it settles (B-191): the
+		// save awaits it so the artifact id reaches the bag before the
+		// create/update diffs. Without this, a create issued while the bytes
+		// are in flight omits the file, then the late id write re-dirties the
+		// freshly saved form (F10-03).
+		const stage = (async () => {
+			try {
+				const result = await uploadArtifact(file);
+				values[template.field] = result.id;
+				attachedName = result.filename;
+			} catch (err) {
+				uploadError = errorMessage(err, m.common_upload_failed());
+				throw err;
+			} finally {
+				uploading = false;
+			}
+		})();
+		registerFieldStage?.(template.field, stage, m.common_upload_failed());
 		try {
-			const result = await uploadArtifact(file);
-			values[template.field] = result.id;
-			attachedName = result.filename;
-		} catch (err) {
-			uploadError = errorMessage(err, m.common_upload_failed());
-		} finally {
-			uploading = false;
+			await stage;
+		} catch {
+			// The failure already surfaced in `uploadError`; the registrar
+			// carries the rejection to the save gate.
 		}
 	}
 
