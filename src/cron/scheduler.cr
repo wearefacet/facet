@@ -233,17 +233,30 @@ class Facet::Cron::Scheduler
       end
     end
 
+    tick = task.next_run.to_unix
     @mutex.synchronize { @in_flight.add(task.id) }
     spawn do
+      started = @clock.call
       begin
         task.block.call
+        duration = @clock.call - started
+        Metrics.inc("facet_cron_task_runs_total", {"task" => task.id})
+        Log.info { "Cron task '#{task.id}' fired (tick #{tick}): #{format_duration(duration)}" }
       rescue e : Exception
-        Log.error { "Cron task #{task.id} raised: #{e.message}" }
+        duration = @clock.call - started
+        Log.error { "Cron task #{task.id} raised after #{format_duration(duration)}: #{e.message}" }
         Metrics.inc("facet_cron_task_failures_total", {"task" => task.id})
       ensure
         @mutex.synchronize { @in_flight.delete(task.id) }
       end
     end
+  end
+
+  # Human-readable run duration for the per-fire INFO line: whole
+  # milliseconds (the dispatch clock's practical resolution), so a sub-ms
+  # pass reads `0ms` instead of a meaningless fraction.
+  private def format_duration(span : Time::Span) : String
+    "#{span.total_milliseconds.round.to_i64}ms"
   end
 
   private def lease_key_for(task : Task) : String

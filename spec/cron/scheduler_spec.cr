@@ -4,6 +4,25 @@
 require "../spec_helper"
 require "../../src/cron"
 
+# Captures `facet.cron.scheduler` INFO lines so the per-fire completion
+# line is asserted without touching the process-wide builder. Synchronous
+# dispatch: the line must land before the example asserts.
+private class SchedulerLogBackend < ::Log::Backend
+  def initialize(@sink : Array(String))
+    super(::Log::DispatchMode::Sync)
+  end
+
+  def write(entry : Log::Entry) : Nil
+    @sink << entry.message
+  end
+end
+
+SCHEDULER_LOGS = [] of String
+
+Spec.before_suite do
+  Log.builder.bind("facet.cron.scheduler", Log::Severity::Info, SchedulerLogBackend.new(SCHEDULER_LOGS))
+end
+
 # Helper: a mutable clock used by the scheduler specs so determinism does not
 # depend on wall-clock minute boundaries.
 private class FakeClock
@@ -133,6 +152,49 @@ describe Facet::Cron::Scheduler do
     # relative order with the survivor's fiber is not guaranteed, so wait
     # for it instead of racing.
     wait_until { Facet::Metrics.value("facet_cron_task_failures_total", {"task" => "failing"}) >= 1.0 }.should be_true
+  end
+
+  it "logs one INFO line per successful fire and counts the run" do
+    Facet::Metrics.reset
+    SCHEDULER_LOGS.clear
+    clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
+    scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
+
+    fired = Channel(Nil).new
+    next_run = scheduler.register("nightly", "30 5 * * *") { fired.send(nil) }
+
+    clock.now = next_run + 1.second
+    scheduler.start
+
+    fired.receive.should be_nil
+    # The completion line logs after the block returns, in the task fiber —
+    # wait for the run counter (same fiber) before reading the capture.
+    wait_until { Facet::Metrics.value("facet_cron_task_runs_total", {"task" => "nightly"}) >= 1.0 }.should be_true
+    scheduler.stop
+
+    Facet::Metrics.value("facet_cron_task_runs_total", {"task" => "nightly"}).should eq 1.0
+    SCHEDULER_LOGS.size.should eq 1
+    SCHEDULER_LOGS.first.should contain("'nightly' fired (tick #{next_run.to_unix})")
+    SCHEDULER_LOGS.first.should contain("ms")
+  end
+
+  it "does not count a run nor log INFO when the task raises" do
+    Facet::Metrics.reset
+    SCHEDULER_LOGS.clear
+    clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
+    scheduler = Facet::Cron::Scheduler.new(clock.to_proc)
+
+    next_run = scheduler.register("failing", "30 5 * * *") { raise "boom" }
+
+    clock.now = next_run + 1.second
+    scheduler.start
+
+    wait_until { Facet::Metrics.value("facet_cron_task_failures_total", {"task" => "failing"}) >= 1.0 }.should be_true
+    scheduler.stop
+
+    Facet::Metrics.value("facet_cron_task_runs_total", {"task" => "failing"}).should eq 0.0
+    SCHEDULER_LOGS.none?(&.includes?("fired")).should be_true
+    SCHEDULER_LOGS.any?(&.includes?("raised after")).should be_true
   end
 
   it "advances next_run after firing and does not refire immediately" do
