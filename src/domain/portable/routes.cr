@@ -442,7 +442,10 @@ module Facet
         # caller-facing outcome. Requester-scoped: another account's job
         # id is a `404`. `result` is null while the row is
         # pending/running and carries the handler's payload once the
-        # outcome is written.
+        # outcome is written. A failed import surfaces the refusal's
+        # structured `details` (the same list the event and notification
+        # carry) beside `error`; the internal `expected` marker is
+        # dropped.
         private def self.handle_status(env)
           job_id = env.params.url["job_id"]
 
@@ -452,12 +455,32 @@ module Facet
           outcome = Database.with_db(:read_only) { |db| Jobs::Queries.find_outcome(db, job_id) }
           return error(env, 404, "Not found") unless outcome
 
+          result, details = split_result(outcome.result)
           Facet::HTTP::Helpers.write_json(env, 200, {
-            id:     job_id,
-            status: outcome.status,
-            error:  outcome.error,
-            result: outcome.result,
+            id:      job_id,
+            status:  outcome.status,
+            error:   outcome.error,
+            result:  result,
+            details: details,
           })
+        end
+
+        # Splits the stored job result into the caller-facing `result` and
+        # the `details` list. The `expected` marker and the embedded
+        # `details` array are internal — a client that saw the marker could
+        # forge a `422` mapping, and the array already answers under its
+        # own key.
+        private def self.split_result(result : JSON::Any?) : {JSON::Any?, JSON::Any?}
+          hash = result.try(&.as_h?)
+          return {result, nil} unless hash && hash.has_key?("expected")
+
+          hash.delete("expected")
+          details = hash.delete("details")
+          # Nothing but the marker and the details were stored — no
+          # caller-facing result remains.
+          return {nil, details} if hash.empty?
+
+          {JSON.parse(hash.to_json), details}
         end
 
         # ── Download ────────────────────────────────────────────────────

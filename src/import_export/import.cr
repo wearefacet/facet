@@ -68,11 +68,14 @@ module Facet
         skipped : Int32
 
       # The first failing row. `field` is `nil` for failures no single
-      # field owns (an RBAC denial, a Lua script rejection).
+      # field owns (an RBAC denial, a Lua script rejection). `details`
+      # carries every structured `ValidationError` of the refusal, so the
+      # job status names all the broken fields, not only the first.
       record RowFailure,
         row : Int32,
         field : String?,
-        message : String
+        message : String,
+        details : Array(Facet::ValidationError)? = nil
 
       # Raised inside the write transaction on the first failing row so the
       # ROLLBACK runs — returning the failure normally would commit the
@@ -384,16 +387,17 @@ module Facet
       end
 
       # Collapses a write-path `ServiceError` into the failure report: the
-      # first structured validation detail names the field, when one
-      # exists. An RBAC denial or a script rejection has no field — the
-      # service-level message stands alone. The caller stamps the 1-based
-      # row number (the write path cannot know it).
+      # first structured validation detail names the field, and the whole
+      # list rides `details`. An RBAC denial or a script rejection has no
+      # field — the service-level message stands alone. The caller stamps
+      # the 1-based row number (the write path cannot know it).
       private def self.row_failure(error : Facet::ServiceError) : RowFailure
-        first = error.details.try(&.first?)
+        details = error.details
+        first = details.try(&.first?)
         if first
-          RowFailure.new(row: 0, field: first.field, message: first.message)
+          RowFailure.new(row: 0, field: first.field, message: first.message, details: details)
         else
-          RowFailure.new(row: 0, field: nil, message: error.message)
+          RowFailure.new(row: 0, field: nil, message: error.message, details: details)
         end
       end
     end

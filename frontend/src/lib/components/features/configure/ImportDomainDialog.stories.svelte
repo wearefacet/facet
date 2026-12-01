@@ -174,7 +174,14 @@
 						id: 'j2',
 						status: 'failed',
 						error: 'Version 3 is lower than the live version 5',
-						result: { expected: true }
+						result: null,
+						details: [
+							{
+								field: 'name',
+								message: 'must be a string',
+								code: 'invalid_type'
+							}
+						]
 					}
 				)}
 			/>

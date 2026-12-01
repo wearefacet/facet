@@ -33,6 +33,17 @@ export interface JobStatus {
 	result?: Record<string, unknown> | null;
 	/** The expected-failure message (the version gate, a `409` conflict, …). */
 	error?: string | null;
+	/** Structured refusal details on a failed import — one entry per broken
+	 *  field (`{field?, message, code?}`). Empty or absent when the refusal
+	 *  carries no field-level detail. */
+	details?: ValidationDetail[] | null;
+}
+
+/** One structured validation error of a refused import. */
+export interface ValidationDetail {
+	field?: string;
+	message: string;
+	code?: string;
 }
 
 /** Import success report (`result` of a succeeded import job). */
@@ -118,7 +129,8 @@ export async function fetchJobStatus(fetchImpl: FetchImpl, jobId: string): Promi
 		id: body.id,
 		status: body.status,
 		result: body.result ?? null,
-		error: body.error ?? null
+		error: body.error ?? null,
+		details: Array.isArray(body.details) ? body.details : null
 	};
 }
 

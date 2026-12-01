@@ -359,6 +359,13 @@ describe Facet::Domain::Portable::ImportJob do
       result.status.should eq(Facet::Jobs::Handler::Kind::Failed)
       result.error.not_nil!.should contain("jobmerge.Widget")
       result.result.not_nil!["expected"].as_bool.should be_true
+
+      # The refusal's structured details ride the result so the status
+      # route can surface them — the failing field is named, not just the
+      # summary.
+      details = result.result.not_nil!["details"].as_a
+      details.should_not be_empty
+      details.any? { |d| d.as_h["field"].as_s? == "name" }.should be_true
     end
   end
 

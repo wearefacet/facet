@@ -121,7 +121,8 @@ describe('pollJob', () => {
 						id: 'j1',
 						status: 'failed',
 						error: 'Version 3 is lower than the live version 5',
-						result: { expected: true }
+						result: null,
+						details: [{ field: 'name', message: 'must be a string', code: 'invalid_type' }]
 					});
 		});
 
@@ -135,6 +136,9 @@ describe('pollJob', () => {
 			expect(outcome.status.status).toBe('failed');
 			expect(outcome.status.error).toBe('Version 3 is lower than the live version 5');
 			expect(importReportOf(outcome.status.result)).toBeNull();
+			expect(outcome.status.details).toEqual([
+				{ field: 'name', message: 'must be a string', code: 'invalid_type' }
+			]);
 		}
 	});
 });

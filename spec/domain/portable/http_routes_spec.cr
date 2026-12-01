@@ -448,6 +448,44 @@ describe Facet::Domain::Portable::Routes do
         get_domain_status(id).status_code.should eq(404)
       end
     end
+
+    it "surfaces a failed import's structured details and drops the expected marker" do
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipstfail")
+
+        payload = {
+          "bundle_artifact_id" => JSON::Any.new("01J00000000000000000000000"),
+          "source_domain"      => JSON::Any.new("zipstfail"),
+          "into"               => JSON::Any.new(nil),
+          "merge"              => JSON::Any.new(false),
+          "account_id"         => JSON::Any.new("system"),
+        } of String => JSON::Any
+        id = Facet::Util::ScriptHelpers.ulid
+        Facet::Jobs::Queries.insert(db, id, Facet::Domain::Portable::ImportJob::KIND, JSON.parse(payload.to_json),
+          max_attempts: 1, backoff: [] of Int32, lease_ttl_s: 600)
+
+        # Claim first — write_failed keys on the claimed attempt count.
+        claimed = Facet::Jobs::Queries.claim(db, "spec-worker", 600, 10)
+        job = claimed.find! { |j| j.id == id }
+        result = %({"expected": true, "details": [{"field": "name", "message": "must be a string", "code": "invalid_type"}]})
+        Facet::Jobs::Queries.write_failed(db, id,
+          error: "zipstfail.Widget: schema validation failed",
+          backoff_seconds: job.backoff,
+          result: JSON.parse(result))
+
+        body = body_json(get_domain_status(id))
+        body["status"].as_s.should eq("failed")
+        body["error"].as_s.should contain("schema validation failed")
+
+        # The internal marker never reaches the client; the details do.
+        body["result"].raw.should be_nil
+        details = body["details"].as_a
+        details.size.should eq(1)
+        details[0]["field"].as_s.should eq("name")
+        details[0]["code"].as_s.should eq("invalid_type")
+      end
+    end
   end
 
   describe "download route" do

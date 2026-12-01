@@ -1086,7 +1086,8 @@ module Facet
           return if violations.nil?
 
           message = Doctype::DefinitionGate.render(violations, Doctype::DefinitionGate::Style::Import).first?
-          raise ImportError.new(422, "#{qualified}: #{message}") if message
+          details = Doctype::DefinitionGate.details(violations)
+          raise ImportError.new(422, "#{qualified}: #{message}", details) if message
         end
 
         # ── Helpers — DB lookups ─────────────────────────────────────────

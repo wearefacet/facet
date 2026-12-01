@@ -437,6 +437,44 @@ module Facet
         messages
       end
 
+      # The structured form of a same-version rejection, for callers that
+      # surface `ValidationError` details (the portable import job). One
+      # entry per offending field; a violation no single field owns (the
+      # migrations map) carries no `field`. `code` is `schema`.
+      def self.details(violations : SameVersionViolations) : Array(Facet::ValidationError)
+        errors = [] of Facet::ValidationError
+
+        violations.removed_fields.sort.each do |field|
+          errors << Facet::ValidationError.new(
+            "cannot remove field at the same schema_version (use schema_version + 1 with a migration, or pass $force: true)",
+            field: field, code: "schema",
+          )
+        end
+
+        if type_change = violations.type_changes.first?
+          errors << Facet::ValidationError.new(
+            "cannot change the field type at the same schema_version (#{type_change[:from]} → #{type_change[:to]}); use schema_version + 1 with a migration, or pass $force: true",
+            field: type_change[:field], code: "schema",
+          )
+        end
+
+        unless violations.shape_labels.empty?
+          errors << Facet::ValidationError.new(
+            "cannot change the doctype's data shape at the same schema_version: #{violations.shape_labels.join("; ")}",
+            code: "schema",
+          )
+        end
+
+        if violations.migrations_present
+          errors << Facet::ValidationError.new(
+            "same-version edit must not include migrations (use schema_version + 1)",
+            code: "schema",
+          )
+        end
+
+        errors
+      end
+
       private def self.prefix(style : Style) : String
         case style
         in .update? then "Non-breaking update "
