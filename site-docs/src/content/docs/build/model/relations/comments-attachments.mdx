@@ -6,7 +6,7 @@ audience: [author]
 features: [DOM-06]
 sidebar:
   order: 3
-verified_at: eee55a2
+verified_at: f1881aa
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -94,6 +94,10 @@ A mention is a link to an account. Both forms work in a comment body:
 ```markdown
 Ping [Tom](urn:facet:iam:Account:tom@brightwater.example) about the pole set.
 ```
+
+The same mention works in every longtext field of any doctype — the notify
+path rides the write pipeline, not a comment script. A doctype needs no
+declaration for it.
 
 ## Example
 

@@ -85,6 +85,7 @@ ROWS = [
   Row.new("iam.mfa", "enforcement", "string", "\"preferred\"", "MFA enforcement: preferred asks, always blocks un-enrolled logins."),
   Row.new("iam.auth", "mode", "string", "\"hybrid\"", "Login modes: hybrid keeps passwords, oidc_only removes them."),
   Row.new("iam", "change_password_expiration", "integer", "86400", "Lifetime of credential links (reset, invite, first credential), in seconds."),
+  Row.new("iam", "invite_cooldown_seconds", "integer", "300", "Minimum delay between two invitation emails for one account, in seconds; 0 disables the guard."),
   Row.new("iam", "secure_cookies", "boolean", "true", "Set the Secure flag on auth cookies; disable only for plain-HTTP dev."),
   Row.new("iam.oidc", "provision_roles", "string[]", "[]", "Roles every OIDC-provisioned account receives when its provider sets no default_role; entries are iam.Roles references."),
   # ── mail ────────────────────────────────────────────────────────────────
@@ -143,6 +144,7 @@ ROWS = [
   Row.new("jobs", "sweep_interval_s", "number", "30.0", "Seconds between expired-lease sweeps."),
   Row.new("jobs", "retention_days", "integer", "30", "Days terminal job rows are kept."),
   Row.new("jobs", "enabled", "boolean", "true", "Start the background-job worker."),
+  Row.new("jobs", "auto_backfill_on_grant", "boolean", "true", "Enqueue one replication_backfill job per consumer doctype when a domain grant activates; set false to keep the enqueue off."),
   # ── webhook ─────────────────────────────────────────────────────────────
   Row.new("webhook", "timeout_s", "integer", "10", "Connect and read timeout for one outbound POST, in seconds."),
   Row.new("webhook", "max_attempts", "integer", "5", "Delivery attempts before a delivery ends failed."),

@@ -85,6 +85,7 @@ Les chargeurs lisent les clés ci-dessous :
 | hooks | `lease_ttl_s` | integer | 600 | Hook scheduler lease lifetime, in seconds. |
 | hooks | `scheduler_poll_interval_s` | number | 5.0 | Seconds between hook scheduler polls. |
 | iam | `change_password_expiration` | integer | 86400 | Lifetime of credential links (reset, invite, first credential), in seconds. |
+| iam | `invite_cooldown_seconds` | integer | 300 | Minimum delay between two invitation emails for one account, in seconds; 0 disables the guard. |
 | iam | `secure_cookies` | boolean | true | Set the Secure flag on auth cookies; disable only for plain-HTTP dev. |
 | iam.auth | `mode` | string | "hybrid" | Login modes: hybrid keeps passwords, oidc_only removes them. |
 | iam.jwt | `access_token_ttl` | integer | 900 | Access-token lifetime, in seconds. |
@@ -100,6 +101,7 @@ Les chargeurs lisent les clés ci-dessous :
 | import_export | `max_import_rows` | integer | 100000 | Row cap of one import file; the job refuses a larger file with the limit named, before any row is written. |
 | import_export | `wait_poll_ms` | integer | 500 | Poll interval of a wait=true import or export request, in milliseconds. |
 | import_export | `wait_timeout_s` | integer | 30 | Seconds a wait=true request waits before falling back to the enqueue response. |
+| jobs | `auto_backfill_on_grant` | boolean | true | Enqueue one replication_backfill job per consumer doctype when a domain grant activates; set false to keep the enqueue off. |
 | jobs | `batch` | integer | 32 | Rows claimed per pass. |
 | jobs | `enabled` | boolean | true | Start the background-job worker. |
 | jobs | `lease_ttl_s` | integer | 60 | Seconds a claimed job stays running before the lease sweep requeues it. |

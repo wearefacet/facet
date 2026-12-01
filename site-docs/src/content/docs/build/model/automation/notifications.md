@@ -6,7 +6,7 @@ audience: [author, user]
 features: [AUT-06]
 sidebar:
   order: 2
-verified_at: eee55a2
+verified_at: f1881aa
 ---
 
 A maintenance ticket sits unassigned for two days because nobody knew. A
@@ -158,4 +158,6 @@ expect `409` for the second.
 - [Comments and attachments](/use/documents/comments-attachments/) — where mentions live.
 - [React to events and schedules](/build/model/automation/event-hooks/) — send notifications on any change, not only comments.
 - [Events and delivery guarantees](/admin/under-the-hood/events-and-delivery/) — how notifications reach the bell.
+- An app lists its own notifications with `?app=<id>` on the notifications
+  route — see [What an app can do](/build/apps/connect/what-an-app-can-do/).
 - Internals on GitHub: [notifications.md](https://github.com/wearefacet/facet/blob/main/doc/backend/notifications.md).

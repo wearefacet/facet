@@ -6,7 +6,7 @@ audience: [user]
 features: [DOM-06, FE-04]
 sidebar:
   order: 2
-verified_at: eee55a2
+verified_at: f1881aa
 ---
 
 The side panel sits beside a document page. Use it to discuss the document
@@ -64,6 +64,11 @@ You can also type `[[` to open the same list.
 
 Pick an entry. The editor inserts a chip that shows the current name of the
 person or document. The person you mention receives a notification.
+
+Comments are not the only place a mention notifies. Every long text field
+on a record — a notes field, a description — understands the same `@`
+mention. Type it through the editor's picker, or write the markdown by
+hand; the person you mention is notified either way.
 
 The list starts with the document's domain. Use the **All domains** row to
 search everywhere. Press Esc to close the list; the text you typed stays.

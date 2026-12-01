@@ -93,11 +93,12 @@ The stored value is a `{start, end}` interval.
 ## Reference fields
 
 Serves: reference.
-A reference is a two-state target: equality only.
+A reference points at one target document; each id matches in its bare or qualified form.
 
 | Operator | Value shape | Meaning |
 |---|---|---|
 | `eq` | scalar | Reference points at the given document. The bare id and the qualified `{domain}.{Doctype}.{id}` form both match. |
+| `in` | array | Reference points at one of the array entries, at most 100. Each entry matches in its bare or its qualified `{domain}.{Doctype}.{id}` form. |
 | `ne` | scalar | Reference does not point at the given document (same two forms). |
 
 ## The `id` system column

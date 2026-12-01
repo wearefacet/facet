@@ -60,6 +60,7 @@ Chaque nom de métrique émis par le serveur, avec son type d’exposition. Le m
 | `facet_consumer_restarts_total` | counter | Supervised fiber restarts per stream consumer group since process start. |
 | `facet_cron_task_failures_total` | counter | Cron task firings that raised, per task id. |
 | `facet_cron_task_lease_skips_total` | counter | Cron task dispatches skipped because another instance holds the tick lease, per task id. |
+| `facet_cron_task_runs_total` | counter | Cron task firings that completed without raising, per task id. |
 | `facet_db_checkout_total` | counter | Pooled connection checkouts, by database entry and pool role (rw/ro). |
 | `facet_db_poisoned_discards_total` | counter | Pooled connections discarded at release because a response was still queued on their socket (abandoned result set). |
 | `facet_event_lag_max` | gauge | Maximum consumer-group lag observed by the last Cron::EventLagCheck pass. |

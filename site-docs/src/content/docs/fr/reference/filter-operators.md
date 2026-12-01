@@ -91,11 +91,12 @@ La valeur stockée est un intervalle `{start, end}`.
 ## Champs reference
 
 Sert : reference.
-Une référence vise une cible à deux états : l’égalité seulement.
+Une référence vise un document cible ; chaque identifiant correspond sous sa forme nue ou qualifiée.
 
 | Opérateur | Forme de la valeur | Signification |
 |---|---|---|
 | `eq` | scalar | Reference points at the given document. The bare id and the qualified `{domain}.{Doctype}.{id}` form both match. |
+| `in` | array | Reference points at one of the array entries, at most 100. Each entry matches in its bare or its qualified `{domain}.{Doctype}.{id}` form. |
 | `ne` | scalar | Reference does not point at the given document (same two forms). |
 
 ## La colonne système `id`

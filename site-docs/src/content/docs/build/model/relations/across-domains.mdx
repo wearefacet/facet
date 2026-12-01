@@ -172,6 +172,13 @@ missing piece.
 The reference must point at the source document. An empty or dangling
 reference has no source to pull from.
 
+**The copy holds an old value, and the source changed long ago.**
+
+A rare lost event can leave one copy behind. Open **Configure →
+Maintenance**, pick the doctype, and select **Backfill replicas** — the pass
+re-pulls every replicate field from its current source value. Activating the
+domain grant again queues the same pass on its own.
+
 **The grant disappeared from the consumer's view.**
 
 A widened grant returns to inactive until the producer accepts it again. The

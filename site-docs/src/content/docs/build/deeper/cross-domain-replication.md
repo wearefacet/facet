@@ -6,7 +6,7 @@ audience: [author, admin]
 features: [DOM-25, DOM-14]
 sidebar:
   order: 3
-verified_at: "951e629"
+verified_at: "f1881aa"
 ---
 
 A consumer doctype can copy a field from a source doctype that lives in
@@ -132,7 +132,8 @@ or `unique`.
 
 **The copy lags the source.** Delivery rides the event bus, so the copy lags
 the source: it is eventually consistent. Delivery is at-most-once. A lost
-update waits for the next change to the source document.
+update leaves the copy stale until a repair pass re-pulls it — see [How the
+copy repairs itself](#how-the-copy-repairs-itself).
 
 **Deletion follows a policy.** When a source document is deleted, the replica
 follows the field's `on_source_delete` policy. `keep` (the default) leaves the
@@ -145,6 +146,28 @@ field, the handler adds the consumer domain as an owner of the artifact. The
 file then reads through the consumer document. A replicated longtext field
 carries its file links inside the markdown; the same owner rule applies
 through the normal write path.
+
+### How the copy repairs itself
+
+Event delivery is at-most-once: a rare failure drops one update, and the copy
+stays stale. Two repair paths re-pull the current source value into every
+live consumer document of one doctype:
+
+- **On grant activation.** Activating a domain grant — or publishing a change
+  that files the grant active — queues one backfill job per consumer doctype
+  that replicates from the producer. The queue write shares the grant's
+  transaction, so a rolled-back activation queues nothing. The
+  `jobs.auto_backfill_on_grant` key (default `true`) turns the queue-off.
+- **On demand, from the maintenance page.** Open **Configure → Maintenance**,
+  pick the doctype, and select **Backfill replicas**. The button is dimmed
+  when the doctype declares no replicate field. The job runs in the
+  background; the same page lists its progress.
+
+The repair never creates consumer documents: it refreshes the rows that exist.
+A doctype with one running backfill waits — two scans of the same table would
+only double the read load, so the job kind caps itself at one concurrent run.
+Each repaired row writes through the normal write path, so the audit history
+shows the correction.
 
 ### One hop
 
@@ -191,11 +214,12 @@ decision.
 
 **Revoking a grant stops the updates.** When the grant is revoked, the
 registry drops the binding on its next rebuild. Updates stop. The values
-already copied stay in place — no sweep deletes them. Reactivation does not
-backfill. The next change to a referenced source document pushes its current
-value into the copy. A consumer domain that gains its first binding late
-replays the retained stream. Its consumer group starts at position `0`, so
-history fills the replicas — bounded by the stream's retention.
+already copied stay in place — no sweep deletes them. Reactivating the grant
+queues one backfill job per consumer doctype that replicates from the
+producer, so the copies that stayed null or stale fill in without waiting for
+a source edit. A consumer domain that gains its first binding late replays
+the retained stream. Its consumer group starts at position `0`, so history
+fills the replicas — bounded by the stream's retention.
 
 :::caution
 Deactivating a grant does not delete the copies. Values already replicated

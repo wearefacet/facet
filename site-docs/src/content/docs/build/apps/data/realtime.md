@@ -4,7 +4,7 @@ description: Subscribe to document and collection changes over one WebSocket at 
 type: how-to
 audience: [developer]
 features: [DOC-12, DOC-15]
-verified_at: eee55a2
+verified_at: f1881aa
 sidebar:
   order: 3
 ---
@@ -230,6 +230,9 @@ ws.addEventListener("close", (event) => {
   applies on reconnect, not mid-socket.
 - **`/notifications` is the account's own feed.** The server refuses it to
   app-scoped principals with an error frame.
+- **Keep-alive.** Send `{"action": "ping"}` while the socket is idle —
+  proxies and background tabs close a quiet socket. The server accepts the
+  frame silently and answers nothing.
 - **Caps.** A connection closes when its 64-message mailbox overflows — a
   client too slow to drain its frames. A collection takes 32 subscribers per
   doctype by default (`websocket.collection.max_subscribers_per_doctype`);

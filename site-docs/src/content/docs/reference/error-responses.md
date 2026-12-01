@@ -45,7 +45,7 @@ document as deleted after a restore.
 | `413` | An upload — file artifact, document import, or domain import — exceeds the size cap. | `{"error": "Upload exceeds the maximum allowed size (N bytes)"}` with the cap value. |
 | `415` | The request declares a non-JSON media type where the route needs JSON: a QUERY body, a nested document write, or the `export_view` body. | The message names the route that refused it. |
 | `422` | Validation failed, the body has the wrong shape, or a query parameter is unknown. | Carries `details` when field validation failed. |
-| `429` | A rate limit or budget fired: the OAuth refresh floor (`slow_down`), an IAM throttle (login lockout, MFA verify, change password), or the assistant token budget. | The message says which gate fired. The OAuth token endpoint also sets `Retry-After`. |
+| `429` | A rate limit or budget fired: the OAuth refresh floor (`slow_down`), an IAM throttle (login lockout, MFA verify, change password, invite resend inside `iam.invite_cooldown_seconds`), or the assistant token budget. | The message says which gate fired. The OAuth token endpoint also sets `Retry-After`. |
 | `500` | An unexpected failure. | Always `{"error": "Internal server error"}` — never exception text. The details go to the server log. |
 | `502` | The mail test route reached a transport that refused or failed the request. | The message carries the adapter's own error. |
 | `503` | Either a list or export exceeded the statement timeout, or a backing service (Redis, PostgreSQL) could not be reached. | Two shapes — see below. |

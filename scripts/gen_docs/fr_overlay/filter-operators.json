@@ -21,7 +21,7 @@
   "range_serves": "Sert\u00a0: dateperiod, period.",
   "range_note": "La valeur stockée est un intervalle `{start, end}`.",
   "reference_serves": "Sert\u00a0: reference.",
-  "reference_note": "Une référence vise une cible à deux états\u00a0: l’égalité seulement.",
+  "reference_note": "Une référence vise un document cible\u00a0; chaque identifiant correspond sous sa forme nue ou qualifiée.",
   "money_heading": "## Champs money",
   "range_heading": "## Champs plage (dateperiod, period)",
   "reference_heading": "## Champs reference",

@@ -108,7 +108,7 @@ FAMILIES = [
   Family.new(
     key: "reference",
     name: "Reference fields",
-    blurb: "A reference is a two-state target: equality only.",
+    blurb: "A reference points at one target document; each id matches in its bare or qualified form.",
     types: ["reference"],
   ),
 ]
@@ -150,6 +150,7 @@ MEANINGS = {
   "range:within"           => "Stored interval lies inside the given `[start, end]` interval.",
   "reference:eq"           => "Reference points at the given document. The bare id and the qualified `{domain}.{Doctype}.{id}` form both match.",
   "reference:ne"           => "Reference does not point at the given document (same two forms).",
+  "reference:in"           => "Reference points at one of the array entries, at most 100. Each entry matches in its bare or its qualified `{domain}.{Doctype}.{id}` form.",
   "id:eq"                  => "Document id equals the given id.",
   "id:ne"                  => "Document id differs from the given id.",
   "id:match"               => "Document id contains the given substring, case-insensitive.",
