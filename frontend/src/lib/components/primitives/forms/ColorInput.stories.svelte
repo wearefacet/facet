@@ -3,7 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, userEvent, waitFor, within } from 'storybook/test';
+	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 	import * as m from '$lib/paraglide/messages';
 	import ColorInput from './ColorInput.svelte';
 
@@ -101,6 +101,23 @@
 		// Escape closes; the trigger shows the normalized committed form.
 		await userEvent.keyboard('{Escape}');
 		await expect(input).toHaveValue('#AABBCC');
+	}}
+/>
+
+<Story
+	name="TypedEntryFiresOnchange"
+	args={{ label: 'Field color', value: '', onchange: fn() }}
+	play={async ({ canvasElement, args }) => {
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox') as HTMLInputElement;
+		// A typed hex must publish through `onchange` (the Input contract) —
+		// not only through the bindable — or the owner's form bag stays stale
+		// and Save sends the old value.
+		await userEvent.type(input, '#3366CC');
+		await waitFor(() => expect(args.onchange).toHaveBeenLastCalledWith('#3366CC'));
+		// The swatch reflects the committed value.
+		const swatch = canvasElement.querySelector('.color-swatch')!;
+		await expect(swatch.getAttribute('style')).toContain('rgb(51, 102, 204)');
 	}}
 />
 

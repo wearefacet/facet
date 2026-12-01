@@ -351,7 +351,7 @@
 
 <!-- The fallback form's color field renders ColorInput (hex entry, live
 	swatch, honeycomb picker) — not the plain-text fallback input. A typed
-	shorthand normalizes before it can reach the PATCH. -->
+	hex must reach the form bag through `onchange`, so Create stores it. -->
 <Story
 	name="FallbackRendersColor"
 	play={async ({ canvasElement }) => {
@@ -360,12 +360,19 @@
 		// ColorInput renders: the hex textbox with its swatch button.
 		const input = canvas.getByPlaceholderText('#RRGGBB') as HTMLInputElement;
 		await expect(canvas.getByRole('button', { name: 'Pick color' })).toBeVisible();
-		// A typed three-digit shorthand expands — the value that reaches the
-		// bag is the normalized display form, not the raw text.
-		await userEvent.type(input, 'abc');
+		// A typed full hex commits — the value reaches the bag, not only the
+		// bindable, so Create stores it (F02-01: a typed hex used to vanish).
+		await userEvent.type(input, '#3366CC');
 		const swatch = canvasElement.querySelector('.color-swatch')!;
-		await expect(swatch.getAttribute('style')).toContain('rgb(170, 187, 204)');
-		await expect(input).toHaveValue('abc');
+		await expect(swatch.getAttribute('style')).toContain('rgb(51, 102, 204)');
+
+		const before = await driver.domain('crm').doctype('Widget').list({ items: 500 });
+		await userEvent.click(canvas.getByRole('button', { name: 'Create' }));
+		await waitFor(async () => {
+			const after = await driver.domain('crm').doctype('Widget').list({ items: 500 });
+			expect(after.data.length).toBe(before.data.length + 1);
+			expect(after.data.at(-1)?.data.tint).toBe('#3366CC');
+		});
 	}}
 >
 	{#snippet template()}
