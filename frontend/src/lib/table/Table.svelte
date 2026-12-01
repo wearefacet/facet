@@ -685,7 +685,13 @@
 							<Checkbox.Root
 								checked={allSelected}
 								indeterminate={someSelected}
-								onclick={() => onSelectAll?.(items.map(rowKey))}
+								onclick={(e) => {
+									// Fully controlled: skip bits-ui's internal toggle so the
+									// header state follows the `selected` prop, never a stale
+									// local flip.
+									e.preventDefault();
+									onSelectAll?.(items.map(rowKey));
+								}}
 								class="cbx"
 								aria-label={m.table_select_all_aria()}
 							/>
@@ -738,7 +744,12 @@
 							<td class="td-checkbox">
 								<Checkbox.Root
 									checked={selected.has(rowKey(item))}
-									onclick={() => onSelect?.(rowKey(item))}
+									onclick={(e) => {
+										// Fully controlled: skip bits-ui's internal toggle so the row
+										// state follows the `selected` prop.
+										e.preventDefault();
+										onSelect?.(rowKey(item));
+									}}
 									class="cbx"
 									aria-label={m.table_select_row_aria()}
 								/>
