@@ -31,7 +31,8 @@
 		/** Forwarded to `Topbar`. */
 		crumbs = [],
 		searchPlaceholder,
-		onsearch,
+		/** Called when the top-bar search trigger is clicked / activated. */
+		onsearch = undefined as (() => void) | undefined,
 		/** Forwarded to `Topbar` — hides the search trigger while the app has
 		 * no global search surface. */
 		showSearch = true,
@@ -146,14 +147,6 @@
 		ontoggle?.(collapsed);
 	}
 
-	// The top-bar search trigger opens the command palette only while the rail
-	// is collapsed. With the rail open, the sidebar owns search (its doctype
-	// finder), so a click on the trigger must not open a second search surface.
-	function handleSearch() {
-		if (!collapsed) return;
-		onsearch?.();
-	}
-
 	// Auto-collapse the rail to its 60px icon rail at phone width, where an
 	// expanded 252px rail eats half the content. This only ever collapses on
 	// a narrow viewport and re-expands the auto-collapse when the viewport
@@ -243,7 +236,7 @@
 			<Topbar
 				{crumbs}
 				{searchPlaceholder}
-				onsearch={handleSearch}
+				{onsearch}
 				{showSearch}
 				{assistantLabel}
 				showAssistant={assistantAvailable}

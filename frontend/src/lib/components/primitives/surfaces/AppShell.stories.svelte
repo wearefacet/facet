@@ -60,6 +60,9 @@
 
 	let activeDomainId = $state('');
 	const activeDoctype = $derived(navModel[0]?.doctypes[0]?.qualified);
+
+	// Counts `onsearch` calls so the trigger story can assert the click fires.
+	let searchClicks = $state(0);
 </script>
 
 <Story name="Default" args={{ collapsed: false, notificationsCount: 3 }}>
@@ -180,6 +183,27 @@
 			<div class="ws">
 				<Panel>
 					<p style="color:var(--text-3);font-size:13px;margin:0">Phone-width workspace.</p>
+				</Panel>
+			</div>
+		</AppShell>
+	{/snippet}
+</Story>
+
+<Story
+	name="SearchTriggerOpensPaletteWithRailOpen"
+	play={async () => {
+		// Regression (0.2.5): the trigger went dead whenever the rail was
+		// expanded, so a mouse click opened nothing. The trigger must call
+		// `onsearch` whatever the rail state.
+		await page.getByRole('button', { name: /search/i }).click();
+		await waitFor(() => expect(searchClicks).toBe(1));
+	}}
+>
+	{#snippet template()}
+		<AppShell crumbs={[{ label: 'Facet', href: '#' }]} collapsed={false} onsearch={() => searchClicks++}>
+			<div class="ws">
+				<Panel>
+					<p style="color:var(--text-3);font-size:13px;margin:0">Search trigger probe.</p>
 				</Panel>
 			</div>
 		</AppShell>
