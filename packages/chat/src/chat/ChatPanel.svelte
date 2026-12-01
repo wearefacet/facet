@@ -10,9 +10,7 @@
 	import ChatInput from './ChatInput.svelte';
 	import ConversationList from './ConversationList.svelte';
 	import UsageMeter from './UsageMeter.svelte';
-	import MapPin from '@lucide/svelte/icons/map-pin';
-	import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
-	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
+	import Icon from './Icon.svelte';
 	import { applyChunkToParts, appendTextPart, type AgentPart } from './tool-call-helpers.js';
 	import { reconstructTurns } from './reconstruct-turns.js';
 	import { HttpAssistantError } from '../driver/errors.js';
@@ -427,7 +425,7 @@
 				aria-pressed={false}
 				title={m.assistant_conversations_show()}
 			>
-				<PanelLeftOpen size={14} stroke-width={1.9} />
+				<Icon name="panel-left-open" size={14} strokeWidth={1.9} />
 			</button>
 		{:else}
 			<div class="conv-rail" style:width="{railWidth}px">
@@ -469,7 +467,7 @@
 							<div class="empty-hint">
 								<p>{m.assistant_empty_hint()}</p>
 								<button class="new-conv-btn" onclick={handleNew} disabled={busy}>
-									<MessageSquarePlus size={14} stroke-width={1.9} />
+									<Icon name="message-square-plus" size={14} strokeWidth={1.9} />
 									{m.assistant_new_conversation()}
 								</button>
 							</div>
@@ -503,7 +501,7 @@
 					{/if}
 					{#if contextHint}
 						<div class="context-chip">
-							<MapPin size={12} stroke-width={1.9} />
+							<Icon name="map-pin" size={12} strokeWidth={1.9} />
 							<span>{contextHint}</span>
 						</div>
 					{/if}

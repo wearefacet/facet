@@ -253,6 +253,12 @@ export type StreamChunk =
 export interface StreamAskInput {
 	content: string;
 	attachments?: string[];
+	/**
+	 * Not read by the backend. The stream route takes `content` and
+	 * `attachments` only — the language is baked into the prompt at
+	 * conversation create. Send the language with the create call instead.
+	 */
+	language?: string;
 }
 
 /**

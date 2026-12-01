@@ -91,7 +91,21 @@ pnpm add @facetapp/chat
 ```
 
 L’import enregistre deux custom elements et exporte la façade
-`FacetAssistant`.
+`FacetAssistant`. Le bundle est prêt pour le navigateur : `dist/index.js`
+embarque toutes ses dépendances d’exécution, Svelte compris. Votre projet
+n’a besoin d’aucun plugin Svelte ni d’aucune configuration de bundler.
+Chargez-le avec n’importe quel bundler (`vite build`, `esbuild`, `rollup`) ou
+importez-le directement depuis une page statique :
+
+```html
+<script type="module">
+	import { FacetAssistant } from '/node_modules/@facetapp/chat/dist/index.js';
+</script>
+```
+
+Une dépendance reste externe : `mermaid`. C’est un import dynamique paresseux,
+donc un projet qui n’installe pas `mermaid` charge quand même le chat et rend
+les blocs `mermaid` en code brut (voir « Éléments et thème »).
 
 ### 2. Passer un fetch authentifié
 
@@ -181,8 +195,13 @@ propriétés des éléments portent les mêmes champs :
 Le chat se limite à une app. Le rail des conversations liste avec les filtres
 `context.kind__eq=app` et `context.app_id__eq`. Les nouvelles conversations
 passent par `POST /Api/assistant/app/conversations`. Le backend construit le
-contexte de la conversation à partir de l’appelant authentifié ; le corps ne
+contexte de la conversation à partir de l’appelant authentifié ; le corps ne
 porte que la langue.
+
+L’option `language` n’est lue qu’une fois, à la création de la conversation,
+et incorporée au prompt système. Un tour ultérieur ne peut pas la changer : la
+route de stream ignore un champ `language` par tour. Pour changer de langue,
+ouvrez une nouvelle conversation avec la nouvelle `language`.
 
 Le streaming passe par des server-sent events (SSE) : une trame `meta`, puis
 des trames `chunk`, puis `done`, `error` ou `cancelled`. Chaque appel d’outil

@@ -4,8 +4,7 @@
 <script lang="ts">
 	import * as m from '../messages.js';
 	import { untrack } from 'svelte';
-	import Brain from '@lucide/svelte/icons/brain';
-	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Icon from './Icon.svelte';
 	import Markdown from '../markdown/Markdown.svelte';
 	import CopyButton from './CopyButton.svelte';
 
@@ -82,7 +81,7 @@
 	<details class="thought" class:active {open}>
 		<summary class="thought-head" onclick={toggle}>
 			<span class="thought-icon" aria-hidden="true">
-				<Brain size={13} />
+				<Icon name="brain" size={13} />
 			</span>
 			<span class="thought-label">{m.assistant_thought_label()}</span>
 			{#if active}
@@ -90,7 +89,7 @@
 			{/if}
 			<span class="thought-spacer"></span>
 			<span class="thought-chevron" aria-hidden="true">
-				<ChevronRight size={13} stroke-width={1.9} />
+				<Icon name="chevron-right" size={13} strokeWidth={1.9} />
 			</span>
 		</summary>
 		<div class="thought-body">

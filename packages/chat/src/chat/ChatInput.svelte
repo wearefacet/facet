@@ -3,8 +3,7 @@
 
 <script lang="ts">
 	import * as m from '../messages.js';
-	import Send from '@lucide/svelte/icons/send';
-	import Square from '@lucide/svelte/icons/square';
+	import Icon from './Icon.svelte';
 
 	let {
 		value = $bindable(''),
@@ -120,9 +119,9 @@
 		onclick={onButtonClick}
 	>
 		{#if busy}
-			<Square size={13} fill="currentColor" />
+			<Icon name="square" size={13} fill="currentColor" />
 		{:else}
-			<Send size={17} />
+			<Icon name="send" size={17} />
 		{/if}
 	</button>
 </div>

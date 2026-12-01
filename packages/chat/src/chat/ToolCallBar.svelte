@@ -3,12 +3,7 @@
 
 <script lang="ts">
 	import * as m from '../messages.js';
-	import Wrench from '@lucide/svelte/icons/wrench';
-	import Search from '@lucide/svelte/icons/search';
-	import Check from '@lucide/svelte/icons/check';
-	import Loader from '@lucide/svelte/icons/loader';
-	import AlertCircle from '@lucide/svelte/icons/alert-circle';
-	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Icon from './Icon.svelte';
 
 	type Status = 'running' | 'ok' | 'error';
 
@@ -33,10 +28,10 @@
 	} = $props();
 
 	const StatusIcon = $derived(
-		status === 'running' ? Loader : status === 'error' ? AlertCircle : Check
+		status === 'running' ? 'loader' : status === 'error' ? 'alert-circle' : 'check'
 	);
 	const ToolIcon = $derived(
-		name.startsWith('search') || name.startsWith('inspect') ? Search : Wrench
+		name.startsWith('search') || name.startsWith('inspect') ? 'search' : 'wrench'
 	);
 
 	// A short inline label carried next to the status icon. Long results live
@@ -53,7 +48,7 @@
 <details class="trace" data-status={status}>
 	<summary class="trace-head">
 		<span class="trace-icon" aria-hidden="true">
-			<ToolIcon size={13} />
+			<Icon name={ToolIcon} size={13} />
 		</span>
 		<span class="trace-name">{name}</span>
 		{#if detail}
@@ -63,13 +58,13 @@
 		<span class="trace-spacer"></span>
 		<span class="trace-status" data-status={status}>
 			<span class="trace-status-icon" class:spin={status === 'running'} aria-hidden="true">
-				<StatusIcon size={12} />
+				<Icon name={StatusIcon} size={12} />
 			</span>
 			<span class="trace-status-label">{statusLabel}</span>
 		</span>
 		{#if hasResult}
 			<span class="trace-chevron" aria-hidden="true">
-				<ChevronRight size={13} stroke-width={1.9} />
+				<Icon name="chevron-right" size={13} strokeWidth={1.9} />
 			</span>
 		{/if}
 	</summary>

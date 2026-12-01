@@ -3,11 +3,7 @@
 
 <script lang="ts">
 	import * as m from '../messages.js';
-	import Bot from '@lucide/svelte/icons/bot';
-	import X from '@lucide/svelte/icons/x';
-	import Minus from '@lucide/svelte/icons/minus';
-	import Maximize2 from '@lucide/svelte/icons/maximize-2';
-	import Minimize2 from '@lucide/svelte/icons/minimize-2';
+	import Icon from './Icon.svelte';
 	import type { Snippet } from 'svelte';
 	import {
 		readAssistantCollapsed,
@@ -463,7 +459,7 @@
 		onpointercancel={onDragEnd}
 	>
 		<span class="title">
-			<Bot size={14} stroke-width={1.9} />
+			<Icon name="bot" size={14} strokeWidth={1.9} />
 			<span>{title}</span>
 		</span>
 		{#if badge}
@@ -479,9 +475,9 @@
 				title={maximized ? m.assistant_restore() : m.assistant_maximize()}
 			>
 				{#if maximized}
-					<Minimize2 size={14} stroke-width={1.9} />
+					<Icon name="minimize" size={14} strokeWidth={1.9} />
 				{:else}
-					<Maximize2 size={14} stroke-width={1.9} />
+					<Icon name="maximize" size={14} strokeWidth={1.9} />
 				{/if}
 			</button>
 			<button
@@ -492,7 +488,7 @@
 				aria-pressed={!collapsed}
 				title={collapsed ? m.assistant_expand() : m.assistant_collapse()}
 			>
-				<Minus size={14} stroke-width={1.9} />
+				<Icon name="minus" size={14} strokeWidth={1.9} />
 			</button>
 			{#if onclose}
 				<button
@@ -502,7 +498,7 @@
 					aria-label={m.assistant_close_aria()}
 					title={m.common_close()}
 				>
-					<X size={14} stroke-width={1.9} />
+					<Icon name="x" size={14} strokeWidth={1.9} />
 				</button>
 			{/if}
 		</div>

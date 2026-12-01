@@ -10,8 +10,7 @@
 -->
 <script lang="ts">
 	import * as m from '../messages.js';
-	import Copy from '@lucide/svelte/icons/copy';
-	import Check from '@lucide/svelte/icons/check';
+	import Icon from './Icon.svelte';
 	import { copyText } from './clipboard.js';
 
 	let {
@@ -75,9 +74,9 @@
 	aria-label={iconOnly ? (title ?? label) : undefined}
 >
 	{#if copied}
-		<Check size={14} stroke-width={2} aria-hidden="true" />
+		<Icon name="check" size={14} strokeWidth={2} />
 	{:else}
-		<Copy size={14} stroke-width={1.8} aria-hidden="true" />
+		<Icon name="copy" size={14} strokeWidth={1.8} />
 	{/if}
 	{#if !iconOnly}<span class="copy-label">{copied ? copiedLabel : label}</span>{/if}
 </button>
