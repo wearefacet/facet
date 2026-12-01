@@ -4,12 +4,14 @@
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import { expect, userEvent, waitFor, within } from 'storybook/test';
+	import { mount, unmount } from 'svelte';
 	import * as m from '$lib/paraglide/messages';
 	import DocumentForm from './DocumentForm.svelte';
 	import ConfirmDialog from '$lib/components/primitives/surfaces/ConfirmDialog.svelte';
 	import { createMockDriver } from '$lib/datasource/mock-seed.js';
 	import { parseDoctypeDef } from '$lib/doctype/types.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
+	import type { DocumentResponse } from '$lib/datasource/types';
 	import type { TemplateNode } from '$lib/template-types';
 	import { setVisibleTags } from '$lib/permissions.svelte';
 
@@ -210,6 +212,10 @@
 	// Dedicated driver for the unsaved-changes story — its play types into the
 	// form, so it must not share state with the other stories.
 	const unsavedDriver = createMockDriver();
+
+	// Dedicated driver for the create-then-show-page story — its play creates a
+	// Widget and then reads it back, so it must not share state.
+	const createdWidgetDriver = createMockDriver();
 
 	/**
 	 * Minimal fallback form (one required text field) for the unsaved-changes
@@ -926,5 +932,114 @@ their edit intact. -->
 				by the root layout in the app, so the story mounts it too. -->
 			<ConfirmDialog />
 		</div>
+	{/snippet}
+</Story>
+
+<!-- F01-01: a create that lands on its show page must not report unsaved
+	changes. The guard is new in 0.2.5 and this defect is a regression it
+	introduced. Two paths are covered, both against the story's own mock store:
+
+	1. Revalidation under a mounted form — the show page's load can land after
+	   the form mounted, carrying an older version. The form must adopt the
+	   fresh document as its baseline, not keep comparing against the stale one.
+	2. The post-create mount — a fresh form born from the saved document, the
+	   state a create hands over. Its baseline must be that document, so the
+	   clean page reads clean (a baseline that starts empty and never meets the
+	   stored values raises the discard prompt on the first in-app navigation). -->
+<Story
+	name="CreateLandsOnShowPageWithoutUnsavedGate"
+	play={async ({ canvasElement }) => {
+		// The create and the read run against the story's own mock store — the
+		// state the show page's load would fetch after `invalidateAll`.
+		const created = await createdWidgetDriver
+			.domain('crm')
+			.doctype('Widget')
+			.create({ label: 'IT' });
+		const doc = await createdWidgetDriver
+			.domain('crm')
+			.doctype('Widget')
+			.doc(created.meta.id)
+			.show();
+
+		// Mount the show page's form from a stale read (the show page's load can
+		// land after the form mounted, carrying an older version), then resolve
+		// the revalidation: the form must adopt the fresh document as its
+		// baseline — not keep comparing against the stale one — or the page
+		// reads dirty right after a clean save (F01-01).
+		const target = document.createElement('div');
+		canvasElement.appendChild(target);
+		// The stale read is a separate object graph (the load's own clone), an
+		// older version of the same saved document.
+		const stale = {
+			data: JSON.parse(JSON.stringify(doc.data)),
+			meta: { ...doc.meta, version: doc.meta.version - 1 }
+		} as DocumentResponse<Record<string, unknown>>;
+		let formDoc = $state<DocumentResponse<Record<string, unknown>> | null>(stale);
+		const app = mount(DocumentForm, {
+			target,
+			props: {
+				get mode() {
+					return 'edit' as const;
+				},
+				def: unsavedDef,
+				view: { kind: 'form', template: null },
+				driver: createdWidgetDriver,
+				// svelte-ignore state_referenced_locally — read through the getter,
+				// not captured: the play reassigns `formDoc` to resolve the revalidation.
+				get document() {
+					return formDoc ?? undefined;
+				}
+			}
+		});
+		await sleep(20);
+
+		// The revalidation resolves: the fresh document reaches the form as a new
+		// `document` prop (a new object, a new version).
+		formDoc = doc;
+		await sleep(50);
+
+		// The form adopted the fresh document as its baseline: its stored content
+		// carries the saved value, so the dirty check compares like against like.
+		// (A form that keeps its initial empty baseline never reaches here — the
+		// real flow leaves the create form's baseline empty, and the saved `label`
+		// then diffs against nothing.)
+		const gate = app as unknown as {
+			unsavedGateState: () => { dirty: boolean; persisted: Record<string, unknown> };
+		};
+		expect(gate.unsavedGateState().persisted).toMatchObject({ label: 'IT' });
+		expect(gate.unsavedGateState().dirty).toBe(false);
+		// The saved document matches the form's own baseline: no marker, no hint.
+		expect(target.querySelector('[data-unsaved-marker]')).toBeNull();
+		expect(target.querySelector('[data-unsaved-hint]')).toBeNull();
+		await unmount(app);
+
+		// The post-create mount: the form is born from the saved document, the
+		// state the create's own form hands over. It must read clean — the defect
+		// is a baseline that starts empty and never meets the stored values.
+		const fresh = document.createElement('div');
+		canvasElement.appendChild(fresh);
+		const freshApp = mount(DocumentForm, {
+			target: fresh,
+			props: {
+				mode: 'edit',
+				def: unsavedDef,
+				view: { kind: 'form', template: null },
+				driver: createdWidgetDriver,
+				document: doc
+			}
+		});
+		await sleep(50);
+		const freshGate = freshApp as unknown as {
+			unsavedGateState: () => { dirty: boolean; persisted: Record<string, unknown> };
+		};
+		expect(freshGate.unsavedGateState().persisted).toMatchObject({ label: 'IT' });
+		expect(freshGate.unsavedGateState().dirty).toBe(false);
+		expect(fresh.querySelector('[data-unsaved-marker]')).toBeNull();
+		expect(fresh.querySelector('[data-unsaved-hint]')).toBeNull();
+		await unmount(freshApp);
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;"></div>
 	{/snippet}
 </Story>

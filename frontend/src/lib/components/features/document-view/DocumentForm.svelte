@@ -26,7 +26,7 @@
 	import DoctypeHeader from '$lib/components/primitives/content/DoctypeHeader.svelte';
 	import ReferencePicker from '$lib/components/primitives/forms/ReferencePicker.svelte';
 	import ReferenceListEditor from '$lib/components/primitives/forms/ReferenceListEditor.svelte';
-	import { buildFormCreate, buildFormPatch } from '$lib/doctype/formDiff.js';
+	import { buildFormCreate, buildFormPatch, coerceFormValue } from '$lib/doctype/formDiff.js';
 	import { ensureAbsoluteUrl, urlAdornment, urlFieldError } from '$lib/doctype/urlValue.js';
 	import { seedCreateValues, seedEditValues } from '$lib/doctype/formSeed.js';
 	import { groupFieldErrors } from '$lib/doctype/fieldErrors.js';
@@ -97,6 +97,16 @@
 
 	const doc = $derived((document ?? null) as DocumentResponse<Record<string, unknown>> | null);
 
+	/** The created document, kept in the bag after a successful create. */
+	let createdDoc = $state<DocumentResponse<Record<string, unknown>> | null>(null);
+
+	/**
+	 * The document this form edits. A create form holds `createdDoc` from the
+	 * first save onward, so the DVT nodes below read the stored values — the
+	 * same render an edit form gets from its `document` prop.
+	 */
+	const formDoc = $derived(doc ?? createdDoc);
+
 	/**
 	 * Return path carried by the `?from=` query param — set by the surfaces
 	 * that open the form from another route (the QuickView peek's edit
@@ -137,6 +147,9 @@
 	const values = $state<Record<string, unknown>>(
 		mode === 'edit' ? seedEditValues(def, doc?.data) : seedCreateValues(def)
 	);
+
+	// In a create form the baseline below starts empty and follows the saved
+	// document once the first create lands — see `persistedIdentity`.
 
 	// Synthetic empty document for `create`: `DocumentViewTemplate` requires a
 	// `document` prop (display nodes read `document.data[...]`). Input nodes
@@ -339,8 +352,10 @@
 	//
 	// `persisted` is the baseline the save diffs against. In edit mode it is
 	// the loaded content, and `handleSave` advances it after a successful
-	// write. In create mode it starts empty and never advances — a create
-	// navigates away on success.
+	// write. In create mode it starts empty; `handleSave` re-seeds it from the
+	// created document (see `persistedIdentity`) — a create that lands on its
+	// show page hands a fresh form the document it just wrote, and a baseline
+	// left empty would mark that clean page dirty.
 
 	/** The synthetic key the form stages editable-relation drafts under — never
 	 * a real content field, so the dirty diff drops it. */
@@ -349,6 +364,24 @@
 	// svelte-ignore state_referenced_locally — intentional snapshot: the baseline
 	// pairs with the `values` bag above (a form owns the document it loaded).
 	let persisted = $state<Record<string, unknown>>(doc?.data ?? {});
+
+	/** The `id:version` identity of the document `persisted` was seeded from. */
+	// svelte-ignore state_referenced_locally — intentional snapshot, paired with
+	// the `persisted` baseline above: the effect below compares against it.
+	let persistedIdentity = doc ? `${doc.meta.id}:${doc.meta.version}` : '';
+
+	// Re-seed the baseline when the edited document changes identity (a route
+	// navigation, or the show page's live refresh landing a new version). The
+	// edit route remounts the form on a new id, but a route can reuse the
+	// component (e.g. the `/new` and `/[id]` pages sharing one `[doctype]`
+	// layout), and a show page can re-run its load under an edit form.
+	$effect(() => {
+		if (!doc) return;
+		const identity = `${doc.meta.id}:${doc.meta.version}`;
+		if (identity === persistedIdentity) return;
+		persistedIdentity = identity;
+		persisted = doc.data;
+	});
 
 	/** The bag minus the synthetic relation-draft key, plus the picked parent. */
 	const liveValues = $derived.by<Record<string, unknown>>(() => {
@@ -360,6 +393,13 @@
 
 	const dirty = $derived(Object.keys(buildFormPatch(liveValues, def, persisted)).length > 0);
 	const unsavedGate = () => dirty;
+
+	// Read-only hooks for the component tests (stories mount this component
+	// directly): they observe the two signals the gate is built from. Svelte 5
+	// exposes only exported instance bindings through `mount`.
+	export function unsavedGateState() {
+		return { dirty, persisted };
+	}
 
 	// Registering from the component body (not an `$effect`) keeps the gate
 	// inert during server rendering; the module's identity check makes the
@@ -546,6 +586,7 @@
 				}
 			}
 			let savedId: string | null = null;
+			let saved: DocumentResponse<Record<string, unknown>> | null = null;
 			if (mode === 'create') {
 				const patch = buildFormCreate(values, def);
 				// Strip the `__relation_drafts__` bag — it is a synthetic key the form
@@ -574,9 +615,11 @@
 						.children(parentRel)
 						.create(patch);
 					savedId = created.meta.id;
+					saved = created;
 				} else {
 					const created = await driver.domain(def.domain).doctype(def.doctype).create(patch);
 					savedId = created.meta.id;
+					saved = created;
 				}
 			} else if (doc) {
 				// The persisted content is the diff baseline: the bag was seeded from
@@ -590,7 +633,27 @@
 				// a child-row failure below keeps the user on the page, and the
 				// parent edits are saved by then.
 				persisted = { ...persisted, ...patch };
+				persistedIdentity = `${doc.meta.id}:${doc.meta.version}`;
 				savedId = doc.meta.id;
+			}
+
+			// A create that does not navigate (a child-row failure keeps the user
+			// on the form) adopts the stored document as its new baseline, so the
+			// gate reports only edits made after the save. The content is coerced
+			// field by field so it reads the same as the bag: a stored value the
+			// builder coerces (e.g. an explicit `null` against a seeded `''`) must
+			// not keep the form looking dirty.
+			if (saved) {
+				const stored: Record<string, unknown> = {};
+				for (const [key, value] of Object.entries(saved.data)) {
+					stored[key] = coerceFormValue(
+						value,
+						def.fields.find((f) => f.key === key)
+					);
+				}
+				createdDoc = { ...saved, data: stored };
+				persisted = stored;
+				persistedIdentity = `${saved.meta.id}:${saved.meta.version}`;
 			}
 
 			// Children persistence runs only when the parent saved successfully —
@@ -928,7 +991,7 @@
 			{#if view.template}
 				<DocumentViewTemplate
 					template={view.template}
-					document={mode === 'create' ? emptyDoc : (doc as DocumentResponse)}
+					document={(formDoc ?? emptyDoc) as DocumentResponse}
 					{values}
 					{def}
 					{fieldErrors}
@@ -1068,7 +1131,7 @@
 						{:else if field.type === 'secret'}
 							<DvtInputSecret
 								template={secretNode(field)}
-								document={mode === 'create' ? emptyDoc : (doc as DocumentResponse)}
+								document={(formDoc ?? emptyDoc) as DocumentResponse}
 								{values}
 								{def}
 								{fieldErrors}
@@ -1079,7 +1142,7 @@
 							     uploader the DVT path uses, never a raw textbox. -->
 							<DvtInputFile
 								template={fileNode(field)}
-								document={mode === 'create' ? emptyDoc : (doc as DocumentResponse)}
+								document={(formDoc ?? emptyDoc) as DocumentResponse}
 								{values}
 								{def}
 								{fieldErrors}
@@ -1121,7 +1184,7 @@
 					{#each fallbackChildRelations as rel (rel.entry.rel)}
 						<DvtRelation
 							template={rel.node}
-							document={mode === 'create' ? emptyDoc : (doc as DocumentResponse)}
+							document={(formDoc ?? emptyDoc) as DocumentResponse}
 							{driver}
 							{values}
 							{def}

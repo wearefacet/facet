@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, it, expect } from 'vitest';
-import { buildFormPatch, buildFormCreate } from './formDiff.js';
+import { buildFormPatch, buildFormCreate, coerceFormValue } from './formDiff.js';
 import type { DoctypeDef } from './types.js';
 
 // Minimal doctype mirroring the crm.Task shape that surfaced the bug:
@@ -56,6 +56,31 @@ const formValues: Record<string, unknown> = {
 	effort: '',
 	computed: 'should-be-stripped'
 };
+
+describe('coerceFormValue', () => {
+	// The post-create baseline: a stored document's content is coerced the same
+	// way the form bag is, so a clean form diffs to an empty patch. A raw `''`
+	// in the baseline against the bag's `null` would read dirty forever.
+	it('coerces a stored value the same way the patch builder coerces the bag', () => {
+		const subject = taskDef.fields.find((f) => f.key === 'subject');
+		expect(coerceFormValue('', subject)).toBe(null);
+		expect(
+			buildFormPatch({ subject: '' }, taskDef, { subject: coerceFormValue('', subject) })
+		).toEqual({});
+	});
+
+	it('passes a value through untouched when the definition does not declare the key', () => {
+		expect(coerceFormValue('', undefined)).toBe('');
+	});
+
+	it('passes read-only, replicated and computed fields through untouched', () => {
+		// The builder skips these; the baseline must keep the stored value.
+		for (const key of ['revision', 'dept_name', 'computed']) {
+			const field = taskDef.fields.find((f) => f.key === key);
+			expect(coerceFormValue('kept', field)).toBe('kept');
+		}
+	});
+});
 
 describe('buildFormPatch', () => {
 	it('coerces empty strings to null (update = clear the field)', () => {

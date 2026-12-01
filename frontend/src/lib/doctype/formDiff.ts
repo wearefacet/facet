@@ -136,6 +136,22 @@ export function sameValue(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * Coerce one value the way {@link buildFormPatch} does, against its field.
+ *
+ * Callers that hold a stored document's content need it to read the same as
+ * the form bag: an untouched text field seeds `''`, and the patch builder
+ * coerces that to `null`, so a baseline carrying the raw `''` would compare
+ * unequal to the coerced bag forever. A key the definition does not declare
+ * (or a computed / read-only / replicated one) passes through untouched —
+ * the builder skips those, so the baseline keeps the stored value.
+ */
+export function coerceFormValue(value: unknown, field: FieldDef | undefined): unknown {
+	if (!field) return value;
+	if (field.type === 'data' || field.read_only || field.replicate) return value;
+	return coerceValue(value, field);
+}
+
+/**
  * Build the PATCH body from the edited values bag and the doctype definition.
  *
  * Only fields declared in the definition AND present in `values` are emitted,
