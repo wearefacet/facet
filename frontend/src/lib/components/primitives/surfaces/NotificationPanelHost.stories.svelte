@@ -156,6 +156,30 @@
 />
 
 <Story
+	name="OutsideClickClosesPanel"
+	play={async ({ canvasElement }) => {
+		stubNotificationFetch();
+		try {
+			await toggleNotificationPanel();
+
+			const canvas = within(canvasElement);
+			await waitFor(() =>
+				expect(canvas.getByText('A leave request awaits your review')).toBeVisible()
+			);
+
+			// A click outside the panel closes it (the pointer-down capture).
+			await userEvent.click(document.body);
+			await waitFor(() =>
+				expect(canvas.queryByRole('button', { name: 'Mark all read' })).toBeNull()
+			);
+		} finally {
+			cleanupStore();
+			restoreFetch();
+		}
+	}}
+/>
+
+<Story
 	name="DownloadsFile"
 	play={async ({ canvasElement, args }) => {
 		stubNotificationFetch(downloadRow);

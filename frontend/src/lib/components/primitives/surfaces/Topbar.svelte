@@ -29,6 +29,7 @@
 		showNotifications = true,
 		notificationsCount = 0,
 		onnotifications = () => {},
+		notificationsButtonId = undefined as string | undefined,
 		children
 	}: {
 		crumbs?: Crumb[];
@@ -60,6 +61,9 @@
 		notificationsCount?: number;
 		/** Called when the notifications button is clicked. */
 		onnotifications?: () => void;
+		/** DOM id on the bell button, so a host (the notification panel) can
+		 * identify its own trigger and leave a click on it to the toggle. */
+		notificationsButtonId?: string;
 		/** Extra content rendered in the right-side cluster, after the bell. */
 		children?: import('svelte').Snippet;
 	} = $props();
@@ -115,6 +119,7 @@
 				class:with-badge={hasNotifications}
 				onclick={onnotifications}
 				type="button"
+				id={notificationsButtonId}
 				title={m.nav_notifications()}
 				aria-label={m.nav_notifications()}
 			>

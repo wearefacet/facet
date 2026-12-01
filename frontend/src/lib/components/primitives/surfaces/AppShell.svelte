@@ -12,6 +12,9 @@
 	import type { IdentityProps } from './IdentityProps.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 
+	/** DOM id shared by the Topbar bell and the notification panel host. */
+	const NOTIFICATIONS_BELL_ID = 'topbar-notifications-bell';
+
 	let {
 		/** Rail collapse state (two-way bindable). */
 		collapsed = $bindable(false),
@@ -143,6 +146,14 @@
 		ontoggle?.(collapsed);
 	}
 
+	// The top-bar search trigger opens the command palette only while the rail
+	// is collapsed. With the rail open, the sidebar owns search (its doctype
+	// finder), so a click on the trigger must not open a second search surface.
+	function handleSearch() {
+		if (!collapsed) return;
+		onsearch?.();
+	}
+
 	// Auto-collapse the rail to its 60px icon rail at phone width, where an
 	// expanded 252px rail eats half the content. This only ever collapses on
 	// a narrow viewport and re-expands the auto-collapse when the viewport
@@ -232,7 +243,7 @@
 			<Topbar
 				{crumbs}
 				{searchPlaceholder}
-				{onsearch}
+				onsearch={handleSearch}
 				{showSearch}
 				{assistantLabel}
 				showAssistant={assistantAvailable}
@@ -241,6 +252,7 @@
 				{showNotifications}
 				{notificationsCount}
 				{onnotifications}
+				notificationsButtonId={NOTIFICATIONS_BELL_ID}
 			/>
 		{/if}
 	{/if}

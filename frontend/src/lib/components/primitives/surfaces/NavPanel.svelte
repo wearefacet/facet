@@ -63,6 +63,26 @@
 		goto(resolve(landingRoute() ?? '/'));
 	}
 
+	// The domain disclosure is a native <details>. It must close when the user
+	// picks a domain or clicks elsewhere: without this it stays open over the
+	// doctype list.
+	let domainSwitch = $state<HTMLDetailsElement>();
+
+	function closeDomainSwitch() {
+		domainSwitch?.removeAttribute('open');
+	}
+
+	function handleWindowPointerDown(event: PointerEvent): void {
+		if (!domainSwitch?.open) return;
+		if (event.target instanceof Node && domainSwitch.contains(event.target)) return;
+		closeDomainSwitch();
+	}
+
+	function handleWindowKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Escape' || !domainSwitch?.open) return;
+		closeDomainSwitch();
+	}
+
 	// True when the active role may open at least one Configure section. The
 	// entry stays hidden for a role holding none of the section keys, so it
 	// never routes to a shell that would redirect straight back.
@@ -78,6 +98,9 @@
 		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
 			return;
 		activeDomainId = id;
+		// A plain click navigates the current tab — close the disclosure so it
+		// does not linger over the next domain's doctype list.
+		closeDomainSwitch();
 	}
 
 	const activeDomain = $derived(
@@ -195,6 +218,8 @@
 	});
 </script>
 
+<svelte:window onpointerdown={handleWindowPointerDown} onkeydown={handleWindowKeydown} />
+
 <SidebarShell
 	{collapsed}
 	{ontoggle}
@@ -212,7 +237,7 @@
 		     `<a href>`: the browser context menu offers "open in a new tab",
 		     and Ctrl/Cmd-click and middle-click work without extra code. -->
 		{#if domains}
-			<details class="domain-switch" data-testid="domain-switch">
+			<details class="domain-switch" data-testid="domain-switch" bind:this={domainSwitch}>
 				<summary class="domain" aria-label={m.nav_domain_select_aria()}>
 					<span class="dot" style={activeDomain ? `background:${activeDomain.color}` : ''}></span>
 					<div class="tx">
@@ -247,51 +272,67 @@
 		{/if}
 
 		<!-- ── Nav search ───────────────────────────────────── -->
-		<Popover.Root bind:open={searchOpen}>
-			<Popover.Trigger class="navsearch-btn" aria-label={m.nav_search_doctype_aria()}>
+		<!-- With the rail open the sidebar has room for a real search field: it
+		     filters the doctype list in place, so no second floating search bar
+		     opens. The collapsed rail keeps the compact button + popover. -->
+		{#if collapsed}
+			<Popover.Root bind:open={searchOpen}>
+				<Popover.Trigger class="navsearch-btn" aria-label={m.nav_search_doctype_aria()}>
+					<Search size={14} stroke-width={2} />
+				</Popover.Trigger>
+				<Popover.Portal>
+					<Popover.Content class="navsearch-pop" side="right" align="start" sideOffset={8}>
+						<div class="navsearch-field">
+							<Search size={14} stroke-width={2} />
+							<input
+								type="search"
+								class="navsearch-input"
+								placeholder={m.nav_search_doctype_placeholder()}
+								bind:value={searchQuery}
+							/>
+						</div>
+						{#if searchQuery.trim() && activeDomain}
+							<ul class="navsearch-results">
+								{#each filteredPinnedDoctypes as dt (dt.qualified)}
+									<li>
+										<a
+											href={resolve(
+												'/[domain=notApi]/[doctype]',
+												doctypeHrefParams(activeDomain, dt)
+											)}>{dt.label}</a
+										>
+									</li>
+								{/each}
+								{#each filteredUnpinnedDoctypes as dt (dt.qualified)}
+									<li>
+										<a
+											href={resolve(
+												'/[domain=notApi]/[doctype]',
+												doctypeHrefParams(activeDomain, dt)
+											)}>{dt.label}</a
+										>
+									</li>
+								{/each}
+								{#if filteredPinnedDoctypes.length === 0 && filteredUnpinnedDoctypes.length === 0}
+									<li class="navsearch-empty">{m.nav_search_empty()}</li>
+								{/if}
+							</ul>
+						{/if}
+					</Popover.Content>
+				</Popover.Portal>
+			</Popover.Root>
+		{:else}
+			<div class="navsearch-inline">
 				<Search size={14} stroke-width={2} />
-			</Popover.Trigger>
-			<Popover.Portal>
-				<Popover.Content class="navsearch-pop" side="right" align="start" sideOffset={8}>
-					<div class="navsearch-field">
-						<Search size={14} stroke-width={2} />
-						<input
-							type="search"
-							class="navsearch-input"
-							placeholder={m.nav_search_doctype_placeholder()}
-							bind:value={searchQuery}
-						/>
-					</div>
-					{#if searchQuery.trim() && activeDomain}
-						<ul class="navsearch-results">
-							{#each filteredPinnedDoctypes as dt (dt.qualified)}
-								<li>
-									<a
-										href={resolve(
-											'/[domain=notApi]/[doctype]',
-											doctypeHrefParams(activeDomain, dt)
-										)}>{dt.label}</a
-									>
-								</li>
-							{/each}
-							{#each filteredUnpinnedDoctypes as dt (dt.qualified)}
-								<li>
-									<a
-										href={resolve(
-											'/[domain=notApi]/[doctype]',
-											doctypeHrefParams(activeDomain, dt)
-										)}>{dt.label}</a
-									>
-								</li>
-							{/each}
-							{#if filteredPinnedDoctypes.length === 0 && filteredUnpinnedDoctypes.length === 0}
-								<li class="navsearch-empty">{m.nav_search_empty()}</li>
-							{/if}
-						</ul>
-					{/if}
-				</Popover.Content>
-			</Popover.Portal>
-		</Popover.Root>
+				<input
+					type="search"
+					class="navsearch-input"
+					placeholder={m.nav_search_doctype_placeholder()}
+					aria-label={m.nav_search_doctype_aria()}
+					bind:value={searchQuery}
+				/>
+			</div>
+		{/if}
 
 		<!-- ── Navigation ───────────────────────────────────── -->
 		<nav class="nav">
@@ -643,6 +684,24 @@
 		padding: 4px 6px;
 		color: var(--text-3);
 		font-size: 12.5px;
+	}
+
+	/* Inline search field shown while the rail is open — filters the doctype
+	   list in place, no floating popover. */
+	.navsearch-inline {
+		margin: 0 12px 6px;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 7px 10px;
+		border: 1px solid var(--border);
+		border-radius: var(--r);
+		background: var(--surface-2);
+		color: var(--text-3);
+	}
+
+	.navsearch-inline:focus-within {
+		border-color: var(--border-strong);
 	}
 
 	.navsearch-input {
