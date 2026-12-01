@@ -317,16 +317,21 @@ export type PublishOutcome =
  * `documents` carries the draft's selected doctype rows into the target.
  * The caller owns the selection; the backend refuses a doctype the target
  * already defines.
+ *
+ * `draftId` names the draft to publish. The publish dialog passes the id it
+ * froze when it opened: the snapshot resets when a publish lands and drops
+ * the draft, so a confirmed overwrite must not read `snapshot.id` again.
  */
 export async function publishDraft(
 	targetName: string,
 	overwrite = false,
-	documents?: PublishDocumentsSelection
+	documents?: PublishDocumentsSelection,
+	draftId = snapshot.id
 ): Promise<PublishOutcome> {
-	if (!snapshot.id) return { status: 'error', message: m.builder_no_active_draft() };
+	if (!draftId) return { status: 'error', message: m.builder_no_active_draft() };
 	try {
 		const result: PublishDomainResult = await publishDraftDomain(
-			snapshot.id,
+			draftId,
 			targetName,
 			overwrite,
 			undefined,

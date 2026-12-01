@@ -474,11 +474,12 @@
 	}
 
 	async function handlePublishDialog(
+		draftId: string,
 		targetName: string,
 		overwrite: boolean,
 		documents?: PublishDocumentsSelection
 	): Promise<PublishOutcome> {
-		const outcome = await storePublishDraft(targetName, overwrite, documents);
+		const outcome = await storePublishDraft(targetName, overwrite, documents, draftId);
 		if (outcome.status === 'published' && !outcome.report) {
 			// Success, no grant tickets. The draft is dropped server-side; the
 			// snapshot is stale. Clear the store, close the dialog, and leave the
@@ -886,6 +887,13 @@
 		assistantConfigured={data.assistantConfigured}
 	/>
 
+	<!-- The draft the publish dialog is publishing. The store resets when a
+	publish lands and drops the draft, and the dialog host below stays mounted
+	through that teardown to keep a ticket report on screen. Freezing the id
+	here lets a confirmed overwrite re-send against the same draft; without it
+	the re-send reads the cleared snapshot and fails as 'no active draft'. -->
+	{@const publishDialogDraftId = publishOpen ? draftSnapshot.id : ''}
+
 	{#if data.authenticated && isBuilderRoute && (draftSnapshot.isDraft || publishOpen)}
 		<!-- Publish dialog host. Previously lived inside DomainEditor; the
 		configure UX brief consolidated publish into the top bar, so the dialog
@@ -898,6 +906,7 @@
 		<PublishDialog
 			bind:open={publishOpen}
 			draftDomain={draftSnapshot.id}
+			publishDraftId={publishDialogDraftId}
 			initialName={draftSnapshot.publishName}
 			check={draftSnapshot.check}
 			doctypes={publishDoctypeOptions}

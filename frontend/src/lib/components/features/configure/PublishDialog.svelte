@@ -38,6 +38,11 @@
 		 *  opens. Drafts branched from a live domain pass the author's intended
 		 *  name, or the source domain the draft came from. Empty drafts pass ''. */
 		initialName = '',
+		/** The draft id to publish. The dialog freezes it when it opens (see
+		 *  {@link sessionDraftId}) and passes it back to `onpublish` on every
+		 *  attempt, so a confirmed overwrite still names the draft after the
+		 *  host's store reset the live `draftDomain` prop. */
+		publishDraftId = '',
 		/** Latest domain check result, for the inline warnings panel. `undefined`
 		 *  while the check is still loading; the dialog renders a neutral hint
 		 *  in that case rather than blocking submit. */
@@ -57,6 +62,7 @@
 		 * shows the message inline.
 		 */
 		onpublish = (
+			_draftId: string,
 			_targetName: string,
 			_overwrite: boolean,
 			_documents?: PublishDocumentsSelection
@@ -70,10 +76,12 @@
 	}: {
 		open?: boolean;
 		draftDomain?: string;
+		publishDraftId?: string;
 		initialName?: string;
 		check?: DomainCheckResult | undefined;
 		doctypes?: PublishDoctypeOption[];
 		onpublish?: (
+			draftId: string,
 			targetName: string,
 			overwrite: boolean,
 			documents?: PublishDocumentsSelection
@@ -96,6 +104,11 @@
 	 *  way to the explicit overwrite confirmation (B-353 — nothing is re-sent
 	 *  without the user's confirmation). */
 	let conflict = $state<{ name: string; message: string } | undefined>(undefined);
+	/** The draft this dialog session publishes. Seeded on the closed→open
+	 *  transition and kept while the dialog stays open, so a confirmed
+	 *  overwrite re-sends against the same draft even after the host's store
+	 *  reset `draftDomain` to ''. */
+	let sessionDraftId = $state('');
 
 	// ── Documents block ────────────────────────────────────────────────────
 	// Off by default: a publish carries structure only. Turning it on reveals
@@ -152,6 +165,7 @@
 		if (open) {
 			if (seeded) return;
 			name = initialName.trim();
+			sessionDraftId = publishDraftId || draftDomain;
 			error = undefined;
 			submitting = false;
 			report = undefined;
@@ -162,6 +176,7 @@
 		} else {
 			seeded = false;
 			name = '';
+			sessionDraftId = '';
 			error = undefined;
 			submitting = false;
 			report = undefined;
@@ -176,7 +191,7 @@
 		submitting = true;
 		error = undefined;
 		conflict = undefined;
-		const outcome = await onpublish(trimmed, overwrite, documentsSelection);
+		const outcome = await onpublish(sessionDraftId, trimmed, overwrite, documentsSelection);
 		submitting = false;
 		if (outcome.status === 'conflict') {
 			conflict = { name: trimmed, message: outcome.message };
