@@ -97,10 +97,13 @@ System columns). The listing surfaces show them without a schema field:
   and views with no saved columns) appends `Created By` and `Last Updated By`
   after the schema columns (and after the parent column on an owned child), so
   every collection view displays the actors without per-view configuration.
-- **Cell.** The actor id renders as a read-only `iam.Account` reference (the
-  `Table` / `Grid` field resolver swaps the def's type for `reference`); the
-  Capsule hydrates the account label and keeps the raw id when no label
-  resolves.
+- **Cell.** A bare account ULID renders as a read-only `iam.Account`
+  reference (the `Table` / `Grid` field resolver swaps the def's type for
+  `reference`); the Capsule hydrates the account label and keeps the raw id
+  when no label resolves. A machine principal (`system`, `system:migration`,
+  …) is not an account, so the cell renders the localized **System** label
+  (`m.common_system`) instead — never a capsule. A `null` actor renders the
+  blank cell.
 - **Not sortable.** The actor columns never sort — the backend list sort has
   no `created_by` key — so `sortableFields` drops them from the sort pickers.
 

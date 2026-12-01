@@ -10,6 +10,7 @@
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
 	import { parentColumnFieldDef, SYSTEM_ACTOR_FIELD_DEFS } from '$lib/doctype/filters.js';
+	import { isMachinePrincipal } from '$lib/components/primitives/surfaces/actorLabel.js';
 	import { hashColor } from '$lib/utils/color.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { toast } from '$lib/toast.svelte.js';
@@ -828,12 +829,18 @@
 		fetchArtifact={fetchArtifact ?? resolveArtifact}
 	>
 		{#snippet referenceCell(ref, fd)}
-			<Capsule
-				{driver}
-				reference={ref}
-				qualifiedDoctype={fd?.doctype}
-				onreferenceclick={onReferenceClick}
-			/>
+			{#if SYSTEM_ACTOR_KEYS.has(col.key) && isMachinePrincipal(ref)}
+				<!-- A machine principal (`system`, `system:rollback`, …) is not an
+				     `iam.Account` row — render the localized label, never a capsule. -->
+				<span class="cell-text">{m.common_system()}</span>
+			{:else}
+				<Capsule
+					{driver}
+					reference={ref}
+					qualifiedDoctype={fd?.doctype}
+					onreferenceclick={onReferenceClick}
+				/>
+			{/if}
 		{/snippet}
 		{#snippet enumCell(v)}
 			{@const entry = field?.values?.find((e) => e.key === v) ?? null}

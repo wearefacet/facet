@@ -21,6 +21,7 @@
 	"common_updated": "Updated",
 	"common_created_by": "Created by",
 	"common_last_updated_by": "Last updated by",
+	"common_system": "System",
 	"errors_doctype_not_found": "Doctype {name} not found",
 	"settings_page_title": "Settings · Facet",
 	"settings_title": "Settings",

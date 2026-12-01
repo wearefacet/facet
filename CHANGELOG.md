@@ -41,6 +41,7 @@ The 2026-11-30 QA sweep, plus the follow-up fixes it turned up. Mentions notify 
 - **A long URL is readable.** `StringListEditor` chips carry a `title` with the full value and an opt-in copyable mode (click copies, with a short confirmation); the redirect-URI and allowed-origin editors use it. The read-only credentials pills gain a `title` and wrap instead of clipping.
 - **Publish lands on the live domain.** `publishDraft` waits out the WebSocket burst, runs `invalidateAll` so the root layout rebuilds the nav model, then navigates to the live domain; A rejected invalidation falls back to `/Builder`.
 - **The delete confirmation keeps its code visible.** `DangerZone` and `DeleteDomainDialog` render the code to retype in a persistent copyable block and check a human name — the domain's `core.Domain.name` and the doctype name — never the generated or draft-prefixed id.
+- **A system actor renders as a plain label.** The `created_by` / `last_updated_by` columns of a seeded row store the machine principal (`system`, `system:migration`, …), which is not an `iam.Account` document. The Table and Grid actor cells now render the localized **System** label for a principal and reserve the `iam.Account` capsule for a bare account ULID, so a seeded listing no longer shows a failed reference on every row. The peek drawer's actor line follows the same rule. A row with no actor (`null`) still renders a blank cell.
 
 ### Documentation
 

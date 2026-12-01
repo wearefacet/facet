@@ -135,10 +135,11 @@
 	 * mirrors `mutations.actioner_id` onto `created_by` / `last_updated_by`.
 	 * `CREATOR_ID` is a bare account ULID with no `iam.Account` row in the mock,
 	 * so the drawer resolves it to the raw id (the fallback). `EDITOR_ID` is a
-	 * machine principal, which keeps its raw name. The values are stamped
-	 * directly on the mock record (the mock write path stamps `system`).
+	 * machine principal, which renders the localized system label (never a
+	 * broken `iam.Account` capsule). The values are stamped directly on the
+	 * mock record (the mock write path stamps `system`).
 	 */
-	const CREATOR_ID = '01JCREATOR0000000000000000A';
+	const CREATOR_ID = '01JCREAT0R000000000000000A';
 	const EDITOR_ID = 'system:replication';
 	let actorId: string | null = null;
 
@@ -381,7 +382,8 @@
 <!--
 	The identity block shows the creating and last-writing actors from the
 	document meta (`created_by` / `last_updated_by`). A bare account ULID with no
-	resolvable label keeps the raw id; a machine principal keeps its raw name.
+	resolvable label keeps the raw id; a machine principal renders the localized
+	system label.
 -->
 <Story
 	name="ShowsCreatedAndLastUpdatedBy"
@@ -389,10 +391,11 @@
 		await ensureActorSeed();
 		const canvas = within(document.body);
 		await userEvent.click(canvas.getByRole('button', { name: 'Open actor document' }));
-		await waitFor(() => expect(canvas.getByText(m.common_created_by())).toBeVisible());
-		await expect(canvas.getByText(m.common_last_updated_by())).toBeVisible();
-		await expect(canvas.getByText(CREATOR_ID)).toBeVisible();
-		await expect(canvas.getByText(EDITOR_ID)).toBeVisible();
+		await waitFor(() => expect(canvas.getByText(m.common_last_updated_by())).toBeVisible());
+		// The account ULID resolves to its raw id (the fallback); the machine
+		// principal renders the localized system label, never a capsule.
+		await waitFor(() => expect(canvas.getByText(CREATOR_ID)).toBeVisible());
+		await waitFor(() => expect(canvas.getByText(m.common_system())).toBeVisible());
 	}}
 >
 	{#snippet template()}

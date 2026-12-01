@@ -25,7 +25,7 @@
 	import DocumentViewTemplate from '../../features/document-view/DocumentViewTemplate.svelte';
 	import DvtValue from '../../features/document-view/DvtValue.svelte';
 	import { fieldDefFor, resolveValue } from '$lib/template-resolve';
-	import { resolveActorIdLabel } from './actorLabel.js';
+	import { resolveActorIdLabel, actorFallbackLabel } from './actorLabel.js';
 
 	/**
 	 * API handed to the host's `trigger` snippet so the surrounding surface can
@@ -333,9 +333,9 @@
 	//
 	// The document meta carries the creating and last-writing account ids. A
 	// bare account ULID resolves to its display label through one `iam.Account`
-	// show (deduped by the shared show cache); a machine principal keeps its
-	// raw name; `null` means system and shows no actor. Keyed by the raw id so
-	// a switch between documents only re-resolves an unseen actor.
+	// show (deduped by the shared show cache); a machine principal renders the
+	// localized system label; `null` means no actor and shows nothing. Keyed by
+	// the raw id so a switch between documents only re-resolves an unseen actor.
 	let actorLabels = $state<Record<string, string>>({});
 	const actorsStarted = new Set<string>();
 	let actorsDriver: DataDriver | null = null;
@@ -360,7 +360,7 @@
 
 	function actorLabel(id: string | null | undefined): string | null {
 		if (!id) return null;
-		return actorLabels[id] ?? id;
+		return actorLabels[id] ?? actorFallbackLabel(id);
 	}
 
 	/** Reload the tombstoned document after a successful restore. */

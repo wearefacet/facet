@@ -303,7 +303,7 @@ All four are filterable and sortable through the same system-column grammar as `
 - `created_at` / `updated_at` / `deleted_at` — `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `between` (tz-naive UTC timestamps; ISO-8601 inputs with a timezone offset are normalized to UTC).
 - `created_by` / `last_updated_by` — `eq`, `ne`, `match` (case-insensitive contains on the text id), `in` (an array of ids). Text columns: no ordering operator, no `between`.
 
-The frontend renders the actor ids as read-only `iam.Account` references (the label hydrates from the account, the raw id shows when it does not resolve) and shows them in every collection view and the peek drawer.
+The frontend renders a bare account ULID as a read-only `iam.Account` reference (the label hydrates from the account, the raw id shows when it does not resolve). A machine principal (`system`, `system:migration`, …) is not an account, so the frontend renders the localized System label instead of a reference. The actors show in every collection view and the peek drawer.
 
 **Media type.** Every 2xx response that carries a JSON body — document create/read/update/action, list and aggregate, audit list/rollback, grants, domain lifecycle — answers `Content-Type: application/json`. Kemal's `InitHandler` stamps `text/html` on every response before dispatch; `JsonErrorHandler` corrects that default on a 2xx body, and the shared writers (`Helpers.write_result`, `write_json`, the list writers) set it explicitly. A `204 No Content` (delete) keeps no body and no media type.
 

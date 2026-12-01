@@ -6,6 +6,8 @@
 	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 	import Grid from '$lib/grid/Grid.svelte';
 	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
+	import { MockDataSource } from '$lib/datasource/MockDataSource.js';
+	import * as m from '$lib/paraglide/messages';
 	import { DataSourceError } from '$lib/datasource/types.js';
 	import { setPermissions } from '$lib/permissions.svelte';
 	import { parseDoctypeDef, type DoctypeDef } from '$lib/doctype/types.js';
@@ -931,6 +933,47 @@
 		// The grid renders the filename, never the bare artifact id.
 		await waitFor(() => expect(cell.textContent).toContain('logo.png'));
 		expect(cell.textContent).not.toContain(FILE_ARTIFACT_ID);
+	}}
+/>
+
+<Story
+	name="SystemActorColumnsRenderPlainLabel"
+	args={(() => {
+		// A seeded row: the projection mirrors `system:seed` onto both actor
+		// columns. A machine principal is not an `iam.Account` row, so the
+		// actor cell renders the localized system label, never a capsule.
+		const ds = new MockDataSource<Record<string, unknown>>('core', 'Currency', [
+			{ id: '1', name: 'Euro', created_by: 'system', last_updated_by: 'system:seed' }
+		]);
+		const def = parseDoctypeDef({
+			doctype: 'Currency',
+			domain: 'core',
+			fields: { name: { key: 'name', type: 'string', title: 'Nom' } },
+			children: [],
+			actions: []
+		});
+		return {
+			columns: [
+				{ key: 'name', label: 'Nom', width: '160px' },
+				{ key: 'created_by', label: 'Créé par', width: '160px' },
+				{ key: 'last_updated_by', label: 'Mis à jour par', width: '160px' }
+			] as GridColumn[],
+			datasource: ds as unknown as DataSource<Record<string, unknown>>,
+			doctype: def,
+			rowKey: (item: unknown) => String((item as Record<string, unknown>).id),
+			onRowClick: fn()
+		};
+	})()}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		// Both actor cells render the system label, never a capsule.
+		await waitFor(() => {
+			const created = canvasElement.querySelector('[data-row="0"][data-col="1"]')!;
+			const updated = canvasElement.querySelector('[data-row="0"][data-col="2"]')!;
+			expect(created.textContent).toContain(m.common_system());
+			expect(updated.textContent).toContain(m.common_system());
+		});
+		expect(canvasElement.querySelector('[data-row="0"] .capsule')).toBeNull();
 	}}
 />
 

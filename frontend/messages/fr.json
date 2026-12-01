@@ -21,6 +21,7 @@
 	"common_updated": "Mis à jour",
 	"common_created_by": "Créé par",
 	"common_last_updated_by": "Mis à jour par",
+	"common_system": "Système",
 	"errors_doctype_not_found": "Doctype {name} introuvable",
 	"settings_page_title": "Paramètres · Facet",
 	"settings_title": "Paramètres",
