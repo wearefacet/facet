@@ -416,12 +416,6 @@ module Facet
         # Normalize canonical formats (e.g. \r\n → \n in longtext)
         document = Document::Normalize.call(document, definition)
 
-        # Drop the stale references from a `core.CollectionView` config — a
-        # key the parent doctype does not declare is stale, not invalid, so a
-        # create drops it instead of answering `422 unknown_field` (see
-        # `CollectionViewGate.prune`).
-        document = prune_collection_view_document(db, definition, document, parent_id)
-
         # The read-only gate already ran on the raw caller body above. The
         # materialized defaults are in the document now; the gate must not
         # re-run (B-349).
@@ -480,31 +474,6 @@ module Facet
         document
       end
 
-      # Prunes the stale references from a `core.CollectionView` document
-      # before it is validated. Returns the document unchanged when the
-      # doctype is not `core.CollectionView`, it carries no `config`, or the
-      # config has nothing stale.
-      private def self.prune_collection_view_document(
-        db : DB::Connection,
-        definition : Doctype::DoctypeDefinition,
-        document : JSON::Any,
-        parent_id : String?,
-      ) : JSON::Any
-        return document unless definition.domain == "core" && definition.doctype == "CollectionView"
-        doc_h = document.as_h?
-        return document unless doc_h
-        submitted = doc_h["config"]?
-        return document unless submitted
-
-        surface = doc_h["surface"]?.try(&.as_s?)
-        pruned = CollectionViewGate.prune(db, parent_id, submitted, surface)
-        return document unless pruned
-
-        next_doc = doc_h.dup
-        next_doc["config"] = pruned
-        JSON::Any.new(next_doc)
-      end
-
       # The authoring-time validators that sit between structural
       # validation and the reference existence check. Returns the
       # `ServiceError` to surface, or `nil` when the document passes.
@@ -561,7 +530,8 @@ module Facet
 
       # Authoring-time validation for the view children of `core.DocType`.
       # `core.CollectionView` — the `config` must be usable by its surface
-      # (see `Document::CollectionViewGate`) and a calendar title template
+      # and every key it names must be a parent-doctype field (see
+      # `CollectionViewGate.create_errors`) and a calendar title template
       # must compile and reference only the parent doctype's fields (see
       # `CollectionView::TitleTemplate`). `core.DocumentView` — the template
       # tree must pass `ViewTemplateValidator` against the parent doctype
@@ -577,7 +547,7 @@ module Facet
         parent_id : String?,
       ) : Facet::ServiceError?
         if {domain, doc_type} == {"core", "CollectionView"}
-          errors = CollectionViewGate.errors(db, parent_id, document)
+          errors = CollectionViewGate.create_errors(db, parent_id, document)
           errors += collection_view_title_template_errors(db, parent_id, document["config"]?)
           return Facet::ServiceError.new(422, "Collection view validation failed", details: errors) unless errors.empty?
         end

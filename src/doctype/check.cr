@@ -758,6 +758,12 @@ module Facet
       # same shapes with `422`, and the check endpoint downgrades them to a
       # warning (it never blocks).
       #
+      # A stored config whose keys no longer resolve against the current
+      # definition (a field removed by a republish) is **stale**: the update
+      # door prunes it on the next save. The check reports the same entries
+      # as warnings (`CollectionViewGate.stale_errors`) so a view holding a
+      # dead key is visible even before that save.
+      #
       # A doctype with **zero** live CollectionView children gets an `:info`
       # notice (not a warning): the listing renders the frontend starter
       # screen and there is nothing broken to fix — but the doctype has no
@@ -790,6 +796,15 @@ module Facet
                 category: :view,
                 field: error.field,
                 message: "CollectionView '#{name || surface}': #{error.message}",
+              )
+            end
+
+            Document::CollectionViewGate.stale_errors(config, surface, definition).each do |error|
+              issues << Issue.new(
+                severity: :warning,
+                category: :view,
+                field: error.field,
+                message: "CollectionView '#{name || surface}': #{error.message} (stale — the next save drops it)",
               )
             end
           end

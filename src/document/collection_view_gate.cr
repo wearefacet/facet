@@ -41,11 +41,16 @@ module Facet
     # A stored config outlives the fields it names: a republished doctype
     # drops a field the view still columns, and the renderer then shows a
     # dead column that no longer renders. Such a key is **stale**, not
-    # invalid. The write doors run `prune` over the submitted config before
-    # `validate`, so a save drops the stale entry instead of answering
-    # `422 unknown_field` and trapping the user in a view they cannot
-    # save. Only a key the caller adds while it is already unknown is
-    # refused.
+    # invalid. On an **update**, the write door runs `prune` over the
+    # submitted config before `validate`, so a save drops the stale entry
+    # instead of answering `422 unknown_field` and trapping the user in a
+    # view they cannot save. Publish runs the same `prune` to converge the
+    # live views to the republished shape.
+    #
+    # On a **create** there is no prior state: every key the caller submits
+    # is an author decision, so an unknown key is refused with `422
+    # unknown_field` (`create_errors`) — a `201` that silently discarded
+    # input is the wrong answer at the authoring door.
     #
     # Staleness means the field is **unknown**. A declared field that cannot
     # serve the surface — a calendar `discriminator` without the window
@@ -145,10 +150,58 @@ module Facet
 
         case defn = Doctype::DefinitionStore.fetch!(db, parent_id)
         when Doctype::DoctypeDefinition
-          validate(config, surface, defn)
+          errors = validate(config, surface, defn)
+          errors + unknown_key_errors(config, surface, defn)
         else
-          # An absent or corrupt parent definition skips the check — the
-          # write path's other guards own that failure.
+          [] of ValidationError
+        end
+      end
+
+      # The stale entries a `prune` would drop from `config` — the update
+      # door reports them so a save that discarded input stays visible
+      # instead of silent. `parent_definition` is the parent doctype
+      # definition the caller already resolved.
+      def self.stale_errors(
+        config : JSON::Any,
+        surface : String?,
+        parent_definition : Doctype::DoctypeDefinition,
+      ) : Array(ValidationError)
+        return [] of ValidationError unless surface
+        unknown_key_errors(config, surface, parent_definition)
+      end
+
+      # The create-door form of `errors`: validates the caller's `config`
+      # as submitted, then reports every entry the stale-key `prune` would
+      # drop as `422 unknown_field`. A create has no prior state, so an
+      # unknown key is a caller mistake, not staleness — the door refuses
+      # it instead of answering `201` with the entry silently removed.
+      #
+      # An update keeps the prune-and-validate flow (`errors`): a stored
+      # key that went stale after a republish must not trap the save.
+      def self.create_errors(
+        db : DB::Connection,
+        parent_id : String?,
+        document : JSON::Any,
+      ) : Array(ValidationError)
+        create_errors(db, parent_id, document["config"]?, document["surface"]?.try(&.as_s?))
+      end
+
+      # The config-and-surface form of `create_errors`.
+      def self.create_errors(
+        db : DB::Connection,
+        parent_id : String?,
+        config : JSON::Any?,
+        surface : String?,
+      ) : Array(ValidationError)
+        return [] of ValidationError unless config
+        return [] of ValidationError unless surface
+        return [] of ValidationError unless parent_id
+
+        case defn = Doctype::DefinitionStore.fetch!(db, parent_id)
+        when Doctype::DoctypeDefinition
+          errors = validate(config, surface, defn)
+          errors + unknown_key_errors(config, surface, defn)
+        else
           [] of ValidationError
         end
       end
@@ -177,9 +230,10 @@ module Facet
 
       # Drops the stale references from a `core.CollectionView` config —
       # every column whose key the parent doctype no longer declares, every
-      # `grid.sort` entry that names one, and a calendar `discriminator` or
+      # `grid.sort` entry that names one, a calendar `discriminator` or
       # kanban `group_by` that names a field the definition no longer
-      # declares. Returns `nil` when the config carries nothing stale.
+      # declares, and every `grid.filters` entry that names one. Returns
+      # `nil` when the config carries nothing stale.
       #
       # A republished doctype drops fields a live view still names; the
       # stale entry is not invalid, it is outdated. `prune` lets a save drop
@@ -192,6 +246,9 @@ module Facet
       # stale key: prune leaves it in place so `validate` answers with the
       # field name and the capability it lacks instead of the required-field
       # sentence (F10-01).
+      #
+      # Only the update door and publish call this; the create door refuses
+      # unknown keys instead (see `create_errors`).
       def self.prune(
         db : DB::Connection,
         parent_id : String?,
@@ -553,7 +610,7 @@ module Facet
       # Returns `nil` when every key survives, and a config with no `columns`
       # when the prune emptied it — the renderer's fallback then lists the
       # doctype's fields. A config that already carries no `columns` is left
-      # alone (idempotent: `prune` runs twice on the create path).
+      # alone (idempotent).
       private def self.prune_columns(
         config : JSON::Any,
         defn : Doctype::DoctypeDefinition,
@@ -567,15 +624,6 @@ module Facet
         kept = columns.select { |column| column_key_known?(column, defn) }
         changed = kept.size != columns.size
 
-        # A grid's sort entries name columns too — a dropped column must not
-        # keep a sort the list endpoint would refuse as `unknown_sort_field`.
-        sort = obj["grid"]?.try(&.as_h?).try(&.["sort"]?).try(&.as_a?)
-        kept_sort = sort.try { |entries| entries.select { |entry| sort_entry_known?(entry, defn) } }
-        sort_changed = sort && kept_sort && kept_sort.size != sort.size
-        changed = true if sort_changed
-
-        return nil unless changed
-
         next_obj = obj.dup
         if kept.empty?
           # Empty columns are refused by the table rule — drop the key so
@@ -584,17 +632,64 @@ module Facet
         else
           next_obj["columns"] = JSON::Any.new(kept)
         end
-        if sort && kept_sort && sort_changed
-          grid = obj["grid"].as_h
-          next_grid = grid.dup
-          next_grid["sort"] = JSON::Any.new(kept_sort)
-          next_obj["grid"] = JSON::Any.new(next_grid)
-        end
+        changed = prune_grid_entries(next_obj, defn) || changed
+
+        return nil unless changed
+
         # Return the config only when it actually changed — a rebuilt tree
         # equal to the input is not stale.
         next_any = JSON::Any.new(next_obj)
         return nil if next_any == config
         next_any
+      end
+
+      # Drops the stale `grid.sort` and `grid.filters` entries in place on
+      # `obj` (a mutable copy of the config). A grid's sort entries and
+      # filter targets name columns too — a dropped column must not keep a
+      # sort the list endpoint would refuse as `unknown_sort_field`, nor a
+      # filter it would refuse as `unknown_filter_field`. Returns `true`
+      # when an entry was dropped.
+      private def self.prune_grid_entries(
+        obj : Hash(String, JSON::Any),
+        defn : Doctype::DoctypeDefinition,
+      ) : Bool
+        grid = obj["grid"]?.try(&.as_h?)
+        return false unless grid
+
+        next_grid = grid.dup
+        changed = false
+        if sort = next_grid["sort"]?.try(&.as_a?)
+          kept = sort.select { |entry| sort_entry_known?(entry, defn) }
+          if kept.size != sort.size
+            next_grid["sort"] = JSON::Any.new(kept)
+            changed = true
+          end
+        end
+        if filters = next_grid["filters"]?.try(&.as_h?)
+          kept = filters.select { |key, _| filter_key_known?(key, defn) }
+          if kept.size != filters.size
+            next_grid["filters"] = JSON::Any.new(kept)
+            changed = true
+          end
+        end
+
+        obj["grid"] = JSON::Any.new(next_grid) if changed
+        changed
+      end
+
+      # A `grid.filters` key survives when its bare field (the part before
+      # the `__op` suffix, or the whole key for the bare `search` and the
+      # reserved `parent_id`) is still known. The `search` pseudo-key and the
+      # operator-shape rules belong to `validate`, which names them.
+      private def self.filter_key_known?(
+        key : String,
+        defn : Doctype::DoctypeDefinition,
+      ) : Bool
+        return true if key == "search"
+        return field_known?(defn, key) if key == PARENT_COLUMN_KEY
+        field = key.split("__", 2).first
+        return true if field == "search"
+        field_known?(defn, field)
       end
 
       # A column survives when it carries no key (the required-field rule
@@ -605,6 +700,81 @@ module Facet
       ) : Bool
         key = column["key"]?.try(&.as_s?)
         key.nil? || key.empty? || field_known?(defn, key)
+      end
+
+      # ── Unknown-key refusal (create door) ───────────────────────────────
+
+      # One `422 unknown_field` per entry `prune` would drop from the
+      # submitted config — the same entries, so the message names the same
+      # key and the field path matches the validate rule for that slot.
+      private def self.unknown_key_errors(
+        config : JSON::Any,
+        surface : String,
+        defn : Doctype::DoctypeDefinition,
+      ) : Array(ValidationError)
+        errors = [] of ValidationError
+        case surface
+        when "table", "grid"
+          unknown_column_errors(config, defn, errors)
+          unknown_sort_errors(config, defn, errors) if surface == "grid"
+        when "calendar"
+          discriminator = config["calendar"]?.try(&.as_h?).try(&.["discriminator"]?).try(&.as_s?)
+          if discriminator && !discriminator.empty? && !field_known?(defn, discriminator)
+            errors << ValidationError.new(
+              field: "config.calendar.discriminator",
+              message: "discriminator '#{discriminator}' is not a field of the parent doctype",
+              code: "unknown_field",
+            )
+          end
+        when "kanban"
+          kanban = config["kanban"]?.try(&.as_h?)
+          group_by = kanban.try(&.["group_by"]?).try(&.as_s?)
+          if group_by && !group_by.empty? && !field_known?(defn, group_by)
+            errors << ValidationError.new(
+              field: "config.kanban.group_by",
+              message: "group-by '#{group_by}' is not a field of the parent doctype",
+              code: "unknown_field",
+            )
+          end
+        end
+        errors
+      end
+
+      private def self.unknown_column_errors(
+        config : JSON::Any,
+        defn : Doctype::DoctypeDefinition,
+        errors : Array(ValidationError),
+      ) : Nil
+        columns = config["columns"]?.try(&.as_a?)
+        return unless columns
+        columns.each_with_index do |column, index|
+          next if column_key_known?(column, defn)
+          key = column["key"]?.try(&.as_s?)
+          errors << ValidationError.new(
+            field: "config.columns.#{index}.key",
+            message: "column '#{key}' is not a field of the parent doctype",
+            code: "unknown_field",
+          )
+        end
+      end
+
+      private def self.unknown_sort_errors(
+        config : JSON::Any,
+        defn : Doctype::DoctypeDefinition,
+        errors : Array(ValidationError),
+      ) : Nil
+        sort = config["grid"]?.try(&.as_h?).try(&.["sort"]?).try(&.as_a?)
+        return unless sort
+        sort.each_with_index do |entry, index|
+          next if sort_entry_known?(entry, defn)
+          key = entry.try(&.as_s?)
+          col = key.try { |k| k.starts_with?("-") ? k[1..] : k }
+          errors << ValidationError.new(
+            field: "config.grid.sort.#{index}",
+            message: "sort field '#{col}' is not a field of the parent doctype",
+            code: "unknown_field",
+          )
+        end
       end
 
       # A `grid.sort` entry survives when it is not a string (the shape rule

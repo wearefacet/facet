@@ -65,11 +65,12 @@ paths instead of landing and rendering an empty surface. The rules, per
 | `kanban`   | `mode` is `values` or `custom`; `values` needs a `group_by` that exists, is writable, is `enum` / `boolean`, and serves `eq`; `custom` needs at least one lane |
 | `grid`     | at least one column; every column `key` is a declared parent field, a system timestamp, or the `parent_id` system column (owned children only); a `summary` needs an aggregate-able type (`count`, or `sum`/`avg`/`min`/`max` on `integer`/`duration`/`money`); `editable: true` only on a writable field; `grid.frozen` is an integer in `0..columns`; `grid.filters` keys serve their operators (`parent_id__eq` is the one reserved parent form); `grid.sort` entries exist and are sortable |
 
-The public entry points are `CollectionViewGate.errors(db, parent_id, document)`
-(reads `config` and `surface` from the content) and
-`CollectionViewGate.errors(db, parent_id, config, surface)` (the update door,
-which passes the submitted config). `CollectionViewGate.validate(config,
-surface, definition)` is the pure rule set with no database access.
+The public entry points are `CollectionViewGate.create_errors(db, parent_id,
+document)` (the create door — refuses unknown keys), `CollectionViewGate.errors(db,
+parent_id, document)` / `errors(db, parent_id, config, surface)` (the update door and
+`/check` — prune-tolerant), and the pure rule sets `validate(config, surface,
+definition)` and `stale_errors(config, surface, definition)`. None of them touch
+the database.
 
 `config` **replaces on write**: a PATCH that carries `config` replaces the
 stored object instead of merging into it (see [mutation.md](mutation.md) →
@@ -79,25 +80,33 @@ gate validates the submitted config, never a merge product.
 ### Stale keys
 
 A stored config outlives the fields it names: a republished doctype drops a
-field the view still columns. Such a key is **stale**, not invalid. Before the
-gate runs, both write doors prune the submitted config
-(`CollectionViewGate.prune`): a `config.columns[].key` the parent doctype no
-longer declares is dropped (and, for a grid, so is a `config.grid.sort` entry
-naming one); a calendar `discriminator` or a kanban `group_by` naming a field
-the definition no longer declares is cleared. When every saved column was stale,
-`config.columns` is cleared, so the renderer's fallback lists the new fields
-(an explicit empty array is still refused). A save therefore drops a dead
-reference instead of answering `422 unknown_field`, and the client renderer
-(`ListView.svelte`) drops a dead column from `config.columns` at render time so
-the view never shows it. Overwrite publish runs the same prune over every
-**general** view of the republished doctype — see
+field the view still columns. Such a key is **stale**, not invalid. The two
+doors treat it differently:
+
+- **Create** has no prior state, so every key is an author decision. An unknown
+  key is a caller mistake, and the door answers `422 unknown_field` naming it —
+  never `201` with the entry silently dropped (`create_errors`).
+- **Update** runs `CollectionViewGate.prune` over the submitted config before
+  validating it, so a save drops a stale entry instead of trapping the caller on
+  a `422`: a `config.columns[].key` the parent doctype no longer declares is
+  dropped (and, for a grid, so are a `config.grid.sort` entry or a
+  `config.grid.filters` entry naming one); a calendar `discriminator` or a kanban
+  `group_by` naming a field the definition no longer declares is cleared. The
+  pruned config is what the update stores. When every saved column was stale,
+  `config.columns` is cleared, so the renderer's fallback lists the new fields
+  (an explicit empty array is still refused).
+
+`/check` reports the same stale entries as `:view` warnings ("stale — the next
+save drops it"), so a dead reference is visible before the next save. The client
+renderer (`ListView.svelte`) drops a dead column from `config.columns` at render
+time so the view never shows it. Overwrite publish runs the same prune over
+**general** views of the republished doctype — see
 [draft-domains.md](draft-domains.md) → DocumentView reconciliation.
 
 Staleness means the field is **unknown**. A field the definition still declares
 but that cannot serve the surface — a `date` without `comparison`, a `string`
-`group_by`, an enum without `equality` — is not stale: prune keeps it and the
-gate answers `422` naming the field and the missing capability, never "the key
-is absent".
+`group_by`, an enum without `equality` — is not stale: the gate answers `422`
+naming the field and the missing capability, never "the key is absent".
 
 ## Title template validation
 
@@ -192,7 +201,7 @@ screen, the view editor, REST, or an agent tool.
 
 The frontend listing renders the **starter screen** (`CollectionViewStarter.svelte`)
 when a doctype has no views — live listing and trash mode alike. It offers
-one card per surface (table, kanban, calendar); picking one opens the view
+one card per surface (table, kanban, calendar, grid); picking one opens the view
 editor with that surface preselected. The editor's create default is a
 **personal** view (`owner_id` = the viewer) — a `$mine`-scoped creator can
 only create personal views (the Lua hook force-binds `owner_id`), and an
@@ -202,8 +211,8 @@ explanatory note instead of the cards.
 
 The check service reports the viewless state as an `:info` notice (category
 `:view`): `No CollectionView defined for <qualified> — the listing shows the
-view starter. Create at least one collection view (table, kanban, or
-calendar) so the doctype has a listing surface.` The notice is not a
+view starter. Create at least one collection view (table, kanban, calendar, or
+grid) so the doctype has a listing surface.` The notice is not a
 warning — nothing is broken. The domain-builder agent reads the check
 output and creates views for the doctypes it authors.
 

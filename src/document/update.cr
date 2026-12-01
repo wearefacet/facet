@@ -206,10 +206,12 @@ module Facet
 
             # 6c–6f. Authoring-time RBAC validation, write-time semantic
             #       gates, and the role-authority boundary — one dispatch
-            #       per doctype, in guard order. See `run_write_gates`.
-            if gate_error = run_write_gates(txn, span, domain, doc_type, current, merged, projection, patch, auth_context)
-              next gate_error
-            end
+            #       per doctype, in guard order. See `run_write_gates`. A
+            #       stale-key prune in the CollectionView gate rewrites the
+            #       merged config, so the gate returns the content to persist.
+            gated = run_write_gates(txn, span, domain, doc_type, current, merged, projection, patch, auth_context)
+            next Telemetry.record_error(span, gated) if gated.is_a?(Facet::ServiceError)
+            merged = gated
 
             # 7. Run the Lua update lifecycle hook (validate and/or mutate)
             #    and re-run computed fields after mutation. The hook may write
@@ -313,6 +315,10 @@ module Facet
       # System principal bypasses it). One combined call keeps the
       # complexity of `call` flat — each new gate joins the dispatch
       # instead of the flow.
+      #
+      # Returns the content to persist — the CollectionView gate's stale-key
+      # prune rewrites the merged `config` — or the `ServiceError` that stops
+      # the update.
       private def self.run_write_gates(
         db : DB::Connection,
         span,
@@ -323,16 +329,19 @@ module Facet
         projection : Mutation::Client::Projection,
         patch : JSON::Any,
         auth_context : RBAC::AuthContext,
-      ) : Facet::ServiceError?
-        if rbac_error = validate_rbac_definitions?(db, span, domain, doc_type, merged, projection, patch)
-          return rbac_error
-        end
+      ) : JSON::Any | Facet::ServiceError
+        gated = validate_rbac_definitions?(db, span, domain, doc_type, merged, projection, patch)
+        return gated if gated.is_a?(Facet::ServiceError)
+        merged = gated
 
         if gate_error = validate_semantic_gates?(db, span, domain, doc_type, current, merged)
           return gate_error
         end
 
-        RBAC::RoleAuthority.authorize_transition(db, "update", domain, doc_type, current, merged, auth_context)
+        boundary_error = RBAC::RoleAuthority.authorize_transition(db, "update", domain, doc_type, current, merged, auth_context)
+        return boundary_error if boundary_error
+
+        merged
       end
 
       # Finalizes the merged document (strip write-only fields, re-pull
@@ -518,55 +527,11 @@ module Facet
         # before validation, so subsequent diffing sees only `\n`.
         patch = Document::Normalize.call(patch, defn)
 
-        # 3a'. Drop the stale references from a `core.CollectionView`
-        # config before the patch is validated and merged: a key the
-        # parent doctype no longer declares is stale, not invalid, so a
-        # save drops it instead of trapping the caller on a `422`
-        # (see `CollectionViewGate.prune`).
-        patch = prune_collection_view_patch(db, doc_id, defn, patch)
-
         if validation_error = validate_patch(db, patch, defn, reentrant, auth_context, allow_computed_writes)
           return validation_error
         end
 
         {defn, patch}
-      end
-
-      # Prunes the stale references from a `core.CollectionView` patch
-      # before it is validated and merged. Returns the patch unchanged
-      # when the doctype is not `core.CollectionView`, the patch carries
-      # no `config`, or the config has nothing stale. The parent doctype
-      # comes from the stored row and the surface from the patch (the
-      # only place a write can change it).
-      private def self.prune_collection_view_patch(
-        db : DB::Connection,
-        doc_id : String,
-        defn : Doctype::DoctypeDefinition,
-        patch : JSON::Any,
-      ) : JSON::Any
-        return patch unless defn.domain == "core" && defn.doctype == "CollectionView"
-        patch_h = patch.as_h?
-        return patch unless patch_h
-        submitted = patch_h["config"]?
-        return patch unless submitted
-
-        # The parent link lives on `meta.parent_id` — the patch carries no
-        # parent. Read it from the stored row.
-        parent_id = db.query_one?(
-          "SELECT meta->>'parent_id' FROM projections WHERE domain = 'core' " \
-          "AND doc_type = 'CollectionView' AND id = $1 AND deleted_at IS NULL",
-          doc_id,
-          as: String?,
-        )
-        return patch unless parent_id
-
-        surface = patch_h["surface"]?.try(&.as_s?)
-        pruned = CollectionViewGate.prune(db, parent_id, submitted, surface)
-        return patch unless pruned
-
-        next_patch = patch_h.dup
-        next_patch["config"] = pruned
-        JSON::Any.new(next_patch)
       end
 
       # Parses the request body as JSON. Returns the parsed patch, or a
@@ -653,8 +618,9 @@ module Facet
       #   template that went stale after a parent-doctype field removal
       #   (the client renderer tolerates unknown fields, rendering them
       #   empty).
-      # Returns an `Error` to surface, or `nil` if validation passes (or the
-      # document is not an RBAC-relevant doctype).
+      # Returns the merged content to persist — a gate may rewrite it (the
+      # CollectionView stale-key prune drops entries from `config`) — or the
+      # `ServiceError` to surface when a gate refuses the write.
       private def self.validate_rbac_definitions?(
         db : DB::Connection,
         span,
@@ -663,14 +629,35 @@ module Facet
         merged : JSON::Any,
         projection : Mutation::Client::Projection? = nil,
         patch : JSON::Any? = nil,
+      ) : JSON::Any | Facet::ServiceError
+        error = authoring_definitions_error(db, span, domain, doc_type, merged, projection)
+        return error if error
+
+        # Authoring-time validation for the view children of `core.DocType`
+        # — the CollectionView config + calendar title and the DocumentView
+        # template tree. Both re-check the submitted field against the
+        # parent doctype definition; see `validate_view_child_definitions?`.
+        validate_view_child_definitions?(db, span, domain, doc_type, merged, projection, patch)
+      end
+
+      # The RBAC and grant authoring gates that never rewrite `merged`: role
+      # permissions, domain context sets / hooks, the domain-grant shape, and
+      # the app grant array. Returns the `ServiceError` when one refuses, or
+      # `nil` when the document passes.
+      private def self.authoring_definitions_error(
+        db : DB::Connection,
+        span,
+        domain : String,
+        doc_type : String,
+        merged : JSON::Any,
+        projection : Mutation::Client::Projection?,
       ) : Facet::ServiceError?
         if {domain, doc_type} == {"iam", "Roles"}
           return validate_role_permissions?(db, span, merged)
         end
 
         if {domain, doc_type} == {"core", "Domain"}
-          return validate_domain_context_sets?(span, domain, merged) ||
-            validate_domain_hooks?(span, merged)
+          return validate_domain_context_sets?(span, domain, merged) || validate_domain_hooks?(span, merged)
         end
 
         if {domain, doc_type} == {"core", "DomainGrant"} && projection
@@ -693,14 +680,6 @@ module Facet
           return rbac_failure(span, "Grant validation failed", app_grant_errors) unless app_grant_errors.empty?
         end
 
-        # Authoring-time validation for the view children of `core.DocType`
-        # — the CollectionView config + calendar title and the DocumentView
-        # template tree. Both re-check the submitted field against the
-        # parent doctype definition; see `validate_view_child_definitions?`.
-        if view_error = validate_view_child_definitions?(db, span, domain, doc_type, merged, projection, patch)
-          return view_error
-        end
-
         nil
       end
 
@@ -714,6 +693,9 @@ module Facet
       #   them empty).
       # - `core.DocumentView`: the template tree — same touch-scoping on
       #   `template`; see `validate_document_view_template?`.
+      #
+      # Returns the merged content to persist — the CollectionView branch may
+      # rewrite `config` (stale-key prune) — or the `ServiceError`.
       private def self.validate_view_child_definitions?(
         db : DB::Connection,
         span,
@@ -722,16 +704,16 @@ module Facet
         merged : JSON::Any,
         projection : Mutation::Client::Projection?,
         patch : JSON::Any,
-      ) : Facet::ServiceError?
+      ) : JSON::Any | Facet::ServiceError
         if {domain, doc_type} == {"core", "CollectionView"}
           return validate_collection_view_config?(db, span, merged, projection, patch)
         end
 
         if {domain, doc_type} == {"core", "DocumentView"}
-          return validate_document_view_template?(db, span, merged, projection, patch)
+          return validate_document_view_template?(db, span, merged, projection, patch) || merged
         end
 
-        nil
+        merged
       end
 
       # Write-time semantic gate for `core.CollectionView` — same shape as
@@ -740,31 +722,68 @@ module Facet
       # after a parent-doctype change still passes. The gate validates the
       # SUBMITTED config (replace-on-write, see `REPLACE_ON_WRITE_FIELDS`),
       # never the merge product. A key the parent doctype no longer declares
-      # is stale — the pipeline pruned it from the patch before validation
-      # (see `prune_collection_view_patch` and `CollectionViewGate.prune`).
+      # is stale: the gate prunes it from the config it stores and then
+      # reports it as a `:warning` — an update has prior state, so it drops
+      # the entry instead of trapping the caller on a `422`
+      # (see `CollectionViewGate.prune`). The stored config is the pruned
+      # one, so the merged content never carries a key the doctype lost.
+      #
+      # Returns the merged content with its pruned `config` — or the
+      # `ServiceError` when the clean tree still fails a rule.
       private def self.validate_collection_view_config?(
         db : DB::Connection,
         span,
         merged : JSON::Any,
         projection : Mutation::Client::Projection?,
         patch : JSON::Any,
-      ) : Facet::ServiceError?
+      ) : JSON::Any | Facet::ServiceError
         submitted = patch.as_h?.try(&.["config"]?)
-        return nil unless submitted
+        return merged unless submitted
 
         parent_id = projection.try(&.meta.as_h?).try(&.["parent_id"]?).try(&.as_s?)
         # The surface may arrive in the same patch or come from the stored
         # content; either way it is not part of the replaced tree.
         surface = patch.as_h?.try(&.["surface"]?).try(&.as_s?) || merged["surface"]?.try(&.as_s?)
 
-        # The pipeline already pruned the stale keys from the patch before
-        # validation (`prune_collection_view_patch`), so this validates the
-        # clean tree.
-        errors = CollectionViewGate.errors(db, parent_id, submitted, surface)
-        errors += collection_view_title_template_errors(db, parent_id, submitted)
-        return nil if errors.empty?
+        # Prune the stale keys, then validate the clean tree. `prune` returns
+        # `nil` when nothing is stale; the entries it drops are reported on
+        # the gate's span so the caller sees what the save discarded.
+        pruned = CollectionViewGate.prune(db, parent_id, submitted, surface)
+        effective = pruned || submitted
+        report_pruned_config(db, parent_id, submitted, surface) if pruned
 
-        rbac_failure(span, "Collection view validation failed", errors)
+        errors = CollectionViewGate.errors(db, parent_id, effective, surface)
+        errors += collection_view_title_template_errors(db, parent_id, effective)
+        return rbac_failure(span, "Collection view validation failed", errors) unless errors.empty?
+
+        # The config replaces on write, so the pruned tree is what lands. The
+        # merged content keeps the pruned `config` for the downstream hook
+        # and the persisted diff.
+        return merged unless pruned
+        next_merged = merged.as_h.dup
+        next_merged["config"] = pruned
+        JSON::Any.new(next_merged)
+      end
+
+      # Emits one log line per stale entry the update's prune dropped, so the
+      # discarded input is visible instead of silent. The entries come from
+      # `CollectionViewGate.stale_errors` — the same set `prune` removes.
+      private def self.report_pruned_config(
+        db : DB::Connection,
+        parent_id : String?,
+        submitted : JSON::Any,
+        surface : String?,
+      ) : Nil
+        return unless parent_id
+        return unless surface
+        case defn = Doctype::DefinitionStore.fetch!(db, parent_id)
+        when Doctype::DoctypeDefinition
+          CollectionViewGate.stale_errors(submitted, surface, defn).each do |error|
+            Log.warn do
+              "CollectionView #{parent_id} config pruned on update: #{error.field} — #{error.message}"
+            end
+          end
+        end
       end
 
       # Write-time semantic gate for `core.DocumentView` — same shape as
