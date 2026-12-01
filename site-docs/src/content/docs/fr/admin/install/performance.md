@@ -25,7 +25,7 @@ base. Voir [Où passe le temps](#où-passe-le-temps).
 
 | | |
 |---|---|
-| Version de Facet | 0.2.6 (images Docker backend + frontend, configuration par défaut) |
+| Version de Facet | La version courante au moment du test (images Docker backend + frontend, configuration par défaut) |
 | Machine | Station de travail de classe AMD Strix, une seule machine qui héberge Facet, PostgreSQL et le générateur de charge |
 | Topologie | **1** processus Facet, **1** instance PostgreSQL, Caddy en entrée |
 | Limite mémoire | 10 Go pour le conteneur Facet |
@@ -200,6 +200,6 @@ Concentrez votre effort de dimensionnement sur **PostgreSQL**.
 ## Voir aussi
 
 - [Prérequis système](/fr/admin/install/requirements/) — ce dont une machine a besoin pour faire tourner Facet.
-- [Mettre à niveau Facet](/fr/admin/keep-running/upgrades/) — les notes de déploiement que chaque version embarque, dont la 0.2.3, la 0.2.4, la 0.2.5 et la 0.2.6.
+- [Mettre à niveau Facet](/fr/admin/keep-running/upgrades/) — les notes de déploiement que chaque version embarque.
 - [Santé, métriques et journaux](/fr/admin/keep-running/monitoring/) — les compteurs à surveiller sous charge.
 - [Limites](/fr/reference/limits/) — les plafonds exacts et les clés de configuration qui les portent.

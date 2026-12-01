@@ -20,14 +20,12 @@ sous-systèmes dans un ordre fixe.
 
 ## Ce qu’est une version
 
-Les versions à ce jour — 0.2.0-beta (2026-11-20), 0.2.1 (2026-11-24),
-0.2.2 (2026-11-26), 0.2.3 (2026-11-29), 0.2.4 (2026-11-30), 0.2.5
-(2026-11-30), 0.2.6 (2026-12-01) — suivent
-`MAJOR.MINOR.PATCH`, avec `0.x` traité comme beta. Le projet est avant 1.0 : une version
-peut contenir des changements de rupture. Chaque version porte une
-section **Deployment notes** dans `CHANGELOG.md` ; lisez-la avant de
-récupérer les images. Elle nomme les étapes que cette page ne peut pas
-connaître à l’avance — une variable d’environnement requise, une valeur
+Les versions suivent `MAJOR.MINOR.PATCH`, avec `0.x` traité comme beta. Le
+projet est avant 1.0 : une version peut contenir des changements de
+rupture. `CHANGELOG.md` liste chaque version livrée et sa date. Chaque
+version porte une section **Deployment notes** dans `CHANGELOG.md` ; lisez-la
+avant de récupérer les images. Elle nomme les étapes que cette page ne peut
+pas connaître à l’avance — une variable d’environnement requise, une valeur
 par défaut changée, un re-téléchargement d’image imposé.
 
 Les migrations de base de données sont en append-only et portent des
