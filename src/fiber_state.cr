@@ -60,6 +60,17 @@ class Fiber
   # Event publish queue (set by Event::Publisher).
   property event_publish_queue : Array(Facet::Event::Publisher::PendingEvent)?
 
+  # Telemetry suppression depth for the current fiber. Incremented by
+  # `Facet::Telemetry.suppress` around a bulk loop (import, export); while it
+  # is positive, `Facet::Telemetry.trace` runs the block without opening a
+  # span. Zero (the default) traces normally.
+  property telemetry_suppress_depth : Int32 = 0
+
+  # One detached `API::Span` reused for every suppressed `Telemetry.trace`
+  # call on this fiber, so a bulk loop allocates no span per row. It is never
+  # appended to a trace and its attributes are never read.
+  property telemetry_null_span : OpenTelemetry::API::Span?
+
   # ── Write limiter context ─────────────────────────────────────────────
 
   # The class of writes this fiber performs. Defaults to `Interactive`; a

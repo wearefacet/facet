@@ -70,6 +70,16 @@ On requests authenticated with an app token (`typ: "app"` JWT), `HTTP::AuthHandl
 
 `current_span` is nil only when telemetry is fully disabled (the `NullExporter` still creates spans, so this is the no-config case).
 
+## Span suppression over bulk loops
+
+`Facet::Telemetry.suppress { ... }` disables span creation for the current fiber while the block runs. Inside the block every `Facet::Telemetry.trace` — DB queries, `db.transaction`, `mutation.client.*`, service spans — still runs its block but opens no span; it receives one detached span reused for the whole scope, never appended to a trace.
+
+The OpenTelemetry shard appends each span to the enclosing trace's `spans` array at open time and serializes the whole trace only when the root span ends (`lib/opentelemetry/src/opentelemetry.cr`). A per-row loop would therefore retain every row's spans — and their `db.statement` attributes — in one trace until the loop finishes, then build the whole trace at once. `Document::Import` and `Document::Export` wrap their row loops in `suppress` for this reason: the heap stays flat regardless of file size.
+
+The operation's own span is opened **outside** the scope, so it stays on the trace and keeps its size attributes: `document.import` carries `row_count`, `created`, `updated`, `skipped`; `document.export` carries `row_count` (with `domain`, `doc_type`, `format`).
+
+`spec/telemetry/db_integration_spec.cr` pins the contract: no child span survives a `suppress` block, the outer span does, and tracing resumes after the block.
+
 ## Instrumentation spans
 
 ### HTTP (root span)
