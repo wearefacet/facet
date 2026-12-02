@@ -50,6 +50,12 @@ The list route serves the whole child collection: it takes no `page` / `items` (
 | `config`   | `object`                    | —        | Surface-specific config. For `table`: `{ columns: [{ key, label?, width?, editable? }] }`. For `calendar`: `{ calendar: { discriminator, end_field?, color_by?, title_template?, week_start } }`. For `kanban`: `{ kanban: { mode, group_by?, lane_order?, hidden_lanes?, lanes?: [{ label, color?, filter }], filters?, sort?, page_size?, allow_move? } }`. For `grid`: `{ columns: [{ key, label?, width?, summary?, editable? }], grid: { frozen?, filters?, sort?, allow_create? } }` |
 | `owner_id` | `reference` (`iam.Account`) | —        | Creator account id for personal views; null for general views. Forced by the Lua create hook from the matched permission's scope; **immutable** after create                                                                                                                                                        |
 
+The kanban `config` has no card-field key. A card always renders the identity
+head (doctype icon, display name, relative updated time); its body renders the
+doctype's `card` `core.DocumentView` template when one exists (`KanbanCard`),
+otherwise the card is identity-only. To change what a card shows, author the
+doctype's `card` view template — not the view config.
+
 ## Config validation
 
 On every create, and on an update whose patch carries `config`, the `config`
