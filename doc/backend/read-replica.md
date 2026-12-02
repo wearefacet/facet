@@ -62,8 +62,8 @@ database:
   replica_trip_poll_interval_ms: 10000 # poll cadence while the breaker is open
   replica_trip_after: 2                # failed polls in a row that trip the breaker
   replica_recover_after: 3             # healthy polls in a row that recover it
-  replica_trip_lag_ms: 30000           # a lag above this trips it at once
-  replica_recover_lag_ms: 10000        # a recovering poll must measure at or under this
+  replica_trip_lag_ms: 30000           # validated, not read — see the breaker note
+  replica_recover_lag_ms: 10000        # the lag ceiling — above it trips, at or under it recovers
   cluster:
     databases:
       main:
@@ -90,10 +90,13 @@ label feeds `facet_db_read_route_total`.
 | 6 | the replica caught up within `replica_max_wait_ms` | ro | `caught_up` |
 | 7 | the wait timed out | rw | `timeout` |
 
-A `ro` decision checks a connection out of the replica pool. Any other
-`ro`-eligible read that lands on `rw` — the `unhealthy` and `timeout`
-reasons, and an `ro_error` checkout retry — uses the **read-only fallback
-pool** described below, not the write pool.
+A `ro` decision checks a connection out of the replica pool. An `rw`
+decision picks its pool by reason: `unhealthy` uses the **read-only
+fallback pool** described below; `timeout` and an `ro_error` checkout
+retry land on the entry's write pool — the primary answers its polls, only
+that one read could not come from the replica. The trip that the `ro_error`
+retry records sends the next reads to the fallback until the breaker
+recovers.
 
 ## Circuit breaker — reads fall back to the primary
 
@@ -102,11 +105,12 @@ working. A per-entry **circuit breaker** on the watermark moves them off the
 replica and back:
 
 - **Trip.** After `replica_trip_after` failed polls in a row (connect error
-  or timeout), or as soon as a poll measures a lag above
-  `replica_trip_lag_ms`. A replica catching up after a rebuild serves stale
+  or timeout), or as soon as a successful poll measures a lag above
+  `replica_recover_lag_ms`. A replica catching up after a rebuild serves stale
   data to reads without a min LSN — as bad as an unreachable one.
 - **Recover.** After `replica_recover_after` successful polls in a row, each
-  with a lag at or under `replica_recover_lag_ms`. Several polls each way
+  with a lag at or under `replica_recover_lag_ms` — the same ceiling that
+  trips a lagging replica. Several polls each way
   keep it from flapping.
 - **Cadence.** The watermark polls every `replica_poll_interval_ms` while
   healthy and every `replica_trip_poll_interval_ms` while tripped.
@@ -114,6 +118,12 @@ replica and back:
   the request trips the breaker at once (no statement ran yet) and retries
   that read on the primary — reason `ro_error`. The next read picks the
   fallback until the breaker recovers.
+
+The polls measure lag in WAL bytes (the `facet_db_replica_lag_bytes`
+gauge). The `_ms` lag keys set the ceiling in equivalent replay time,
+converted at 1024 bytes per millisecond — about 1 MiB of replay per
+second. `replica_trip_lag_ms` is parsed and validated but the breaker
+does not read it: `replica_recover_lag_ms` is the only lag ceiling.
 
 While tripped, a read routes to the **fallback pool**: the primary URL with
 read-only enforcement (`SET default_transaction_read_only = on`), kept small
@@ -172,5 +182,3 @@ never routes, so it never emits):
 The gauges are scrape-time views: `HTTP::MetricsRoute.collect_gauges` reads `Database.each_replica_watermark` and labels each series by the database entry name. The lag gauge samples the primary's `pg_current_wal_lsn()` once per watermark poll interval on a dedicated single-connection primary pool; a replica that is a promoted primary reports `0`.
 
 See [`metrics.md`](metrics.md) for the labels and the cardinality policy.
-
-## Webhook receivers

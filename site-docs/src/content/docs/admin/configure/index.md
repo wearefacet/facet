@@ -6,7 +6,7 @@ audience: [admin, operator]
 features: []
 sidebar:
   order: 0
-verified_at: 0d9d1df
+verified_at: 86d0f869
 ---
 
 Facet needs its knobs set before the team arrives: where files go, how
@@ -38,8 +38,8 @@ keys — mail, retention, the assistant connection — without a restart.
   language, and how each account's own choice wins.
 - **Move reads to a second database** →
   [Scale reads with a replica](/admin/configure/read-replica/). The
-  `replica:` sub-entry, the three tuning keys, and the consistency
-  guarantee.
+  `replica:` sub-entry, the tuning keys, the circuit breaker, and the
+  consistency guarantee.
 
 ## All pages in this section
 

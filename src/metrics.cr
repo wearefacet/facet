@@ -55,6 +55,7 @@ module Facet
       "facet_db_replica_wait_seconds"                 => MetricMeta.new("histogram", "Seconds a read waited for the replica to replay its minimum LSN."),
       "facet_db_replica_healthy"                      => MetricMeta.new("gauge", "1 when the last replica watermark poll is fresh, else 0."),
       "facet_db_replica_lag_bytes"                    => MetricMeta.new("gauge", "Primary WAL position minus replica replay position, in bytes, at the last sample."),
+      "facet_db_ro_fallback"                          => MetricMeta.new("gauge", "1 while the replica circuit breaker is open — reads are served from the read-only fallback pool at the primary URL."),
       "facet_db_poisoned_discards_total"              => MetricMeta.new("counter", "Pooled connections discarded at release because a response was still queued on their socket (abandoned result set)."),
       "facet_cron_task_runs_total"                    => MetricMeta.new("counter", "Cron task firings that completed without raising, per task id."),
       "facet_cron_task_failures_total"                => MetricMeta.new("counter", "Cron task firings that raised, per task id."),

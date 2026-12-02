@@ -6,7 +6,7 @@ features: [PLT-01]
 type: reference
 sidebar:
   order: 15
-verified_at: 0d9d1df
+verified_at: 86d0f869
 ---
 
 > Généré depuis `src/config.cr` et les chargeurs de section qu’il appelle par `make gen-docs-config-keys`. Ne modifiez pas ce fichier à la main.
@@ -60,7 +60,12 @@ Les chargeurs lisent les clés ci-dessous :
 | cache | `staleness_ttl_s` | integer | 300 | Seconds a process cache may serve data after a lost invalidation fanout; 0 disables the bound. |
 | database | `replica_max_wait_ms` | integer | 100 | Milliseconds a read waits for the replica to replay its minimum before it reads on the primary; must be positive. |
 | database | `replica_poll_interval_ms` | integer | 5 | Milliseconds between replica replay-position polls; must be positive. |
+| database | `replica_recover_after` | integer | 3 | Successful polls in a row, each at or under the lag ceiling, that bring reads back to the replica; must be positive. |
+| database | `replica_recover_lag_ms` | integer | 10000 | The lag ceiling, in replay time at 1024 bytes per millisecond: a poll above it trips the breaker at once, a poll at or under it counts toward recovery; must be positive. |
 | database | `replica_stale_after_ms` | integer | 2000 | Milliseconds without a successful poll that mark the replica unhealthy — every read goes to the primary until a poll succeeds; must be positive. |
+| database | `replica_trip_after` | integer | 2 | Failed polls in a row that trip the breaker and move reads off the replica; must be positive. |
+| database | `replica_trip_lag_ms` | integer | 30000 | Validated but not read by the current breaker — the lag ceiling is replica_recover_lag_ms. |
+| database | `replica_trip_poll_interval_ms` | integer | 10000 | Milliseconds between replica polls while the circuit breaker is open; must be positive. |
 | database | `statement_timeout_ms` | integer | — | PostgreSQL statement_timeout on every pooled connection of the server process; absent leaves the PG default. |
 | database.cluster.databases | `<name>.checkout_timeout_s` | number | — | Seconds a checkout waits for a free connection; absent leaves the driver default. |
 | database.cluster.databases | `<name>.initial_pool_size` | integer | — | Initial pool size; absent leaves the driver default. |

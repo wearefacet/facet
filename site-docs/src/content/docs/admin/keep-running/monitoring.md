@@ -4,7 +4,7 @@ description: Wire the readiness probes, read the event-loss counters, scrape met
 type: how-to
 audience: [admin, operator]
 features: [PLT-06, PLT-07, PLT-08, PLT-09, AUT-01]
-verified_at: 0d9d1df
+verified_at: 86d0f869
 sidebar:
   order: 1
 ---
@@ -92,7 +92,8 @@ example instance:
     "publish_events_dropped": 0,
     "messages_dropped": 0
   },
-  "event_lag": { "max_lag": 0 }
+  "event_lag": { "max_lag": 0 },
+  "replica": []
 }
 ```
 
@@ -136,11 +137,12 @@ The names worth an alert rule:
 | `facet_consumer_consecutive_failures{name}` | One stream consumer's failure streak. |
 | `facet_cron_task_failures_total{task}` | Cron task runs that raised. |
 | `facet_db_replica_healthy{database}` | Replica freshness — `0` while reads fall back to the primary. |
+| `facet_db_ro_fallback{database}` | Replica breaker state — `1` while reads run on the read-only fallback pool. |
 | `facet_jobs_failed_total{kind}` | Job rows that finished `failed`. |
 | `facet_fiber_restarts_total{fiber}` | Supervised fiber restarts. |
 | `facet_http_requests_total{method,route,status_class}` | HTTP requests, by final status class. |
 
-The registry emits 29 catalogued names in total. Read the full list with
+The registry emits 30 catalogued names in total. Read the full list with
 types and meanings in
 [Health and metrics names](/reference/health-metrics-names/).
 

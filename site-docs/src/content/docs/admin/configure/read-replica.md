@@ -6,7 +6,7 @@ audience: [operator]
 features: [PLT-18]
 sidebar:
   order: 7
-verified_at: 0d9d1df
+verified_at: 86d0f869
 ---
 
 Your primary database carries every read and every write, and read traffic
@@ -76,26 +76,35 @@ pool (`rw`) and the replica pool (`ro`):
 
 :::caution
 The probe checks the replica pool like any other. A standby that stops
-answering turns `/Healthcheck` degraded until it recovers, even though
-Facet keeps serving reads from the primary. Size your alerts accordingly.
+answering turns `/Healthcheck` degraded until it recovers, even though the
+breaker keeps every read working. The `replica` array in the same body
+shows the breaker state. Size your alerts accordingly.
 :::
 
-### 3. Tune the three keys (optional)
+### 3. Tune the keys (optional)
 
-The defaults fit most installs. All three are `database:` keys, and all
-three must be positive — the boot refuses zero or a negative value.
+The defaults fit most installs. All of them are `database:` keys, and all
+of them must be positive — the boot refuses zero or a negative value.
 
 | Key | Default | Sets |
 | --- | --- | --- |
-| `database.replica_poll_interval_ms` | `5` | How often Facet asks the replica how far it has replayed. |
+| `database.replica_poll_interval_ms` | `5` | How often Facet asks the replica how far it has replayed while it is healthy. |
 | `database.replica_max_wait_ms` | `100` | How long a read waits for catch-up before it reads on the primary. |
 | `database.replica_stale_after_ms` | `2000` | How long without a successful poll marks the replica unhealthy — every read goes to the primary until a poll succeeds. |
+| `database.replica_trip_after` | `2` | Failed polls in a row that trip the breaker and move reads off the replica. |
+| `database.replica_recover_after` | `3` | Good polls in a row, each at or under the lag ceiling, that bring reads back to the replica. |
+| `database.replica_trip_poll_interval_ms` | `10000` | How often Facet polls the replica while the breaker is open — a slow cadence for a replica that is already out. |
+| `database.replica_recover_lag_ms` | `10000` | The lag ceiling, in replay time at about 1 MiB per second. A poll that measures more lag trips the breaker at once; a poll at or under it counts toward recovery. |
+| `database.replica_trip_lag_ms` | `30000` | Validated, but the breaker does not read it today — `replica_recover_lag_ms` is the ceiling that works. |
 
 ```yaml
 database:
   replica_poll_interval_ms: 5
   replica_max_wait_ms: 100
   replica_stale_after_ms: 2000
+  replica_trip_after: 2
+  replica_recover_after: 3
+  replica_recover_lag_ms: 10000
 ```
 
 ## How it stays consistent
@@ -141,6 +150,35 @@ Two fallbacks run on their own, with no configuration:
   retries the read once on the primary. The request does not fail because
   the replica is down.
 
+## When the replica dies
+
+A dead or lagging replica never fails a read, and it never serves stale
+rows. A circuit breaker watches the polls and moves the reads off the
+replica until it proves itself again:
+
+- **Trip.** After `replica_trip_after` failed polls in a row, one measured
+  lag above `replica_recover_lag_ms`, or one failed checkout on the replica
+  pool, the breaker opens. A failed checkout retries that read on the
+  primary at once — no statement ran on the replica yet.
+- **While open.** Reads run on a small read-only pool that Facet opens at
+  the primary URL on the first degraded read. The primary enforces
+  read-only on it, so a read can never write. The polls slow to every
+  `replica_trip_poll_interval_ms`.
+- **Recover.** After `replica_recover_after` good polls in a row, each with
+  a lag at or under `replica_recover_lag_ms`, the breaker closes and reads
+  return to the replica.
+
+You watch the state two ways:
+
+```sh
+curl -sf http://127.0.0.1:3000/Healthcheck | grep -o '"replica":.*'
+```
+
+The `replica` array carries one entry per configured replica:
+`"ro_fallback": true` while the breaker is open, an empty array when no
+replica is configured. On `/metrics`, the gauge
+`facet_db_ro_fallback{database="main"}` reads `1` with the same meaning.
+
 ## Who echoes the position
 
 - **The TypeScript SDK — nothing to do.** `@facetapp/sdk` records every
@@ -171,17 +209,28 @@ replication link, or raise the max wait.
 
 **Every read lands on the primary — `facet_db_read_route_total{reason="unhealthy"}` climbs.**
 
-The watermark poll fails: the replica is unreachable, or the credentials
-are wrong. The gauge `facet_db_replica_healthy{database="main"}` reads
+The watermark poll fails, or the breaker is open: the replica is
+unreachable, the credentials are wrong, or the lag sits above
+`replica_recover_lag_ms`. The gauge `facet_db_replica_healthy{database="main"}` reads
 `0` while the poll fails, and the log carries a `WARN` from source
 `facet.db.replica` at most every ten seconds. Fix the connection and the
 reads return to the replica on the next successful poll.
 
+**`facet_db_ro_fallback` reads `1` for a long time.**
+
+The breaker is open and reads run on the read-only fallback pool. Check
+the standby: it is down, or its replay lag sits above
+`replica_recover_lag_ms`. The `replica_breaker_tripped` and
+`replica_breaker_recovered` log lines from source `facet.db.replica`
+name the reason. Bring the standby back and the gauge returns to `0`.
+
 **`/Healthcheck` reports the `ro` pool in error.**
 
-The standby is down or unreachable. Reads fall back to the primary, so
-the app keeps working; the probe reports degraded until the pool answers
-again. Bring the standby back.
+The standby is down or unreachable. The breaker moves reads to the
+read-only fallback pool, so the app keeps working; the probe reports
+degraded until the pool answers again. The `replica` array in the same
+body shows `"ro_fallback": true` while the breaker is open. Bring the
+standby back.
 
 ## Example
 
@@ -194,6 +243,10 @@ database:
   replica_poll_interval_ms: 5
   replica_max_wait_ms: 100
   replica_stale_after_ms: 2000
+  replica_trip_poll_interval_ms: 10000
+  replica_trip_after: 2
+  replica_recover_after: 3
+  replica_recover_lag_ms: 10000
   cluster:
     databases:
       main:
@@ -201,9 +254,17 @@ database:
         max_pool_size: 20
         replica:
           url: !env DATABASE_REPLICA_URL
+          initial_pool_size: 0
+          checkout_timeout_s: 2
           max_pool_size: 30
         resources: ["*"]
 ```
+
+The replica pool opens lazily (`initial_pool_size: 0`) and carries a
+short `checkout_timeout_s`. A host that is down drops packets instead of
+refusing them, so a connect would otherwise wait for the operating system
+timeout. Facet also sets the kernel `TCP_USER_TIMEOUT` (2 s) on every
+replica connection, so an open connection to a dead host fails fast.
 
 Both URLs ride the environment. After the restart, `/Healthcheck` lists
 the `rw` and `ro` pools for `main`, and the first write response carries

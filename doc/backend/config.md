@@ -176,8 +176,8 @@ Rules:
 | `replica_trip_poll_interval_ms` | 10000 | Poll cadence while the breaker is open |
 | `replica_trip_after` | 2 | Failed polls in a row that trip the breaker |
 | `replica_recover_after` | 3 | Healthy polls in a row that recover it |
-| `replica_trip_lag_ms` | 30000 | A measured lag above this trips the breaker at once |
-| `replica_recover_lag_ms` | 10000 | A recovering poll must measure at or under this |
+| `replica_trip_lag_ms` | 30000 | Validated but not read — the breaker's lag ceiling is `replica_recover_lag_ms` |
+| `replica_recover_lag_ms` | 10000 | The lag ceiling: a poll above it trips the breaker at once, a poll at or under it counts toward recovery |
 
 All `_ms` keys must be positive; the two counts must be positive. A `replica:` that can be lost should open lazily (`initial_pool_size: 0`) and carry a short `checkout_timeout_s` — a dead node hangs a connect instead of refusing it. See [`read-replica.md`](read-replica.md) → Circuit breaker.
 

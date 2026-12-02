@@ -63,7 +63,7 @@ The hard rule for new routes: `INSERT` / `UPDATE` / `DELETE` / DDL / `SELECT …
 
 | Method | Route | Auth | Description |
 |---|---|---|---|
-| `GET` | `/Healthcheck` | Public (whitelisted in `AuthHandler::PUBLIC_ROUTES`; out of `DomainGate`'s `/Api/:domain` scope) | **Readiness probe.** Runs `SELECT 1` against every database pool (`database.pools` — one status per database entry and role), `PING` against Redis (via `Event::Publisher.manager.redis_health`), and aggregates the stream consumer health (`Event::ConsumerHealth`). Returns a JSON aggregate that also carries `service` (the boot's env and instance id, see [`event.md`](event.md) → Shard locking), `event_loss` (the `Event::Loss` counters) and `event_lag.max_lag` (the `Cron::EventLagCheck` gauge). |
+| `GET` | `/Healthcheck` | Public (whitelisted in `AuthHandler::PUBLIC_ROUTES`; out of `DomainGate`'s `/Api/:domain` scope) | **Readiness probe.** Runs `SELECT 1` against every database pool (`database.pools` — one status per database entry and role), `PING` against Redis (via `Event::Publisher.manager.redis_health`), and aggregates the stream consumer health (`Event::ConsumerHealth`). Returns a JSON aggregate that also carries `service` (the boot's env and instance id, see [`event.md`](event.md) → Shard locking), `event_loss` (the `Event::Loss` counters), `event_lag.max_lag` (the `Cron::EventLagCheck` gauge), and `replica` — the per-entry read-replica breaker state (see [`read-replica.md`](read-replica.md) → Circuit breaker). |
 | `GET` | `/Healthcheck/live` | Public (whitelisted) | **Liveness probe.** No dependency checks — always `200` `{"status":"ok","uptime_seconds":n}` while the process itself is alive. A dependency outage must not restart the process; restarts are the orchestrator's job only when the process is dead.
 
 Response shape (`200` when healthy, `503` when any dependency — including one degraded stream consumer — is unhealthy):
@@ -80,13 +80,16 @@ Response shape (`200` when healthy, `503` when any dependency — including one 
       { "name": "cg:repl:hr", "consecutive_failures": 4, "restarts": 0,
         "last_success_at": "2026-09-29T10:12:44Z", "last_error": "Connection refused" }
     ]
-  }
+  },
+  "replica": [ { "database": "main", "ro_fallback": false } ]
 }
 ```
 
 `service` reports the process identity from `Facet::Service` — one instance id per boot. It is independent of the event manager, so the same value reports under the `InProcessManager` (tests, single-process dev) and the real manager; an operator matches it against the boot log and the shard-lock holders in Redis.
 
 `redis.status` reports `"in_process"` when `Event::Publisher.manager` is an `InProcessManager` (tests / single-process dev) — `in_process` and `ok` are both treated as healthy. `events.status` is `"degraded"` when at least one registered stream consumer reports consecutive failures (the "green but dead" guard — the probe fails even when Redis itself answers again), `"in_process"` when no stream consumers run, and `"ok"` otherwise; each entry in `consumers` carries the per-consumer detail (`name` is the consumer group, e.g. `hr` or `cg:repl:hr`).
+
+`replica` lists one record per database entry with a distinct replica: `ro_fallback` is `true` while that entry's breaker is open and reads are served from the read-only fallback pool at the primary URL. An entry with no distinct replica contributes nothing, so a replica-free deployment reports an empty array. The section is informational — a tripped breaker does not by itself change the probe's status; the database status still comes from the per-pool `SELECT 1` sweep, which probes the replica pool too.
 
 **Semantics: readiness.** Wire orchestrator probes (k8s readinessProbe, Docker healthcheck, `scripts/dev`) to `/Healthcheck`. Do not use it as a k8s livenessProbe — dependency health flaps it and causes restart loops; the kill policy belongs to the deployment layer. `/Healthcheck/live` is the livenessProbe counterpart — it flaps only when the process is actually gone. See [`event.md`](event.md) → Supervision and error backoff.
 

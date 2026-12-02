@@ -107,7 +107,8 @@ module Facet
           event_lag: {max_lag: Cron::EventLagCheck.max_lag},
           # Read-replica circuit breaker state per entry. `ro_fallback` is true
           # while reads are served from the degraded-mode pool (the replica is
-          # down or lagging). Absent when no entry has a distinct replica.
+          # down or lagging). An empty array when no entry has a distinct
+          # replica.
           replica: replica_breaker_state,
         }.to_json
       end

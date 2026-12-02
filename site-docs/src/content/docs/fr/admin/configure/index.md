@@ -6,7 +6,7 @@ audience: [admin, operator]
 features: []
 sidebar:
   order: 0
-verified_at: 0d9d1df
+verified_at: 86d0f869
 ---
 
 Avant l’arrivée de l’équipe, Facet a besoin de ses réglages : où vont les
@@ -41,8 +41,8 @@ courriel, rétention, connexion de l’assistant — sans redémarrage.
   l’emporte.
 - **Répartir les lectures sur une seconde base** →
   [Répartir les lectures sur une réplique](/fr/admin/configure/read-replica/).
-  La sous-entrée `replica:`, les trois clés de réglage et la garantie de
-  cohérence.
+  La sous-entrée `replica:`, les clés de réglage, le coupe-circuit et la
+  garantie de cohérence.
 
 ## Toutes les pages de cette section
 
