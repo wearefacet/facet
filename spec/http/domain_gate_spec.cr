@@ -31,6 +31,19 @@ private class GateProbeHandler
   end
 end
 
+# Terminal probe that runs a block with the context. Used to observe the
+# fiber log context at the point the gate passes the request on.
+private class ProbeHandler
+  include HTTP::Handler
+
+  def initialize(@block : Proc(HTTP::Server::Context, Nil))
+  end
+
+  def call(context : HTTP::Server::Context)
+    @block.call(context)
+  end
+end
+
 # Runs the gate with a probe handler after it. Returns the response and the
 # probe flag. The flag is true when the gate passes the request on.
 private def run_through_gate(path : String) : {response: HTTP::Client::Response, passed: Bool}
@@ -89,6 +102,41 @@ private def gate_chain_create_doctype(db : DB::Connection, domain : String, doct
 end
 
 describe Facet::HTTP::DomainGate do
+  describe "log context" do
+    it "carries the request domain while the request runs" do
+      with_gate_config(Facet::Config::DomainsConfig.new) do
+        seen = nil
+        gate = Facet::HTTP::DomainGate.new
+        gate.next = ProbeHandler.new(->(context : HTTP::Server::Context) do
+          seen = Log.context.metadata[:domain]?.try(&.raw).as?(String)
+          context.response.status_code = 200
+        end)
+
+        response = HTTP::Server::Response.new(IO::Memory.new)
+        context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/Api/hr/Employee"), response)
+        gate.call(context)
+
+        seen.should eq("hr")
+      end
+    end
+
+    it "restores the previous context after the request" do
+      with_gate_config(Facet::Config::DomainsConfig.new) do
+        Log.context.clear
+        gate = Facet::HTTP::DomainGate.new
+        gate.next = ProbeHandler.new(->(context : HTTP::Server::Context) do
+          context.response.status_code = 200
+        end)
+
+        response = HTTP::Server::Response.new(IO::Memory.new)
+        context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/Api/hr/Employee"), response)
+        gate.call(context)
+
+        Log.context.metadata[:domain]?.should be_nil
+      end
+    end
+  end
+
   describe "reserved first segments" do
     it "passes system namespaces through, even when their names are excluded" do
       reserved = %w[Audit Indexes Artifacts SystemSettings iam assistant]

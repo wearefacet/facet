@@ -43,6 +43,10 @@ module Facet
             env.response.print({error: "Not found"}.to_json)
             return
           end
+          # Every log line emitted while this request runs carries the
+          # domain (JSON formatter field `domain`). `call_next` runs on this
+          # fiber; `with_context` restores the previous metadata on exit.
+          return Log.with_context(domain: domain) { call_next(env) }
         end
 
         call_next(env)

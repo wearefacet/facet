@@ -679,19 +679,22 @@ module Facet
     describe "LogsConfig" do
       it "defaults when the logs section is absent" do
         cfg = Config.from_yaml_node(build_database_config_yaml)
-        cfg.logs.format.should eq("text")
+        cfg.logs.format.should eq("json")
         cfg.logs.level.should eq("info")
+        cfg.logs.stream.should eq("stdout")
       end
 
-      it "loads format and level from the logs section" do
+      it "loads format, level and stream from the logs section" do
         cfg = Config.from_yaml_node(build_database_config_yaml(<<-YAML
           logs:
             format: json
             level: warn
+            stream: stderr
           YAML
         ))
         cfg.logs.format.should eq("json")
         cfg.logs.level.should eq("warn")
+        cfg.logs.stream.should eq("stderr")
       end
 
       it "rejects an unknown format" do
@@ -709,6 +712,16 @@ module Facet
           Config.from_yaml_node(build_database_config_yaml(<<-YAML
             logs:
               level: loudest
+            YAML
+          ))
+        end
+      end
+
+      it "rejects an unknown stream" do
+        expect_raises(ArgumentError, /logs.stream/) do
+          Config.from_yaml_node(build_database_config_yaml(<<-YAML
+            logs:
+              stream: syslog
             YAML
           ))
         end
@@ -1000,8 +1013,9 @@ module Facet
 
       it "treats an empty logs: section like an absent one" do
         cfg = Config.from_yaml_node(build_yaml_config("logs:"))
-        cfg.logs.format.should eq("text")
+        cfg.logs.format.should eq("json")
         cfg.logs.level.should eq("info")
+        cfg.logs.stream.should eq("stdout")
       end
 
       it "treats an empty localization: section like an absent one" do

@@ -96,15 +96,23 @@ module Facet
     # binding, replacing the env-driven one the shrine shard performs at
     # require time.
     #
-    # - `format` — "text" (stdlib `Log::ShortFormat`, the historical
-    #   output) or "json" (one JSON object per line).
+    # - `format` — "json" (one JSON object per line, the default) or
+    #   "text" (stdlib `Log::ShortFormat`, human-readable, for local
+    #   development).
     # - `level` — the minimum severity bound to every source
     #   (trace … fatal). Parsed case-insensitively.
+    # - `stream` — "stdout" (default) or "stderr". An operator routes
+    #   error streams by level at the container level.
     #
-    # Both keys are validated at load — see `load_logs`.
+    # Service identity is not a config key: `OTEL_SERVICE_NAME` and
+    # `OTEL_RESOURCE_ATTRIBUTES` name the service and carry the
+    # deployment attributes (see `doc/backend/logging.md`).
+    #
+    # Every key is validated at load — see `load_logs`.
     record LogsConfig,
-      format : String = "text",
-      level : String = "info"
+      format : String = "json",
+      level : String = "info",
+      stream : String = "stdout"
 
     # ── Domain Config ──────────────────────────────────────────────────────
 
@@ -854,8 +862,9 @@ module Facet
       logs_raw = raw["logs"]?
       return LogsConfig.new if logs_raw.nil? || logs_raw.raw.nil?
 
-      format = read_str(logs_raw["format"]?) || "text"
+      format = read_str(logs_raw["format"]?) || "json"
       level = read_str(logs_raw["level"]?) || "info"
+      stream = read_str(logs_raw["stream"]?) || "stdout"
 
       unless format == "text" || format == "json"
         raise ArgumentError.new(
@@ -870,7 +879,13 @@ module Facet
         )
       end
 
-      LogsConfig.new(format: format, level: level)
+      unless stream == "stdout" || stream == "stderr"
+        raise ArgumentError.new(
+          "logs.stream must be 'stdout' or 'stderr' (got '#{stream}')"
+        )
+      end
+
+      LogsConfig.new(format: format, level: level, stream: stream)
     end
 
     # Parses the tombstone retention config from the YAML document. Returns

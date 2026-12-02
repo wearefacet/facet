@@ -115,12 +115,17 @@ database:
 
 # Logging — drives the explicit log setup (`Facet::Logging.setup`), which
 # replaces the env-driven binding the shrine shard performs at require
-# time. The section is optional; defaults shown. `LOG_LEVEL` no longer
-# affects the app process. Documented in `doc/backend/logging.md`.
+# time. `LOG_LEVEL` no longer affects the app process. Documented in
+# `doc/backend/logging.md`. The code default is JSON; dev keeps the
+# human-readable text format.
+logs:
+  format: text   # "json" (default, one object per line) or "text" (stdlib short format)
+  level: info    # trace | debug | info | notice | warn | error | fatal
+  stream: stdout # stdout (default) | stderr
 #
-# logs:
-#   format: text   # "text" (stdlib short format) or "json" (one JSON object per line)
-#   level: info    # trace | debug | info | notice | warn | error | fatal
+# Service identity is not set here: `OTEL_SERVICE_NAME` (default `facet`)
+# and `OTEL_RESOURCE_ATTRIBUTES` name the service and carry deployment
+# attributes (e.g. `deployment.environment=prod,facet.cell=cell-01`).
 
 # Domain filtering for horizontal scaling.
 # Uncomment to restrict which domains this server instance handles.

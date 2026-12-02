@@ -112,7 +112,7 @@ Each section has a dedicated loader. The platform sections load in `src/config.c
 | `import_export` | `load_import_export` (optional — defaults when absent) | `ImportExportConfig` |
 | `webhook` | `load_webhook` (`src/webhook/config.cr`, optional — defaults when absent) | `WebhookConfig` |
 | `database` | `load_database` (optional — defaults when absent) | `DatabaseConfig` — carries `statement_timeout_ms`, applied as the PG session `statement_timeout` on every pooled connection of the server process, and the optional `cluster` route table (see below) (see [`workflow.md`](workflow.md) → Database quirks) |
-| `logs` | `load_logs` (optional — defaults when absent) | `LogsConfig` — `format` (`text` \| `json`, default `text`) and `level` (default `info`), driving the explicit log setup `Facet::Logging.setup` (see [`logging.md`](logging.md)); both keys fail loud on an unknown value |
+| `logs` | `load_logs` (optional — defaults when absent) | `LogsConfig` — `format` (`json` \| `text`, default `json`), `level` (default `info`) and `stream` (`stdout` \| `stderr`, default `stdout`), driving the explicit log setup `Facet::Logging.setup` (see [`logging.md`](logging.md)); every key fails loud on an unknown value. Service identity is not a config key: `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` name the service |
 | `mcp` | `load_mcp` | `MCPConfig` |
 | `dev` | `load_dev` (`src/dev/config.cr`, optional — `domain_watch: nil` when absent) | `DevConfig` / `DomainWatchConfig` / `DocumentsMode` — see [`dev-domain-watcher.md`](dev-domain-watcher.md) |
 
