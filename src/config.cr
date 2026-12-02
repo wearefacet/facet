@@ -99,12 +99,25 @@ module Facet
     # primary. `replica_stale_after_ms` — how long without a successful poll
     # before the replica counts as unhealthy and every read goes to the
     # primary.
+    #
+    # The breaker knobs (see `doc/backend/read-replica.md` → Circuit breaker):
+    # `replica_trip_poll_interval_ms` — the poll cadence while the breaker is
+    # open. `replica_trip_after` — failed polls in a row that trip it.
+    # `replica_recover_after` — healthy polls in a row that recover it.
+    # `replica_trip_lag_ms` — a measured lag above this trips it at once.
+    # `replica_recover_lag_ms` — a recovering poll must measure at or under
+    # this.
     record DatabaseConfig,
       statement_timeout_ms : Int32? = nil,
       cluster : Database::ClusterConfig? = nil,
       replica_poll_interval_ms : Int32 = 5,
       replica_max_wait_ms : Int32 = 100,
-      replica_stale_after_ms : Int32 = 2000
+      replica_stale_after_ms : Int32 = 2000,
+      replica_trip_poll_interval_ms : Int32 = 10_000,
+      replica_trip_after : Int32 = 2,
+      replica_recover_after : Int32 = 3,
+      replica_trip_lag_ms : Int32 = 30_000,
+      replica_recover_lag_ms : Int32 = 10_000
 
     # ── Logging Config ─────────────────────────────────────────────────
 
@@ -787,12 +800,25 @@ module Facet
       poll = read_int(database_raw["replica_poll_interval_ms"]?, 5)
       max_wait = read_int(database_raw["replica_max_wait_ms"]?, 100)
       stale_after = read_int(database_raw["replica_stale_after_ms"]?, 2000)
+      trip_poll = read_int(database_raw["replica_trip_poll_interval_ms"]?, 10_000)
+      trip_lag = read_int(database_raw["replica_trip_lag_ms"]?, 30_000)
+      recover_lag = read_int(database_raw["replica_recover_lag_ms"]?, 10_000)
       {"replica_poll_interval_ms" => poll, "replica_max_wait_ms" => max_wait,
-       "replica_stale_after_ms" => stale_after}.each do |key, value|
+       "replica_stale_after_ms" => stale_after,
+       "replica_trip_poll_interval_ms" => trip_poll,
+       "replica_trip_lag_ms" => trip_lag,
+       "replica_recover_lag_ms" => recover_lag}.each do |key, value|
         next if value.positive?
         raise ArgumentError.new(
           "database.#{key} must be a positive number of milliseconds (got #{value})"
         )
+      end
+
+      trip_after = read_int(database_raw["replica_trip_after"]?, 2)
+      recover_after = read_int(database_raw["replica_recover_after"]?, 3)
+      {"replica_trip_after" => trip_after, "replica_recover_after" => recover_after}.each do |key, value|
+        next if value.positive?
+        raise ArgumentError.new("database.#{key} must be a positive count (got #{value})")
       end
 
       DatabaseConfig.new(
@@ -801,6 +827,11 @@ module Facet
         replica_poll_interval_ms: poll,
         replica_max_wait_ms: max_wait,
         replica_stale_after_ms: stale_after,
+        replica_trip_poll_interval_ms: trip_poll,
+        replica_trip_after: trip_after,
+        replica_recover_after: recover_after,
+        replica_trip_lag_ms: trip_lag,
+        replica_recover_lag_ms: recover_lag,
       )
     end
 

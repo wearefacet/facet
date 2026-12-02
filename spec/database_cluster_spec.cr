@@ -21,6 +21,14 @@ def build_test_cluster(url : String) : Facet::Database::ClusterConfig
   )
 end
 
+# A replica URL that refuses connections at once (a closed loopback port),
+# so a checkout fails fast without waiting on a TCP timeout.
+def unreachable_replica_url(url : String) : String
+  uri = URI.parse(url)
+  uri.port = 1
+  uri.to_s
+end
+
 describe "Facet::Database cluster" do
   after_each do
     # Restore the suite setup — configured timeout + session tuning — for
@@ -148,6 +156,48 @@ describe "Facet::Database cluster" do
         pools << {database, role}
       end
       pools.should eq([{"spec_main", "rw"}, {"spec_main", "ro"}])
+    end
+  end
+
+  describe "read-only fallback when the replica is down" do
+    it "serves reads from the read-only fallback pool and trips the breaker" do
+      url = ENV.fetch("DATABASE_URL")
+      dead = unreachable_replica_url(url)
+      cluster = Facet::Database::ClusterConfig.new(
+        databases: [
+          Facet::Database::ClusterDatabase.new(
+            name: "spec_main",
+            url: url,
+            resources: ["*"],
+            # A replica whose pool opens no connection up front, so the dead
+            # host fails only when a request checks out — the scenario under
+            # test. (The default `initial_pool_size` of 1 would refuse at
+            # `init`.)
+            replica: Facet::Database::ClusterReplica.new(url: dead, initial_pool_size: 0, max_pool_size: 2),
+          ),
+        ],
+      )
+      Facet::Database.init(cluster)
+
+      # Trip the breaker as a failed checkout would — the fiber's first
+      # routing decision runs before the checkout, so the spec drives the
+      # transition explicitly instead of racing the pool.
+      Facet::Database.each_replica_watermark do |_name, wm|
+        wm.trip("checkout")
+      end
+
+      tripped = false
+      Facet::Database.each_replica_watermark do |_name, wm|
+        tripped = wm.tripped?
+      end
+      tripped.should be_true
+
+      # With the breaker open, a read goes to the read-only fallback pool —
+      # still read-only, so a write is refused.
+      Facet::Database.with_db(:read_only) do |db|
+        db.query_one("SELECT 1", as: Int32).should eq(1)
+        db.query_one("SHOW transaction_read_only", as: String).should eq("on")
+      end
     end
   end
 end

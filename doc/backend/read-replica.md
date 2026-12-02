@@ -56,15 +56,22 @@ watermark stay inert.
 
 ```yaml
 database:
-  replica_poll_interval_ms: 5      # watermark poll cadence
-  replica_max_wait_ms: 100         # longest a read waits before falling back
-  replica_stale_after_ms: 2000     # no poll for this long → replica unhealthy
+  replica_poll_interval_ms: 5          # watermark poll cadence (healthy)
+  replica_max_wait_ms: 100             # longest a read waits before falling back
+  replica_stale_after_ms: 2000         # no poll for this long → replica unhealthy
+  replica_trip_poll_interval_ms: 10000 # poll cadence while the breaker is open
+  replica_trip_after: 2                # failed polls in a row that trip the breaker
+  replica_recover_after: 3             # healthy polls in a row that recover it
+  replica_trip_lag_ms: 30000           # a lag above this trips it at once
+  replica_recover_lag_ms: 10000        # a recovering poll must measure at or under this
   cluster:
     databases:
       main:
         url: !env DATABASE_URL
         replica:
           url: !env DATABASE_REPLICA_URL
+          initial_pool_size: 0         # open lazily, so a dead host does not refuse boot
+          checkout_timeout_s: 2        # bound a checkout to a dead node
         resources: ["*"]
 ```
 
@@ -78,13 +85,51 @@ label feeds `facet_db_read_route_total`.
 | 1 | entry has no watermark (feature off / same-URL tripwire) | rw | `no_replica` |
 | 2 | the fiber already holds a read-write connection | rw | `in_tx` |
 | 3 | the request called `require_primary!` | rw | `primary_required` |
-| 4 | the watermark is unhealthy | rw | `unhealthy` |
+| 4 | the watermark is unhealthy (breaker open, or no fresh poll) | rw | `unhealthy` |
 | 5 | the request carries no min LSN | ro | `no_min_lsn` |
 | 6 | the replica caught up within `replica_max_wait_ms` | ro | `caught_up` |
 | 7 | the wait timed out | rw | `timeout` |
 
-If an ro checkout fails (replica down, failover), the replica is marked
-unhealthy and the read retries once on the primary — reason `ro_error`.
+A `ro` decision checks a connection out of the replica pool. Any other
+`ro`-eligible read that lands on `rw` — the `unhealthy` and `timeout`
+reasons, and an `ro_error` checkout retry — uses the **read-only fallback
+pool** described below, not the write pool.
+
+## Circuit breaker — reads fall back to the primary
+
+When the replica dies (a node loss, a failover in progress), reads must keep
+working. A per-entry **circuit breaker** on the watermark moves them off the
+replica and back:
+
+- **Trip.** After `replica_trip_after` failed polls in a row (connect error
+  or timeout), or as soon as a poll measures a lag above
+  `replica_trip_lag_ms`. A replica catching up after a rebuild serves stale
+  data to reads without a min LSN — as bad as an unreachable one.
+- **Recover.** After `replica_recover_after` successful polls in a row, each
+  with a lag at or under `replica_recover_lag_ms`. Several polls each way
+  keep it from flapping.
+- **Cadence.** The watermark polls every `replica_poll_interval_ms` while
+  healthy and every `replica_trip_poll_interval_ms` while tripped.
+- **A request trips it too.** When a checkout from the replica pool fails,
+  the request trips the breaker at once (no statement ran yet) and retries
+  that read on the primary — reason `ro_error`. The next read picks the
+  fallback until the breaker recovers.
+
+While tripped, a read routes to the **fallback pool**: the primary URL with
+read-only enforcement (`SET default_transaction_read_only = on`), kept small
+(one initial connection, max two). It opens lazily on first use, so a
+deployment that never loses its replica holds no read connection to the
+primary. A read that asked for the replica never writes because it landed on
+the primary.
+
+**Dead nodes hang, they do not refuse.** A server that went down drops
+packets, so a connect waits for the OS timeout. The replica pool therefore
+carries a short `checkout_timeout_s`, opens no connection up front
+(`initial_pool_size: 0`), and sets the kernel `TCP_USER_TIMEOUT` on every
+replica connection (`tcp_user_timeout`, 2 s) so an already-open connection
+fails fast. On a trip, the watermark closes the replica pool's idle
+connections — they point at a dead or demoted host; the pool reopens them on
+demand when the replica recovers.
 
 ## Server-side consumers always read the primary
 
@@ -120,10 +165,11 @@ never routes, so it never emits):
 |---|---|---|
 | `facet_db_read_route_total{target,reason}` | counter | One per read routing decision. `target` is `ro` or `rw`; `reason` is the routing-table reason above, plus `ro_error` for the checkout-failure retry |
 | `facet_db_replica_wait_seconds` | histogram | Seconds a read waited for the replica (one observation per `wait_for` call) |
-| `facet_db_replica_healthy{database}` | gauge | `1` when the last watermark poll is fresh, else `0` |
+| `facet_db_replica_healthy{database}` | gauge | `1` when the breaker is closed and the last watermark poll is fresh, else `0` |
 | `facet_db_replica_lag_bytes{database}` | gauge | Primary WAL position minus replica replay position, in bytes, at the last poll |
+| `facet_db_ro_fallback{database}` | gauge | `1` while the breaker is open — reads are served from the fallback pool |
 
-The two gauges are scrape-time views: `HTTP::MetricsRoute.collect_gauges` reads `Database.each_replica_watermark` and labels each series by the database entry name. The lag gauge samples the primary's `pg_current_wal_lsn()` once per watermark poll interval on a dedicated single-connection primary pool; a replica that is a promoted primary reports `0`.
+The gauges are scrape-time views: `HTTP::MetricsRoute.collect_gauges` reads `Database.each_replica_watermark` and labels each series by the database entry name. The lag gauge samples the primary's `pg_current_wal_lsn()` once per watermark poll interval on a dedicated single-connection primary pool; a replica that is a promoted primary reports `0`.
 
 See [`metrics.md`](metrics.md) for the labels and the cardinality policy.
 

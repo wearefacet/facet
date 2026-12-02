@@ -50,6 +50,8 @@ module Facet
           labels = {"database" => name}
           Metrics.set("facet_db_replica_healthy", wm.healthy? ? 1 : 0, labels)
           Metrics.set("facet_db_replica_lag_bytes", wm.lag_bytes, labels)
+          # 1 while the breaker is open — reads served from the fallback pool.
+          Metrics.set("facet_db_ro_fallback", wm.tripped? ? 1 : 0, labels)
         end
       end
     end

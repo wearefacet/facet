@@ -105,7 +105,22 @@ module Facet
           # The max consumer-group lag observed by the last
           # `Cron::EventLagCheck` pass — the trim-loss precursor.
           event_lag: {max_lag: Cron::EventLagCheck.max_lag},
+          # Read-replica circuit breaker state per entry. `ro_fallback` is true
+          # while reads are served from the degraded-mode pool (the replica is
+          # down or lagging). Absent when no entry has a distinct replica.
+          replica: replica_breaker_state,
         }.to_json
+      end
+
+      # One record per entry with a distinct replica: the breaker state. An
+      # entry without a replica contributes nothing, so a replica-free
+      # deployment reports an empty array.
+      private def self.replica_breaker_state : Array(NamedTuple(database: String, ro_fallback: Bool))
+        states = [] of NamedTuple(database: String, ro_fallback: Bool)
+        Facet::Database.each_replica_watermark do |name, wm|
+          states << {database: name, ro_fallback: wm.tripped?}
+        end
+        states
       end
 
       private alias DBPoolStatus = NamedTuple(database: String, role: String, status: String, error: String?)

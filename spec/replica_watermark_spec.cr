@@ -41,6 +41,52 @@ class LaggingReplicaWatermark < Facet::Database::ReplicaWatermark
   end
 end
 
+# A fake whose poll outcome a spec flips between success and failure, and
+# which records its breaker transitions. Drives the circuit breaker without
+# a real standby.
+class BreakerReplicaWatermark < Facet::Database::ReplicaWatermark
+  property next_position : {Bool, String?} = {true, "1/0"}
+  property? failing : Bool = false
+  property trips : Int32 = 0
+  property recoveries : Int32 = 0
+
+  def initialize(trip_after : Int32 = 2, recover_after : Int32 = 3)
+    super(nil, 5.milliseconds, 2.seconds, nil, 10.seconds, trip_after, recover_after,
+      nil, nil,
+      Proc(Nil).new { @trips += 1 },
+      Proc(Nil).new { @recoveries += 1 })
+  end
+
+  protected def fetch_position : {Bool, String?}
+    raise "replica unreachable" if @failing
+    @next_position
+  end
+end
+
+# A fake that measures lag against a primary position, with a small recover
+# ceiling so a spec can drive the lag trip and the catch-up recovery.
+class LagBreakerWatermark < Facet::Database::ReplicaWatermark
+  property next_position : {Bool, String?} = {true, "10/0"}
+  property primary_lsn : String? = "10/0"
+
+  def initialize
+    # trip above 4 bytes, recover at or under 4 bytes
+    super(nil, 5.milliseconds, 2.seconds, nil, 10.seconds, 2, 3, 4_u64, 4_u64)
+  end
+
+  protected def fetch_position : {Bool, String?}
+    @next_position
+  end
+
+  protected def primary_configured? : Bool
+    true
+  end
+
+  protected def fetch_primary_lsn : String?
+    @primary_lsn
+  end
+end
+
 describe Facet::Database::ReplicaWatermark do
   it "reports not caught up before any poll" do
     wm = FakeReplicaWatermark.new
@@ -80,6 +126,33 @@ describe Facet::Database::ReplicaWatermark do
     wm.primary_lsn = "10/0"
     wm.poll_once.should be_true
     wm.lag_bytes.should eq(0_u64)
+  end
+
+  it "trips the breaker at once when the measured lag exceeds the ceiling" do
+    wm = LagBreakerWatermark.new
+    wm.next_position = {true, "10/0"}
+    wm.primary_lsn = "20/0" # 16 * 2^32 bytes, far above the ceiling
+    wm.poll_once.should be_true
+    wm.tripped?.should be_true
+    wm.healthy?.should be_false
+  end
+
+  it "stays tripped while the replica catches up above the recover ceiling" do
+    wm = LagBreakerWatermark.new
+    wm.next_position = {true, "10/0"}
+    wm.primary_lsn = "20/0"
+    wm.poll_once
+    wm.tripped?.should be_true
+
+    # Lag drops but stays above the recover ceiling: still tripped.
+    wm.primary_lsn = "12/0"
+    3.times { wm.poll_once }
+    wm.tripped?.should be_true
+
+    # Lag under the recover ceiling: recovers.
+    wm.primary_lsn = "10/0"
+    3.times { wm.poll_once }
+    wm.tripped?.should be_false
   end
 
   it "treats a promoted (non-recovering) node as infinitely caught up" do
@@ -146,6 +219,90 @@ describe Facet::Database::ReplicaWatermark do
     failing = FailingReplicaWatermark.new
     failing.poll_once.should be_false
     failing.healthy?.should be_false
+  end
+
+  describe "circuit breaker" do
+    it "stays closed below the trip threshold" do
+      wm = BreakerReplicaWatermark.new(trip_after: 2)
+      wm.next_position = {true, "1/0"}
+      wm.poll_once.should be_true
+      wm.failing = true
+      wm.poll_once.should be_false
+      wm.tripped?.should be_false
+      wm.healthy?.should be_true
+      wm.trips.should eq(0)
+    end
+
+    it "trips after trip_after failed polls in a row and runs on_trip once" do
+      wm = BreakerReplicaWatermark.new(trip_after: 2)
+      wm.next_position = {true, "1/0"}
+      wm.poll_once
+      wm.failing = true
+      wm.poll_once.should be_false
+      wm.tripped?.should be_false
+      wm.poll_once.should be_false
+      wm.tripped?.should be_true
+      wm.healthy?.should be_false
+      wm.poll_once.should be_false
+      wm.trips.should eq(1)
+    end
+
+    it "a successful poll between failures resets the failure count" do
+      wm = BreakerReplicaWatermark.new(trip_after: 2)
+      wm.next_position = {true, "1/0"}
+      wm.poll_once
+      wm.failing = true
+      wm.poll_once
+      wm.failing = false
+      wm.poll_once
+      wm.failing = true
+      wm.poll_once
+      wm.tripped?.should be_false
+    end
+
+    it "trip() opens the breaker at once, idempotently" do
+      wm = BreakerReplicaWatermark.new
+      wm.next_position = {true, "1/0"}
+      wm.poll_once
+      wm.trip("checkout")
+      wm.tripped?.should be_true
+      wm.trip("checkout")
+      wm.trips.should eq(1)
+    end
+
+    it "recovers only after recover_after healthy polls in a row" do
+      wm = BreakerReplicaWatermark.new(trip_after: 1, recover_after: 3)
+      wm.next_position = {true, "1/0"}
+      wm.failing = true
+      wm.poll_once
+      wm.tripped?.should be_true
+
+      wm.failing = false
+      wm.poll_once
+      wm.poll_once
+      wm.tripped?.should be_true
+      wm.recoveries.should eq(0)
+
+      wm.poll_once
+      wm.tripped?.should be_false
+      wm.healthy?.should be_true
+      wm.recoveries.should eq(1)
+    end
+
+    it "a failed poll during recovery resets the healthy run" do
+      wm = BreakerReplicaWatermark.new(trip_after: 1, recover_after: 2)
+      wm.next_position = {true, "1/0"}
+      wm.failing = true
+      wm.poll_once
+
+      wm.failing = false
+      wm.poll_once
+      wm.failing = true
+      wm.poll_once
+      wm.failing = false
+      wm.poll_once
+      wm.tripped?.should be_true
+    end
   end
 end
 

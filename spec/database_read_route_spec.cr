@@ -46,6 +46,12 @@ describe "Facet::Database read routing" do
     Facet::Database.route_read(Fiber.current, wm).should eq({:rw, :unhealthy})
   end
 
+  it "routes to rw with unhealthy when the breaker is tripped" do
+    wm = healthy_watermark
+    wm.trip("checkout")
+    Facet::Database.route_read(Fiber.current, wm).should eq({:rw, :unhealthy})
+  end
+
   it "routes to ro with no_min_lsn when the request carries no minimum" do
     wm = healthy_watermark
     Facet::Database.route_read(Fiber.current, wm).should eq({:ro, :no_min_lsn})

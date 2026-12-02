@@ -166,7 +166,20 @@ Rules:
 - **Back-compat:** an absent `cluster:` section gives one unnamed pool from `DATABASE_URL`, no separate ro pool, no enforcement — every ro request shares the primary pool.
 - Pool sizing guidance: crystal-db defaults in v1 (`initial_pool_size` 1, no maximum). Tune from `facet_db_checkout_total{database, role}` once real traffic shows the checkout rate (see [`metrics.md`](metrics.md)). Escalation paths (a nested rw block inside a ro scope) hold two connections per fiber for their duration.
 
-**Read-replica routing.** When a `replica:` URL differs from its entry's `url`, reads of that entry are routed by the LSN-based rules in [`read-replica.md`](read-replica.md). A same-URL `replica:` (the test tripwire) keeps routing inert. Three `database:` keys tune it: `replica_poll_interval_ms` (default 5) — the watermark poll cadence; `replica_max_wait_ms` (default 100) — the longest a read waits for catch-up before falling back to the primary; `replica_stale_after_ms` (default 2000) — no successful poll for this long marks the replica unhealthy, sending every read to the primary. All three must be positive.
+**Read-replica routing.** When a `replica:` URL differs from its entry's `url`, reads of that entry are routed by the LSN-based rules in [`read-replica.md`](read-replica.md). A same-URL `replica:` (the test tripwire) keeps routing inert. These `database:` keys tune it:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `replica_poll_interval_ms` | 5 | Watermark poll cadence while the breaker is closed |
+| `replica_max_wait_ms` | 100 | Longest a read waits for catch-up before falling back |
+| `replica_stale_after_ms` | 2000 | No successful poll for this long marks the replica unhealthy |
+| `replica_trip_poll_interval_ms` | 10000 | Poll cadence while the breaker is open |
+| `replica_trip_after` | 2 | Failed polls in a row that trip the breaker |
+| `replica_recover_after` | 3 | Healthy polls in a row that recover it |
+| `replica_trip_lag_ms` | 30000 | A measured lag above this trips the breaker at once |
+| `replica_recover_lag_ms` | 10000 | A recovering poll must measure at or under this |
+
+All `_ms` keys must be positive; the two counts must be positive. A `replica:` that can be lost should open lazily (`initial_pool_size: 0`) and carry a short `checkout_timeout_s` — a dead node hangs a connect instead of refusing it. See [`read-replica.md`](read-replica.md) → Circuit breaker.
 
 The test suite runs the cluster with a same-URL `replica:` — the read-only tripwire (see [`test-database.md`](test-database.md)).
 

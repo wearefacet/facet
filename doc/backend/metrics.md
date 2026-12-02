@@ -59,8 +59,9 @@ Histograms (recorded via `Facet::Metrics.histogram_observe`, rendered as `_bucke
 | --- | --- | --- |
 | `facet_write_throttle_wait_seconds` | `class` | `Database.acquire_write_slot`, per sleep a checkout spends waiting on the write limiter |
 | `facet_db_replica_wait_seconds` | — | `Database.route_read`, one observation per min-LSN read that reaches the wait — the seconds a read waited for the replica to replay its minimum |
-| `facet_db_replica_healthy` | `database` | `HTTP::MetricsRoute.collect_gauges` (scrape-time), from `Database.each_replica_watermark` — `1` when the last watermark poll is fresh, else `0` |
+| `facet_db_replica_healthy` | `database` | `HTTP::MetricsRoute.collect_gauges` (scrape-time), from `Database.each_replica_watermark` — `1` when the breaker is closed and the last watermark poll is fresh, else `0` |
 | `facet_db_replica_lag_bytes` | `database` | `HTTP::MetricsRoute.collect_gauges` (scrape-time), from `Database.each_replica_watermark` — primary WAL position minus replica replay position, in bytes, at the last poll |
+| `facet_db_ro_fallback` | `database` | `HTTP::MetricsRoute.collect_gauges` (scrape-time), from `Database.each_replica_watermark` — `1` while the breaker is open (reads served from the fallback pool), else `0` |
 
 The write-limiter series are emitted only when the limiter is enabled — a disabled limiter (the default) records nothing. See [`write-limiter.md`](write-limiter.md). The read-replica series are emitted only when a true replica is configured.
 
