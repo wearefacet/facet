@@ -217,8 +217,14 @@ module Facet
           span["row_count"] = row_count.to_s
 
           # The commit landed. Every created/updated event of the file goes
-          # out in one burst — nothing published before this point.
-          Event::Publisher.flush
+          # out in one burst — nothing published before this point. The flush
+          # runs under span suppression: one Redis command span per event
+          # (xadd + fanout publishes) would otherwise be retained in this
+          # trace until the root span ends, re-introducing the per-row
+          # retention the loop above just avoided.
+          Facet::Telemetry.suppress do
+            Event::Publisher.flush
+          end
 
           span["created"] = created.to_s
           span["updated"] = updated.to_s

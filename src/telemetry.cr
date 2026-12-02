@@ -2,11 +2,11 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "opentelemetry"
-require "opentelemetry/integrations/redis"
 require "./error"
 require "./telemetry/middleware"
 require "./telemetry/span_patch"
 require "./telemetry/db_integration"
+require "./telemetry/redis_integration"
 
 # Telemetry module — configures OpenTelemetry for the facet application.
 #
