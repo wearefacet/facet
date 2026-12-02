@@ -214,16 +214,14 @@
 		void d
 			.domain('crm')
 			.doctype('Person', [{ id: 'crm.Person.benjamin', name: 'Benjamin Renoust' }]);
-		void d
-			.domain('crm')
-			.doctype('Lead', [
-				{
-					id: 'crm.Lead.1',
-					title: 'Median Incidental Pulmonar',
-					status: 'open',
-					contact: 'crm.Person.benjamin'
-				}
-			]);
+		void d.domain('crm').doctype('Lead', [
+			{
+				id: 'crm.Lead.1',
+				title: 'Median Incidental Pulmonar',
+				status: 'open',
+				contact: 'crm.Person.benjamin'
+			}
+		]);
 		void d.domain('core').doctype('DocType', [
 			{ id: 'crm.Lead', doctype: 'Lead', domain: 'crm' },
 			{ id: 'crm.Person', doctype: 'Person', domain: 'crm' }

@@ -209,7 +209,12 @@
 	<div class="cal-week-header" role="row">
 		<div class="cal-gutter-corner"></div>
 		{#each weekDays as day, i (formatDay(day))}
-			<div class="cal-dayhead" class:today={isToday(day)} class:past={isPast(day)} role="columnheader">
+			<div
+				class="cal-dayhead"
+				class:today={isToday(day)}
+				class:past={isPast(day)}
+				role="columnheader"
+			>
 				{dayHeader(day, i)}
 			</div>
 		{/each}
@@ -383,7 +388,8 @@
 	}
 	.cal-day-col.today {
 		background: var(--accent-weak);
-		box-shadow: inset 1.5px 0 0 color-mix(in srgb, var(--accent) 55%, transparent),
+		box-shadow:
+			inset 1.5px 0 0 color-mix(in srgb, var(--accent) 55%, transparent),
 			inset -1.5px 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
 	}
 	/* Days before today read slightly muted; today's highlight wins. */
