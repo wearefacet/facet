@@ -164,7 +164,7 @@ module Facet
       end
 
       # The millisecond component of a stream entry id (`<ms>-<seq>`).
-      private def self.id_ms(id : String) : Int64?
+      def self.id_ms(id : String) : Int64?
         id.partition('-')[0].to_i64?
       end
 
@@ -172,8 +172,9 @@ module Facet
       # value pairs (`name`, `consumers`, `pending`, `last-delivered-id`,
       # `entries-read`, `lag`). Returns the group name, its `lag`, and its
       # `last-delivered-id` — nil `lag` means "not yet computable" and
-      # parses as nil.
-      private def self.parse_group(entry) : {String?, Int64?, String?}
+      # parses as nil. Public so `Cron::EventTrim` reads the same reply
+      # shape without duplicating the parser.
+      def self.parse_group(entry) : {String?, Int64?, String?}
         return {nil, nil, nil} unless entry.is_a?(Array)
 
         name = nil

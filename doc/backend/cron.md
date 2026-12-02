@@ -84,7 +84,7 @@ The scheduler is instantiated and started in `Facet::CLI.run_server` (`src/main.
 | `assistant.usage_prune` | `Cron::AssistantUsagePrune` | `assistant.usage_prune_cron` | Delete `assistant_usage` ledger rows of conversations quiet past the retention window (see [`workspace-assistant.md`](workspace-assistant.md) → Usage ledger) |
 | `mutations.compaction` | `Cron::MutationCompaction` | `mutations.compaction_cron` | Replace pre-retention mutations with one compaction snapshot (see [`mutation.md`](mutation.md) → Retention compaction) |
 | `webhook.reconcile` | `Cron::WebhookReconcile` | `webhook.reconcile_cron` | Repair the webhook enqueue hop from the `mutations` log (see [`webhook.md`](webhook.md) → Reconciler) |
-| `event.trim` | `Cron::EventTrim` | `event.trim_cron` | Time-based eviction: `XTRIM MINID` on every stream key (see [`event.md`](event.md) → Stream retention) |
+| `event.trim` | `Cron::EventTrim` | `event.trim_cron` | Time-based eviction, held at the slowest group's position; warns when a group pins a stream past the window (see [`event.md`](event.md) → Stream retention) |
 | `event.lag_check` | `Cron::EventLagCheck` | `event.lag_check_cron` | Read consumer-group lag and age, warn before trim loss (see [`event.md`](event.md) → Consumer-lag check) |
 
 ---

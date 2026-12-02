@@ -21,9 +21,18 @@ A consumer group created after boot starts at `group_start_id` (`Event::Manager`
 
 ### Stream retention
 
-Streams are bounded by **time**, not by count. Entry IDs are millisecond timestamps, so `Cron::EventTrim` (cadence `event.trim_cron`, default every minute) runs `XTRIM <key> MINID <now - retention>` on every stream key under `FACET:RESOURCE:*`. In steady state a stream holds `rate × retention` entries instead of sitting at its `maxlen` cap. The default `event.retention_seconds` is 600 (10 minutes); `0` disables the trim and leaves `maxlen` as the only bound.
+Streams are bounded by **time**, not by count — and the trim never removes an entry a consumer group has not read. Entry IDs are millisecond timestamps, so `Cron::EventTrim` (cadence `event.trim_cron`, default every minute) trims every stream key under `FACET:RESOURCE:*` to a floor of
 
-- The trim is the **exact** form (`XTRIM key MINID <id>`, no `~`): it deletes every entry older than the boundary. The approximate form trims in whole macro-nodes and leaves a small stream (a single node) untouched, so a quiet stream would never be trimmed and the time bound would not hold.
+```
+min(now - retention, lowest last-delivered-id across all groups)
+```
+
+In steady state a stream holds `rate × retention` entries. The default `event.retention_seconds` is 600 (10 minutes); `0` disables the trim and leaves `maxlen` as the only bound.
+
+- `XREADGROUP` runs with `no_ack: true`, so there is no Pending Entries List. The only position that holds data back is each group's `last-delivered-id`: entries above it are still unread. The trim floor is the lowest such position across the stream's groups, so a slow group never loses an unread entry.
+- A group that has fallen past the window **pins** the stream at its position: the trim holds there, and the pass logs a structured warn (`stream`, `group`, `held_id`, `held_for`, `retention`, `trimmed_to`) so the operator sees the stream outgrow its time bound. A group that has read nothing (`last-delivered-id = 0-0`) pins the floor at `0-0` — nothing is trimmed.
+- A stream with no groups trims freely to the time window.
+- The trim is the **exact** form (`XTRIM key MINID <id>`, no `~`): it deletes every entry below the floor. The approximate form trims in whole macro-nodes and leaves a small stream (a single node) untouched, so a quiet stream would never be trimmed and the time bound would not hold.
 - `maxlen` stays as the **burst cap**: a publication spike inside the retention window still cannot exceed the configured length. Both bounds are active — the time bound sizes steady state, the count bound caps a burst.
 - The boundary is computed once per pass, so every stream is trimmed against the same instant. A non-stream key under the prefix (or one that vanishes mid-pass) is skipped and the pass continues.
 
@@ -31,7 +40,7 @@ Streams are bounded by **time**, not by count. Entry IDs are millisecond timesta
 
 `Cron::EventLagCheck` (cadence `event.lag_check_cron`, default every 10 minutes) is the trim row's fix — visibility, not a bigger buffer:
 
-- A group loses entries to trim by exceeding either bound: the **count** cap (`lag > event.lag_warn_entries`, default 100,000 — 10% of the default `maxlen`) or the **time** window (its `last-delivered-id` older than 80% of `event.retention_seconds`). The age check matches the time bound; the count check keeps the burst cap covered.
+- A group loses entries to trim by exceeding either bound: the **count** cap (`lag > event.lag_warn_entries`, default 100,000 — 10% of the default `maxlen`) or the **time** window (its `last-delivered-id` older than 80% of `event.retention_seconds`). The age check matches the time bound; the count check keeps the burst cap covered. `Cron::EventTrim` logs its own warn when a group pins a stream past the window (see Stream retention above).
 - The pass discovers stream keys with `KEYS FACET:RESOURCE:*`, reads `XINFO STREAM` once per key for the newest entry id, and `XINFO GROUPS` per key (Redis 7.0+) for each group's `lag` and `last-delivered-id`.
 - A group over either threshold logs a structured warn with stream, group, lag, maxlen, age, retention, and the reason (`age` or `count`). Warn means "trim loss is approaching", not "loss happened" — a client-side `XADD` cannot observe trims.
 - The pass's max lag is kept as a gauge, exposed on `/Healthcheck` as `event_lag.max_lag` next to `event_loss`.
