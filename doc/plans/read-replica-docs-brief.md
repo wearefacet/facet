@@ -40,7 +40,10 @@ everything inert.
 ## Docs already written (verify, do not rewrite from scratch)
 
 - `doc/backend/read-replica.md` — **new**, the concern doc. Indexed in
-  `doc/project-structure.md`.
+  `doc/project-structure.md`. All four `facet_db_*` metrics are live: the
+  counter and histogram have call sites; the two gauges are scrape-time views
+  emitted by `HTTP::MetricsRoute.collect_gauges` via
+  `Database.each_replica_watermark`.
 - `doc/backend/config.md` — the three tuning keys and the "true replica only"
   rule.
 - `doc/backend/webhook.md` — the `X-Facet-LSN` outbound header row + receiver

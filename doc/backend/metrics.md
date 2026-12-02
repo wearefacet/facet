@@ -43,6 +43,7 @@ Counters (hooks in existing code):
 | `facet_jobs_abandoned_total` | `kind` | `Jobs::Worker#run_maintenance`, per lease-swept row |
 | `facet_http_requests_total` | `method`, `route`, `status_class` | `HTTP::MetricsHandler`, registered **first** in the middleware stack so it wraps every other handler and reads the final status after `call_next` |
 | `facet_db_checkout_total` | `database`, `role` | `Database.with_connection`, per pool checkout (pin reuse never counts). `database` names the route-table entry (back-compat single pool: `main`); `role` is `rw` or `ro`. The series is the pool-sizing input — tune `max_pool_size` from the observed checkout rate and the escalation paths (a nested rw block inside a ro scope holds two connections per fiber for its duration) |
+| `facet_db_read_route_total` | `target`, `reason` | `Database.route_read` via `record_read_route`, one per read-routing decision on an entry with a read replica — a same-URL `replica:` (no watermark) never routes and never emits. See [`read-replica.md`](read-replica.md) |
 | `facet_db_poisoned_discards_total` | — | `PG::Connection#release` (`src/database/wire_guard.cr`), when a connection is closed instead of pooled because a response was still queued on its socket. Any increment means a code path abandoned a result set — see [`workflow.md`](workflow.md) → Database quirks |
 | `facet_cron_task_runs_total` | `task` | `Cron::Scheduler#spawn_fire`, in the task fiber after the block returns without raising — one increment per successful fire, next to the INFO completion line |
 | `facet_cron_task_failures_total` | `task` | `Cron::Scheduler#spawn_fire`, in the task-fiber rescue |
@@ -57,8 +58,11 @@ Histograms (recorded via `Facet::Metrics.histogram_observe`, rendered as `_bucke
 | Metric | Labels | Hook |
 | --- | --- | --- |
 | `facet_write_throttle_wait_seconds` | `class` | `Database.acquire_write_slot`, per sleep a checkout spends waiting on the write limiter |
+| `facet_db_replica_wait_seconds` | — | `Database.route_read`, one observation per min-LSN read that reaches the wait — the seconds a read waited for the replica to replay its minimum |
+| `facet_db_replica_healthy` | `database` | `HTTP::MetricsRoute.collect_gauges` (scrape-time), from `Database.each_replica_watermark` — `1` when the last watermark poll is fresh, else `0` |
+| `facet_db_replica_lag_bytes` | `database` | `HTTP::MetricsRoute.collect_gauges` (scrape-time), from `Database.each_replica_watermark` — primary WAL position minus replica replay position, in bytes, at the last poll |
 
-The write-limiter series are emitted only when the limiter is enabled — a disabled limiter (the default) records nothing. See [`write-limiter.md`](write-limiter.md).
+The write-limiter series are emitted only when the limiter is enabled — a disabled limiter (the default) records nothing. See [`write-limiter.md`](write-limiter.md). The read-replica series are emitted only when a true replica is configured.
 
 Label value sets:
 
@@ -68,6 +72,8 @@ Label value sets:
 | `kind` | Registered job kinds (`webhook_delivery`, `document_export`, `document_import`) |
 | `method` | HTTP verb |
 | `route` | First path segment, one of a fixed set: `/Api`, `/OAuth`, `/A`, `/auth`, `/Ws`, `/.well-known`, `/Healthcheck`, `/metrics` — anything else collapses into `other` (request scanners cannot mint label values). The domain segment collapses into `/Api` (tenant cardinality stays out) |
+| `target` | Read-routing target: `ro` (the replica pool) or `rw` (the primary pool) |
+| `reason` | Read-routing reason, one of a fixed set: `no_replica`, `in_tx`, `primary_required`, `unhealthy`, `no_min_lsn`, `caught_up`, `timeout`, `ro_error` — the routing table in [`read-replica.md`](read-replica.md) |
 | `status_class` | `1xx` … `5xx` |
 | `task` | Registered cron task ids (`sidecar.reconcile`, `mutations.compaction`, …) |
 | `fiber` | Supervised fiber names — a bounded per-process set (`Event Stream Subscriber (hr)`, `Event Stream Liveness (hr)`, `DoctypeCache Subscriber (<service_id>)`, `Fanout Subscriber (<service_id>)`, `Fanout Command Drain (<service_id>)`, `Cron Scheduler`, `Hooks Scheduler`, `Jobs Worker`, `Dev Domain Watcher`). The service-id suffix is a per-boot ULID (`Facet::Service`): bounded per process, one new label value per subsystem per restart |

@@ -39,6 +39,9 @@ module Facet
       private record Waiter, min : UInt64, ch : Channel(Nil)
 
       @lsn = Atomic(UInt64).new(0_u64)
+      # Primary minus replica replay position, in bytes, at the last poll
+      # (`0` until measured). Feeds `facet_db_replica_lag_bytes`.
+      @lag_bytes = Atomic(UInt64).new(0_u64)
       # `Int64::MIN/2` marks "never polled": `healthy?` is false until the
       # first successful poll, without risking an overflow in the subtraction.
       @last_ok_ms = Atomic(Int64).new(Int64::MIN // 2)
@@ -55,10 +58,16 @@ module Facet
       # not the request read pool: the poller must never take a connection a
       # request is waiting for. A spec subclass that overrides
       # `fetch_position` may pass `nil`.
+      #
+      # `primary_pool`, when given, is a dedicated single-connection pool on
+      # the primary. Each poll reads the primary's current WAL position from it
+      # to measure replication lag (`lag_bytes`). Absent — no lag gauge, and no
+      # extra query.
       def initialize(
         @pool : DB::Database?,
         @poll_interval : Time::Span,
         @stale_after : Time::Span,
+        @primary_pool : DB::Database? = nil,
       )
       end
 
@@ -69,12 +78,13 @@ module Facet
         spawn(name: "replica-watermark") { run }
       end
 
-      # Stops the poll fiber and closes the dedicated pool. Idempotent.
+      # Stops the poll fiber and closes the dedicated pools. Idempotent.
       def stop : Nil
         return unless @started
         @started = false
         @stop_channel.send(nil)
         @pool.try(&.close)
+        @primary_pool.try(&.close)
       rescue
       end
 
@@ -94,6 +104,13 @@ module Facet
       # when the RO URL points at a primary).
       def replay_lsn : UInt64
         @lsn.get
+      end
+
+      # Primary minus replica replay position, in bytes, at the last poll.
+      # `0` until the first measurement (or when no primary pool is set, or
+      # the replica is a promoted primary). Feeds `facet_db_replica_lag_bytes`.
+      def lag_bytes : UInt64
+        @lag_bytes.get
       end
 
       # True when the replica has replayed at least `min`.
@@ -136,6 +153,7 @@ module Facet
                 end
         @lsn.set(value)
         @last_ok_ms.set(now_ms)
+        measure_lag(value) if in_recovery
         release(value)
         true
       rescue ex : Exception
@@ -151,6 +169,32 @@ module Facet
           "SELECT pg_is_in_recovery(), pg_last_wal_replay_lsn()::text",
           as: {Bool, String?},
         )
+      end
+
+      # Reads the primary's current WAL position and stores the lag against
+      # the replica's `replay` value. A lag read failure is non-fatal: the
+      # watermark stays healthy, only the gauge goes stale.
+      private def measure_lag(replay : UInt64) : Nil
+        return unless primary_configured?
+        raw = fetch_primary_lsn
+        return unless primary = LSN.parse?(raw)
+        lag = primary.value > replay ? primary.value - replay : 0_u64
+        @lag_bytes.set(lag)
+      rescue ex : Exception
+        Log.debug(exception: ex) { "replica lag sample failed" }
+      end
+
+      # True when a primary position can be sampled. Overridable so a spec can
+      # drive the lag without a real primary pool.
+      protected def primary_configured? : Bool
+        !@primary_pool.nil?
+      end
+
+      # The primary's current WAL position. Overridable so a spec can drive
+      # the lag without a real primary.
+      protected def fetch_primary_lsn : String?
+        pool = @primary_pool || raise "ReplicaWatermark: no primary pool"
+        pool.query_one("SELECT pg_current_wal_lsn()::text", as: String)
       end
 
       private def run : Nil

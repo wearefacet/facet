@@ -116,6 +116,14 @@ describe "GET /metrics" do
     response.body.should contain("facet_event_lag_max 0\n")
   end
 
+  it "emits no replica gauges when no entry has a distinct replica" do
+    # The test cluster's `replica:` shares the primary URL — the tripwire — so
+    # no watermark exists and the read-replica gauges stay absent.
+    seen = [] of String
+    Facet::Database.each_replica_watermark { |name, _wm| seen << name }
+    seen.should be_empty
+  end
+
   it "does not require authentication" do
     Facet::HTTP::AuthHandler.enabled = true
 

@@ -18,6 +18,29 @@ class FakeReplicaWatermark < Facet::Database::ReplicaWatermark
   end
 end
 
+# A fake that also reports a primary WAL position, so the lag sample can be
+# driven without a real primary.
+class LaggingReplicaWatermark < Facet::Database::ReplicaWatermark
+  property next_position : {Bool, String?} = {true, nil}
+  property primary_lsn : String? = nil
+
+  def initialize
+    super(nil, 5.milliseconds, 2.seconds, nil)
+  end
+
+  protected def fetch_position : {Bool, String?}
+    @next_position
+  end
+
+  protected def primary_configured? : Bool
+    true
+  end
+
+  protected def fetch_primary_lsn : String?
+    @primary_lsn
+  end
+end
+
 describe Facet::Database::ReplicaWatermark do
   it "reports not caught up before any poll" do
     wm = FakeReplicaWatermark.new
@@ -32,6 +55,31 @@ describe Facet::Database::ReplicaWatermark do
     wm.caught_up?(Facet::LSN.parse?("5/0").not_nil!).should be_true
     wm.caught_up?(Facet::LSN.parse?("6/0").not_nil!).should be_false
     wm.healthy?.should be_true
+  end
+
+  it "measures lag as primary minus replay, in bytes" do
+    wm = LaggingReplicaWatermark.new
+    wm.next_position = {true, "10/0"}
+    wm.primary_lsn = "16/0"
+    wm.poll_once.should be_true
+    # (0x16 - 0x10) << 32 = 6 * 2^32
+    wm.lag_bytes.should eq(6_u64 << 32)
+  end
+
+  it "clamps lag at zero when the replica is ahead of the sampled primary" do
+    wm = LaggingReplicaWatermark.new
+    wm.next_position = {true, "20/0"}
+    wm.primary_lsn = "10/0"
+    wm.poll_once.should be_true
+    wm.lag_bytes.should eq(0_u64)
+  end
+
+  it "leaves lag at zero when the replica is a promoted primary" do
+    wm = LaggingReplicaWatermark.new
+    wm.next_position = {false, nil}
+    wm.primary_lsn = "10/0"
+    wm.poll_once.should be_true
+    wm.lag_bytes.should eq(0_u64)
   end
 
   it "treats a promoted (non-recovering) node as infinitely caught up" do

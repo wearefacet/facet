@@ -196,6 +196,16 @@ module Facet
       init(config.cluster, statement_timeout_ms.nil? ? config.statement_timeout_ms : statement_timeout_ms)
     end
 
+    # Yields every replica watermark with its database entry name. The
+    # metrics route reads them at scrape time to emit the replica gauges
+    # (`facet_db_replica_healthy`, `facet_db_replica_lag_bytes`). Empty when
+    # no entry has a distinct replica.
+    def self.each_replica_watermark(& : (String, ReplicaWatermark) -> Nil) : Nil
+      @@entries.each do |entry|
+        entry.watermark.try { |wm| yield entry.name, wm }
+      end
+    end
+
     # Opens the back-compat single pool at *url* (no separate ro pool, no
     # read-only enforcement). CLI entry points and the absent-`cluster:`
     # path.
@@ -257,6 +267,7 @@ module Facet
                         open_pool(replica.url, 1, 1, nil),
                         @@replica_poll_interval,
                         @@replica_stale_after,
+                        open_pool(db.url, 1, 1, nil),
                       )
                     end
 

@@ -113,17 +113,18 @@ bypasses, a lagging replica. See [`webhook.md`](webhook.md) → Execute path.
 
 ## Metrics
 
-Emitted only when at least one replica is configured:
+Emitted only when at least one replica is configured (a same-URL `replica:`
+never routes, so it never emits):
 
 | Metric | Kind | Meaning |
 |---|---|---|
-| `facet_db_read_route_total{target,reason}` | counter | One per read routing decision |
-| `facet_db_replica_wait_seconds` | histogram | Seconds a read waited for the replica |
-| `facet_db_replica_healthy` | gauge | 1 when the last poll is fresh |
-| `facet_db_replica_lag_bytes` | gauge | Primary LSN minus replica replay LSN |
+| `facet_db_read_route_total{target,reason}` | counter | One per read routing decision. `target` is `ro` or `rw`; `reason` is the routing-table reason above, plus `ro_error` for the checkout-failure retry |
+| `facet_db_replica_wait_seconds` | histogram | Seconds a read waited for the replica (one observation per `wait_for` call) |
+| `facet_db_replica_healthy{database}` | gauge | `1` when the last watermark poll is fresh, else `0` |
+| `facet_db_replica_lag_bytes{database}` | gauge | Primary WAL position minus replica replay position, in bytes, at the last poll |
 
-## Scope
+The two gauges are scrape-time views: `HTTP::MetricsRoute.collect_gauges` reads `Database.each_replica_watermark` and labels each series by the database entry name. The lag gauge samples the primary's `pg_current_wal_lsn()` once per watermark poll interval on a dedicated single-connection primary pool; a replica that is a promoted primary reports `0`.
 
-v1 assumes exactly one replica behind the `replica:` URL. Several replicas
-behind one service are a follow-up: the poller and the read could hit
-different replicas.
+See [`metrics.md`](metrics.md) for the labels and the cardinality policy.
+
+## Webhook receivers
