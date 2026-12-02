@@ -194,21 +194,30 @@
 	 */
 	function duplicateLabelDriver(): DataDriver {
 		const inner = createMockDriver();
+		// The mock domain caches one DataSource per doctype, so wrapping `list`
+		// on every resolve would stack the twin-append wrapper — a second
+		// resolve makes one response carry the twin twice, and two identical
+		// option values crash the dropdown's keyed each. Wrap exactly once.
+		let companyListWrapped = false;
 		const domain: Domain = {
 			doctype: <T = Record<string, unknown>,>(name: string, seedData?: T[]): DataSource<T> => {
 				const ds = inner.domain('crm').doctype<T>(name, seedData);
 				if (name !== 'Company') return ds;
-				const realList = ds.list.bind(ds);
-				return Object.assign(ds, {
-					list(params?: Parameters<typeof realList>[0]) {
-						return realList(params).then((res) => {
-							const first = res.data[0];
-							if (!first) return res;
-							const twin = { ...first, meta: { ...first.meta, id: 'BK-2026-0012' } };
-							return { ...res, data: [...res.data, twin] };
-						});
-					}
-				});
+				if (!companyListWrapped) {
+					companyListWrapped = true;
+					const realList = ds.list.bind(ds);
+					Object.assign(ds, {
+						list(params?: Parameters<typeof realList>[0]) {
+							return realList(params).then((res) => {
+								const first = res.data[0];
+								if (!first) return res;
+								const twin = { ...first, meta: { ...first.meta, id: 'BK-2026-0012' } };
+								return { ...res, data: [...res.data, twin] };
+							});
+						}
+					});
+				}
+				return ds;
 			}
 		};
 		return {

@@ -357,7 +357,7 @@
 		refSearchSeq.set(fk, seq);
 		refLoading[fk] = true;
 		try {
-			const options = await searchRefOptions(field, q);
+			const options = await searchRefOptions(field, ds, q);
 			if (refSearchSeq.get(fk) !== seq) return;
 			refResults[fk] = options ?? [];
 		} catch {
@@ -374,11 +374,14 @@
 	/**
 	 * The reference picker's server lookup for one query: up to 25 target rows
 	 * labelled for display. Shared by the single (`eq`) and multi (`in`)
-	 * reference controls.
+	 * reference controls. Takes the datasource the caller already resolved —
+	 * deriving it again would resolve twice per search.
 	 */
-	async function searchRefOptions(field: FieldDef, q: string): Promise<SelectOption[] | undefined> {
-		const ds = refDatasource(field);
-		if (!ds) return undefined;
+	async function searchRefOptions(
+		field: FieldDef,
+		ds: DataSource,
+		q: string
+	): Promise<SelectOption[] | undefined> {
 		const displayField = await refDisplayField(field);
 		// The bare `search` key rides the target's search-template corpus —
 		// the same contract the ReferencePicker uses. A `<field>__match` on

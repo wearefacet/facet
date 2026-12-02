@@ -84,7 +84,9 @@
 		{onreferenceclick}
 	/>
 {:else if longtextValue !== null}
-	<Markdown value={longtextValue} readonly bare />
+	<!-- The rendered surface is a Milkdown editor (role="textbox"); the
+	     field title names it for the accessibility tree. -->
+	<Markdown value={longtextValue} readonly bare ariaLabel={fieldDef?.title} />
 {:else}
 	<FieldValue
 		{value}

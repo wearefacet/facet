@@ -74,6 +74,7 @@
 		value = undefined,
 		defaultValue = '',
 		readonly = false,
+		ariaLabel = undefined,
 		placeholder = m.doc_md_placeholder(),
 		onchange,
 		onupload,
@@ -88,6 +89,11 @@
 		defaultValue?: string;
 		/** Read-only: disables editing commands and toolbar actions. */
 		readonly?: boolean;
+		/** Accessible name for the editor root. Milkdown's core stamps
+		 *  `role="textbox"` on it unconditionally, and the axe
+		 *  `aria-input-field-name` rule requires that role to carry a name —
+		 *  display surfaces pass the field title here. */
+		ariaLabel?: string;
 		/** Placeholder shown on the empty document. */
 		placeholder?: string;
 		/** Fired with the markdown source on every document update. */
@@ -1199,6 +1205,16 @@
 		if (!ready || !crepe) return;
 		isReadonly = readonly;
 		crepe.setReadonly(readonly);
+		// Milkdown's core stamps `role="textbox"` on the editor root at create
+		// time, and axe's `aria-input-field-name` rule requires that role to
+		// carry an accessible name. The name rides the `ariaLabel` prop; apply
+		// it (and drop a stale one) on the live view DOM here, where the
+		// editor is already created.
+		crepe.editor.action((ctx) => {
+			const dom = ctx.get(editorViewCtx).dom as HTMLElement;
+			if (ariaLabel) dom.setAttribute('aria-label', ariaLabel);
+			else dom.removeAttribute('aria-label');
+		});
 	});
 </script>
 

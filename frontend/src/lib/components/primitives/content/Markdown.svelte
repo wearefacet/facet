@@ -54,6 +54,7 @@
 		expanded = $bindable(false),
 		onchange,
 		empty,
+		ariaLabel = undefined,
 		uploadFile,
 		onReferenceClick,
 		domain = '',
@@ -80,6 +81,11 @@
 		onchange?: (value: string) => void;
 		/** Rendered in the "preview empty" state. */
 		empty?: import('svelte').Snippet;
+		/** Accessible name for the editor root. The Milkdown editor carries
+		 *  `role="textbox"` in both modes; axe's `aria-input-field-name` rule
+		 *  requires that role to be named — display surfaces pass the field
+		 *  title here. */
+		ariaLabel?: string;
 		/** Injectable uploader — receives a `File` and returns `{ id, filename }`.
 		 *  Defaults to a `POST /Api/core/artifacts` call via `apiFetch`. Stories
 		 *  pass a synthetic uploader so the play function can assert the
@@ -246,7 +252,15 @@
 				{/if}
 			{:else}
 				<div class="md-editor">
-					<Milkdown value={current} readonly {placeholder} {domain} {sources} {onReferenceClick} />
+					<Milkdown
+						value={current}
+						readonly
+						{placeholder}
+						{ariaLabel}
+						{domain}
+						{sources}
+						{onReferenceClick}
+					/>
 				</div>
 			{/if}
 		{:else if mode === 'write'}
@@ -254,6 +268,7 @@
 				<Milkdown
 					value={current}
 					{placeholder}
+					{ariaLabel}
 					onchange={handleEdit}
 					onupload={uploadArtifact}
 					{domain}
