@@ -8,7 +8,7 @@
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
 	import { isSortableField } from '$lib/doctype/types.js';
-	import type { TemplateNode } from '$lib/template-types.js';
+	import type { ReferenceClickHandler, TemplateNode } from '$lib/template-types.js';
 	import type { KanbanViewConfig, KanbanLane as KanbanLaneDef } from '$lib/collectionView/types.js';
 	import { loadDoctypeViewByKind } from '$lib/doctype/loadDocumentView.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
@@ -61,13 +61,16 @@
 		driver,
 		doctype,
 		config,
-		onCardClick
+		onCardClick,
+		onreferenceclick
 	}: {
 		driver: DataDriver;
 		doctype: DoctypeDef;
 		config: KanbanViewConfig;
 		/** Fired when a card is clicked — ListView opens the peek drawer. */
 		onCardClick?: (docId: string) => void;
+		/** Reference capsule click handler forwarded to the card bodies. */
+		onreferenceclick?: ReferenceClickHandler;
 	} = $props();
 
 	// ── Lane resolution ────────────────────────────────────────────────────
@@ -301,6 +304,7 @@
 					{cardTemplate}
 					onShowMore={() => showMore(i)}
 					{onCardClick}
+					{onreferenceclick}
 					cardDraggable={canMove}
 					droppable={canMove &&
 						moveTargets[i] !== null &&

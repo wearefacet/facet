@@ -5,7 +5,7 @@
 	import type { DocumentResponse } from '$lib/datasource/types.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
-	import type { TemplateNode } from '$lib/template-types.js';
+	import type { ReferenceClickHandler, TemplateNode } from '$lib/template-types.js';
 	import DoctypeIcon from '$lib/components/primitives/data/DoctypeIcon.svelte';
 	import RelativeTime from '$lib/components/primitives/data/RelativeTime.svelte';
 	import DocumentViewTemplate from '$lib/components/features/document-view/DocumentViewTemplate.svelte';
@@ -31,6 +31,7 @@
 		driver,
 		cardTemplate = null,
 		onCardClick,
+		onreferenceclick,
 		draggable = false,
 		onDragStart,
 		onDragEnd
@@ -45,6 +46,8 @@
 		cardTemplate?: TemplateNode | null;
 		/** Fired when the card's identity head is clicked. */
 		onCardClick?: (docId: string) => void;
+		/** Reference capsule click handler forwarded to the card body DVT. */
+		onreferenceclick?: ReferenceClickHandler;
 		/** Whether the card starts an HTML5 drag. */
 		draggable?: boolean;
 		/** Fired on the card's `dragstart`. */
@@ -89,7 +92,13 @@
 	</button>
 	{#if cardTemplate}
 		<div class="kb-card-body">
-			<DocumentViewTemplate template={cardTemplate} document={doc} {driver} def={doctype} />
+			<DocumentViewTemplate
+				template={cardTemplate}
+				document={doc}
+				{driver}
+				def={doctype}
+				{onreferenceclick}
+			/>
 		</div>
 	{/if}
 </div>

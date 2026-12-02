@@ -1083,6 +1083,7 @@
 					{doctype}
 					config={activeView.config.kanban}
 					onCardClick={(id) => api.openRootDoc(id)}
+					onreferenceclick={api.openReference}
 				/>
 			{:else if activeView?.surface === 'grid' && !includeDeleted}
 				<!-- Trash mode never renders the grid (tombstone rows cannot

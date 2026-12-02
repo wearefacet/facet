@@ -181,6 +181,70 @@
 	const unlabeledDef = parseDoctypeDef(unlabeledDriver.getDoctypeDefinition('crm.Ticket')!);
 	const unlabeledCfg: KanbanViewConfig = { mode: 'values', group_by: 'stage', page_size: 25 };
 
+	/**
+	 * A board whose `card` template renders a reference field, plus the target
+	 * doctype the reference points at. The capsule must stay clickable inside
+	 * the card body and forward the reference through `onreferenceclick` — the
+	 * same wiring the table and grid surfaces already carry. The view cache
+	 * keys on the doctype id, so this uses a dedicated doctype.
+	 */
+	function makeReferenceCardDriver(): MockDataDriver {
+		const d = new MockDataDriver();
+		d.registerDoctype('crm', 'Lead', {
+			doctype: 'Lead',
+			domain: 'crm',
+			icon: 'target',
+			fields: {
+				title: { key: 'title', type: 'string', title: 'Title' },
+				status: {
+					key: 'status',
+					type: 'enum',
+					title: 'Status',
+					values: [{ key: 'open', label: 'Open' }]
+				},
+				contact: { key: 'contact', type: 'reference', title: 'Contact', doctype: 'crm.Person' }
+			}
+		});
+		d.registerDoctype('crm', 'Person', {
+			doctype: 'Person',
+			domain: 'crm',
+			icon: 'user',
+			fields: { name: { key: 'name', type: 'text', title: 'Name' } }
+		});
+		void d
+			.domain('crm')
+			.doctype('Person', [{ id: 'crm.Person.benjamin', name: 'Benjamin Renoust' }]);
+		void d
+			.domain('crm')
+			.doctype('Lead', [
+				{
+					id: 'crm.Lead.1',
+					title: 'Median Incidental Pulmonar',
+					status: 'open',
+					contact: 'crm.Person.benjamin'
+				}
+			]);
+		void d.domain('core').doctype('DocType', [
+			{ id: 'crm.Lead', doctype: 'Lead', domain: 'crm' },
+			{ id: 'crm.Person', doctype: 'Person', domain: 'crm' }
+		]);
+		void d.domain('core').doctype('DocumentView', [
+			{
+				id: 'crm.Lead.document_view.card',
+				kind: 'card',
+				template: {
+					type: 'col',
+					children: [{ type: 'field', label: 'Contact', value: '$contact' }]
+				}
+			}
+		]);
+		return d;
+	}
+
+	const referenceCardDriver = makeReferenceCardDriver();
+	const referenceCardDef = parseDoctypeDef(referenceCardDriver.getDoctypeDefinition('crm.Lead')!);
+	const referenceCardCfg: KanbanViewConfig = { mode: 'values', group_by: 'status', page_size: 25 };
+
 	const { Story } = defineMeta({
 		title: 'Components/Data/Kanban',
 		component: Kanban,
@@ -226,7 +290,7 @@
 </script>
 
 <script lang="ts">
-	import { expect, within, waitFor } from 'storybook/test';
+	import { expect, within, waitFor, userEvent } from 'storybook/test';
 </script>
 
 <!--
@@ -334,6 +398,42 @@
 			style="padding: 24px; height: 720px; display: flex; flex-direction: column; background: var(--ground);"
 		>
 			<Kanban {driver} doctype={dealDef} config={args.config} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="CardReferenceClickable"
+	args={{
+		driver: referenceCardDriver,
+		doctype: referenceCardDef,
+		config: referenceCardCfg,
+		onreferenceclick: fn()
+	}}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		const canvas = within(canvasElement);
+		// The card body's reference field hydrates to the target's display name
+		// and stays clickable — a button, not a static span.
+		const capsule = await canvas.findByRole('button', { name: 'Benjamin Renoust' });
+		await userEvent.click(capsule);
+		await expect(args.onreferenceclick).toHaveBeenCalledWith({
+			domain: 'crm',
+			doctype: 'Person',
+			id: 'crm.Person.benjamin'
+		});
+	}}
+>
+	{#snippet template(args)}
+		<div
+			style="padding: 24px; height: 720px; display: flex; flex-direction: column; background: var(--ground);"
+		>
+			<Kanban
+				driver={args.driver}
+				doctype={args.doctype}
+				config={args.config}
+				onreferenceclick={args.onreferenceclick}
+			/>
 		</div>
 	{/snippet}
 </Story>
