@@ -12,7 +12,6 @@ Plans are temporary. A plan retires into the docs it produced.
 | [`documentation/`](documentation/)                                  | Documentation website — whole-doc plan split into dispatchable work packages (see [`documentation/README.md`](documentation/README.md)) |
 | [`longtext-mermaid.md`](longtext-mermaid.md)                                | Mermaid diagrams in longtext markdown (planned — the skill corpus already documents the behaviour) |
 | [`passkey-mfa-channel.md`](passkey-mfa-channel.md)                          | Passkey (WebAuthn) as an MFA channel — feasibility study, five open decisions in §8 |
-| [`qa-bugs/`](qa-bugs/)                                              | QA findings with per-finding verification — the F-series naive sweeps (2026-11-17 through 2026-11-20) and the 2026-11-30 `quality-assurance` issue re-verification (see [`qa-bugs/INDEX.md`](qa-bugs/INDEX.md)) |
 | [`role-templates.md`](role-templates.md)                    | Role templates — compose a role from reusable concern bundles; rights + scope merge at authoring time, drift check for compliance (draft — seven open decisions in §8) |
 | [`structure-readability.md`](structure-readability.md)                      | Source structure readability refactor          |
 | [`test-baseline-restore.md`](test-baseline-restore.md)                      | Per-example test baseline restore — snapshot instead of re-seed (draft — precursors implemented, see §8) |
@@ -23,7 +22,7 @@ The code quality and dedup pass (implemented 2026-09-28, removed 2026-11-17) pro
 
 The markdown inline-references plan (implemented and green 2026-10-31, removed 2026-11-08) retired into [`frontend/markdown-editor.md`](../frontend/markdown-editor.md), [`frontend/sidecar-panel.md`](../frontend/sidecar-panel.md), [`backend/notifications.md`](../backend/notifications.md), [`backend/links.md`](../backend/links.md), and [`backend/search.md`](../backend/search.md). One open question survives it: should a mention grant the mentioned account read access to the host document? Today the `comment_mention` notification fires regardless of host read access, and its title carries the host display name — the plan's decision D3 accepted the leak.
 
-The F-series QA findings live in [`qa-bugs/`](qa-bugs/INDEX.md): the naive sweep of 2026-11-17 (verified against `2c2086e8`), the naive F01–F10 sweeps of 2026-11-18 (verified against `c782d339`) and 2026-11-19 (verified against `a8520dee`), and the naive F01–F10 sweep of 2026-11-19/20 (verified against `1b7bf906`, open pending triage).
+The QA verification plans (the F-series naive sweeps of 2026-11-17 through 2026-11-20, and the 2026-11-30 `quality-assurance` issue re-verification) retired on 2026-12-02: each finding now lives on its `quality-assurance.Issue` triage comments, and the implemented fixes retired into the concern docs (`backend/domain-grants.md`, `backend/replication.md`, `frontend/access-accounts.md`).
 
 The release-readiness audit findings live in [`audit/summary.md`](audit/summary.md).
 
