@@ -80,6 +80,8 @@ Les chargeurs lisent les clés ci-dessous :
 | event | `lag_warn_entries` | integer | 100000 | Consumer-group lag that logs a trim-loss warning. |
 | event | `maxlen` | integer | 1000000 | Approximate stream length cap; older entries are trimmed. |
 | event | `partitions` | integer | 16 | Stream partitions (shards) per stream. |
+| event | `retention_seconds` | integer | 600 | Time-based eviction window for stream entries, in seconds. 0 disables the trim. |
+| event | `trim_cron` | string | "* * * * *" | Schedule of the time-based stream trim. |
 | event | `url` | string | required | Redis connection URL for the event bus; the section itself is required. |
 | event.stream | `block_time_delta` | number | 0.7 | Factor the block time adapts by. |
 | event.stream | `max_block_time` | number | 2.0 | Longest XREADGROUP block, in seconds. |

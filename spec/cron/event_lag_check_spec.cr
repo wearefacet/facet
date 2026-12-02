@@ -53,6 +53,7 @@ module Facet
         warn.lag.should eq(3)
         warn.warn_entries.should eq(2)
         warn.maxlen.should eq(1_000_000)
+        warn.over_age.should be_false
 
         # The gauge holds the pass's max — the trim-loss precursor exposed
         # on /Healthcheck.
@@ -85,6 +86,50 @@ module Facet
         warns.first.stream.should eq("FACET:RESOURCE:sales:Invoice$0")
         # The surviving key's group still feeds the gauge.
         Cron::EventLagCheck.max_lag.should eq(5)
+      end
+    end
+
+    it "warns on age past 80% of the retention window even under the count threshold" do
+      with_event_redis(TEST_LAG_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        # The group is created at the tail and reads one entry; a newer
+        # entry leaves it lag=1 (below the count threshold) but the entry
+        # it last delivered is 10 minutes old — past 80% of a 600 s window.
+        old_id = "#{now_ms - 600_000}-0"
+        new_id = "#{now_ms - 1_000}-0"
+        redis.xadd(key, old_id, {"msg" => "x"})
+        redis.xgroup_create(key, "cg:repl:sales", id: old_id)
+        redis.xadd(key, new_id, {"msg" => "y"})
+
+        warns = Cron::EventLagCheck.scan(
+          redis, warn_entries: 100_i64, maxlen: 1_000_000_i64, retention_seconds: 600_i64
+        )
+
+        warns.size.should eq(1)
+        warn = warns.first
+        warn.group.should eq("cg:repl:sales")
+        warn.over_age.should be_true
+        warn.age_seconds.not_nil!.should be >= 600
+      end
+    end
+
+    it "stays silent on age when the retention window is disabled" do
+      with_event_redis(TEST_LAG_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        old_id = "#{now_ms - 3_600_000}-0"
+        new_id = "#{now_ms - 1_000}-0"
+        redis.xadd(key, old_id, {"msg" => "x"})
+        redis.xgroup_create(key, "cg:repl:sales", id: old_id)
+        redis.xadd(key, new_id, {"msg" => "y"})
+
+        # retention_seconds 0 disables the age check — count-only behaviour.
+        warns = Cron::EventLagCheck.scan(
+          redis, warn_entries: 100_i64, maxlen: 1_000_000_i64, retention_seconds: 0_i64
+        )
+
+        warns.should be_empty
       end
     end
 

@@ -6,7 +6,7 @@ require "../../src/cron/tasks"
 
 describe Facet::Cron::Tasks do
   describe ".boot_entries" do
-    it "lists the nine boot tasks in registration order" do
+    it "lists the ten boot tasks in registration order" do
       Facet::Cron::Tasks.boot_entries.map(&.id).should eq([
         "sidecar.reconcile",
         "artifact.grant_prune",
@@ -16,6 +16,7 @@ describe Facet::Cron::Tasks do
         "assistant.usage_prune",
         "mutations.compaction",
         "webhook.reconcile",
+        "event.trim",
         "event.lag_check",
       ])
     end
@@ -30,6 +31,7 @@ describe Facet::Cron::Tasks do
         "assistant.usage_prune_cron",
         "mutations.compaction_cron",
         "webhook.reconcile_cron",
+        "event.trim_cron",
         "event.lag_check_cron",
       ])
     end
@@ -45,6 +47,7 @@ describe Facet::Cron::Tasks do
         Facet::Config.instance.assistant.usage_prune_cron,
         Facet::Config.instance.mutations.compaction_cron,
         Facet::Config.instance.webhook.reconcile_cron,
+        Facet::Config.instance.event.trim_cron,
         Facet::Config.instance.event.lag_check_cron,
       ])
 

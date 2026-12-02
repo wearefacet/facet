@@ -19,17 +19,25 @@ Event delivery is **at-most-once** — a decision, not an accident. PostgreSQL o
 
 A consumer group created after boot starts at `group_start_id` (`Event::Manager`, default `$` — new events only). Only replication passes `"0"`: a new binding replays the retained stream and converges (the handler diffs the source's current projection value, so a replay converges replicas instead of duplicating writes; reentrant replay events are skipped by the existing gate). Hooks and webhooks keep `$` — a replay would re-fire automations and re-deliver to external systems. Existing groups are unaffected (`BUSYGROUP` is ignored).
 
+### Stream retention
+
+Streams are bounded by **time**, not by count. Entry IDs are millisecond timestamps, so `Cron::EventTrim` (cadence `event.trim_cron`, default every minute) runs `XTRIM <key> MINID <now - retention>` on every stream key under `FACET:RESOURCE:*`. In steady state a stream holds `rate × retention` entries instead of sitting at its `maxlen` cap. The default `event.retention_seconds` is 600 (10 minutes); `0` disables the trim and leaves `maxlen` as the only bound.
+
+- The trim is the **exact** form (`XTRIM key MINID <id>`, no `~`): it deletes every entry older than the boundary. The approximate form trims in whole macro-nodes and leaves a small stream (a single node) untouched, so a quiet stream would never be trimmed and the time bound would not hold.
+- `maxlen` stays as the **burst cap**: a publication spike inside the retention window still cannot exceed the configured length. Both bounds are active — the time bound sizes steady state, the count bound caps a burst.
+- The boundary is computed once per pass, so every stream is trimmed against the same instant. A non-stream key under the prefix (or one that vanishes mid-pass) is skipped and the pass continues.
+
 ### Consumer-lag check
 
 `Cron::EventLagCheck` (cadence `event.lag_check_cron`, default every 10 minutes) is the trim row's fix — visibility, not a bigger buffer:
 
-- Entries are never deleted after delivery, so every stream sits at its `maxlen` cap in steady state. A group loses entries to trim only when it falls more than `maxlen` entries behind on one shard — a dead consumer fiber or a down instance.
-- The pass discovers stream keys with `KEYS FACET:RESOURCE:*`, reads `XINFO GROUPS` per key (Redis 7.0+), and parses each group's `lag`.
-- A group whose `lag` exceeds `event.lag_warn_entries` (default 100,000 — 10% of the default `maxlen`) logs a structured warn with stream, group, lag, and maxlen. Warn means "trim loss is approaching", not "loss happened" — a client-side `XADD` cannot observe trims, and lag is the observable precursor.
+- A group loses entries to trim by exceeding either bound: the **count** cap (`lag > event.lag_warn_entries`, default 100,000 — 10% of the default `maxlen`) or the **time** window (its `last-delivered-id` older than 80% of `event.retention_seconds`). The age check matches the time bound; the count check keeps the burst cap covered.
+- The pass discovers stream keys with `KEYS FACET:RESOURCE:*`, reads `XINFO STREAM` once per key for the newest entry id, and `XINFO GROUPS` per key (Redis 7.0+) for each group's `lag` and `last-delivered-id`.
+- A group over either threshold logs a structured warn with stream, group, lag, maxlen, age, retention, and the reason (`age` or `count`). Warn means "trim loss is approaching", not "loss happened" — a client-side `XADD` cannot observe trims.
 - The pass's max lag is kept as a gauge, exposed on `/Healthcheck` as `event_lag.max_lag` next to `event_loss`.
-- The pass is read-only (`KEYS`, `XINFO GROUPS`) and adds no write on the publish path.
+- The pass is read-only (`KEYS`, `XINFO STREAM`, `XINFO GROUPS`) and adds no write on the publish path.
 
-**Sizing rule.** `maxlen` is sized against replication catch-up depth, lag tolerance, and Redis memory — 16 shards × `maxlen` entries per doctype family is the steady-state footprint, in the gigabyte range per high-volume doctype at the default cap. `stream.max_messages_count` is the catch-up speed knob — messages per read turn while draining a backlog.
+**Sizing rule.** Steady-state memory is `rate × retention × ~560 B` per stream (16 shards × the entry size), bounded by time rather than count — a quiet deployment no longer pays for a full `maxlen` window. `maxlen` is the burst ceiling on top. Size `retention_seconds` against the out-of-band catch-up depth: a replication group created after boot replays the retained stream (`group_start_id = "0"`), and a shard stolen from a dead instance reads from its group's `last-delivered-id`, so the retention window is the deepest backlog either path can recover. `stream.max_messages_count` is the catch-up speed knob — messages per read turn while draining a backlog.
 
 ---
 
@@ -130,8 +138,10 @@ The event system is configured via `Event::Config`:
 config = Facet::Event::Config.new(
   url: "redis://localhost:6379/0",   # Redis/Valkey connection URL
   partitions: 16,                     # Number of shards per stream (max 32)
-  maxlen: 1_000_000,                  # Approximate max stream length
+  maxlen: 1_000_000,                  # Approximate max stream length (burst cap)
+  retention_seconds: 600,             # Time-based eviction window (0 disables)
   lag_check_cron: "*/10 * * * *",    # Cadence of Cron::EventLagCheck
+  trim_cron: "* * * * *",            # Cadence of Cron::EventTrim
   lag_warn_entries: 100_000,          # Warn threshold for one group's lag
   stream: Facet::Event::Config::StreamConfig.new(
     max_block_time: 2.0,              # Max seconds to block on XREADGROUP
@@ -354,7 +364,9 @@ event:
   url: "redis://localhost:6379/0"
   partitions: 16
   maxlen: 1000000
+  retention_seconds: 600
   lag_check_cron: "*/10 * * * *"
+  trim_cron: "* * * * *"
   lag_warn_entries: 100000
   stream:
     max_block_time: 2.0

@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
-# The table wires the eight boot task classes, so it requires them — a
+# The table wires the ten boot task classes, so it requires them — a
 # `require` of this file alone is enough for the CLI listing and the specs.
 require "../config"
 require "./artifact_grant_prune"
 require "./assistant_turn_sweep"
 require "./assistant_usage_prune"
 require "./event_lag_check"
+require "./event_trim"
 require "./mutation_compaction"
 require "./secrets_prune"
 require "./sidecar_reconcile"
@@ -46,6 +47,7 @@ module Facet
           Entry.new(id: "assistant.usage_prune", schedule_key: "assistant.usage_prune_cron", cron: config.assistant.usage_prune_cron, task: -> { Facet::Cron::AssistantUsagePrune.call }),
           Entry.new(id: "mutations.compaction", schedule_key: "mutations.compaction_cron", cron: config.mutations.compaction_cron, task: -> { Facet::Cron::MutationCompaction.call }),
           Entry.new(id: "webhook.reconcile", schedule_key: "webhook.reconcile_cron", cron: config.webhook.reconcile_cron, task: -> { Facet::Cron::WebhookReconcile.call }),
+          Entry.new(id: "event.trim", schedule_key: "event.trim_cron", cron: config.event.trim_cron, task: -> { Facet::Cron::EventTrim.call }),
           Entry.new(id: "event.lag_check", schedule_key: "event.lag_check_cron", cron: config.event.lag_check_cron, task: -> { Facet::Cron::EventLagCheck.call }),
         ]
       end

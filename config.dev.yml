@@ -82,6 +82,8 @@ event:
   url: "redis://localhost:6379/0"
   partitions: 16
   maxlen: 1000000
+  retention_seconds: 600
+  trim_cron: "* * * * *"
   stream:
     max_block_time: 2.0
     min_block_time: 0.1
@@ -119,7 +121,7 @@ database:
 # `doc/backend/logging.md`. The code default is JSON; dev keeps the
 # human-readable text format.
 logs:
-  format: text   # "json" (default, one object per line) or "text" (stdlib short format)
+  format: json   # "json" (default, one object per line) or "text" (stdlib short format)
   level: info    # trace | debug | info | notice | warn | error | fatal
   stream: stdout # stdout (default) | stderr
 #
