@@ -48,9 +48,28 @@ private class FakeS3
         ctx.response.headers["ETag"] = %("#{Digest::SHA1.hexdigest(io.to_slice)}")
       when "GET"
         if obj = @objects[key]?
-          ctx.response.status_code = 200
-          ctx.response.headers["Content-Type"] = "application/octet-stream"
-          ctx.response.write(obj)
+          if range = ctx.request.headers["Range"]?
+            if m = range.match(/^bytes=(\d*)-(\d*)$/)
+              start_s = m[1]
+              end_s = m[2]
+              total = obj.size
+              s = start_s.empty? ? {total - end_s.to_i, 0}.max : start_s.to_i
+              e = (start_s.empty? || end_s.empty?) ? total - 1 : {end_s.to_i, total - 1}.min
+              slice = obj[s..e]
+              ctx.response.status_code = 206
+              ctx.response.headers["Content-Type"] = "application/octet-stream"
+              ctx.response.headers["Content-Range"] = "bytes #{s}-#{e}/#{total}"
+              ctx.response.headers["Content-Length"] = slice.size.to_s
+              ctx.response.write(slice)
+            else
+              ctx.response.status_code = 416
+            end
+          else
+            ctx.response.status_code = 200
+            ctx.response.headers["Content-Type"] = "application/octet-stream"
+            ctx.response.headers["Content-Length"] = obj.size.to_s
+            ctx.response.write(obj)
+          end
         else
           ctx.response.status_code = 404
           ctx.response.content_type = "application/xml"
@@ -151,14 +170,13 @@ describe Facet::Artifact::Uploader do
           fake.storage.client.put_object(fake.bucket, key, bytes)
 
           io = Facet::Artifact::Uploader.open(key, storage_key: STORAGE_KEY_S3)
-          mem = io.should be_a(IO::Memory)
-          # The pre-fix bug: the returned IO sat at EOF with the response
-          # wrapper's inspect string in the buffer. Position must be 0 and
-          # size must match the object.
-          mem.pos.should eq(0)
-          mem.size.should eq(bytes.size)
+          # The body is spooled to a seekable temp file, never held whole in
+          # memory. Position must be 0 and size must match the object.
+          file = io.as(File)
+          file.pos.should eq(0)
+          file.size.should eq(bytes.size)
 
-          served = mem.gets_to_end
+          served = file.gets_to_end
           served.bytesize.should eq(bytes.size)
           served.to_slice.should eq(bytes)
         end
@@ -173,6 +191,61 @@ describe Facet::Artifact::Uploader do
         with_s3_storage(fake) do
           expect_raises(Facet::Artifact::Uploader::ObjectNotFound) do
             Facet::Artifact::Uploader.open("missing/01TESTKEY", storage_key: STORAGE_KEY_S3)
+          end
+        end
+      ensure
+        fake.close
+      end
+    end
+
+    it "stream_s3 copies the full object to the destination" do
+      fake = FakeS3.new
+      begin
+        with_s3_storage(fake) do
+          bytes = binary_bytes
+          key = "#{Digest::SHA256.hexdigest(bytes)}/01STREAMFULL"
+          fake.storage.client.put_object(fake.bucket, key, bytes)
+
+          dest = IO::Memory.new
+          total = Facet::Artifact::Uploader.stream(key, dest, storage_key: STORAGE_KEY_S3)
+
+          total.should eq(bytes.size)
+          dest.to_slice.should eq(bytes)
+        end
+      ensure
+        fake.close
+      end
+    end
+
+    it "stream_s3 honours a byte range through the server-side Range header" do
+      fake = FakeS3.new
+      begin
+        with_s3_storage(fake) do
+          bytes = binary_bytes
+          key = "#{Digest::SHA256.hexdigest(bytes)}/01STREAMRANGE"
+          fake.storage.client.put_object(fake.bucket, key, bytes)
+
+          dest = IO::Memory.new
+          total = Facet::Artifact::Uploader.stream(
+            key, dest,
+            offset: 100_i64, length: 250_i64,
+            storage_key: STORAGE_KEY_S3,
+          )
+
+          total.should eq(bytes.size)
+          dest.to_slice.should eq(bytes[100, 250])
+        end
+      ensure
+        fake.close
+      end
+    end
+
+    it "stream_s3 raises ObjectNotFound when the key is missing" do
+      fake = FakeS3.new
+      begin
+        with_s3_storage(fake) do
+          expect_raises(Facet::Artifact::Uploader::ObjectNotFound) do
+            Facet::Artifact::Uploader.stream("missing/01STREAMKEY", IO::Memory.new, storage_key: STORAGE_KEY_S3)
           end
         end
       ensure

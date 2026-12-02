@@ -135,6 +135,7 @@ Les chargeurs lisent les clés ci-dessous :
 | mcp | `max_concurrency_per_sid` | integer | 4 | In-flight MCP dispatches allowed per session id. |
 | mcp | `max_response_bytes` | integer | 1048576 | Byte cap applied to serialized tool results. |
 | mcp | `max_result_rows` | integer | 200 | Row cap applied to tool queries. |
+| memory | `max_heap_mb` | integer | 0 | Soft heap ceiling in MiB, exported as GC_MAXIMUM_HEAP_SIZE by the entrypoint before the server starts; 0 leaves the GC unbounded. |
 | mutations | `coalesce_window_minutes` | integer | 3 | Window in which same-actor, same-channel updates fold into one mutation; 0 disables. |
 | mutations | `compaction_cron` | string | "45 3 * * *" | Schedule of the mutation compaction pass. |
 | mutations | `retention_days` | integer | 180 | Days of mutation history before compaction folds them into a snapshot; 0 keeps history forever. |

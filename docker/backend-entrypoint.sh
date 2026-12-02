@@ -40,6 +40,26 @@ fi
 # a bind mount with a foreign owner still has its directory.
 mkdir -p /data/store
 
+# ── Heap cap (one pod per tenant) ──────────────────────────────────────
+# The Crystal (Boehm) GC reads `GC_MAXIMUM_HEAP_SIZE` once at process
+# start; a value set from inside the process is too late. Derive it here
+# from the config file's `memory.max_heap_mb` before `exec ./facet`, so a
+# tenant pod caps its heap without a bespoke manifest. An explicit
+# `GC_MAXIMUM_HEAP_SIZE` in the environment always wins (a k8s manifest
+# may set it directly). `0` or an absent key leaves the GC unbounded.
+if [ -z "${GC_MAXIMUM_HEAP_SIZE:-}" ]; then
+  # The `memory:` block's `max_heap_mb` (MiB). `grep` keeps the last match
+  # in the file; the entrypoint does not ship a YAML parser. The value is
+  # a plain integer — a non-numeric line is ignored.
+  heap_mb=$(grep -E '^[[:space:]]+max_heap_mb:[[:space:]]*[0-9]+' "$CONFIG_PATH" 2>/dev/null \
+    | tail -n 1 | sed -E 's/.*max_heap_mb:[[:space:]]*([0-9]+).*/\1/' || true)
+  if [ -n "${heap_mb:-}" ] && [ "$heap_mb" -gt 0 ] 2>/dev/null; then
+    GC_MAXIMUM_HEAP_SIZE=$((heap_mb * 1024 * 1024))
+    export GC_MAXIMUM_HEAP_SIZE
+    echo "backend: heap cap ${heap_mb} MiB (GC_MAXIMUM_HEAP_SIZE=${GC_MAXIMUM_HEAP_SIZE})"
+  fi
+fi
+
 if [ "${1:-}" = "server" ]; then
   attempt=1
   while :; do

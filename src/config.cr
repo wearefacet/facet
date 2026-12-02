@@ -58,6 +58,7 @@ module Facet
     getter websocket : WebsocketConfig
     getter secrets : Facet::Secrets::Config
     getter import_export : ImportExportConfig
+    getter memory : MemoryConfig
     getter dev : DevConfig
     getter database : DatabaseConfig
     getter logs : LogsConfig
@@ -222,6 +223,25 @@ module Facet
       wait_timeout_s : Int32 = 30,
       max_import_rows : Int32 = 100_000
 
+    # ── Process memory (one pod per tenant) ──────────────────────────
+    #
+    # Bounds one server process's heap so several tenant pods share a
+    # node without starving each other. The cap is applied by the Crystal
+    # (Boehm) GC from `GC_MAXIMUM_HEAP_SIZE`, which the runtime reads once
+    # at process start — a value set from inside the process is too late.
+    # The container entrypoint therefore exports it from
+    # `memory.max_heap_mb` before `exec ./facet` (see
+    # `docker/backend-entrypoint.sh`), and a Kubernetes manifest sets a
+    # pod `resources.limits.memory` above it to leave GC headroom. The
+    # process reads the key only to log the effective cap; the GC enforces
+    # the env value. `0` (the default) leaves the GC unbounded — the
+    # single-tenant behaviour.
+    #
+    # - `max_heap_mb` — soft heap ceiling in MiB (`GC_MAXIMUM_HEAP_SIZE`).
+    #   `0` disables the cap.
+    record MemoryConfig,
+      max_heap_mb : Int32 = 0
+
     # ── MCP (Model Context Protocol) resource-server limits ─────────────
     #
     # Governance knobs for the `/Api/_mcp/:role_slug` surface. The section
@@ -351,6 +371,7 @@ module Facet
                    @webhook : WebhookConfig = WebhookConfig.new,
                    @secrets : Facet::Secrets::Config = Facet::Secrets::Config.new,
                    @import_export : ImportExportConfig = ImportExportConfig.new,
+                   @memory : MemoryConfig = MemoryConfig.new,
                    @dev : DevConfig = DevConfig.new,
                    @database : DatabaseConfig = DatabaseConfig.new,
                    @logs : LogsConfig = LogsConfig.new,
@@ -450,6 +471,7 @@ module Facet
       webhook_config = load_webhook(raw)
       secrets_config = load_secrets(raw)
       import_export_config = load_import_export(raw)
+      memory_config = load_memory(raw)
       dev_config = load_dev(raw)
       database_config = load_database(raw)
       logs_config = load_logs(raw)
@@ -482,6 +504,7 @@ module Facet
         webhook: webhook_config,
         secrets: secrets_config,
         import_export: import_export_config,
+        memory: memory_config,
         dev: dev_config,
         database: database_config,
         logs: logs_config,
@@ -720,6 +743,27 @@ module Facet
       end
 
       ImportExportConfig.new(wait_poll_ms: poll_ms, wait_timeout_s: timeout_s, max_import_rows: max_rows)
+    end
+
+    # Parses the process memory config from the YAML document. Returns the
+    # default when the `memory:` section is absent — the section is optional
+    # and `0` leaves the GC unbounded. A negative value is a config error.
+    # The value is a ceiling in MiB that the container entrypoint exports as
+    # `GC_MAXIMUM_HEAP_SIZE` before the process starts; the runtime itself
+    # reads the key only to log the effective cap.
+    private def self.load_memory(raw : YAML::Any) : MemoryConfig
+      memory_raw = raw["memory"]?
+      return MemoryConfig.new if memory_raw.nil? || memory_raw.raw.nil?
+
+      max_heap_mb = read_int(memory_raw["max_heap_mb"]?, 0)
+      if max_heap_mb.negative?
+        raise ArgumentError.new(
+          "memory.max_heap_mb must be zero or a positive number of MiB " \
+          "(got #{max_heap_mb})"
+        )
+      end
+
+      MemoryConfig.new(max_heap_mb: max_heap_mb)
     end
 
     # Parses the database session config from the YAML document. Returns

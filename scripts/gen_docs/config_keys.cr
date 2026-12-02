@@ -63,6 +63,8 @@ ROWS = [
   # ── domains ─────────────────────────────────────────────────────────────
   Row.new("domains", "included", "string list", "[]", "Serve only these domains when set."),
   Row.new("domains", "excluded", "string list", "[]", "Serve every domain except these when set. Mutually exclusive with included."),
+  # ── memory ──────────────────────────────────────────────────────────────
+  Row.new("memory", "max_heap_mb", "integer", "0", "Soft heap ceiling in MiB, exported as GC_MAXIMUM_HEAP_SIZE by the entrypoint before the server starts; 0 leaves the GC unbounded."),
   # ── event ───────────────────────────────────────────────────────────────
   Row.new("event", "url", "string", "required", "Redis connection URL for the event bus; the section itself is required."),
   Row.new("event", "partitions", "integer", "16", "Stream partitions (shards) per stream."),

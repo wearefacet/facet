@@ -3,6 +3,7 @@
 
 require "digest/sha256"
 require "file"
+require "http/headers"
 require "log"
 require "json"
 require "shrine"
@@ -469,6 +470,73 @@ module Facet
         end
       end
 
+      # Streams an artifact's bytes to `dest` with no whole-object buffering
+      # on either backend, honouring an optional byte range. Returns the full
+      # object size so the caller can emit `Content-Range` / `Content-Length`
+      # headers.
+      #
+      # S3 uses the server-side `Range` request header and copies the response
+      # body straight to `dest` (`stream_s3`). The filesystem backend opens the
+      # `File`, seeks to `offset`, and copies `length` bytes (or to EOF).
+      # `offset` / `length` describe the window; `length` nil means "to EOF".
+      # A missing object raises `ObjectNotFound` on either backend.
+      def self.stream(
+        path : String,
+        dest : IO,
+        offset : Int64? = nil,
+        length : Int64? = nil,
+        storage_key : String = primary_storage_key,
+      ) : Int64
+        case storage = find_storage(storage_key)
+        when Shrine::Storage::S3
+          stream_s3(storage, path, dest, offset, length)
+        else
+          stream_fs(storage, path, dest, offset, length)
+        end
+      end
+
+      # Streams a filesystem-backed artifact to `dest`. The shrine
+      # `FileSystem#open` returns a `File`; the byte window is applied with
+      # `seek` and a bounded `IO.copy` of `length` bytes.
+      private def self.stream_fs(
+        storage : Shrine::Storage::Base,
+        path : String,
+        dest : IO,
+        offset : Int64?,
+        length : Int64?,
+      ) : Int64
+        io = storage.open(path)
+        begin
+          unless io.responds_to?(:size) && io.responds_to?(:seek)
+            raise ObjectNotFound.new("storage object not seekable: #{path}")
+          end
+          total = io.size.to_i64
+          start = offset || 0_i64
+          io.seek(start)
+          if len = length
+            copy_bytes(io, dest, len)
+          else
+            IO.copy(io, dest)
+          end
+          total
+        ensure
+          io.close rescue nil
+        end
+      end
+
+      # Copies exactly `count` bytes from `src` to `dest` in fixed-size
+      # chunks, stopping early only on EOF.
+      private def self.copy_bytes(src : IO, dest : IO, count : Int64) : Nil
+        chunk = Bytes.new(4096)
+        remaining = count
+        while remaining > 0
+          read = src.read(chunk[0, Math.min(chunk.size.to_i64, remaining).to_i32])
+          break if read == 0
+          dest.write(chunk[0, read])
+          remaining -= read
+        end
+      end
+
       # Reads an artifact's bytes from the S3 storage. The shard's
       # `Shrine::Storage::S3#open` (0.6.5) cannot be used: it appends the
       # response wrapper through `IO#<<`, which stores the wrapper's
@@ -476,26 +544,113 @@ module Facet
       # buffer positioned at EOF — the served body then never matches its
       # `Content-Length`.
       #
-      # This method reads through the awscr client directly, using the
-      # block-less `get_object`. Two reasons keep us off the block form:
-      # its error path is broken — the response body is still unread when
-      # awscr builds the exception, so a missing key raises a generic
-      # `XML::Error` instead of `Awscr::S3::NoSuchKey` — and the streamed
-      # body would need buffering anyway. The block-less form returns the
-      # object bytes and parses S3's error XML properly, so a missing key
-      # maps to `ObjectNotFound`. The whole object is held in memory
-      # (bounded by `max_upload_bytes`); the returned buffer is seekable,
-      # so range requests work as on the filesystem backend.
+      # This method reads through the awscr client's streaming block form
+      # and spools the body to an anonymous temp file, then returns that
+      # `File` rewound. The body never sits in memory whole — the heap
+      # stays flat at any object size — and the returned `File` is
+      # seekable with a `size`, so range requests work as on the
+      # filesystem backend. The temp file is unlinked on POSIX as soon as
+      # it is opened (`File.tempfile` keeps the descriptor valid after
+      # the name is removed), so closing the IO frees the disk.
+      #
+      # A missing key maps to `ObjectNotFound`, detected by a HEAD precheck
+      # (the block-form GET's own error path is broken — the body is still
+      # unread when awscr builds the exception).
       private def self.open_s3(storage : Shrine::Storage::S3, path : String) : IO
         key = storage.object_key(path)
+        # The awscr block-form GET raises from an unread body on a non-2xx
+        # answer, so its exception cannot distinguish a missing key. Probe
+        # with HEAD first (cheap, reliable) and map a miss to
+        # `ObjectNotFound` before the streaming GET runs.
+        raise ObjectNotFound.new("storage object not found: #{key}") if object_missing?(storage, key)
+
+        tempfile = File.tempfile("facet-s3-get")
         begin
-          output = storage.client.get_object(storage.bucket, key)
-        rescue Awscr::S3::NoSuchKey
-          raise ObjectNotFound.new("storage object not found: #{key}")
+          storage.client.get_object(storage.bucket, key) do |resp|
+            IO.copy(resp.body_io, tempfile)
+          end
+        rescue ex
+          tempfile.close rescue nil
+          File.delete?(tempfile.path)
+          raise ex
         end
-        io = IO::Memory.new(output.body)
-        io.rewind
-        io
+        tempfile.flush
+        tempfile.rewind
+        # Unlink the name on POSIX; the descriptor stays readable and the
+        # disk is reclaimed when the caller closes the IO.
+        File.delete?(tempfile.path)
+        tempfile
+      end
+
+      # Streams an artifact's bytes from S3 directly to `dest`, honouring an
+      # optional byte range through S3's server-side `Range` request header.
+      # Unlike `open`, nothing is buffered — neither in memory nor on disk —
+      # so a large download keeps a flat heap and no temp-file churn.
+      #
+      # `offset` / `length` are the byte window to send (`length` nil means
+      # "to end of object"). The method returns the total object size as
+      # reported by S3 (`Content-Range`'s total, or `Content-Length` on a
+      # full read), so the caller can emit `Content-Range` / `Content-Length`
+      # headers. A missing key raises `ObjectNotFound`.
+      #
+      # Only the S3 backend has this path; the filesystem backend streams
+      # through `open` and a `File` (already seekable, already flat).
+      def self.stream_s3(
+        storage : Shrine::Storage::S3,
+        path : String,
+        dest : IO,
+        offset : Int64? = nil,
+        length : Int64? = nil,
+      ) : Int64
+        key = storage.object_key(path)
+        raise ObjectNotFound.new("storage object not found: #{key}") if object_missing?(storage, key)
+
+        headers = Hash(String, String).new
+        if start = offset
+          headers["Range"] = if len = length
+                               "bytes=#{start}-#{start + len - 1}"
+                             else
+                               "bytes=#{start}-"
+                             end
+        end
+
+        total : Int64 = 0
+        storage.client.get_object(storage.bucket, key, headers: headers) do |resp|
+          total = s3_total_size(resp.headers, offset)
+          IO.copy(resp.body_io, dest)
+        end
+        total
+      end
+
+      # Returns true when the S3 object is absent. A `head_object` answers a
+      # clean 404 (an `Awscr::S3::Exception`) for a missing key without the
+      # block-form GET's unread-body problem. Any other head failure is
+      # treated as present, so the real GET surfaces the error.
+      private def self.object_missing?(storage : Shrine::Storage::S3, key : String) : Bool
+        storage.client.head_object(storage.bucket, object: key)
+        false
+      rescue Awscr::S3::Exception
+        true
+      end
+
+      # Derives the full object size from a GET response. On a ranged read
+      # the `Content-Range: bytes START-END/TOTAL` header carries the total;
+      # on a full read `Content-Length` is the total. Returns 0 when neither
+      # header is present (the fake S3 endpoint and some proxies omit them).
+      private def self.s3_total_size(headers : ::HTTP::Headers, offset : Int64?) : Int64
+        if range = headers["Content-Range"]?
+          # `bytes 0-499/1234` → 1234
+          if slash = range.rindex('/')
+            return range[(slash + 1)..].to_i64? || 0_i64
+          end
+        end
+        if cl = headers["Content-Length"]?
+          # A full read reports the whole length; a partial read without a
+          # Content-Range header cannot know the total, so report the body
+          # length (the caller treats it as the total for a full response).
+          return cl.to_i64? || 0_i64
+        end
+        0_i64
       end
 
       # Puts a fresh artifact object at `path`, dispatching on the storage
@@ -520,14 +675,13 @@ module Facet
       # and awscr derives `Content-Length` from `String#size` — the
       # character count. Any binary payload with valid multi-byte UTF-8
       # sequences makes the two differ and Crystal rejects the request
-      # with an ArgumentError. This method sends the body as `Bytes`, so
-      # the header carries the exact byte count.
+      # with an ArgumentError. This method hands the client a rewound
+      # `File`: awscr sets `Content-Length` from `File#size` and Crystal's
+      # HTTP client streams the body in fixed-size chunks (`IO.copy`), so
+      # the payload never sits in memory whole.
       private def self.put_s3(storage : Shrine::Storage::S3, path : String, tempfile : File, size : Int64) : Nil
-        bytes = Bytes.new(size)
-        File.open(tempfile.path, "rb") do |f|
-          f.read_fully(bytes)
-        end
-        storage.client.put_object(storage.bucket, storage.object_key(path), bytes)
+        tempfile.rewind
+        storage.client.put_object(storage.bucket, storage.object_key(path), tempfile)
       end
 
       # Deletes an artifact object from shrine storage. Best-effort —
@@ -640,8 +794,12 @@ module Facet
           tempfile.flush
           tempfile.rewind
 
-          # 2. SHA-256 of the spooled bytes.
-          sha256 = ::Digest::SHA256.hexdigest(tempfile.gets_to_end)
+          # 2. SHA-256 of the spooled bytes, read in fixed-size chunks
+          #    (`Digest#update(io)` streams; the bytes never enter memory
+          #    whole, so a large upload keeps a flat heap).
+          digest = ::Digest::SHA256.new
+          digest.update(tempfile)
+          sha256 = digest.final.hexstring
           tempfile.rewind
 
           # 3. MIME type. Deploy uploads read it from the file name —

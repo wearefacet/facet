@@ -127,6 +127,14 @@ domains:
   included: []
   excluded: []
 
+# Process heap cap, in MiB. `0` (default) leaves the Crystal GC unbounded.
+# The entrypoint exports `GC_MAXIMUM_HEAP_SIZE` from this key before the
+# server starts (the GC reads it once at process start). Set it below the
+# pod's `resources.limits.memory` to leave GC headroom. See the k8s
+# example in `doc/ops/kubernetes.md`.
+memory:
+  max_heap_mb: 0
+
 # ── Lua sandbox limits (doctype scripts) ──────────────────────────────
 # A CPU-bound script stalls the single-threaded event loop for up to
 # time_limit_s. The code defaults (1M / 32 MB / 0.5 s) are cut hard;

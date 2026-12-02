@@ -989,6 +989,20 @@ module Facet
         cfg.import_export.wait_timeout_s.should eq(30)
       end
 
+      it "treats an empty memory: section like an absent one" do
+        cfg = Config.from_yaml_node(build_yaml_config("memory:"))
+        cfg.memory.max_heap_mb.should eq(0)
+      end
+
+      it "reads memory.max_heap_mb and rejects a negative value" do
+        cfg = Config.from_yaml_node(build_yaml_config("memory:\n  max_heap_mb: 512"))
+        cfg.memory.max_heap_mb.should eq(512)
+
+        expect_raises(ArgumentError) do
+          Config.from_yaml_node(build_yaml_config("memory:\n  max_heap_mb: -1"))
+        end
+      end
+
       it "treats an empty mutations: section like an absent one" do
         cfg = Config.from_yaml_node(build_yaml_config("mutations:"))
         cfg.mutations.retention_days.should eq(180)

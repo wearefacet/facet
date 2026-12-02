@@ -144,6 +144,12 @@ domains:
   included: []
   excluded: []
 
+# Process heap cap, in MiB. `0` (default) leaves the Crystal GC unbounded.
+# The container entrypoint exports `GC_MAXIMUM_HEAP_SIZE` from this key
+# before the server starts; the dev process reads it only to log the cap.
+memory:
+  max_heap_mb: 0
+
 iam:
   jwt:
     access_token_ttl: 900
