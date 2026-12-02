@@ -4,7 +4,7 @@ description: Write a role as permission lines, set its level, tags and channels,
 type: how-to
 audience: [admin, author]
 features: [RBC-01, RBC-07]
-verified_at: eee55a2
+verified_at: c5e1886
 sidebar:
   order: 2
 ---
@@ -61,9 +61,15 @@ One line has four parts. Every part is optional except `action` and `on`:
 
 ### `on` and prefix matching
 
-A line on a parent path also covers nested children. A line on `crm.Project`
-also matches `crm.Project.Comment`. The wildcard `*.*` matches every doctype in
-every domain. Seeded admin roles hold it.
+Prefix matching is narrow. A line covers a nested path only when the nested
+path names a sidecar attached to that doctype: a line on `crm.Project` also
+covers `crm.Project.Comment`, the comment sidecar of the project. A
+composition child (`member_of`) does not inherit: a line on `crm.Project`
+does not reach `crm.Project.Task`. A role that needs the child carries a
+line for the child doctype too, and Facet checks both levels — a missing
+line at either level denies the operation. The bare domain form `hr` covers
+every doctype in the domain, children included. The wildcard `*.*` matches
+every doctype in every domain. Seeded admin roles hold it.
 
 ### `scope`
 
@@ -247,6 +253,12 @@ The write paths require the array form. Change `"scope": "$mine"` to
 ### The PATCH that renames a role answers `422`
 
 The name is immutable. Create the role again under the new name.
+
+### A member cannot reach a doctype's children
+
+The role holds no line for the child doctype. A parent line covers only the
+parent and its sidecars; a composition child needs its own line for each
+action. Add the child line beside the parent line.
 
 ### A member sees a field you expected to hide
 

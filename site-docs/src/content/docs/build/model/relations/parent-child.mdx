@@ -6,7 +6,7 @@ audience: [author]
 features: [DOM-05, DOC-07]
 sidebar:
   order: 1
-verified_at: eee55a2
+verified_at: c5e1886
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -101,7 +101,7 @@ children on their own tabs.
 | Cascade delete | Deleting the parent deletes its children. |
 | Lock coupling | A write to a child locks the parent, so the aggregate stays consistent. |
 | Flat create refused | A child created outside its parent answers `422`. Use the nested route. |
-| Inherited access | A permission on the parent covers the child, because the child path extends the parent path. |
+| Per-level access | A child needs its own permission line beside the parent's line. Facet checks every level of the path — a role line on `Booking` alone does not reach `BookingLine`. |
 | Event fan-out | A child change notifies the parent, so parent-side computed fields update. |
 
 {/* d2
@@ -133,6 +133,12 @@ the `children` entry on the parent, then publish again.
 
 Children are created through the parent. Use the nested route on the parent
 document, or the compound body shown above.
+
+### A member cannot see the child records
+
+The role holds no line for the child doctype. Grant the child doctype beside
+the parent — see
+[Roles and permissions](/admin/people/roles-and-permissions/).
 
 ### The child shows under a different parent after a copy
 

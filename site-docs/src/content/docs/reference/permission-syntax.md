@@ -6,7 +6,7 @@ audience: [admin, developer]
 features: [RBC-01, RBC-03, RBC-06]
 sidebar:
   order: 15
-verified_at: eee55a2
+verified_at: c5e1886
 ---
 
 You author a role and need to know exactly what each permission line grants.
@@ -46,10 +46,17 @@ forms:
 | Form | Matches |
 | --- | --- |
 | `crm.Deal` | The `crm.Deal` doctype. |
-| `crm.Deal.Comment` | The nested child doctype only. |
-| `crm` | Every doctype in the `crm` domain. |
-| `crm.Project` | `crm.Project` **and** every nested child such as `crm.Project.Comment` — a parent path covers its subtree. |
+| `crm` | Every doctype in the `crm` domain, child doctypes included. |
+| `crm.Deal.Comment` | The sidecar `Comment` attached to `Deal` — the host-scoped path. A line on `crm.Deal` covers it by prefix. |
+| `crm.Project` | `crm.Project`, plus its sidecar doctypes by prefix. A composition child (`member_of`) is not covered — it needs its own line. |
 | `*.*` | Every doctype in every domain. The only wildcard form. |
+
+Enforcement checks a composition child level by level. A child doctype
+(`member_of`) is reachable only when the role holds a line on the child
+itself and every ancestor level keeps its own line: `read on crm.Order` and
+`read on crm.Line` together. A parent line alone answers `403`, and a
+full-path line (`crm.Order.Line`) does not substitute for the per-level
+lines.
 
 Rules the validator enforces:
 
@@ -106,7 +113,7 @@ re-grant on the same paths apply next to a blanket line.
 
 | Permission line | Effect |
 | --- | --- |
-| `{"action": "read", "on": "production.Project"}` | Read every row of `production.Project`, and of its nested child doctypes. |
+| `{"action": "read", "on": "production.Project"}` | Read every row of `production.Project`. A `member_of` child of it needs its own line. |
 | `{"action": "read", "on": "production.Project", "scope": ["$mine"]}` | Read only rows that match the `mine` scope. A list shows only those rows. A read of another row answers `404`. |
 | `{"action": "read", "on": "production.Project", "scope": ["$mine", "$global"]}` | Read rows the actioner owns, plus rows with no owner. |
 | `{"action": "read", "on": "production.Project", "scope": "$all"}` | Read every row — the explicit form of an omitted scope. Legacy string form; use the array form in writes. |
@@ -128,8 +135,9 @@ Enforcement answers differ by denial class:
 
 ## Complete example
 
-A role for a helpdesk team. The `helpdesk.Ticket` doctype declares the
-named scope `unresolved`; `helpdesk.Ticket.Comment` declares `mine`.
+A role for a helpdesk team. `helpdesk.Ticket` is the aggregate root and
+`helpdesk.TicketReply` its composition child (`member_of: Ticket`). `Ticket`
+declares the named scope `unresolved`; `TicketReply` declares `mine`.
 
 ```json
 {
@@ -138,33 +146,36 @@ named scope `unresolved`; `helpdesk.Ticket.Comment` declares `mine`.
   "visible_tags": ["default"],
   "permissions": [
     { "action": "read",   "on": "helpdesk.Ticket" },
+    { "action": "read",   "on": "helpdesk.TicketReply" },
     { "action": "create", "on": "helpdesk.Ticket" },
     { "action": "update", "on": "helpdesk.Ticket", "scope": ["$unresolved"] },
-    { "action": "delete", "on": "helpdesk.Ticket.Comment", "scope": ["$mine"] }
+    { "action": "delete", "on": "helpdesk.TicketReply", "scope": ["$mine"] }
   ]
 }
 ```
 
 A holder of this role can:
 
-- Read every ticket, including every ticket's comments — the `read`
-  line covers the child doctype through prefix matching.
+- Read every ticket and every reply — the role holds one read line per
+  level, and Facet checks both.
 - Create tickets. The create is unrestricted.
 - Update a ticket while the row matches the `unresolved` scope, for
   example a ticket whose `status` is not `closed`. An update to a closed
   ticket answers `404`.
-- Delete their own comments — rows where the comment's `mine` scope
-  matches, for example rows the holder authored.
+- Delete their own replies — rows the holder authored — under a ticket they
+  can read.
 
   The same holder cannot:
 
 - Delete tickets — no `delete` line reaches `helpdesk.Ticket`, and a
   delete never rides the `update` line.
-- Delete another agent's comment — the `mine` scope misses, so the
+- Read or write replies without the `helpdesk.TicketReply` line: the nested
+  route answers `403`, and the flat reply list comes back empty.
+- Delete another agent's reply — the `mine` scope misses, so the
   answer is `404`.
 - Update a closed ticket — the `unresolved` scope misses.
-- Read or write anything outside `helpdesk.Ticket` and its children —
-  any other doctype answers `403`.
+- Read or write anything outside `helpdesk.Ticket` and
+  `helpdesk.TicketReply` — any other doctype answers `403`.
 - See fields tagged beyond `default` — `visible_tags` is
   `["default"]`.
 

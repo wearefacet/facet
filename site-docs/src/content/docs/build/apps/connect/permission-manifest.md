@@ -6,7 +6,7 @@ audience: [developer]
 features: [RBC-11, IAM-14]
 sidebar:
   order: 5
-verified_at: eee55a2
+verified_at: c5e1886
 ---
 
 Every credential that can call the API can also read what it may attempt. The permission manifest on
@@ -110,6 +110,13 @@ If you write your own matcher, grant in this order and stop at the first hit:
 
 Read the scope aliases at the key that granted the action: the doctype key behind an exact hit,
 `scopes["{domain}.*"]` behind a domain-wide grant, and `scopes["*.*"]` behind the fallback.
+
+:::caution
+The manifest folds each role line under its own doctype key, and the server
+checks every level of a composition path against its own line. Before you
+show an affordance for a child doctype (`member_of`), match the child's own
+key — an ancestor key alone no longer proves the server will serve the child.
+:::
 
 An editor-like role shows the carve-out form in one picture. It reads and
 creates everywhere, cannot create system settings, and updates and deletes

@@ -4,7 +4,7 @@ description: The shared document tool catalogue that serves MCP clients and the 
 type: how-to
 audience: [developer]
 features: [AI-04, AI-06]
-verified_at: eee55a2
+verified_at: c5e1886
 sidebar:
   order: 2
 ---
@@ -111,8 +111,9 @@ From a live session on the Brightwater instance:
 }
 ```
 
-`parent_id` gates through the parent's read scope, the same gate as the
-nested REST route. An oversized result sets `meta.truncated: true` and
+`parent_id` lists one parent's children under the same gates as the nested
+REST route: the role needs read on the child doctype itself, and the rows
+narrow by the parent's read scope. An oversized result sets `meta.truncated: true` and
 carries `next_cursor`; fetch that page next. Every row's `meta` carries
 `display_name`. `aggregate_documents` runs under the same filters and caps.
 
