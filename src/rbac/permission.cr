@@ -266,7 +266,10 @@ module Facet
       # concrete `domain.Doctype` paths (validated at parse time) that
       # prefix-match like `on`: an entry on `core.DocType` also excludes
       # `core.DocType.Comment`.
-      private def matches_except?(target_domain : String, target_path : Array(String)) : Bool
+      #
+      # Public because the per-level child gate (`EnforcerSupport.chain_gate`)
+      # checks carve-outs level by level.
+      def matches_except?(target_domain : String, target_path : Array(String)) : Bool
         @except_paths.any? do |entry|
           entry_domain, entry_path = split_path(entry)
           entry_domain == target_domain &&

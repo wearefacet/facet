@@ -259,12 +259,27 @@ module Facet
           # Structural metadata (B-86): a caller with no read line on the
           # metadata doctype still resolves the rows its grants reach.
           return MetadataGate.list_clause(doc_type, auth_context, start_idx) if metadata
-          return {["1=0"], [] of ::DB::Any}
+          {["1=0"], [] of ::DB::Any}
         elsif gate.allowed?
-          return {[] of String, [] of ::DB::Any}
+          # An unscoped child line still needs a readable parent chain: the
+          # child is reached through the parent, so the parent scopes narrow
+          # the list even when the child line is unrestricted.
+          child_chain_where_clauses(db, domain, doc_type, auth_context, start_idx)
         else
           scoped_where_clauses(db, domain, doc_type, auth_context, gate, metadata, start_idx)
         end
+      end
+
+      # The parent-chain scope clauses for a child list (flat route), AND-ed
+      # after the permission scopes. Returns `{[] , []}` for an aggregate root.
+      private def self.child_chain_where_clauses(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        auth_context : AuthContext,
+        start_idx : Int32,
+      ) : {Array(String), Array(::DB::Any)}
+        EnforcerSupport.child_parent_scope_clauses(db, domain, doc_type, auth_context, start_idx)
       end
 
       # The `Scoped` branch of `list_where_clauses`: OR-ed scope clauses at the
@@ -287,9 +302,11 @@ module Facet
         #
         # `Scoped.permissions` cannot include unrestricted permissions by
         # construction (`AuthContext#can?` returns `All` if any matched
-        # permission is unrestricted), so an empty `clauses` here means
-        # every scope failed to expand (unknown alias or doctype defn
-        # missing) — fail closed.
+        # permission is unrestricted). When the leaf has scoped permissions,
+        # an empty `clauses` here means every scope failed to expand (unknown
+        # alias or doctype defn missing) — fail closed. An empty permission
+        # list is the chain-only case: the leaf is unrestricted and the parent
+        # chain clause does the narrowing.
         clauses, params =
           EnforcerSupport.build_permission_scope_clauses(gate.permissions, scope_context, context_results, definition, start_idx: start_idx)
 
@@ -307,9 +324,23 @@ module Facet
           end
         end
 
-        return {["1=0"], [] of ::DB::Any} if clauses.empty?
+        return {["1=0"], [] of ::DB::Any} if clauses.empty? && !gate.permissions.empty?
 
-        {["(#{clauses.join(" OR ")})"], params}
+        # A child list is also narrowed by its parent chain: the row must sit
+        # under parents that satisfy every ancestor scope. The chain clauses
+        # are AND-ed after the permission OR group, so they cannot become OR
+        # alternatives to it.
+        chain_clauses, chain_params = child_chain_where_clauses(
+          db, domain, doc_type, auth_context, start_idx + params.size
+        )
+        where = [] of String
+        where << "(#{clauses.join(" OR ")})" unless clauses.empty?
+        where.concat(chain_clauses)
+
+        # Neither a leaf scope nor a chain clause: unrestricted.
+        return {[] of String, [] of ::DB::Any} if where.empty?
+
+        {where, params + chain_params}
       end
 
       # True when the caller holds no read permission on the doctype at all
