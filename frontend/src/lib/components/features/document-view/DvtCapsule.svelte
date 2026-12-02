@@ -6,12 +6,13 @@
 		resolveInterpolated,
 		getDocContent,
 		resolveRaw,
-		isReferenceField
+		isReferenceField,
+		fieldDefFor
 	} from '$lib/template-resolve';
 	import type { CapsuleNode, ReferenceClickHandler } from '$lib/template-types';
 	import type { DocumentResponse } from '$lib/datasource/types';
 	import type { DataDriver } from '$lib/datasource/driver.js';
-	import type { DoctypeDef } from '$lib/doctype/types.js';
+	import { humanize, type DoctypeDef } from '$lib/doctype/types.js';
 	import Capsule from '$lib/components/primitives/data/Capsule.svelte';
 
 	let {
@@ -35,7 +36,28 @@
 	} = $props();
 
 	const content = $derived(getDocContent(document));
-	const display = $derived(resolveInterpolated(template.value, content));
+
+	// A simple `$field` bound to a declared `enum` renders its declared
+	// `values[].label` — the same text the header status chip and `FieldValue`
+	// show. Without this, `resolveInterpolated` stringifies the raw key
+	// (`pending`) while the header humanizes it (`Pending`). The humanized key
+	// is the fallback for a key with no declared label. Interpolated strings
+	// and non-enum fields keep the plain resolution.
+	const enumMatch = $derived.by(() => {
+		const m = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(template.value);
+		if (!m) return null;
+		const fd = fieldDefFor(def, m[1]);
+		return fd?.type === 'enum' ? fd : null;
+	});
+	const display = $derived.by(() => {
+		if (enumMatch) {
+			const raw = resolveRaw(enumMatch.key, content);
+			if (raw == null || raw === '') return '';
+			const key = String(raw);
+			return enumMatch.values?.find((e) => e.key === key)?.label ?? humanize(key);
+		}
+		return resolveInterpolated(template.value, content);
+	});
 
 	// When the bound `$key` token resolves to a declared `reference` field,
 	// render a hydrated Capsule (the target's display_name) instead of the raw

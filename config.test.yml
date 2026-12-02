@@ -59,6 +59,10 @@ database:
 iam:
   # Short TTL for tests so expiry paths are quick to exercise.
   change_password_expiration: 3600
+  # Disable the invite cooldown in the suite by default; the cooldown spec
+  # re-enables it through `Facet::Config` so other invite specs can send
+  # twice in a row.
+  invite_cooldown_seconds: 0
 
 # Lua sandbox limits for doctype scripts. These deliberately sit above the
 # code defaults (`Config::LuaConfig`: 1M / 32 MB / 0.5 s) so specs that do

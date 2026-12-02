@@ -9,14 +9,21 @@
 	import FieldValue from '$lib/components/primitives/data/FieldValue.svelte';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
-	import { parentColumnFieldDef } from '$lib/doctype/filters.js';
+	import { parentColumnFieldDef, SYSTEM_ACTOR_FIELD_DEFS } from '$lib/doctype/filters.js';
+	import { isMachinePrincipal } from '$lib/components/primitives/surfaces/actorLabel.js';
 	import { hashColor } from '$lib/utils/color.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { toast } from '$lib/toast.svelte.js';
 	import { can } from '$lib/permissions.svelte';
 	import type { ReferenceClickHandler } from '$lib/template-types.js';
 	import { resolveArtifact, type ArtifactGrant } from '$lib/artifacts.js';
-	import type { Column, ColumnMoveEvent, SortState, ToolbarActionsArgs } from './types.js';
+	import type {
+		Column,
+		ColumnMoveEvent,
+		SelectedActionsArgs,
+		SortState,
+		ToolbarActionsArgs
+	} from './types.js';
 	import type { DataSource } from '$lib/datasource/interface.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
@@ -59,7 +66,11 @@
 		/** Called with the header indices when a dragged header drops on another. */
 		onColumnMove,
 		/** Right-aligned action affordances rendered beside the toolbar's filters. */
-		toolbarActions
+		toolbarActions,
+		/** Bulk-action affordances rendered when the selection is non-empty. */
+		selectedActions,
+		/** Called when the visible page changes — the host drops a stale selection. */
+		onPageChange
 	}: {
 		/** Column definitions — purely presentational. */
 		columns: Column<T>[];
@@ -79,8 +90,8 @@
 		selected?: Set<string>;
 		/** Called with the row key when a checkbox is toggled. */
 		onSelect?: (key: string) => void;
-		/** Called when the header checkbox is toggled. */
-		onSelectAll?: () => void;
+		/** Called when the header checkbox is toggled, with the visible row keys. */
+		onSelectAll?: (visibleIds: string[]) => void;
 		/** Function that returns a stable unique key for a row item. */
 		rowKey: (item: T) => string;
 		/**
@@ -131,6 +142,14 @@
 		 * filter map the datasource receives, and the sort) so an export action
 		 * renders exactly what the table shows. */
 		toolbarActions?: import('svelte').Snippet<[ToolbarActionsArgs<T>]>;
+		/**
+		 * Bulk-action affordances rendered beside the toolbar's filters when the
+		 * selection is non-empty. The table only forwards the snippet; `ListView`
+		 * owns the bar's content.
+		 */
+		selectedActions?: import('svelte').Snippet<[SelectedActionsArgs<T>]>;
+		/** Called when the visible page changes — the host drops a stale selection. */
+		onPageChange?: (page: number) => void;
 	} = $props();
 
 	// ── Keyboard row navigation ──────────────────────────────────────────
@@ -374,6 +393,8 @@
 						id: item.meta.id,
 						created_at: item.meta.created_at,
 						updated_at: item.meta.updated_at,
+						created_by: item.meta.created_by ?? null,
+						last_updated_by: item.meta.last_updated_by ?? null,
 						...(item.meta.parent_id ? { parent_id: item.meta.parent_id } : {}),
 						...item.data
 					}) as T
@@ -558,6 +579,10 @@
 	/** System-managed timestamp columns synthesized by `loadData`. */
 	const SYSTEM_TS_KEYS = new Set(['created_at', 'updated_at']);
 
+	/** System-managed actor columns synthesized by `loadData` (a read-only
+	 *  `iam.Account` reference; `null` renders as a blank cell = system). */
+	const SYSTEM_ACTOR_KEYS = new Set(['created_by', 'last_updated_by']);
+
 	/**
 	 * Resolve the {@link FieldDef} backing this column. Synthetic timestamp
 	 * columns (`created_at` / `updated_at`) are treated as `datetime` even
@@ -570,6 +595,12 @@
 		if (!doctype) return null;
 		if (SYSTEM_TS_KEYS.has(col.key)) {
 			return { key: col.key, type: 'datetime' };
+		}
+		if (SYSTEM_ACTOR_KEYS.has(col.key)) {
+			const def = SYSTEM_ACTOR_FIELD_DEFS.find((f) => f.key === col.key);
+			// Render the account id as a read-only reference so the cell hydrates
+			// the `iam.Account` label (the Capsule fallback keeps the raw id).
+			return def ? { ...def, type: 'reference', doctype: 'iam.Account' } : null;
 		}
 		if (col.key === 'parent_id') return parentColumnFieldDef(doctype) ?? null;
 		return doctype.fields.find((f) => f.key === col.key) ?? null;
@@ -634,7 +665,11 @@
 			onFilterChange={handleFilterChange}
 		>
 			{#snippet actions()}
-				{@render toolbarActions?.({ columns, filters: buildFilters() ?? {}, sort: sortState })}
+				{#if selectable && selected.size > 0 && selectedActions}
+					{@render selectedActions({ selected, rows: items })}
+				{:else}
+					{@render toolbarActions?.({ columns, filters: buildFilters() ?? {}, sort: sortState })}
+				{/if}
 			{/snippet}
 		</TableToolbar>
 	{/if}
@@ -650,7 +685,13 @@
 							<Checkbox.Root
 								checked={allSelected}
 								indeterminate={someSelected}
-								onclick={onSelectAll}
+								onclick={(e) => {
+									// Fully controlled: skip bits-ui's internal toggle so the
+									// header state follows the `selected` prop, never a stale
+									// local flip.
+									e.preventDefault();
+									onSelectAll?.(items.map(rowKey));
+								}}
 								class="cbx"
 								aria-label={m.table_select_all_aria()}
 							/>
@@ -703,7 +744,12 @@
 							<td class="td-checkbox">
 								<Checkbox.Root
 									checked={selected.has(rowKey(item))}
-									onclick={() => onSelect?.(rowKey(item))}
+									onclick={(e) => {
+										// Fully controlled: skip bits-ui's internal toggle so the row
+										// state follows the `selected` prop.
+										e.preventDefault();
+										onSelect?.(rowKey(item));
+									}}
 									class="cbx"
 									aria-label={m.table_select_row_aria()}
 								/>
@@ -770,7 +816,14 @@
 			</label>
 
 			{#if totalPages > 1 || page > 1}
-				<Pagination current={page} total={totalPages} onchange={(p) => (page = p)} />
+				<Pagination
+					current={page}
+					total={totalPages}
+					onchange={(p) => {
+						page = p;
+						onPageChange?.(p);
+					}}
+				/>
 			{/if}
 		</div>
 	{/if}
@@ -787,12 +840,18 @@
 		fetchArtifact={fetchArtifact ?? resolveArtifact}
 	>
 		{#snippet referenceCell(ref, fd)}
-			<Capsule
-				{driver}
-				reference={ref}
-				qualifiedDoctype={fd?.doctype}
-				onreferenceclick={onReferenceClick}
-			/>
+			{#if SYSTEM_ACTOR_KEYS.has(col.key) && isMachinePrincipal(ref)}
+				<!-- A machine principal (`system`, `system:rollback`, …) is not an
+				     `iam.Account` row — render the localized label, never a capsule. -->
+				<span class="cell-text">{m.common_system()}</span>
+			{:else}
+				<Capsule
+					{driver}
+					reference={ref}
+					qualifiedDoctype={fd?.doctype}
+					onreferenceclick={onReferenceClick}
+				/>
+			{/if}
 		{/snippet}
 		{#snippet enumCell(v)}
 			{@const entry = field?.values?.find((e) => e.key === v) ?? null}

@@ -10,7 +10,8 @@
 	let {
 		/** Two-way bindable open state. */
 		open = $bindable(false),
-		/** The domain to delete. `undefined` keeps the dialog closed/reset. */
+		/** The domain to delete. `undefined` keeps the dialog closed/reset.
+		 *  `name` is the human name the user retypes; `label` heads the title. */
 		domain,
 		/**
 		 * Performs the delete. Returns `null` on success or an error message
@@ -19,7 +20,7 @@
 		ondeleted = (_id: string) => Promise.resolve(null)
 	}: {
 		open?: boolean;
-		domain?: { id: string; label: string };
+		domain?: { id: string; label: string; name: string };
 		ondeleted?: (id: string) => Promise<string | null>;
 	} = $props();
 
@@ -40,7 +41,7 @@
 	resetOnOpen(() => open, reset);
 
 	async function handleSubmit() {
-		if (!domain || confirmText !== domain.id || deleting) return;
+		if (!domain || confirmText !== domain.name || deleting) return;
 		deleting = true;
 		error = undefined;
 		const err = await ondeleted(domain.id);
@@ -65,6 +66,14 @@
 					{m.configure_domains_delete_dialog_desc({ id: domain.id })}
 				</Dialog.Description>
 
+				<!-- The code stays on screen while the user types: a placeholder
+				     would vanish on the first keystroke and leave the value
+				     unreadable. -->
+				<p class="confirm-hint">
+					<span>{m.configure_confirm_hint()}</span>
+					<code class="confirm-code">{domain.name}</code>
+				</p>
+
 				<form
 					onsubmit={(e) => {
 						e.preventDefault();
@@ -74,7 +83,7 @@
 					<input
 						class="confirm-input mono"
 						bind:value={confirmText}
-						placeholder={m.configure_confirm_placeholder({ name: domain.id })}
+						placeholder={m.configure_confirm_placeholder({ name: domain.name })}
 						autocomplete="off"
 					/>
 					<div class="actions">
@@ -84,7 +93,7 @@
 						<button
 							class="delete-btn"
 							type="submit"
-							disabled={confirmText !== domain.id || deleting}
+							disabled={confirmText !== domain.name || deleting}
 						>
 							{deleting ? m.common_deleting() : m.configure_domains_delete_button()}
 						</button>
@@ -144,6 +153,27 @@
 
 	:global(.del-domain-desc .mono) {
 		font-family: var(--font-mono, monospace);
+	}
+
+	.confirm-hint {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px;
+		font-size: 12.5px;
+		color: var(--text-3);
+		margin: 0;
+	}
+
+	.confirm-code {
+		font-family: var(--font-mono, monospace);
+		font-size: 12.5px;
+		color: var(--text);
+		background: var(--surface-2);
+		border: 1px solid var(--border-2);
+		border-radius: var(--r-sm, 4px);
+		padding: 2px 8px;
+		overflow-wrap: anywhere;
 	}
 
 	.confirm-input {

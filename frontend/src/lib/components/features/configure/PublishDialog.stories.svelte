@@ -52,9 +52,16 @@
 	// the confirmed overwrite publishes clean. The play resets and inspects
 	// the call log directly (a plain function, not an instrumented mock —
 	// the assertions are on this log, not the spy).
-	let conflictPublishCalls: Array<[string, boolean]> = [];
-	function conflictThenOk(targetName: string, overwrite: boolean): Promise<PublishOutcome> {
-		conflictPublishCalls.push([targetName, overwrite]);
+	let conflictPublishCalls: Array<[string, string, boolean]> = [];
+	/** The live `draftDomain` prop — the host's builder store resets it when a
+	 *  publish lands. The dialog must not depend on it after it opens. */
+	let sessionDraftDomain = $state('_demo');
+	function conflictThenOk(
+		draftId: string,
+		targetName: string,
+		overwrite: boolean
+	): Promise<PublishOutcome> {
+		conflictPublishCalls.push([draftId, targetName, overwrite]);
 		if (!overwrite) {
 			return Promise.resolve({
 				status: 'conflict',
@@ -164,7 +171,7 @@
 		const publish = body.getByRole('button', { name: 'Publish' });
 		await expect(publish).toBeEnabled();
 		await userEvent.click(publish);
-		await expect(args.onpublish).toHaveBeenCalledWith('orders', false, undefined);
+		await expect(args.onpublish).toHaveBeenCalledWith('_demo', 'orders', false, undefined);
 		// Success closes the dialog.
 		await waitFor(() => expect(body.queryByText('Publish draft domain')).toBeNull());
 	}}
@@ -197,7 +204,7 @@
 		const publish = body.getByRole('button', { name: 'Publish with 2 warnings' });
 		await expect(publish).toBeEnabled();
 		await userEvent.click(publish);
-		await expect(args.onpublish).toHaveBeenCalledWith('orders', false, undefined);
+		await expect(args.onpublish).toHaveBeenCalledWith('_demo', 'orders', false, undefined);
 	}}
 >
 	{#snippet template(args)}
@@ -239,7 +246,7 @@
 		// them.
 		await userEvent.click(body.getByTestId('import-documents-all'));
 		await userEvent.click(body.getByRole('button', { name: 'Publish' }));
-		await expect(args.onpublish).toHaveBeenCalledWith('orders', false, {
+		await expect(args.onpublish).toHaveBeenCalledWith('_demo', 'orders', false, {
 			import: true,
 			doctypes: ['Status', 'Sample']
 		});
@@ -513,7 +520,7 @@
 		await waitFor(() =>
 			expect(body.getByText(/A live domain named `orders` already exists/)).toBeVisible()
 		);
-		await expect(conflictPublishCalls).toEqual([['orders', false]]);
+		await expect(conflictPublishCalls).toEqual([['_demo', 'orders', false]]);
 
 		// Going back keeps the typed name in the form.
 		await userEvent.click(body.getByRole('button', { name: 'Choose another name' }));
@@ -526,9 +533,9 @@
 		);
 		await userEvent.click(body.getByRole('button', { name: 'Publish over orders' }));
 		await expect(conflictPublishCalls).toEqual([
-			['orders', false],
-			['orders', false],
-			['orders', true]
+			['_demo', 'orders', false],
+			['_demo', 'orders', false],
+			['_demo', 'orders', true]
 		]);
 		await waitFor(() => expect(body.queryByText('Publish draft domain')).toBeNull());
 	}}
@@ -539,6 +546,52 @@
 			<PublishDialog
 				bind:open
 				draftDomain={args.draftDomain}
+				initialName={args.initialName}
+				onpublish={conflictThenOk}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="ConfirmedOverwriteKeepsTheSessionDraft"
+	args={{ initialName: 'orders' }}
+	play={async ({ args }) => {
+		const body = within(document.body);
+		open = false;
+		conflictPublishCalls = [];
+		sessionDraftDomain = '_demo';
+		await waitFor(() => expect(body.queryByText('Publish draft domain')).toBeNull());
+
+		open = true;
+		await waitFor(() => expect(body.getByText('Publish draft domain')).toBeVisible());
+
+		await userEvent.click(body.getByRole('button', { name: 'Publish' }));
+		await waitFor(() =>
+			expect(body.getByText(/A live domain named `orders` already exists/)).toBeVisible()
+		);
+
+		// The host's builder store resets when a publish lands and drops the
+		// draft; the live prop then reads ''. The dialog froze its draft id on
+		// open, so the confirmed overwrite still names the draft instead of
+		// failing as 'no active draft'.
+		sessionDraftDomain = '';
+		await userEvent.click(body.getByRole('button', { name: 'Publish over orders' }));
+
+		await expect(conflictPublishCalls).toEqual([
+			['_demo', 'orders', false],
+			['_demo', 'orders', true]
+		]);
+		await expect(args.onpublish).toBeDefined();
+		await waitFor(() => expect(body.queryByText('Publish draft domain')).toBeNull());
+	}}
+>
+	{#snippet template(args)}
+		<div style="padding: 24px; min-height: 200px;">
+			<button type="button" onclick={() => (open = !open)}>Toggle dialog</button>
+			<PublishDialog
+				bind:open
+				draftDomain={sessionDraftDomain}
 				initialName={args.initialName}
 				onpublish={conflictThenOk}
 			/>

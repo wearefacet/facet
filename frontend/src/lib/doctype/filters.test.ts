@@ -88,15 +88,20 @@ describe('operator vocabulary', () => {
 		expect(operatorsFor(g)).not.toContain('in');
 	});
 
-	it('labels in as "is any of", beside the enum is/is-not words', () => {
-		expect(operatorLabel('in', field({ type: 'enum' }))).toBe('is any of');
+	it('labels in as "is in", beside the enum is/is-not words', () => {
+		expect(operatorLabel('in', field({ type: 'enum' }))).toBe('is in');
+		expect(operatorLabel('in', field({ type: 'reference' }))).toBe('is in');
 	});
 
 	it('renders in on an enum with the multi-select control', () => {
 		expect(controlKindFor(field({ type: 'enum' }), 'in')).toBe('enum-multi');
-		// The backend derives `in` for enum fields; other types fall back to
-		// the text control (a degenerate def — the metadata never offers it).
+		// Other types fall back to the text control (a degenerate def — the
+		// metadata only offers `in` where the bar can render it).
 		expect(controlKindFor(field({ type: 'string' }), 'in')).toBe('text');
+	});
+
+	it('renders in on a reference with the multi-reference picker', () => {
+		expect(controlKindFor(field({ type: 'reference' }), 'in')).toBe('reference-multi');
 	});
 
 	it('renders a boolean with the True/False dropdown and is/is-not words', () => {

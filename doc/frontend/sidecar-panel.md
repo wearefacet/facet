@@ -193,8 +193,9 @@ mounts.
   the live list (tombstoned elsewhere), the stale mode auto-cancels.
   Both write-mode editors pass the host's `domain` to the `Markdown`
   primitive, so the `@` reference picker scopes to the host document's
-  domain; a mention pick notifies through the seeded `core.Comment` hook
-  (see [`backend/notifications.md`](../backend/notifications.md) → the
+  domain; a mention pick notifies through `Document::Mention` (any
+  longtext field, comments included — see
+  [`backend/notifications.md`](../backend/notifications.md) → the
   `comment_mention` producer).
 - Edit / delete on a comment are gated on `can('core.Comment', action)` —
   for the seeded `comment_author` role these are `$mine`-scoped, so in

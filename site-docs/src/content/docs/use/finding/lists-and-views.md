@@ -6,7 +6,7 @@ audience: [user]
 features: [FE-03, FE-08, DOM-21, DOM-30, FE-23, FE-25]
 sidebar:
   order: 1
-verified_at: f3decbf
+verified_at: f1881aa
 ---
 
 Your work lives in lists. Every record type opens one, and you pick the
@@ -62,7 +62,8 @@ average under the rows. Press `Enter` on a selected cell to open the record
 in the preview; on a field you can change, typing starts the edit instead.
 
 In every layout, selecting a row, card, or chip opens a preview beside the
-list. The preview holds **Edit** and **Open full page**.
+list. The preview shows who created the record and who wrote it last, above
+the fields. It holds **Edit** and **Open full page**.
 
 ## Narrow the list
 
@@ -82,7 +83,7 @@ The menu offers only the comparisons the field supports:
 | An exact mismatch | `is not` or `≠` | The same fields |
 | A threshold | `>`, `≥`, `<`, `≤` | Numbers, dates, amounts |
 | A range | `between` | Two bounds, for example a date range |
-| Several values at once | `is any of` | Pick lists |
+| Several values at once | `is any of` / `is in` | Pick lists and references — a picker searches the target records |
 | Part of a word | `contains` | Text, not case-sensitive |
 
 Two chips do nothing until you fill them: a `between` chip needs both bounds,
@@ -91,6 +92,31 @@ range would otherwise silently hide rows.
 
 The search box at the left of the toolbar is one more filter. It matches
 part of the record name, not case-sensitive. Press `/` to jump to it.
+
+Every listing also carries two system columns, **Created By** and
+**Last Updated By**. They show the account that created the record and the
+account that wrote it last — System when no person did. Filter them like
+text: `is`, `is not`, or `contains`.
+
+## Act on several records at once
+
+Tick the checkbox beside the rows you want to change. A bar appears in the
+toolbar with the count — for example `3 selected` — and one button per step
+you may run:
+
+- **Delete** removes every selected record. The dialog warns first, and the
+  records land in the trash like any delete.
+- One button per action the record type defines. If the action asks for
+  input, one dialog collects the values and applies the same answer to every
+  selected record.
+- **Clear selection** unticks every row.
+
+The steps run one record at a time. A record your role cannot change stays
+selected, and the toast reports the split — for example `2 updated, 1
+failed`. The selection clears when the page, the sort, or the filters
+change, so a row you no longer see never takes a step by accident. Boards,
+calendars, the trash, and the system record types (core, iam, app) offer no
+bulk bar.
 
 ## Sort and page
 

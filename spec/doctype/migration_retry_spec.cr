@@ -147,6 +147,34 @@ module Facet::Doctype
       end
     end
 
+    # ── Count (the `--dry-run` read path) ─────────────────────────────────
+
+    it "counts the marked documents a run would scan, and writes nothing" do
+      with_temp_doctype("retrycount") do |db, domain, dt|
+        doc_id = seed_blocked_document(db, domain, dt)
+        # The marker lands on the lazy read path, not at seed time.
+        read_document(db, domain, dt, doc_id).meta["migration_error"]?.should_not be_nil
+        before = Mutation::Client.fetch_projection(db, domain, dt, doc_id)
+
+        result = MigrationRetry.count(db, "#{domain}.#{dt}")
+        result.as(MigrationRetry::Count).total.should eq(1)
+
+        # The read path leaves the marker in place and runs no migration.
+        after = Mutation::Client.fetch_projection(db, domain, dt, doc_id)
+        after.meta["migration_error"]?.should_not be_nil
+        after.state.should eq(before.state)
+      end
+    end
+
+    it "count answers 404 for an unknown doctype and 400 for a malformed name" do
+      with_db do |db|
+        MigrationRetry.count(db, "ghost.Missing#{unique_suffix(6)}")
+          .as(Facet::ServiceError).status.should eq(404)
+        MigrationRetry.count(db, "noDotSeparator")
+          .as(Facet::ServiceError).status.should eq(400)
+      end
+    end
+
     it "returns 400 for a malformed qualified doctype" do
       with_db do |db|
         result = MigrationRetry.call(db, "no-dot")

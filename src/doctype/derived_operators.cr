@@ -25,8 +25,8 @@ module Facet
     # would have produced. The derivation mirrors
     # `FieldDefinition#operators`: the union of each capability's operator
     # family, de-duplicated, in `Operator` declaration order — plus the same
-    # type-specific supplements (`in` on enum fields, `ne` on boolean and
-    # reference fields; see the `#operators` comment there), intersected
+    # type-specific supplements (`in` on enum and reference fields, `ne` on
+    # boolean and reference fields; see the `#operators` comment there), intersected
     # with the type's runtime ceiling (`Doctype.supported_operators`) so the
     # stamp never advertises an operator the backend would reject.
     module DerivedOperators
@@ -70,13 +70,13 @@ module Facet
         JSON::Any.new(object)
       end
 
-      # Adds the type-specific equality supplements (`in` on enum, `ne` on
-      # boolean / reference) when `eq` is present. Mirrors
+      # Adds the type-specific equality supplements (`in` on enum /
+      # reference, `ne` on boolean / reference) when `eq` is present. Mirrors
       # `FieldDefinition#operators`.
       private def self.apply_type_supplements(operators : Array(Operator), type_name : String?) : Nil
         return unless operators.includes?(Operator::Eq)
 
-        if type_name == "enum" && !operators.includes?(Operator::In)
+        if (type_name == "enum" || type_name == "reference") && !operators.includes?(Operator::In)
           operators << Operator::In
         end
         if (type_name == "boolean" || type_name == "reference") && !operators.includes?(Operator::Ne)

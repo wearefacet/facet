@@ -270,6 +270,7 @@ The handler kinds registered from `main.cr` → `job_handler_entries`:
 | `domain_import` | `Domain::Portable::ImportJob` | once, long lease |
 | `doctype_reproject` | `Doctype::ReprojectJob` | once, long lease |
 | `doctype_migrate_ahead` | `Doctype::AheadMigrationJob` | once, long lease |
+| `replication_backfill` | `Replication::BackfillJob` | once, long lease |
 
 ---
 
@@ -288,6 +289,7 @@ The handler kinds registered from `main.cr` → `job_handler_entries`:
 | `sweep_interval_s` | `30.0`  | Cadence of the lease sweep; also the cadence of the instance liveness refresh. |
 | `retention_days`   | `30`    | Terminal rows older than this are pruned.                       |
 | `enabled`          | `true`  | When false, the worker never starts; enqueue-only mode.         |
+| `auto_backfill_on_grant` | `true` | When true, activating a `core.DomainGrant` (or a publish filing it active) enqueues one `replication_backfill` job per consumer doctype that replicates from the producer. See [`domain-grants.md`](domain-grants.md) → D8. |
 
 ---
 

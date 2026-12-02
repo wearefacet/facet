@@ -163,7 +163,7 @@ module Facet
       private def self.ping_entry : Entry
         Entry.new(
           name: "ping",
-          description: "Health probe. Returns the server's identity and the role this session is mounted under.",
+          description: "Health probe. Takes no arguments — call it with an empty object. Returns the server's identity and the role this session is mounted under.",
           input_schema: JSON.parse(%({"type": "object", "properties": {}, "required": []})),
           requires: :none,
           handler: ->(ctx : Context, _args : JSON::Any) {

@@ -41,11 +41,12 @@ the preference is off, and re-enabling shows what accrued. See
 | `body` | text | Longer text, defaults to empty string |
 | `data` | jsonb | Structured context, defaults to `{}`. The reserved `download` key (a same-origin path) stages a file the recipient's panel offers as a download — the export jobs write it; see [`frontend/notifications.md`](../frontend/notifications.md) |
 | `actions` | jsonb | Array of action descriptors, defaults to `[]` |
+| `app_id` | text | The `app.App` whose token produced the notification (`oauth_app` / `app_api_key` channel); `NULL` means Facet itself — a browser session, MCP, a personal API key, or an internal write. Indexed (`notifications_app_idx`), so an app lists its own notifications with a plain filter. No FK |
 | `read_at` | timestamp | Nullable — `NULL` means unread |
 | `actioned_at` | timestamp | Nullable — set on the first successful action; `NULL` means the actions are still live |
 | `created_at` | timestamp | `now()` at insert |
 
-Indexes: `notifications_account_unread_idx` (partial, `(account_id, created_at DESC, id DESC)` `WHERE read_at IS NULL`) serves the unread badge; `notifications_account_all_idx` (full, same columns) serves the paginated list. Ordering is always `created_at DESC, id DESC` — the ULID tiebreaker makes pagination deterministic for rows sharing a millisecond. This is an invariant of the API; no `sort` parameter is accepted.
+Indexes: `notifications_account_unread_idx` (partial, `(account_id, created_at DESC, id DESC)` `WHERE read_at IS NULL`) serves the unread badge; `notifications_account_all_idx` (full, same columns) serves the paginated list; `notifications_app_idx` (`(app_id, created_at DESC, id DESC)` `WHERE app_id IS NOT NULL`) serves the per-app list. Ordering is always `created_at DESC, id DESC` — the ULID tiebreaker makes pagination deterministic for rows sharing a millisecond. This is an invariant of the API; no `sort` parameter is accepted.
 
 Action descriptors are `{ key, label, variant?, confirm? }`. Every descriptor is a named doctype action on the notification's source document — the descriptor does not repeat the document reference. Keys starting with `__` are reserved; `__read` is the dismiss control and only lives on the HTTP route (`Send` rejects them at write time).
 
@@ -134,20 +135,20 @@ local ok, sent = pcall(
 
 A bare `doc_ref` without the `domain.Doctype` prefix is rejected at send time, so the producer is explicit about all three coordinates. An explicit qualified string lets a producer point at a different document (e.g. a comment notification pointing at its parent conversation). The notification id is not exposed — notifications are not referenced from the document system.
 
-## Seeded producer — `comment_mention`
+## Producer — `comment_mention` (every longtext field)
 
-`data/seeds/core.Comment/script.lua` ships the one seeded notification producer: a mention scan in the `core.Comment` create and update hooks.
+Mentions are engine-agnostic and live in `src/document/mention.cr` (`Document::Mention`), not in Lua. The write pipeline calls the module directly, so every doctype with a `longtext` field notifies its mentions — comments, tickets, notes — through the UI, the REST API, the agent tools, and automation alike. The `core.Comment` hook no longer scans for mentions; it keeps the author and thread rules only.
 
-- **Scan:** every `urn:facet:iam.Account.` URN in `body` (link and bare forms), deduped. Account ids are the account's email, lowercased (named-id create), so the scan accepts the practical email charset (`@ . _ - +` beside the alphanumerics) and trims a trailing `.` or `-` — bare-form sentence punctuation no real id ends with. The scan is a heuristic; the enqueue-time account existence check is the validator, and an overrun fails there, contained. The author is skipped; system contexts (no actor) never notify.
-- **Create** notifies every mention. **Update** notifies net-new ids only, on a real body change — a mention kept through an edit stays silent; a removed and re-added one notifies again (the hook diffs the previous body's scan).
-- **Title:** `<actor label> mentioned you[ on <host label>]` — the actor label from the caller's account document, the host label from the comment's `target` document (first non-empty conventional name field — the Lua surface cannot render a doctype's `display_name` template). Both clipped to 80 chars.
-- **Routing:** `doc_ref` is the comment's qualified `target`, so the notification points at the host document; `kind = "comment_mention"`, `icon = "at-sign"`.
+- **Scan:** every `urn:facet:iam.Account.` URN in any `longtext` field of the stored document (link and bare forms), deduped. Account ids are the account's email, lowercased (named-id create), so the scan accepts the practical email charset (`@ . _ + -` beside the alphanumerics) and trims a trailing `.` or `-` — bare-form sentence punctuation no real id ends with. The scan is a heuristic; the enqueue-time account existence check is the validator, and an overrun fails there, contained. The author is skipped; system contexts never notify.
+- **Create** notifies every mention. **Update** notifies net-new ids only, on a real text change per field — a mention kept through an edit stays silent; a removed and re-added one notifies again (the diff is per field, so a field the patch did not touch contributes nothing).
+- **Title:** `<actor label> mentioned you[ on <host label>]` — the actor label from the caller's `iam.Account` (`name`, falling back to the stored `display_name`), the host label from the first non-empty conventional name field of the mutated document. Both clipped to 80 chars.
+- **Routing:** `doc_ref = nil`, so the notification points at the document being mutated; `kind = "comment_mention"`, `icon = "at-sign"`.
+- **Origin:** a notification records **whether an app wrote it**, not which surface the writer used. The `app_id` column names the `app.App` behind an app token or app-owned API key; `NULL` means Facet itself (a browser session, MCP, a personal API key, or an internal write). An app write also stages `data.origin` (`{app_id, app_name}`) for the frontend chip. The column is indexed, so `List.list(..., app_id: "<id>")` and `GET /Api/notifications?app=<id>` list one app's notifications.
+- **Read gate:** a mentioned account that cannot read the document gets nothing, so a mention never discloses it. On an update the row is live and the recipient's read gate runs before the enqueue. On a create the row is not visible yet, so the producer marks the pending entry and the queue drain runs the same gate once the row exists (`Mention.drain_gate`); a refusal drops the notification.
 
-Degradation is total, by design: every fetch and every send is `pcall`-wrapped, so a failed label lookup degrades the title (the suffix drops; a failed actor lookup yields "Someone mentioned you") and a failed send drops that one notification — neither can fail the comment. An unknown recipient account fails `Send.validate!` at enqueue, is contained the same way, and logs.
+Degradation is total, by design: every label lookup and every enqueue is guarded, so a failed label lookup degrades the title (the suffix drops; a failed actor lookup yields "Someone mentioned you") and a failed send drops that one notification — neither can fail the document write. An unknown recipient account fails the enqueue check, is contained the same way, and logs.
 
-Cross-domain note: the host-label lookup is a `document.get` across domains — subject to the domain-grant ceiling like any cross-domain read. A deployment without an active `iam → core` grant degrades every title to the no-suffix form.
-
-Specs: `spec/doctype/comment_mentions_spec.cr` (create/update/author-skip/degrade matrix).
+Specs: `spec/doctype/comment_mentions_spec.cr` (create/update/author-skip/degrade matrix on `core.Comment`) and `spec/document/mention_spec.cr` (the producer on an arbitrary doctype, plus the scan).
 
 ## Event emission
 
@@ -191,8 +192,8 @@ All under `/Api/notifications`, authenticated via the JWT `sub` claim. The SQL `
 
 | Method | Path | Handler | Notes |
 |---|---|---|---|
-| `GET` | `/Api/notifications` | `Notification::List.list` | `?unread=true&kind=...&page=1&per_page=20` |
-| `GET` | `/Api/notifications/unread_count` | `Notification::List.unread_count` | `{"count": N}` |
+| `GET` | `/Api/notifications` | `Notification::List.list` | `?unread=true&kind=...&app=<app id>&page=1&per_page=20` |
+| `GET` | `/Api/notifications/unread_count` | `Notification::List.unread_count` | `{"count": N}`; `?app=<app id>` narrows to one app |
 | `POST` | `/Api/notifications/:id/read` | `Notification::MarkRead.mark_read` | `{"id": ..., "read_at": ...}`; 404 on unknown/not-owned id |
 | `POST` | `/Api/notifications/read_all` | `Notification::MarkRead.mark_all_read` | `{"marked": N}` |
 | `POST` | `/Api/notifications/:id/actions/:key` | `Notification::InvokeAction.invoke_action` | Body is the optional argument object; 200 on success, 403 on RBAC denial, 409 when the notification already fired an action, 422 on unknown key, 404 on unknown/not-owned notification |
@@ -206,7 +207,8 @@ All under `/Api/notifications`, authenticated via the JWT `sub` claim. The SQL `
 - `spec/notifications/invoke_action_spec.cr` — dispatch envelope, RBAC denial, ownership, dismissal.
 - `spec/notifications/routes_spec.cr` — auth, CSRF, isolation, action route matrix.
 - `spec/document/lua_notification_helpers_spec.cr` — the Lua producer: hook contexts, `doc_ref` resolution (including `doc_ref = nil` from a create hook), send-time rejection, notify-then-fail, ambient-transaction drain, and dispatch target.
-- `spec/doctype/comment_mentions_spec.cr` — the seeded `comment_mention` producer: create notifies every mention, update notifies net-new ids only, the author is skipped, system contexts stay silent, and the pcall degrades (failed label lookup, failed send) without failing the comment.
+- `spec/doctype/comment_mentions_spec.cr` — the `comment_mention` producer on `core.Comment`: create notifies every mention, update notifies net-new ids only, the author is skipped, system contexts stay silent, and the degradation paths (unknown account, unreadable actor label) never fail the comment.
+- `spec/document/mention_spec.cr` — the producer is doctype-agnostic (a mention in any longtext field notifies) and the account-URN scan (link and bare forms, dedupe, trailing punctuation).
 
 ## Design decisions
 

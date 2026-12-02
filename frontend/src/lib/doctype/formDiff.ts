@@ -136,6 +136,65 @@ export function sameValue(a: unknown, b: unknown): boolean {
 }
 
 /**
+ * Whether an update should carry `coerced` over the persisted value for `key`.
+ *
+ * A `false` boolean over a key the content does not carry is not a change: the
+ * form seeds an unset boolean with `false` (a `bind:` target cannot hold
+ * `undefined`), and `false` is what the document reads as for an absent
+ * boolean. Counting it as a change marked every freshly opened edit form dirty.
+ */
+function changedAgainstPersisted(
+	key: string,
+	coerced: unknown,
+	persisted: Record<string, unknown>
+): boolean {
+	if (sameValue(coerced, persisted[key])) return false;
+	if (coerced === false && !(key in persisted)) return false;
+	return true;
+}
+
+/**
+ * Coerce one value the way {@link buildFormPatch} does, against its field.
+ *
+ * Callers that hold a stored document's content need it to read the same as
+ * the form bag: an untouched text field seeds `''`, and the patch builder
+ * coerces that to `null`, so a baseline carrying the raw `''` would compare
+ * unequal to the coerced bag forever. A key the definition does not declare
+ * (or a computed / read-only / replicated one) passes through untouched —
+ * the builder skips those, so the baseline keeps the stored value.
+ */
+export function coerceFormValue(value: unknown, field: FieldDef | undefined): unknown {
+	if (!field) return value;
+	if (field.type === 'data' || field.read_only || field.replicate) return value;
+	return coerceValue(value, field);
+}
+
+/**
+ * Coerce a whole values bag the way {@link buildFormPatch} compares it.
+ *
+ * The dirty diff runs the bag through `buildFormPatch`, so the baseline it
+ * compares against must read the same: every declared field coerced, computed /
+ * read-only / replicated fields dropped (the builder skips them), and unknown
+ * keys passed through untouched. This turns the form's initial bag — field
+ * defaults applied on create, the loaded content on edit — into the neutral
+ * baseline an untouched form diffs empty against (UIX-01).
+ */
+export function coerceBag(
+	values: Record<string, unknown>,
+	def: DoctypeDef
+): Record<string, unknown> {
+	const byKey = new Map<string, FieldDef>();
+	for (const f of def.fields) byKey.set(f.key, f);
+	const out: Record<string, unknown> = {};
+	for (const [key, raw] of Object.entries(values)) {
+		const field = byKey.get(key);
+		if (field && (field.type === 'data' || field.read_only || field.replicate)) continue;
+		out[key] = coerceFormValue(raw, field);
+	}
+	return out;
+}
+
+/**
  * Build the PATCH body from the edited values bag and the doctype definition.
  *
  * Only fields declared in the definition AND present in `values` are emitted,
@@ -169,7 +228,7 @@ export function buildFormPatch(
 			// Unknown to the schema — pass through (the backend will reject if
 			// it doesn't accept unknown fields, but we don't silently drop),
 			// unless it repeats the persisted value.
-			if (persisted && sameValue(raw, persisted[key])) continue;
+			if (persisted && !changedAgainstPersisted(key, raw, persisted)) continue;
 			out[key] = raw;
 			continue;
 		}
@@ -179,7 +238,7 @@ export function buildFormPatch(
 		// sending one back is rejected with a 422 too.
 		if (field.type === 'data' || field.read_only || field.replicate) continue;
 		const coerced = coerceValue(raw, field);
-		if (persisted && sameValue(coerced, persisted[key])) continue;
+		if (persisted && !changedAgainstPersisted(key, coerced, persisted)) continue;
 		out[key] = coerced;
 	}
 

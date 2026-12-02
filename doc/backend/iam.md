@@ -244,7 +244,7 @@ end
 result = Invite.send_invite(db, account_id, set_by: operator_id)
 case result
 in Invite::InviteSent         # => result.first_invite (true when no password slot existed)
-in Facet::ServiceError        # 422: missing account, service account
+in Facet::ServiceError        # 422: missing account, service account; 429: inside the cooldown
 end
 
 # Credential states — one entry per requested id
@@ -254,6 +254,8 @@ states = Invite.credential_states(db, account_ids)  # => Array(Invite::Credentia
 **Temporary password.** 16 characters over a 30-symbol alphabet (Crockford Base32 minus `0` and `1`), joined as 4 groups of 4 with dashes — matching `^[2-9A-HJKMNP-TV-Z]{4}(-[2-9A-HJKMNP-TV-Z]{4}){3}$`, safe to read aloud or type. `Random::Secure.rand(30)` draws each character uniformly. In one transaction the service stores the bcrypt hash on the `password` slot, sets `must_change_pw: true`, and clears the `reset` slot (the convergence rule — a password write kills any pending invite link). The event is `temp_password_generated`; the `details` field never carries the plaintext. The plaintext is shown exactly once by the route — never stored, emailed, or logged.
 
 **Invite link.** Mints a single-use token, stores it on the `reset` slot (`mode: token`, TTL `iam.change_password_expiration`), and emails `{scheme_base_url}/ResetPassword?token=…` through `InviteEmail`. A second invite overwrites the slot, so the previous email's link dies immediately. `suspended` and `disabled` are allowed — the operator may bring the account back through the invite; the invitee can accept the link and set a password, but the sign-in itself still needs `active` (`pre_auth_checks`). This is the deliberate asymmetry with the temporary password, which is refused for those statuses because the recipient could not use it. The event is `invite_sent`; no token material lands in `details`.
+
+**Invite cooldown.** A second invite inside `iam.invite_cooldown_seconds` (default `300`, `0` disables) is refused with `429` **before** the token rotates — so a lagging double-submit or a retry can never email twice, and the link the recipient already holds stays valid. The guard reads the `reset` slot's `set_at` (`Secrets.last_set_at`): a slot written less than the window ago blocks the send. The temporary-password path clears the slot, so a password reset then invite is allowed immediately (different intent, no email storm).
 
 **Credential states.** One SQL query LEFT JOINs `secrets` twice (once per slot) and returns one entry per requested id:
 
@@ -265,6 +267,7 @@ states = Invite.credential_states(db, account_ids)  # => Array(Invite::Credentia
 | `mfa_enabled` | The account document field |
 | `invite_pending` | A live `reset` slot exists (`mode: token`, not expired) |
 | `federated` | The account's `federated_identities` array is non-empty (see [`oidc.md`](oidc.md)) |
+| `resend_available_at` | RFC-3339 UTC moment the invite cooldown ends (`reset.set_at + iam.invite_cooldown_seconds`); `null` when no reset slot exists. The UI disables the resend button until this passes |
 
 Ids with no live account row are skipped; an empty id list returns an empty array.
 
@@ -503,7 +506,7 @@ JWT.generate_key_pem                                 # => String (P-256 PEM)
 - `typ` distinguishes token kinds: `ACCESS_TOKEN_TYP = "access"` (browser-session tokens issued by login/refresh) and `APP_TOKEN_TYP = "app"` (OAuth app tokens issued at `POST /OAuth/token`)
 - Access token TTL is configurable (default 900s / 15 min)
 
-**Signing key.** The `JWT_SIGNING_KEY` environment variable holds the ES256 signing PEM — a P-256 private key in PEM form. `TokenEmitter.signing_key` reads the variable at first use and memoizes the key for the process lifetime. When the variable is unset, each process generates its own key at first use and logs a one-time warning; this is a dev/test convenience. Production and multi-instance deployments must set `JWT_SIGNING_KEY`: a restart with a generated key invalidates all outstanding access tokens (clients get `401` until re-login), and instances cannot verify each other's tokens. Generate a key with `openssl ecparam -name prime256v1 -genkey -noout`.
+**Signing key.** The `JWT_SIGNING_KEY` environment variable holds the ES256 signing PEM — a P-256 private key in PEM form. `TokenEmitter.signing_key` reads the variable at first use and memoizes the key for the process lifetime. When the variable is unset, each process generates its own key at first use and logs a one-time warning; this is a dev/test convenience. Production and multi-instance deployments must set `JWT_SIGNING_KEY`: a restart with a generated key invalidates all outstanding access tokens (clients get `401` until re-login), and instances cannot verify each other's tokens. The Redis refresh sessions survive a restart; the `401` is on the access token whose signing key changed, not on the session. Generate a key with `openssl ecparam -name prime256v1 -genkey -noout`.
 
 **App tokens (`typ: "app"`).** The app-token payload carries an additional `app` claim (the `app.App` projection id) and a fresh opaque `sid` that is **not** a `RedisSession` session id — app sessions are independent from the browser session that authorized them. `AuthHandler` branches on `typ: "app"`: it reads `app`, reloads the `app.App` projection (gates on `status == "active"`), re-resolves the grant through `GrantResolver.role_usable?` + `resolve`, and constructs `RBAC::AuthContext.app_scoped`. The grant is never cached on the token — it is re-resolved on every request so a grant change applies without re-issuing the token. See [`doc/backend/oauth.md`](oauth.md) for the full flow.
 
@@ -606,7 +609,7 @@ All routes are under `/Api/iam`. State-changing requests require the `X-Requeste
 | `POST` | `/Api/iam/password-reset/request` | `PasswordReset.request` | Anti-enumeration reset-link request |
 | `POST` | `/Api/iam/password-reset/confirm` | `PasswordReset.confirm` | Validate reset token + set new password (first credential auto-logs in; no session under `always` enforcement — the sign-in holds at enrollment) |
 | `POST` | `/Api/iam/accounts/:id/temporary-password` | `Invite.generate_temporary_password` | Operator action — temporary password, plaintext returned once (RBAC: `provision_credentials`) |
-| `POST` | `/Api/iam/accounts/:id/invite` | `Invite.send_invite` | Operator action — email a single-use invite link (RBAC: `provision_credentials`) |
+| `POST` | `/Api/iam/accounts/:id/invite` | `Invite.send_invite` | Operator action — email a single-use invite link (RBAC: `provision_credentials`); `429` inside the invite cooldown |
 | `GET` | `/Api/iam/accounts/credential-states` | `Invite.credential_states` | Operator read — one state per `?id=` query parameter (repeatable; a value may also carry a comma-joined list, per the query list grammar); the batch read behind the account admin tables (RBAC: `provision_credentials`) |
 | `POST` | `/Api/iam/mfa/totp/setup` | `MFA.setup` | Generate provisional TOTP secret |
 | `POST` | `/Api/iam/mfa/totp/verify` | `MFA.verify` | Confirm TOTP + enable MFA; response carries the one-time backup codes |
@@ -652,7 +655,7 @@ body (see below).
 - **Password reset confirm** — POST body: `{"token": "...", "new_password": "...", "cookie": true?}`. Returns `200 {"ok": true}` on an existing credential, the login-shaped token/cookie response on a first credential (operator invite accepted), 401 if token is invalid/expired, 422 on a short password. Under MFA enforcement `always` with an un-enrolled account, a first credential returns `200 {"ok": true}` with no session — the invite is accepted, and the sign-in that follows holds at the enrollment step (B-141).
 - **Temporary password** — POST (no body). Gate chain mirrors `mfa/disable`: CSRF check, `AuthHandler`, `provision_credentials` on `iam.Account`, system bypass rejected. Returns `200 {"temporary_password": "K7M4-9XQ2-WBTD-H3PN"}` — the plaintext, revealed exactly once. 422 for a missing account, a service account, or a `suspended`/`disabled` account.
 - **Invite** — POST (no body). Same gate chain. Returns `200 {"ok": true, "first_invite": true?}` — `first_invite` is true when the account held no `password` slot before the call. 422 for a missing or service account.
-- **Credential states** — GET, repeatable `id` query parameter (`?id=<ulid>&id=<ulid>`). Same gate chain minus the CSRF check (a GET carries no state change). Returns `200 {"states": [{"id", "has_password", "must_change_pw", "mfa_enabled", "invite_pending", "federated"}, …]}`; ids with no live account are skipped.
+- **Credential states** — GET, repeatable `id` query parameter (`?id=<ulid>&id=<ulid>`). Same gate chain minus the CSRF check (a GET carries no state change). Returns `200 {"states": [{"id", "has_password", "must_change_pw", "mfa_enabled", "invite_pending", "federated", "resend_available_at"}, …]}`; ids with no live account are skipped.
 - **Enroll verify** — POST body: `{"enroll_token": "...", "code": "123456"}`. Public — no session exists yet; the one-shot enroll token is the authorization. CSRF-checked like every state-changing route. The request body has no `cookie` field — the response follows the cookie mode of the login that created the enroll token (the token stores it). Returns the same two shapes as the login response on success, plus `"backup_codes"` — the raw single-use codes minted by the enrollment, shown exactly once. The session-based enable (`POST /Api/iam/mfa/totp/verify`) returns `{"ok": true, "mfa_enabled": true, "backup_codes": [...]}` with the same one-time codes.
 - **Keys** — authenticated by `AuthHandler` (session JWT or `Authorization: Bearer fct_…`). Self-service only: the account id comes from the auth context, never from the URL. Create body: `{"name": "ci-pipeline", "role": "iam.Roles.admin", "expires_at": "2026-12-31T23:59:59Z"?}` — `expires_at` must be a future ISO-8601 datetime (normalized to UTC) and `name` is capped at 100 characters. Create returns `{"id", "key", "display_prefix", "expires_at"}` where `key` is the raw token, shown exactly once. List returns id, name, display_prefix, role_id, created_at, expires_at, last_used_at, revoked_at per key. Revoke is idempotent; a missing or foreign key is a non-disclosing 404. Lifecycle events `api_key_created` / `api_key_revoked` go to the LoginEvent audit log; there is no per-request event (per-mutation attribution lives in `mutations.api_key`).
 

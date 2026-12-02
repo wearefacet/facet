@@ -33,6 +33,17 @@ export interface DomainDoc {
 	context_sets?: Record<string, { from: string; select: string; where: Record<string, string> }>;
 }
 
+/**
+ * The word a user retypes to confirm a domain deletion: the domain's own
+ * `name` (the human-facing name the author chose), never the generated id.
+ * A draft's `name` may be absent (an empty draft) — the label, then the
+ * id, keeps the gate armed rather than blank. System domains are not
+ * deletable, so the caller hides the gate for them before this matters.
+ */
+export function domainConfirmWord(doc: DomainDoc | undefined, domainId: string): string {
+	return doc?.name?.trim() || doc?.label?.trim() || domainId;
+}
+
 /** Content of a `core.DomainEditor` document — one (account, domain) grant
  *  of domain-definition editing rights. The rows are separate admin-managed
  *  documents, not part of the `core.Domain` content. */

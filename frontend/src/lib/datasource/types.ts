@@ -22,6 +22,17 @@ export interface DocumentMeta {
 	created_at: string;
 	updated_at: string;
 	/**
+	 * Actor id of the account that created the document, mirrored from
+	 * `mutations.actioner_id` by the backend. `null` means system — a seed,
+	 * a machine principal (`system:rollback`, …), or a row with no surviving
+	 * history. Resolve a non-null id to the account label; keep the raw id
+	 * otherwise (the audit log's actor rule).
+	 */
+	created_by?: string | null;
+	/** Actor id of the account that wrote the document last. Same `null`
+	 *  meaning as {@link created_by}. */
+	last_updated_by?: string | null;
+	/**
 	 * Parent document id (`meta->>'parent_id'`) for child doctypes — e.g. a
 	 * `core.CollectionView` projection whose parent is its `core.DocType`
 	 * projection (the qualified doctype name, e.g. `"crm.Opportunity"`).

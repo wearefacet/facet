@@ -4,6 +4,7 @@
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
 	import { Search, Bell, Sparkles } from '@lucide/svelte';
+	import { modKeyLabel } from '$lib/shortcuts.svelte';
 
 	export interface Crumb {
 		/** Display label. */
@@ -18,7 +19,7 @@
 	let {
 		crumbs = [],
 		searchPlaceholder = m.nav_search_placeholder(),
-		searchKbds = '⌘K',
+		searchKbds = undefined as string | undefined,
 		showSearch = true,
 		onsearch = () => {},
 		assistantLabel = m.assistant_title(),
@@ -28,11 +29,13 @@
 		showNotifications = true,
 		notificationsCount = 0,
 		onnotifications = () => {},
+		notificationsButtonId = undefined as string | undefined,
 		children
 	}: {
 		crumbs?: Crumb[];
 		searchPlaceholder?: string;
-		/** Key hint shown in the search trigger. */
+		/** Key hint shown in the search trigger. Defaults to the platform mod key
+		 * (`⌘K` on macOS, `Ctrl K` elsewhere) — UIX-03. */
 		searchKbds?: string;
 		/** Whether the search trigger renders at all. The trigger must not
 		 * render without a working `onsearch` — a shell with no search target
@@ -58,11 +61,17 @@
 		notificationsCount?: number;
 		/** Called when the notifications button is clicked. */
 		onnotifications?: () => void;
+		/** DOM id on the bell button, so a host (the notification panel) can
+		 * identify its own trigger and leave a click on it to the toggle. */
+		notificationsButtonId?: string;
 		/** Extra content rendered in the right-side cluster, after the bell. */
 		children?: import('svelte').Snippet;
 	} = $props();
 
 	const hasNotifications = $derived(notificationsCount > 0);
+	// Platform mod-key hint — `⌘K` on macOS, `Ctrl K` elsewhere (UIX-03). The
+	// explicit prop wins; otherwise resolve from the platform once.
+	const searchKbdsLabel = $derived(searchKbds ?? `${modKeyLabel()}K`);
 </script>
 
 <header class="top">
@@ -85,7 +94,7 @@
 			<button class="search" onclick={onsearch} type="button">
 				<Search size={15} stroke-width={2} />
 				<span class="search-text">{searchPlaceholder}</span>
-				<kbd>{searchKbds}</kbd>
+				<kbd>{searchKbdsLabel}</kbd>
 			</button>
 		{/if}
 
@@ -110,6 +119,7 @@
 				class:with-badge={hasNotifications}
 				onclick={onnotifications}
 				type="button"
+				id={notificationsButtonId}
 				title={m.nav_notifications()}
 				aria-label={m.nav_notifications()}
 			>

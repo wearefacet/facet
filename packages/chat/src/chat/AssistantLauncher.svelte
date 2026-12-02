@@ -3,7 +3,7 @@
 
 <script lang="ts">
 	import * as m from '../messages.js';
-	import Bot from '@lucide/svelte/icons/bot';
+	import Icon from './Icon.svelte';
 
 	/**
 	 * Floating launcher — the round button the floating mount shows in the
@@ -28,7 +28,7 @@
 	title={label}
 	onclick={() => onopen?.()}
 >
-	<Bot size={24} stroke-width={1.8} />
+	<Icon name="bot" size={24} strokeWidth={1.8} />
 </button>
 
 <style>

@@ -4,10 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
 	PortableDomainError,
-	domainDownloadUrl,
-	enqueueDomainExport,
 	enqueueDomainImport,
-	exportResultOf,
 	fetchJobStatus,
 	importReportOf,
 	isBundleFile,
@@ -31,34 +28,6 @@ function makeFetch(handler: (url: string, init?: RequestInit) => Response | Prom
 function bundleFile(name = 'crm.facet-domain.zip'): File {
 	return new File(['PK\x03\x04 bundle'], name, { type: 'application/zip' });
 }
-
-describe('enqueueDomainExport', () => {
-	it('POSTs to the domain export route with the CSRF header and parses the 202 body', async () => {
-		const fetchImpl = makeFetch((url, init) => {
-			expect(url).toBe('/Api/core/Domain/crm/export');
-			expect(init?.method).toBe('POST');
-			expect((init?.headers as Record<string, string>)['X-Requested-With']).toBe('XMLHttpRequest');
-			return jsonResponse({ job_id: 'j1', status_url: '/Api/core/Domain/import_export/j1' }, 202);
-		});
-
-		const result = await enqueueDomainExport(fetchImpl, 'crm');
-		expect(result.jobId).toBe('j1');
-		expect(result.statusUrl).toBe('/Api/core/Domain/import_export/j1');
-	});
-
-	it('carries the backend rejection on a draft domain (422)', async () => {
-		const fetchImpl = makeFetch(() =>
-			jsonResponse(
-				{ error: "Domain 'crm' is a draft — scratch data is not portable. Publish it first." },
-				422
-			)
-		);
-		await expect(enqueueDomainExport(fetchImpl, 'crm')).rejects.toMatchObject({
-			status: 422,
-			message: "Domain 'crm' is a draft — scratch data is not portable. Publish it first."
-		});
-	});
-});
 
 describe('enqueueDomainImport', () => {
 	it('POSTs the bundle with the into and merge query and parses the target', async () => {
@@ -152,7 +121,8 @@ describe('pollJob', () => {
 						id: 'j1',
 						status: 'failed',
 						error: 'Version 3 is lower than the live version 5',
-						result: { expected: true }
+						result: null,
+						details: [{ field: 'name', message: 'must be a string', code: 'invalid_type' }]
 					});
 		});
 
@@ -166,6 +136,9 @@ describe('pollJob', () => {
 			expect(outcome.status.status).toBe('failed');
 			expect(outcome.status.error).toBe('Version 3 is lower than the live version 5');
 			expect(importReportOf(outcome.status.result)).toBeNull();
+			expect(outcome.status.details).toEqual([
+				{ field: 'name', message: 'must be a string', code: 'invalid_type' }
+			]);
 		}
 	});
 });
@@ -183,18 +156,6 @@ describe('fetchJobStatus', () => {
 });
 
 describe('helpers', () => {
-	it('builds the download URL', () => {
-		expect(domainDownloadUrl('j1')).toBe('/Api/core/Domain/import_export/j1/download');
-	});
-
-	it('normalises the export result only for the domain shape', () => {
-		expect(exportResultOf({ doctype_count: 4, artifact_id: 'a1', format: 'zip' })).toMatchObject({
-			doctype_count: 4
-		});
-		expect(exportResultOf({ row_count: 2 })).toBeNull();
-		expect(exportResultOf(null)).toBeNull();
-	});
-
 	it('normalises the import report only for the domain shape', () => {
 		expect(
 			importReportOf({ domain: 'ops', doctypes_created: 5, doctypes_updated: 0 })

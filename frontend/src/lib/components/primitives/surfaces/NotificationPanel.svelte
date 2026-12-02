@@ -39,6 +39,9 @@
 		/** Set once any action has fired — every action on the item is dead. */
 		actioned_at: string | null;
 		created_at: string;
+		/** The `app.App` that produced the notification; `null` means Facet
+		 *  itself (a browser session, MCP, or a personal API key). */
+		app_id?: string | null;
 	}
 
 	type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost';
@@ -88,6 +91,20 @@
 	// catalog when the name resolves, with a Bell fallback when it does not.
 	const resolveIcon = (name?: string | null) =>
 		name && DOCTYPE_ICON_CATALOG.has(name) ? resolveDoctypeIcon(name) : Bell;
+
+	// The app that produced a notification, staged by the producer under
+	// `data.origin` (`{app_id, app_name}`). `null` means Facet itself, and
+	// those rows show no chip. The authoritative field is the row's
+	// `app_id`; this label only decorates it.
+	const originApp = (item: NotificationItem): string | null => {
+		if (!item.app_id) return null;
+		const origin = item.data?.['origin'];
+		if (origin && typeof origin === 'object') {
+			const name = (origin as { app_name?: unknown }).app_name;
+			if (typeof name === 'string' && name.length > 0) return name;
+		}
+		return item.app_id;
+	};
 </script>
 
 <section class="notif-panel" aria-label={m.nav_notifications()}>
@@ -118,6 +135,7 @@
 			{#each notifications as item (item.id)}
 				{@const Icon = resolveIcon(item.icon)}
 				{@const downloadHref = notificationDownloadUrl(item)}
+				{@const origin = originApp(item)}
 				<li
 					class="notif-item"
 					class:unread={item.read_at === null}
@@ -139,6 +157,11 @@
 							<span class="notif-item-title">{item.title}</span>
 							{#if item.body}
 								<span class="notif-item-body">{item.body}</span>
+							{/if}
+							{#if origin}
+								<span class="notif-origin" title={m.nav_notification_origin({ app: origin })}>
+									{origin}
+								</span>
 							{/if}
 						</span>
 						<span class="notif-time">
@@ -339,6 +362,21 @@
 		flex-shrink: 0;
 		margin-top: 2px;
 		display: inline-flex;
+	}
+
+	/* ── Origin chip ─────────────────────────────────────────────────────── */
+	/* The writing surface — Facet itself, an app, or an agent over MCP. */
+	.notif-origin {
+		display: inline-flex;
+		align-self: flex-start;
+		margin-top: 1px;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		line-height: 1;
+		padding: 2px 6px;
+		border-radius: var(--r-pill);
+		background: var(--sunken);
+		color: var(--text-3);
 	}
 
 	/* ── Actions ────────────────────────────────────────────────────────── */

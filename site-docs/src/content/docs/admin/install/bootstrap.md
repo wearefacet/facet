@@ -109,7 +109,7 @@ facet auth:mode hybrid
 | `facet artifacts:prune [--hard]` | Soft-delete ownerless artifacts. `--hard` removes rows and bytes. |
 | `facet artifacts:reconcile [--dry-run]` | Delete store objects with no artifact row, older than an hour. |
 | `facet artifacts:revoke <artifact-id>` | Invalidate every signed URL for one artifact. |
-| `facet doctype:reproject <doctype>` | Re-project every live document of a doctype. |
+| `facet doctype:reproject <doctype>` | Re-project every live document of a doctype. Add `--dry-run` to count them first. |
 | `facet doctype:migrate-retry <doctype>` | Clear a migration error and re-run the lazy migration. |
 | `facet cron:list` | Print the cron task table: id, schedule key, expression, next run (UTC). |
 

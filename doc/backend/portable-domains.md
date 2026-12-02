@@ -111,7 +111,7 @@ The same bundle moves over the wire through background jobs. Source files: [`src
 | --- | --- | --- |
 | `POST` | `/Api/core/Domain/:id/export` | Query: `wait=true`. Enqueues a `domain_export` job. |
 | `POST` | `/Api/core/Domain/import` | Body: the bundle (zip or tarball). Query: `into=<name>`, `merge=true`, `wait=true`. Enqueues a `domain_import` job. |
-| `GET` | `/Api/core/Domain/import_export/:job_id` | Job status: `{"id", "status", "error", "result"}`. |
+| `GET` | `/Api/core/Domain/import_export/:job_id` | Job status: `{"id", "status", "error", "result", "details"}`. |
 | `GET` | `/Api/core/Domain/import_export/:job_id/download` | Streams the export zip (succeeded exports only — an import has no result file). |
 
 All routes authenticate through the normal JWT middleware. The POSTs require the `X-Requested-With` header (the CSRF rule, with the IAM API-key-bearer bypass). The status and download routes are **requester-scoped**: the job payload carries the requesting `account_id`, and the route answers only when it matches the caller. An unknown job, a foreign account, and a pruned artifact all answer `404`, never `403`, so job ids do not leak.
@@ -141,7 +141,7 @@ The bundle parses synchronously before any job row exists: a body over `artifact
 
 ### `domain_import` job
 
-`Portable::ImportJob < Jobs::Handler`, kind `domain_import`, `max_attempts: 1`, the same lease horizon. The payload carries `{bundle_artifact_id, source_domain, into, merge, account_id, role_id?, app_id?, api_key_id?}`. Each run: the stored bytes spool to a temp file, `Archive.read` parses the container (zip or tarball, by magic bytes), the documents-section guard and the write gate re-run, and `Portable::Import.call` applies the whole bundle in its one outer transaction. The success result is the import counters (`{domain, created, doctypes_created, …, documents_created}` — always `0` documents). Expected failures (unreadable bundle, documents section, denied gate, authoring-gate rejection, version-gate rejection, `409` conflict) return a `Failed` result carrying an `expected` marker — the wait mode maps it to `422`; a crash-class failure (vanished artifact, database error) answers `500`.
+`Portable::ImportJob < Jobs::Handler`, kind `domain_import`, `max_attempts: 1`, the same lease horizon. The payload carries `{bundle_artifact_id, source_domain, into, merge, account_id, role_id?, app_id?, api_key_id?}`. Each run: the stored bytes spool to a temp file, `Archive.read` parses the container (zip or tarball, by magic bytes), the documents-section guard and the write gate re-run, and `Portable::Import.call` applies the whole bundle in its one outer transaction. The success result is the import counters (`{domain, created, doctypes_created, …, documents_created}` — always `0` documents). Expected failures (unreadable bundle, documents section, denied gate, authoring-gate rejection, version-gate rejection, `409` conflict) return a `Failed` result. When the refusal carries structured `ValidationError`s (a schema, authoring, or version gate), the status route surfaces them in a top-level `details` array — one entry per broken field (`{field?, message, code?}`) — beside `error`; the same list rides the `domain_import_failed` event and the notification. The internal `expected` marker stays inside the job row: the status route drops it, so the caller-facing `result` is null on a failure. The wait mode maps an expected failure to `422`; a crash-class failure (vanished artifact, database error) answers `500`.
 
 ### Completion events and notification
 
@@ -290,7 +290,7 @@ For each doctype in the bundle, the target's live DocumentViews are compared by 
 
 ### Collection-view reconciliation (merge branch)
 
-General `core.CollectionView` rows are matched by `content.name`. Bundled views not on the target are created; existing views with differing content are updated. **Target-only general views are never deleted** — general views are live-authored (mirrors the publish action: CollectionView rows are out of scope for the domain definition) and may carry user customisations the bundle does not know about. The operator must delete unwanted views explicitly.
+General `core.CollectionView` rows are matched by `content.name`. Bundled views not on the target are created; existing views with differing content are updated. **Target-only general views are never deleted** — general views are live-authored (they may carry user customisations the bundle does not know about). The operator must delete unwanted views explicitly. Overwrite publish never adds or deletes a general view either, but it prunes each one to the new doctype shape (a dropped field's column goes — see [`draft-domains.md`](draft-domains.md) → DocumentView reconciliation).
 
 ### Side effects
 

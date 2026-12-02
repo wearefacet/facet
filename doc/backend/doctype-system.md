@@ -256,7 +256,7 @@ Filter/comparison operators. Each maps to a URL suffix.
 | `Gt` / `Gte` | `__gt` / `__gte` | greater-than (or equal), numeric / datetime / text |
 | `Lt` / `Lte` | `__lt` / `__lte` | less-than (or equal), numeric / datetime / text |
 | `Between` | `__between` | inclusive range `[start, end]` (numeric / datetime) — scalar form, opposite of range semantics |
-| `In` | `__in` | set membership — the value is a JSON array, and the field matches any entry (stored-key text match on enum and other scalar fields; typed `ANY` match on `integer` / `duration`). At most `Util::FilterSet::MAX_IN_VALUES` (100) entries; an empty or over-cap array degrades to a `FALSE` clause on the REST path. |
+| `In` | `__in` | set membership — the value is a JSON array, and the field matches any entry (stored-key text match on enum, reference, and other scalar fields; typed `ANY` match on `integer` / `duration`). A reference `__in` binds each id in both its bare and its qualified form, so the bare ids a picker returns match the stored qualified token. At most `Util::FilterSet::MAX_IN_VALUES` (100) entries; an empty or over-cap array degrades to a `FALSE` clause on the REST path. |
 | `Contains` | `__contains` | range `@>` — period/dateperiod field contains a point or sub-range; array containment on `array` fields. Only valid on range / membership-capable fields. |
 | `Overlaps` | `__overlaps` | range `&&` — period/dateperiod field intersects another range. Only valid on `period` / `dateperiod` fields. |
 | `Within` | `__within` | range `<@` — period/dateperiod field is contained by another range. Only valid on `period` / `dateperiod` fields. |
@@ -286,6 +286,12 @@ are never authored.
 `Doctype::Validation` rejects incompatible capability/field-type pairs at
 doctype authoring time. The `operators:` input key is not accepted — the
 authoring surface is `filters:` only.
+
+`in` and `ne` are derived on top of `eq` for the type families that ride
+the same btree: `in` on `enum` and `reference`, `ne` on `boolean` and
+`reference`. On every other field type `in` and `ne` are served through the
+type's own family (`comparison` fans out to `ne`; `in` rides the same btree
+as `eq`).
 
 `filters` is opt-in. `FieldDefinition.from_json` reads the key only when the
 definition body carries it — a field without `filters` declares no capability.
@@ -730,7 +736,9 @@ Structural and schema-aware validator for `core.DocumentView` template trees. Th
 | `:error` | The template is not valid: the node cannot render or the form cannot save. Missing required property (`field` on an `input` / `input-*` node, `children` on a container, `layout`, `value`, …), wrong property shape (children not an array, empty string), malformed `tabs` entry or `input-select` option, unusable `relation.source` (unknown `kind`, missing `rel`/`field`), an **unknown node type** (nothing in the renderer registry matches it), and a **duplicate relation column key** (the renderer keeps the first occurrence, so the repeat never renders). With a definition in hand, an `input` / `input-*` node whose binding cannot resolve: a **dotted field path** (the form binds flat keys — a dotted binding saves a stray top-level key the backend rejects), an **unknown field**, or a **scalar input bound to a container/computed field** (`array`, `object`, `dictionary`, `data` — the payload can never validate). For the auto `input` node this is the same hard rule: it never binds a container, with no fallback. And, resolved against the doctype graph: a `relation.source.rel` that names no `children` entry on the owning doctype or on a doctype declaring `member_of` back at it. |
 | `:warning` | The node renders but degrades: empty `options` array, unknown `relation.view` value. With a definition in hand: any `input` / `input-*` node bound to a **`read_only` field** (the value can never be saved — the patch builder strips it and the backend rejects it), an input bound to a field type outside the node's affinity set (e.g. `input-toggle` on an `enum` field — the suggestion names the control the auto `input` node would have rendered), `input-list` on a non-array field or on an array whose items are not string-like, and `object` / `array` / `dict` / `if` wrappers whose `field` does not resolve (or has the wrong shape) at the current scope. Also: a `link` / `email` `href` or `image` `src` that interpolates a **`file`-typed field** — a file field stores a bare artifact id, not a URL, so the rendered link or image can never resolve; files display through a plain `field` row and pictures through an `image-artifact` node. And: a display node whose `$field` interpolation names no field at the current scope (`markdown.field`, the `value` of `field` / `label` / `capsule` / `title`, a `header` title / subtitle, a `link` / `email` label, an `image-artifact` alt — the node renders empty); a `filter` relation whose `doctype` is not registered; a relation column key absent on the row doctype (the cell renders empty; a dotted key is left to the renderer, which resolves its leaf through a reference field). |
 
-Each issue carries a dot-separated `path` into the tree (`template.children.2.field`), following the `ValidationError` field-path convention. Property requirements mirror the component registry in `DocumentViewTemplate.svelte` and the `TemplateNode` union in `frontend/src/lib/template-types.ts`. The node vocabulary is closed: a type absent from the registry is an error. The view `kind` (`view`, `form`, `inline`, `card`, `quickView`, or a custom name such as `customView`) is not part of the vocabulary check — the template inside it must be valid, the name is free.
+An `input-list` bound to an array whose `items` are `reference` is an `:error`, not a warning: `StringListEditor` produces strings, so it would store bare tokens and lose the label the read side hydrates. The message names the repair — an `input` node, which dispatches a `reference` field to `input-reference` and renders the `ReferenceListEditor` chip list for a `collection: true` field. A scalar `input-*` node bound to a container (`array`, `object`, `dictionary`, `data`) stays an `:error`; the `object` and `dictionary` hints point at the fallback form's `StructuredInput` (see [`doc/frontend/document-view.md`](../frontend/document-view.md) → Editing reference arrays and structured values).
+
+Each issue carries a dot-separated `path` into the tree (`template.children.2.field`), following the `ValidationError` field-path convention. Property requirements mirror the component registry in `DocumentViewTemplate.svelte` and the `TemplateNode` union in `frontend/src/lib/template-types.ts`. The node vocabulary is closed: a type absent from the registry is an error. The view `kind` is a closed vocabulary too — `view`, `form`, `inline`, `card`, `quickView` — enforced by the `core.DocumentView.kind` enum, so a custom kind is a `422`; the template inside the kind must be valid.
 
 The definition-aware pass tracks the **resolution scope** while walking: the root scope is the doctype's fields, an `object` node shifts the scope to the bound field's declared `properties`, an `array` node to the item schema's `properties` (a scalar item reads as the synthetic `value`), a `dict` node to the synthetic `key` / `value` pair the frontend renders. Inside a free-form object or dictionary the scope is unknown and bindings stay unchecked. Dotted wrapper targets resolve through declared properties; dotted input bindings are always an error (nesting belongs on the wrapper, not the binding).
 
@@ -761,7 +769,7 @@ Validates a JSON document against a `DoctypeDefinition`:
 
 ## Doctype::Reproject (`src/doctype/reproject.cr`, `src/doctype/reproject_cli.cr`)
 
-Back-fills the derived columns (`search`, `links`, `display_name`) on every live document of a doctype. Exists because changing a doctype's `search:` / `links:` / `display_name:` definition does **not** re-project documents that were written before the change — their `projections.search` / `links` / `display_name` columns keep the stale values until the next mutation lands on each of them.
+Back-fills the derived columns (`search`, `links`, `display_name`) on every live document of a doctype. Exists because changing a doctype's `search:` / `links:` / `display_name:` definition does **not** re-project documents that were written before the change — their `projections.search` / `links` / `display_name` columns keep the stale values until the next mutation lands on each of them. Publishing a doctype definition with such a change answers `200` and **does not** reproject the existing rows: the operator must run the reproject (`facet doctype:reproject <doctype>` or `POST /Api/core/DocType/:id/reproject`) to converge the corpus to the new template.
 
 ### Primitive
 
@@ -788,10 +796,12 @@ Key properties:
 ### CLI
 
 ```
-facet doctype:reproject <qualified_doctype> [--workers N] [--batch-size N] [--channel-cap N] [--limit N]
+facet doctype:reproject <qualified_doctype> [--workers N] [--batch-size N] [--channel-cap N] [--limit N] [--dry-run]
 ```
 
 The CLI sizes the singleton pool to `workers + 1` connections (crystal-db defaults to the CPU count, which is usually too small) via `initial_pool_size` / `max_pool_size` query params on `DATABASE_URL`. After the run, the summary reports `processed`, `superseded`, `skipped` (migration_error), and `failed` (with ids).
+
+`--dry-run` runs `Reproject.count` instead: it resolves the doctype (400 for a malformed name, 404 for an unknown doctype) and prints the live-document count, then stops. It writes nothing — no snapshot mutation, no projection row, no audit row — so an operator can size a run before accepting one mutation per document. `--limit` also caps the reported count.
 
 ### HTTP + background job
 
@@ -829,7 +839,8 @@ HTTP surface of `/Configure/platform/maintenance` — the admin maintenance page
 | --- | --- |
 | `POST /Api/core/DocType/:id/reproject` | Enqueues a `doctype_reproject` job. Answers `202 {job_id, status_url}`. |
 | `POST /Api/core/DocType/:id/migrate_ahead` | Enqueues a `doctype_migrate_ahead` job. Same contract. |
-| `GET /Api/core/DocType/:id/maintenance_status` | `{doctype_id, current_version, ahead_count, blocked_count}` — the numbers the page shows before the operator pulls a trigger. |
+| `POST /Api/core/DocType/:id/backfill` | Enqueues a `replication_backfill` job — re-pulls every replica field of every document from its source (repair for a lost replication event). Same contract; answers `422` when the doctype declares no replicate field. |
+| `GET /Api/core/DocType/:id/maintenance_status` | `{doctype_id, current_version, ahead_count, blocked_count, replicated_fields}` — the numbers the page shows before the operator pulls a trigger. `replicated_fields` is `0` when the doctype has no `replicate` field. |
 | `GET /Api/core/DocType/:id/maintenance_jobs?page=&items=` | The doctype's maintenance job rows from `background_jobs`, newest first. `meta.more` is page-relative (fetch one extra row); there is no exact total. Doctype-scoped on purpose: every operator with the gate sees every run of that doctype. |
 
 `:id` is the qualified doctype id (`crm.Company`) — the same form the doctype update and check routes serve.

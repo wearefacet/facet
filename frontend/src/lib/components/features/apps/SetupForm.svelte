@@ -13,8 +13,12 @@
 	import {
 		toSlug,
 		validateOrigin,
-		validateRedirectUri,
-		redirectOriginAllowed
+		validateRedirectDomain,
+		redirectOriginAllowed,
+		redirectDomainsOf,
+		redirectPathOf,
+		composeRedirectUris,
+		DEFAULT_REDIRECT_PATH
 	} from '$lib/app/appValidation';
 
 	/**
@@ -77,7 +81,8 @@
 		ownerId: string;
 		clientType: 'public' | 'confidential';
 		allowedOrigins: string[];
-		redirectUris: string[];
+		redirectDomains: string[];
+		redirectPath: string;
 	};
 
 	let values = $state<SetupValues>({
@@ -88,7 +93,8 @@
 		ownerId: '',
 		clientType: 'public',
 		allowedOrigins: [],
-		redirectUris: []
+		redirectDomains: [],
+		redirectPath: DEFAULT_REDIRECT_PATH
 	});
 
 	// Seed from the loaded draft (initial load and after invalidateAll on
@@ -108,7 +114,8 @@
 			values.allowedOrigins = Array.isArray(appData.allowed_origins)
 				? [...appData.allowed_origins]
 				: [];
-			values.redirectUris = Array.isArray(appData.redirect_uris) ? [...appData.redirect_uris] : [];
+			values.redirectDomains = redirectDomainsOf(appData.redirect_uris);
+			values.redirectPath = redirectPathOf(appData.redirect_uris);
 		} else if (preset) {
 			values.clientType = preset.clientType;
 		}
@@ -219,7 +226,7 @@
 			owner_id: values.ownerId || undefined,
 			client_type: values.clientType,
 			allowed_origins: values.allowedOrigins,
-			redirect_uris: values.redirectUris
+			redirect_uris: composeRedirectUris(values.redirectDomains, values.redirectPath)
 		};
 		if (!app) payload.slug = values.slug;
 		await onContinue(payload);
@@ -328,21 +335,39 @@
 
 	<div class="field">
 		<StringListEditor
-			bind:values={values.redirectUris}
-			label={m.configure_apps_redirect_uris_label()}
-			placeholder="https://app.example.com/oauth/callback"
-			validator={validateRedirectUri}
+			bind:values={values.redirectDomains}
+			label={m.configure_apps_redirect_domains_label()}
+			placeholder="https://app.example.com"
+			validator={validateRedirectDomain}
 			helper={m.configure_apps_redirect_wizard_helper()}
+			mono
 		/>
-		<!-- Origin check per URI: the ok line shows when the URI's origin
-					 sits in allowed_origins. -->
-		{#each values.redirectUris as uri (uri)}
-			{#if redirectOriginAllowed(uri, values.allowedOrigins)}
+		<!-- Origin check per domain: the ok line shows when the domain
+				 sits in allowed_origins. -->
+		{#each values.redirectDomains as domain (domain)}
+			{#if redirectOriginAllowed(domain, values.allowedOrigins)}
 				<div class="redirect-ok">{m.configure_apps_redirect_ok()}</div>
 			{:else}
 				<div class="redirect-warn">{m.configure_apps_redirect_warn()}</div>
 			{/if}
 		{/each}
+	</div>
+
+	<div class="field">
+		<label class="field-label" for="app-redirect-path">
+			{m.configure_apps_redirect_path_label()}
+		</label>
+		<input
+			id="app-redirect-path"
+			type="text"
+			class="field-input field-mono"
+			placeholder={DEFAULT_REDIRECT_PATH}
+			bind:value={values.redirectPath}
+			aria-describedby="redirect-path-helper"
+		/>
+		<span id="redirect-path-helper" class="field-helper"
+			>{m.configure_apps_redirect_path_wizard_helper()}</span
+		>
 	</div>
 </section>
 
@@ -399,6 +424,10 @@
 		min-height: 60px;
 		resize: vertical;
 		font-family: var(--font-sans);
+	}
+
+	.field-mono {
+		font-family: var(--font-mono);
 	}
 
 	.field-row {

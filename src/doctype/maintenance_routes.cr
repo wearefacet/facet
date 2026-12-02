@@ -9,6 +9,7 @@ require "../http/helpers"
 require "../jobs/manager"
 require "../rbac"
 require "../rbac/write_enforcer"
+require "../replication/backfill_job"
 require "../util/script_helpers"
 require "./ahead_migration_job"
 require "./reproject_job"
@@ -20,6 +21,7 @@ module Facet
     #
     # `POST /Api/core/DocType/:id/reproject`           enqueue `doctype_reproject`
     # `POST /Api/core/DocType/:id/migrate_ahead`       enqueue `doctype_migrate_ahead`
+    # `POST /Api/core/DocType/:id/backfill`            enqueue `replication_backfill`
     # `GET  /Api/core/DocType/:id/maintenance_status`  ahead / blocked counts
     # `GET  /Api/core/DocType/:id/maintenance_jobs`    the doctype's job rows
     #
@@ -37,9 +39,13 @@ module Facet
     # acts as the system — the job does not re-run the gate; the
     # requester's identity rides the payload for the jobs-table display
     # only.
+    #
+    # The backfill route repairs replica fields whose source event was lost.
+    # It refuses a doctype with no replicate field (`422`) — a no-op job is
+    # never queued.
     module MaintenanceRoutes
       # The job kinds this surface owns, for the jobs-list filter.
-      JOB_KINDS = [ReprojectJob::KIND, AheadMigrationJob::KIND]
+      JOB_KINDS = [ReprojectJob::KIND, AheadMigrationJob::KIND, Replication::BackfillJob::KIND]
 
       def self.register : Nil
         post "/Api/core/DocType/:id/reproject" do |env|
@@ -48,6 +54,10 @@ module Facet
 
         post "/Api/core/DocType/:id/migrate_ahead" do |env|
           handle_enqueue(env, AheadMigrationJob::KIND)
+        end
+
+        post "/Api/core/DocType/:id/backfill" do |env|
+          handle_enqueue(env, Replication::BackfillJob::KIND)
         end
 
         get "/Api/core/DocType/:id/maintenance_status" do |env|
@@ -79,6 +89,7 @@ module Facet
         checked = Database.with_db(:read_only) do |db|
           gate = enqueue_gate(db, qualified, auth)
           next gate if gate.is_a?(Facet::ServiceError)
+          next no_replicate_fields(qualified) if kind == Replication::BackfillJob::KIND && !replicated_fields?(db, qualified)
           job_enqueued?(db, kind, domain, doc_type)
         end
         case checked
@@ -98,7 +109,26 @@ module Facet
       # The human label the 409 dedupe message names. The raw kind is an
       # internal token; the banner on the maintenance page shows this text.
       private def self.job_label(kind : String) : String
-        kind == AheadMigrationJob::KIND ? "An ahead-migration job" : "A re-project job"
+        case kind
+        when AheadMigrationJob::KIND
+          "An ahead-migration job"
+        when Replication::BackfillJob::KIND
+          "A backfill job"
+        else
+          "A re-project job"
+        end
+      end
+
+      # A backfill on a doctype with no replicate field would copy nothing.
+      # Refuse it here so the queue never holds a no-op row; the panel also
+      # disarms the button from `maintenance_status`.
+      private def self.no_replicate_fields(qualified : String) : Facet::ServiceError
+        Facet::ServiceError.new(422, "Doctype '#{qualified}' declares no replicated field — nothing to backfill")
+      end
+
+      # True when the doctype declares at least one `replicate` field.
+      private def self.replicated_fields?(db : DB::Connection, qualified : String) : Bool
+        DefinitionStore.fetch(db, qualified).try(&.replicated_field_names.empty?) == false
       end
 
       # The enqueue-time gate: the definition must resolve (`404`) and the
@@ -180,8 +210,9 @@ module Facet
 
       # `GET .../maintenance_status` — the numbers the maintenance page
       # shows before the operator pulls a trigger: rows below the current
-      # definition version, rows carrying the `migration_error` marker,
-      # and the version itself.
+      # definition version, rows carrying the `migration_error` marker, the
+      # version itself, and how many `replicate` fields the doctype declares
+      # (the panel disarms the backfill action at zero).
       private def self.handle_status(env)
         auth = HTTP::Helpers.auth_context(env)
         qualified = env.params.url["id"]
@@ -197,19 +228,25 @@ module Facet
           elsif !RBAC::WriteEnforcer.authorize_update(db, "core", "DocType", qualified, auth)
             next Facet::ServiceError.new(403, "Forbidden")
           end
-          StatusCounts.new(ahead_count(db, domain, doc_type, defn.schema_version), blocked_count(db, domain, doc_type), defn.schema_version)
+          StatusCounts.new(
+            ahead_count(db, domain, doc_type, defn.schema_version),
+            blocked_count(db, domain, doc_type),
+            defn.schema_version,
+            defn.replicated_field_names.size,
+          )
         end
         return error(env, result.status, result.message) if result.is_a?(Facet::ServiceError)
 
         HTTP::Helpers.write_json(env, 200, {
-          doctype_id:      qualified,
-          current_version: result.current_version,
-          ahead_count:     result.ahead,
-          blocked_count:   result.blocked,
+          doctype_id:        qualified,
+          current_version:   result.current_version,
+          ahead_count:       result.ahead,
+          blocked_count:     result.blocked,
+          replicated_fields: result.replicated_fields,
         })
       end
 
-      private record StatusCounts, ahead : Int32, blocked : Int32, current_version : Int32
+      private record StatusCounts, ahead : Int32, blocked : Int32, current_version : Int32, replicated_fields : Int32
 
       private def self.ahead_count(
         db : DB::Connection,

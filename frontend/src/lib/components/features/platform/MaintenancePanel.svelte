@@ -33,7 +33,10 @@
 		jobsLoading = false,
 		jobsRefreshing = false,
 		jobsError = undefined as string | undefined,
-		busyKinds = { reproject: false, migrate: false } as Record<MaintenanceActionKind, boolean>,
+		busyKinds = { reproject: false, migrate: false, backfill: false } as Record<
+			MaintenanceActionKind,
+			boolean
+		>,
 		actionError = undefined as string | undefined,
 		driver = new DocumentDataDriver(''),
 		recordMeta,
@@ -118,7 +121,8 @@
 	/** The job kind each action enqueues — the key the backend dedupes on. */
 	const ACTION_JOB_KIND: Record<MaintenanceActionKind, MaintenanceJobKind> = {
 		reproject: 'doctype_reproject',
-		migrate: 'doctype_migrate_ahead'
+		migrate: 'doctype_migrate_ahead',
+		backfill: 'replication_backfill'
 	};
 
 	/** Kinds with a pending or running job — the backend refuses a second of
@@ -135,16 +139,28 @@
 	 *  an enqueue of the same kind in flight, or a same-kind job already
 	 *  pending/running (the backend answers 409). */
 	function kindBlocked(kind: MaintenanceActionKind): boolean {
-		return !doctype || !status || busyKinds[kind] || activeJobKinds.has(ACTION_JOB_KIND[kind]);
+		if (!doctype || !status || busyKinds[kind]) return true;
+		// A doctype with no replicate field has nothing to backfill — the
+		// backend refuses it too (422).
+		if (kind === 'backfill' && status.replicated_fields === 0) return true;
+		return activeJobKinds.has(ACTION_JOB_KIND[kind]);
 	}
+
+	/** True when the committed doctype declares at least one replicate field. */
+	const hasReplicatedFields = $derived((status?.replicated_fields ?? 0) > 0);
 
 	const canGoPrev = $derived(jobsPage > 1);
 	const canGoNext = $derived(jobs.length === jobsPageSize);
 
 	function kindLabel(kind: MaintenanceJobKind): string {
-		return kind === 'doctype_reproject'
-			? messages.platform_maintenance_kind_reproject()
-			: messages.platform_maintenance_kind_migrate();
+		switch (kind) {
+			case 'doctype_reproject':
+				return messages.platform_maintenance_kind_reproject();
+			case 'doctype_migrate_ahead':
+				return messages.platform_maintenance_kind_migrate();
+			case 'replication_backfill':
+				return messages.platform_maintenance_kind_backfill();
+		}
 	}
 
 	function jobStatusLabel(jobStatus: MaintenanceJobStatus): string {
@@ -177,6 +193,13 @@
 				processed: stats.processed ?? 0,
 				superseded: stats.superseded ?? 0,
 				skipped: stats.skipped ?? 0,
+				failed: stats.failed ?? 0
+			});
+		}
+		if (row.kind === 'replication_backfill') {
+			return messages.platform_maintenance_stats_backfill({
+				changed: stats.changed ?? 0,
+				unchanged: stats.unchanged ?? 0,
 				failed: stats.failed ?? 0
 			});
 		}
@@ -277,6 +300,21 @@
 						{messages.platform_maintenance_action_migrate()}
 					</Button>
 					<p class="action-desc">{messages.platform_maintenance_action_migrate_desc()}</p>
+				</div>
+				<div class="action">
+					<Button
+						variant="secondary"
+						disabled={kindBlocked('backfill')}
+						loading={busyKinds.backfill}
+						onclick={() => requestEnqueue('backfill')}
+					>
+						{messages.platform_maintenance_action_backfill()}
+					</Button>
+					<p class="action-desc">
+						{status && !hasReplicatedFields
+							? messages.platform_maintenance_action_backfill_none()
+							: messages.platform_maintenance_action_backfill_desc()}
+					</p>
 				</div>
 			</div>
 			{#if actionError}

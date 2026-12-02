@@ -4,7 +4,7 @@ description: Subscribe to document and collection changes over one WebSocket at 
 type: how-to
 audience: [developer]
 features: [DOC-12, DOC-15]
-verified_at: eee55a2
+verified_at: f1881aa
 sidebar:
   order: 3
 ---
@@ -54,11 +54,12 @@ header on an upgrade, so the token rides the subprotocol list:
 const ws = new WebSocket("wss://facet.localhost:3443/Ws", ["facet-ws-v1", accessToken]);
 ```
 
-Facet answers `101` and echoes `facet-ws-v1`. Three transports exist:
+Facet answers `101` and echoes `facet-ws-v1`. The server accepts an app JWT
+or a static `fct_` key on the subprotocol list. Three transports exist:
 
 | Transport | Credential | Notes |
 | --- | --- | --- |
-| Subprotocol list | App JWT (`typ: "app"`) | The browser route. Static `fct_` keys answer `4401` here. |
+| Subprotocol list | App JWT (`typ: "app"`) or static `fct_` key | The browser route. The server accepts both credential kinds and echoes `facet-ws-v1`. |
 | `Authorization` header | Bearer or DPoP scheme | For header-capable clients. The SDK takes an injected WebSocket constructor for it. |
 | Session cookie | Browser session | Facet's own frontend. The cookie does not travel cross-site. |
 
@@ -229,6 +230,9 @@ ws.addEventListener("close", (event) => {
   applies on reconnect, not mid-socket.
 - **`/notifications` is the account's own feed.** The server refuses it to
   app-scoped principals with an error frame.
+- **Keep-alive.** Send `{"action": "ping"}` while the socket is idle —
+  proxies and background tabs close a quiet socket. The server accepts the
+  frame silently and answers nothing.
 - **Caps.** A connection closes when its 64-message mailbox overflows — a
   client too slow to drain its frames. A collection takes 32 subscribers per
   doctype by default (`websocket.collection.max_subscribers_per_doctype`);

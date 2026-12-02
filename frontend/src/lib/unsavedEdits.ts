@@ -6,9 +6,10 @@
  *
  * The active owner (a page or an editor component) registers one gate —
  * a function that answers "do I hold unsaved edits?". Two consumers read
- * it: the role-detail layout asks the gate before a tab navigation, and
- * the shared `beforeunload` handler arms the browser's leave dialog for
- * close and refresh.
+ * it: a navigation guard asks the gate before a departure (the role-detail
+ * layout before a tab switch, the document form before any in-app
+ * navigation), and the shared `beforeunload` handler arms the browser's
+ * leave dialog for close and refresh.
  *
  * One gate at a time: the last registration wins, and clearing compares
  * identity so a late cleanup from an unmounted owner cannot remove a
@@ -20,7 +21,8 @@ let listening = false;
 
 /** True when the active owner holds unsaved edits. */
 export function hasUnsavedEdits(): boolean {
-	return gate ? gate() : false;
+	if (!gate) return false;
+	return gate();
 }
 
 /** Register the active gate (the last registration wins). */

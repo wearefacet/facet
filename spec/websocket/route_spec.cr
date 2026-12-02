@@ -187,6 +187,17 @@ describe Facet::Websocket::Route do
       ctx.get?(Facet::Websocket::Route::CONTEXT_TOKEN_KEY).should be_nil
     end
 
+    it "accepts a static API key on the subprotocol list (browser SDK)" do
+      key = "fct_#{"A" * 26}"
+      ctx = ws_upgrade_context("/Ws", "#{Facet::Websocket::Route::TOKEN_PROTOCOL},#{key}")
+
+      run_handshake(ctx)
+
+      ctx.request.headers["Sec-WebSocket-Protocol"].should eq(Facet::Websocket::Route::TOKEN_PROTOCOL)
+      ctx.response.headers["Sec-WebSocket-Protocol"]?.should eq(Facet::Websocket::Route::TOKEN_PROTOCOL)
+      ctx.get?(Facet::Websocket::Route::CONTEXT_TOKEN_KEY).should eq(key)
+    end
+
     it "leaves unrelated protocol offers untouched (cookie/header auth path)" do
       ctx = ws_upgrade_context("/Ws", "v1.chat, json")
 

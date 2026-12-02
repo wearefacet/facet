@@ -337,13 +337,15 @@
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 		// The danger zone renders with the type-to-confirm gate: the button
-		// stays disabled until the input carries the exact domain id. The
-		// button is never clicked here — the drop call hits the real session
-		// layer, which stories do not stub.
-		const input = canvas.getByPlaceholderText('Type production to confirm');
+		// stays disabled until the input carries the domain's own name — not
+		// its generated id. The button is never clicked here — the drop call
+		// hits the real session layer, which stories do not stub.
+		const input = canvas.getByPlaceholderText('Type Production to confirm');
 		const button = canvas.getByRole('button', { name: 'Delete domain' });
 		await expect(button).toBeDisabled();
-		await userEvent.type(input, 'product');
+		// The word to retype stays readable while typing.
+		await expect(canvas.getByText('Production', { selector: 'code' })).toBeVisible();
+		await userEvent.type(input, 'Product');
 		await expect(button).toBeDisabled();
 		await userEvent.type(input, 'ion');
 		await expect(button).toBeEnabled();

@@ -6,7 +6,7 @@ audience: [author]
 features: [DOM-22, FE-04]
 sidebar:
   order: 1
-verified_at: eee55a2
+verified_at: f1881aa
 ---
 
 Your users open one document a hundred times a day, and the default layout
@@ -64,12 +64,37 @@ The nodes you use most:
 | `sidebar` | The right rail of a show page; add `record-meta` inside for provenance. |
 | `relation` | A table of child or linked documents, with `columns`. |
 | `input` | A form control; it picks the control from the declared field type. |
+| `action` | A button that runs one named doctype action on the current document. |
 
 More node types exist for conditions (`if`), nested data (`object`, `array`,
 `dict`), links (`link`, `email`), pictures (`image-artifact`), and forced
 controls (`input-text`, `input-money`). The full node grammar with every
 required property lives in the [DVT template
 schema](/reference/dvt-schema/).
+
+### The action node
+
+An `action` node turns a declared doctype action into a button on the show
+page or peek panel. It carries the `action` key (the named action), a
+`label`, and two optional keys: `variant` (`primary`, `secondary`, or
+`danger`) and `confirm` (copy shown before the call runs). A form template
+ignores the node — a form is a save surface, not an action surface.
+
+```json
+{ "type": "action", "action": "archive", "label": "Archive item",
+  "variant": "danger", "confirm": "Archive this item?" }
+```
+
+Facet shows the button only when the active role holds the action grant and
+the document's state passes the action's `states` gate — otherwise the node
+hides. When the action declares required arguments, a dialog asks for them
+before the call. After the action completes, the page refreshes so the new
+state shows. The backend re-checks the grant on every call, so a stale
+permission ends as an error banner, never a silent no-op.
+
+Declare the action on the doctype first — the check report treats an action
+node whose key the doctype does not declare as an error. See [Named
+actions](/build/model/behaviour/named-actions/) for the declaration.
 
 ## Save and check
 
@@ -163,5 +188,6 @@ node, and fix the binding or the property.
 ## Related
 
 - [DVT template schema](/reference/dvt-schema/) — every node type and required property.
+- [Named actions](/build/model/behaviour/named-actions/) — the actions a button runs.
 - [Lists, boards and calendars](/build/model/views/lists-boards-calendars/) — configure the list pages beside the document pages.
 - [How old documents follow a new schema](/build/deeper/documents-and-projections/) — what a document page renders from.

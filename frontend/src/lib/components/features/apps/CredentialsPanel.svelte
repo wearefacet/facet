@@ -120,7 +120,9 @@
 			<dd>
 				{#if app.allowed_origins && app.allowed_origins.length > 0}
 					<div class="capsules">
-						{#each app.allowed_origins as origin (origin)}<span class="pill">{origin}</span>{/each}
+						{#each app.allowed_origins as origin (origin)}<span class="pill" title={origin}
+								>{origin}</span
+							>{/each}
 					</div>
 				{:else}—{/if}
 			</dd>
@@ -130,7 +132,7 @@
 			<dd>
 				{#if app.redirect_uris && app.redirect_uris.length > 0}
 					<div class="capsules">
-						{#each app.redirect_uris as uri (uri)}<span class="pill">{uri}</span>{/each}
+						{#each app.redirect_uris as uri (uri)}<span class="pill" title={uri}>{uri}</span>{/each}
 					</div>
 				{:else}—{/if}
 			</dd>
@@ -315,6 +317,9 @@
 		border: 1px solid var(--border-2);
 		border-radius: var(--r-sm);
 		padding: 1px 8px;
+		/* Long URLs wrap instead of clipping: the tail is the part that
+		   differs, so the read-only view never hides it. */
+		overflow-wrap: anywhere;
 	}
 
 	.lifecycle {

@@ -45,7 +45,7 @@ fields:
   redirect_uris:
     type: array
     title: "Redirect URIs"
-    description: "HTTPS URIs (any host) or HTTP URIs on a loopback host (localhost, a *.localhost subdomain, 127.0.0.1, ::1) the app may redirect to after authorization. Request time matches a presented URI exactly, except that an entry whose port is '*' (http loopback hosts only) matches any port — RFC 8252, the OS assigns the local listener's port. Any other '*' is rejected at write time."
+    description: "URIs the app may redirect to after authorization. Each entry is a domain (scheme + host + optional port) plus the callback path the app registers; the editor composes one entry per domain at a shared path, defaulting to '/oauth/callback'. HTTPS on any host, or HTTP on a loopback host (localhost, a *.localhost subdomain, 127.0.0.1, ::1). Request time matches a presented URI exactly, except that an entry whose port is '*' (http loopback hosts only) matches any port (RFC 8252), and an entry that carries no path matches any path. Any other '*' is rejected at write time."
     items:
       type: string
   allowed_origins:

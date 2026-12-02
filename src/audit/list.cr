@@ -105,6 +105,10 @@ module Facet
       EQUALITY_OPERATORS   = ["eq", "ne"]
       EMITTED_AT_OPERATORS = ["gte", "lte"]
 
+      # The accepted shapes of an `emitted_at` bound, named in the 422 so the
+      # caller knows what to send instead.
+      EMITTED_AT_VALUE_SHAPE = "an ISO-8601 datetime (e.g. 2026-01-31T00:00:00Z), a calendar date (e.g. 2026-01-31) or a relative date (e.g. -7d)"
+
       # Lists mutations from the global audit log.
       #
       # All filter parameters are optional — when nil, no filtering is
@@ -198,19 +202,21 @@ module Facet
       # (`Document::FilterCompiler.validate_filters!`): an unknown field
       # names the filterable set; a served field with an unsupported
       # operator names the allowed set. A bare key (no `__`) carries no
-      # suffix — it rides the eq form. A known key with a malformed value
-      # stays lenient, like the document list's scalar filters.
+      # suffix — it rides the eq form. An `emitted_at` bound that resolves
+      # to none of an ISO-8601 datetime, a calendar date or a relative date
+      # answers 422 naming the key and the accepted shapes: a dropped
+      # timestamp bound would read as "the whole log matched" on a
+      # forensics surface.
       private def self.validate_filters(filters : Hash(String, JSON::Any)) : Facet::ServiceError?
-        filters.each do |key, _value|
-          field, _op = Util::FilterSet.parse_filter_key(key)
+        filters.each do |key, value|
+          field, op = Util::FilterSet.parse_filter_key(key)
 
           unless FILTERABLE_FIELDS.includes?(field)
             return filter_grammar_error(key, "unknown_filter_field",
               "Unknown filter field '#{field}' (filterable: #{FILTERABLE_FIELDS.join(", ")})")
           end
 
-          next unless key.includes?("__")
-          op_suffix = key.split("__", 2)[1]
+          op_suffix = op.empty? ? "eq" : op
           allowed = case field
                     when "emitted_at"                   then EMITTED_AT_OPERATORS
                     when "domain", "doc_type", "doc_id" then PIN_OPERATORS
@@ -219,6 +225,16 @@ module Facet
           unless allowed.includes?(op_suffix)
             return filter_grammar_error(key, "unsupported_filter_operator",
               "Filter operator '#{op_suffix}' is not served for field '#{field}' (allowed: #{allowed.sort.join(", ")})")
+          end
+
+          # A served `emitted_at` bound must resolve: a value that is none of
+          # ISO-8601, a calendar date or a relative date would silently drop
+          # the clause.
+          next unless field == "emitted_at"
+          raw = value.raw
+          unless raw.is_a?(String) && Util::TimeHelper.resolve_bound_with_date(raw)
+            return filter_grammar_error(key, "unparseable_filter_value",
+              "Filter '#{key}' expects #{EMITTED_AT_VALUE_SHAPE}, got '#{raw}'")
           end
         end
 
@@ -651,11 +667,14 @@ module Facet
       # to UTC RFC-3339 before binding so a caller-supplied timezone
       # offset is honored — the column is tz-naive and stores UTC, so a
       # bare `text::timestamp` cast would silently drop the offset. A
-      # well-formed relative date (`-7d`, `-20m`) resolves against now the
-      # same way, and `lte` takes the calendar reading of the day it lands
-      # on (end of day) while `gte` stays the exact instant. An
-      # unparseable value answers no clause (the value contract stays
-      # lenient, like the document list's scalar filters).
+      # bare calendar date (`2026-12-31`) reads as midnight of that day at
+      # the process timezone, a well-formed relative date (`-7d`, `-20m`)
+      # resolves against now the same way, and `lte` takes the calendar
+      # reading of a relative day bound (end of day) while `gte` stays the
+      # exact instant.
+      # `validate_filters` has already refused an unparseable bound with a
+      # 422, so the nil guard below only covers a direct call that skipped
+      # validation.
       private def self.build_emitted_at_filter(
         op : String,
         value : JSON::Any,
@@ -664,7 +683,7 @@ module Facet
       ) : Array({String, ::DB::Any})
         raw = value.raw
         return [] of {String, ::DB::Any} unless raw.is_a?(String)
-        normalized = Util::TimeHelper.resolve_bound(raw)
+        normalized = Util::TimeHelper.resolve_bound_with_date(raw)
         return [] of {String, ::DB::Any} unless normalized
         normalized = Util::TimeHelper.day_edge(normalized, :end) if op == "lte" && Util::TimeHelper.relative?(raw)
         clause = case op

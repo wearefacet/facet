@@ -134,6 +134,31 @@ def expire_reset_token(db, account_id) : Nil
   )
 end
 
+# Returns a copy of `cfg` with `iam.invite_cooldown_seconds` set to `seconds`.
+# `Facet::Config` is an immutable record tree, so the clone rebuilds the `iam`
+# record and carries every field the invite path reads (host, base_url, mail,
+# secrets, artifact grant secret).
+def with_invite_cooldown(cfg : Facet::Config, seconds : Int32) : Facet::Config
+  iam = cfg.iam
+  new_iam = Facet::Config::IAMConfig.new(
+    jwt: iam.jwt,
+    mfa: iam.mfa,
+    auth: iam.auth,
+    oidc: iam.oidc,
+    change_password_expiration: iam.change_password_expiration,
+    invite_cooldown_seconds: seconds,
+    secure_cookies: iam.secure_cookies,
+  )
+  Facet::Config.new(
+    iam: new_iam,
+    host: cfg.host,
+    base_url: cfg.base_url,
+    artifact_grant_secret: cfg.artifact_grant_secret,
+    mail: cfg.mail,
+    secrets: cfg.secrets,
+  )
+end
+
 # All LoginEvent names currently in the projections table.
 def login_events(db) : Array(String)
   db.query_all(

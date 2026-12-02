@@ -219,6 +219,41 @@ describe('serializeDoctypeDef — round-trip with parseDoctypeDef', () => {
 	});
 });
 
+describe('parseDoctypeDef — derived filter operators', () => {
+	function opsFor(field: Record<string, unknown>): string[] | undefined {
+		const def = parseDoctypeDef({ doctype: 'T', domain: 'd', fields: { f: field } });
+		return def.fields[0].operators;
+	}
+
+	it('adds in and ne to a reference that declares equality', () => {
+		expect(opsFor({ type: 'reference', doctype: 'd.Company', filters: ['equality'] })).toEqual([
+			'eq',
+			'ne',
+			'in'
+		]);
+	});
+
+	it('adds in to an enum and ne to a boolean, riding the same btree as eq', () => {
+		expect(opsFor({ type: 'enum', values: [{ key: 'a' }], filters: ['equality'] })).toEqual([
+			'eq',
+			'in'
+		]);
+		expect(opsFor({ type: 'boolean', filters: ['equality'] })).toEqual(['eq', 'ne']);
+	});
+
+	it('offers ne on a plain scalar through the comparison family', () => {
+		const ops = opsFor({ type: 'string', filters: ['comparison'] }) ?? [];
+		expect(ops).toContain('ne');
+		// `in` is not part of the `comparison` family — it arrives through the
+		// backend-stamped set or the enum / reference supplements.
+		expect(ops).not.toContain('in');
+	});
+
+	it('prefers the backend-stamped operators over the local derivation', () => {
+		expect(opsFor({ type: 'string', filters: ['equality'], operators: ['eq'] })).toEqual(['eq']);
+	});
+});
+
 describe('serializeDoctypeDef — migrations (B-303)', () => {
 	it('round-trips a declared migration map from the working copy', () => {
 		const raw = {

@@ -16,6 +16,7 @@
 		driver,
 		def,
 		onreferenceclick,
+		onactiondone,
 		...rest
 	}: {
 		/** The object wrapper template node. */
@@ -29,6 +30,8 @@
 		def?: DoctypeDef;
 		/** Reference capsule click handler forwarded to children. */
 		onreferenceclick?: ReferenceClickHandler;
+		/** Action completion callback forwarded to nested `action` nodes. */
+		onactiondone?: () => void | Promise<void>;
 	} = $props();
 
 	const content = $derived(getDocContent(document));
@@ -94,6 +97,7 @@
 				{driver}
 				def={childDef}
 				{onreferenceclick}
+				{onactiondone}
 			/>
 		{/each}
 	</div>

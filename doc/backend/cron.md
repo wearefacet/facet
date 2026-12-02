@@ -98,6 +98,20 @@ An expression the parser refuses marks its row and the command exits 1. The serv
 
 ## Task logging
 
+Every successful fire logs one INFO line from the scheduler's task fiber,
+regardless of how many rows the task touched:
+
+```
+Cron task '<task id>' fired (tick <scheduled unix second>): <duration>ms
+```
+
+The line proves the fire: `docker compose logs backend` answers "did
+maintenance run?" without reading Redis. The duration is measured on the
+injected `Scheduler` clock (whole milliseconds, sub-millisecond passes read
+`0ms`), so it is the real block run time in production and a deterministic
+`0ms` under a frozen `FakeClock` in specs. Each successful fire also counts
+`facet_cron_task_runs_total` (label `task`) on `/metrics`.
+
 `Cron.run_pass` (`src/cron/pass.cr`) is the shared wrapper for the retention
 and sweep passes. One call opens a pooled read-write connection, runs the
 work block, and logs one completion line:
@@ -125,7 +139,8 @@ lags and logs an error when the check itself fails (see
 
 Failures log twice by design: `run_pass` logs `<label> pass failed: …` at
 ERROR and re-raises, and the scheduler's task fiber then logs
-`Cron task <id> raised: …` and counts `facet_cron_task_failures_total`.
-A dispatch that loses the tick lease logs at DEBUG and counts
-`facet_cron_task_lease_skips_total`. Both counters carry the `task` label
-and sit on `/metrics` (see [`metrics.md`](metrics.md)).
+`Cron task <id> raised after <duration>ms: …` and counts
+`facet_cron_task_failures_total`. A failed fire logs no INFO line and counts
+no run. A dispatch that loses the tick lease logs at DEBUG and counts
+`facet_cron_task_lease_skips_total`. All three counters carry the `task`
+label and sit on `/metrics` (see [`metrics.md`](metrics.md)).

@@ -3,9 +3,7 @@
 
 <script lang="ts">
 	import * as m from '../messages.js';
-	import Archive from '@lucide/svelte/icons/archive';
-	import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
-	import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
+	import Icon from './Icon.svelte';
 	import RelativeTime from './RelativeTime.svelte';
 	import type { AssistantDriver } from '../driver/AssistantDriver.js';
 	import type { Conversation, ListConversationsParams } from '../driver/types.js';
@@ -183,7 +181,7 @@
 				aria-label={m.assistant_conversations_show_archived()}
 				title={m.assistant_conversations_show_archived()}
 			>
-				<Archive size={14} stroke-width={1.9} />
+				<Icon name="archive" size={14} strokeWidth={1.9} />
 			</button>
 			{#if oncollapse}
 				<button
@@ -193,7 +191,7 @@
 					aria-label={m.assistant_conversations_hide()}
 					title={m.assistant_conversations_hide()}
 				>
-					<PanelLeftClose size={14} stroke-width={1.9} />
+					<Icon name="panel-left-close" size={14} strokeWidth={1.9} />
 				</button>
 			{/if}
 		</div>
@@ -254,9 +252,9 @@
 								: m.assistant_conversations_archive()}
 						>
 							{#if conv.archived_at}
-								<ArchiveRestore size={13} stroke-width={1.9} />
+								<Icon name="archive-restore" size={13} strokeWidth={1.9} />
 							{:else}
-								<Archive size={13} stroke-width={1.9} />
+								<Icon name="archive" size={13} strokeWidth={1.9} />
 							{/if}
 						</button>
 					</li>

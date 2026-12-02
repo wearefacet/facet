@@ -6,7 +6,7 @@ audience: [user]
 features: [FE-09, AUT-06]
 sidebar:
   order: 4
-verified_at: eee55a2
+verified_at: f1881aa
 ---
 
 Someone mentions you on a ticket, an export finishes, an automation flags a
@@ -24,6 +24,10 @@ any unread row remains.
 
 Select a row. The panel closes, marks that notification read, and opens the
 record it is about.
+
+A row that an app produced shows the app's name beside the title. Rows
+Facet produced — a mention, a finished export — carry no name. The name is
+the app you signed into, or the app whose key acted on your behalf.
 
 The panel shows one page of notifications. Select **Load more** at the
 bottom for the next page, and **Mark all read** at the top when you want a
@@ -58,7 +62,7 @@ notifications in the app only — there are no notification emails.
 
 | What happened | What you get |
 |---|---|
-| Someone mentions you in a comment | A notification that opens the record the comment is on. An edit that adds you notifies you too; keeping a mention through an edit stays silent |
+| Someone mentions you in a comment or long text field | A notification that opens the record the text is on. An edit that adds you notifies you too; keeping a mention through an edit stays silent |
 | An export or import finishes | A notification with the file, ready to download |
 | An automation sends one | Whatever the automation sends, about the record that changed |
 
@@ -72,10 +76,11 @@ decision — ask them, or your administrator, when an automation is noisy.
 ### No notifications arrive
 
 Check your own switch first: **My settings** → **Notifications** →
-**In-app notifications**. When it is off, the bell is hidden. Then check the source. You get a mention only when someone mentions you in
-a comment, and an export notification only when you started that export.
-If a colleague says they mentioned you and nothing arrived, ask your
-administrator to check the automation.
+**In-app notifications**. When it is off, the bell is hidden. Then check the
+source. You get a mention only when someone mentions your `@name` in a text
+field on a record you can open, and an export notification only when you
+started that export. If a colleague says they mentioned you and nothing
+arrived, ask your administrator to check the automation.
 
 ### The unread count looks stale
 

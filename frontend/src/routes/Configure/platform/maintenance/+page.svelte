@@ -9,6 +9,7 @@
 		listMaintenanceJobs,
 		enqueueReproject,
 		enqueueMigrateAhead,
+		enqueueBackfill,
 		MaintenanceError,
 		type MaintenanceJobRow,
 		type MaintenanceStatus,
@@ -60,7 +61,8 @@
 	// one enqueue of each kind may run at once.
 	let busyKinds: Record<MaintenanceActionKind, boolean> = $state({
 		reproject: false,
-		migrate: false
+		migrate: false,
+		backfill: false
 	});
 	let actionError: string | undefined = $state(undefined);
 
@@ -245,7 +247,8 @@
 		actionError = undefined;
 		try {
 			if (kind === 'reproject') await enqueueReproject(doctype);
-			else await enqueueMigrateAhead(doctype);
+			else if (kind === 'migrate') await enqueueMigrateAhead(doctype);
+			else await enqueueBackfill(doctype);
 			jobsPage = 1;
 			await Promise.all([loadJobs(), refreshStatusSilent()]);
 		} catch (e) {

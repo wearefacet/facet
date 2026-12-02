@@ -6,7 +6,7 @@ audience: [user]
 features: [FE-04, FE-05, FE-24, DOC-13]
 sidebar:
   order: 1
-verified_at: eee55a2
+verified_at: f1881aa
 ---
 
 A **document** is one record, for example one booking or one item. This page
@@ -111,7 +111,11 @@ explains how to put an earlier version back.
 
 The **Actions** button lists the one-click steps the record type defines,
 for example a stage change. Select one; if it asks for input, fill the
-dialog and confirm.
+dialog and confirm. A record type may also pin a step as its own button on
+the page — the page author places it with an `action` node in the template
+(see [Design document pages](/build/model/views/document-pages/)). The same
+rules hold: you see the button only when your role holds the step, and the
+record's state allows it.
 
 To delete, open **Actions** and select **Delete**. Facet asks first:
 

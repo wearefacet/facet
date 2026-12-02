@@ -20,6 +20,7 @@ All paths are relative to `packages/chat/`:
 | `src/element/ChatMount.svelte` | Shared view for both elements — app scoping (rail filter, app create route, usage meter, denial state) around the chat core. |
 | `src/element/shadow-styles.ts` | Injects the shadow-root sheet once per element. |
 | `src/styles/shadow.css` | Design tokens (`--facet-*`, light on `:host`, dark on `:host([data-theme='dark'])`) + the inner reset. |
+| `src/chat/Icon.svelte` | Inline SVG icon set (Lucide shapes, ISC) — the chat draws its own icons so the package carries no dependency that ships raw `.svelte` sources. |
 | `src/chat/ChatPanel.svelte` | Reusable chat core: conversation rail, thread, composer, turn logic. |
 | `src/chat/AssistantWindow.svelte` | Floating window shell — drag, maximize, collapse, edge resize, persisted state. |
 | `src/chat/AssistantLauncher.svelte` | Round launcher button shown while the window is closed (bubble mode). |
@@ -34,6 +35,10 @@ All paths are relative to `packages/chat/`:
 | `src/driver/errors.ts` | `HttpAssistantError` + `readErrorMessage`. |
 | `src/driver/catchup.ts` | Reopen catch-up poll against the latest-turn summary. |
 | `src/driver/mock/` | `MockAssistantDriver` — scripted in-memory replies for tests and offline development. |
+
+## Build output
+
+`pnpm build` emits one browser-ready ESM at `dist/index.js`. Every runtime dependency is bundled in — Svelte, `marked`, `highlight.js`, and the local `Icon.svelte` — so a host with a plain JavaScript build (no Svelte plugin) loads it as one file, from a bundler or a static page. `mermaid` is the one external: it stays a lazy `import('mermaid')`, so a host that does not install it loads the chat and gets the plain-code fallback. The package declares no dependency that ships raw `.svelte` sources; that is why the icons are local SVG rather than `@lucide/svelte`.
 
 The chat core and the driver were extracted from the main application's chat components (`doc/frontend/chat.md`); the main app keeps its own workspace assistant and mounts nothing from the package.
 
@@ -87,7 +92,7 @@ The `AssistantDriver` interface maps one method per backend route; hosts that ne
 | ---- | ---- |
 | Create a conversation | `POST /Api/assistant/app/conversations` — body `{language?}`; the backend derives `kind: 'app'` + `app_id` from the authenticated caller |
 | Rail list | `GET /Api/assistant/conversations` with `filters[context.kind__eq]=app` + `filters[context.app_id__eq]=…` |
-| Stream a turn | `POST /Api/assistant/conversations/:id/stream` — body `{content, attachments?}` (SSE: `meta` → `chunk*` → `done` / `error` / `cancelled`) |
+| Stream a turn | `POST /Api/assistant/conversations/:id/stream` — body `{content, attachments?}` (SSE: `meta` → `chunk*` → `done` / `error` / `cancelled`). The route ignores a `language` field: the language is baked at conversation create. |
 | Cancel | `POST /Api/assistant/cancel/:turn_token` |
 | Get / turns / record / archive | The shared `/Api/assistant/conversations/...` surfaces; reserved-kind rows are owner-scoped |
 | Usage | `GET /Api/assistant/usage` |
@@ -108,7 +113,7 @@ Vitest with happy-dom, `pnpm test` inside `packages/chat`. The suites mirror the
 | `test/facade.test.ts` | Idempotent open, mount + destroy cleanup, bubble mount, toggle targeting the active mount |
 | `test/elements/dist-smoke.test.ts` | The built `dist/index.js` — element registration + a mounted panel (skipped until `pnpm build` ran) |
 
-The `app-head-to-toe` e2e scenario (`e2e/tests/app-head-to-toe.e2e.ts`) runs the package against the live stack: the runner image bundles `dist/index.js` into a browser-ready ESM (`e2e/scripts/bundle-assistant.mjs`), deploys it inside the hosted mini-app, and drives the floating window — the rail round trip over DPoP, the disabled-app denial, the enable through the settings tab, and the conversation create. It never streams a turn: the stack config points the assistant provider at a dead stub on purpose (harness decision D11).
+The `app-head-to-toe` e2e scenario (`e2e/tests/app-head-to-toe.e2e.ts`) runs the package against the live stack: the runner image copies `dist/index.js` into the miniapp fixture (`e2e/scripts/bundle-assistant.mjs`), deploys it inside the hosted mini-app, and drives the floating window — the rail round trip over DPoP, the disabled-app denial, the enable through the settings tab, and the conversation create. It never streams a turn: the stack config points the assistant provider at a dead stub on purpose (harness decision D11).
 
 Package gates: `pnpm check` (svelte-check), `pnpm test`, `pnpm build`, `pnpm lint` (prettier).
 

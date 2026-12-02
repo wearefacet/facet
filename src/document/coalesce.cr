@@ -314,20 +314,23 @@ module Facet
           # SECOND write's meta diff (the projection sits at Y — the composed
           # `X→Z` diff belongs to the stored row only). `now()` is
           # transaction-stable, so `updated_at` matches the merged row's
-          # `emitted_at`.
+          # `emitted_at`. `last_updated_by` takes the same actor the merged
+          # mutation carries — the coalesce target is same-actor by
+          # construction (`coalescible_row?`).
           txn.exec(
             <<-SQL,
               UPDATE projections SET
-                  content      = $4::jsonb,
-                  meta         = jsonb_apply_diff(meta, $5::jsonb),
-                  links        = COALESCE(NULLIF(current_setting('harness.mutation_links', true), '')::jsonb, '[]'::jsonb),
-                  state        = $6,
-                  search       = NULLIF(current_setting('harness.mutation_search', true), ''),
-                  display_name = NULLIF(current_setting('harness.mutation_display_name', true), ''),
-                  updated_at   = now()
+                  content         = $4::jsonb,
+                  meta            = jsonb_apply_diff(meta, $5::jsonb),
+                  links           = COALESCE(NULLIF(current_setting('harness.mutation_links', true), '')::jsonb, '[]'::jsonb),
+                  state           = $6,
+                  search          = NULLIF(current_setting('harness.mutation_search', true), ''),
+                  display_name    = NULLIF(current_setting('harness.mutation_display_name', true), ''),
+                  updated_at      = now(),
+                  last_updated_by = $7
               WHERE domain = $1 AND doc_type = $2 AND id = $3
             SQL
-            domain, doc_type, doc_id, merged.to_json, "{}", this_mut_id,
+            domain, doc_type, doc_id, merged.to_json, "{}", this_mut_id, actioner_id,
           )
 
           this_mut_id

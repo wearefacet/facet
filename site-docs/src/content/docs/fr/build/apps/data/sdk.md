@@ -383,9 +383,10 @@ les frames quoi qu’il arrive. Les codes de fermeture sont des signaux :
 | `4403` | L’origine n’est pas en liste blanche. Le handle lève `AuthError` sans nouvelle tentative. |
 
 Les navigateurs proposent `["facet-ws-v1", accessToken]` dans la liste des
-sous-protocoles. Node 20 n’a pas de WebSocket global ; là, passez un
-constructeur capable de poser des en-têtes. L’identifiant part alors dans
-l’en-tête `Authorization` de la requête d’upgrade :
+sous-protocoles ; le serveur y accepte un App JWT ou une clé statique `fct_`.
+Node 20 n’a pas de WebSocket global ; là, passez un constructeur capable de
+poser des en-têtes. L’identifiant part alors dans l’en-tête `Authorization`
+de la requête d’upgrade, où une clé statique `fct_` est acceptée aussi :
 
 ```ts
 import { WebSocket } from 'ws'; // npm i -D @types/ws

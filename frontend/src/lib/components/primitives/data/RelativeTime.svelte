@@ -38,6 +38,7 @@
 					{...timeProps}
 					class="relative-time {klass}"
 					datetime={typeof date === 'string' ? date : date?.toISOString()}
+					title={blank ? undefined : full}
 					{...rest}
 				>
 					{#if blank}

@@ -269,6 +269,12 @@ module Facet
           display_name:   proj.display_name,
           created_at:     proj.created_at.to_rfc3339,
           updated_at:     proj.updated_at.to_rfc3339,
+          # Actor ids mirror `mutations.actioner_id`; `nil` means system (a
+          # seed, a machine principal, or no surviving history). Clients
+          # resolve a non-nil id to the account label and keep the raw id
+          # otherwise — the audit log's actor rule.
+          created_by:      proj.created_by,
+          last_updated_by: proj.last_updated_by,
         }
 
         # Include parent_id in meta if present

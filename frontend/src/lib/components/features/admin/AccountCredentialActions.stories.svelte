@@ -207,6 +207,32 @@
 </Story>
 
 <Story
+	name="Invite on cooldown — resend disabled with a countdown"
+	play={async ({ canvasElement }) => {
+		await sleep(100);
+		const canvas = within(canvasElement);
+		// resend_available_at is in the future → the resend button is
+		// disabled and carries a "Resend in m:ss" countdown.
+		const button = canvas.getByRole('button', { name: /Resend in \d+:\d\d/ });
+		await expect(button).toBeVisible();
+		await expect(button).toBeDisabled();
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={credManifest}>
+			<AccountCredentialActions
+				docId="iam.Account.cool"
+				email="cool@company.com"
+				fetchStates={stubStates({
+					invite_pending: true,
+					resend_available_at: new Date(Date.now() + 5 * 60_000).toISOString()
+				})}
+			/>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<Story
 	name="Service account — no credential actions"
 	play={async ({ canvasElement }) => {
 		await sleep(100);

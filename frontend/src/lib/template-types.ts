@@ -362,6 +362,30 @@ export interface RecordMetaNode {
 	history?: boolean;
 }
 
+/**
+ * Action node — a button that runs one named doctype action on the current
+ * document (`POST …/actions/:key`). The node hides itself when the active role
+ * lacks the action grant (`can(def.qualifiedName, action)`), when the doctype
+ * does not declare the action, or when the action's state gate
+ * (`actionStateAllowed`) excludes the current content. `can()` is a UI hint —
+ * the backend re-checks the call, so a stale grant surfaces as an error banner,
+ * never a silent success.
+ *
+ * Display-only: it belongs to the `view` / `quickView` templates. A form
+ * template ignores it (the form is a save surface, not an action surface).
+ */
+export interface ActionNode {
+	type: 'action';
+	/** The named doctype action key (must exist in the doctype definition). */
+	action: string;
+	/** Button label. */
+	label: string;
+	/** Visual variant. Defaults to `secondary`. */
+	variant?: 'primary' | 'secondary' | 'danger';
+	/** Optional confirmation copy shown before the call runs. */
+	confirm?: string;
+}
+
 /** Auto input node — renders the correct control from the field's declared type.
  *
  *  One node covers every editable scalar field: the doctype definition
@@ -702,6 +726,7 @@ export type TemplateNode =
 	| SectionNode
 	| SidebarNode
 	| RecordMetaNode
+	| ActionNode
 	| RowNode;
 
 /** Result of `isReferenceField` (`./template-resolve`) — describes a `$field` reference value. */

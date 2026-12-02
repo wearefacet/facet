@@ -93,11 +93,12 @@ The stored value is a `{start, end}` interval.
 ## Reference fields
 
 Serves: reference.
-A reference is a two-state target: equality only.
+A reference points at one target document; each id matches in its bare or qualified form.
 
 | Operator | Value shape | Meaning |
 |---|---|---|
 | `eq` | scalar | Reference points at the given document. The bare id and the qualified `{domain}.{Doctype}.{id}` form both match. |
+| `in` | array | Reference points at one of the array entries, at most 100. Each entry matches in its bare or its qualified `{domain}.{Doctype}.{id}` form. |
 | `ne` | scalar | Reference does not point at the given document (same two forms). |
 
 ## The `id` system column
@@ -130,6 +131,18 @@ Serves: created_at, updated_at, deleted_at.
 | `lt` | scalar | Column is earlier than the given timestamp. |
 | `lte` | scalar | Column is earlier than or at the given timestamp. |
 | `ne` | scalar | Column differs from the given timestamp. |
+
+## Actor system columns
+
+Serves: created_by, last_updated_by.
+Each is the `mutations.actioner_id` of the creating and the last-writing mutation (a bare account id, or a machine principal such as `system`). A `NULL` value means system.
+
+| Operator | Value shape | Meaning |
+|---|---|---|
+| `eq` | scalar | Actor id equals the given id (an account id or a machine principal such as `system`). |
+| `in` | array | Actor id equals one of the array entries, at most 100. |
+| `match` | scalar | Actor id contains the given term, case-insensitive. |
+| `ne` | scalar | Actor id differs from the given id. |
 
 ## Search
 

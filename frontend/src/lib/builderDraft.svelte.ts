@@ -295,7 +295,7 @@ export async function discardDraft(): Promise<string | null> {
  *
  * - `published`: the publish landed. `report` carries the grant-ticket
  *   report when tickets were filed or merged (the caller keeps the dialog
- *   open on it), or `null` when the store already routed back to `/Builder`.
+ *   open on it), or `null` when the store already routed to the live domain.
  * - `conflict`: HTTP 409 — the target name is already in use. The caller may
  *   confirm with the user and retry with `overwrite: true`; the store never
  *   retries on its own.
@@ -317,16 +317,21 @@ export type PublishOutcome =
  * `documents` carries the draft's selected doctype rows into the target.
  * The caller owns the selection; the backend refuses a doctype the target
  * already defines.
+ *
+ * `draftId` names the draft to publish. The publish dialog passes the id it
+ * froze when it opened: the snapshot resets when a publish lands and drops
+ * the draft, so a confirmed overwrite must not read `snapshot.id` again.
  */
 export async function publishDraft(
 	targetName: string,
 	overwrite = false,
-	documents?: PublishDocumentsSelection
+	documents?: PublishDocumentsSelection,
+	draftId = snapshot.id
 ): Promise<PublishOutcome> {
-	if (!snapshot.id) return { status: 'error', message: m.builder_no_active_draft() };
+	if (!draftId) return { status: 'error', message: m.builder_no_active_draft() };
 	try {
 		const result: PublishDomainResult = await publishDraftDomain(
-			snapshot.id,
+			draftId,
 			targetName,
 			overwrite,
 			undefined,
@@ -352,14 +357,22 @@ export async function publishDraft(
 		// it — a newer invalidation would abort the goto and strand the
 		// editor on the dead draft URL. Wait the burst out, then navigate.
 		await waitForPublishBurst();
-		// The draft URL is dead now. The live domain view cannot render yet —
-		// its load resolves the name from the parent nav model, which catches
-		// up only when the burst's invalidations re-run the layout load. Land
-		// on the builder overview instead.
-		await goto(resolve('/Builder'));
-		// Re-run the load functions so the builder landing shows the
-		// post-publish state — the same local catch-up as `discardDraft`.
-		await invalidateAll();
+		// Re-run the loads before the goto. The live domain dashboard resolves
+		// its `NavDomain` from the parent layout's nav model, which still holds
+		// the pre-publish snapshot — the draft is gone and the live domain is
+		// not in it. The invalidation rebuilds that model, so the dashboard
+		// renders instead of a 404. A rejected invalidation (a newer one aborted
+		// it) leaves the model stale; the goto then lands on the builder
+		// landing, which always resolves — the pre-fix destination.
+		let navModelFresh = true;
+		try {
+			await invalidateAll();
+		} catch {
+			navModelFresh = false;
+		}
+		await goto(
+			navModelFresh ? resolve('/[domain=notApi]', { domain: result.domain }) : resolve('/Builder')
+		);
 		return { status: 'published', report: null };
 	} catch (err) {
 		// A 409 means the target name is already in use. The store never

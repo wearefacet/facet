@@ -146,7 +146,7 @@ module Facet
       end
 
       # Builds SQL where-clause fragments for scalar filters on `reference`
-      # fields (`__eq` / `__ne`).
+      # fields (`__eq` / `__ne` / `__in`).
       #
       # A reference field stores the qualified target id
       # (`{domain}.{Doctype}.{id}`) while clients naturally hold the bare
@@ -154,7 +154,8 @@ module Facet
       # `canonical_doc_id` accepts on single-document routes). Matching the
       # stored text directly would force every client to re-qualify, so the
       # clause accepts both forms: a `__eq` matches `(bare) OR (qualified)`,
-      # a `__ne` is the negation of the same pair. Collection references
+      # a `__ne` is the negation of the same pair, and a `__in` matches any
+      # id of the array in either form. Collection references
       # (`collection: true`) stay on the container path.
       def self.reference_clauses(
         reference_filters : Hash(String, JSON::Any),
@@ -169,24 +170,19 @@ module Facet
           field_def = definition.fields[field]?
           next if field_def.nil?
 
+          target = field_def.qualified_doctype
+
+          if op_suffix == "in"
+            clause, vals = reference_in_clause(field, target, value, base_offset + params.size)
+            clauses << clause
+            params.concat(vals)
+            next
+          end
+
           given = value.as_s?
           next if given.nil? || given.empty?
 
-          # A polymorphic reference (no declared doctype — e.g. the sidecar
-          # `target`) has no qualification prefix to derive, so it keeps the
-          # plain exact match on the caller's value.
-          target = field_def.qualified_doctype
-          if target.nil?
-            binds = [given]
-          else
-            # A caller-supplied qualified form normalizes down to the bare
-            # id; the clause re-qualifies with the field's own target
-            # doctype. Both forms then match the stored qualified value.
-            prefix = "#{target}."
-            bare = given.starts_with?(prefix) ? given[prefix.size..] : given
-            binds = [bare, "#{target}.#{bare}"]
-          end
-
+          binds = reference_binds(target, given)
           lhs = "content->>'#{field}'"
           placeholders = binds.map do |bind|
             i = base_offset + params.size + 1
@@ -203,6 +199,48 @@ module Facet
         end
 
         {clauses, params}
+      end
+
+      # Builds one `reference__in` clause: `= ANY(ARRAY[...])` over the
+      # stored text, every id bound in both its bare and its qualified form.
+      # A malformed array (non-array, empty, over the bound) degrades to
+      # `FALSE`, the same contract as `FilterSet#build_in_clause`.
+      private def self.reference_in_clause(
+        field : String,
+        target : String?,
+        value : JSON::Any,
+        offset : Int32,
+      ) : {String, Array(::DB::Any)}
+        arr = value.as_a?
+        if arr.nil? || arr.empty? || arr.size > Util::FilterSet::MAX_IN_VALUES
+          return {"FALSE", [] of ::DB::Any}
+        end
+        binds = [] of String
+        arr.each do |entry|
+          given = entry.as_s?
+          next if given.nil? || given.empty?
+          reference_binds(target, given).each { |bind| binds << bind unless binds.includes?(bind) }
+        end
+        return {"FALSE", [] of ::DB::Any} if binds.empty?
+
+        params = [] of ::DB::Any
+        placeholders = binds.map do |bind|
+          params << bind
+          "$#{offset + params.size}"
+        end
+        {"content->>'#{field}' = ANY(ARRAY[#{placeholders.join(", ")}])", params}
+      end
+
+      # The stored-form binds one reference id matches. A caller-supplied
+      # qualified form normalizes down to the bare id; the clause re-qualifies
+      # with the field's own target doctype, so both the bare and the qualified
+      # stored text match. A polymorphic target (no declared doctype) has no
+      # prefix to derive and keeps the caller's value alone.
+      private def self.reference_binds(target : String?, given : String) : Array(String)
+        return [given] if target.nil?
+        prefix = "#{target}."
+        bare = given.starts_with?(prefix) ? given[prefix.size..] : given
+        [bare, "#{target}.#{bare}"]
       end
 
       # Builds SQL where-clause fragments for filters on `money` fields.

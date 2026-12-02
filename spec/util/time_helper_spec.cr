@@ -145,6 +145,52 @@ describe Facet::Util::TimeHelper do
     it "returns nil for a value that is neither" do
       Facet::Util::TimeHelper.resolve_bound("garbage").should be_nil
     end
+
+    it "returns nil for a bare calendar date (the strict contract)" do
+      Facet::Util::TimeHelper.resolve_bound("2026-03-08").should be_nil
+    end
+  end
+
+  describe ".resolve_bound_with_date" do
+    anchor = Time.utc(2026, 3, 15, 10, 30, 0)
+
+    it "resolves a bare calendar date to midnight in the server zone" do
+      # `server_zone` is UTC today, so the instant is UTC midnight of that day.
+      Facet::Util::TimeHelper.resolve_bound_with_date("2026-03-08").should eq("2026-03-08T00:00:00Z")
+    end
+
+    it "delegates an ISO-8601 value to resolve_bound" do
+      Facet::Util::TimeHelper.resolve_bound_with_date("2025-01-15T10:30:00+02:00").should eq("2025-01-15T08:30:00Z")
+    end
+
+    it "delegates a relative value to resolve_bound" do
+      Facet::Util::TimeHelper.resolve_bound_with_date("-7d", anchor: anchor).should eq("2026-03-08T10:30:00Z")
+    end
+
+    it "returns nil for an out-of-range calendar date" do
+      Facet::Util::TimeHelper.resolve_bound_with_date("2026-02-30").should be_nil
+    end
+  end
+
+  describe ".server_zone" do
+    it "is UTC" do
+      Facet::Util::TimeHelper.server_zone.should eq(Time::Location::UTC)
+    end
+  end
+
+  describe ".date_only?" do
+    it "parses a calendar date into its parts" do
+      Facet::Util::TimeHelper.date_only?("2024-02-29").should eq({2024, 2, 29})
+    end
+
+    it "rejects a day the month does not hold" do
+      Facet::Util::TimeHelper.date_only?("2026-02-29").should be_nil
+    end
+
+    it "rejects a full datetime and a bare year" do
+      Facet::Util::TimeHelper.date_only?("2026-02-28T00:00:00Z").should be_nil
+      Facet::Util::TimeHelper.date_only?("2026-02").should be_nil
+    end
   end
 
   describe ".day_edge" do

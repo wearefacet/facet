@@ -94,9 +94,12 @@
 		await expect(canvas.getByRole('heading', { name: 'Headless flags' })).toBeVisible();
 		await expect(canvas.getByRole('heading', { name: 'Serving' })).toBeVisible();
 		await expect(canvas.getByRole('heading', { name: 'Assistant' })).toBeVisible();
-		// Existing draft values render as chips.
-		await expect(canvas.getByText('https://time.example.com/oauth/callback')).toBeVisible();
-		await expect(canvas.getByText('https://time.example.com')).toBeVisible();
+		// Existing draft values render as chips: the redirect editor shows the
+		// domain (the path lives in its own input), the origin as a chip, and the
+		// role as a chip. The domain appears twice — once as a redirect domain,
+		// once as the allowed origin.
+		await expect(canvas.getAllByText('https://time.example.com').length).toBe(2);
+		await expect(canvas.getByLabelText('Redirect path')).toHaveValue('/oauth/callback');
 		await expect(canvas.getByText('iam.Roles.time-off-user')).toBeVisible();
 		// A public app carries no API key section and no service identity.
 		await expect(canvas.queryByRole('heading', { name: 'API key' })).toBeNull();
@@ -264,20 +267,24 @@
 	name="SaveRedirectUrisSendsPatch"
 	play={async ({ canvasElement, args }) => {
 		const canvas = within(canvasElement);
-		// Add one URI to the editor, then save that field row. The section
-		// carries two Save buttons (redirects and origins), so scope to the
-		// row that owns the Redirect URIs editor.
-		const input = within(section(canvas, 'Origins and redirects')).getByRole('textbox', {
-			name: 'Redirect URIs'
-		});
-		await userEvent.type(input, 'https://new.example.com/callback{Enter}');
-		const row = input.closest('.field-row');
-		if (!row) throw new Error('No field-row wraps the Redirect URIs editor');
+		// Add one domain to the editor, then save. The section carries two Save
+		// buttons (redirects and origins), so scope to the row that owns the
+		// redirect path input. The save composes one entry per domain at the
+		// shared path (seeded from the existing URI).
+		const sectionEl = section(canvas, 'Origins and redirects');
+		const input = within(sectionEl).getByRole('textbox', { name: 'Redirect domains' });
+		await userEvent.type(input, 'https://new.example.com{Enter}');
+		const pathInput = within(sectionEl).getByRole('textbox', { name: 'Redirect path' });
+		const row = pathInput.closest('.field-row');
+		if (!row) throw new Error('No field-row wraps the redirect path input');
 		await userEvent.click(within(row as HTMLElement).getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(cbMock(args, 'onSave').mock.calls.length).toBe(1));
 		const patch = cbMock(args, 'onSave').mock.calls[0][0] as Record<string, unknown>;
 		await expect(patch).toEqual({
-			redirect_uris: ['https://time.example.com/oauth/callback', 'https://new.example.com/callback']
+			redirect_uris: [
+				'https://time.example.com/oauth/callback',
+				'https://new.example.com/oauth/callback'
+			]
 		});
 	}}
 	args={{ app: publicApp(), ...baseArgs() }}

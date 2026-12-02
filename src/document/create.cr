@@ -22,6 +22,7 @@ require "../currency"
 require "./normalize"
 require "./search"
 require "./links"
+require "./mention"
 require "./reference_check"
 require "./file_mime_check"
 require "./money_currency_check"
@@ -276,6 +277,13 @@ module Facet
           # continue
         end
 
+        # 3b. Mention notifications: every account URN in a longtext field of
+        # the finalized document notifies once. The producer enqueues on the
+        # same queue the create hook uses; the drain below applies it after
+        # the mutation persists. A create names no recipient row yet, so the
+        # recipient read gate runs at drain time (`Mention.drain_gate`).
+        Mention.notify_create(db, defn, domain, doc_type, finalized.document, finalized.pending, auth_context, authorize_path, provenance)
+
         # 4. Persist and publish. A `ServiceError` here is secret adoption
         # rejecting the document; the notification queue still drains (the
         # transaction rolled back, so the create never landed).
@@ -522,7 +530,8 @@ module Facet
 
       # Authoring-time validation for the view children of `core.DocType`.
       # `core.CollectionView` — the `config` must be usable by its surface
-      # (see `Document::CollectionViewGate`) and a calendar title template
+      # and every key it names must be a parent-doctype field (see
+      # `CollectionViewGate.create_errors`) and a calendar title template
       # must compile and reference only the parent doctype's fields (see
       # `CollectionView::TitleTemplate`). `core.DocumentView` — the template
       # tree must pass `ViewTemplateValidator` against the parent doctype
@@ -538,7 +547,7 @@ module Facet
         parent_id : String?,
       ) : Facet::ServiceError?
         if {domain, doc_type} == {"core", "CollectionView"}
-          errors = CollectionViewGate.errors(db, parent_id, document)
+          errors = CollectionViewGate.create_errors(db, parent_id, document)
           errors += collection_view_title_template_errors(db, parent_id, document["config"]?)
           return Facet::ServiceError.new(422, "Collection view validation failed", details: errors) unless errors.empty?
         end

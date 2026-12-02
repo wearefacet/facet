@@ -150,6 +150,29 @@ describe Facet::Document::Backrefs do
     end
   end
 
+  # The fan-out visits only the doctypes `document_links` reports as
+  # referring. A doctype that holds no link row for the target is never
+  # queried — proven by deleting the link rows while the referrer
+  # projections stay live: the referrers disappear, which a
+  # `links @>` scan over `projections` would not do.
+  it "queries only the doctypes that hold a link row for the target" do
+    with_db do |db|
+      domain, team_dt, project_dt, task_dt = build_backref_fixture(db)
+      team = Facet::Document::Create.call(db, domain, team_dt, %({"name": "Core"}), Facet::RBAC::AuthContext.system).as(Facet::Document::Create::Result).projection
+      Facet::Document::Create.call(db, domain, project_dt, %({"name": "P1", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system)
+      Facet::Document::Create.call(db, domain, task_dt, %({"name": "T1", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system)
+      ctx = build_context(db, "iam.Roles.viewer")
+
+      db.exec(
+        "DELETE FROM document_links WHERE src_domain = $1 AND src_doctype = $2",
+        domain, project_dt,
+      )
+
+      r = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id).as(Facet::Document::Backrefs::Result)
+      r.items.map(&.doc_type).should eq(["Task"])
+    end
+  end
+
   it "excludes a tombstoned referrer" do
     with_db do |db|
       domain, team_dt, project_dt, _task_dt = build_backref_fixture(db)

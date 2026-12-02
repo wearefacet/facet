@@ -72,6 +72,7 @@
 	app={data.app!.data}
 	appId={data.app!.meta.id}
 	catalogue={data.catalogue ?? []}
+	currentAccount={data.currentAccount}
 	{busy}
 	onBack={back}
 	onFinish={finish}

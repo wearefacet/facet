@@ -10,6 +10,7 @@
 	import { createMockDriver } from '$lib/datasource/mock-seed.js';
 	import type { DataSource } from '$lib/datasource/interface.js';
 	import CanFixture from '$lib/components/features/admin/CanFixture.svelte';
+	import * as m from '$lib/paraglide/messages';
 	import { parseDoctypeDef, type DoctypeDef } from '$lib/doctype/types.js';
 
 	interface Invoice {
@@ -298,6 +299,35 @@
 	const fileColumns: Column<ContractedInvoice>[] = [
 		{ key: 'invoiceNo', label: 'Invoice' },
 		{ key: 'contract', label: 'Contract' }
+	];
+
+	// ── System actor columns (F02-02) ──────────────────────────────────────
+	// The projection mirrors `mutations.actioner_id` onto `created_by` /
+	// `last_updated_by`. A system principal (`system`, `system:migration`, …)
+	// is not an `iam.Account` row, so rendering it as a reference capsule would
+	// paint a failed cell on every seeded row. The actor cell renders the
+	// localized system label instead, never a capsule.
+	interface ActorRow {
+		id: string;
+		name: string;
+		created_by?: string | null;
+		last_updated_by?: string | null;
+	}
+
+	const actorDs = new MockDataSource<ActorRow>('core', 'Currency', [
+		{ id: '1', name: 'Euro', created_by: 'system', last_updated_by: 'system:migration' }
+	]);
+	const actorDef: DoctypeDef = {
+		doctype: 'Currency',
+		domain: 'core',
+		fields: [{ key: 'name', type: 'string', title: 'Name' }],
+		children: [],
+		actions: []
+	};
+	const actorColumns: Column<ActorRow>[] = [
+		{ key: 'name', label: 'Name' },
+		{ key: 'created_by', label: 'Created By' },
+		{ key: 'last_updated_by', label: 'Last Updated By' }
 	];
 
 	// ── Persisted view state ───────────────────────────────────────────
@@ -613,6 +643,26 @@
 		});
 		const cell = canvasElement.querySelector('td .cell-text[title]');
 		await expect(cell).toHaveAttribute('title', ARTIFACT_ID);
+	}}
+/>
+
+<!-- A system actor column renders the localized system label, not a
+     reference capsule. A capsule over `system` / `system:migration` would
+     404 against `iam.Account` and paint a failed cell on every seeded row. -->
+<Story
+	name="SystemActorColumnsRenderPlainLabel"
+	args={{
+		columns: actorColumns as unknown as Column<Invoice>[],
+		datasource: actorDs as unknown as DataSource<Invoice>,
+		doctype: actorDef
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await waitFor(() => expect(canvas.getByText('Euro')).toBeVisible());
+		// Both actor cells render the system label, never a capsule.
+		await waitFor(() => expect(canvas.getAllByText(m.common_system()).length).toBe(2));
+		await expect(canvas.queryByText('system:migration')).toBeNull();
+		await expect(canvasElement.querySelector('.capsule')).toBeNull();
 	}}
 />
 

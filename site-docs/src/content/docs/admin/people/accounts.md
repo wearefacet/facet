@@ -4,7 +4,7 @@ description: Create an account, send the first password or invite link, control 
 type: how-to
 audience: [admin]
 features: [IAM-06, IAM-07, FE-11]
-verified_at: eee55a2
+verified_at: f1881aa
 sidebar:
   order: 1
 ---
@@ -121,6 +121,12 @@ permission; the backend re-checks it on every call.
 - The person opens the link and sets a password. Facet signs them in.
 - A second invite replaces the first link. The older email stops working at
   once.
+- A resend inside the invite cooldown answers `429` and sends nothing. The
+  window is `iam.invite_cooldown_seconds` (default 300, five minutes); `0`
+  turns the guard off. The refusal comes before the token rotates, so a
+  double-click cannot email twice and cannot kill the link the person already
+  holds. The panel disables **Resend invite** and shows a countdown while the
+  window runs.
 - The route refuses a service account with `422`. It accepts every other
   status, `suspended` and `disabled` included, so an operator can hand back
   access through the invite.
@@ -153,6 +159,7 @@ Each entry states:
 | `mfa_enabled` | MFA is on. |
 | `invite_pending` | An invite link is live. |
 | `federated` | The account holds a single sign-on link. |
+| `resend_available_at` | The moment the invite cooldown ends; absent when no invite is inside the window. |
 
 The action labels follow this state: **Send invite** or **Resend
 invite**, **Generate password** or **Regenerate password**.
@@ -232,6 +239,13 @@ administrator, or add the line
 1. Check the spam folder.
 2. Check the mail settings of the instance.
 3. Send the invite again; the new link replaces the old one.
+
+### The invite answers `429`
+
+You sent an invite to this account less than `iam.invite_cooldown_seconds`
+ago. Wait for the countdown on the credential panel to end, then send
+again. Set `iam.invite_cooldown_seconds` to `0` in the config file to turn
+the guard off — the default is 300.
 
 ### A password sign-in answers `403 Account is suspended`
 

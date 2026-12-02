@@ -3,6 +3,7 @@
 
 require "option_parser"
 require "pg"
+require "../cli/parse"
 require "../database"
 require "../config"
 require "./uploader"
@@ -88,7 +89,7 @@ module Facet
     module ReconcileCLI
       def self.run(args : Array(String))
         dry_run = false
-        OptionParser.parse(args) do |parser|
+        Facet::CLI.parse_options(args) do |parser|
           parser.banner = "Usage: facet artifacts:reconcile [--dry-run]"
 
           parser.on("--dry-run", "Print what would be deleted without deleting") do

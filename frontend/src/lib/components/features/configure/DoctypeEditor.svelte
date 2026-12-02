@@ -696,7 +696,6 @@
 							<DoctypeSettingsTab
 								name={doctypeDef.doctype}
 								domain={doctypeDef.domain}
-								{qualifiedName}
 								bind:schemaVersion={doctypeDef.schema_version}
 								bind:migrations={doctypeDef.migrations}
 								{exportedSymbols}

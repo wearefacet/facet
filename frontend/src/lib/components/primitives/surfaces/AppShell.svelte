@@ -12,6 +12,9 @@
 	import type { IdentityProps } from './IdentityProps.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 
+	/** DOM id shared by the Topbar bell and the notification panel host. */
+	const NOTIFICATIONS_BELL_ID = 'topbar-notifications-bell';
+
 	let {
 		/** Rail collapse state (two-way bindable). */
 		collapsed = $bindable(false),
@@ -28,7 +31,8 @@
 		/** Forwarded to `Topbar`. */
 		crumbs = [],
 		searchPlaceholder,
-		onsearch,
+		/** Called when the top-bar search trigger is clicked / activated. */
+		onsearch = undefined as (() => void) | undefined,
 		/** Forwarded to `Topbar` — hides the search trigger while the app has
 		 * no global search surface. */
 		showSearch = true,
@@ -142,6 +146,31 @@
 		collapsed = !collapsed;
 		ontoggle?.(collapsed);
 	}
+
+	// Auto-collapse the rail to its 60px icon rail at phone width, where an
+	// expanded 252px rail eats half the content. This only ever collapses on
+	// a narrow viewport and re-expands the auto-collapse when the viewport
+	// widens again — a manual toggle on a wide screen is never overridden.
+	const PHONE_MAX_WIDTH = 640;
+	let autoCollapsed = $state(false);
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const mq = window.matchMedia(`(max-width: ${PHONE_MAX_WIDTH}px)`);
+		const apply = (narrow: boolean) => {
+			if (narrow && !autoCollapsed) {
+				autoCollapsed = true;
+				collapsed = true;
+			} else if (!narrow && autoCollapsed) {
+				autoCollapsed = false;
+				collapsed = false;
+			}
+		};
+		apply(mq.matches);
+		const onChange = (e: MediaQueryListEvent) => apply(e.matches);
+		mq.addEventListener('change', onChange);
+		return () => mq.removeEventListener('change', onChange);
+	});
 </script>
 
 <div class="app" class:rail-collapsed={collapsed}>
@@ -216,6 +245,7 @@
 				{showNotifications}
 				{notificationsCount}
 				{onnotifications}
+				notificationsButtonId={NOTIFICATIONS_BELL_ID}
 			/>
 		{/if}
 	{/if}

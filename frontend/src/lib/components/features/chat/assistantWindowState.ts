@@ -103,6 +103,75 @@ function readNumberOrNull(key: string): number | null {
 	}
 }
 
+/**
+ * Reads a string from sessionStorage. SSR-safe and access-safe (returns the
+ * fallback when storage is unavailable). An empty stored value reads as
+ * the fallback — a cleared draft and an absent draft are the same state.
+ */
+function readString(key: string, fallback: string): string {
+	if (typeof window === 'undefined') return fallback;
+	try {
+		const v = window.sessionStorage.getItem(key);
+		return v === null ? fallback : v;
+	} catch {
+		return fallback;
+	}
+}
+
+/** Writes a string to sessionStorage. Access-safe; failures are dropped. */
+function writeString(key: string, value: string): void {
+	if (typeof window === 'undefined') return;
+	try {
+		window.sessionStorage.setItem(key, value);
+	} catch {
+		/* swallow */
+	}
+}
+
+/** Removes one assistant sessionStorage key. Access-safe. */
+function removeKey(key: string): void {
+	if (typeof window === 'undefined') return;
+	try {
+		window.sessionStorage.removeItem(key);
+	} catch {
+		/* storage disabled — nothing to clear */
+	}
+}
+
+/**
+ * Composer draft key prefix. The full key is
+ * `facet.assistant.draft.<conversationId>`; the no-conversation draft (typed
+ * before the first send creates one) uses the `new` sentinel. A draft is
+ * per conversation so switching rows never bleeds one conversation's text
+ * into another.
+ */
+const DRAFT_KEY_PREFIX = 'facet.assistant.draft.';
+const DRAFT_KEY_NEW = `${DRAFT_KEY_PREFIX}new`;
+
+function draftKey(conversationId: string | null): string {
+	return conversationId ? `${DRAFT_KEY_PREFIX}${conversationId}` : DRAFT_KEY_NEW;
+}
+
+/** Reads the persisted composer draft of a conversation (or of the
+ * not-yet-created conversation when `conversationId` is `null`). Empty when
+ * none was typed. */
+export function readAssistantDraft(conversationId: string | null): string {
+	return readString(draftKey(conversationId), '');
+}
+
+/** Persists the composer draft. An empty value clears the key — a sent or
+ * wiped message leaves nothing behind. */
+export function writeAssistantDraft(conversationId: string | null, value: string): void {
+	const key = draftKey(conversationId);
+	if (value) writeString(key, value);
+	else removeKey(key);
+}
+
+/** Clears the composer draft of a conversation after a successful send. */
+export function clearAssistantDraft(conversationId: string | null): void {
+	removeKey(draftKey(conversationId));
+}
+
 export function readAssistantOpen(): boolean {
 	return readBool(STORAGE_KEY_OPEN, false);
 }
@@ -206,7 +275,8 @@ export function writeAssistantBarWidth(value: number): void {
 }
 
 /** Removes every persisted assistant key. Stories call this before a mount
- * so a play function never inherits window state from an earlier run. */
+ * so a play function never inherits window state from an earlier run. Draft
+ * keys carry a per-conversation suffix, so they are swept by prefix. */
 export function clearAssistantStorage(): void {
 	if (typeof window === 'undefined') return;
 	for (const key of [
@@ -220,10 +290,16 @@ export function clearAssistantStorage(): void {
 		STORAGE_KEY_BAR_Y,
 		STORAGE_KEY_BAR_WIDTH
 	]) {
-		try {
-			window.sessionStorage.removeItem(key);
-		} catch {
-			/* storage disabled — nothing to clear */
+		removeKey(key);
+	}
+	try {
+		const drafts: string[] = [];
+		for (let i = 0; i < window.sessionStorage.length; i++) {
+			const key = window.sessionStorage.key(i);
+			if (key?.startsWith(DRAFT_KEY_PREFIX)) drafts.push(key);
 		}
+		for (const key of drafts) window.sessionStorage.removeItem(key);
+	} catch {
+		/* storage disabled — nothing to clear */
 	}
 }

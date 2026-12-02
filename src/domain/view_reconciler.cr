@@ -26,8 +26,10 @@ module Facet
     # desired row had its chance to claim its kind. Returns the operation
     # counts so callers can feed their own stats.
     #
-    # CollectionViews are out of scope — they are live-authored, so import
-    # only upserts them by `name` and publish never touches them.
+    # CollectionViews are out of scope — they are live-authored. Import
+    # upserts them by `name`; publish never adds or deletes one, but prunes
+    # each general view of the columns the new doctype no longer carries
+    # (see `Domain::Publish.reconcile_collection_views`).
     module ViewReconciler
       # One live row. `kind` is `nil` when the stored row carries no kind —
       # such a row never matches a desired kind.

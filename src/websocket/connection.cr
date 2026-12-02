@@ -168,6 +168,10 @@ module Facet
           handle_subscribe(args)
         when "unsubscribe"
           handle_unsubscribe(args)
+        when "ping"
+          # Client heartbeat — keeps the idle socket alive through proxies and
+          # background-tab throttling. Nothing to do: the frame's arrival is
+          # the signal. Answered silently, never as an error.
         else
           send_error("Unknown action '#{action}'")
         end

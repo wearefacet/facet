@@ -23,7 +23,7 @@ a separate component — see [`filter-bar.md`](filter-bar.md).
 `core.DocType` through the 60-second TTL cache. Each child is one tab. With
 no children, the strip is not rendered at all — the listing shows the
 **starter screen** (`CollectionViewStarter.svelte`): one card per surface
-(table, kanban, calendar), each opening the view editor with that surface
+(table, kanban, calendar, grid), each opening the view editor with that surface
 preselected. A view created from the starter defaults to **personal**
 (`owner_id` = the viewer). Without the `create` permission the starter
 shows an explanatory note instead of the cards. Trash mode with zero views
@@ -81,6 +81,66 @@ no back-reference field. The listing surfaces close that gap:
 - **Backend gate.** The `CollectionViewGate` accepts the `parent_id`
   column key and the reserved `parent_id__eq` grid base filter on owned
   children only — a root doctype's view carrying the key answers `422`.
+
+## System columns in the listing
+
+Every projection row carries four system columns beside `id`: `created_at` /
+`updated_at` (timestamps) and `created_by` / `last_updated_by` (actor ids — the
+`mutations.actioner_id` of the creating and the last-writing mutation, `null`
+for system; see the backend [`http-layer.md`](../backend/http-layer.md) →
+System columns). The listing surfaces show them without a schema field:
+
+- **Row fold.** `Table.loadData` (and the Grid's `flattenListItem` /
+  `flattenDocument`) copies all four from the item `meta` onto the row, so a
+  column keyed `created_by` renders like any other field.
+- **Default columns.** The fallback column set (`showTabs={false}` listings
+  and views with no saved columns) appends `Created By` and `Last Updated By`
+  after the schema columns (and after the parent column on an owned child), so
+  every collection view displays the actors without per-view configuration.
+- **Cell.** A bare account ULID renders as a read-only `iam.Account`
+  reference (the `Table` / `Grid` field resolver swaps the def's type for
+  `reference`); the Capsule hydrates the account label and keeps the raw id
+  when no label resolves. A machine principal (`system`, `system:migration`,
+  …) is not an account, so the cell renders the localized **System** label
+  (`m.common_system`) instead — never a capsule. A `null` actor renders the
+  blank cell.
+- **Not sortable.** The actor columns never sort — the backend list sort has
+  no `created_by` key — so `sortableFields` drops them from the sort pickers.
+
+## Bulk actions
+
+The listing surfaces offer a checkbox selection that drives one shared
+bulk bar. `ListView` owns the selection (`selected: Set<string>`), passes
+`selectable` / `selected` / `onSelect` / `onSelectAll` to both `Table` and
+`Grid`, and renders one `selectedActions` snippet into each surface's
+toolbar slot. The surfaces only forward the snippet; the bar's content and
+the writes live in `ListView`.
+
+- **What the bar offers.** Delete (when the caller holds `delete`) plus one
+  button per `doctype.actions` entry the caller may run. An action joins the
+  bar when every required argument has a renderer (`argControl`) and it
+  carries no `states` gate — one argument bag is collected for every selected
+  row, so a per-row value has no meaning. Clear is always present.
+- **Hidden surfaces.** Trash mode (`includeDeleted`) never offers a selection
+  — tombstones are already deleted and Restore keeps its own per-row button.
+  The bootstrap domains (`isSystemDomain`: `core`, `iam`, `app`) hide the bar
+  too: the backend refuses to drop them, so no destructive bulk write is
+  offered there.
+- **The writes are a frontend queue.** No batch endpoint exists. A bulk run
+  calls `delete()` or `action()` once per selected row, sequentially — one
+  document mutation per row, each its own transaction. Parallel calls on
+  overlapping aggregates would risk backend deadlocks. A per-row failure (a
+  scoped 403, a guard 422) is expected: the row stays selected and the toast
+  reports `N done, M failed`.
+- **The selection clears when the visible set changes identity** — the
+  table's page, a sort or filter change, or a tab switch. A hidden selection
+  must never ride into a destructive write. The `Grid` has no pager (it is a
+  virtual infinite-scroll buffer), so only the table's `Pagination` clears on
+  page change. The grid's cell-range selection (its sum/avg stats chip) is a
+  separate, read-only concern and never feeds the bar.
+
+The `selectedActions` snippet receives `SelectedActionsArgs<T>` — the
+selected keys and the visible rows.
 
 ## Deep links
 

@@ -115,8 +115,26 @@ import flow.
   exit; a publish with no tickets closes the dialog as before.
   `builderDraft.publishDraft` returns the report to the dialog instead of
   navigating, because the draft URL behind it is dead by then.
-- The `DangerZone` confirm target is the qualified doctype name or the domain
-  id; the busy label differs per surface (`busyLabel`).
+- A publish with no tickets routes to the live domain it created
+  (`/[domain=notApi]`), not the builder landing. The store waits out the WS
+  burst, runs `invalidateAll()` so the root layout rebuilds the nav model
+  with the new domain, then navigates. If that invalidation rejects (a newer
+  one aborted it), the nav model stays stale and the store lands on
+  `/Builder` instead — the fallback, since the dashboard would 404.
+- The dialog freezes the draft it publishes when it opens. A confirmed
+  overwrite re-sends after a failed attempt, and the host's builder store
+  resets `draftDomain` when a publish lands and drops the draft (the host
+  stays mounted to keep the ticket report on screen). The frozen id goes
+  back to `builderDraft.publishDraft` as its `draftId` argument, so the
+  re-send never reads the cleared snapshot and fails as "no active draft".
+- The `DangerZone` and `DeleteDomainDialog` type-to-confirm gates check a
+  **human name**, never a generated id: the doctype's machine `name`
+  (`Customer`, not `_01J8….Customer`) and the domain's `core.Domain.name`
+  (`domainConfirmWord` in `domainSecurity.ts` falls back to the label, then
+  the id). The word to retype renders in a copyable code block above the
+  input, so it stays readable while the user types — a placeholder alone
+  vanished on the first keystroke. The busy label differs per surface
+  (`busyLabel`).
 
 ## Editors tab
 

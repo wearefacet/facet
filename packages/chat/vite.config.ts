@@ -5,10 +5,11 @@ import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 /**
- * Library build: one ESM bundle per public entry. Runtime dependencies stay
- * external — `svelte` is a peer the host resolves, `mermaid` an optional peer
- * the host opts into (its absence falls back to plain code blocks), the rest
- * are plain dependencies the host's bundler resolves.
+ * The library build: one browser-ready ESM bundle (`dist/index.js`). Every
+ * runtime dependency is bundled in, Svelte included, so a host with a plain
+ * JavaScript build (no Svelte plugin) loads it as one file. `mermaid` stays
+ * an optional external: it is a lazy dynamic import, and a host without it
+ * falls back to plain code blocks (README → Mermaid diagrams).
  */
 export default defineConfig({
 	plugins: [svelte()],
@@ -16,16 +17,10 @@ export default defineConfig({
 		lib: {
 			entry: 'src/index.ts',
 			formats: ['es'],
-			fileName: 'index'
+			fileName: () => 'index.js'
 		},
 		rollupOptions: {
-			external: [
-				/^svelte(\/|$)/,
-				/^mermaid($|\/)/,
-				/^marked($|\/)/,
-				/^highlight\.js(\/|$)/,
-				/^@lucide\/svelte($|\/)/
-			]
+			external: [/^mermaid($|\/)/]
 		},
 		sourcemap: true
 	}

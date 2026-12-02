@@ -476,6 +476,54 @@ describe Facet::Document::List do
     end
   end
 
+  # ── Reference: __in over bare and qualified ids ───────────────────
+  #
+  # The picker returns bare row ids while the stored reference is the
+  # qualified token. `reference__in` binds both forms so either one matches.
+
+  it "filters a reference field by __in with bare ids" do
+    with_temp_doctype("refin") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      # The target doctype the reference points at.
+      expect_create_success(
+        Facet::Document::Create.call(db, "core", "DocType",
+          %({"doctype": "Company", "domain": "#{domain}", "fields": {"name": {"type": "string"}}}),
+          Facet::RBAC::AuthContext.system),
+      )
+      schema = %({
+        "doctype": "#{doctype}",
+        "domain": "#{domain}",
+        "fields": {
+          "company": {"type": "reference", "doctype": "#{domain}.Company", "filters": ["equality"]}
+        }
+      })
+      expect_create_success(
+        Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system),
+      )
+      # Three target documents the reference points at.
+      a = expect_create_success(
+        Facet::Document::Create.call(db, domain, "Company", %({"name": "A"}), Facet::RBAC::AuthContext.system),
+      )
+      b = expect_create_success(
+        Facet::Document::Create.call(db, domain, "Company", %({"name": "B"}), Facet::RBAC::AuthContext.system),
+      )
+      c = expect_create_success(
+        Facet::Document::Create.call(db, domain, "Company", %({"name": "C"}), Facet::RBAC::AuthContext.system),
+      )
+
+      create_typed_doc(db, domain, doctype, %({"company":"#{domain}.Company.#{a.projection.id}"}))
+      create_typed_doc(db, domain, doctype, %({"company":"#{domain}.Company.#{b.projection.id}"}))
+      create_typed_doc(db, domain, doctype, %({"company":"#{domain}.Company.#{c.projection.id}"}))
+
+      # The picker hands back bare row ids; the stored value is qualified.
+      r = list_result(list_typed(db, domain, doctype,
+        filters: {"company__in" => JSON::Any.new([JSON::Any.new(a.projection.id), JSON::Any.new(b.projection.id)])}))
+      r.items.map(&.content["company"].as_s).sort!.should eq([
+        "#{domain}.Company.#{a.projection.id}", "#{domain}.Company.#{b.projection.id}",
+      ].sort!)
+    end
+  end
+
   # ── Numeric: Int64 value (JSON body numeric path) ─────────────────
   #
   # The JSON body path delivers numbers as `JSON::Any(Int64)`. The value

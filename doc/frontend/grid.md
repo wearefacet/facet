@@ -80,7 +80,8 @@ change. Grid-only settings live under `config.grid`, the same nesting `calendar`
 
 A writable column is a schema field whose type is in `WRITABLE_FIELD_TYPES`
 (`grid/fieldTypes.ts`) and that is neither `read_only` nor `write_only`. The system
-timestamps (`created_at` / `updated_at`) render but never edit. Containers, `data`, `file`,
+timestamps (`created_at` / `updated_at`) and actor columns (`created_by` /
+`last_updated_by` — a read-only `iam.Account` reference for a bare account ULID, the localized System label for a machine principal) render but never edit. Containers, `data`, `file`,
 `secret`, and `any` never edit — the peek drawer owns them.
 
 ### Field-type capabilities (`grid/fieldTypes.ts`)

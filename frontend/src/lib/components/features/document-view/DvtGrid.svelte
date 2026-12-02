@@ -21,6 +21,7 @@
 		registerFieldStage,
 		onreferenceclick,
 		historyHref,
+		onactiondone,
 		...rest
 	}: {
 		/** The grid template node. */
@@ -40,6 +41,8 @@
 		onreferenceclick?: ReferenceClickHandler;
 		/** History-link href forwarded to nested `record-meta` nodes. */
 		historyHref?: string;
+		/** Action completion callback forwarded to nested `action` nodes. */
+		onactiondone?: () => void | Promise<void>;
 	} = $props();
 
 	const gridTemplate = $derived(parseGridLayout(template.layout));
@@ -63,6 +66,7 @@
 				{registerFieldStage}
 				{onreferenceclick}
 				{historyHref}
+				{onactiondone}
 			/>
 		</div>
 	{/each}

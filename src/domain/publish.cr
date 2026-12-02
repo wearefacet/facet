@@ -14,7 +14,10 @@ require "../doctype/validation"
 require "../document/update"
 require "../document/delete"
 require "../document/create"
+require "../document/collection_view_gate"
 require "../mutation/client"
+require "../mutation/json_diff"
+require "../document/projection_gucs"
 require "../replication"
 require "../grants"
 require "../error"
@@ -40,7 +43,9 @@ module Facet
     #   `schema_version` by exactly one and carry a migration function for
     #   that gap (a no-op Lua function is acceptable). DocumentViews are
     #   reconciled per `(doctype, kind)` — the live view set converges to
-    #   the draft's. CollectionViews are live-authored and never touched.
+    #   the draft's. General CollectionViews stay live-authored, but each
+    #   one is pruned of the columns and sort entries the new definition no
+    #   longer carries, so a republish never leaves a dead column behind.
     #
     #   The live `core.Domain` document is never rewritten, so the draft's
     #   hooks do not carry (fresh publish copies them). When the draft
@@ -112,6 +117,12 @@ module Facet
       # publish (see `PublishDocuments`). `nil` carries no documents — the
       # default, and the only mode for a draft used purely as a design
       # sandbox.
+      #
+      # `publisher_holds_acceptance` overrides the D11 verdict that the
+      # caller's `auth_context` would produce: `nil` (default) derives it
+      # from the principal, `true`/`false` pins it. The override exists for
+      # system-attributed publishes (CLI, import) that act on a real
+      # operator's behalf — the caller resolved the right already.
       def self.call(
         db : DB::Connection,
         draft_domain_id : String,
@@ -120,6 +131,7 @@ module Facet
         overwrite : Bool = false,
         auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
         documents : PublishDocuments::Selection? = nil,
+        publisher_holds_acceptance : Bool? = nil,
       ) : Result | Facet::ServiceError
         Facet::Telemetry.trace "domain.publish" do |span|
           span["draft_domain"] = draft_domain_id
@@ -234,7 +246,7 @@ module Facet
           #    each producer's subtree. D11: a publisher holding the
           #    acceptance right files active; anyone else files inactive.
           #    A system-attributed publish (no real caller) files inactive.
-          publisher_holds_acceptance = publisher_holds_acceptance_right?(db, auth_context)
+          publisher_holds_acceptance = resolve_acceptance(db, auth_context, publisher_holds_acceptance)
           grant_tickets = Grants::PublishTickets.file(
             db, target_name, draft_definitions, draft_hooks,
             publisher_holds_acceptance, actioner_id,
@@ -389,6 +401,16 @@ module Facet
         end
       end
 
+      # The effective verdict: a pinned override wins; otherwise derive it
+      # from the principal.
+      private def self.resolve_acceptance(
+        db : DB::Connection,
+        auth_context : RBAC::AuthContext,
+        override : Bool?,
+      ) : Bool
+        override.nil? ? publisher_holds_acceptance_right?(db, auth_context) : override
+      end
+
       # Parses a domain's hooks from its `core.Domain` content. Serves two
       # readers: the draft (the second edge source for grant ticket filing)
       # and the overwrite target (the hook-carry warning, B-352). A
@@ -499,7 +521,8 @@ module Facet
 
       # Publishes the draft's doctypes over the existing target domain:
       # each definition is upserted, then its DocumentViews are reconciled
-      # per `(doctype, kind)`. CollectionViews are never touched.
+      # per `(doctype, kind)`, and its **general** CollectionViews are pruned
+      # of the columns and sort entries the new definition no longer carries.
       private def self.publish_overwrite(
         db : DB::Connection,
         draft_definitions : Array(Doctype::DoctypeDefinition),
@@ -524,6 +547,84 @@ module Facet
             doctype: definition.doctype,
             actioner_id: actioner_id,
           )
+
+          reconcile_collection_views(
+            db,
+            definition: definition,
+            target_name: target_name,
+            actioner_id: actioner_id,
+          )
+        end
+      end
+
+      # Prunes the live **general** CollectionViews of a republished doctype
+      # to the new definition's shape. A republish drops fields the live
+      # views still name, and a view that columns a dropped field renders a
+      # dead column and then traps its own save on `422 unknown_field` (see
+      # `Document::CollectionViewGate.prune`).
+      #
+      # General views only — a personal (`owner_id` set) view is user data
+      # and keeps its author's shape. Each pruned row is written through a raw
+      # `Mutation::Client` update (the shape the portable import uses), so no
+      # user grant is needed; a row that needs no prune is left untouched (no
+      # empty mutation).
+      private def self.reconcile_collection_views(
+        db : DB::Connection,
+        definition : Doctype::DoctypeDefinition,
+        target_name : String,
+        actioner_id : String,
+      ) : Nil
+        qualified = "#{target_name}.#{definition.doctype}"
+        rows = db.query_all(
+          <<-SQL,
+            SELECT id, content FROM projections
+            WHERE domain = 'core' AND doc_type = 'CollectionView'
+              AND meta->>'parent_id' = $1
+              AND deleted_at IS NULL
+              AND (content->>'owner_id' IS NULL
+                   OR content->>'owner_id' = ''
+                   OR content->>'owner_id' = 'null')
+            ORDER BY id ASC
+          SQL
+          qualified,
+        ) do |rs|
+          {rs.read(String), rs.read(JSON::Any)}
+        end
+
+        rows.each do |(doc_id, content)|
+          surface = content["surface"]?.try(&.as_s?)
+          config = content["config"]?
+          next unless config
+
+          pruned = Document::CollectionViewGate.prune(config, surface, definition)
+          next unless pruned
+
+          # Write the pruned config through a raw mutation (the same shape the
+          # portable import uses): the view row is system-owned, so no user
+          # grant is needed, and the pruned config is validated against the
+          # new definition already. `config` replaces on write, so the diff
+          # carries the whole tree.
+          next_content = content.as_h.dup
+          next_content["config"] = pruned
+          diff = Mutation::JsonDiff.diff(content, JSON::Any.new(next_content))
+          next if diff.empty?
+
+          # Stage the projection GUCs from the stored `core.CollectionView`
+          # definition — the raw mutation path stages nothing on its own, and
+          # an unstaged GUC stores a NULL derived column (B-78). A missing
+          # definition takes the no-definition branch.
+          case view_defn = Doctype::DefinitionStore.fetch(db, "core.CollectionView")
+          when Doctype::DoctypeDefinition
+            Document::ProjectionGucs.set_all(db, view_defn, JSON::Any.new(next_content))
+          else
+            Document::ProjectionGucs.clear_all(db)
+          end
+
+          Mutation::Client.update(
+            db, "core", "CollectionView", doc_id,
+            diff_json: diff.to_json,
+            actioner_id: actioner_id,
+          )
         end
       end
 
@@ -531,7 +632,9 @@ module Facet
       # the draft's through the shared `ViewReconciler`: views are matched
       # by `kind`; a draft view whose template differs from the live one
       # updates the live row in place; a draft-only kind is created; a
-      # live-only kind is deleted. CollectionView rows are never touched.
+      # live-only kind is deleted. General CollectionViews are pruned to the
+      # new shape by `reconcile_collection_views` — the live shape follows
+      # the published doctype, so the views must follow it too.
       #
       # Each draft template's `relation.doctype` values are relinked from
       # `{draft_domain}.…` to `{target_name}.…` before the comparison, so

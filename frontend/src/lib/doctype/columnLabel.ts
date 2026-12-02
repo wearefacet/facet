@@ -21,6 +21,7 @@
  */
 
 import { humanize, type DoctypeDef } from './types.js';
+import { SYSTEM_ACTOR_FIELD_DEFS } from './filters.js';
 
 export function resolveColumnLabel(
 	def: DoctypeDef,
@@ -30,5 +31,10 @@ export function resolveColumnLabel(
 	if (label !== undefined) return label;
 	if (key === 'parent_id' && def.member_of) return def.member_of;
 	const field = def.fields.find((f) => f.key === key);
-	return field?.title ?? humanize(key);
+	if (field) return field.title ?? humanize(key);
+	// System actor columns are not in the schema but carry a curated title
+	// (`Created By` / `Last Updated By`) — prefer it over the humanized key.
+	const system = SYSTEM_ACTOR_FIELD_DEFS.find((f) => f.key === key);
+	if (system?.title) return system.title;
+	return humanize(key);
 }

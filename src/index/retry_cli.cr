@@ -3,6 +3,7 @@
 
 require "option_parser"
 require "pg"
+require "../cli/parse"
 require "../database"
 require "../doctype"
 require "../index"
@@ -75,7 +76,7 @@ module Facet
         domain_filter = nil
         doctype_filter = nil
 
-        OptionParser.parse(args) do |parser|
+        Facet::CLI.parse_options(args) do |parser|
           parser.banner = "Usage: facet index:retry [options]"
 
           parser.on("--dry-run", "Print what would be done without executing DDL") do

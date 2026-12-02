@@ -55,7 +55,7 @@
 
 <div class="history-page">
 	<DoctypeHeader
-		{title}
+		titleText={title}
 		color={def.color}
 		backHref={showHref}
 		backLabel={m.doc_back_to_document()}

@@ -21,6 +21,7 @@
 	import BacklinksPanel from '$lib/components/features/document-view/BacklinksPanel.svelte';
 	import SidecarPanel from '$lib/components/features/document-view/SidecarPanel.svelte';
 	import { can } from '$lib/permissions.svelte';
+	import { confirm } from '$lib/confirm.svelte';
 	import { toast } from '$lib/toast.svelte.js';
 	import { recordRecentDocument } from '$lib/recentDocuments.svelte';
 	import { isTypingTarget, registerRouteShortcuts } from '$lib/shortcuts.svelte';
@@ -249,13 +250,20 @@
 		}
 		// Destructive action: confirm before issuing the delete. Keeps the route
 		// explicit (no risky silent path) and matches the redesign brief: Delete
-		// is demoted into the Actions menu with a confirm gate.
+		// is demoted into the Actions menu with a confirm gate. The app dialog
+		// (not a native `confirm()`) keeps the surface consistent, and the copy
+		// states the truth: delete is a soft delete, restorable until retention
+		// prunes it (UIX-04).
 		const name = doc.meta.display_name ?? doc.meta.id;
-		const confirmed = window.confirm(
-			backrefCount > 0
-				? m.doc_delete_confirm_referenced({ name, count: backrefCount })
-				: m.doc_delete_confirm({ name })
-		);
+		const confirmed = await confirm({
+			title: m.doc_delete_confirm_title({ name }),
+			message:
+				backrefCount > 0
+					? m.doc_delete_confirm_referenced({ count: backrefCount })
+					: m.doc_delete_confirm(),
+			confirmLabel: m.common_delete(),
+			variant: 'danger'
+		});
 		if (!confirmed) return;
 		try {
 			await data.driver.domain(def.domain).doctype(def.doctype).doc(doc.meta.id).delete();
@@ -328,7 +336,7 @@
 	{#snippet trigger(api)}
 		<div class="doctype-show">
 			<DoctypeHeader
-				title={doc.meta.display_name ?? doc.meta.id}
+				titleText={doc.meta.display_name ?? doc.meta.id}
 				color={def.color}
 				backHref={resolve('/[domain=notApi]/[doctype]', {
 					domain: encodeURIComponent(def.domain),
@@ -391,6 +399,25 @@
 
 			<div class="show-body" class:with-sidecars={sidecarEntries.length > 0}>
 				<div class="show-content">
+					<!-- iam.Account credential bootstrap (invite, temporary password,
+					     MFA reset). Promoted above the document body so a freshly
+					     created account shows its pending invite first (QB-09). The
+					     panel self-hides when the active role holds none of the
+					     relevant permissions. Known compromise: a generic route names
+					     one doctype — promote to a registry or a DVT node type if a
+					     second doctype ever needs feature panels. -->
+					{#if qualifiedName === 'iam.Account'}
+						<div class="cred-rail">
+							<AccountCredentialActions
+								docId={doc.meta.id}
+								email={typeof doc.data.email === 'string' ? doc.data.email : null}
+								status={typeof doc.data.status === 'string' ? doc.data.status : 'active'}
+								serviceAccount={doc.data.service_account === true}
+								onchanged={refreshDocument}
+							/>
+						</div>
+					{/if}
+
 					{#if view.template}
 						<DocumentViewTemplate
 							template={view.template}
@@ -438,21 +465,6 @@
 								<DvtRelation template={rel.node} document={doc} driver={data.driver} {def} />
 							{/each}
 						{/if}
-					{/if}
-
-					<!-- iam.Account credential bootstrap (invite, temporary password,
-					     MFA reset). The panel self-hides when the active role holds
-					     none of the relevant permissions. Known compromise: a generic
-					     route names one doctype — promote to a registry or a DVT node
-					     type if a second doctype ever needs feature panels. -->
-					{#if qualifiedName === 'iam.Account'}
-						<AccountCredentialActions
-							docId={doc.meta.id}
-							email={typeof doc.data.email === 'string' ? doc.data.email : null}
-							status={typeof doc.data.status === 'string' ? doc.data.status : 'active'}
-							serviceAccount={doc.data.service_account === true}
-							onchanged={refreshDocument}
-						/>
 					{/if}
 
 					<!-- Backlinks — metadata, not a relation table: the section
@@ -503,6 +515,17 @@
 
 	.show-content {
 		max-width: 1040px;
+	}
+
+	/* Credential rail sits first, above the document body. The panel carries
+	 * its own top margin meant for the old mid-page slot; zero it here and
+	 * give the body below a gap instead. */
+	.cred-rail {
+		margin-bottom: 20px;
+	}
+
+	.cred-rail :global(.cred-panel) {
+		margin-top: 0;
 	}
 
 	/* ── Two-column layout when the host declares sidecars ──

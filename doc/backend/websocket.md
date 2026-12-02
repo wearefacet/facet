@@ -114,8 +114,8 @@ document, `fanout:{domain}.{doc_type}` for a collection — both match
   registered on an active `app.App`** (`OAuth::OriginCache`, the same set
   `OAuth::Cors` mirrors for `/Api/*`), checked per request
 - Token transports, in selection order:
-  1. `Sec-WebSocket-Protocol` bearer entry — `facet-ws-v1, <app JWT>`, for
-     browser apps (see § App tokens on the handshake)
+  1. `Sec-WebSocket-Protocol` bearer entry — `facet-ws-v1, <app JWT or fct_ key>`,
+     for browser apps (see § App tokens on the handshake)
   2. Cookie / `Authorization: Bearer`/`DPoP` via
      `AuthHandler.auth_context_from_request` (transport-independent)
 - Test mode: when `AuthHandler.enabled? == false`, uses `AuthContext.system`
@@ -140,7 +140,8 @@ const ws = new WebSocket("wss://facet.host/Ws", ["facet-ws-v1", accessToken]);
 ```
 
 `Websocket::Route::HandshakeHandler` (registered before Kemal's upgrade
-handler) reacts to a JWT-shaped entry in the offered list:
+handler) reacts to a credential-shaped entry in the offered list — a JWT or a
+static `fct_` key:
 
 1. Strips the token from the request header — no downstream layer can echo
    it back.
@@ -149,9 +150,12 @@ handler) reacts to a JWT-shaped entry in the offered list:
 3. Hands the token to `HTTP::AuthHandler.auth_context_from_token` with the
    `WS_SUBPROTOCOL` scheme.
 
-The transport is **`typ: "app"` only**. Static `fct_` keys, browser-session,
-and preview tokens are rejected on it (4401), and a DPoP-bound token fails
-closed — the handshake cannot carry a proof. An app-scoped `AuthContext`
+The transport accepts **`typ: "app"` tokens and static `fct_` keys** — a
+browser client cannot set `Authorization` on an upgrade, so the subprotocol
+list is its only non-cookie channel. A static key runs the same full
+verification as the `Bearer` path. Browser-session and preview tokens are
+rejected on it (4401), and a DPoP-bound token fails closed — the handshake
+cannot carry a proof. An app-scoped `AuthContext`
 carries the same grant ∩ role ceiling as on REST: subscribe-time checks and
 the per-emit collection filter run through `ReadEnforcer`, whose Layer-1
 pre-check consults the app grant (fail-closed). The captured grant lives as
@@ -303,6 +307,14 @@ Collection messages are **hints, not source of truth**:
   document (REST `GET`) or the doctype list before acting.
 - On reconnect after a dropped mailbox, the client MUST re-fetch the full
   list — the server delivers no replay (see Known Limitations).
+
+### Heartbeat
+
+The server sends no ping. The frontend client sends `{"action":"ping","args":[]}`
+about every 25 s while the socket is open. The server accepts the frame
+silently (no reply, no error). The traffic keeps the idle socket alive through
+proxy idle timeouts and background-tab throttling, so the connection does not
+drop — and the reconnect path does not run — while a tab sits unused.
 
 ---
 

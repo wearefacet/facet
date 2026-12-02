@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, it, expect } from 'vitest';
-import { buildFormPatch, buildFormCreate } from './formDiff.js';
+import { buildFormPatch, buildFormCreate, coerceFormValue, coerceBag } from './formDiff.js';
+import { seedCreateValues } from './formSeed.js';
 import type { DoctypeDef } from './types.js';
 
 // Minimal doctype mirroring the crm.Task shape that surfaced the bug:
@@ -56,6 +57,31 @@ const formValues: Record<string, unknown> = {
 	effort: '',
 	computed: 'should-be-stripped'
 };
+
+describe('coerceFormValue', () => {
+	// The post-create baseline: a stored document's content is coerced the same
+	// way the form bag is, so a clean form diffs to an empty patch. A raw `''`
+	// in the baseline against the bag's `null` would read dirty forever.
+	it('coerces a stored value the same way the patch builder coerces the bag', () => {
+		const subject = taskDef.fields.find((f) => f.key === 'subject');
+		expect(coerceFormValue('', subject)).toBe(null);
+		expect(
+			buildFormPatch({ subject: '' }, taskDef, { subject: coerceFormValue('', subject) })
+		).toEqual({});
+	});
+
+	it('passes a value through untouched when the definition does not declare the key', () => {
+		expect(coerceFormValue('', undefined)).toBe('');
+	});
+
+	it('passes read-only, replicated and computed fields through untouched', () => {
+		// The builder skips these; the baseline must keep the stored value.
+		for (const key of ['revision', 'dept_name', 'computed']) {
+			const field = taskDef.fields.find((f) => f.key === key);
+			expect(coerceFormValue('kept', field)).toBe('kept');
+		}
+	});
+});
 
 describe('buildFormPatch', () => {
 	it('coerces empty strings to null (update = clear the field)', () => {
@@ -134,6 +160,18 @@ describe('buildFormPatch with a persisted baseline (minimal patch)', () => {
 		const patch = buildFormPatch(bag, roleDef, persistedRole);
 		expect(patch).toEqual({ description: 'Can edit everything' });
 		expect('name' in patch).toBe(false);
+	});
+
+	it('treats a false boolean over an absent key as unchanged (an untouched form is clean)', () => {
+		// Regression: the edit form seeds an unset boolean with `false`, and the
+		// dirty diff counted it against the absent persisted key — merely
+		// opening an edit form raised the unsaved-changes gate. A real `false`
+		// over a stored `true` still lands.
+		const persisted = { subject: 'Signed' };
+		expect(buildFormPatch({ subject: 'Signed', active: false }, taskDef, persisted)).toEqual({});
+		expect(buildFormPatch({ active: false }, taskDef, { active: true })).toEqual({
+			active: false
+		});
 	});
 
 	it('compares coerced values (a retyped identical integer is unchanged)', () => {
@@ -436,5 +474,29 @@ describe('url field normalization', () => {
 	it('still clears an empty value on update and omits it on create', () => {
 		expect(buildFormPatch({ website: '' }, urlDef).website).toBe(null);
 		expect('website' in buildFormCreate({ website: '' }, urlDef)).toBe(false);
+	});
+});
+
+// `coerceBag` is the dirty-baseline builder: it must coerce the form's
+// initial bag the same way `buildFormPatch` compares it, so an untouched
+// form — defaults included — diffs empty (UIX-01).
+describe('coerceBag', () => {
+	it('coerces a create bag so defaults diff empty against it', () => {
+		const bag = seedCreateValues(taskDef);
+		const baseline = coerceBag(bag, taskDef);
+		// An untouched create form carries no patch against its own baseline.
+		expect(buildFormPatch(bag, taskDef, baseline)).toEqual({});
+	});
+
+	it('drops computed and read-only fields from the baseline', () => {
+		const baseline = coerceBag(
+			{ subject: 'x', computed: 'nope', revision: 3, client_id: 'abc', dept_name: 'D' },
+			taskDef
+		);
+		expect('computed' in baseline).toBe(false);
+		expect('revision' in baseline).toBe(false);
+		expect('client_id' in baseline).toBe(false);
+		expect('dept_name' in baseline).toBe(false);
+		expect(baseline.subject).toBe('x');
 	});
 });

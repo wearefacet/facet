@@ -19,5 +19,14 @@
  * The registrar travels through the template tree as a plain prop, the same
  * way `fieldErrors` does; a widget that never stages simply does not call
  * it.
+ *
+ * The optional `failureLabel` names the banner text the form shows when that
+ * stage rejects (e.g. "Staging failed" for a secret, "Upload failed" for a
+ * file). It lets two different async widgets share the gate without one
+ * borrowing the other's wording.
  */
-export type FieldStageRegistrar = (field: string, stage: Promise<void>) => void;
+export type FieldStageRegistrar = (
+	field: string,
+	stage: Promise<void>,
+	failureLabel?: string
+) => void;

@@ -383,7 +383,21 @@ describe "AuthHandler — WebSocket subprotocol transport" do
     end
   end
 
-  it "rejects a static API key (never rides a handshake header)" do
+  it "accepts a static API key on the subprotocol transport (browser SDK)" do
+    with_db do |db|
+      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+
+      raw_key = Facet::IAM::ApiKey.generate(db, account_id, "iam.Roles.reader", "ws").key
+
+      ctx = Facet::HTTP::AuthHandler.auth_context_from_token(ws_auth_env, raw_key, Facet::HTTP::AuthHandler::WS_SUBPROTOCOL)
+      ctx.should_not be_nil
+      ctx = ctx.not_nil!
+      ctx.api_key_id.should_not be_nil
+    end
+  end
+
+  it "rejects a malformed static API key on the subprotocol transport" do
     Facet::HTTP::AuthHandler.auth_context_from_token(ws_auth_env, "fct_000000000000000000000000", Facet::HTTP::AuthHandler::WS_SUBPROTOCOL).should be_nil
   end
 

@@ -5,6 +5,7 @@ require "json"
 require "../database"
 require "./send"
 require "../document/uri"
+require "../document/mention"
 
 module Facet
   module Notification
@@ -24,7 +25,8 @@ module Facet
       body : String,
       data : JSON::Any,
       actions : Array(Action),
-      doc_ref : String?
+      doc_ref : String?,
+      app_id : String?
 
     # Deferred write path for notifications: producers validate and
     # enqueue at send time; the owning operation drains the queue after
@@ -66,6 +68,7 @@ module Facet
         data : JSON::Any = JSON::Any.new({} of String => JSON::Any),
         actions : Array(Action) = [] of Action,
         doc_ref : String? = nil,
+        app_id : String? = nil,
       ) : Pending
         Send.validate!(account_id, kind, title, icon, actions)
         validate_doc_ref!(doc_ref)
@@ -85,6 +88,7 @@ module Facet
           data: data,
           actions: actions,
           doc_ref: doc_ref,
+          app_id: app_id,
         )
         queue << pending
         pending
@@ -110,12 +114,26 @@ module Facet
         pending.each do |entry|
           begin
             n_domain, n_doc_type, n_doc_id = resolve(entry, domain, doc_type, self_doc_id)
+
+            # A mention enqueued on a create names no recipient row yet, so
+            # its read gate deferred to here: the document is visible now
+            # and the mentioned account must be able to open it. A refusal
+            # drops the notification like any other drain failure.
+            if Document::Mention.gated?(entry) &&
+               !Document::Mention.drain_gate(db, entry.account_id, n_domain, n_doc_type, n_doc_id)
+              Log.debug do
+                "notification drain skipped for account #{entry.account_id}, " \
+                "kind #{entry.kind.inspect}: mention recipient cannot read the document"
+              end
+              next
+            end
+
             Database.with_transaction(db) do
               Send.send(
                 db, entry.account_id, n_domain, n_doc_type, n_doc_id,
                 entry.kind, entry.title,
                 icon: entry.icon, body: entry.body, data: entry.data,
-                actions: entry.actions,
+                actions: entry.actions, app_id: entry.app_id,
               )
             end
           rescue ex : Exception

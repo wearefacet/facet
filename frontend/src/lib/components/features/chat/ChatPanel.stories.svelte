@@ -4,7 +4,12 @@
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import { expect, userEvent, waitFor, within } from 'storybook/test';
+	import { mount, unmount } from 'svelte';
 	import ChatPanel from './ChatPanel.svelte';
+	import {
+		clearAssistantStorage,
+		readAssistantDraft
+	} from '$lib/components/features/chat/assistantWindowState.js';
 	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
 	import {
 		defaultScripts,
@@ -246,6 +251,16 @@
 	async function createCappedConversation(): Promise<Conversation> {
 		return cappedDriver.createWorkspaceConversation();
 	}
+
+	// The draft story mounts and unmounts the panel itself, the way the
+	// assistant window does on a close: a typed-but-unsent prompt must survive
+	// the remount through `sessionStorage`.
+	const draftDriver = new MockAssistantDriver();
+	const draftConversation: Conversation = draftDriver.createConversationSync({
+		context: { ...WORKSPACE_CONTEXT }
+	});
+	draftDriver.seedRunningTurn(draftConversation.id, 'seeded draft turn', 'draft-turn-token');
+	draftDriver.settleRunningTurn(draftConversation.id, 'Draft reply.');
 
 	// The active-on-load story reproduces a reload mid-turn: the mock backend
 	// holds a conversation whose turn row is still `running`, with the cancel
@@ -675,6 +690,85 @@
 				agentTag="workspace"
 			/>
 		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="DraftSurvivesReopen"
+	play={async () => {
+		// Start from a clean store: a draft left by an earlier story would
+		// otherwise be restored under the same conversation key.
+		clearAssistantStorage();
+
+		// First mount — the assistant window opens. Selecting the conversation
+		// restores an empty draft; the user types a prompt but never sends it.
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		const first = mount(ChatPanel, {
+			target,
+			props: {
+				driver: draftDriver as AssistantDriver,
+				context: { ...WORKSPACE_CONTEXT },
+				createConversation: () => Promise.resolve(draftConversation),
+				agentName: 'Kara',
+				agentTag: 'workspace'
+			}
+		});
+
+		const firstCanvas = within(target);
+		const row = await waitFor(() => firstCanvas.getAllByText('seeded draft turn')[0]!);
+		await userEvent.click(row);
+		await waitFor(async () => {
+			await expect(firstCanvas.getByText('Draft reply.')).toBeVisible();
+		});
+
+		const prompt = 'import my contacts from the CSV please';
+		const input = firstCanvas.getByRole('textbox') as HTMLTextAreaElement;
+		await userEvent.type(input, prompt);
+		await waitFor(async () => {
+			await expect(input.value).toBe(prompt);
+		});
+		// The draft is persisted per conversation while the user types.
+		await waitFor(async () => {
+			await expect(readAssistantDraft(draftConversation.id)).toBe(prompt);
+		});
+
+		// Close the assistant window — the panel unmounts, losing all component
+		// state except what the store keeps.
+		await unmount(first);
+		target.remove();
+
+		// Reopen: a fresh panel on a fresh target restores the same draft once
+		// the conversation is selected.
+		const reopened = document.createElement('div');
+		document.body.appendChild(reopened);
+		const second = mount(ChatPanel, {
+			target: reopened,
+			props: {
+				driver: draftDriver as AssistantDriver,
+				context: { ...WORKSPACE_CONTEXT },
+				createConversation: () => Promise.resolve(draftConversation),
+				agentName: 'Kara',
+				agentTag: 'workspace'
+			}
+		});
+
+		const secondCanvas = within(reopened);
+		const reopenedRow = await waitFor(() => secondCanvas.getAllByText('seeded draft turn')[0]!);
+		await userEvent.click(reopenedRow);
+		await waitFor(async () => {
+			const textarea = secondCanvas.getByRole('textbox') as HTMLTextAreaElement;
+			await expect(textarea.value).toBe(prompt);
+		});
+
+		// Clean up so the key does not leak into another story.
+		await unmount(second);
+		reopened.remove();
+		clearAssistantStorage();
+	}}
+>
+	{#snippet template()}
+		<div style="width: 1px; height: 1px;"></div>
 	{/snippet}
 </Story>
 

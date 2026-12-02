@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "option_parser"
+require "../cli/parse"
 require "../database"
 require "./migration_retry"
 
@@ -13,6 +14,7 @@ module Facet
     # Usage:
     #   facet doctype:migrate-retry <qualified_doctype>
     #   facet doctype:migrate-retry crm.Company --limit 10   # smoke test
+    #   facet doctype:migrate-retry crm.Company --dry-run    # count only
     #
     # Clears the marker on every live document of the doctype and re-runs
     # the lazy migration in the same pass. Run it after the doctype
@@ -23,36 +25,41 @@ module Facet
     module MigrationRetryCLI
       def self.run(args : Array(String)) : Int32
         limit : Int32? = nil
-        qualified : String? = nil
+        dry_run = false
 
-        OptionParser.parse(args) do |parser|
-          parser.banner = "Usage: facet doctype:migrate-retry <qualified_doctype> [options]"
+        positional = Facet::CLI.parse_options(args) do |parser|
+          parser.banner = banner
 
           parser.on("--limit N", "Cap the number of documents processed (smoke test)") do |n|
-            limit = n.to_i
+            value = n.to_i
+            if value < 1
+              abort "Error: --limit must be >= 1\n#{banner}"
+            end
+            limit = value
+          end
+
+          parser.on("--dry-run", "Resolve the doctype and count its marked documents without writing") do
+            dry_run = true
           end
 
           parser.on("-h", "--help", "Show help") do
             puts parser
             exit 0
           end
-
-          parser.unknown_args do |pos|
-            qualified = pos.first?
-          end
         end
 
-        # `qualified` is `String | Nil` here. The `abort` below guarantees the
-        # branch returns, but the compiler cannot infer that, so we rebind to
-        # a guaranteed-non-nil local for the remainder. Crystal narrows the
-        # type to `String` after the `if` returns on the nil branch.
-        qualified_doctype = case q = qualified
-                            when String then q
-                            else
-                              abort "Error: a qualified doctype (e.g. 'crm.Company') is required.\n#{banner}"
-                            end
+        qualified_doctype = positional.first?
+        if qualified_doctype.nil? || qualified_doctype.empty?
+          abort "Error: a qualified doctype (e.g. 'crm.Company') is required.\n#{banner}"
+        end
 
         Facet::Database.init
+
+        # `--dry-run` counts the marked documents the full run would scan and
+        # stops — no marker cleared, no migration run, no row written.
+        if dry_run
+          return dry_run_count(qualified_doctype, limit)
+        end
 
         Facet::Database.with_db do |db|
           result = MigrationRetry.call(db, qualified_doctype, limit: limit)
@@ -70,6 +77,23 @@ module Facet
               stats.failed_ids.each { |id| puts "    - #{id}" }
             end
             stats.failed.zero? ? 0 : 1
+          in Facet::ServiceError
+            STDERR.puts "Error: #{result.message}"
+            result.status
+          end
+        end
+      end
+
+      # Prints the marked-document count for *qualified_doctype* and returns
+      # the exit code: 0 on success, the service error status when the name is
+      # malformed (400) or the doctype is unknown (404).
+      private def self.dry_run_count(qualified_doctype : String, limit : Int32?) : Int32
+        Facet::Database.with_db do |db|
+          result = MigrationRetry.count(db, qualified_doctype, limit: limit)
+          case result
+          in MigrationRetry::Count
+            puts "Dry-run: #{qualified_doctype} — #{result.total} document(s) carry a migration_error marker."
+            0
           in Facet::ServiceError
             STDERR.puts "Error: #{result.message}"
             result.status

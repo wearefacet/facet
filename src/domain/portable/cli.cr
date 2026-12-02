@@ -3,6 +3,7 @@
 
 require "option_parser"
 
+require "../../cli/parse"
 require "../../database"
 require "../../event"
 require "../../index"
@@ -160,9 +161,8 @@ module Facet
           output_dir : String? = nil
           with_documents = false
           omit_secrets = false
-          positional = [] of String
           banner = "Usage: facet domain:export <domain>[,domain,...] [--output PATH | --output-dir DIR] [--with-documents] [--omit-secrets]"
-          OptionParser.parse(args) do |parser|
+          positional = Facet::CLI.parse_options(args) do |parser|
             parser.banner = banner
             parser.on("-o", "--output PATH", "Destination directory or .tar.gz (single-domain only; default: ./{domain}.facet-domain)") do |p|
               output = p
@@ -179,9 +179,6 @@ module Facet
             parser.on("-h", "--help", "Show help") do
               puts parser
               exit 0
-            end
-            parser.unknown_args do |pos|
-              positional.concat(pos)
             end
           end
           domains = expand_comma_list(positional)
@@ -226,9 +223,8 @@ module Facet
         private def self.parse_import_args(args : Array(String)) : {Array(String), Array(String?), Bool}
           into_raw : String? = nil
           merge = false
-          positional = [] of String
           banner = "Usage: facet domain:import <path>[,path,...] [--into <domain>[,domain,...]] [--merge]"
-          OptionParser.parse(args) do |parser|
+          positional = Facet::CLI.parse_options(args) do |parser|
             parser.banner = banner
             parser.on("--into DOMAINS", "Target domain name(s); comma-separated when multiple paths are passed (counts must align)") do |d|
               into_raw = d
@@ -239,9 +235,6 @@ module Facet
             parser.on("-h", "--help", "Show help") do
               puts parser
               exit 0
-            end
-            parser.unknown_args do |pos|
-              positional.concat(pos)
             end
           end
           paths = expand_comma_list(positional)

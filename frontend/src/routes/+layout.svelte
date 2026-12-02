@@ -113,6 +113,14 @@
 	const isConfigureRoute = $derived(page.url.pathname.startsWith('/Configure'));
 	// OAuth consent renders bare — no AppShell, no sidebar/topbar.
 	const isConsentRoute = $derived(page.url.pathname.startsWith('/OAuthConsent'));
+	// Auth routes (Login, ResetPassword, ChangePassword) never carry the tour:
+	// a logged-in admin who lands here must not have the modal cover the form
+	// (UIX-02). Prefix match keeps the rule off the other routes.
+	const isAuthRoute = $derived(
+		['/Login', '/ResetPassword', '/ChangePassword'].some(
+			(p) => page.url.pathname === p || page.url.pathname.startsWith(`${p}/`)
+		)
+	);
 	const draftDomain = $derived(page.params.draftDomain ?? getPreviewSession()?.draftId ?? '');
 
 	// Sync activeDomainId from the URL so the sidebar highlights the domain
@@ -474,21 +482,25 @@
 	}
 
 	async function handlePublishDialog(
+		draftId: string,
 		targetName: string,
 		overwrite: boolean,
 		documents?: PublishDocumentsSelection
 	): Promise<PublishOutcome> {
-		const outcome = await storePublishDraft(targetName, overwrite, documents);
+		const outcome = await storePublishDraft(targetName, overwrite, documents, draftId);
 		if (outcome.status === 'published' && !outcome.report) {
-			// Success. The draft is dropped server-side; the snapshot is stale.
-			// With tickets the dialog stays on its report — clearing the draft
-			// store here would drop `draftSnapshot.isDraft` and unmount the
+			// Success, no grant tickets. The draft is dropped server-side; the
+			// snapshot is stale. Clear the store, close the dialog, and leave the
+			// now-dead builder URL for the published domain — the same landing the
+			// ticket report's continue button reaches. Without this the user stays
+			// on `/Builder/{deadDraft}`, which the builder cannot render.
+			// With tickets the dialog stays on its report instead: clearing the
+			// draft store here would drop `draftSnapshot.isDraft` and unmount the
 			// dialog with the report still unread (the dialog host renders only
-			// while the snapshot is a draft). The snapshot survives until the
-			// user leaves the report; that navigation exits the builder route,
-			// and the leaving effect below clears the store.
+			// while the snapshot is a draft).
 			clearBuilderDraft();
 			publishOpen = false;
+			await goto(resolve('/[domain=notApi]', { domain: targetName }));
 		}
 		return outcome;
 	}
@@ -836,7 +848,7 @@
 	<!-- Notification panel host — one mount for both shells that render the
 	Topbar bell (live and Configure). Consent renders bare and Builder has
 	no bell, so the panel can open only where the bell exists. -->
-	{#if data.authenticated && !isConsentRoute && hasRole}
+	{#if data.authenticated && !isConsentRoute && !isAuthRoute && hasRole}
 		<NotificationPanelHost
 			onnavigate={handleOpenNotification}
 			ondownload={handleNotificationDownload}
@@ -883,6 +895,13 @@
 		assistantConfigured={data.assistantConfigured}
 	/>
 
+	<!-- The draft the publish dialog is publishing. The store resets when a
+	publish lands and drops the draft, and the dialog host below stays mounted
+	through that teardown to keep a ticket report on screen. Freezing the id
+	here lets a confirmed overwrite re-send against the same draft; without it
+	the re-send reads the cleared snapshot and fails as 'no active draft'. -->
+	{@const publishDialogDraftId = publishOpen ? draftSnapshot.id : ''}
+
 	{#if data.authenticated && isBuilderRoute && (draftSnapshot.isDraft || publishOpen)}
 		<!-- Publish dialog host. Previously lived inside DomainEditor; the
 		configure UX brief consolidated publish into the top bar, so the dialog
@@ -895,6 +914,7 @@
 		<PublishDialog
 			bind:open={publishOpen}
 			draftDomain={draftSnapshot.id}
+			publishDraftId={publishDialogDraftId}
 			initialName={draftSnapshot.publishName}
 			check={draftSnapshot.check}
 			doctypes={publishDoctypeOptions}

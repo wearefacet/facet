@@ -32,11 +32,9 @@
 	 * it: the open gate latches the load-time decision (`sessionOpened`), so
 	 * the write's store flip cannot close the popup through reactivity. The
 	 * close intents are the close (`&times;`) button, `Esc`, the
-	 * overlay click, and the final-step Done button. A close at the final
-	 * step is a completed tour: the flag writes `false`, so the popup does
-	 * not re-open at the next load. A close on an earlier step is
-	 * session-only — the flag keeps its value, so the popup shows again on
-	 * the next load unless the checkbox already wrote `false`. A failed
+	 * overlay click, and the final-step Done button. Every close persists the
+	 * dismissal — the flag writes `false`, so the popup does not re-open at the
+	 * next navigation or load (UIX-02). A failed
 	 * write keeps the popup open, shows an error, and reverts the checkbox;
 	 * a CTA does not navigate.
 	 *
@@ -122,9 +120,10 @@
 		showWelcome !== undefined ? showWelcome === true : getShowWelcome() === true
 	);
 
-	// The gate passes and the tour has not been closed this session. `dismissed`
-	// makes the close button / Esc / overlay close session-only: the flag keeps
-	// its value, but the popup does not re-open until the next app load.
+	// The gate passes and the tour has not been closed. `dismissed` latches a
+	// landed close so the popup hides before the store flip re-renders the
+	// gate; every close also writes the flag off, so the dismissal persists
+	// across navigation and reloads (UIX-02).
 	let dismissed = $state(false);
 	/**
 	 * The load-time open decision, latched. The flag decides whether the tour
@@ -214,17 +213,14 @@
 	 * The close-intent handlers (the close button, the `Esc` keydown, the
 	 * click outside, the final-step Done button) call this. Bits UI never
 	 * closes the dialog on its own, so the `open` value stays the one source
-	 * of truth. Closing at the final step is a completed tour: the flag is
-	 * written off, so the popup does not re-open at the next load. An earlier
-	 * exit closes for the session only.
+	 * of truth. Every close persists the dismissal — the flag is written off,
+	 * so the popup does not re-open at the next navigation or load (UIX-02).
+	 * A failed write keeps the popup open with the error; the session latch
+	 * only covers the write-in-flight window.
 	 */
 	async function handleCloseIntent() {
 		if (saving) return;
-		if (step >= lastStep) {
-			if (await writeFlag(false)) dismissed = true;
-			return;
-		}
-		dismissed = true;
+		if (await writeFlag(false)) dismissed = true;
 	}
 </script>
 

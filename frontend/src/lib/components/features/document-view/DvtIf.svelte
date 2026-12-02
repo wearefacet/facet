@@ -20,6 +20,7 @@
 		fieldErrors,
 		registerFieldStage,
 		onreferenceclick,
+		onactiondone,
 		...rest
 	}: {
 		/** The conditional template node. */
@@ -37,6 +38,8 @@
 		registerFieldStage?: FieldStageRegistrar;
 		/** Reference capsule click handler forwarded to children. */
 		onreferenceclick?: ReferenceClickHandler;
+		/** Action completion callback forwarded to nested `action` nodes. */
+		onactiondone?: () => void | Promise<void>;
 	} = $props();
 
 	const content = $derived(getDocContent(document));
@@ -65,6 +68,7 @@
 				{fieldErrors}
 				{registerFieldStage}
 				{onreferenceclick}
+				{onactiondone}
 			/>
 		{/each}
 	</div>

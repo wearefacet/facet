@@ -4,6 +4,7 @@
 require "pg"
 require "uri"
 require "option_parser"
+require "./cli/parse"
 require "./database"
 require "./index"
 require "./doctype/seed"
@@ -361,7 +362,7 @@ module Facet
       def self.run(args : Array(String)) : Int32
         assume_yes = false
 
-        OptionParser.parse(args) do |parser|
+        positional = Facet::CLI.parse_options(args) do |parser|
           parser.banner = "Usage: facet migrate:down [target] [options]"
 
           parser.on("--yes", "-y", "Skip the confirmation prompt (required when stdin is not a terminal)") do
@@ -374,13 +375,14 @@ module Facet
           end
         end
 
-        if args.size > 1
+        if positional.size > 1
           puts "Error: migrate:down accepts at most one target (full filename or NNNN prefix)."
+          puts "Usage: facet migrate:down [target] [options]"
           return 1
         end
 
         begin
-          Migrate.down(args.first?, assume_yes)
+          Migrate.down(positional.first?, assume_yes)
         rescue e : Migrate::DownError
           puts "Error: #{e.message}"
           return 1
@@ -402,8 +404,8 @@ module Facet
       record Options, assume_yes : Bool
 
       # Parses `args`, then runs `Migrate.db_reset`. Returns the process
-      # exit code. An unknown flag raises `OptionParser::InvalidOption`
-      # before any destructive action runs.
+      # exit code. An unknown or incomplete option prints a one-line error
+      # and the usage block, then exits 1 before any destructive action runs.
       def self.run(args : Array(String)) : Int32
         Migrate.db_reset(parse(args).assume_yes)
         0
@@ -414,7 +416,7 @@ module Facet
       def self.parse(args : Array(String)) : Options
         assume_yes = false
 
-        OptionParser.parse(args) do |parser|
+        Facet::CLI.parse_options(args) do |parser|
           parser.banner = "Usage: facet db_reset [options]"
 
           parser.on("--yes", "-y", "Skip the confirmation prompt (required when stdin is not a terminal)") do

@@ -39,8 +39,8 @@ module Facet
     # `Document::Import` runs the whole file in one transaction (zero rows
     # persist on the first failing row), the job result records
     # `{row_count, created, updated, skipped}` on success or the failing
-    # row's `{row, field, message}` on an expected failure, the completion
-    # notification goes to the requesting account, and the
+    # row's `{row, field, message, details?}` on an expected failure, the
+    # completion notification goes to the requesting account, and the
     # `import_completed` / `import_failed` event publishes on the source
     # doctype's stream.
     class ImportJob < Jobs::Handler
@@ -222,11 +222,15 @@ module Facet
       end
 
       private def failure_json(outcome : Document::Import::RowFailure) : JSON::Any
-        JSON.parse({
-          "row"     => outcome.row,
-          "field"   => outcome.field,
-          "message" => outcome.message,
-        }.to_json)
+        body = {
+          "row"     => JSON::Any.new(outcome.row),
+          "field"   => JSON::Any.new(outcome.field),
+          "message" => JSON::Any.new(outcome.message),
+        } of String => JSON::Any
+        if details = outcome.details
+          body["details"] = JSON.parse(details.to_json) unless details.empty?
+        end
+        JSON.parse(body.to_json)
       end
 
       # The text form of the failure report for the notification body: the

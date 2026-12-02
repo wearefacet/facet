@@ -155,6 +155,10 @@ iam:
     mode: hybrid
   # Time-to-live for password reset tokens (seconds). Default 24h.
   change_password_expiration: 86400
+  # Minimum delay (seconds) between two invitation emails for the same
+  # account. Stops an email storm from a double-submit or a lagging retry.
+  # Default 5 minutes; set to 0 to disable the guard.
+  invite_cooldown_seconds: 300
   # Set to false for plain-HTTP localhost dev. True in production (HTTPS only).
   secure_cookies: false
 

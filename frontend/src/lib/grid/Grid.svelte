@@ -17,7 +17,9 @@
 	reorders or removes a row on screen (R2–R4). A row created here lands at
 	the top, under the ghost create row; a row updated elsewhere is
 	patched in place; rows created by other actors raise a refresh chip
-	instead of inserting.
+	instead of inserting. A socket reconnect re-fetches page 1 in place (no
+	scroll reset, no reorder); the client heartbeat keeps the socket alive
+	through idle periods so the reconnect path only runs on a real drop.
 
 	Editing: a writable column over a writable field, under the viewer's
 	`update` grant, opens the per-type cell editor — Enter / F2 / double-click
@@ -39,7 +41,12 @@
 	import TableToolbar from '$lib/table/TableToolbar.svelte';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
-	import { parentColumnFieldDef, parentFieldDef } from '$lib/doctype/filters.js';
+	import {
+		parentColumnFieldDef,
+		parentFieldDef,
+		SYSTEM_ACTOR_FIELD_DEFS
+	} from '$lib/doctype/filters.js';
+	import { isMachinePrincipal } from '$lib/components/primitives/surfaces/actorLabel.js';
 	import { hashColor } from '$lib/utils/color.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { isTypingTarget } from '$lib/shortcuts.svelte';
@@ -57,6 +64,7 @@
 		type WsDocumentEvent
 	} from '$lib/websocket.svelte.js';
 	import { createSelection, type CellRange } from './selection.svelte.js';
+	import { resolveArtifact } from '$lib/artifacts.js';
 	import { cellCopyText, parseTSV, serializeTSV } from './clipboard.js';
 	import { createWriteQueue } from './writeQueue.js';
 	import { valueEquals, coercePaste } from './coerce.js';
@@ -97,9 +105,11 @@
 		onRowClick = undefined,
 		onReferenceClick = undefined,
 		toolbarActions = undefined,
+		selectedActions = undefined,
 		allowCreate = false,
 		live = true,
-		persistKey = null
+		persistKey = null,
+		fetchArtifact
 	}: GridProps<T> = $props();
 
 	// ── The rendered column set ──────────────────────────────────────
@@ -289,12 +299,21 @@
 	/** Fold one list item onto the row shape — the Table's flatten. */
 	function flattenListItem(item: {
 		data: T;
-		meta: { id: string; created_at: string; updated_at: string; parent_id?: string };
+		meta: {
+			id: string;
+			created_at: string;
+			updated_at: string;
+			created_by?: string | null;
+			last_updated_by?: string | null;
+			parent_id?: string;
+		};
 	}): T {
 		return {
 			id: item.meta.id,
 			created_at: item.meta.created_at,
 			updated_at: item.meta.updated_at,
+			created_by: item.meta.created_by ?? null,
+			last_updated_by: item.meta.last_updated_by ?? null,
 			...(item.meta.parent_id ? { parent_id: item.meta.parent_id } : {}),
 			...item.data
 		} as T;
@@ -306,6 +325,8 @@
 			id: saved.meta.id,
 			created_at: saved.meta.created_at,
 			updated_at: saved.meta.updated_at,
+			created_by: saved.meta.created_by ?? null,
+			last_updated_by: saved.meta.last_updated_by ?? null,
 			...(saved.meta.parent_id ? { parent_id: saved.meta.parent_id } : {}),
 			...saved.data
 		} as T;
@@ -318,7 +339,6 @@
 		loadingMore = false;
 		allLoaded = false;
 		staleCount = 0;
-		staleSinceRefresh = false;
 		filteredIds = new Set();
 		try {
 			// The datasource identity is deliberately untracked: the host
@@ -353,6 +373,43 @@
 			allLoaded = true;
 		} finally {
 			loading = false;
+		}
+	}
+
+	/** Guards a reconnect resync against overlapping runs. */
+	let resyncing = false;
+
+	/** A reconnect (no replay while disconnected) re-fetches page 1 and
+	 *  swaps the rows in place — no scroll reset, no reorder. The buffer
+	 *  keeps a row the fresh page no longer carries; a new row raises the
+	 *  chip instead of inserting (R2). */
+	async function resync(): Promise<void> {
+		if (resyncing) return;
+		resyncing = true;
+		try {
+			const result = await untrack(() => datasource).list({
+				page: 1,
+				items: pageSize,
+				sort: buildSortParam(),
+				filters: buildFilters()
+			});
+			const fresh = new Map(result.data.map(flattenListItem).map((row) => [rowKey(row), row]));
+			const merged = rows.map((row) => {
+				const id = rowKey(row);
+				const next = fresh.get(id);
+				fresh.delete(id);
+				return next ?? row;
+			});
+			// Whatever remains was not in the buffer — a foreign create (R2).
+			rows = merged;
+			totalRows = result.meta.count;
+			totalCapped = result.meta.more;
+			if (fresh.size > 0) staleCount += fresh.size;
+			reapplyPending();
+		} catch {
+			// A failed resync leaves the buffer as it is — the chip stays.
+		} finally {
+			resyncing = false;
 		}
 	}
 
@@ -506,8 +563,6 @@
 
 	/** Rows created elsewhere since the last rebuild — the refresh chip. */
 	let staleCount = $state(0);
-	/** A socket drop or reconnect — the buffer may have missed frames. */
-	let staleSinceRefresh = $state(false);
 	let wsTimer: ReturnType<typeof setTimeout> | null = null;
 	const wsRefreshIds = new Set<string>();
 
@@ -522,10 +577,11 @@
 			if (!isCollectionEvent(event, domain, docType)) return;
 			handleRowEvent(event);
 		});
-		// Delivery is at-most-once with no replay — a drop loses frames. The
-		// chip is the honest answer: one click re-asks the server.
+		// Delivery is at-most-once with no replay — a real gap loses frames,
+		// so re-fetch page 1 in place. The heartbeat keeps the socket alive
+		// through idle periods; this path only runs on a genuine drop.
 		const offReconnect = onWebSocketReconnect(() => {
-			staleSinceRefresh = true;
+			void resync();
 		});
 		return () => {
 			if (wsTimer != null) clearTimeout(wsTimer);
@@ -1617,7 +1673,14 @@
 			);
 			refocusCell(range.rowStart, range.colStart);
 		}
-		if (skipped > 0) toast({ message: m.grid_paste_readonly({ count: skipped }) });
+		if (skipped > 0) {
+			toast({
+				message:
+					skipped === 1
+						? m.grid_paste_readonly({ count: skipped })
+						: m.grid_paste_readonly_plural({ count: skipped })
+			});
+		}
 		if (failed > 0) {
 			toast({ message: m.grid_paste_unreadable({ count: failed }), variant: 'error' });
 		}
@@ -1838,6 +1901,9 @@
 
 	const SYSTEM_TS_KEYS = new Set(['created_at', 'updated_at']);
 
+	/** System-managed actor columns — a read-only `iam.Account` reference. */
+	const SYSTEM_ACTOR_KEYS = new Set(['created_by', 'last_updated_by']);
+
 	/**
 	 * Resolve the {@link FieldDef} backing this column. Synthetic timestamp
 	 * columns (`created_at` / `updated_at`) are treated as `datetime` even
@@ -1850,6 +1916,12 @@
 		if (!doctype) return null;
 		if (SYSTEM_TS_KEYS.has(col.key)) {
 			return { key: col.key, type: 'datetime' };
+		}
+		if (SYSTEM_ACTOR_KEYS.has(col.key)) {
+			const def = SYSTEM_ACTOR_FIELD_DEFS.find((f) => f.key === col.key);
+			// Render the account id as a read-only reference so the cell hydrates
+			// the `iam.Account` label (the Capsule fallback keeps the raw id).
+			return def ? { ...def, type: 'reference', doctype: 'iam.Account' } : null;
 		}
 		if (col.key === 'parent_id') return parentColumnFieldDef(doctype) ?? null;
 		return doctype.fields.find((f) => f.key === col.key) ?? null;
@@ -1905,13 +1977,17 @@
 	{#if doctype}
 		<TableToolbar {doctype} {driver} filters={activeFilters} onFilterChange={handleFilterChange}>
 			{#snippet actions()}
-				<!-- The export snippet reads key/label/filter/sort shapes the two
-					surface column types share; the grid column type narrows it. -->
-				{@render toolbarActions?.({
-					columns: columns as unknown as import('$lib/table/types.js').Column<T>[],
-					filters: buildFilters() ?? {},
-					sort: sort ?? null
-				})}
+				{#if selectable && (selected?.size ?? 0) > 0 && selectedActions}
+					{@render selectedActions({ selected: selected ?? new Set<string>(), rows })}
+				{:else}
+					<!-- The export snippet reads key/label/filter/sort shapes the two
+						surface column types share; the grid column type narrows it. -->
+					{@render toolbarActions?.({
+						columns: columns as unknown as import('$lib/table/types.js').Column<T>[],
+						filters: buildFilters() ?? {},
+						sort: sort ?? null
+					})}
+				{/if}
 			{/snippet}
 		</TableToolbar>
 	{/if}
@@ -1920,12 +1996,14 @@
 	{/if}
 
 	<!-- Rows created elsewhere — a chip, never an insert (R2). -->
-	{#if staleCount > 0 || staleSinceRefresh}
+	{#if staleCount > 0}
 		<div class="grid-stale" role="status">
-			{#if staleCount > 0}
-				<span class="stale-count">{m.grid_ws_new_rows({ count: staleCount })}</span>
-				<span class="stale-dot" aria-hidden="true">·</span>
-			{/if}
+			<span class="stale-count">
+				{staleCount === 1
+					? m.grid_ws_new_rows({ count: staleCount })
+					: m.grid_ws_new_rows_plural({ count: staleCount })}
+			</span>
+			<span class="stale-dot" aria-hidden="true">·</span>
 			<button type="button" class="stale-refresh" onclick={() => void rebuild()}>
 				{m.grid_ws_refresh()}
 			</button>
@@ -1971,7 +2049,13 @@
 						<Checkbox.Root
 							checked={allSelected}
 							indeterminate={someSelected}
-							onclick={onSelectAll}
+							onclick={(e) => {
+								// Fully controlled: skip bits-ui's internal toggle so the
+								// header state follows the `selected` prop, never a stale
+								// local flip.
+								e.preventDefault();
+								onSelectAll?.(rows.map(rowKey));
+							}}
 							class="cbx"
 							aria-label={m.table_select_all_aria()}
 						/>
@@ -1993,12 +2077,10 @@
 					>
 						{#if col.sortable}
 							<button type="button" class="head-sort" onclick={() => handleSort(col.key)}>
-								<span class="head-label" title={col.label}>
-									{col.label}
-									{#if sort?.key === col.key}<span class="sort-arrow" aria-hidden="true">
-											{sort.desc ? '▼' : '▲'}</span
-										>{/if}
-								</span>
+								<span class="head-label" title={col.label}>{col.label}</span>
+								{#if sort?.key === col.key}<span class="sort-arrow" aria-hidden="true"
+										>{sort.desc ? '▼' : '▲'}</span
+									>{/if}
 							</button>
 						{:else}
 							<span class="head-label" title={col.label}>{col.label}</span>
@@ -2120,6 +2202,7 @@
 									{value}
 									fieldType={newFieldFor(col)?.type ?? null}
 									fieldDef={newFieldFor(col)}
+									fetchArtifact={fetchArtifact ?? resolveArtifact}
 								>
 									{#snippet referenceCell(ref, fd)}
 										<Capsule
@@ -2224,7 +2307,12 @@
 							>
 								<Checkbox.Root
 									checked={checkedSet.has(rowId)}
-									onclick={() => onSelect?.(rowId)}
+									onclick={(e) => {
+										// Fully controlled: skip bits-ui's internal toggle so the row
+										// state follows the `selected` prop.
+										e.preventDefault();
+										onSelect?.(rowId);
+									}}
 									class="cbx"
 									aria-label={m.table_select_row_aria()}
 								/>
@@ -2365,14 +2453,26 @@
 	{@const value = (item as Record<string, unknown>)[col.key]}
 	{@const field = fieldFor(col)}
 	{@const writable = cellWritable(item, col)}
-	<FieldValue {value} fieldType={field?.type ?? null} fieldDef={field} detectIsoDates>
+	<FieldValue
+		{value}
+		fieldType={field?.type ?? null}
+		fieldDef={field}
+		detectIsoDates
+		fetchArtifact={fetchArtifact ?? resolveArtifact}
+	>
 		{#snippet referenceCell(ref, fd)}
-			<Capsule
-				{driver}
-				reference={ref}
-				qualifiedDoctype={fd?.doctype}
-				onreferenceclick={onReferenceClick}
-			/>
+			{#if SYSTEM_ACTOR_KEYS.has(col.key) && isMachinePrincipal(ref)}
+				<!-- A machine principal (`system`, `system:rollback`, …) is not an
+				     `iam.Account` row — render the localized label, never a capsule. -->
+				<span class="cell-text">{m.common_system()}</span>
+			{:else}
+				<Capsule
+					{driver}
+					reference={ref}
+					qualifiedDoctype={fd?.doctype}
+					onreferenceclick={onReferenceClick}
+				/>
+			{/if}
 		{/snippet}
 		{#snippet enumCell(v)}
 			{@const entry = field?.values?.find((e) => e.key === v) ?? null}
@@ -2647,6 +2747,8 @@
 	.head-label {
 		overflow: hidden;
 		text-overflow: ellipsis;
+		min-width: 0;
+		flex: 0 1 auto;
 	}
 
 	.head-sort {
@@ -2674,6 +2776,8 @@
 	.sort-arrow {
 		color: var(--accent-ink);
 		font-size: 10px;
+		flex: 0 0 auto;
+		line-height: 1;
 	}
 
 	.fx {

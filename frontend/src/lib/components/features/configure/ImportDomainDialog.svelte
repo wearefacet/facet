@@ -14,7 +14,8 @@
 		importReportOf,
 		PortableDomainError,
 		type FetchImpl,
-		type DomainImportReport
+		type DomainImportReport,
+		type ValidationDetail
 	} from '$lib/portableDomains/portableDomainsClient.js';
 
 	/**
@@ -46,7 +47,7 @@
 		| { step: 'uploading' }
 		| { step: 'running'; jobId: string }
 		| { step: 'succeeded'; report: DomainImportReport }
-		| { step: 'failed'; message: string };
+		| { step: 'failed'; message: string; details: ValidationDetail[] };
 
 	let phase = $state<Phase>({ step: 'pick' });
 	let file: File | null = $state(null);
@@ -130,7 +131,8 @@
 
 			phase = {
 				step: 'failed',
-				message: outcome.status.error ?? m.configure_domains_bundle_failed()
+				message: outcome.status.error ?? m.configure_domains_bundle_failed(),
+				details: outcome.status.details ?? []
 			};
 		} catch (e) {
 			phase = { step: 'pick' };
@@ -224,6 +226,13 @@
 					<div class="failure-text">
 						<p class="failure-head">{m.configure_domains_bundle_failed()}</p>
 						<p class="failure-row">{phase.message}</p>
+						{#if phase.details.length > 0}
+							<ul class="failure-details">
+								{#each phase.details as detail, index (index)}
+									<li>{detail.field ? `${detail.field}: ` : ''}{detail.message}</li>
+								{/each}
+							</ul>
+						{/if}
 					</div>
 				</div>
 				<div class="actions">
@@ -406,6 +415,13 @@
 	.failure-row {
 		margin: 0;
 		font-family: var(--font-mono);
+		font-size: 12px;
+		overflow-wrap: anywhere;
+	}
+
+	.failure-details {
+		margin: 0;
+		padding-left: 16px;
 		font-size: 12px;
 		overflow-wrap: anywhere;
 	}

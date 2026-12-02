@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	composeContextSets,
 	contextSetRowsFromMap,
+	domainConfirmWord,
 	grantFieldOptions,
 	isWildcard,
 	pruneGrantFields,
@@ -16,6 +17,21 @@ import {
 function makeGrant(fields: string[] | string, doctype = ''): Grant {
 	return { to: 'hr', doctype, fields };
 }
+
+describe('domainConfirmWord', () => {
+	it('uses the domain name, never the generated id', () => {
+		expect(domainConfirmWord({ name: 'Production' }, '_01J8Z0')).toBe('Production');
+	});
+
+	it('falls back to the label when the document carries no name', () => {
+		expect(domainConfirmWord({ label: 'CRM' }, 'crm')).toBe('CRM');
+	});
+
+	it('falls back to the id when neither name nor label is set', () => {
+		expect(domainConfirmWord({}, '_01J8Z0')).toBe('_01J8Z0');
+		expect(domainConfirmWord(undefined, 'crm')).toBe('crm');
+	});
+});
 
 describe('isWildcard', () => {
 	it('is true only for the string wildcard', () => {

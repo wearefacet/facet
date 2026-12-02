@@ -29,6 +29,11 @@ interface DocRecord {
 	schema_version: number;
 	created_at: string;
 	updated_at: string;
+	/** Actor id of the creating mutation — mirrors the backend's
+	 *  `projections.created_by`. `null`/absent means system. */
+	created_by?: string | null;
+	/** Actor id of the last mutation — mirrors `projections.last_updated_by`. */
+	last_updated_by?: string | null;
 	/** Mutations recorded for this document (oldest first). */
 	mutations: MutationRecord[];
 	/** Set when a `delete` mutation has been applied; cleared by `snapshot`. */
@@ -410,7 +415,13 @@ function parseFilterKey(key: string): [string, string] {
 	return [key, 'eq'];
 }
 
-const TOP_LEVEL_FIELDS = new Set(['id', 'created_at', 'updated_at']);
+const TOP_LEVEL_FIELDS = new Set([
+	'id',
+	'created_at',
+	'updated_at',
+	'created_by',
+	'last_updated_by'
+]);
 
 function getFieldValue(doc: DocRecord, field: string): unknown {
 	if (TOP_LEVEL_FIELDS.has(field)) {
@@ -432,7 +443,9 @@ function docToMeta(doc: DocRecord): DocumentMeta {
 		display_name: doc.display_name ?? deriveDisplayName(doc),
 		...(doc.parent_id ? { parent_id: doc.parent_id } : {}),
 		created_at: doc.created_at,
-		updated_at: doc.updated_at
+		updated_at: doc.updated_at,
+		created_by: doc.created_by ?? null,
+		last_updated_by: doc.last_updated_by ?? null
 	};
 }
 
@@ -1174,6 +1187,7 @@ export class MockDataSource<T = Record<string, unknown>> implements DataSource<T
 
 		doc.version += 1;
 		doc.updated_at = now();
+		doc.last_updated_by = 'system';
 		doc.mutations.push(makeMutation(doc, 'update', 'system', { diff: clone(diff) }));
 
 		return Promise.resolve(docToResponse<TU>(doc));
@@ -1188,6 +1202,7 @@ export class MockDataSource<T = Record<string, unknown>> implements DataSource<T
 		const ts = now();
 		doc.deleted_at = ts;
 		doc.updated_at = ts;
+		doc.last_updated_by = 'system';
 		doc.mutations.push(makeMutation(doc, 'delete', 'system', {}, null));
 		return Promise.resolve();
 	}
@@ -1215,6 +1230,7 @@ export class MockDataSource<T = Record<string, unknown>> implements DataSource<T
 		doc.content = newContent;
 		doc.version += 1;
 		doc.updated_at = now();
+		doc.last_updated_by = 'system';
 
 		// Mirror the backend: an action produces an `update` mutation whose
 		// `arguments.diff` is the JsonDiff of the document content before vs.

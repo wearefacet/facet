@@ -5,7 +5,7 @@
 	import * as m from '$lib/paraglide/messages';
 	import { untrack } from 'svelte';
 	import { flattenNavDoctypes, type NavDomain, type NavDoctype } from '$lib/navTypes';
-	import { Select, Tooltip, Popover } from 'bits-ui';
+	import { Tooltip, Popover } from 'bits-ui';
 	import { ChevronDown, ChevronRight, Search, Pin, Settings } from '@lucide/svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -63,20 +63,44 @@
 		goto(resolve(landingRoute() ?? '/'));
 	}
 
+	// The domain disclosure is a native <details>. It must close when the user
+	// picks a domain or clicks elsewhere: without this it stays open over the
+	// doctype list.
+	let domainSwitch = $state<HTMLDetailsElement>();
+
+	function closeDomainSwitch() {
+		domainSwitch?.removeAttribute('open');
+	}
+
+	function handleWindowPointerDown(event: PointerEvent): void {
+		if (!domainSwitch?.open) return;
+		if (event.target instanceof Node && domainSwitch.contains(event.target)) return;
+		closeDomainSwitch();
+	}
+
+	function handleWindowKeydown(event: KeyboardEvent): void {
+		if (event.key !== 'Escape' || !domainSwitch?.open) return;
+		closeDomainSwitch();
+	}
+
 	// True when the active role may open at least one Configure section. The
 	// entry stays hidden for a role holding none of the section keys, so it
 	// never routes to a shell that would redirect straight back.
 	const configureAvailable = $derived(availableSections().length > 0);
 
-	// Selecting a domain in the sidebar navigates to that domain's live
-	// dashboard (`/{domain}`). The local `activeDomainId` write gives the
-	// doctype list immediate feedback before `goto` resolves; the root layout's
-	// URL-sync effect re-confirms the same value once navigation lands, so the
-	// click is not clobbered. Navigation always issues to `/iam` so the user
-	// can return to the dashboard from any deep page of the same domain.
-	function handleDomainSelect(id: string) {
+	// Each domain row is a real `<a href>`: SvelteKit intercepts a plain click
+	// (client-side navigation), while the browser handles Ctrl/Cmd-click and
+	// middle-click natively (new tab). The local `activeDomainId` write gives
+	// the doctype list immediate feedback before navigation lands; the root
+	// layout's URL-sync effect re-confirms the same value. The write is skipped
+	// for a modified click, because the current tab does not navigate then.
+	function handleDomainClick(event: MouseEvent, id: string) {
+		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
+			return;
 		activeDomainId = id;
-		goto(resolve('/[domain=notApi]', { domain: id }));
+		// A plain click navigates the current tab — close the disclosure so it
+		// does not linger over the next domain's doctype list.
+		closeDomainSwitch();
 	}
 
 	const activeDomain = $derived(
@@ -97,6 +121,16 @@
 
 	function handlePin(dt: NavDoctype) {
 		onpin(dt.qualified);
+	}
+
+	// Route params for the live listing route `/{domain}/{doctype}`. The route
+	// segment is the doctype id (the `qualified` suffix after the first dot),
+	// never the display label — a multi-word label (`Field Lab`) is not a valid
+	// doctype id. `resolve` substitutes params verbatim, so the value is encoded.
+	function doctypeHrefParams(domain: NavDomain, dt: NavDoctype) {
+		const dot = dt.qualified.indexOf('.');
+		const doctype = dot >= 0 ? dt.qualified.slice(dot + 1) : dt.qualified;
+		return { domain: encodeURIComponent(domain.id), doctype: encodeURIComponent(doctype) };
 	}
 
 	// ── Tree expansion ─────────────────────────────────────────────────
@@ -184,6 +218,8 @@
 	});
 </script>
 
+<svelte:window onpointerdown={handleWindowPointerDown} onkeydown={handleWindowKeydown} />
+
 <SidebarShell
 	{collapsed}
 	{ontoggle}
@@ -197,12 +233,12 @@
 >
 	{#snippet nav()}
 		<!-- ── Domain selector ──────────────────────────────── -->
+		<!-- A native disclosure holding real links. Every domain row is an
+		     `<a href>`: the browser context menu offers "open in a new tab",
+		     and Ctrl/Cmd-click and middle-click work without extra code. -->
 		{#if domains}
-			<Select.Root type="single" value={activeDomainId} onValueChange={handleDomainSelect}>
-				<!-- `aria-label` on the trigger: in the collapsed rail the
-				     visible label text is hidden, which would otherwise leave the
-				     combobox with no accessible name (axe `button-name`). -->
-				<Select.Trigger class="domain" aria-label={m.nav_domain_select_aria()}>
+			<details class="domain-switch" data-testid="domain-switch" bind:this={domainSwitch}>
+				<summary class="domain" aria-label={m.nav_domain_select_aria()}>
 					<span class="dot" style={activeDomain ? `background:${activeDomain.color}` : ''}></span>
 					<div class="tx">
 						<div class="t">{activeDomain ? activeDomain.label : ''}</div>
@@ -214,73 +250,89 @@
 						</div>
 					</div>
 					<span class="chev"><ChevronDown size={14} stroke-width={2} /></span>
-				</Select.Trigger>
-				<Select.Portal>
-					<Select.Content class="domain-dropdown menu-surface" align="start" sideOffset={4}>
-						<Select.Viewport>
-							{#each domains as d (d.id)}
-								<Select.Item value={d.id} class="domain-item menu-item">
-									{#snippet children({ selected: _selected, highlighted })}
-										<span class="dot" style={`background:${d.color}`}></span>
-										<span class="domain-item-label" class:domain-item-highlighted={highlighted}
-											>{d.label}</span
-										>
-										<span class="domain-item-count">{flattenNavDoctypes(d.doctypes).length}</span>
-									{/snippet}
-								</Select.Item>
-							{/each}
-						</Select.Viewport>
-					</Select.Content>
-				</Select.Portal>
-			</Select.Root>
+				</summary>
+				<ul class="domain-dropdown menu-surface">
+					{#each domains as d (d.id)}
+						<li>
+							<a
+								class="domain-item menu-item"
+								class:domain-item-active={d.id === activeDomainId}
+								href={resolve('/[domain=notApi]', { domain: d.id })}
+								aria-current={d.id === activeDomainId ? 'page' : undefined}
+								onclick={(e) => handleDomainClick(e, d.id)}
+							>
+								<span class="dot" style={`background:${d.color}`}></span>
+								<span class="domain-item-label">{d.label}</span>
+								<span class="domain-item-count">{flattenNavDoctypes(d.doctypes).length}</span>
+							</a>
+						</li>
+					{/each}
+				</ul>
+			</details>
 		{/if}
 
 		<!-- ── Nav search ───────────────────────────────────── -->
-		<Popover.Root bind:open={searchOpen}>
-			<Popover.Trigger class="navsearch-btn" aria-label={m.nav_search_doctype_aria()}>
+		<!-- With the rail open the sidebar has room for a real search field: it
+		     filters the doctype list in place, so no second floating search bar
+		     opens. The collapsed rail keeps the compact button + popover. -->
+		{#if collapsed}
+			<Popover.Root bind:open={searchOpen}>
+				<Popover.Trigger class="navsearch-btn" aria-label={m.nav_search_doctype_aria()}>
+					<Search size={14} stroke-width={2} />
+				</Popover.Trigger>
+				<Popover.Portal>
+					<Popover.Content class="navsearch-pop" side="right" align="start" sideOffset={8}>
+						<div class="navsearch-field">
+							<Search size={14} stroke-width={2} />
+							<input
+								type="search"
+								class="navsearch-input"
+								placeholder={m.nav_search_doctype_placeholder()}
+								bind:value={searchQuery}
+							/>
+						</div>
+						{#if searchQuery.trim() && activeDomain}
+							<ul class="navsearch-results">
+								{#each filteredPinnedDoctypes as dt (dt.qualified)}
+									<li>
+										<a
+											href={resolve(
+												'/[domain=notApi]/[doctype]',
+												doctypeHrefParams(activeDomain, dt)
+											)}>{dt.label}</a
+										>
+									</li>
+								{/each}
+								{#each filteredUnpinnedDoctypes as dt (dt.qualified)}
+									<li>
+										<a
+											href={resolve(
+												'/[domain=notApi]/[doctype]',
+												doctypeHrefParams(activeDomain, dt)
+											)}>{dt.label}</a
+										>
+									</li>
+								{/each}
+								{#if filteredPinnedDoctypes.length === 0 && filteredUnpinnedDoctypes.length === 0}
+									<li class="navsearch-empty">{m.nav_search_empty()}</li>
+								{/if}
+							</ul>
+						{/if}
+					</Popover.Content>
+				</Popover.Portal>
+			</Popover.Root>
+		{:else}
+			<div class="navsearch-inline">
 				<Search size={14} stroke-width={2} />
-			</Popover.Trigger>
-			<Popover.Portal>
-				<Popover.Content class="navsearch-pop" side="right" align="start" sideOffset={8}>
-					<div class="navsearch-field">
-						<Search size={14} stroke-width={2} />
-						<input
-							type="search"
-							class="navsearch-input"
-							placeholder={m.nav_search_doctype_placeholder()}
-							bind:value={searchQuery}
-						/>
-					</div>
-					{#if searchQuery.trim() && activeDomain}
-						<ul class="navsearch-results">
-							{#each filteredPinnedDoctypes as dt (dt.qualified)}
-								<li>
-									<a
-										href={resolve('/[domain=notApi]/[doctype]', {
-											domain: activeDomain.id,
-											doctype: dt.label
-										})}>{dt.label}</a
-									>
-								</li>
-							{/each}
-							{#each filteredUnpinnedDoctypes as dt (dt.qualified)}
-								<li>
-									<a
-										href={resolve('/[domain=notApi]/[doctype]', {
-											domain: activeDomain.id,
-											doctype: dt.label
-										})}>{dt.label}</a
-									>
-								</li>
-							{/each}
-							{#if filteredPinnedDoctypes.length === 0 && filteredUnpinnedDoctypes.length === 0}
-								<li class="navsearch-empty">{m.nav_search_empty()}</li>
-							{/if}
-						</ul>
-					{/if}
-				</Popover.Content>
-			</Popover.Portal>
-		</Popover.Root>
+				<input
+					type="search"
+					class="navsearch-input"
+					placeholder={m.nav_search_doctype_placeholder()}
+					aria-label={m.nav_search_doctype_aria()}
+					bind:value={searchQuery}
+				/>
+			</div>
+		{/if}
 
 		<!-- ── Navigation ───────────────────────────────────── -->
 		<nav class="nav">
@@ -292,10 +344,7 @@
 								{#snippet child({ props })}
 									<a
 										{...props}
-										href={resolve('/[domain=notApi]/[doctype]', {
-											domain: domain.id,
-											doctype: dt.label
-										})}
+										href={resolve('/[domain=notApi]/[doctype]', doctypeHrefParams(domain, dt))}
 										class="nav-btn"
 										class:on={dt.qualified === activeDoctype}
 										aria-label={dt.label}
@@ -314,10 +363,7 @@
 					</Tooltip.Provider>
 				{:else}
 					<a
-						href={resolve('/[domain=notApi]/[doctype]', {
-							domain: domain.id,
-							doctype: dt.label
-						})}
+						href={resolve('/[domain=notApi]/[doctype]', doctypeHrefParams(domain, dt))}
 						class="nav-btn"
 						class:has-pin={tree && depth === 0}
 						class:on={dt.qualified === activeDoctype}
@@ -432,8 +478,8 @@
 
 <style>
 	/* ── Collapsed rail hiding ────────────────────────────── */
-	/* The collapsed rail hides the domain label and its chevron. The trigger
-	   keeps an `aria-label`, so the combobox still has an accessible name. */
+	/* The collapsed rail hides the domain label and its chevron. The summary
+	   keeps an `aria-label`, so the disclosure still has an accessible name. */
 	:global(.rail-collapsed .domain .tx),
 	:global(.rail-collapsed .domain .chev),
 	:global(.rail-collapsed .grp),
@@ -455,8 +501,22 @@
 		padding: 9px 0;
 	}
 
+	/* In the collapsed rail the disclosure opens as a floating panel: the rail
+	   is too narrow for the list, and the panel would otherwise clip. */
+	:global(.rail-collapsed .domain-dropdown) {
+		left: calc(100% + 6px);
+		right: auto;
+		width: 220px;
+		top: 0;
+	}
+
 	/* ── Domain ───────────────────────────────────────────── */
-	/* `Select.Trigger` renders the <button>, so the rule must be :global. */
+	/* The summary renders the closed disclosure row. The `display` of the
+	   native marker is removed so the row keeps its layout. */
+	.domain-switch {
+		position: relative;
+	}
+
 	:global(.domain) {
 		margin: 12px 12px 8px;
 		padding: 8px 10px;
@@ -471,13 +531,23 @@
 		color: inherit;
 		text-align: left;
 		width: calc(100% - 24px);
+		list-style: none;
+	}
+
+	:global(.domain)::-webkit-details-marker {
+		display: none;
 	}
 
 	:global(.domain:hover) {
 		border-color: var(--border-strong);
 	}
 
-	:global(.domain[data-state='open']) {
+	:global(.domain:focus-visible) {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+
+	.domain-switch[open] :global(.domain) {
 		border-color: var(--accent);
 		box-shadow: 0 0 0 3px var(--accent-weak);
 	}
@@ -507,28 +577,48 @@
 		color: var(--text-3);
 		display: flex;
 		align-items: center;
+		transition: transform 0.15s;
 	}
 
-	/* ── Domain dropdown (portal-rendered) — surface + item base are shared */
-	:global(.domain-dropdown) {
+	.domain-switch[open] :global(.domain .chev) {
+		transform: rotate(180deg);
+	}
+
+	/* ── Domain dropdown — the in-flow list under the disclosure ── */
+	/* The list scrolls inside the panel: `overflow` on an ancestor would
+	   otherwise clip it. */
+	.domain-dropdown {
+		position: absolute;
+		top: calc(100% - 4px);
+		left: 12px;
+		right: 12px;
 		z-index: 200;
-		min-width: var(--bits-select-trigger-width);
 		max-height: 320px;
 		overflow-y: auto;
+		margin: 0;
 	}
 
-	:global(.menu-item.domain-item) {
+	.domain-dropdown li {
+		list-style: none;
+	}
+
+	.domain-dropdown a {
+		text-decoration: none;
+		color: inherit;
+	}
+
+	.menu-item.domain-item {
 		gap: 10px;
 		margin: 0;
 	}
 
-	:global(.domain-item[data-selected]) {
+	.domain-item.domain-item-active {
 		background: var(--accent-weak);
 		color: var(--accent-ink);
 		font-weight: 600;
 	}
 
-	:global(.domain-item .dot) {
+	.domain-item .dot {
 		width: 8px;
 		height: 8px;
 		border-radius: 2px;
@@ -594,6 +684,24 @@
 		padding: 4px 6px;
 		color: var(--text-3);
 		font-size: 12.5px;
+	}
+
+	/* Inline search field shown while the rail is open — filters the doctype
+	   list in place, no floating popover. */
+	.navsearch-inline {
+		margin: 0 12px 6px;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 7px 10px;
+		border: 1px solid var(--border);
+		border-radius: var(--r);
+		background: var(--surface-2);
+		color: var(--text-3);
+	}
+
+	.navsearch-inline:focus-within {
+		border-color: var(--border-strong);
 	}
 
 	.navsearch-input {

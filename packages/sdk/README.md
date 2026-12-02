@@ -149,7 +149,7 @@ The subscribe promise settles on the first server message the handle can trace b
 
 A refusal — the in-band error frame, a `4401`/`4403` close, a failed token refresh — rejects the subscribe promise and fires every `onRefusal` handler with that same error, once per refusal. Register `onRefusal` to react: hide live UI, re-auth, log. The promise rejection stays real either way, so a fire-and-forget `subscribe` carries a `.catch(() => {})`; without it the host app logs an unhandled rejection on top of the handler signal.
 
-The credential rides the handshake per transport. Browsers offer `["facet-ws-v1", accessToken]` on the subprotocol list. Node 20 has no global WebSocket. There, pass a header-capable constructor. The credential then rides the `Authorization` header of the upgrade request; static `fct_` keys are accepted there:
+The credential rides the handshake per transport. Browsers offer `["facet-ws-v1", accessToken]` on the subprotocol list; the server accepts an app JWT or a static `fct_` key there. Node 20 has no global WebSocket. There, pass a header-capable constructor. The credential then rides the `Authorization` header of the upgrade request; a static `fct_` key is accepted there too:
 
 ```ts
 import { WebSocket } from 'ws'; // npm i -D @types/ws

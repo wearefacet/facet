@@ -4,7 +4,11 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { summarizeGrants, anySensitiveGranted } from '$lib/app/appGrantsMapping';
+	import { redirectDomainsOf } from '$lib/app/appValidation';
 	import type { AppContent, DoctypeCatalogueEntry } from '$lib/app/appTypes';
+	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
+	import type { DataDriver } from '$lib/datasource/driver.js';
+	import { resolveRefLabel } from '$lib/datasource/qualifiedRef.js';
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import { Check, CircleAlert } from '@lucide/svelte';
 	import * as m from '$lib/paraglide/messages';
@@ -29,8 +33,10 @@
 		appId,
 		catalogue = [],
 		busy = undefined,
+		currentAccount = null,
 		onBack,
-		onFinish
+		onFinish,
+		driver = new DocumentDataDriver('')
 	}: {
 		/** The draft document content. */
 		app: AppContent;
@@ -40,11 +46,44 @@
 		catalogue?: DoctypeCatalogueEntry[];
 		/** Set while the page writes a status change. */
 		busy?: 'draft' | 'publish';
+		/** The signed-in account — resolves the owner's display name when the
+		 *  app is owned by the current account. Null when unauthenticated. */
+		currentAccount?: { id: string; displayName: string } | null;
 		/** Moves back to the permissions step. The page owns the navigation. */
 		onBack: () => Promise<void> | void;
 		/** Writes the chosen status. The page owns the save and the navigation. */
 		onFinish: (status: 'draft' | 'active') => Promise<void> | void;
+		/** Data driver for resolving the owner's label — a mock in stories. */
+		driver?: DataDriver;
 	} = $props();
+
+	// ── Owner label ──────────────────────────────────────────────────────
+	// The stored `owner_id` is a qualified reference (`iam.Account.<id>`).
+	// Resolve it to the account's display name so the checklist names the
+	// person, not the raw id. The current account resolves synchronously
+	// (its display name is already loaded); any other owner hydrates through
+	// the driver. Until it resolves — or when it fails — the id is the
+	// fallback, never a blank.
+	let ownerName = $state<string | null>(null);
+
+	$effect(() => {
+		const ownerId = app.owner_id;
+		if (!ownerId) {
+			ownerName = null;
+			return;
+		}
+		if (currentAccount && ownerId === currentAccount.id) {
+			ownerName = currentAccount.displayName;
+			return;
+		}
+		let active = true;
+		void resolveRefLabel(driver, ownerId).then((label) => {
+			if (active) ownerName = label;
+		});
+		return () => {
+			active = false;
+		};
+	});
 
 	const summaryGroups = $derived(summarizeGrants(app.grants ?? [], catalogue));
 	const hasSensitive = $derived(anySensitiveGranted(app.grants ?? [], catalogue));
@@ -81,7 +120,7 @@
 			{
 				label: m.configure_identity_title(),
 				detail: `${app.name ?? '—'} · ${app.slug ?? '—'}${
-					app.owner_id ? ` · ${m.configure_apps_owned_by({ id: app.owner_id })}` : ''
+					app.owner_id ? ` · ${m.configure_apps_owned_by({ id: ownerName ?? app.owner_id })}` : ''
 				}`,
 				done: Boolean(app.slug && app.name),
 				blocking: true,
@@ -102,8 +141,10 @@
 				editLabel: m.common_edit()
 			},
 			{
-				label: m.configure_apps_redirect_uris_label(),
-				detail: m.configure_apps_uris_count({ count: app.redirect_uris?.length ?? 0 }),
+				label: m.configure_apps_redirect_domains_label(),
+				detail: m.configure_apps_redirect_domains_count({
+					count: redirectDomainsOf(app.redirect_uris).length
+				}),
 				done: Array.isArray(app.redirect_uris) && app.redirect_uris.length > 0,
 				blocking: true,
 				editStep: 'setup',
@@ -146,6 +187,18 @@
 	const optional = $derived(checklist.filter((i) => !i.blocking));
 	const firstBlocking = $derived(blocking.find((i) => !i.done));
 	const canPublish = $derived(!firstBlocking);
+
+	/** Inline reason next to the disabled Publish button — names the concrete
+	 *  gaps so the "0 origin(s)" rows are not the only signal. */
+	const publishBlockedReason = $derived.by(() => {
+		if (!firstBlocking) return '';
+		const noOrigin = !Array.isArray(app.allowed_origins) || app.allowed_origins.length === 0;
+		const noGrant = !Array.isArray(app.grants) || app.grants.length === 0;
+		if (noOrigin && noGrant) return m.configure_apps_publish_need_origin_and_grant();
+		if (noOrigin) return m.configure_apps_publish_need_origin();
+		if (noGrant) return m.configure_apps_publish_need_grant();
+		return m.configure_apps_complete({ name: firstBlocking.label });
+	});
 
 	// The page used to hold this guard on its save path. It now sits next
 	// to the buttons: no publish reaches the page while a blocking item is
@@ -279,7 +332,7 @@
 			<div class="publish-blocked">
 				<Button variant="primary" disabled>{m.configure_publish_button()}</Button>
 				<span class="publish-blocked-reason">
-					{m.configure_apps_complete({ name: firstBlocking?.label ?? '' })}
+					{publishBlockedReason}
 				</span>
 			</div>
 		{/if}

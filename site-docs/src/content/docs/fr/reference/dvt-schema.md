@@ -21,6 +21,7 @@ Chaque nœud est un objet avec un discriminant `type`. Un type de nœud que le v
 
 | Type de nœud | Famille | Propriétés obligatoires |
 | --- | --- | --- |
+| `action` | display | `action`, `label` |
 | `array` | container | `children`, `field` |
 | `capsule` | display | `value` |
 | `col` | container | `children` |
@@ -69,7 +70,7 @@ Chaque nœud est un objet avec un discriminant `type`. Un type de nœud que le v
 | `children` | array of nodes | containers | Child nodes. The validator recurses through it. |
 | `else` | array of nodes | — (optional on if) | The branch an if node renders when the condition is false. |
 | `tabs` | array of tab entries | tabs | Tab descriptors: objects with a label and children. |
-| `label` | string | input-* (not input), relation, section | Visible text of the control, relation, or section. |
+| `label` | string | input-* (not input), relation, section, action | Visible text of the control, relation, section, or button. |
 | `value` | string | label, field, title, capsule | The literal text or bound value the node renders. |
 | `layout` | string | grid, row | Layout instruction. On an array node the optional value is inline or stack. |
 | `src` | string | image | Image URL. Carries $field interpolation. |
@@ -80,6 +81,9 @@ Chaque nœud est un objet avec un discriminant `type`. Un type de nœud que le v
 | `view` | string | — (optional on relation) | Relation rendering: capsule, inline, table. The frontend falls back to capsule. |
 | `editable` | boolean | — (optional on relation and columns) | Inline editing toggle. Only a children source may carry it. |
 | `columns` | array of {key, editable?} | — (optional on relation) | Table columns for the relation. Each column needs a non-empty key. |
+| `action` | string | action | The named doctype action the button runs. |
+| `variant` | string | — (optional on action) | Button style: primary, secondary (default), or danger. An unknown value warns and falls back to secondary. |
+| `confirm` | string | — (optional on action) | Confirmation copy shown before the action runs. |
 
 ## Schéma JSON
 
@@ -167,6 +171,31 @@ Le schéma exprime le contrat structurel que le validateur applique : le discri
         }
       },
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "action"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "action",
+              "label"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
@@ -1160,6 +1189,7 @@ Chaque nœud d’entrée spécialisé accepte un ensemble de types de champs. Un
 | Relation columns | A column must be an object with a non-empty key. editable on a dotted column key warns: the toggle writes the row document's own fields only. |
 | Select options | An empty options array warns. An option entry that is not an object, or misses a value or label string, is an error. |
 | Tab entries | A tabs entry must be an object with a label and children. |
+| Action target | An action node that names an action the owner doctype does not declare is an error: the button could never succeed. |
 | Container field types | The validator treats array, data, dictionary, object as container types for binding checks. |
 
 ## Voir aussi

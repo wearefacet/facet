@@ -269,5 +269,22 @@ describe Facet::Websocket::Connection do
 
       conn.close
     end
+
+    it "accepts a heartbeat ping frame silently" do
+      install_manager
+      socket = FakeWebSocket.new
+      conn = Facet::Websocket::Connection.new(socket, Facet::RBAC::AuthContext.system)
+      spawn(name: "test-run") { conn.run }
+      eventually { socket.ready? }
+
+      # A ping frame produces no reply and no error — the frame's arrival is
+      # the keepalive signal. The connection stays open and usable.
+      socket.receive_frame(%({"action":"ping","args":[]}))
+      sleep 50.milliseconds
+      socket.sent.should be_empty
+      conn.closed?.should be_false
+
+      conn.close
+    end
   end
 end

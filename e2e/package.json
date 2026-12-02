@@ -11,9 +11,6 @@
 		"@axe-core/playwright": "^4.10.2",
 		"@playwright/test": "1.61.0",
 		"@types/node": "^24",
-		"esbuild": "^0.25.12",
-		"esbuild-svelte": "^0.9.5",
-		"svelte": "^5.57.3",
 		"typescript": "^6.0.3"
 	}
 }

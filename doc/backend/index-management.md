@@ -65,6 +65,13 @@ authoring vocabulary: `equality`, `comparison`, `text_search`, `interval`,
 conditions below name the capabilities exactly as a definition declares them
 (`filters: [equality, text_search]`).
 
+A field that declares no `filters` capability (and is not `unique`, and is
+not a `reference`) derives **no index** — the planner writes no
+`doctype_indexes` tracking row, so the index never appears in `GET /Api/Indexes`
+and `facet index:retry` reports nothing to do. This is by design: the index
+families serve the filter operators, and a field with no filterable capability
+serves none. Add the capability to derive the index.
+
 | Field type | Declared `filters` capability | Index type | SQL expression |
 |---|---|---|---|
 | scalar or `money` field with `unique: true` (no `filters` needed) | — | `unique_btree` | `UNIQUE` btree on `(content->>'field')` |

@@ -568,6 +568,40 @@ not a valid diagram
 </Story>
 
 <Story
+	name="Preview — click an image opens the full-size lightbox"
+	play={async ({ canvasElement }) => {
+		// Readonly preview: a click on a rendered image block opens the
+		// lightbox overlay with the same download-gateway source. Escape
+		// closes it.
+		const img = await waitFor(() => {
+			const el = canvasElement.querySelector<HTMLImageElement>('.milkdown-image-block img');
+			expect(el).not.toBeNull();
+			return el as HTMLImageElement;
+		});
+		expect(img.getAttribute('src')).toBe('/Api/core/artifacts/01HZZZZZZZZZZZZZZZZZZZZZZA/download');
+		await userEvent.click(img);
+		const viewer = await waitFor(() => {
+			const el = canvasElement.querySelector<HTMLImageElement>('.md-lightbox-img');
+			expect(el).not.toBeNull();
+			return el as HTMLImageElement;
+		});
+		expect(viewer.getAttribute('src')).toBe(
+			'/Api/core/artifacts/01HZZZZZZZZZZZZZZZZZZZZZZA/download'
+		);
+		await userEvent.keyboard('{Escape}');
+		await waitFor(() => {
+			expect(canvasElement.querySelector('.md-lightbox')).toBeNull();
+		});
+	}}
+>
+	{#snippet template()}
+		<div style="max-width:760px;min-height:200px;padding:24px">
+			<Markdown value={artifacts} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
 	name="Drop image uploads artifact"
 	args={{ onchange: fn() }}
 	play={async ({ canvasElement, args }) => {

@@ -15,7 +15,8 @@
 		doctype_id: 'crm.Company',
 		current_version: 3,
 		ahead_count: 12,
-		blocked_count: 2
+		blocked_count: 2,
+		replicated_fields: 1
 	};
 
 	const SEED_JOBS: MaintenanceJobRow[] = [

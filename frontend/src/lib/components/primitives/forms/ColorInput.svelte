@@ -143,12 +143,16 @@
 		if (!popoverOpen && hexInputValue !== v) hexInputValue = displayHexColor(v);
 	});
 
-	/* when trigger input changes, validate hex and update value */
+	/* when trigger input changes, validate hex, update value and notify the
+	 * owner. The typed path must fire `onchange` like `pickColor` and the
+	 * popover hex input do — a `value` update alone never reaches the form bag
+	 * (the field stays stale on save). */
 	$effect(() => {
 		const v = hexInputValue;
 		const parsed = parseHexInput(v);
 		if (parsed && parsed !== displayHexColor(value)) {
 			value = parsed;
+			onchange?.(parsed);
 		}
 	});
 

@@ -594,6 +594,7 @@ module Facet::Doctype
       issues.size.should eq(1)
       issues.first.severity.should eq(:error)
       issues.first.message.should contain("items are 'reference'")
+      issues.first.message.should contain("use an 'input' node")
     end
 
     it "warns on input-list bound to a non-array or to object-item arrays" do
@@ -1011,6 +1012,71 @@ module Facet::Doctype
         key_warnings.map(&.message).should eq([
           "relation column 'ghost' names no field on 'vtvrel.OrderLine' — the cell renders empty",
         ])
+      end
+    end
+
+    describe "action nodes" do
+      it "accepts an action node that names a declared action" do
+        with_db do |db|
+          ensure_domain(db, "vtvact")
+          defn = Facet::Doctype::DoctypeDefinition.from_json(%({
+            "doctype": "Ticket",
+            "domain": "vtvact",
+            "schema_version": 1,
+            "fields": {"title": {"type": "string"}, "status": {"type": "string"}},
+            "actions": {"close": {}}
+          }))
+          persist_relation_doctype(db, defn)
+
+          issues = ViewTemplateValidator.validate(JSON.parse(%({
+            "type": "action", "action": "close", "label": "Close"
+          })), defn)
+          issues.select(&.severity.==(:error)).should be_empty
+        end
+      end
+
+      it "errors on an action node that names an undeclared action" do
+        with_db do |db|
+          ensure_domain(db, "vtvact")
+          defn = Facet::Doctype::DoctypeDefinition.from_json(%({
+            "doctype": "Ticket",
+            "domain": "vtvact",
+            "schema_version": 1,
+            "fields": {"title": {"type": "string"}},
+            "actions": {"close": {}}
+          }))
+          persist_relation_doctype(db, defn)
+
+          issues = ViewTemplateValidator.validate(JSON.parse(%({
+            "type": "action", "action": "nope", "label": "Nope"
+          })), defn)
+          action_issues = issues.select { |i| i.path == "template.action" }
+          action_issues.size.should eq(1)
+          action_issues.first.severity.should eq(:error)
+          action_issues.first.message.should contain("'nope' which is not a declared action")
+        end
+      end
+
+      it "warns on an unknown variant and accepts the three known ones" do
+        {"primary", "secondary", "danger"}.each do |v|
+          issues = ViewTemplateValidator.validate(JSON.parse(%({
+            "type": "action", "action": "close", "label": "Close", "variant": "#{v}"
+          })))
+          issues.map(&.path).should_not contain("template.variant")
+        end
+
+        issues = ViewTemplateValidator.validate(JSON.parse(%({
+          "type": "action", "action": "close", "label": "Close", "variant": "fancy"
+        })))
+        warn = issues.find! { |i| i.path == "template.variant" }
+        warn.severity.should eq(:warning)
+      end
+
+      it "errors when the action node lacks its action or label" do
+        issues = ViewTemplateValidator.validate(JSON.parse(%({ "type": "action" })))
+        paths = issues.select(&.severity.==(:error)).map(&.path)
+        paths.should contain("template.action")
+        paths.should contain("template.label")
       end
     end
   end

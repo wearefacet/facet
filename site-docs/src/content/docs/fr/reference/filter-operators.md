@@ -91,11 +91,12 @@ La valeur stockée est un intervalle `{start, end}`.
 ## Champs reference
 
 Sert : reference.
-Une référence vise une cible à deux états : l’égalité seulement.
+Une référence vise un document cible ; chaque identifiant correspond sous sa forme nue ou qualifiée.
 
 | Opérateur | Forme de la valeur | Signification |
 |---|---|---|
 | `eq` | scalar | Reference points at the given document. The bare id and the qualified `{domain}.{Doctype}.{id}` form both match. |
+| `in` | array | Reference points at one of the array entries, at most 100. Each entry matches in its bare or its qualified `{domain}.{Doctype}.{id}` form. |
 | `ne` | scalar | Reference does not point at the given document (same two forms). |
 
 ## La colonne système `id`
@@ -128,6 +129,18 @@ Sert : created_at, updated_at, deleted_at.
 | `lt` | scalar | Column is earlier than the given timestamp. |
 | `lte` | scalar | Column is earlier than or at the given timestamp. |
 | `ne` | scalar | Column differs from the given timestamp. |
+
+## ## Colonnes système d’acteur
+
+Sert : created_by, last_updated_by.
+Chaque colonne porte le `mutations.actioner_id` de la mutation de création et de la dernière mutation (un identifiant de compte, ou un principal machine tel que `system`). Une valeur `NULL` signifie système.
+
+| Opérateur | Forme de la valeur | Signification |
+|---|---|---|
+| `eq` | scalar | Actor id equals the given id (an account id or a machine principal such as `system`). |
+| `in` | array | Actor id equals one of the array entries, at most 100. |
+| `match` | scalar | Actor id contains the given term, case-insensitive. |
+| `ne` | scalar | Actor id differs from the given id. |
 
 ## Recherche
 

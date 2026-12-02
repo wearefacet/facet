@@ -2,6 +2,54 @@
 
 Notable changes to Facet. The project is pre-1.0: a release can contain breaking changes.
 
+## 0.2.5 — beta (2026-12-01)
+
+Backrefs move to their own table, notifications name the app that produced them, and the app assistant's embed package becomes a browser-ready bundle. Onboarding gets an invite cooldown, the builder lands on the domain it published, and a cron fire now leaves a log line. This section also carries the 2026-11-30 QA sweep and the follow-up fixes it turned up: mentions notify from every longtext field, every listing carries a bulk-action bar, projection rows name the account that created and last wrote them, and a replication backfill repairs a lost event. The WebSocket stays alive through an idle proxy and no longer raises a false refresh chip.
+
+**Deployment notes**
+
+- **Migration `0012_projection_audit_actors.sql` adds two columns to `projections`.** `created_by` and `last_updated_by` are nullable `text` columns that mirror `mutations.actioner_id`; the migration backfills them from the mutation log, indexes them, and redefines the projection triggers so every write stamps them. `NULL` means system (a seed, a machine principal, or a row whose history was compacted). The `-- DOWN` section restores the `0001` trigger bodies before it drops the columns. Run `facet migrate` as usual.
+
+### Links and backrefs
+
+- **Backrefs come from a `document_links` table.** The old GIN plan walked a whole doctype's primary key when it held no referrer; the table leads with `target`, so a backref lookup touches only the rows that reference it. `Document::Backrefs` keeps its contract — it now queries only the doctypes that reference the target, intersected with the caller's readable doctypes.
+
+### Notifications
+
+- **A notification names the app that produced it.** A row carries `app_id` (`NULL` for Facet). A list filters by `?app=<id>`, every row payload includes `app_id`, and the panel shows an app chip on app rows. A mention stages `data.origin` (`{app_id, app_name}`) for the chip label.
+
+### Apps and onboarding
+
+- **`@facetapp/chat` ships as one browser-ready bundle.** `dist/index.js` now bundles every runtime dependency, Svelte included, so a plain JavaScript project loads it with no Svelte plugin. `mermaid` stays an optional lazy import with the plain-code fallback. The embed docs state the build requirement and that the stream route ignores a per-turn `language` field (the language is baked at conversation create).
+- **An invite has a cooldown.** `send_invite` refuses a resend inside `iam.invite_cooldown_seconds` with `429` before the token rotates, so a double submit cannot email twice or kill a live link. `credential-states` carries `resend_available_at` for the countdown.
+- **A created `iam.Account` lands on its show page.** The credential panel moves to the top of the show page and a successful invite shows a toast.
+- **The document-view template gains an `action` node.** A button runs one named doctype action on the current document, gated on `can()` and the action's `states` gate, with an args prompt and an `onactiondone` refresh hook. The validator rejects an undeclared action.
+- **Activating a grant queues the replication backfill.** A consumer document created while a grant was inactive kept a null replica; activation now enqueues one `replication_backfill` job per consumer doctype that has a replicate field pointing at the producer (see `jobs.auto_backfill_on_grant`).
+
+### Configure and builder
+
+- **A published domain row names a link to the live domain.** A plain click navigates client-side; a modified or middle click opens a new tab.
+- **The per-domain draft and export row menu is gone.** "New draft" and "Export bundle" are removed from the row menu; a draft is created only with "New domain", which moves to the Published group header. The unused client export helpers are dropped.
+- **A plain publish lands on the published domain.** A publish with no grant tickets used to stay on the dead draft route; it now navigates to the live domain. A publish with tickets keeps the report dialog.
+
+### Workspace UI
+
+- **Readonly longtext images open a full-size lightbox.** A click opens the image in a fixed overlay; Escape, a scrim click, or the close button dismisses it. Edit-mode clicks keep the caret.
+- **A typed hex in the color field is saved.** `ColorInput` fires `onchange` on a successful typed parse, so the form stores the typed value instead of the old one.
+- **A saved document leaves the form clean.** The unsaved-edits guard no longer reports "Unsaved changes" on the first navigation after a create, nor arms `beforeunload` on a reload. The dirty baseline re-seeds when the edited document changes identity, stored content is coerced field by field so it compares like the form bag, and an unset boolean no longer seeds a `false` that marks a freshly opened edit form dirty.
+- **A create waits for an in-flight file upload.** A save clicked while a file field was still uploading built the document without the file, and the late artifact-id write then re-dirtied the saved form and armed the leave guard. The uploader now registers its upload with the form's field-stage gate (the same gate the secret input uses), so the create includes the file and the form stays clean.
+- **A confirmed overwrite publish re-sends against the draft.** The publish dialog froze the draft it opened on, and the second submit (the one that carries `overwrite: true` after the 409 confirmation) now names that draft. Before, the host's builder store had already reset its draft id when the first publish landed and dropped the draft, so the confirmed re-send failed as "no active draft" and left the dialog open on a bare error.
+- **A count of one reads singular in the grid.** The new-rows chip and the read-only paste toast take a singular and a plural form (`1 new row`, `1 read-only cell skipped`) in both locales.
+- **A system principal renders as a plain actor label.** The `created_by` / `last_updated_by` columns show the localized System label for a machine principal instead of a broken `iam.Account` reference.
+
+### Backend and operations
+
+- **Static `fct_` API keys are accepted on the WebSocket subprotocol.** A browser cannot set `Authorization` on a WebSocket upgrade, so the `Sec-WebSocket-Protocol` list now takes an `fct_` key beside an app JWT; the api-connectivity gate still bounds the key to a service identity.
+- **A successful cron fire logs one INFO line and counts a run.** The scheduler logs `Cron task <id> fired (tick <unix>): <duration>ms` and increments `facet_cron_task_runs_total`; the failure line gains the duration.
+- **Agent tool descriptions state which tools take no arguments.** `list_domains`, `whoami`, and `ping` now say so.
+- **A debounced mermaid refresh applies its new source.** `mermaid-fence.ts` called the Svelte 5 `$set`, which no longer exists, so a diagram whose fence changed threw an unhandled `component_api_changed` error. The new source now goes through `flushSync`.
+- **A read-only cell paste reports a singular skip.** The read-only paste toast says `1 read-only cell skipped` for one cell and the plural form above one.
+
 ## 0.2.4 — beta (2026-11-30)
 
 The 2026-11-24 QA sweep: sixteen confirmed findings closed, plus the follow-up fixes the review and a full end-to-end run against a real stack turned up.

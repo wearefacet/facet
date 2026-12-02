@@ -249,8 +249,7 @@ const TYPE_OPERATOR_CEILINGS: Readonly<Record<string, readonly string[]>> = {
 	dateperiod: ['eq', 'contains', 'overlaps', 'within'],
 	money: ['eq', 'gt', 'gte', 'lt', 'lte', 'between', 'currency'],
 	array: ['eq', 'contains', 'overlaps'],
-	boolean: ['eq', 'ne'],
-	reference: ['eq', 'ne']
+	boolean: ['eq', 'ne']
 };
 
 /** Ceiling for every type without a dedicated builder routing. */
@@ -271,11 +270,11 @@ const DEFAULT_OPERATOR_CEILING: readonly string[] = [
  * Derive a field's runtime operator set from its authored `filters`
  * capabilities. Unknown capability names are ignored (the backend rejects
  * them at authoring time). Type supplements ride the same btree as `eq` and
- * mirror `FieldDefinition#operators`: `in` on enum fields, `ne` on boolean
- * and reference fields. The result is intersected with the type's runtime
- * ceiling, so a capability never offers an operator the backend does not
- * serve. Returns `undefined` when no capability derives an operator, so the
- * parsed `FieldDef` stays clean.
+ * mirror `FieldDefinition#operators`: `in` on enum and reference fields, `ne`
+ * on boolean and reference fields. The result is intersected with the type's
+ * runtime ceiling, so a capability never offers an operator the backend does
+ * not serve. Returns `undefined` when no capability derives an operator, so
+ * the parsed `FieldDef` stays clean.
  */
 function deriveOperators(
 	caps: string[] | undefined,
@@ -288,7 +287,7 @@ function deriveOperators(
 	}
 	if (set.size === 0) return undefined;
 	if (set.has('eq')) {
-		if (type === 'enum') set.add('in');
+		if (type === 'enum' || type === 'reference') set.add('in');
 		if (type === 'boolean' || type === 'reference') set.add('ne');
 	}
 	const ceiling = (type && TYPE_OPERATOR_CEILINGS[type]) || DEFAULT_OPERATOR_CEILING;
@@ -539,8 +538,8 @@ export function parseFieldDef(key: string, raw: Record<string, unknown>): FieldD
 	// Derived read-only operator surface (backend-computed from `filters`).
 	// The backend introspection always carries the computed array; fixtures
 	// declare only the capabilities, so the union is derived here with the
-	// same fan-out (`FilterCapability#operators` plus the enum `in`
-	// supplement), sorted by the backend operator declaration order.
+	// same fan-out (`FilterCapability#operators` plus the enum / reference
+	// supplements), sorted by the backend operator declaration order.
 	const ops = strArr(raw['operators']) ?? deriveOperators(caps, str(raw['type']));
 	if (ops !== undefined) out.operators = ops;
 

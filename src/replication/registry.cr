@@ -11,6 +11,7 @@ require "../doctype/definition_store"
 require "../grants"
 require "./binding"
 require "./validator"
+require "./resolver"
 
 module Facet
   module Replication
@@ -210,6 +211,9 @@ module Facet
       end
 
       # Resolves a single replicate field into a `Binding` (or skips it).
+      # The gate itself lives in `Resolver` — shared with `Backfill` so the
+      # two cannot drift; this method only turns a rejection into the
+      # registry's log line.
       private def build_binding(
         db : DB::Connection,
         consumer_def : Doctype::DoctypeDefinition,
@@ -218,88 +222,40 @@ module Facet
         rep_config : Doctype::ReplicateConfig,
         rebuilt : Hash(String, Array(Binding)),
       ) : Nil
-        # 1. Resolve `via` → source doctype
-        via_field = consumer_def.fields[rep_config.via]?
-        if via_field.nil?
-          Log.warn do
-            "Replicate field '#{consumer_def.qualified_name}.#{field_name}': " \
-            "'via' field '#{rep_config.via}' not found — skipping binding"
-          end
-          return
+        case outcome = Resolver.resolve(db, consumer_def, field_name, field_def, rep_config)
+        when Binding
+          (rebuilt[outcome.source_doctype] ||= [] of Binding) << outcome
+        when Resolver::Rejection
+          Log.warn { rejection_message(consumer_def, field_name, rep_config, outcome) }
         end
-
-        source_doctype = via_field.qualified_doctype
-        if source_doctype.nil?
-          Log.warn do
-            "Replicate field '#{consumer_def.qualified_name}.#{field_name}': " \
-            "'via' field '#{rep_config.via}' has no target doctype — skipping binding"
-          end
-          return
-        end
-
-        # 2. Resolve the source field definition (cached store). Same-domain
-        #    edges resolve it too: the authoring-time invariants can be
-        #    defeated by ordering — a consumer registered while its source
-        #    doctype does not exist yet is never re-checked when the
-        #    producer lands (B-164) — so the registry re-asserts the field
-        #    rules on every rebuild.
-        source_domain = source_doctype.split('.', 2)[0]?
-        if source_domain.nil?
-          Log.warn { "Replicate binding: malformed source doctype '#{source_doctype}' — skipping" }
-          return
-        end
-
-        source_defn = Doctype::DefinitionStore.fetch(db, source_doctype)
-        source_field_def = source_defn.try(&.fields[rep_config.field]?)
-        if source_field_def.nil?
-          Log.warn do
-            "Replicate binding '#{consumer_def.qualified_name}.#{field_name}': " \
-            "source field '#{source_doctype}.#{rep_config.field}' not found — fail-closed skip"
-          end
-          return
-        end
-
-        # 3. A secret source field is never bound. A copy would place the
-        #    secret's marker object into the public replica field.
-        if source_field_def.type.try(&.type_name) == "secret"
-          Log.warn do
-            "Replicate binding '#{consumer_def.qualified_name}.#{field_name}': " \
-            "source field '#{source_doctype}.#{rep_config.field}' is a secret — dropping binding"
-          end
-          return
-        end
-
-        # 4. Re-assert the producer-side grant (fail-closed). Coverage is
-        #    tag-grain: the source field's tags (untagged → ["default"]) must
-        #    share at least one name with the granted tags of the producer
-        #    doctype's resource entry on an active grant.
-        if source_domain != consumer_def.domain
-          source_doctype_unqualified = source_doctype.split('.', 2)[1]? || source_doctype
-          field_tags = source_field_def.tags || [Grants::DEFAULT_TAG]
-
-          covered = Grants::Registry.covers?(db, consumer_def.domain, source_domain, source_doctype_unqualified, field_tags)
-          unless covered
-            Log.warn do
-              "Replicate binding '#{consumer_def.qualified_name}.#{field_name}': " \
-              "no active grant from '#{source_domain}' to '#{consumer_def.domain}' covering " \
-              "'#{source_doctype}.#{rep_config.field}' (tags: #{field_tags.join(", ")}) — fail-closed skip"
-            end
-            return
-          end
-        end
-
-        binding = Binding.new(
-          consumer_domain: consumer_def.domain,
-          consumer_doctype: consumer_def.doctype,
-          ref_field: rep_config.via,
-          replica_field: field_name,
-          source_doctype: source_doctype,
-          source_field: rep_config.field,
-          on_source_delete: field_def.on_source_delete,
-        )
-
-        (rebuilt[source_doctype] ||= [] of Binding) << binding
         nil
+      end
+
+      # The operator-facing reason a replicate field was dropped at build time.
+      private def rejection_message(
+        consumer_def : Doctype::DoctypeDefinition,
+        field_name : String,
+        rep_config : Doctype::ReplicateConfig,
+        rejection : Resolver::Rejection,
+      ) : String
+        prefix = "Replicate field '#{consumer_def.qualified_name}.#{field_name}'"
+
+        case rejection
+        when Resolver::Rejection::MissingVia
+          "#{prefix}: 'via' field '#{rep_config.via}' not found — skipping binding"
+        when Resolver::Rejection::ViaWithoutTarget
+          "#{prefix}: 'via' field '#{rep_config.via}' has no target doctype — skipping binding"
+        when Resolver::Rejection::MalformedSource
+          "#{prefix}: 'via' field '#{rep_config.via}' names a malformed source doctype — skipping binding"
+        when Resolver::Rejection::SourceFieldUndeclared
+          "#{prefix}: source field '#{rep_config.field}' not found — fail-closed skip"
+        when Resolver::Rejection::SourceFieldSecret
+          "#{prefix}: source field '#{rep_config.field}' is a secret — dropping binding"
+        when Resolver::Rejection::GrantMissing
+          "#{prefix}: no active grant covering source field '#{rep_config.field}' — fail-closed skip"
+        else
+          "#{prefix}: refused by the replication resolver (#{rejection}) — skipping binding"
+        end
       end
 
       private def default_domain_enabled : String -> Bool

@@ -57,60 +57,156 @@ export function validateOrigin(value: string): string | null {
 }
 
 /**
- * Returns `null` when `value` is a valid redirect URI, or an error string
- * otherwise. A redirect URI is absolute, `https` (except `http://localhost`
- * for development), and has no fragment. The wildcard form `http://<loopback>:*`
- * (any port — RFC 8252, the OS assigns the local listener's port) is accepted
- * too; it mirrors the backend's `util.valid_redirect_uri` rule.
+ * The redirect callback path an app is created with. The redirect list is a
+ * set of domains (see `redirectDomainsOf`), and this one path is appended to
+ * each at request time — the backend matches any path for an entry that
+ * carries none, so one domain plus this path authorizes every registered
+ * domain at the callback.
  */
-const LOOPBACK_WILDCARD = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):\*(\/.*)?$/i;
+export const DEFAULT_REDIRECT_PATH = '/oauth/callback';
 
-export function validateRedirectUri(value: string): string | null {
+/**
+ * Returns `null` when `value` is a valid redirect callback path, or an error
+ * string otherwise. A path is absolute, begins with `/`, carries no scheme,
+ * host, query, fragment, whitespace, or wildcard. The backend parses the
+ * registered entry `scheme://host[:port]<path>`; this keeps the path half a
+ * path so the composed entry stays valid.
+ */
+export function validateRedirectPath(value: string): string | null {
 	const trimmed = value.trim();
 	if (!trimmed) return 'Required.';
-	if (LOOPBACK_WILDCARD.test(trimmed)) {
-		return null;
-	}
+	if (!trimmed.startsWith('/')) return 'Must start with `/`.';
+	if (/[\s?#*]/.test(trimmed)) return 'No spaces, query, fragment, or wildcard.';
+	if (trimmed.startsWith('//')) return 'Not a valid path.';
+	return null;
+}
+
+/**
+ * Returns `null` when `value` is a valid redirect domain, or an error string
+ * otherwise. A redirect domain is the origin form `scheme://host[:port]` the
+ * app redirects to after authorization: `https` on any host, or `http` on a
+ * loopback host (`localhost`, any `*.localhost` subdomain, `127.0.0.1`, `::1`)
+ * — the same scheme-follows-host rule as the backend `Util::RedirectUri`. A
+ * `*` port is accepted on an `http` loopback host only (RFC 8252 — the OS
+ * assigns the local listener's port). No path, query, fragment, userinfo, or
+ * other wildcard.
+ */
+export function validateRedirectDomain(value: string): string | null {
+	const trimmed = value.trim();
+	if (!trimmed) return 'Required.';
+	const wildcard = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):\*$/i.test(trimmed);
 	let u: URL;
 	try {
-		u = new URL(trimmed);
+		u = wildcard ? new URL(trimmed.replace(':*', '')) : new URL(trimmed);
 	} catch {
 		return 'Not a valid URL.';
 	}
 	const isLoopback =
-		u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]';
+		u.hostname === 'localhost' ||
+		u.hostname === '127.0.0.1' ||
+		u.hostname === '[::1]' ||
+		u.hostname.endsWith('.localhost');
 	if (u.protocol === 'http:' && !isLoopback) {
 		return 'Must be https (http is only allowed for localhost).';
 	}
 	if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLoopback)) {
 		return 'Must be http(s).';
 	}
-	if (u.hash !== '') {
-		return 'No fragment allowed.';
+	const barePath = u.pathname === '' || u.pathname === '/';
+	if (!barePath || u.search !== '' || u.hash !== '') {
+		return 'Use a domain only (no path, query, or fragment).';
 	}
-	if (trimmed.includes('*')) {
+	if (u.username !== '' || u.password !== '') {
+		return 'No user info allowed.';
+	}
+	if (trimmed.includes('*') && !wildcard) {
 		return "The only permitted wildcard is a '*' port on an http loopback host.";
 	}
 	return null;
 }
 
 /**
- * Returns `true` when the origin of `redirectUri` is present in
- * `allowedOrigins`. Used by the setup screen to show the green "matches an
- * allowed origin" check under each redirect URI input.
+ * Split a stored `redirect_uris` entry into its domain (scheme + host +
+ * optional port) and its path. The backend stores one entry per registered
+ * redirect, so a URL-form entry such as
+ * `https://app.example.com/oauth/callback` yields
+ * `{ domain: 'https://app.example.com', path: '/oauth/callback' }`. The
+ * loopback wildcard port (`http://localhost:*`) has no single `URL` origin;
+ * its domain keeps the `:*` and its path is empty.
+ */
+export function splitRedirectEntry(entry: string): { domain: string; path: string } {
+	const trimmed = entry.trim();
+	const wildcard = /^(http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\*)(.*)$/i.exec(trimmed);
+	if (wildcard) return { domain: wildcard[1], path: wildcard[2] };
+	try {
+		const u = new URL(trimmed);
+		return { domain: `${u.protocol}//${u.host}`, path: u.pathname === '/' ? '' : u.pathname };
+	} catch {
+		return { domain: trimmed, path: '' };
+	}
+}
+
+/**
+ * The distinct domains of a `redirect_uris` list. The editor shows one chip
+ * per domain; the same domain registered at two paths collapses to one.
+ */
+export function redirectDomainsOf(uris: string[] | undefined): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const uri of uris ?? []) {
+		const { domain } = splitRedirectEntry(uri);
+		if (!seen.has(domain)) {
+			seen.add(domain);
+			out.push(domain);
+		}
+	}
+	return out;
+}
+
+/**
+ * The callback path shared by a `redirect_uris` list: the first non-empty
+ * path, or `DEFAULT_REDIRECT_PATH` when no entry carries one. An entry with
+ * no path means "any path" on the backend, so the editor still shows the
+ * default for the new domains it composes.
+ */
+export function redirectPathOf(uris: string[] | undefined): string {
+	for (const uri of uris ?? []) {
+		const { path } = splitRedirectEntry(uri);
+		if (path) return path;
+	}
+	return DEFAULT_REDIRECT_PATH;
+}
+
+/**
+ * Compose the stored `redirect_uris` list from the editor's two inputs: one
+ * entry per domain, each carrying the callback path. The backend matches any
+ * path for an entry with none, so appending the path only pins the callback
+ * while keeping the domain's other paths unreachable — the exact-match the
+ * form asks for.
+ */
+export function composeRedirectUris(domains: string[], path: string): string[] {
+	const suffix = path.trim() === '/' ? '' : path.trim();
+	return domains.map((domain) => `${domain.trim()}${suffix}`);
+}
+
+/**
+ * Returns `true` when `domain` (a redirect-domain origin, e.g.
+ * `https://app.example.com`) is present in `allowedOrigins`. Used by the
+ * setup screen to show the green "matches an allowed origin" check under
+ * each redirect domain input.
  *
  * Both inputs are normalised by parsing through `URL` so trailing slashes,
  * default ports, and case differences on the host do not cause a false
  * negative. The loopback wildcard form has no single origin — it is never
  * "allowed" by this check.
  */
-export function redirectOriginAllowed(redirectUri: string, allowedOrigins: string[]): boolean {
-	if (LOOPBACK_WILDCARD.test(redirectUri.trim())) {
+export function redirectOriginAllowed(domain: string, allowedOrigins: string[]): boolean {
+	if (domain.includes('*')) {
 		return false;
 	}
 	let r: URL;
 	try {
-		r = new URL(redirectUri);
+		r = new URL(domain);
 	} catch {
 		return false;
 	}

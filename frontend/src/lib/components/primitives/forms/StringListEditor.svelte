@@ -19,6 +19,11 @@
 	 * values in the parent component re-render (per the workflow doc's
 	 * deep-mutation rule — the parent's `$derived` of the same array
 	 * recomputes when this component appends or removes an entry).
+	 *
+	 * A chip truncates at `32ch`. The full value is always reachable: the
+	 * chip carries a `title` tooltip, and `copyable` turns the chip into a
+	 * button that copies the value to the clipboard — the two read paths a
+	 * long URL needs when its tail is the part that matters.
 	 */
 
 	let {
@@ -28,7 +33,9 @@
 		disabled = false,
 		validator,
 		helper,
-		error
+		error,
+		copyable = false,
+		mono = false
 	}: {
 		values?: string[];
 		label?: string;
@@ -38,10 +45,32 @@
 		validator?: (value: string) => string | null;
 		helper?: string;
 		error?: string;
+		/** Renders each chip as a button that copies its full value, and shows
+		 * a short confirmation. Use it for values a user must verify or paste. */
+		copyable?: boolean;
+		/** Renders the chip text in the monospace face (URLs, role ids). */
+		mono?: boolean;
 	} = $props();
 
 	let draft = $state('');
 	let draftError = $state<string | null>(null);
+	/** The value copied last, cleared after a short delay — the copied chip
+	 * shows the confirmation while it is set. */
+	let copiedValue = $state<string | null>(null);
+
+	async function copy(value: string): Promise<void> {
+		try {
+			await navigator.clipboard.writeText(value);
+		} catch {
+			// Clipboard unavailable (insecure context, denied permission) — the
+			// title tooltip still shows the full value.
+			return;
+		}
+		copiedValue = value;
+		setTimeout(() => {
+			if (copiedValue === value) copiedValue = null;
+		}, 1500);
+	}
 
 	const fieldId = $derived(label ? `sle-${label}` : undefined);
 	const hasError = $derived(Boolean(error));
@@ -99,8 +128,19 @@
 		{#snippet children(meta)}
 			<div class="sle-field" class:sle-disabled={disabled}>
 				{#each values as value, i (value)}
-					<span class="sle-chip">
-						<span class="sle-chip-text">{value}</span>
+					<span class="sle-chip" class:sle-chip-mono={mono}>
+						{#if copyable}
+							<button
+								type="button"
+								class="sle-chip-text sle-chip-copy"
+								title={value}
+								aria-label={m.doc_list_copy_aria({ value })}
+								onclick={() => copy(value)}
+								>{copiedValue === value ? m.doc_list_copied() : value}</button
+							>
+						{:else}
+							<span class="sle-chip-text" title={value}>{value}</span>
+						{/if}
 						{#if !disabled}
 							<button
 								type="button"
@@ -116,6 +156,7 @@
 				<input
 					type="text"
 					class="sle-input"
+					class:sle-input-mono={mono}
 					{placeholder}
 					{disabled}
 					value={draft}
@@ -176,12 +217,15 @@
 		gap: 4px;
 		padding: 2px 4px 2px 8px;
 		border-radius: var(--r-pill, 999px);
-		font-family: var(--font-mono);
 		font-size: 11.5px;
 		color: var(--text);
 		background: var(--surface-2);
 		border: 1px solid var(--border-2);
 		max-width: 32ch;
+	}
+
+	.sle-chip-mono {
+		font-family: var(--font-mono);
 	}
 
 	.sle-chip-text {
@@ -190,6 +234,27 @@
 		white-space: nowrap;
 		min-width: 0;
 		color: var(--text);
+	}
+
+	/* A copyable chip renders its text as a button — the chip's full value is
+	   one click away. The button keeps the span's ellipsis and alignment. */
+	.sle-chip-copy {
+		padding: 0;
+		border: none;
+		background: transparent;
+		font: inherit;
+		cursor: copy;
+		text-align: left;
+	}
+
+	.sle-chip-copy:hover {
+		color: var(--accent);
+	}
+
+	.sle-chip-copy:focus-visible {
+		outline: 2px solid var(--accent-ink);
+		outline-offset: 2px;
+		border-radius: var(--r-sm, 4px);
 	}
 
 	.sle-chip-remove {
@@ -221,6 +286,10 @@
 		font-size: 13px;
 		color: var(--text);
 		padding: 3px 0;
+	}
+
+	.sle-input-mono {
+		font-family: var(--font-mono);
 	}
 
 	.sle-input::placeholder {

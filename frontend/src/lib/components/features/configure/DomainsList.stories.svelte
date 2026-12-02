@@ -17,8 +17,7 @@
 		parameters: { a11y: { test: 'todo' } },
 		args: {
 			onopenbuilder: fn(),
-			onconfigure: fn(),
-			ondelete: fn()
+			onconfigure: fn()
 		}
 	});
 </script>
@@ -83,6 +82,14 @@
 		await expect(canvas.getByText('2 doctypes')).toBeVisible();
 		await expect(canvas.getByText('Billing')).toBeVisible();
 		await expect(canvas.getByText('1 doctypes')).toBeVisible();
+		// The published row name is a real anchor to the live domain — it keeps
+		// native middle-click / open-in-new-tab (QB-08).
+		await expect(canvas.getByRole('link', { name: 'CRM' })).toHaveAttribute('href', '/crm');
+		await expect(canvas.getByRole('link', { name: 'Billing' })).toHaveAttribute('href', '/billing');
+		// The new-domain action sits in the Published group header, not on a row.
+		const newDomain = canvas.getByRole('button', { name: 'New domain' });
+		await expect(newDomain).toBeVisible();
+		await expect(newDomain.closest('li')).toBeNull();
 		// Row actions reach the host through the callbacks.
 		await userEvent.click(canvas.getByRole('button', { name: 'Open editor' }));
 		await expect(args.onopenbuilder).toHaveBeenCalledWith(draftId);
@@ -98,7 +105,6 @@
 					{driver}
 					onopenbuilder={args.onopenbuilder}
 					onconfigure={args.onconfigure}
-					ondelete={args.ondelete}
 				/>
 			</div>
 		{:else}
@@ -128,7 +134,6 @@
 					{driver}
 					onopenbuilder={args.onopenbuilder}
 					onconfigure={args.onconfigure}
-					ondelete={args.ondelete}
 				/>
 			</div>
 		{:else}

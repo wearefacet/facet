@@ -54,6 +54,15 @@ private def search_for(db, id) : String?
   db.query_one("SELECT search FROM projections WHERE id = $1", id, as: String?)
 end
 
+# Counts the mutations recorded for one doctype — the dry-run read path must
+# not add any.
+private def mutation_count(db, domain, doctype) : Int64
+  db.query_one(
+    "SELECT count(*) FROM mutations WHERE domain = $1 AND doc_type = $2",
+    domain, doctype, as: Int64
+  )
+end
+
 module Facet::Doctype::Reproject
   describe Reproject do
     it "re-projects the search column from the doctype's `search:` template" do
@@ -176,6 +185,52 @@ module Facet::Doctype::Reproject
         result = Reproject.call(db, "noDotSeparator", workers: 1) { |_| }
         result.should be_a(Facet::ServiceError)
         result.as(Facet::ServiceError).status.should eq(400)
+      end
+    end
+
+    # ── Count (the `--dry-run` read path) ─────────────────────────────────
+
+    it "counts the live documents a run would re-project, and writes nothing" do
+      with_temp_doctype("reprojectcount") do |db, domain, doctype|
+        ids = setup_doctype_with_poisoned_search(db, domain, doctype, 3)
+        mutations_before = mutation_count(db, domain, doctype)
+
+        result = Reproject.count(db, "#{domain}.#{doctype}")
+        result.as(Reproject::Count).total.should eq(3)
+
+        # The read path must leave the corpus exactly as it found it: the
+        # poisoned search survives and no snapshot mutation lands.
+        ids.each { |id| search_for(db, id).should eq("POISONED") }
+        mutation_count(db, domain, doctype).should eq(mutations_before)
+      end
+    end
+
+    it "count excludes tombstones, matching what a run streams" do
+      with_temp_doctype("reprojectcounttomb") do |db, domain, doctype|
+        ids = setup_doctype_with_poisoned_search(db, domain, doctype, 2)
+        del = Facet::Document::Delete.call(db, domain, doctype, ids[0], Facet::RBAC::AuthContext.system)
+        del.should be_a(Facet::Document::Delete::Result)
+
+        result = Reproject.count(db, "#{domain}.#{doctype}")
+        result.as(Reproject::Count).total.should eq(1)
+      end
+    end
+
+    it "count honours --limit so a dry run matches the capped run" do
+      with_temp_doctype("reprojectcountlimit") do |db, domain, doctype|
+        setup_doctype_with_poisoned_search(db, domain, doctype, 5)
+
+        result = Reproject.count(db, "#{domain}.#{doctype}", limit: 2)
+        result.as(Reproject::Count).total.should eq(2)
+      end
+    end
+
+    it "count answers 404 for an unknown doctype and 400 for a malformed name" do
+      with_db do |db|
+        Reproject.count(db, "nonexistent.Doctype")
+          .as(Facet::ServiceError).status.should eq(404)
+        Reproject.count(db, "noDotSeparator")
+          .as(Facet::ServiceError).status.should eq(400)
       end
     end
 

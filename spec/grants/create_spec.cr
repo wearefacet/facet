@@ -64,6 +64,38 @@ private def spec_fetch_grant(db : DB::Connection, producer : String) : JSON::Any
   )
 end
 
+# Creates a doctype through the document pipeline, so the definition row
+# is a real `core.DocType` document. The display-name template names the
+# first declared field, which every fixture here provides.
+private def spec_create_doctype(
+  db : DB::Connection,
+  domain : String,
+  doctype : String,
+  fields_json : String,
+  *,
+  aggregate_root : Bool = false,
+) : Nil
+  first_field = JSON.parse(fields_json).as_h.keys.first
+  defn = %({
+    "doctype": #{doctype.to_json},
+    "domain": #{domain.to_json},
+    "schema_version": 1,
+    "aggregate_root": #{aggregate_root},
+    "display_name": "{{ #{first_field} }}",
+    "fields": #{fields_json}
+  })
+  result = Facet::Document::Create.call(db, "core", "DocType", defn, Facet::RBAC::AuthContext.system)
+  raise "doctype create failed: #{result.inspect}" unless result.is_a?(Facet::Document::Create::Result)
+end
+
+# The `replication_backfill` job statuses queued for a doctype.
+private def spec_backfill_rows(db : DB::Connection, domain : String, doc_type : String) : Array(String)
+  db.query_all(
+    "SELECT status FROM background_jobs WHERE kind = 'replication_backfill' " \
+    "AND payload->>'domain' = $1 AND payload->>'doc_type' = $2",
+    domain, doc_type, as: String)
+end
+
 HTTPTest.init
 
 module Facet
@@ -147,6 +179,47 @@ module Facet
           grant = spec_fetch_grant(db, producer)
           grant.should_not be_nil
           grant.not_nil!.as_h["active"].as_bool.should be_true
+        end
+      end
+
+      it "queues the activation backfill only for the consumer doctypes that replicate from the producer" do
+        with_db do |db|
+          spec_seed_grant_doctype(db)
+          producer = "b349prod#{unique_suffix}"
+          consumer = "b349cons#{unique_suffix}"
+          spec_create_domain(db, producer)
+          spec_create_domain(db, consumer)
+
+          # One consumer doctype replicates from the producer; a second
+          # does not. Only the first earns a backfill job.
+          spec_create_doctype(db, producer, "Source#{unique_suffix.capitalize}", %({
+            "name": {"type": "string", "required": true}
+          }))
+          replicating = "Repl#{unique_suffix.capitalize}"
+          spec_create_doctype(db, consumer, replicating, %({
+            "label": {"type": "string", "required": true},
+            "ref": {"type": "reference", "doctype": "#{producer}.Source#{unique_suffix.capitalize}"},
+            "ref_name": {"type": "string", "replicate": {"via": "ref", "field": "name"}}
+          }), aggregate_root: true)
+          plain = "Plain#{unique_suffix.capitalize}"
+          spec_create_doctype(db, consumer, plain, %({
+            "name": {"type": "string"}
+          }), aggregate_root: true)
+
+          created = spec_create_grant(db, producer, consumer)
+          created.should be_a(Facet::Document::Create::Result)
+          grant_id = created.as(Facet::Document::Create::Result).projection.id
+
+          request = ::HTTP::Request.new("POST", "/Api/core/DomainGrant/#{grant_id}/activate")
+          assert_http_status(call_api(request), 200)
+
+          spec_backfill_rows(db, consumer, replicating).should eq(["pending"])
+          spec_backfill_rows(db, consumer, plain).should be_empty
+
+          # Deactivation queues nothing.
+          request = ::HTTP::Request.new("POST", "/Api/core/DomainGrant/#{grant_id}/deactivate")
+          assert_http_status(call_api(request), 200)
+          spec_backfill_rows(db, consumer, replicating).size.should eq(1)
         end
       end
     end

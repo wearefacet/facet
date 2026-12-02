@@ -48,10 +48,10 @@ COPY packages/cli /cli
 RUN cd /cli && pnpm install --frozen-lockfile && pnpm build
 
 # @facetapp/chat builds once per image (own lockfile — same pattern). The
-# vite lib build keeps the runtime dependencies external — a host bundler
-# resolves them — so scripts/bundle-assistant.mjs plays that host: one
-# browser-ready ESM dropped next to the miniapp fixture, where
-# writeMiniappBuild copies it into every deployed build. The
+# vite lib build ships one browser-ready ESM with every dependency bundled
+# in, Svelte included — a host with a plain JavaScript build loads it with
+# one import. scripts/bundle-assistant.mjs copies it next to the miniapp
+# fixture, where writeMiniappBuild deploys it into every build. The
 # app-head-to-toe scenario mounts it as the app's assistant.
 COPY packages/chat /chat
 RUN cd /chat && pnpm install --frozen-lockfile && pnpm build

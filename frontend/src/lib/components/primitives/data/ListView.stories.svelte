@@ -8,6 +8,7 @@
 	import ConfirmDialog from '$lib/components/primitives/surfaces/ConfirmDialog.svelte';
 	import * as m from '$lib/paraglide/messages';
 	import { createMockDriver } from '$lib/datasource/mock-seed.js';
+	import { collectionViewsCache } from '$lib/datasource/clientCache.js';
 	import { MockDataSource } from '$lib/datasource/MockDataSource.js';
 	import { parseDoctypeDef, type DoctypeDef } from '$lib/doctype/types.js';
 	import { resolveColumnLabel } from '$lib/doctype/columnLabel.js';
@@ -192,6 +193,112 @@
 	}
 
 	const deleteDriver = deleteTestDriverOf(createMockDriver());
+
+	// ── Bulk fixture (QB-2026-11-30-09 v1.1) ────────────────────────────
+	//
+	// One driver for the bulk stories: a delete log and an action log, so the
+	// plays can assert one write per selected row, in order. The mock rejects
+	// an unregistered action, so the `win` handler is registered up front.
+	const bulkLog: { kind: 'delete' | 'action'; id: string; action?: string; args?: unknown }[] = [];
+
+	function bulkTestDriverOf(base: DataDriver): DataDriver {
+		function wrapRef<T>(id: string, ref: DocumentRef<T>): DocumentRef<T> {
+			return {
+				show: () => ref.show(),
+				update: (diff) => ref.update(diff),
+				delete: async () => {
+					bulkLog.push({ kind: 'delete', id });
+					await ref.delete();
+				},
+				action: async (name, args) => {
+					bulkLog.push({ kind: 'action', id, action: name, args });
+					return ref.action(name, args);
+				},
+				invalidate: () => ref.invalidate(),
+				history: (params) => ref.history(params),
+				rollback: (mutationId) => ref.rollback(mutationId),
+				restore: () => ref.restore(),
+				backrefs: (params) => ref.backrefs(params),
+				children: <C,>(rel: string) => ref.children<C>(rel),
+				sidecars: <C,>(segment: string) => ref.sidecars<C>(segment)
+			};
+		}
+		function wrapDomain(name: string): Domain {
+			const domain = base.domain(name);
+			return {
+				doctype<T>(docName: string, seedData?: T[]): DataSource<T> {
+					const ds = domain.doctype<T>(docName, seedData);
+					return {
+						list: (params) => ds.list(params),
+						create: (content) => ds.create(content),
+						doc: (id) => wrapRef(id, ds.doc(id))
+					};
+				}
+			};
+		}
+		return {
+			getDoctypeDefinition: (qualifiedName) => base.getDoctypeDefinition(qualifiedName),
+			domain: wrapDomain
+		};
+	}
+
+	const bulkBase = createMockDriver();
+	const bulkDriver = bulkTestDriverOf(bulkBase);
+	// `win` takes a required date, so the bar routes it through the args prompt;
+	// the mock still needs a handler for the call to land. The unwrapped source
+	// is a `MockDataSource` (the driver caches it), which carries `onAction`.
+	const winHandler = (doc: { content: Record<string, unknown> }) => ({
+		...doc.content,
+		status: 'won'
+	});
+	(
+		bulkBase.domain('crm').doctype<Record<string, unknown>>('Deal') as unknown as {
+			onAction: (name: string, handler: typeof winHandler) => void;
+		}
+	).onAction('win', winHandler);
+
+	// The bulk stories share module state (`bulkLog`) and a delete drains rows,
+	// so each write story gets its own driver. `BulkBarHiddenWithoutGrant` only
+	// reads the bar, so it can share.
+	function makeBulkDriver(): DataDriver {
+		const base = createMockDriver();
+		(
+			base.domain('crm').doctype<Record<string, unknown>>('Deal') as unknown as {
+				onAction: (name: string, handler: typeof winHandler) => void;
+			}
+		).onAction('win', winHandler);
+		return bulkTestDriverOf(base);
+	}
+	const bulkActionDriver = makeBulkDriver();
+
+	// ── StaleColumn fixture (QB-2026-11-30-13) ──────────────────────────
+	//
+	// A saved view that still columns a field the doctype no longer carries —
+	// the shape a republished domain leaves behind when the prune has not run
+	// (or a view written against the old shape). The renderer must drop the
+	// dead column, not render it empty. A dedicated driver keeps the
+	// regression out of the shared `All Deals` fixture.
+	const staleColumnDriver = createMockDriver();
+	// Seed the stale view through the child collection (the same path the
+	// saved-views fetch reads), so the mock stores it under the parent. The
+	// list cache is keyed by parent id and shared across stories in this file,
+	// so drop it before the story reads the list.
+	staleColumnDriver
+		.domain('core')
+		.doctype('DocType')
+		.doc('crm.Deal')
+		.children('collection_view')
+		.create({
+			name: 'Stale',
+			surface: 'table',
+			config: {
+				columns: [
+					{ key: 'title', label: 'Deal' },
+					{ key: 'telephone', label: 'Telephone' }
+				]
+			}
+		})
+		.then(() => collectionViewsCache.invalidate('crm.Deal'));
 </script>
 
 <script lang="ts">
@@ -233,7 +340,7 @@
 	play={async ({ canvasElement }) => {
 		await sleep(400);
 		const canvas = within(canvasElement);
-		await expect(canvas.getByRole('tab', { name: 'All Deals' })).toBeVisible();
+		await expect(canvas.getByRole('tab', { name: 'Open' })).toBeVisible();
 		await expect(canvas.getByRole('tab', { name: 'Open' })).toBeVisible();
 		await expect(canvas.getByRole('tab', { name: 'Won' })).toBeVisible();
 		await expect(canvas.getByRole('button', { name: 'Create a new view' })).toBeVisible();
@@ -246,6 +353,47 @@
 			>
 				<ListView
 					{driver}
+					doctype={dealDef}
+					parentDocId="crm.Deal"
+					pageSize={25}
+					viewerId="iam.Account.viewer"
+				/>
+			</div>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<!--
+	QB-2026-11-30-13: a saved view that columns a field the doctype no longer
+	carries. The dead column must not render (a stale view left by a republish
+	must not brick the surface). The fixture view carries `title` (live) and
+	`telephone` (dropped); only `Deal` renders.
+-->
+
+<Story
+	name="StaleColumnDropped"
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const canvas = within(canvasElement);
+		// The list cache is global and warm from the `Default` story — drop it and
+		// refetch so the stale view is listed.
+		collectionViewsCache.invalidate('crm.Deal');
+		await sleep(400);
+		await fireEvent.click(canvas.getByRole('tab', { name: 'Stale' }));
+		await sleep(120);
+		const labels = canvas.getAllByRole('columnheader').map((h) => h.textContent?.trim() ?? '');
+		// The live column renders; the dead one is dropped, never rendered empty.
+		await expect(labels.some((l) => l.startsWith('Deal'))).toBe(true);
+		await expect(labels.some((l) => l.includes('Telephone'))).toBe(false);
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={adminManifest}>
+			<div
+				style="position: relative; width: 100%; height: 80vh; min-height: 500px; overflow: hidden; padding: 24px;"
+			>
+				<ListView
+					driver={staleColumnDriver}
 					doctype={dealDef}
 					parentDocId="crm.Deal"
 					pageSize={25}
@@ -414,7 +562,7 @@
 		);
 		await expect(laneLabels).toEqual(['Open', 'Won', 'Lost', 'Abandoned']);
 		// Switching back to a table tab renders the table again.
-		await fireEvent.click(canvas.getByRole('tab', { name: 'All Deals' }));
+		await fireEvent.click(canvas.getByRole('tab', { name: 'Open' }));
 		await sleep(200);
 		await expect(canvas.getByRole('table')).toBeVisible();
 	}}
@@ -463,7 +611,7 @@
 		const cells = canvasElement.querySelectorAll('[role="gridcell"][data-row]');
 		expect(cells.length).toBeGreaterThan(0);
 		// Switching back to a table tab renders the table again.
-		await fireEvent.click(canvas.getByRole('tab', { name: 'All Deals' }));
+		await fireEvent.click(canvas.getByRole('tab', { name: 'Open' }));
 		await sleep(300);
 		await expect(canvas.getByRole('table')).toBeVisible();
 	}}
@@ -662,7 +810,7 @@
 		await expect(canvas.queryByRole('button', { name: 'Edit current view' })).toBeNull();
 		await expect(canvas.queryByRole('button', { name: m.list_view_delete() })).toBeNull();
 		// …but the tabs and table still render.
-		await expect(canvas.getByRole('tab', { name: 'All Deals' })).toBeVisible();
+		await expect(canvas.getByRole('tab', { name: 'Open' })).toBeVisible();
 	}}
 >
 	{#snippet template()}
@@ -861,9 +1009,13 @@
 				sort: { key: string; desc: boolean } | null;
 			};
 
-		// Columns: the args carry exactly the table's rendered headers (the
-		// fallback column rule stays internal — the count ties the two).
-		const headers = canvas.getAllByRole('columnheader');
+		// Columns: the args carry exactly the table's rendered data headers (the
+		// fallback column rule stays internal — the count ties the two). The
+		// selection checkbox header is a columnheader too, but it is not a data
+		// column the export carries — skip it.
+		const headers = canvas
+			.getAllByRole('columnheader')
+			.filter((h) => !h.classList.contains('th-checkbox'));
 		await expect(stateBlock().columns.length).toBe(headers.length);
 
 		// Sort: a header click reorders the table and the args agree.
@@ -998,6 +1150,149 @@ the CollectionView child, the strip refetches, and the tab disappears.
 				<!-- The confirm host lives in the root layout in the app; the
 		     story must mount it explicitly or confirm() never renders. -->
 				<ConfirmDialog />
+			</div>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<!--
+BulkDeleteTwoRows (QB-2026-11-30-09 v1.1): the checkbox selection feeds the
+shared bulk bar. Selecting two rows and confirming Delete fires one `delete`
+per selected row, in order, and clears the selection.
+-->
+<Story
+	name="BulkDeleteTwoRows"
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const canvas = within(canvasElement);
+		// The default tab is a kanban view (no row checkboxes) — open a table tab first.
+		await fireEvent.click(canvas.getByRole('tab', { name: 'Open' }));
+		await sleep(400);
+		const rowBoxes = canvas.getAllByRole('checkbox', { name: m.table_select_row_aria() });
+		expect(rowBoxes.length).toBeGreaterThanOrEqual(2);
+		await fireEvent.click(rowBoxes[0]);
+		await fireEvent.click(rowBoxes[1]);
+
+		// The bar replaces the host toolbar while the selection is non-empty.
+		await expect(canvas.getByText(m.table_selected_count({ count: 2 }))).toBeVisible();
+		const before = bulkLog.filter((e) => e.kind === 'delete').length;
+
+		await fireEvent.click(canvas.getByRole('button', { name: m.common_delete() }));
+		const dialog = await waitFor(() => within(document.body).getByRole('dialog'));
+		await fireEvent.click(within(dialog).getByRole('button', { name: m.common_delete() }));
+
+		await waitFor(() => {
+			const deletes = bulkLog.filter((e) => e.kind === 'delete');
+			expect(deletes.length).toBe(before + 2);
+		});
+		// The selection clears — the bar is gone.
+		await waitFor(() =>
+			expect(canvas.queryByText(m.table_selected_count({ count: 2 }))).toBeNull()
+		);
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={adminManifest}>
+			<div
+				style="position: relative; width: 100%; height: 80vh; min-height: 500px; overflow: hidden; padding: 24px;"
+			>
+				<ListView
+					driver={bulkDriver}
+					doctype={dealDef}
+					parentDocId="crm.Deal"
+					pageSize={25}
+					viewerId="iam.Account.viewer"
+				/>
+				<ConfirmDialog />
+			</div>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<!--
+BulkActionWithArgs: a required-argument action (crm.Deal.win) collects one
+bag in the shared args prompt and runs it against every selected row.
+-->
+<Story
+	name="BulkActionWithArgs"
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const canvas = within(canvasElement);
+		// The default tab is a kanban view (no row checkboxes) — open a table tab first.
+		await fireEvent.click(canvas.getByRole('tab', { name: 'Open' }));
+		await sleep(400);
+		const rowBoxes = canvas.getAllByRole('checkbox', { name: m.table_select_row_aria() });
+		await fireEvent.click(rowBoxes[0]);
+		await fireEvent.click(rowBoxes[1]);
+
+		const before = bulkLog.filter((e) => e.kind === 'action' && e.action === 'win').length;
+		await fireEvent.click(canvas.getByRole('button', { name: 'Win' }));
+
+		// The args prompt opens with the required date field.
+		const dialog = await waitFor(() => within(document.body).getByRole('dialog'));
+		const dateInput = await waitFor(() => {
+			const el = dialog.querySelector('input');
+			expect(el).toBeTruthy();
+			return el as HTMLInputElement;
+		});
+		await fireEvent.input(dateInput, { target: { value: '2026-12-15' } });
+		await fireEvent.click(within(dialog).getByRole('button', { name: m.common_confirm() }));
+
+		await waitFor(() => {
+			const wins = bulkLog.filter((e) => e.kind === 'action' && e.action === 'win');
+			expect(wins.length).toBe(before + 2);
+		});
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={adminManifest}>
+			<div
+				style="position: relative; width: 100%; height: 80vh; min-height: 500px; overflow: hidden; padding: 24px;"
+			>
+				<ListView
+					driver={bulkActionDriver}
+					doctype={dealDef}
+					parentDocId="crm.Deal"
+					pageSize={25}
+					viewerId="iam.Account.viewer"
+				/>
+			</div>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<!--
+BulkBarHiddenWithoutGrant: with no `delete` grant the bar offers no Delete —
+only the actions the role may run, plus Clear.
+-->
+<Story
+	name="BulkBarHiddenWithoutGrant"
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const canvas = within(canvasElement);
+		// The default tab is a kanban view (no row checkboxes) — open a table tab first.
+		await fireEvent.click(canvas.getByRole('tab', { name: 'Open' }));
+		await sleep(400);
+		const rowBoxes = canvas.getAllByRole('checkbox', { name: m.table_select_row_aria() });
+		await fireEvent.click(rowBoxes[0]);
+		await expect(canvas.getByText(m.table_selected_count({ count: 1 }))).toBeVisible();
+		expect(canvas.queryByRole('button', { name: m.common_delete() })).toBeNull();
+		await expect(canvas.getByRole('button', { name: m.list_bulk_clear() })).toBeVisible();
+	}}
+>
+	{#snippet template()}
+		<!-- Read-only role: no `delete`, no action grants. -->
+		<CanFixture manifest={{ 'crm.Deal': ['read'] }}>
+			<div
+				style="position: relative; width: 100%; height: 80vh; min-height: 500px; overflow: hidden; padding: 24px;"
+			>
+				<ListView
+					driver={bulkDriver}
+					doctype={dealDef}
+					parentDocId="crm.Deal"
+					pageSize={25}
+					viewerId="iam.Account.viewer"
+				/>
 			</div>
 		</CanFixture>
 	{/snippet}

@@ -43,9 +43,11 @@ module Facet
       # `domain_import_failed` event publishes on the `core.Domain`
       # stream. An expected failure (unreadable bundle, document-data
       # section, denied gate, version-gate rejection, `409` conflict)
-      # returns a `Failed` result carrying the `expected` marker;
-      # a crash-class failure (vanished artifact, database error)
-      # raises `Jobs::JobError` or propagates.
+      # returns a `Failed` result whose `result` carries the refusal's
+      # structured details — `{expected: true, details: [...]}`; the
+      # status route drops the `expected` marker before it answers and
+      # surfaces `details`. A crash-class failure (vanished artifact,
+      # database error) raises `Jobs::JobError` or propagates.
       class ImportJob < Jobs::Handler
         KIND = "domain_import"
 
@@ -62,14 +64,21 @@ module Facet
 
         Log = ::Log.for("facet.domain.portable.import_job")
 
-        # The result marker an expected failure carries. The wait-mode
-        # response maps it to a `422`; a failure without the marker is a
-        # crash-class failure and answers `500`.
-        EXPECTED_RESULT = JSON.parse({"expected" => true}.to_json)
-
         # One expected failure: a deterministic user-facing rejection.
-        # The transaction rolled back — nothing was imported.
-        record ExpectedFailure, message : String
+        # The transaction rolled back — nothing was imported. `details`
+        # carries the structured `ValidationError`s when the refusal has
+        # them (a schema or authoring gate names each offending field);
+        # the status route surfaces them next to the message.
+        record ExpectedFailure, message : String, details : Array(Facet::ValidationError)? = nil
+
+        # The expected-failure result: the `expected` marker the wait mode
+        # maps to a `422`, plus the structured `details` for the status
+        # route. The marker is internal — the status route drops it.
+        private def expected_result(details : Array(Facet::ValidationError)?) : JSON::Any
+          body = {"expected" => JSON::Any.new(true)} of String => JSON::Any
+          body["details"] = JSON.parse(details.to_json) if details && !details.empty?
+          JSON.parse(body.to_json)
+        end
 
         # Executes one claimed import row. Expected failures return a
         # `Failed` result. An unexpected exception propagates and the
@@ -96,7 +105,7 @@ module Facet
               Jobs::Handler::Result.new(
                 status: Jobs::Handler::Kind::Failed,
                 error: outcome.message,
-                result: EXPECTED_RESULT,
+                result: expected_result(outcome.details),
               )
             end
           end
@@ -179,7 +188,7 @@ module Facet
           result = Import.call(db, bundle, merge: payload.merge?, into: payload.into)
           case result
           in Facet::ServiceError
-            ExpectedFailure.new(result.message)
+            ExpectedFailure.new(result.message, result.details)
           in Import::Result
             result
           end
@@ -291,6 +300,9 @@ module Facet
           target = failure_target(payload)
           detail = detail_hash(payload, job_id, target)
           detail["error"] = JSON::Any.new(failure.message)
+          if details = failure.details
+            detail["details"] = JSON.parse(details.to_json) unless details.empty?
+          end
 
           ImportExport::JobOutcome.emit(
             db,
@@ -305,10 +317,11 @@ module Facet
               title: "Domain import failed",
               body:  "Nothing was imported — fix the problem and submit the bundle again: #{failure.message}",
               data:  JSON.parse({
-                "job_id" => job_id,
-                "domain" => target,
-                "error"  => failure.message,
-                "status" => "/Api/core/Domain/import_export/#{job_id}",
+                "job_id"  => job_id,
+                "domain"  => target,
+                "error"   => failure.message,
+                "details" => failure.details.try(&.empty?) ? nil : failure.details,
+                "status"  => "/Api/core/Domain/import_export/#{job_id}",
               }.to_json),
             },
             notification_doc_type: "Domain",

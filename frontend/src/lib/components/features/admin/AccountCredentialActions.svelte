@@ -10,6 +10,7 @@
 	import TemporaryPasswordPanel from './TemporaryPasswordPanel.svelte';
 	import { confirm } from '$lib/confirm.svelte';
 	import { apiFetch } from '$lib/session.svelte';
+	import { toast } from '$lib/toast.svelte.js';
 	import { toBannerError } from '$lib/datasource/bannerError.js';
 	import { DataSourceError } from '$lib/datasource/types.js';
 	import { can } from '$lib/permissions.svelte';
@@ -37,6 +38,8 @@
 		invite_pending: boolean;
 		/** Always `false` until the OIDC backend lands (Phase 6). */
 		federated: boolean;
+		/** RFC-3339 UTC moment the invite cooldown ends; null when never invited. */
+		resend_available_at?: string | null;
 	}
 
 	/** Live credential-state reader — one batched GET per call. */
@@ -92,6 +95,42 @@
 		credential?.invite_pending ? m.admin_resend_invite() : m.admin_send_invite()
 	);
 	const showInvite = $derived(canProvision && !serviceAccount);
+
+	// Cooldown: the backend refuses a second invite inside
+	// `iam.invite_cooldown_seconds`. Mirror the window client-side so the
+	// button is disabled with a countdown instead of firing a doomed 429.
+	// A one-second ticker re-evaluates `nowMs` until the window closes.
+	let nowMs = $state(Date.now());
+	$effect(() => {
+		const until = resendAvailableMs();
+		if (until === null || until <= Date.now()) return;
+		const id = setInterval(() => (nowMs = Date.now()), 1000);
+		return () => clearInterval(id);
+	});
+
+	function resendAvailableMs(): number | null {
+		const raw = credential?.resend_available_at;
+		if (!raw) return null;
+		const ms = Date.parse(raw);
+		return Number.isNaN(ms) ? null : ms;
+	}
+
+	const resendCooldownMs = $derived.by(() => {
+		const until = resendAvailableMs();
+		if (until === null) return 0;
+		return Math.max(0, until - nowMs);
+	});
+	const inviteOnCooldown = $derived(credential?.invite_pending === true && resendCooldownMs > 0);
+	const inviteButtonLabel = $derived(
+		inviteOnCooldown ? m.admin_resend_in({ time: formatCountdown(resendCooldownMs) }) : inviteLabel
+	);
+
+	function formatCountdown(ms: number): string {
+		const total = Math.ceil(ms / 1000);
+		const min = Math.floor(total / 60);
+		const sec = total % 60;
+		return `${min}:${sec.toString().padStart(2, '0')}`;
+	}
 
 	// Temporary password: the backend refuses service, disabled, and
 	// suspended accounts — hide the action where it cannot succeed.
@@ -165,6 +204,12 @@
 			await postJson<{ ok: boolean }>(`/Api/iam/accounts/${encodeURIComponent(docId)}/invite`, {});
 			await loadState();
 			await onchanged?.();
+			toast({
+				message: email
+					? m.admin_invite_sent_toast({ email })
+					: m.admin_invite_sent_toast_no_email(),
+				variant: 'ok'
+			});
 		} catch (err) {
 			showError(err);
 		} finally {
@@ -228,11 +273,16 @@
 
 		<div class="cred-actions">
 			{#if showInvite}
-				<Button variant="secondary" size="sm" disabled={busy} onclick={doInvite}>
+				<Button
+					variant="secondary"
+					size="sm"
+					disabled={busy || inviteOnCooldown}
+					onclick={doInvite}
+				>
 					{#snippet iconLeft()}
 						<Send size={13} strokeWidth={1.8} aria-hidden="true" />
 					{/snippet}
-					{inviteLabel}
+					{inviteButtonLabel}
 				</Button>
 			{/if}
 			{#if showPassword}

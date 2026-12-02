@@ -54,18 +54,31 @@ submitted), while service accounts and JIT-provisioned OIDC accounts (which carr
 `federated_identities`) keep `active`. An explicit `suspended` / `disabled` status is
 honoured.
 
+A **created `iam.Account` always lands on its show page**, even when the form carries
+`?from=` (the listing's New button sets it). A new account has an unresolved bootstrap
+— the invite lives on the show page — so returning to the listing would hide the next
+step (QB-09). `DocumentForm.navigateAfterSave` skips `returnHref` for an
+`iam.Account` create.
+
 ## Credential actions (show page)
 
-`AccountCredentialActions` renders below the document view on
-`/iam/Account/{id}`. It fetches the account's credential state once on mount
+`AccountCredentialActions` renders at the **top** of `show-content` on
+`/iam/Account/{id}`, above the document view, so a freshly created account shows its
+pending invite first. It fetches the account's credential state once on mount
 (`GET /Api/iam/accounts/credential-states?id=…`), derives the action labels from it,
 and renders nothing when the active role holds no relevant permission.
 
 | Action | Calls | Visible when |
 |---|---|---|
-| Send invite / Resend invite | `POST /Api/iam/accounts/:id/invite` | `provision_credentials` on `iam.Account`; not a service account. Label comes from `invite_pending` |
+| Send invite / Resend invite | `POST /Api/iam/accounts/:id/invite` | `provision_credentials` on `iam.Account`; not a service account. Label comes from `invite_pending`. Disabled with a `Resend in m:ss` countdown while `resend_available_at` is in the future (the invite cooldown) |
 | Generate / Regenerate password | `POST /Api/iam/accounts/:id/temporary-password` | `provision_credentials`; not service, `suspended`, or `disabled` (the backend refuses those). Label comes from `has_password` |
 | Reset MFA | `POST /Api/iam/mfa/disable` with `{account_id}` | `mfa_disable`, `mfa_enabled: true`, and not purely federated (`federated && !has_password` hides it — a federated account with a local password keeps it). Confirms before the POST |
+
+A successful invite shows a toast (`Invitation sent to {email}`). The resend cooldown
+mirrors the backend guard (`iam.invite_cooldown_seconds`, default 5 minutes): the button
+is disabled with a live countdown until `resend_available_at` passes, so a reload or a
+second tab cannot email twice. The backend stays the boundary — a racing second request
+gets `429` and shows the error banner, not a duplicate email.
 
 A successful action re-reads the credential state and calls `onchanged` (the show
 route refreshes the document via `invalidateAll`). The temporary password is held in

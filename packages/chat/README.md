@@ -20,6 +20,24 @@ FacetAssistant.open({
 
 That is the whole setup. The first `open()` call stores the config and shows the assistant window, docked bottom-right. `FacetAssistant.close()` hides it; `FacetAssistant.destroy()` removes it.
 
+## Build requirements
+
+The published bundle is browser-ready: `dist/index.js` ships every runtime dependency inside it, Svelte included. Your project needs no Svelte plugin and no bundler configuration. Load it with a bundler (`vite build`, `esbuild`, `rollup`), or import it directly from a static page:
+
+```html
+<script type="module">
+	import { FacetAssistant } from '/node_modules/@facetapp/chat/dist/index.js';
+
+	FacetAssistant.open({
+		baseUrl: 'https://facet.company.tld',
+		fetch: hostFetch,
+		appId: 'core.app_123'
+	});
+</script>
+```
+
+One dependency stays external: `mermaid`. It is a lazy dynamic import, so your build must leave `import('mermaid')` as a runtime import. A project that does not install `mermaid` needs no action — a bundler that cannot resolve it keeps it external, and the chat renders fenced `mermaid` blocks as plain code (see "Mermaid diagrams"). Install `mermaid` in the host project to render diagrams.
+
 ## Facade
 
 `FacetAssistant` is the one entry most hosts need:
@@ -139,7 +157,7 @@ FacetAssistant.open({ ..., tokens: { '--facet-accent': '#008f79' } });
 
 ## Mermaid diagrams
 
-`mermaid` is an optional peer dependency. Install it in the host project and fenced ` ```mermaid ` blocks render as diagrams; without it they render as plain code blocks. The package bundle never includes mermaid.
+`mermaid` is an optional peer dependency. Install it in the host project and fenced ` ```mermaid ` blocks render as diagrams; without it they render as plain code blocks. The package bundle never includes mermaid — it stays a lazy `import('mermaid')`, so a project that does not install it still loads the chat.
 
 ## Driver + mock
 
@@ -157,6 +175,8 @@ for await (const event of driver.streamAsk(conversation.id, { content: 'List act
 	// meta → chunk* → done | error | cancelled
 }
 ```
+
+The `language` field belongs to conversation creation only. The backend bakes it into the system prompt once, at create. A `language` field on a stream request (`streamAsk`) is ignored — send the language with `createAppConversation`, not per turn.
 
 The mock's replies come from ordered scripts — the first whose `match` predicate accepts the message is played. Prepend your own with `addScript`. Pass a custom transport to the facade with `driver:` when the host needs one.
 

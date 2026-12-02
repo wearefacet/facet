@@ -6,7 +6,7 @@ audience: [developer, admin]
 features: [RBC-08]
 sidebar:
   order: 6
-verified_at: 7a6cb462
+verified_at: f1881aa
 ---
 
 An app that signs a user in never acts with that user's full rights. The app
@@ -66,6 +66,10 @@ role. Its reach is the same intersection: the grant and the pinned role.
 **An app cannot widen its own grant.** The update hook on `app.App` rejects a
 patch from an app-scoped caller. The patch cannot change `grants`, the
 service role, or the service account. Operators keep full edit rights.
+
+**Notifications carry their origin.** Every notification an app produces
+records the app. The recipient sees the app's name on the row, and the app
+lists its own notifications with `GET /Api/notifications?app=<id>`.
 
 :::tip
 When every route answers `401` with a valid key, read the server log. One

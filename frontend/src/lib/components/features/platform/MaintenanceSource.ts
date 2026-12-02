@@ -23,10 +23,15 @@ export interface MaintenanceStatus {
 	ahead_count: number;
 	/** Documents blocked by a failed migration attempt. */
 	blocked_count: number;
+	/** Number of `replicate` fields the doctype declares — `0` disarms the backfill action. */
+	replicated_fields: number;
 }
 
 /** Kind of a maintenance job row. */
-export type MaintenanceJobKind = 'doctype_reproject' | 'doctype_migrate_ahead';
+export type MaintenanceJobKind =
+	| 'doctype_reproject'
+	| 'doctype_migrate_ahead'
+	| 'replication_backfill';
 
 /** Lifecycle status of a maintenance job. */
 export type MaintenanceJobStatus = 'pending' | 'running' | 'succeeded' | 'failed';
@@ -68,9 +73,9 @@ export interface EnqueueJobResult {
 /**
  * The enqueue actions the maintenance surface offers — the UI-facing key
  * that maps to one backend route (`reproject` → `POST .../reproject`,
- * `migrate` → `POST .../migrate_ahead`).
+ * `migrate` → `POST .../migrate_ahead`, `backfill` → `POST .../backfill`).
  */
-export type MaintenanceActionKind = 'reproject' | 'migrate';
+export type MaintenanceActionKind = 'reproject' | 'migrate' | 'backfill';
 
 /** Typed error carrying the HTTP status so the page can render 403 distinctly. */
 export class MaintenanceError extends Error {
@@ -160,6 +165,26 @@ export async function enqueueMigrateAhead(
 }
 
 /**
+ * Enqueue a backfill job (re-pulls every replica field of every document
+ * from its current source value — the repair for a lost replication event).
+ * Answers `202` with the job handle; `422` when the doctype declares no
+ * replicate field, `409` when an identical job is already pending or
+ * running.
+ */
+export async function enqueueBackfill(
+	doctypeId: string,
+	fetchFn: MaintenanceFetch = apiFetch
+): Promise<EnqueueJobResult> {
+	const res = await fetchFn(`/Api/core/DocType/${doctypeId}/backfill`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({})
+	});
+	if (!res.ok) await raise(res);
+	return (await res.json()) as EnqueueJobResult;
+}
+
+/**
  * List the maintenance jobs of one doctype, newest page first per the
  * platform pagination grammar.
  */
@@ -191,6 +216,10 @@ export interface JobStats {
 	failed: number | null;
 	total: number | null;
 	batches: number | null;
+	/** Backfill: fields copied, rows changed, rows already in sync. */
+	fields: number | null;
+	changed: number | null;
+	unchanged: number | null;
 	failedIds: string[];
 }
 
@@ -213,10 +242,18 @@ export function extractJobStats(row: MaintenanceJobRow): JobStats | null {
 		failed: asNumber(result['failed']),
 		total: asNumber(result['total']),
 		batches: asNumber(result['batches']),
+		fields: asNumber(result['fields']),
+		changed: asNumber(result['changed']),
+		unchanged: asNumber(result['unchanged']),
 		failedIds
 	};
 	const meaningful =
-		stats.processed ?? stats.migrated ?? stats.superseded ?? stats.skipped ?? stats.failed;
+		stats.processed ??
+		stats.migrated ??
+		stats.superseded ??
+		stats.skipped ??
+		stats.failed ??
+		stats.changed;
 	if (meaningful === null && stats.failedIds.length === 0) return null;
 	return stats;
 }

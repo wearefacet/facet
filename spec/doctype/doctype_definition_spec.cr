@@ -520,11 +520,11 @@ module Facet::Doctype
 
     # ── Derived operator metadata: the type-specific supplements ────
 
-    # `in` is the set-membership form of equality on an enum field, and
-    # `ne` is the "is not" half of equality on a boolean / reference
-    # field. Both ride the same btree as `eq`, so the derived metadata
-    # advertises them whenever `eq` is declared — the frontend filter bar
-    # mirrors exactly this set.
+    # `in` is the set-membership form of equality (enum, reference, and
+    # every plain scalar), and `ne` is the "is not" half of equality on a
+    # boolean / reference / comparison field. Both ride the same btree as
+    # `eq`, so the derived metadata advertises them whenever `eq` is
+    # declared — the frontend filter bar mirrors exactly this set.
     describe "derived operators" do
       it "advertises in on an enum field and keeps the declaration order" do
         fd = FieldDefinition.from_json(
@@ -542,25 +542,38 @@ module Facet::Doctype
         fd.operators.should eq([Operator::Eq, Operator::In])
       end
 
-      it "advertises ne on boolean and reference fields that declare equality" do
+      it "advertises ne and in on boolean and reference fields that declare equality" do
         boolean_fd = FieldDefinition.from_json(%({"type": "boolean", "filters": ["equality"]}))
         boolean_fd.operators.should eq([Operator::Eq, Operator::Ne])
 
+        # A reference is an exact-id lookup: `ne` is its negation and `in` is
+        # the set form. Both ride the same btree as `eq`.
         reference_fd = FieldDefinition.from_json(
           %({"type": "reference", "doctype": "iam.Account", "filters": ["equality"]}))
-        reference_fd.operators.should eq([Operator::Eq, Operator::Ne])
+        reference_fd.operators.should eq([Operator::Eq, Operator::Ne, Operator::In])
       end
 
-      it "does not advertise in on other field types" do
-        string_fd = FieldDefinition.from_json(
-          %({"type": "string", "filters": ["comparison", "text_search"]}))
-        string_fd.operators.should_not contain(Operator::In)
-
-        integer_fd = FieldDefinition.from_json(%({"type": "integer", "filters": ["comparison"]}))
-        integer_fd.operators.should_not contain(Operator::In)
+      it "does not advertise in on a boolean, range, container or money field" do
+        # A two-state field serves equality only; the other families have
+        # their own set operators (`contains` / `overlaps`).
+        boolean_fd = FieldDefinition.from_json(%({"type": "boolean", "filters": ["equality"]}))
+        boolean_fd.operators.should_not contain(Operator::In)
 
         money_fd = FieldDefinition.from_json(%({"type": "money", "filters": ["comparison", "currency"]}))
         money_fd.operators.should_not contain(Operator::In)
+
+        period_fd = FieldDefinition.from_json(%({"type": "period", "filters": ["interval"]}))
+        period_fd.operators.should_not contain(Operator::In)
+      end
+
+      it "does not advertise in from a bare comparison capability alone" do
+        # `in` is not part of the `comparison` family — the metadata offers
+        # it only through the type supplements (enum, reference) or a field
+        # that carries it from the backend-stamped set.
+        string_fd = FieldDefinition.from_json(
+          %({"type": "string", "filters": ["comparison"]}))
+        string_fd.operators.should_not contain(Operator::In)
+        string_fd.operators.should contain(Operator::Ne)
       end
 
       it "keeps the empty set for a field with no declared filters" do
@@ -580,7 +593,8 @@ module Facet::Doctype
           "domain": "production",
           "fields": {
             "status": {"type": "enum", "values": ["a"], "filters": ["equality"]},
-            "name": {"type": "string", "filters": ["equality", "text_search"]}
+            "name": {"type": "string", "filters": ["equality", "text_search"]},
+            "owner": {"type": "reference", "doctype": "iam.Account", "filters": ["equality"]}
           }
         }))
         stamped = DerivedOperators.apply(raw)
@@ -588,6 +602,8 @@ module Facet::Doctype
         status_ops.should eq(["eq", "in"])
         name_ops = stamped["fields"]["name"]["operators"].as_a.map(&.as_s)
         name_ops.should eq(["eq", "match", "starts_with"])
+        owner_ops = stamped["fields"]["owner"]["operators"].as_a.map(&.as_s)
+        owner_ops.should eq(["eq", "ne", "in"])
       end
     end
 

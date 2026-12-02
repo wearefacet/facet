@@ -67,7 +67,15 @@ function matchesOp(cell: unknown, op: string, expected: unknown): boolean {
 		}
 		case 'in': {
 			if (!Array.isArray(expected)) return true;
-			return expected.some((item) => equalsValue(cell, item));
+			// Reference ids compare by their bare tail: a stored value is the
+			// qualified token (`crm.Company.<id>`) while the filter chip holds the
+			// bare row id the picker returned.
+			const want = new Set(expected.map((item) => String(comparable(item))));
+			const own = comparable(cell);
+			if (own == null) return false;
+			const ownText = String(own);
+			const bare = ownText.slice(ownText.lastIndexOf('.') + 1);
+			return want.has(ownText) || want.has(bare);
 		}
 		default:
 			// An operator the client does not evaluate (`currency`, the interval

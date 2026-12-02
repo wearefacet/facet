@@ -9,6 +9,7 @@ require "../http/helpers"
 require "../rbac"
 require "../rbac/write_enforcer"
 require "../mutation/client"
+require "../replication/activation_backfill"
 
 module Facet
   module Grants
@@ -68,6 +69,12 @@ module Facet
       # bookkeeping, never a hook or replication trigger. A same-value
       # write persists nothing (the update pipeline's empty-diff path
       # returns the existing projection).
+      #
+      # An activation also queues the mirror-row backfill (see
+      # `Replication::ActivationBackfill`): every consumer doctype that
+      # replicates from the producer gets one job, in the same transaction
+      # as the flag flip, so a rolled-back activation queues nothing.
+      # Deactivation queues nothing — the flag flip alone is the change.
       private def self.transition(
         db : DB::Connection,
         grant_id : String,
@@ -83,9 +90,39 @@ module Facet
           skip_authorization: true,
         )
         case result
-        in Document::Update::Result then result.projection
-        in Facet::ServiceError      then result
+        in Document::Update::Result
+          enqueue_activation_backfill(db, grant_id, auth_ctx) if active
+          result.projection
+        in Facet::ServiceError then result
         end
+      end
+
+      # Reads the grant's producer (its parent domain) and consumer and
+      # queues the backfill jobs. Best effort: a malformed grant row logs
+      # and leaves the activation untouched.
+      private def self.enqueue_activation_backfill(
+        db : DB::Connection,
+        grant_id : String,
+        auth_ctx : RBAC::AuthContext,
+      ) : Nil
+        content = Mutation::Client.fetch_content(db, "core", "DomainGrant", grant_id)
+
+        # The producer is the grant's `meta.parent_id`, not a content field.
+        parent_id = db.query_one?(
+          "SELECT meta->>'parent_id' FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' AND id = $1",
+          grant_id, as: String?)
+        return if parent_id.nil?
+
+        producer_name = parent_id.starts_with?("core.Domain.") ? parent_id["core.Domain.".size..] : parent_id
+        consumer_raw = content.as_h?.try(&.["consumer_domain"]?).try(&.as_s?)
+        return if consumer_raw.nil?
+
+        consumer_name = consumer_raw.starts_with?("core.Domain.") ? consumer_raw["core.Domain.".size..] : consumer_raw
+
+        role_id = auth_ctx.principal.as?(RBAC::Principal::Real).try(&.active_role.role_id).try { |r| "iam.Roles.#{r}" }
+        Replication::ActivationBackfill.enqueue(
+          db, producer_name, consumer_name, auth_ctx.account_id, role_id,
+        )
       end
     end
   end

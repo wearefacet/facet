@@ -25,6 +25,7 @@
 	import DocumentViewTemplate from '../../features/document-view/DocumentViewTemplate.svelte';
 	import DvtValue from '../../features/document-view/DvtValue.svelte';
 	import { fieldDefFor, resolveValue } from '$lib/template-resolve';
+	import { resolveActorIdLabel, actorFallbackLabel } from './actorLabel.js';
 
 	/**
 	 * API handed to the host's `trigger` snippet so the surrounding surface can
@@ -328,6 +329,40 @@
 	);
 	const selectedId = $derived(selectedDoc?.meta.id ?? '');
 
+	// ── Actor labels (created_by / last_updated_by) ─────────────────────
+	//
+	// The document meta carries the creating and last-writing account ids. A
+	// bare account ULID resolves to its display label through one `iam.Account`
+	// show (deduped by the shared show cache); a machine principal renders the
+	// localized system label; `null` means no actor and shows nothing. Keyed by
+	// the raw id so a switch between documents only re-resolves an unseen actor.
+	let actorLabels = $state<Record<string, string>>({});
+	const actorsStarted = new Set<string>();
+	let actorsDriver: DataDriver | null = null;
+
+	$effect(() => {
+		const d = driver;
+		if (d !== actorsDriver) {
+			actorsDriver = d;
+			actorsStarted.clear();
+			actorLabels = {};
+		}
+		const meta = selectedDoc?.meta;
+		if (!meta) return;
+		for (const id of [meta.created_by, meta.last_updated_by]) {
+			if (!id || actorsStarted.has(id)) continue;
+			actorsStarted.add(id);
+			void resolveActorIdLabel(d, id).then((label) => {
+				if (label) actorLabels[id] = label;
+			});
+		}
+	});
+
+	function actorLabel(id: string | null | undefined): string | null {
+		if (!id) return null;
+		return actorLabels[id] ?? actorFallbackLabel(id);
+	}
+
 	/** Reload the tombstoned document after a successful restore. */
 	function reloadDeletedDoc(): void {
 		const deleted = qvDeleted;
@@ -486,6 +521,8 @@
 				deleted={qvDeleted}
 				errorName={qvErrorName}
 				error={quickViewError}
+				createdByLabel={actorLabel(selectedDoc?.meta.created_by)}
+				lastUpdatedByLabel={actorLabel(selectedDoc?.meta.last_updated_by)}
 			/>
 		{/snippet}
 

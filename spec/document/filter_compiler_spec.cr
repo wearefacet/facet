@@ -16,6 +16,7 @@ require "../../src/doctype/field_types/period_type"
 require "../../src/doctype/field_types/datetime_type"
 require "../../src/doctype/field_types/date_type"
 require "../../src/doctype/field_types/enum_type"
+require "../../src/doctype/field_types/reference_type"
 require "../../src/doctype/doctype_definition"
 require "../../src/util/money"
 require "../../src/rbac"
@@ -45,18 +46,19 @@ end
 
 def filter_doctype : DoctypeDef
   fields = {
-    "name"   => FieldDef.new(type: Facet::Doctype::StringType.new, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::TextSearch]),
-    "age"    => FieldDef.new(type: Facet::Doctype::IntegerType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
-    "score"  => FieldDef.new(type: Facet::Doctype::IntegerType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
-    "serial" => FieldDef.new(type: Facet::Doctype::IntegerType.new, unique: true),
-    "delay"  => FieldDef.new(type: Facet::Doctype::DurationType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
-    "active" => FieldDef.new(type: Facet::Doctype::BooleanType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
-    "price"  => FieldDef.new(type: Facet::Doctype::MoneyType.new, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::Currency]),
-    "tags"   => FieldDef.new(type: Facet::Doctype::ArrayType.new, filters: [Facet::Doctype::FilterCapability::Membership]),
-    "window" => FieldDef.new(type: Facet::Doctype::PeriodType.new, filters: [Facet::Doctype::FilterCapability::Interval]),
-    "starts" => FieldDef.new(type: Facet::Doctype::DatetimeType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
-    "day"    => FieldDef.new(type: Facet::Doctype::DateType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
-    "status" => FieldDef.new(type: Facet::Doctype::EnumType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
+    "name"    => FieldDef.new(type: Facet::Doctype::StringType.new, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::TextSearch]),
+    "age"     => FieldDef.new(type: Facet::Doctype::IntegerType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
+    "score"   => FieldDef.new(type: Facet::Doctype::IntegerType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
+    "serial"  => FieldDef.new(type: Facet::Doctype::IntegerType.new, unique: true),
+    "delay"   => FieldDef.new(type: Facet::Doctype::DurationType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
+    "active"  => FieldDef.new(type: Facet::Doctype::BooleanType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
+    "price"   => FieldDef.new(type: Facet::Doctype::MoneyType.new, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::Currency]),
+    "tags"    => FieldDef.new(type: Facet::Doctype::ArrayType.new, filters: [Facet::Doctype::FilterCapability::Membership]),
+    "window"  => FieldDef.new(type: Facet::Doctype::PeriodType.new, filters: [Facet::Doctype::FilterCapability::Interval]),
+    "starts"  => FieldDef.new(type: Facet::Doctype::DatetimeType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
+    "day"     => FieldDef.new(type: Facet::Doctype::DateType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
+    "status"  => FieldDef.new(type: Facet::Doctype::EnumType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
+    "company" => FieldDef.new(type: Facet::Doctype::ReferenceType.new, doctype: "crm.Company", filters: [Facet::Doctype::FilterCapability::Equality]),
   } of String => FieldDef
   DoctypeDef.new(doctype: "Invoice", domain: "core", fields: fields)
 end
@@ -211,6 +213,43 @@ describe Facet::Document::FilterCompiler do
       end
       ex.reason.should eq("unsupported_filter_operator")
     end
+  end
+
+  # ── Reference family (eq / ne / in on the stored token) ─────────────
+
+  it "serves eq, ne and in on a reference field" do
+    # `in` is the set form of the same exact-id lookup and rides the same
+    # btree; `ne` is its negation. All three read the stored token.
+    allowed = FC.allowed_operators(definition, "company").not_nil!
+    allowed.should eq(Set{"eq", "ne", "in"})
+  end
+
+  it "compiles a reference __in filter as an ANY(ARRAY) over bare and qualified ids" do
+    clauses, params = compile_one(definition, {"company__in" => jarr([jv("abc"), jv("crm.Company.def")])})
+    clauses.should eq(["content->>'company' = ANY(ARRAY[$1, $2, $3, $4])"])
+    # Each id binds in both its bare and its qualified form; the caller-supplied
+    # qualified form normalizes down to its bare id first.
+    params.should eq(["abc", "crm.Company.abc", "def", "crm.Company.def"])
+  end
+
+  it "de-duplicates overlapping reference __in binds" do
+    clauses, params = compile_one(definition, {"company__in" => jarr([jv("abc"), jv("crm.Company.abc")])})
+    clauses.should eq(["content->>'company' = ANY(ARRAY[$1, $2])"])
+    params.should eq(["abc", "crm.Company.abc"])
+  end
+
+  it "degrades a reference __in over the value bound to FALSE" do
+    over = Array.new(Facet::Util::FilterSet::MAX_IN_VALUES + 1) { |i| jv("id-#{i}") }
+    clauses, params = compile_one(definition, {"company__in" => jarr(over)})
+    clauses.should eq(["FALSE"])
+    params.should be_empty
+  end
+
+  it "raises on a reference __in filter with a non-array value (B-41)" do
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /Filter 'company__in' requires a JSON array value/) do
+      compile_one(definition, {"company__in" => jv("abc")})
+    end
+    ex.reason.should eq("malformed_filter_value")
   end
 
   # ── Money family ────────────────────────────────────────────────────
@@ -592,7 +631,7 @@ describe Facet::Document::FilterCompiler do
   end
 
   it "lists the filterable fields in the unknown-field message (B-20)" do
-    expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /filterable: active, age, created_at, day, delay, deleted_at, id, name, price, score, search, starts, status, tags, updated_at, window/) do
+    expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /filterable: active, age, company, created_at, created_by, day, delay, deleted_at, id, last_updated_by, name, price, score, search, starts, status, tags, updated_at, window/) do
       compile_one(definition, {"ghost" => jv("x")})
     end
   end

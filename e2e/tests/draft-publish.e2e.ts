@@ -952,8 +952,12 @@ test('draft and publish: draft from crm, replicate inert, publish, edge flows, o
 		await expect(nameInput).toHaveValue(TARGET);
 		await dialog.getByRole('button', { name: /^Publish/ }).click();
 
-		// The 409 lands: the confirmation replaces the form.
-		await expect(dialog.getByText(/already exists/)).toBeVisible();
+		// The 409 lands: the confirmation replaces the form (the name input
+		// unmounts with it — re-asserting its value would wait on a gone
+		// element). The overwrite button names the target the dialog will
+		// publish over.
+		await expect(dialog.locator('.conflict-msg')).toBeVisible();
+		await expect(dialog.getByRole('button', { name: `Publish over ${TARGET}` })).toBeVisible();
 		await dialog.getByRole('button', { name: `Publish over ${TARGET}` }).click();
 
 		await expect(dialog.getByRole('alert')).toContainText(
@@ -1021,12 +1025,15 @@ test('draft and publish: draft from crm, replicate inert, publish, edge flows, o
 		await nameInput.fill(TARGET);
 		await expect(nameInput).toHaveValue(TARGET);
 		await dialog.getByRole('button', { name: /^Publish/ }).click();
-		await expect(dialog.getByText(/already exists/)).toBeVisible();
+		await expect(dialog.locator('.conflict-msg')).toBeVisible();
 		await dialog.getByRole('button', { name: `Publish over ${TARGET}` }).click();
 
 		// The overwrite narrows nothing and the bundle is unchanged — the
 		// merge touches nothing (no widening), so NO ticket report this time:
-		// the dialog closes on plain success and the caller navigates.
+		// the dialog closes on plain success and the caller navigates. This
+		// confirmed retry also pins the dialog's frozen draft id: the first
+		// submit answered 409, and a stale draft would fail as 'no active
+		// draft' instead of publishing.
 		await expect(dialog).not.toBeVisible({ timeout: 60_000 });
 
 		await page.goto(`/${TARGET}`);

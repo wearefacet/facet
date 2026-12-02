@@ -15,10 +15,12 @@
 		backLabel = 'Back',
 		version,
 		qualifiedName,
+		titleText,
 		actions
 	}: {
-		/** Header title text (document display name, doctype label, …). */
-		title: string;
+		/** Optional title snippet — replaces the plain `titleText` (a form uses it
+		 * to append an unsaved-changes marker next to the name). */
+		title?: import('svelte').Snippet;
 		/** Doctype accent color for the diamond mark. */
 		color?: string;
 		/** Optional doctype icon name — falls back to the diamond mark. */
@@ -30,6 +32,9 @@
 		version?: number | string | null;
 		/** When provided, renders a doctype capsule (e.g. `"crm.Contact"`). */
 		qualifiedName?: string;
+		/** Header title text (document display name, doctype label, …) — rendered
+		 * when no `title` snippet is supplied. */
+		titleText?: string;
 		/** Optional right-aligned action controls (buttons, menus). */
 		actions?: import('svelte').Snippet;
 	} = $props();
@@ -59,7 +64,13 @@
 			</a>
 		{/if}
 		<DoctypeIcon {icon} {color} />
-		<h1>{title}</h1>
+		<h1>
+			{#if title}
+				{@render title()}
+			{:else}
+				{titleText}
+			{/if}
+		</h1>
 		{#if qualifiedName}
 			<Capsule doctype={tint} label={qualifiedName} />
 		{/if}

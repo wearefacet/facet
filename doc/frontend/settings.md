@@ -184,11 +184,14 @@ setting (default `true`, see `doc/backend/settings.md` → Key registry).
   popup: the open decision happened at app load, so the session keeps the
   popup open after the write. The close intents are the popup's close
   (`&times;`) button, `Esc`, the overlay click, and the final-step Done
-  button. Closing on the final step writes `false` too: exiting at the end
-  is a completed tour, so the popup does not come back at the next load. A
-  failed write keeps the popup open and shows an error, and reverts the
-  checkbox; a CTA does not navigate on failure. A close on an earlier step
-  closes for the session only — the flag keeps its value.
+  button. Every close persists the dismissal: the flag writes `false`, so the
+  popup does not come back at the next navigation or load (UIX-02). A failed
+  write keeps the popup open and shows an error, and reverts the checkbox; a
+  CTA does not navigate on failure.
+- The tour never opens on the auth routes (`/Login`, `/ResetPassword`,
+  `/ChangePassword`) — a logged-in admin who lands there must not have the
+  modal cover the form (UIX-02). The root layout excludes those routes from
+  the mount gate.
 - The CTAs hand off to `/Configure/domains`; the import CTA deep-links
   `/Configure/domains?import=1`, which opens the import dialog and strips the
   param (see `doc/frontend/configure-editors.md`). After the tour closes, the

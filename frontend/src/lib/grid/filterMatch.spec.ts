@@ -64,6 +64,14 @@ describe('rowMatchesFilters', () => {
 		expect(rowMatchesFilters(row, { status__in: ['closed'] })).toBe(false);
 	});
 
+	it('in matches a reference by the bare id tail of the stored token', () => {
+		const row = { company: 'crm.Company.01ABC' };
+		expect(rowMatchesFilters(row, { company__in: ['01ABC', '01DEF'] })).toBe(true);
+		expect(rowMatchesFilters(row, { company__in: ['crm.Company.01ABC'] })).toBe(true);
+		expect(rowMatchesFilters(row, { company__in: ['01XYZ'] })).toBe(false);
+		expect(rowMatchesFilters(row, { company__in: [] })).toBe(false);
+	});
+
 	it('money compares on the amount pair', () => {
 		const row = { value: { value: '45000', currency: 'EUR' } };
 		expect(rowMatchesFilters(row, { value__gte: 40000 })).toBe(true);

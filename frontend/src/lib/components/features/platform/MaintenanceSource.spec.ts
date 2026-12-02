@@ -32,7 +32,8 @@ const SAMPLE_STATUS: MaintenanceStatus = {
 	doctype_id: 'crm.Company',
 	current_version: 3,
 	ahead_count: 12,
-	blocked_count: 2
+	blocked_count: 2,
+	replicated_fields: 1
 };
 
 const SAMPLE_JOBS: MaintenanceJobsResponse = {
@@ -220,8 +221,32 @@ describe('extractJobStats', () => {
 			failed: 1,
 			total: 30,
 			batches: null,
+			fields: null,
+			changed: null,
+			unchanged: null,
 			failedIds: ['01A', '01B']
 		});
+	});
+
+	it('extracts backfill stats from the result payload', () => {
+		const row = jobRow({
+			kind: 'replication_backfill',
+			status: 'succeeded',
+			result: {
+				total: 40,
+				fields: 2,
+				processed: 40,
+				changed: 7,
+				unchanged: 33,
+				skipped_no_via: 0,
+				failed: 0,
+				failed_ids: []
+			}
+		});
+		const stats = extractJobStats(row);
+		expect(stats?.fields).toBe(2);
+		expect(stats?.changed).toBe(7);
+		expect(stats?.unchanged).toBe(33);
 	});
 
 	it('extracts migrate stats including batches', () => {

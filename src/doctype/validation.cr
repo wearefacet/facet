@@ -51,6 +51,7 @@ module Facet
       RESERVED_FIELD_NAMES = Set{
         "parent_id", "search", "display_name",
         "id", "created_at", "updated_at", "deleted_at", "state", "version", "links",
+        "created_by", "last_updated_by",
       }
 
       # Schema-level validation only (no cross-doctype checks).

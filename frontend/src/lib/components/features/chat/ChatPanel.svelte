@@ -33,9 +33,12 @@
 		type Turn as TurnRow
 	} from '$lib/assistant/index.js';
 	import {
+		clearAssistantDraft,
 		RAIL_WIDTH_DEFAULT,
 		RAIL_WIDTH_MAX,
-		RAIL_WIDTH_MIN
+		RAIL_WIDTH_MIN,
+		readAssistantDraft,
+		writeAssistantDraft
 	} from '$lib/components/features/chat/assistantWindowState.js';
 
 	/**
@@ -181,7 +184,16 @@
 	 * in-flight watch: it stops polling and writes nothing. */
 	let watchToken = 0;
 	let error = $state<string | null>(null);
+	/** The composer text, bound to `ChatInput`. It mirrors the persisted draft
+	 * of the selected conversation: the assistant window unmounts on close, so
+	 * a typed-but-unsent prompt survives in `sessionStorage` instead of being
+	 * destroyed with the component. */
 	let inputText = $state('');
+	/** The conversation whose draft `inputText` currently holds. `null` is the
+	 * not-yet-created conversation — a prompt typed before the first send.
+	 * The tracker stops the persist effect from writing one conversation's
+	 * text under another's key on a switch. */
+	let draftOwner = $state<string | null>(null);
 	/** Unconfigured posture: no provider resolves for this installation. The
 	 * window stays open and history stays readable, but nothing may create a
 	 * conversation or send a turn — the message explains the posture and
@@ -232,9 +244,37 @@
 		conversation = null;
 		error = null;
 		inputText = '';
+		draftOwner = null;
 		busy = false;
 		currentTurnToken = null;
 		orphanLocked = false;
+	});
+
+	/**
+	 * Draft persistence — two effects, both restoring and saving the composer
+	 * text per conversation in `sessionStorage`:
+	 *
+	 * - The restore effect tracks the selected conversation and writes its
+	 *   saved draft into the composer, then marks it the owner.
+	 * - The persist effect saves every composer change under the owner's key.
+	 *   It reads `draftOwner` first, so it subscribes to the owner, not to the
+	 *   conversation — a switch runs restore (owner reassigned) before persist
+	 *   ever sees the new conversation with the old text.
+	 *
+	 * The composer clears on a successful send (`ChatInput` empties its bound
+	 * value); the empty write drops the key. Closing the assistant window
+	 * unmounts this component, and the next mount restores the draft.
+	 */
+	$effect(() => {
+		const convId = conversation?.id ?? null;
+		const saved = readAssistantDraft(convId);
+		inputText = saved;
+		draftOwner = convId;
+	});
+
+	$effect(() => {
+		const owner = draftOwner;
+		writeAssistantDraft(owner, inputText);
 	});
 
 	/** Cancels the in-flight orphan watch, if any. The superseded watch's
@@ -462,8 +502,9 @@
 	 * refetch renders the full reply, trace, and cancel / error markers. On
 	 * any other outcome (timeout budget spent, status endpoint unreachable)
 	 * the note turn keeps its partial content and gets the
-	 * still-generating marker — honest about the ambiguity, and a reopen of
-	 * the conversation catches up through `listTurns`.
+	 * still-generating marker — honest about the ambiguity — and the
+	 * composer is released so the user can keep working. A reopen of the
+	 * conversation catches up through `listTurns`.
 	 *
 	 * `noteTurnId` is the stable id of the agent turn carrying the partial
 	 * state: the local streaming turn for the send path, the placeholder turn
@@ -561,7 +602,24 @@
 			// Only the owning watch releases the flags — a superseded one
 			// would clobber the state of the selection that replaced it.
 			if (token === watchToken) {
-				settleSession(convId);
+				// The watch is over, settled or not. The turn may still generate
+				// server-side, but this surface has no stream to watch any more:
+				// keep the still-generating note and hand the composer back. The
+				// orphan lock would otherwise hold the input hostage with no way
+				// out short of reopening the conversation — and reopening is what
+				// discards a draft.
+				if (conversation?.id === convId) {
+					busy = false;
+					orphanLocked = false;
+				}
+				// The server row still exists, so the session stays non-idle — a
+				// send would 409. The drained-queue path is skipped for the same
+				// reason: the turn did not settle, so nothing can run yet.
+				const s = sessionOf(convId);
+				s.streaming = false;
+				s.turnToken = null;
+				s.cancelIntent = false;
+				sessionsVersion++;
 				listVersion++;
 			}
 		}
@@ -599,6 +657,8 @@
 			if (!conversation) return; // creation failed — error already surfaced
 		}
 		const s = sessionOf(conversation.id);
+		// The prompt is accepted (queued or streaming) — its draft is spent.
+		clearAssistantDraft(conversation.id);
 		if (busy || s.streaming) {
 			s.pending = [...s.pending, text];
 			sessionsVersion++;

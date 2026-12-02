@@ -3,17 +3,32 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+	import { expect, fn, fireEvent, userEvent, waitFor, within } from 'storybook/test';
 	import Grid from '$lib/grid/Grid.svelte';
 	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
+	import { MockDataSource } from '$lib/datasource/MockDataSource.js';
+	import * as m from '$lib/paraglide/messages';
 	import { DataSourceError } from '$lib/datasource/types.js';
 	import { setPermissions } from '$lib/permissions.svelte';
 	import { parseDoctypeDef, type DoctypeDef } from '$lib/doctype/types.js';
 	import type { GridColumn } from '$lib/grid/types.js';
+	import type { ArtifactGrant } from '$lib/artifacts.js';
 	import type { DataSource } from '$lib/datasource/interface.js';
 	import { wallToUtcIso, type Wall } from '$lib/zonedTime.js';
 	import { displayTimezone } from '$lib/settings.svelte';
 	import { dismissToast, getToasts } from '$lib/toast.svelte';
+	import { getWebSocketClient } from '$lib/websocket.svelte.js';
+
+	/**
+	 * Feed one frame to the shared WebSocket client's dispatcher — the same
+	 * entry point the socket's `message` handler uses. The client is a
+	 * singleton, so the grid's live subscription is the one that receives it.
+	 */
+	function injectFrame(event: Record<string, unknown>): void {
+		(getWebSocketClient() as unknown as { handleMessage: (data: string) => void }).handleMessage(
+			JSON.stringify(event)
+		);
+	}
 
 	// The edit affordances gate on the viewer's `update` grant — the module
 	// grants everything so the editing stories can drive the write path.
@@ -505,6 +520,39 @@
 	/** Wait long enough for the page fetch to settle. */
 	const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+	/**
+	 * The file-cell story's fixture — a `GridDoc` doctype carrying a `file`
+	 * field. The story passes a synthetic `fetchArtifact` so the dense
+	 * `FileCell` resolves the filename without a network call.
+	 */
+	const FILE_ARTIFACT_ID = '06H2QPNSDGX7PGWN6WGTDYXABM';
+
+	function syntheticArtifactFetch(id: string): Promise<ArtifactGrant> {
+		return Promise.resolve({ id, filename: 'logo.png', url: '/A/x' });
+	}
+
+	function makeFileDriver(): {
+		driver: MockDataDriver;
+		ds: DataSource<Record<string, unknown>>;
+	} {
+		const d = new MockDataDriver();
+		d.registerDoctype('crm', 'GridDoc', {
+			doctype: 'GridDoc',
+			domain: 'crm',
+			fields: {
+				name: { key: 'name', type: 'string', title: 'Nom', required: true },
+				f_file: { key: 'f_file', type: 'file', title: 'Pièce jointe' }
+			},
+			children: [],
+			actions: []
+		});
+		void d
+			.domain('crm')
+			.doctype('GridDoc', [{ id: 'crm.GridDoc.1', name: 'Spécimen A', f_file: FILE_ARTIFACT_ID }]);
+		const ds = d.domain('crm').doctype('GridDoc') as unknown as DataSource<Record<string, unknown>>;
+		return { driver: d, ds };
+	}
+
 	/** A body row's gutter cell — the row's commit-status indicator. */
 	function gutterOf(canvasElement: HTMLElement, r: number): HTMLElement {
 		const rows = canvasElement.querySelectorAll('.g-row:not(.g-head):not(.g-new)');
@@ -874,6 +922,73 @@
 	}}
 />
 
+<Story
+	name="FileCellResolvesFilename"
+	args={(() => {
+		const bundle = makeFileDriver();
+		return {
+			columns: [
+				{ key: 'name', label: 'Nom', width: '240px' },
+				{ key: 'f_file', label: 'Pièce jointe', width: '240px' }
+			] as GridColumn[],
+			datasource: bundle.ds,
+			doctype: parseDoctypeDef(bundle.driver.getDoctypeDefinition('crm.GridDoc')!),
+			driver: bundle.driver,
+			rowKey: (item: unknown) => String((item as Record<string, unknown>).id),
+			onRowClick: fn(),
+			fetchArtifact: syntheticArtifactFetch
+		};
+	})()}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="1"]')!;
+		// The grid renders the filename, never the bare artifact id.
+		await waitFor(() => expect(cell.textContent).toContain('logo.png'));
+		expect(cell.textContent).not.toContain(FILE_ARTIFACT_ID);
+	}}
+/>
+
+<Story
+	name="SystemActorColumnsRenderPlainLabel"
+	args={(() => {
+		// A seeded row: the projection mirrors `system:seed` onto both actor
+		// columns. A machine principal is not an `iam.Account` row, so the
+		// actor cell renders the localized system label, never a capsule.
+		const ds = new MockDataSource<Record<string, unknown>>('core', 'Currency', [
+			{ id: '1', name: 'Euro', created_by: 'system', last_updated_by: 'system:seed' }
+		]);
+		const def = parseDoctypeDef({
+			doctype: 'Currency',
+			domain: 'core',
+			fields: { name: { key: 'name', type: 'string', title: 'Nom' } },
+			children: [],
+			actions: []
+		});
+		return {
+			columns: [
+				{ key: 'name', label: 'Nom', width: '160px' },
+				{ key: 'created_by', label: 'Créé par', width: '160px' },
+				{ key: 'last_updated_by', label: 'Mis à jour par', width: '160px' }
+			] as GridColumn[],
+			datasource: ds as unknown as DataSource<Record<string, unknown>>,
+			doctype: def,
+			rowKey: (item: unknown) => String((item as Record<string, unknown>).id),
+			onRowClick: fn()
+		};
+	})()}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		// Both actor cells render the system label, never a capsule.
+		await waitFor(() => {
+			const created = canvasElement.querySelector('[data-row="0"][data-col="1"]')!;
+			const updated = canvasElement.querySelector('[data-row="0"][data-col="2"]')!;
+			expect(created.textContent).toContain(m.common_system());
+			expect(updated.textContent).toContain(m.common_system());
+		});
+		expect(canvasElement.querySelector('[data-row="0"] .capsule')).toBeNull();
+	}}
+/>
+
 // ═══════════════════════════════════════════════════════════════════════ // Editing stories — one
 per cell editor, plus the flip, the 422 state, // and the undo. Each story drives a fresh driver, so
 its writes never // leak into another story's seed. The edited column is always data-col 0. //
@@ -896,6 +1011,24 @@ its writes never // leak into another story's seed. The edited column is always 
 		// The PATCH went through the datasource — the mock store holds it.
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
 		expect(row.title).toBe('Nouveau titre');
+	}}
+/>
+
+<Story
+	name="TextTypeReplacesSelectedCell"
+	args={{ ...storyArgs(editDriver(), one('title', 'Opportunité', '300px')) }}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		// A single typed char on a selected cell REPLACES the old value — the
+		// editor opens holding only that char, never `old + char` (UIX-10).
+		// A real keypress delivers one keydown; assert the input is exactly it.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		await fireEvent.keyDown(cell, { key: 'Z' });
+		await sleep(50);
+		const input = cell.querySelector<HTMLInputElement>('input.cell-input')!;
+		expect(input.value).toBe('Z');
+		expect(input.value).not.toContain('Opportunité');
 	}}
 />
 
@@ -1320,6 +1453,30 @@ its writes never // leak into another story's seed. The edited column is always 
 />
 
 <Story
+	name="ColorPick"
+	args={{ ...storyArgs(editDriver(), one('tint', 'Couleur', '170px')) }}
+	play={async ({ canvasElement, args }) => {
+		await sleep(400);
+		// Double-click opens the editor on the stored hex; the picker opens
+		// with it. A honeycomb cell writes the bound value, not the textbox.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.dblClick(cell);
+		const dialog = within(document.body).getByRole('dialog');
+		const picked = within(dialog).getAllByRole('button')[0]!;
+		const hex = picked.getAttribute('aria-label')!;
+		await userEvent.click(picked);
+		// The pick closes the popover and refocuses the hex input. Another
+		// cell then takes the press: the outside commit writes the live draft
+		// — the picked hex, not the value the textbox held before the pick.
+		const other = canvasElement.querySelector('[data-row="1"][data-col="0"]')!;
+		other.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+		await sleep(150);
+		const row = await stored(args.datasource, 'crm.GridDeal.1');
+		expect(row.tint).toBe(hex);
+	}}
+/>
+
+<Story
 	name="BooleanFlip"
 	args={{ ...storyArgs(editDriver(), one('won', 'Gagné', '130px', { align: 'center' })) }}
 	play={async ({ canvasElement, args }) => {
@@ -1592,6 +1749,50 @@ its writes never // leak into another story's seed. The edited column is always 
 		await sleep(5400);
 		expect(enumCell.className).toContain('cell-fading');
 		// Clean the shared toast stack for later stories.
+		for (const t of [...getToasts()]) dismissToast(t.id);
+	}}
+/>
+
+<Story
+	name="SingularCounts"
+	args={{ ...storyArgs(editDriver(), pasteColumns), live: true }}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		for (const t of [...getToasts()]) dismissToast(t.id);
+		const domain = dealDef.domain;
+		const docType = dealDef.doctype;
+
+		// One row created elsewhere — the refresh chip reads singular.
+		injectFrame({
+			channel: `fanout:${domain}.${docType}:created`,
+			event: 'created',
+			payload: { id: 'crm.GridDeal.remote-1' },
+			headers: { domain, doc_type: docType }
+		});
+		await waitFor(() => expect(canvasElement.querySelector('.grid-stale')).not.toBeNull());
+		expect(canvasElement.querySelector('.grid-stale')?.textContent).toContain(
+			'1 new row · Refresh'
+		);
+		// A second foreign row switches the chip to the plural form.
+		injectFrame({
+			channel: `fanout:${domain}.${docType}:created`,
+			event: 'created',
+			payload: { id: 'crm.GridDeal.remote-2' },
+			headers: { domain, doc_type: docType }
+		});
+		await waitFor(() =>
+			expect(canvasElement.querySelector('.grid-stale')?.textContent).toContain('2 new rows')
+		);
+
+		// One read-only cell skipped by a paste — the toast reads singular.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		const tsv = 'Titre unique\tinconnu\tcent\t0';
+		const event = new Event('paste', { bubbles: true }) as ClipboardEvent;
+		Object.defineProperty(event, 'clipboardData', { value: { getData: () => tsv } });
+		cell.dispatchEvent(event);
+		await sleep(150);
+		expect(getToasts().map((t) => t.message)).toContain('1 read-only cell skipped');
 		for (const t of [...getToasts()]) dismissToast(t.id);
 	}}
 />

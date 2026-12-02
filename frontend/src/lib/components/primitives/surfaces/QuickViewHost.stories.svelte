@@ -11,6 +11,17 @@
 	import type { DoctypeDef } from '$lib/doctype/types.js';
 	import * as m from '$lib/paraglide/messages';
 
+	/**
+	 * The default `waitFor` budget in Storybook's Vitest integration is 1 s.
+	 * A hydrated reference capsule needs three asynchronous steps (the drawer's
+	 * registry lookup, the document `show()`, then the capsule's own
+	 * `display_name` fetch), and under a loaded runner that overruns 1 s — the
+	 * story then failed intermittently with "Unable to find role=button". The
+	 * budget is widened here rather than at the assertion, so every wait in the
+	 * file gets the same headroom.
+	 */
+	const HYDRATION_TIMEOUT = 5_000;
+
 	const { Story } = defineMeta({
 		title: 'Components/Primitives/Surfaces/QuickViewHost',
 		component: QuickViewHost,
@@ -128,6 +139,36 @@
 			linkedIds = { first: first.meta.id, second: second.meta.id };
 		}
 		return linkedIds;
+	}
+
+	/**
+	 * A membership whose projection carries explicit actor ids — the backend
+	 * mirrors `mutations.actioner_id` onto `created_by` / `last_updated_by`.
+	 * `CREATOR_ID` is a bare account ULID with no `iam.Account` row in the mock,
+	 * so the drawer resolves it to the raw id (the fallback). `EDITOR_ID` is a
+	 * machine principal, which renders the localized system label (never a
+	 * broken `iam.Account` capsule). The values are stamped directly on the
+	 * mock record (the mock write path stamps `system`).
+	 */
+	const CREATOR_ID = '01JCREAT0R000000000000000A';
+	const EDITOR_ID = 'system:replication';
+	let actorId: string | null = null;
+
+	async function ensureActorSeed(): Promise<string> {
+		if (actorId === null) {
+			const ds = driver.domain('crm').doctype('CompanyMembership');
+			const created = await ds.create({ name: 'primary at Acme Ltd' });
+			actorId = created.meta.id;
+			// The mock's internal record map — reach the record to stamp the
+			// actor fields the backend trigger would have written.
+			const store = ds as unknown as { docs: Map<string, Record<string, unknown>> };
+			const record = store.docs.get(actorId);
+			if (record) {
+				record.created_by = CREATOR_ID;
+				record.last_updated_by = EDITOR_ID;
+			}
+		}
+		return actorId;
 	}
 </script>
 
@@ -314,9 +355,17 @@
 		const title = (name: string) => canvas.getByRole('heading', { name, level: 2 });
 		await userEvent.click(canvas.getByRole('button', { name: 'Open linked document' }));
 		await waitFor(() => expect(title('secondary at Initech')).toBeVisible());
-		// Follow the `manager` reference onto the second document.
-		const manager = await waitFor(() => canvas.getByRole('button', { name: /primary at Initech/ }));
-		await userEvent.click(manager);
+		// Follow the `manager` reference onto the second document. Wait on the
+		// capsule's *content*, not its role: the capsule renders as a button
+		// immediately, with the raw id as a provisional label until the fetch
+		// resolves. Asserting the role alone would pass on the provisional
+		// label and the click would race the hydration.
+		const manager = () =>
+			canvas
+				.getAllByRole('button')
+				.find((button) => button.textContent?.includes('primary at Initech'));
+		await waitFor(() => expect(manager()).toBeTruthy(), { timeout: HYDRATION_TIMEOUT });
+		await userEvent.click(manager()!);
 		await waitFor(() => expect(title('primary at Initech')).toBeVisible());
 		// First Escape: back to the first document, drawer still open.
 		await userEvent.keyboard('{Escape}');
@@ -340,6 +389,46 @@
 									api.openReference({ domain: 'crm', doctype: 'CompanyMembership', id: ids.first })}
 							>
 								Open linked document
+							</button>
+						{/snippet}
+					</QuickViewHost>
+				</div>
+			{/await}
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<!--
+	The identity block shows the creating and last-writing actors from the
+	document meta (`created_by` / `last_updated_by`). A bare account ULID with no
+	resolvable label keeps the raw id; a machine principal renders the localized
+	system label.
+-->
+<Story
+	name="ShowsCreatedAndLastUpdatedBy"
+	play={async () => {
+		await ensureActorSeed();
+		const canvas = within(document.body);
+		await userEvent.click(canvas.getByRole('button', { name: 'Open actor document' }));
+		await waitFor(() => expect(canvas.getByText(m.common_last_updated_by())).toBeVisible());
+		// The account ULID resolves to its raw id (the fallback); the machine
+		// principal renders the localized system label, never a capsule.
+		await waitFor(() => expect(canvas.getByText(CREATOR_ID)).toBeVisible());
+		await waitFor(() => expect(canvas.getByText(m.common_system())).toBeVisible());
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={{ 'crm.CompanyMembership': ['update'] }}>
+			{#await ensureActorSeed() then id}
+				<div style="min-height: 480px; padding: 16px;">
+					<QuickViewHost {driver} rootDef={STUB_ROOT_DEF} rootParentDocId="crm.Company">
+						{#snippet trigger(api)}
+							<button
+								type="button"
+								onclick={() =>
+									api.openReference({ domain: 'crm', doctype: 'CompanyMembership', id })}
+							>
+								Open actor document
 							</button>
 						{/snippet}
 					</QuickViewHost>

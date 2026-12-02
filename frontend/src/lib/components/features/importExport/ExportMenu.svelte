@@ -23,7 +23,7 @@
 	/**
 	 * ExportMenu — the table toolbar's export affordance. One trigger, a
 	 * format choice (CSV / JSON) plus — when the caller carries a table
-	 * view state — a "CSV — current view" item that exports the visible
+	 * view state — a "Export current view as CSV" item that exports the visible
 	 * columns under the current filters and sort. Fire-and-forget
 	 * execution: the job enqueues, the menu closes, and a completion toast
 	 * carries the download link when the file is ready. The backend's

@@ -320,6 +320,7 @@
 								onValueChange={handleTimezoneChange}
 								helper={m.settings_timezone_helper()}
 							/>
+							<p class="tz-featured-legend">{m.settings_timezone_featured_legend()}</p>
 							{#if timezoneFlash.message}
 								<p class="field-error" role="alert">{timezoneFlash.message}</p>
 							{/if}
@@ -562,6 +563,12 @@
 	.field-error {
 		font-size: 11.5px;
 		color: var(--danger);
+		margin: 6px 0 0;
+	}
+
+	.tz-featured-legend {
+		font-size: 11.5px;
+		color: var(--text-3);
 		margin: 6px 0 0;
 	}
 

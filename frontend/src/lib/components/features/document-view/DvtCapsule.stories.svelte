@@ -53,6 +53,22 @@
 		return driver;
 	}
 	const seeded = refDriver();
+
+	/** A def whose `status` enum declares a label that differs from the
+	 *  humanized key — the peek header chip and the capsule must agree. */
+	const enumDef: DoctypeDef = {
+		domain: 'iam',
+		doctype: 'Account',
+		fields: [
+			{
+				key: 'status',
+				type: 'enum',
+				values: [{ key: 'pending', label: 'Awaiting review' }]
+			}
+		],
+		children: [],
+		actions: []
+	};
 </script>
 
 <Story
@@ -65,6 +81,27 @@
 	{#snippet template(args)}
 		<div class="dvt-story-frame">
 			<DvtCapsule template={args.template} document={args.document} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="EnumShowsDeclaredLabel"
+	args={{
+		template: { type: 'capsule', value: '$status' },
+		document: doc({ status: 'pending' })
+	}}
+	play={async ({ canvasElement }) => {
+		// The declared `values[].label` wins over the humanized key, matching
+		// the peek header's status chip.
+		const canvas = within(canvasElement);
+		await waitFor(() => expect(canvas.getByText('Awaiting review')).toBeVisible());
+		await expect(canvas.queryByText('pending')).toBeNull();
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DvtCapsule template={args.template} document={args.document} def={enumDef} />
 		</div>
 	{/snippet}
 </Story>

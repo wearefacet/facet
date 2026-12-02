@@ -70,6 +70,22 @@ private def maintenance_reader_auth : Facet::RBAC::AuthContext
   )
 end
 
+# Registers a source doctype plus a consumer doctype carrying one replicate
+# field, so the backfill route has a real target.
+private def maintenance_replica_seed(db, source_domain, source_dt, consumer_domain, consumer_dt) : Nil
+  ensure_domain(db, source_domain)
+  ensure_domain(db, consumer_domain)
+  upsert_domain_with_grants(db, source_domain, %([
+    {"to": "#{consumer_domain}", "doctype": "#{source_dt}", "fields": ["name"]}
+  ]))
+
+  source = %({"doctype": "#{source_dt}", "domain": "#{source_domain}", "schema_version": 1, "aggregate_root": false, "display_name": "{{ name }}", "fields": {"name": {"type": "string", "required": true}}})
+  Facet::Doctype::Create.call(db, "core", "DocType", source, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+
+  consumer = %({"doctype": "#{consumer_dt}", "domain": "#{consumer_domain}", "schema_version": 1, "aggregate_root": true, "display_name": "{{ label }}", "fields": {"label": {"type": "string", "required": true}, "source": {"type": "reference", "doctype": "#{source_domain}.#{source_dt}"}, "source_name": {"type": "string", "replicate": {"via": "source", "field": "name"}}}})
+  Facet::Doctype::Create.call(db, "core", "DocType", consumer, Facet::RBAC::AuthContext.system).should be_a(Facet::Doctype::Create::Result)
+end
+
 # POSTs one maintenance enqueue route. Raw dispatch: the csrf flag owns
 # the header's presence, so the harness default must not re-add it.
 private def post_maintenance(path : String, csrf : Bool = true) : HTTP::Client::Response
@@ -162,6 +178,37 @@ describe Facet::Doctype::MaintenanceRoutes do
       end
     end
 
+    it "enqueues a backfill job for a doctype that declares a replicate field" do
+      with_db do |db|
+        source_domain = "src#{unique_suffix(4)}"
+        source_dt = "S#{unique_suffix(4)}"
+        consumer_domain = "cons#{unique_suffix(4)}"
+        consumer_dt = "C#{unique_suffix(4)}"
+        maintenance_replica_seed(db, source_domain, source_dt, consumer_domain, consumer_dt)
+        qualified = "#{consumer_domain}.#{consumer_dt}"
+
+        response = post_maintenance("/Api/core/DocType/#{qualified}/backfill")
+        response.status_code.should eq(202)
+        job_id = body_json(response)["job_id"].as_s
+
+        row = Facet::Jobs::Queries.find(db, job_id).not_nil!
+        row.kind.should eq("replication_backfill")
+        row.payload["domain"].as_s.should eq(consumer_domain)
+        row.payload["doc_type"].as_s.should eq(consumer_dt)
+      end
+    end
+
+    it "answers 422 for a backfill on a doctype with no replicate field" do
+      with_db do |db|
+        domain = "maint#{unique_suffix(4)}"
+        dt = "T#{unique_suffix(4)}"
+        maintenance_http_seed(db, domain, dt)
+
+        response = post_maintenance("/Api/core/DocType/#{domain}.#{dt}/backfill")
+        response.status_code.should eq(422)
+      end
+    end
+
     it "answers 403 without the CSRF header and 403 without update permission" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
@@ -191,6 +238,7 @@ describe Facet::Doctype::MaintenanceRoutes do
         # Before the bump: nothing is ahead, nothing is blocked.
         before = get_maintenance("/Api/core/DocType/#{qualified}/maintenance_status")
         before.status_code.should eq(200)
+        body_json(before)["replicated_fields"].as_i.should eq(0)
         body = body_json(before)
         body["ahead_count"].as_i.should eq(0)
         body["blocked_count"].as_i.should eq(0)

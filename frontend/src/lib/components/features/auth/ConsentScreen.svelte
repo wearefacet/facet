@@ -81,11 +81,11 @@
 		selectedRoleId ? roles.find((r) => r.role_id === selectedRoleId) : undefined
 	);
 
-	const canSubmit = $derived(Boolean(selectedRoleId) && !loading);
+	const canSubmit = $derived(Boolean(selectedRoleId) && !loading && Boolean(consent || mcp));
 
 	function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
-		if (!selectedRoleId || loading) return;
+		if (!selectedRoleId || loading || !canSubmit) return;
 		onconsent?.({ role_id: selectedRoleId });
 	}
 

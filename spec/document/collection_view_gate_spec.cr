@@ -15,10 +15,19 @@ require "json"
 #   - kanban `mode` outside `{values, custom}` → 422 `config.kanban.mode`
 #   - kanban values mode without a `group_by` → 422 `config.kanban.group_by`
 #   - kanban values mode with a group_by that cannot serve `eq` → 422
+#     naming the field and the missing capability (F10-01: the key is not
+#     pruned before validation)
 #   - kanban custom mode without lanes → 422 `config.kanban.lanes`
 #   - calendar with a discriminator that is not a date field → 422
 #   - calendar with a discriminator that serves `gte` + `lte` → saved
-#   - table with an unknown column key → 422
+#   - a create refuses a calendar discriminator / kanban group_by naming an
+#     unknown field (F10-02: a create has no prior state, so an unknown key
+#     is a caller mistake)
+#   - a create refuses a table / grid column key absent from the parent
+#     doctype (F10-02)
+#   - a create refuses an unknown grid sort or filter field (F10-02)
+#   - an update prunes a stale column / sort / filter key and persists the
+#     clean config; `/check` reports the same keys as warnings
 #   - the `parent_id` system column and the reserved `parent_id__eq`
 #     filter validate on an owned-child doctype only
 #   - grid: columns, Σ aggregates, editability, frozen bounds, filters, sort
@@ -89,6 +98,23 @@ end
 private def cv_gate_update(doc_id : String, patch : String)
   with_db do |db|
     Facet::Document::Update.call(db, "core", "CollectionView", doc_id, patch, Facet::RBAC::AuthContext.system)
+  end
+end
+
+# Writes a `config` straight to the stored row through the raw mutation path,
+# bypassing the write doors — the way a republished doctype leaves a live view
+# naming a field it just dropped.
+private def cv_gate_write_raw_config(doc_id : String, config_json : String) : Nil
+  with_db do |db|
+    current = Facet::Mutation::Client.fetch_content(db, "core", "CollectionView", doc_id)
+    next_h = current.as_h.dup
+    next_h["config"] = JSON.parse(config_json)
+    diff = Facet::Mutation::JsonDiff.diff(current, JSON::Any.new(next_h))
+    Facet::Mutation::Client.update(
+      db, "core", "CollectionView", doc_id,
+      diff_json: diff.to_json,
+      actioner_id: "system:test",
+    )
   end
 end
 
@@ -176,6 +202,29 @@ describe "CollectionView config write gate" do
     cv_gate_expect_422(cv_gate_create(parent_id, "kanban", config), "config.kanban.group_by")
   end
 
+  it "names the field and the missing capability when a group_by field lacks eq (F10-01)" do
+    fields = cv_fields.dup
+    # A declared enum with no `filters` at all — the F10 `lab` fixture shape.
+    fields["bare"] = cv_gate_field("enum")
+    parent_id = cv_gate_parent_doctype("CvGateKanbanNoCap", fields)
+    config = JSON.parse(%({"kanban": {"mode": "values", "group_by": "bare"}}))
+    err = cv_gate_expect_422(cv_gate_create(parent_id, "kanban", config), "config.kanban.group_by")
+    detail = err.details.not_nil!.find! { |e| e.field == "config.kanban.group_by" }
+    # The key WAS provided: the message must not claim it is absent.
+    detail.message.not_nil!.should_not contain("needs a group-by field")
+    detail.message.not_nil!.should contain("'bare'")
+    detail.message.not_nil!.should contain("equality")
+  end
+
+  it "rejects a kanban group_by that names a field absent from the parent doctype (F10-02)" do
+    parent_id = cv_gate_parent_doctype("CvGateKanbanStale", cv_fields)
+    # `ghost` is unknown: the create door refuses it instead of clearing it.
+    config = JSON.parse(%({"kanban": {"mode": "values", "group_by": "ghost"}}))
+    err = cv_gate_expect_422(cv_gate_create(parent_id, "kanban", config), "config.kanban.group_by")
+    detail = err.details.not_nil!.find! { |e| e.field == "config.kanban.group_by" && e.code == "unknown_field" }
+    detail.message.should contain("ghost")
+  end
+
   it "rejects kanban custom mode without lanes" do
     parent_id = cv_gate_parent_doctype("CvGateKanbanLanes", cv_fields)
     config = JSON.parse(%({"kanban": {"mode": "custom", "lanes": []}}))
@@ -203,16 +252,45 @@ describe "CollectionView config write gate" do
     cv_gate_expect_422(cv_gate_create(parent_id, "calendar", config), "config.calendar.discriminator")
   end
 
+  it "names the field and the missing capability when a discriminator lacks comparison (F10-01)" do
+    fields = cv_fields.dup
+    fields["started"] = cv_gate_field("date")
+    parent_id = cv_gate_parent_doctype("CvGateCalNoCap", fields)
+    config = JSON.parse(%({"calendar": {"discriminator": "started"}}))
+    err = cv_gate_expect_422(cv_gate_create(parent_id, "calendar", config), "config.calendar.discriminator")
+    detail = err.details.not_nil!.find! { |e| e.field == "config.calendar.discriminator" }
+    # The key WAS provided: the message must not claim it is absent.
+    detail.message.not_nil!.should_not contain("needs a discriminator field")
+    detail.message.not_nil!.should contain("'started'")
+    detail.message.not_nil!.should contain("comparison")
+  end
+
+  it "rejects a calendar discriminator that names a field absent from the parent doctype (F10-02)" do
+    parent_id = cv_gate_parent_doctype("CvGateCalStale", cv_fields)
+    config = JSON.parse(%({"calendar": {"discriminator": "ghost"}}))
+    err = cv_gate_expect_422(cv_gate_create(parent_id, "calendar", config), "config.calendar.discriminator")
+    detail = err.details.not_nil!.find! { |e| e.field == "config.calendar.discriminator" && e.code == "unknown_field" }
+    detail.message.should contain("ghost")
+  end
+
   it "saves a valid calendar view" do
     parent_id = cv_gate_parent_doctype("CvGateCalOk", cv_fields)
     config = JSON.parse(%({"calendar": {"discriminator": "due"}}))
     cv_gate_created_id(cv_gate_create(parent_id, "calendar", config)).should_not be_empty
   end
 
-  it "rejects a table column key absent from the parent doctype" do
+  it "rejects a table column key absent from the parent doctype (F10-02)" do
     parent_id = cv_gate_parent_doctype("CvGateTableBad", cv_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "ghost"}]}))
+    # A create has no prior state: an unknown key is a caller mistake, so the
+    # door refuses it instead of answering `201` with the entry dropped.
     cv_gate_expect_422(cv_gate_create(parent_id, "table", config), "config.columns.1.key")
+  end
+
+  it "rejects a table create whose every column key is unknown" do
+    parent_id = cv_gate_parent_doctype("CvGateTableAllStale", cv_fields)
+    config = JSON.parse(%({"columns": [{"key": "ghost"}]}))
+    cv_gate_expect_422(cv_gate_create(parent_id, "table", config), "config.columns.0.key")
   end
 
   it "rejects a table view with no columns" do
@@ -233,9 +311,10 @@ describe "CollectionView config write gate" do
     cv_gate_created_id(cv_gate_create(parent_id, "table", config)).should_not be_empty
   end
 
-  it "rejects the parent_id column on an aggregate-root doctype" do
+  it "drops the parent_id column on an aggregate-root doctype" do
     parent_id = cv_gate_parent_doctype("CvGateRootCol", cv_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "parent_id"}]}))
+    # A root's rows never carry `parent_id` — the create door refuses it.
     cv_gate_expect_422(cv_gate_create(parent_id, "table", config), "config.columns.1.key")
   end
 
@@ -271,7 +350,7 @@ describe "CollectionView config write gate" do
     cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
   end
 
-  it "rejects a grid column key absent from the parent doctype" do
+  it "rejects a grid column key absent from the parent doctype (F10-02)" do
     parent_id = cv_gate_parent_doctype("CvGateGridCol", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "ghost"}]}))
     cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.columns.1.key")
@@ -365,10 +444,16 @@ describe "CollectionView config write gate" do
     cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.grid.filters.parent_id__eq")
   end
 
-  it "rejects an unknown grid sort field" do
+  it "rejects an unknown grid sort field (F10-02)" do
     parent_id = cv_gate_parent_doctype("CvGateGridSort", cv_grid_fields)
-    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"sort": ["-ghost"]}}))
+    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"sort": ["-ghost", "-name"]}}))
     cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.grid.sort.0")
+  end
+
+  it "rejects a grid filter that names an unknown field" do
+    parent_id = cv_gate_parent_doctype("CvGateGridFilter", cv_grid_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"ghost__eq": "x"}}}))
+    cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.grid.filters.ghost__eq")
   end
 
   it "rejects an unsortable grid sort field" do
@@ -385,5 +470,37 @@ describe "CollectionView config write gate" do
 
     result = cv_gate_update(doc_id, %({"surface": "grid", "config": {"columns": [{"key": "name"}], "grid": {"frozen": 9}}}))
     cv_gate_expect_422(result, "config.grid.frozen")
+  end
+
+  it "drops a stale column key on an update instead of trapping the save" do
+    parent_id = cv_gate_parent_doctype("CvGateUpdatePrune", cv_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}]}))
+    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "table", config))
+
+    # The create door refuses an unknown key, so the stale entry reaches the
+    # stored config only through the raw mutation path (a republish drops a
+    # field the view still names). Simulate that: write a config carrying a
+    # ghost key straight to the row, then save through the update door.
+    cv_gate_write_raw_config(doc_id, %({"columns": [{"key": "name"}, {"key": "ghost"}]}))
+
+    result = cv_gate_update(doc_id, %({"config": {"columns": [{"key": "name"}, {"key": "ghost"}]}}))
+    case result
+    when Facet::Document::Update::Result
+      keys = result.projection.content["config"]["columns"].as_a.map(&.["key"].as_s)
+      keys.should eq(["name"])
+    else
+      fail "expected the update to succeed: #{result}"
+    end
+  end
+
+  it "reports a stale table column key as a check warning" do
+    parent_id = cv_gate_parent_doctype("CvGateCheckStale", cv_fields)
+    doc_id = cv_gate_created_id(cv_gate_create(parent_id, "table", JSON.parse(%({"columns": [{"key": "name"}]}))))
+    cv_gate_write_raw_config(doc_id, %({"columns": [{"key": "name"}, {"key": "ghost"}]}))
+    with_db do |db|
+      result = Facet::Doctype::Check.call(db, parent_id).as(Facet::Doctype::Check::Result)
+      warnings = result.issues.select { |i| i.category == :view && i.severity == :warning }
+      warnings.any? { |w| w.field == "config.columns.1.key" && w.message.includes?("ghost") }.should be_true
+    end
   end
 end

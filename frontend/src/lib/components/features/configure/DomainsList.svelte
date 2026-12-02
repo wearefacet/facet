@@ -3,6 +3,7 @@
 
 <script lang="ts">
 	import { page } from '$app/state';
+	import { resolve } from '$app/paths';
 
 	import RelativeTime from '../../primitives/data/RelativeTime.svelte';
 	import Button from '../../primitives/actions/Button.svelte';
@@ -10,23 +11,14 @@
 	import Input from '../../primitives/forms/Input.svelte';
 	import NewDomainDialog from '../dashboard/NewDomainDialog.svelte';
 	import { flattenNavDoctypes, type NavDomain } from '$lib/navTypes';
-	import { MoreVertical } from '@lucide/svelte';
+	import { MoreVertical, Plus } from '@lucide/svelte';
 	import type { DataDriver } from '$lib/datasource/driver.js';
-	import { domainListCache, doctypeRegistryCache } from '$lib/datasource/clientCache.js';
+	import { domainListCache } from '$lib/datasource/clientCache.js';
 	import { buildNavModel, domainProjectionToNavDomain } from '$lib/navModel';
 	import { getPermissions } from '$lib/permissions.svelte';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { onPermissionRefresh } from '$lib/authorization/permissionRefresh.svelte.js';
 	import { apiFetch } from '$lib/session.svelte';
-	import {
-		enqueueDomainExport,
-		pollJob,
-		domainDownloadUrl,
-		PortableDomainError,
-		type FetchImpl
-	} from '$lib/portableDomains/portableDomainsClient.js';
-	import { isSystemDomain } from '$lib/systemDomains.js';
-	import { toast } from '$lib/toast.svelte.js';
 	import * as m from '$lib/paraglide/messages';
 
 	/**
@@ -35,11 +27,10 @@
 	 * (filter/searchable).
 	 *
 	 * The host page owns the published-domain data (layout load, passed as
-	 * the `domains` prop), the import / delete dialogs, and navigation
-	 * (passed as callbacks). This component owns the draft lifecycle — load,
-	 * create empty, branch from published, discard — the export flow, and
-	 * the row actions. The driver is injected, so stories can mount a mock
-	 * driver.
+	 * the `domains` prop) and navigation (passed as callbacks). This component
+	 * owns the draft lifecycle — load, create, discard — and the new-domain
+	 * dialog. A draft is created new, never branched from a published domain.
+	 * The driver is injected, so stories can mount a mock driver.
 	 */
 
 	let {
@@ -51,9 +42,7 @@
 		onopenbuilder,
 		/** Open a published domain's configure route (host navigation). */
 		onconfigure,
-		/** Delete a published domain. The host owns the confirm dialog. */
-		ondelete,
-		/** Two-way bound with the host: the page-header button opens the
+		/** Two-way bound with the host: the "New domain" button opens the
 		 * new-domain dialog this component renders. */
 		newDialogOpen = $bindable(false),
 		/** Report draft load / create / discard errors. The host renders them
@@ -64,14 +53,9 @@
 		driver: DataDriver;
 		onopenbuilder: (draftId: string) => void;
 		onconfigure: (slug: string) => void;
-		ondelete: (domain: NavDomain) => void;
 		newDialogOpen?: boolean;
 		ondrafterror?: (message: string | undefined) => void;
 	} = $props();
-
-	// apiFetch typed down to the client's FetchImpl seam (token refresh and
-	// 401 recovery stay in the loop — same cast the impex components use).
-	const fetchImpl = apiFetch as unknown as FetchImpl;
 
 	// Drafts are fetched client-side on mount (matching the root layout's
 	// builder-mode pattern). Published domains come from the host.
@@ -95,37 +79,7 @@
 
 	// ── Draft lifecycle ──────────────────────────────────────────────────────
 
-	async function newDraftFromPublished(sourceId: string) {
-		// Drafts a clone of the published domain. Mirrors the root layout's
-		// handleEditDomain. Returns to the configure list on success (the
-		// draft appears at the top), surfaces the error inline on failure.
-		try {
-			const res = await apiFetch(`/Api/core/Domain/${sourceId}/draft`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: '{}'
-			});
-			if (!res.ok) {
-				const body = await res.json().catch(() => ({}));
-				ondrafterror?.(body.error ?? m.builder_draft_failed_status({ status: res.status }));
-				return;
-			}
-			const newDraft = await res.json();
-			// Prepend the new draft and refresh the registry's view of it.
-			const nav = domainProjectionToNavDomain(newDraft);
-			drafts = [nav, ...drafts.filter((d) => d.id !== nav.id)];
-			// Drop the cached pre-creation snapshots so loadDrafts sees the new
-			// draft instead of overwriting the prepend with a stale 60s-TTL
-			// entry, and the next /Builder entry fetches the copied doctypes.
-			domainListCache.invalidate();
-			doctypeRegistryCache.invalidate();
-			loadDrafts(); // refresh the full draft list (doctype count, meta)
-		} catch {
-			ondrafterror?.(m.builder_draft_network_error());
-		}
-	}
-
-	// Creates a new empty draft with a user-chosen id and label. Called by the
+	// Creates a new draft with a user-chosen id and label. Called by the
 	// NewDomainDialog; returns null on success (the dialog closes) or an
 	// error message string (shown inline) matching the dialog's contract.
 	async function newEmptyDraft(input: { name: string; label?: string }): Promise<string | null> {
@@ -180,53 +134,6 @@
 		}
 	}
 
-	// ── Export ───────────────────────────────────────────────────────────
-
-	// The published domain an export job is enqueuing for (disables the
-	// menu item until the enqueue resolves — the poll runs detached).
-	let exportingId = $state<string | undefined>(undefined);
-
-	// Exports one published domain as a portable bundle. The job enqueues
-	// here and polls detached — a completion toast carries the download
-	// link (the backend's notification is the durable surface). A draft
-	// refuses server-side, so the menu item is published-rows only.
-	async function exportDomain(domainId: string) {
-		if (exportingId) return;
-		exportingId = domainId;
-		try {
-			const enqueued = await enqueueDomainExport(fetchImpl, domainId);
-			toast({ message: m.impex_export_started() });
-
-			void pollJob(fetchImpl, enqueued.jobId).then((outcome) => {
-				if (outcome.mode === 'timeout') return;
-				if (outcome.status.status === 'succeeded') {
-					toast({
-						message: m.impex_export_ready(),
-						variant: 'ok',
-						action: {
-							label: m.impex_download(),
-							href: domainDownloadUrl(enqueued.jobId)
-						}
-					});
-				} else {
-					// The backend's rejection (version gate, vanished role, …)
-					// rides the failed outcome — surface it verbatim.
-					toast({
-						message: outcome.status.error ?? m.impex_export_failed(),
-						variant: 'error'
-					});
-				}
-			});
-		} catch (e) {
-			toast({
-				message: e instanceof PortableDomainError ? e.message : m.impex_export_start_failed(),
-				variant: 'error'
-			});
-		} finally {
-			exportingId = undefined;
-		}
-	}
-
 	// ── Row actions ──────────────────────────────────────────────────────
 
 	function draftMenu(d: NavDomain): MenuItem[] {
@@ -237,27 +144,6 @@
 				onclick: () => discardDraft(d.id)
 			}
 		];
-	}
-
-	function publishedMenu(d: NavDomain): MenuItem[] {
-		// System domains (core, iam, app) cannot be deleted — the backend
-		// refuses the drop — so the menu item is not offered for them.
-		const items: MenuItem[] = [
-			{ label: m.configure_domains_new_draft_item(), onclick: () => newDraftFromPublished(d.id) },
-			{
-				label: m.configure_domains_export_item(),
-				disabled: exportingId !== undefined,
-				onclick: () => exportDomain(d.id)
-			}
-		];
-		if (!isSystemDomain(d.id)) {
-			items.push({
-				label: m.configure_domains_delete_button(),
-				variant: 'danger',
-				onclick: () => ondelete(d)
-			});
-		}
-		return items;
 	}
 
 	// Reload the draft list on the permission-refresh signal. The host page
@@ -332,12 +218,20 @@
 <div class="group-head published">
 	<h3>{m.configure_domains_published_title()}</h3>
 	<span class="group-count">{m.configure_domains_live_count({ count: domains.length })}</span>
-	<div class="filter">
-		<Input
-			type="text"
-			bind:value={publishedFilter}
-			placeholder={m.configure_domains_filter_placeholder()}
-		/>
+	<div class="head-actions">
+		<div class="filter">
+			<Input
+				type="text"
+				bind:value={publishedFilter}
+				placeholder={m.configure_domains_filter_placeholder()}
+			/>
+		</div>
+		<Button variant="primary" size="sm" onclick={() => (newDialogOpen = true)}>
+			{#snippet iconLeft()}
+				<Plus size={13} strokeWidth={2} aria-hidden="true" />
+			{/snippet}
+			{m.configure_domains_new_button()}
+		</Button>
 	</div>
 </div>
 
@@ -348,7 +242,9 @@
 				<span class="dot" style={`background:${d.color ?? 'var(--text-3)'}`} aria-hidden="true"
 				></span>
 				<div class="row-main">
-					<p class="row-name row-name-lg">{d.label}</p>
+					<a class="row-name row-name-lg" href={resolve('/[domain=notApi]', { domain: d.id })}>
+						{d.label}
+					</a>
 					<p class="row-sub">
 						{m.configure_domains_doctypes_short({
 							count: flattenNavDoctypes(d.doctypes).length
@@ -359,14 +255,6 @@
 					<Button variant="secondary" size="sm" onclick={() => onconfigure(d.id)}
 						>{m.nav_configure()}</Button
 					>
-					<DropdownMenu
-						label={m.configure_options_aria()}
-						items={publishedMenu(d)}
-						align="end"
-						trigger="icon"
-					>
-						<MoreVertical size={13} strokeWidth={2} aria-hidden="true" />
-					</DropdownMenu>
 				</div>
 			</li>
 		{/each}
@@ -403,8 +291,14 @@
 		color: var(--text-3);
 	}
 
-	.filter {
+	.head-actions {
 		margin-left: auto;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.filter {
 		width: 200px;
 	}
 
@@ -491,6 +385,16 @@
 
 	.row-name-lg {
 		font-size: 15px;
+	}
+
+	/* The published row name is a real anchor: a plain click navigates
+	 * client-side (SvelteKit), a modified or middle click opens a new tab. */
+	a.row-name {
+		text-decoration: none;
+	}
+
+	a.row-name:hover {
+		text-decoration: underline;
 	}
 
 	.row-sub {

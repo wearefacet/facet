@@ -55,6 +55,19 @@ module Facet
       # (`include_deleted: true`) — live rows always have it NULL.
       SYSTEM_TIMESTAMP_FIELDS = Set{"id", "created_at", "updated_at", "deleted_at"}
 
+      # System-provided actor columns — `projections.created_by` and
+      # `projections.last_updated_by` — queryable as filter targets beside the
+      # timestamps. Both are nullable `text` columns holding the
+      # `mutations.actioner_id` of the creating / last-writing mutation (NULL
+      # = system). They are text columns, so they serve the text comparison
+      # family: `eq` / `ne` / `match` (case-insensitive contains) / `in`.
+      SYSTEM_ACTOR_FIELDS = Set{"created_by", "last_updated_by"}
+
+      # Every system column that is not a doctype field: the timestamps and
+      # the actor ids. `id` belongs to the timestamp set for historical
+      # reasons (the same set drives the id clause builder).
+      SYSTEM_COLUMNS = SYSTEM_TIMESTAMP_FIELDS | SYSTEM_ACTOR_FIELDS
+
       # Operator suffixes the compiler serves for each filter-target family.
       # The sets mirror the routing exactly — `allowed_operators` derives its
       # answer from the same rules `partition_filters` routes by, so a
@@ -65,6 +78,7 @@ module Facet
       # of truth; the system-column sets below are the compiler's own.
       ID_OPERATORS        = Set{"eq", "ne", "match", "gt", "gte", "lt", "lte", "between", "in"}
       TIMESTAMP_OPERATORS = Set{"eq", "ne", "gt", "gte", "lt", "lte", "between"} # `match` has no timestamp semantics
+      ACTOR_OPERATORS     = Set{"eq", "ne", "match", "in"}                       # text column: no ordering
 
       # Returns the operator suffixes the grammar serves for `field`, or
       # `nil` when the doctype does not declare it (the caller decides the
@@ -87,6 +101,9 @@ module Facet
         end
         if SYSTEM_TIMESTAMP_FIELDS.includes?(field)
           return field == "id" ? ID_OPERATORS : TIMESTAMP_OPERATORS
+        end
+        if SYSTEM_ACTOR_FIELDS.includes?(field)
+          return ACTOR_OPERATORS
         end
 
         field_def = definition.fields[field]?
@@ -171,6 +188,12 @@ module Facet
         system_clauses, system_params = build_system_clauses(buckets.system_filters, offset + all_params.size)
         where_clauses.concat(system_clauses)
         all_params.concat(system_params)
+
+        # 2b. Actor-column filters (`created_by` / `last_updated_by`) —
+        # nullable `text` projection columns, compared as text (no cast).
+        actor_clauses, actor_params = build_actor_clauses(buckets.actor_filters, offset + all_params.size)
+        where_clauses.concat(actor_clauses)
+        all_params.concat(actor_params)
 
         # 3. Add typed comparison filters (numeric eq/ne/gt/gte/lt/lte/
         # between/in, boolean gt/gte/lt/lte/between/in) against
@@ -305,7 +328,7 @@ module Facet
         definition : Doctype::DoctypeDefinition,
         auth_context : RBAC::AuthContext,
       ) : Util::FilterClauses::FilterGrammarError?
-        return nil if field == "search" || SYSTEM_TIMESTAMP_FIELDS.includes?(field)
+        return nil if field == "search" || SYSTEM_COLUMNS.includes?(field)
 
         field_def = definition.fields[field]?
         return nil if field_def.nil?
@@ -320,7 +343,7 @@ module Facet
       # `search`.
       private def self.filterable_fields(definition : Doctype::DoctypeDefinition) : Array(String)
         fields = definition.fields.select { |_, field_def| !field_def.operators.empty? }.keys
-        (fields + SYSTEM_TIMESTAMP_FIELDS.to_a + ["search"]).sort
+        (fields + SYSTEM_COLUMNS.to_a + ["search"]).sort
       end
 
       # Enforces the value-shape contract for one served filter key.
@@ -376,9 +399,8 @@ module Facet
         field : String,
         op_suffix : String,
       ) : Symbol?
-        if SYSTEM_TIMESTAMP_FIELDS.includes?(field)
-          return :array if {"between", "in"}.includes?(op_suffix)
-          return nil
+        if shape = system_column_shape_requirement(field, op_suffix)
+          return shape
         end
         if Util::FilterClauses.range_field_type(definition, field)
           return :array if {"eq", "overlaps", "within"}.includes?(op_suffix)
@@ -394,6 +416,22 @@ module Facet
           return nil
         end
         return :array if {"in", "between"}.includes?(op_suffix)
+        nil
+      end
+
+      # The value-shape contract for a system column (`id` / timestamps /
+      # actor ids), or `nil` when `field` is not a system column. Split out
+      # of `value_shape_requirement` to keep that method inside ameba's
+      # cyclomatic-complexity budget.
+      private def self.system_column_shape_requirement(field : String, op_suffix : String) : Symbol?
+        if SYSTEM_TIMESTAMP_FIELDS.includes?(field)
+          return :array if {"between", "in"}.includes?(op_suffix)
+          return nil
+        end
+        if SYSTEM_ACTOR_FIELDS.includes?(field)
+          return :array if op_suffix == "in"
+          return nil
+        end
         nil
       end
 
@@ -562,6 +600,7 @@ module Facet
         property search_filter : NamedTuple(key: String, value: JSON::Any)? = nil
         property range_filters : Hash(String, JSON::Any) = {} of String => JSON::Any
         property system_filters : Hash(String, JSON::Any) = {} of String => JSON::Any
+        property actor_filters : Hash(String, JSON::Any) = {} of String => JSON::Any
         property typed_filters : Hash(String, JSON::Any) = {} of String => JSON::Any
         property money_filters : Hash(String, JSON::Any) = {} of String => JSON::Any
         property container_filters : Hash(String, JSON::Any) = {} of String => JSON::Any
@@ -611,6 +650,8 @@ module Facet
             buckets.search_filter = {key: key, value: value}
           elsif SYSTEM_TIMESTAMP_FIELDS.includes?(field)
             buckets.system_filters[key] = value
+          elsif SYSTEM_ACTOR_FIELDS.includes?(field)
+            buckets.actor_filters[key] = value
           elsif known_fields.includes?(field)
             route_known_field_filter(key, field, op_suffix, value, definition, buckets)
           end
@@ -690,12 +731,13 @@ module Facet
           return true
         end
         if Util::FilterClauses.reference_field?(definition, field) &&
-           {"eq", "ne"}.includes?(op_suffix)
+           {"eq", "ne", "in"}.includes?(op_suffix)
           # Reference field with a scalar match — the stored form is
           # qualified (`app.App.<id>`) while clients naturally hold the
           # bare row id (meta.id) and address single-document routes with
           # either form (canonical_doc_id). The clause matches both so the
-          # two surfaces agree.
+          # two surfaces agree. `in` is the set form of the same lookup and
+          # rides the same btree.
           reference_filters[key] = value
           return true
         end
@@ -779,6 +821,62 @@ module Facet
         end
 
         {clauses, params}
+      end
+
+      # Builds SQL where-clause fragments for filters targeting the actor
+      # columns (`created_by` / `last_updated_by`). These are nullable `text`
+      # columns on `projections` holding a `mutations.actioner_id`; the LHS is
+      # the column itself and the bound value is compared as text (no cast).
+      #
+      # Supported operators: `eq`, `ne`, `match` (escaped substring, the same
+      # contract as a text field), `in` (a two-hundred-capped value array).
+      # An unsupported operator or a wrong-shaped value degrades to `FALSE`,
+      # so a bad filter never 500s the request.
+      private def self.build_actor_clauses(
+        actor_filters : Hash(String, JSON::Any),
+        base_offset : Int32,
+      ) : {Array(String), Array(::DB::Any)}
+        clauses = [] of String
+        params = [] of ::DB::Any
+
+        actor_filters.each do |key, value|
+          field, op = Util::FilterSet.parse_filter_key(key)
+          n = base_offset + params.size + 1
+          clause, vals = build_actor_clause(field, op, value, n)
+          clauses << clause
+          params.concat(vals)
+        end
+
+        {clauses, params}
+      end
+
+      # Builds a single actor-column WHERE clause fragment.
+      private def self.build_actor_clause(
+        field : String,
+        op : String,
+        value : JSON::Any,
+        n : Int32,
+      ) : {String, Array(::DB::Any)}
+        if op == "in"
+          arr = value.as_a?
+          if arr.nil? || arr.empty? || arr.size > Util::FilterSet::MAX_IN_VALUES
+            return {"FALSE", [] of ::DB::Any}
+          end
+          placeholders = arr.map_with_index { |_, i| "$#{n + i}" }
+          vals = [] of ::DB::Any
+          arr.each { |el| vals << el.raw.to_s }
+          return {"#{field} = ANY(ARRAY[#{placeholders.join(", ")}])", vals}
+        end
+
+        raw = value.raw
+        return {"FALSE", [] of ::DB::Any} unless raw.is_a?(String)
+
+        case op
+        when "eq"    then {field + " = $" + n.to_s, [raw] of ::DB::Any}
+        when "ne"    then {field + " IS DISTINCT FROM $" + n.to_s, [raw] of ::DB::Any}
+        when "match" then {field + " ILIKE '%' || $" + n.to_s + " || '%' ESCAPE '\\'", [Util::LikeEscape.escape(raw)] of ::DB::Any}
+        else              {"FALSE", [] of ::DB::Any}
+        end
       end
 
       # Builds a single system-column WHERE clause fragment.

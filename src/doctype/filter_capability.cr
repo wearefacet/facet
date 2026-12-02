@@ -49,7 +49,7 @@ module Facet
     RANGE_OPERATOR_SET     = Set{"eq", "contains", "overlaps", "within"}
     MONEY_OPERATOR_SET     = Set{"eq", "gt", "gte", "lt", "lte", "between", "currency"}
     CONTAINER_OPERATOR_SET = Set{"eq", "contains", "overlaps"}
-    REFERENCE_OPERATOR_SET = Set{"eq", "ne"}
+    REFERENCE_OPERATOR_SET = Set{"eq", "ne", "in"}
     # A boolean is a two-state field: equality only. The full comparison
     # family is legal PG on booleans (`false < true`) but meaningless as a
     # filter, and a substring match over the stored `true`/`false` text is

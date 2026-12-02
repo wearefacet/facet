@@ -14,7 +14,6 @@
 		label = $bindable(''),
 		pluralLabel = $bindable(''),
 		domain,
-		qualifiedName,
 		schemaVersion = $bindable(),
 		migrations = $bindable(),
 		exportedSymbols = [],
@@ -37,8 +36,6 @@
 		pluralLabel?: string;
 		/** Domain id — shown read-only. */
 		domain: string;
-		/** Qualified name the danger zone's type-to-confirm gate checks. */
-		qualifiedName: string;
 		schemaVersion?: number;
 		/** Schema migration map (source version → Lua function name); the parent
 		 *  owns the working copy and coalesces it to `{}`. */
@@ -280,7 +277,7 @@
 			<DangerZone
 				title={m.configure_danger_zone_title()}
 				warning={m.configure_doctypes_danger_helper({ doctype: name })}
-				confirmTarget={qualifiedName}
+				confirmTarget={name}
 				confirmLabel={m.configure_doctypes_delete_button()}
 				busy={deleting}
 				error={deleteError}

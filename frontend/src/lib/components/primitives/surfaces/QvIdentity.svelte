@@ -27,7 +27,9 @@
 		def,
 		deleted,
 		errorName,
-		error
+		error,
+		createdByLabel = null,
+		lastUpdatedByLabel = null
 	}: {
 		/** Loaded document. Null while the drawer shows the deleted or error state. */
 		doc: DocumentResponse<Record<string, unknown>> | null;
@@ -39,6 +41,10 @@
 		errorName: string | null;
 		/** Error message. Set when the request failed without a tombstone. */
 		error: string | null;
+		/** Resolved label of the creating account. Null hides the line (system). */
+		createdByLabel?: string | null;
+		/** Resolved label of the last-writing account. Null hides the line (system). */
+		lastUpdatedByLabel?: string | null;
 	} = $props();
 
 	// Identity values. The pure helpers in `./documentIdentity.ts`, fed with the props.
@@ -87,6 +93,22 @@
 		<span class="qv-meta-sep">·</span>
 		<time class="qv-meta-updated" datetime={doc.meta.updated_at}>{updatedRelative}</time>
 	</div>
+	{#if createdByLabel || lastUpdatedByLabel}
+		<div class="qv-actors">
+			{#if createdByLabel}
+				<span class="qv-actor">
+					<span class="qv-actor-label">{m.common_created_by()}</span>
+					<span class="qv-actor-name">{createdByLabel}</span>
+				</span>
+			{/if}
+			{#if lastUpdatedByLabel}
+				<span class="qv-actor">
+					<span class="qv-actor-label">{m.common_last_updated_by()}</span>
+					<span class="qv-actor-name">{lastUpdatedByLabel}</span>
+				</span>
+			{/if}
+		</div>
+	{/if}
 {:else if deleted}
 	<div class="qv-identity">
 		<div class="qv-name-block">
@@ -183,5 +205,33 @@
 
 	.qv-meta-sep {
 		opacity: 0.6;
+	}
+
+	/* ── Actor line (created by · last updated by) ───────────────────────── */
+	.qv-actors {
+		margin-top: 6px;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 14px;
+		font-size: 12px;
+		color: var(--text-3);
+	}
+
+	.qv-actor {
+		display: inline-flex;
+		gap: 5px;
+		align-items: baseline;
+		min-width: 0;
+	}
+
+	.qv-actor-label {
+		color: var(--text-3);
+	}
+
+	.qv-actor-name {
+		color: var(--text-2);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 </style>

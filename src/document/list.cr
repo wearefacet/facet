@@ -650,7 +650,7 @@ module Facet
           col = field.starts_with?("-") ? field[1..] : field
 
           case col
-          when "id", "created_at", "updated_at", "deleted_at"
+          when "id", "created_at", "updated_at", "deleted_at", "created_by", "last_updated_by"
             order_clauses << "#{col} #{dir}"
           else
             # Whitelist against doctype fields. `col` is constrained to
@@ -817,7 +817,7 @@ module Facet
         items = [] of Mutation::Client::Projection
         db.query(
           <<-SQL,
-            SELECT domain, doc_type, id, content, version, links, meta, state, display_name, deleted_at, updated_at, created_at
+            SELECT domain, doc_type, id, content, version, links, meta, state, display_name, deleted_at, updated_at, created_at, created_by, last_updated_by
             FROM projections
             WHERE #{where_sql}
             ORDER BY #{order_sql}
@@ -841,6 +841,8 @@ module Facet
               deleted_at: rs.read(Time?),
               updated_at: rs.read(Time),
               created_at: rs.read(Time),
+              created_by: rs.read(String?),
+              last_updated_by: rs.read(String?),
             )
           end
         end

@@ -54,6 +54,9 @@ module Facet
       # `title` is required (max 256 chars).
       # `body` is optional (defaults to empty string).
       # `data` is optional structured context (defaults to empty object).
+      # `app_id` is the `app.App` that produced the notification (its token or
+      #   app-owned API key); `nil` means Facet itself. It is a real column, so
+      #   an app can list its own notifications without a JSONB scan.
       # `actions` is an optional array of `Action` descriptors (defaults
       #   to empty — an informational notification with no inline
       #   buttons).
@@ -78,21 +81,22 @@ module Facet
         body : String = "",
         data : JSON::Any = JSON::Any.new({} of String => JSON::Any),
         actions : Array(Action) = [] of Action,
+        app_id : String? = nil,
       ) : SendResult
         validate!(account_id, kind, title, icon, actions)
 
         id = Util::ScriptHelpers.ulid
         created_at = db.query_one(
           "INSERT INTO notifications
-             (id, account_id, domain, doc_type, doc_id, kind, icon, title, body, data, actions)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             (id, account_id, domain, doc_type, doc_id, kind, icon, title, body, data, actions, app_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            RETURNING created_at",
           id, account_id, domain, doc_type, doc_id, kind, icon, title, body,
-          data.to_json, serialize_actions(actions),
+          data.to_json, serialize_actions(actions), app_id,
         ) { |rs| rs.read(Time) }
 
         enqueue_event(id, account_id, domain, doc_type, doc_id, kind, icon,
-          title, body, data, actions, created_at)
+          title, body, data, actions, created_at, app_id)
 
         SendResult.new(id, created_at)
       end
@@ -151,6 +155,7 @@ module Facet
         data : JSON::Any,
         actions : Array(Action),
         created_at : Time,
+        app_id : String?,
       ) : Nil
         payload = {
           "id"           => JSON::Any.new(doc_id),
@@ -167,6 +172,7 @@ module Facet
             "data"            => data,
             "actions"         => JSON.parse(serialize_actions(actions)),
             "created_at"      => JSON::Any.new(created_at.to_rfc3339),
+            "app_id"          => JSON::Any.new(app_id),
           } of String => JSON::Any),
         }
 

@@ -31,6 +31,10 @@ module Facet
     #   multiply the process footprint without bound.
     # - `sweep_interval_s` — cadence of the expired-lease sweep.
     # - `retention_days` — terminal rows older than this are pruned.
+    # - `auto_backfill_on_grant` — when true, activating a `core.DomainGrant`
+    #   (or a publish that files it active) enqueues one `replication_backfill`
+    #   job per consumer doctype that replicates from the producer. The jobs
+    #   run one at a time (`Replication::BackfillJob.max_concurrent`).
     record JobsConfig,
       poll_interval_s : Float64 = 5.0,
       lease_ttl_s : Int32 = 60,
@@ -39,7 +43,8 @@ module Facet
       max_concurrent : Int32 = 4,
       sweep_interval_s : Float64 = 30.0,
       retention_days : Int32 = 30,
-      enabled : Bool = true
+      enabled : Bool = true,
+      auto_backfill_on_grant : Bool = true
 
     # Parses the background-jobs config from the YAML document. Returns the
     # default config when the `jobs:` section is absent — the section is
@@ -64,6 +69,7 @@ module Facet
         sweep_interval_s: read_float(jobs_raw["sweep_interval_s"]?, 30.0),
         retention_days: read_int(jobs_raw["retention_days"]?, 30),
         enabled: read_bool(jobs_raw["enabled"]?, true),
+        auto_backfill_on_grant: read_bool(jobs_raw["auto_backfill_on_grant"]?, true),
       )
     end
   end

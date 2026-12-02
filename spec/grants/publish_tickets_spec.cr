@@ -60,14 +60,15 @@ private def spec_create_draft(db : DB::Connection) : String
 end
 
 # Adds a replicate edge to the consumer draft and publishes it. Returns the
-# publish result.
-private def spec_publish_consumer(db : DB::Connection, producer : String, producer_doctype : String, target : String) : Facet::Domain::Publish::Result
+# publish result. `acceptance: true` pins the D11 verdict so the filed
+# ticket lands active without a real RBAC principal.
+private def spec_publish_consumer(db : DB::Connection, producer : String, producer_doctype : String, target : String, *, acceptance : Bool? = nil) : Facet::Domain::Publish::Result
   draft = spec_create_draft(db)
   spec_create_doctype(db, draft, "Haul", %({
     "ref": {"type": "reference", "doctype": "#{producer}.#{producer_doctype}", "required": true},
     "ref_name": {"type": "string", "replicate": {"via": "ref", "field": "name"}}
   }))
-  result = Facet::Domain::Publish.call(db, draft, target, actioner_id: "system:test")
+  result = Facet::Domain::Publish.call(db, draft, target, actioner_id: "system:test", publisher_holds_acceptance: acceptance)
   result.should be_a(Facet::Domain::Publish::Result)
   result.as(Facet::Domain::Publish::Result)
 end
@@ -137,7 +138,28 @@ module Facet
         end
       end
 
-      it "files a ticket for a draft-published producer (draft: false)" do
+      it "queues the activation backfill when the publisher holds the acceptance right (D11)" do
+        with_db do |db|
+          producer = "accprod-#{unique_suffix}"
+          target = "accdepot-#{unique_suffix}"
+          result = Facet::Database.with_transaction do |txn|
+            spec_create_direct_domain(txn, producer)
+            spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
+            spec_publish_consumer(txn, producer, "Thing", target, acceptance: true)
+          end
+
+          # The grant landed active, so the consumer's mirror rows are
+          # queued for the backfill in the same publish transaction.
+          result.grant_tickets.first.active.should be_true
+          rows = db.query_all(
+            "SELECT status FROM background_jobs WHERE kind = 'replication_backfill' " \
+            "AND payload->>'domain' = $1 AND payload->>'doc_type' = 'Haul'",
+            target, as: String)
+          rows.should eq(["pending"])
+        end
+      end
+
+      it "queues no activation backfill when the publisher files the grant inactive" do
         with_db do |db|
           producer = "fleetd-#{unique_suffix}"
           target = "depot-#{unique_suffix}"
@@ -153,7 +175,14 @@ module Facet
           tickets.size.should eq(1)
           tickets.first.producer.should eq(producer)
           tickets.first.filed.should be_true
+          tickets.first.active.should be_false
           spec_fetch_grant(db, producer).should_not be_nil
+
+          # Inactive ticket: no backfill queued.
+          db.query_one?(
+            "SELECT 1 FROM background_jobs WHERE kind = 'replication_backfill' " \
+            "AND payload->>'domain' = $1",
+            target, as: Int32).should be_nil
         end
       end
 

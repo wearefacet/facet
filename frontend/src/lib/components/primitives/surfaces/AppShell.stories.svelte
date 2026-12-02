@@ -3,6 +3,8 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
+	import { expect, waitFor } from 'storybook/test';
+	import { page } from '@vitest/browser/context';
 	import AppShell from './AppShell.svelte';
 
 	const { Story } = defineMeta({
@@ -58,6 +60,9 @@
 
 	let activeDomainId = $state('');
 	const activeDoctype = $derived(navModel[0]?.doctypes[0]?.qualified);
+
+	// Counts `onsearch` calls so the trigger story can assert the click fires.
+	let searchClicks = $state(0);
 </script>
 
 <Story name="Default" args={{ collapsed: false, notificationsCount: 3 }}>
@@ -156,6 +161,53 @@
 					<p style="color:var(--text-3);font-size:13px;margin:0">
 						Minimal skeleton — no driver data, static rail mockup.
 					</p>
+				</Panel>
+			</div>
+		</AppShell>
+	{/snippet}
+</Story>
+
+<Story
+	name="AutoCollapsesAtPhoneWidth"
+	play={async () => {
+		await page.viewport(480, 800);
+		// At phone width the expanded rail would eat half the content, so the
+		// shell auto-collapses it to the 60px icon rail.
+		await waitFor(() => expect(window.innerWidth).toBeLessThanOrEqual(640));
+		const aside = page.getByRole('complementary');
+		await waitFor(() => expect(aside.element()).toHaveClass(/rail-collapsed/));
+	}}
+>
+	{#snippet template()}
+		<AppShell crumbs={[{ label: 'Facet', href: '#' }]} collapsed={false}>
+			<div class="ws">
+				<Panel>
+					<p style="color:var(--text-3);font-size:13px;margin:0">Phone-width workspace.</p>
+				</Panel>
+			</div>
+		</AppShell>
+	{/snippet}
+</Story>
+
+<Story
+	name="SearchTriggerOpensPaletteWithRailOpen"
+	play={async () => {
+		// Regression (0.2.5): the trigger went dead whenever the rail was
+		// expanded, so a mouse click opened nothing. The trigger must call
+		// `onsearch` whatever the rail state.
+		await page.getByRole('button', { name: /search/i }).click();
+		await waitFor(() => expect(searchClicks).toBe(1));
+	}}
+>
+	{#snippet template()}
+		<AppShell
+			crumbs={[{ label: 'Facet', href: '#' }]}
+			collapsed={false}
+			onsearch={() => searchClicks++}
+		>
+			<div class="ws">
+				<Panel>
+					<p style="color:var(--text-3);font-size:13px;margin:0">Search trigger probe.</p>
 				</Panel>
 			</div>
 		</AppShell>

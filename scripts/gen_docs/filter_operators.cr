@@ -108,13 +108,16 @@ FAMILIES = [
   Family.new(
     key: "reference",
     name: "Reference fields",
-    blurb: "A reference is a two-state target: equality only.",
+    blurb: "A reference points at one target document; each id matches in its bare or qualified form.",
     types: ["reference"],
   ),
 ]
 
 # System filter targets the compiler serves beside the doctype fields.
 TIMESTAMPS = ["created_at", "updated_at", "deleted_at"]
+
+# Actor system columns — nullable text ids mirrored from the mutation log.
+ACTORS = ["created_by", "last_updated_by"]
 
 # Curated meanings, keyed "family-key:operator" (plus the special targets).
 # Every entry traces to the compiler's clause builders and Util::FilterSet.
@@ -147,6 +150,7 @@ MEANINGS = {
   "range:within"           => "Stored interval lies inside the given `[start, end]` interval.",
   "reference:eq"           => "Reference points at the given document. The bare id and the qualified `{domain}.{Doctype}.{id}` form both match.",
   "reference:ne"           => "Reference does not point at the given document (same two forms).",
+  "reference:in"           => "Reference points at one of the array entries, at most 100. Each entry matches in its bare or its qualified `{domain}.{Doctype}.{id}` form.",
   "id:eq"                  => "Document id equals the given id.",
   "id:ne"                  => "Document id differs from the given id.",
   "id:match"               => "Document id contains the given substring, case-insensitive.",
@@ -163,6 +167,10 @@ MEANINGS = {
   "timestamps:lt"          => "Column is earlier than the given timestamp.",
   "timestamps:lte"         => "Column is earlier than or at the given timestamp.",
   "timestamps:between"     => "Column is inside the inclusive range. The value is a two-element array of timestamps.",
+  "actors:eq"              => "Actor id equals the given id (an account id or a machine principal such as `system`).",
+  "actors:ne"              => "Actor id differs from the given id.",
+  "actors:match"           => "Actor id contains the given term, case-insensitive.",
+  "actors:in"              => "Actor id equals one of the array entries, at most 100.",
   "search:bare"            => "The document search text contains the given term, case- and accent-insensitive.",
 }
 
@@ -239,6 +247,14 @@ end
 unless timestamp_sets.all? { |set| set == timestamp_sets.first }
   fail!("the timestamp columns do not share one operator set")
 end
+actor_sets = ACTORS.map do |column|
+  allowed = Facet::Document::FilterCompiler.allowed_operators(definition, column)
+  fail!("FilterCompiler serves no operators for '#{column}'") if allowed.nil? || allowed.empty?
+  allowed.to_a.sort
+end
+unless actor_sets.all? { |set| set == actor_sets.first }
+  fail!("the actor columns do not share one operator set")
+end
 search_ops = Facet::Document::FilterCompiler.allowed_operators(definition, "search")
 fail!("'search' must serve no operator suffixes") unless search_ops == Set(String).new
 
@@ -276,6 +292,10 @@ timestamp_shapes = {} of String => Hash(String, String)
 TIMESTAMPS.each do |column|
   timestamp_shapes[column] = timestamp_sets.first.to_h { |op| {op, probe_shape(definition, column, op)} }
 end
+actor_shapes = {} of String => Hash(String, String)
+ACTORS.each do |column|
+  actor_shapes[column] = actor_sets.first.to_h { |op| {op, probe_shape(definition, column, op)} }
+end
 
 # ── Meaning cross-check ────────────────────────────────────────────────────────────
 used = [] of String
@@ -312,6 +332,12 @@ timestamp_lines = [] of String
 timestamp_sets.first.each do |op|
   meaning = meaning_for!(used, "timestamps", op)
   timestamp_lines << "| `#{op}` | #{timestamp_shapes[TIMESTAMPS.first][op]} | #{meaning} |"
+end
+
+actor_lines = [] of String
+actor_sets.first.each do |op|
+  meaning = meaning_for!(used, "actors", op)
+  actor_lines << "| `#{op}` | #{actor_shapes[ACTORS.first][op]} | #{meaning} |"
 end
 
 search_row = "| `search` | scalar | #{meaning_for!(used, "search", "bare")} |"
@@ -375,6 +401,16 @@ en_page = String.build do |io|
   io << timestamp_lines.join("\n") << "\n"
   io << "\n"
 
+  io << "## Actor system columns\n"
+  io << "\n"
+  io << "Serves: #{ACTORS.join(", ")}.\n"
+  io << "Each is the `mutations.actioner_id` of the creating and the last-writing mutation (a bare account id, or a machine principal such as `system`). A `NULL` value means system.\n"
+  io << "\n"
+  io << "| Operator | Value shape | Meaning |\n"
+  io << "|---|---|---|\n"
+  io << actor_lines.join("\n") << "\n"
+  io << "\n"
+
   io << "## Search\n"
   io << "\n"
   io << "`search` is a keyword of the grammar, not a field.\n"
@@ -434,6 +470,14 @@ fr_page = String.build do |io|
   io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator", "Operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape", "Value shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning", "Meaning")} |\n"
   io << "|---|---|---|\n"
   io << timestamp_lines.join("\n") << "\n"
+  io << "\n"
+
+  io << "## #{GenDocs::FrOverlay.fetch(ov, "actor_heading", "Actor system columns")}\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "actor_serves", "Serves: #{ACTORS.join(", ")}.") << "\n"
+  io << GenDocs::FrOverlay.fetch(ov, "actor_note", "") << "\n\n"
+  io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator", "Operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape", "Value shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning", "Meaning")} |\n"
+  io << "|---|---|---|\n"
+  io << actor_lines.join("\n") << "\n"
   io << "\n"
 
   io << GenDocs::FrOverlay.fetch(ov, "search_heading", "") << "\n\n"
