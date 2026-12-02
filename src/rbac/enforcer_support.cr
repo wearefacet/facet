@@ -180,11 +180,18 @@ module Facet
       # or a wildcard line. A line on a deeper composition path
       # (`fieldops.WorkOrder.WorkLog`) is NOT a level grant — it does not
       # cover the parent level. `except` carve-outs subtract as usual.
+      #
+      # A bare-domain line (`"on": "hr"`, `path: []`) is the domain-wide
+      # scope: it covers every doctype in the domain, so it grants every
+      # level of a document-child path. `Permission#matches_path?` treats the
+      # empty path as a prefix of everything; the chain gate must agree, or a
+      # domain-wide role would lose all document access.
       private def self.level_match?(perm : Permission, domain : String, level_doctype : String) : Bool
         return false if perm.matches_except?(domain, [level_doctype])
         return true if perm.domain == Permission::WILDCARD_DOMAIN
         return false unless perm.domain == domain
         return true if perm.path == [Permission::WILDCARD_DOCTYPE]
+        return true if perm.path.empty?
         perm.path == [level_doctype]
       end
 

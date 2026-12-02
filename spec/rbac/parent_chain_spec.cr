@@ -105,5 +105,21 @@ module Facet::RBAC
         WriteEnforcer.authorize_update(db, domain, "Line", "l_b", ctx).should be_false
       end
     end
+
+    it "a bare-domain line covers every level of a document path" do
+      with_db do |db|
+        domain = chain_domain(db)
+        # `read on <domain>` (path []) is the domain-wide scope: it grants
+        # every doctype in the domain, so it covers the parent and the child
+        # level alike. A regression here would strip document access from any
+        # domain-wide role.
+        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", domain)]))
+        ReadEnforcer.read_denied?(domain, "Order", ctx).should be_false
+        ReadEnforcer.read_denied?(domain, "Line", ctx).should be_false
+        expect_rbac_authorized(db, domain, "Line", "l_a", ctx)
+        listed = Facet::Document::List.call(db, domain, "Line", auth_context: ctx).as(Facet::Document::List::Result)
+        listed.items.map(&.id).sort!.should eq(["l_a", "l_b"])
+      end
+    end
   end
 end
