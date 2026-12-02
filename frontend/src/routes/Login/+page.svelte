@@ -24,7 +24,9 @@
 		verifyEnroll,
 		getMfaState,
 		mfaSetup,
-		verifyMfa
+		verifyMfa,
+		discardSessionForLogin,
+		mustDiscardSessionAtLogin
 	} from '$lib/auth.svelte';
 	import {
 		clearEnrollContext,
@@ -113,9 +115,20 @@
 
 	// F05-07 — resume an interrupted enroll-at-login once on mount. Effects
 	// never run during SSR, so the sessionStorage access stays client-only.
+	//
+	// The login page never keeps a live session: a browser that still holds a
+	// session cookie (the `/OAuth/authorize` bounce after a previous sign-in)
+	// would otherwise skip the credential + MFA steps and return straight to
+	// the application. An active session — or one about to expire — is ended
+	// here and the credentials form renders; with no session at all the page
+	// resumes an interrupted enroll-at-login.
 	$effect(() => {
 		if (initialized) return;
 		initialized = true;
+		if (mustDiscardSessionAtLogin()) {
+			void discardSessionForLogin(resetFlow);
+			return;
+		}
 		restoreEnrollContext();
 	});
 

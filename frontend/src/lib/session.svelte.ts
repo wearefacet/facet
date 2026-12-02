@@ -79,6 +79,9 @@ export function setExpiresAt(ts: number | null): void {
 	expiresAt = ts;
 }
 
+/** Reads the tracked access-token expiry (Unix seconds). `null` until a
+ * token-emitting response has landed in this tab — a fresh page load starts
+ * with `null` even when a valid cookie session exists. */
 export function getExpiresAt(): number | null {
 	// On the server the value is meaningless; report null so `apiFetch`'s
 	// pre-emptive branch is skipped and 401 recovery takes over when needed.
