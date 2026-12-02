@@ -6,7 +6,7 @@ features: [PLT-06, PLT-07]
 type: reference
 sidebar:
   order: 17
-verified_at: 008dd880
+verified_at: 0d9d1df
 ---
 
 > Généré depuis `src/http/healthcheck.cr`, `src/event/loss.cr`, `src/event/consumer_health.cr` et `src/metrics.cr` par `make gen-docs-health-metrics`. Ne modifiez pas ce fichier à la main.
@@ -52,7 +52,7 @@ Tout ce que renvoie `GET /Healthcheck`. Un chemin `[]` est une entrée du champ 
 
 ## Métriques
 
-Chaque nom de métrique émis par le serveur, avec son type d’exposition. Le même registre rend aussi tout nom non catalogué comme un compteur avec une ligne d’aide générique ; le catalogue ci-dessous est l’ensemble documenté complet.
+Chaque nom de métrique du catalogue du registre, avec son type d’exposition. Le même registre rend aussi tout nom non catalogué comme un compteur avec une ligne d’aide générique ; le catalogue ci-dessous est l’ensemble documenté complet.
 
 | Nom | Type | Signification |
 |---|---|---|
@@ -63,6 +63,10 @@ Chaque nom de métrique émis par le serveur, avec son type d’exposition. Le m
 | `facet_cron_task_runs_total` | counter | Cron task firings that completed without raising, per task id. |
 | `facet_db_checkout_total` | counter | Pooled connection checkouts, by database entry and pool role (rw/ro). |
 | `facet_db_poisoned_discards_total` | counter | Pooled connections discarded at release because a response was still queued on their socket (abandoned result set). |
+| `facet_db_read_route_total` | counter | Read routing decisions, by target (ro/rw) and reason. Emitted only when a read replica is configured. |
+| `facet_db_replica_healthy` | gauge | 1 when the last replica watermark poll is fresh, else 0. |
+| `facet_db_replica_lag_bytes` | gauge | Primary WAL position minus replica replay position, in bytes, at the last sample. |
+| `facet_db_replica_wait_seconds` | histogram | Seconds a read waited for the replica to replay its minimum LSN. |
 | `facet_event_lag_max` | gauge | Maximum consumer-group lag observed by the last Cron::EventLagCheck pass. |
 | `facet_event_loss_messages_dropped_total` | counter | Dispatched messages swallowed by handler errors since process start. |
 | `facet_event_loss_publish_events_dropped_total` | counter | Events dropped by failed publish flushes since process start. |
@@ -77,6 +81,10 @@ Chaque nom de métrique émis par le serveur, avec son type d’exposition. Le m
 | `facet_jobs_failed_total` | counter | Background job attempts written as failed, per kind. |
 | `facet_jobs_succeeded_total` | counter | Background job attempts written as succeeded, per kind. |
 | `facet_messages_processed_total` | counter | Stream messages dispatched to a subscription handler, per consumer group. |
+| `facet_write_inflight` | gauge | Read-write transactions in flight under the write limiter. |
+| `facet_write_mutations_total` | counter | Mutations committed through the write limiter, by request class. |
+| `facet_write_throttle_wait_seconds` | histogram | Seconds a read-write checkout waited on the write limiter, by request class. |
+| `facet_write_throttled_total` | counter | Interactive requests refused with WriteThrottled, by request class. |
 
 ## Voir aussi
 

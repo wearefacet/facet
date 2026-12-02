@@ -77,6 +77,10 @@ await companies.create({
 
 `list` params mirror the backend `ListRequest` grammar: `page`, `items` (1..1000), `filters` with raw `field__op` keys, `sort` (`-` prefix = descending), `aggregate` + `field`, `scope`, `select`, and `includeDeleted`. The SDK clamps paging and refuses unknown operators or `count` with paging locally — with a `UsageError`, before any network call.
 
+## Read-after-write consistency
+
+When the server runs a read replica, the SDK keeps your reads consistent with your writes for you. Every write response and realtime frame carries the commit position (`X-Facet-LSN` header, `headers.lsn` on frames); the SDK remembers the highest one seen and echoes it back as `X-Facet-Min-LSN` on every request. The server then serves that read from the replica only once it has replayed your write — otherwise it falls back to the primary. Callers need do nothing; the helpers (`observeLsn`, `currentMinLsn`, `parseLsn`, `formatLsn`) are exported for custom pipelines.
+
 ## What the token may do
 
 ```ts

@@ -1,12 +1,12 @@
 ---
 title: Configurer Facet
-description: Choisissez la tâche de configuration — le fichier de configuration, les paramètres système, le courriel, le stockage des fichiers, les devises ou les langues.
+description: Choisissez la tâche de configuration — le fichier de configuration, les paramètres système, le courriel, le stockage des fichiers, les devises, les langues ou la réplique de lecture.
 type: overview
 audience: [admin, operator]
 features: []
 sidebar:
   order: 0
-verified_at: eee55a2
+verified_at: 0d9d1df
 ---
 
 Avant l’arrivée de l’équipe, Facet a besoin de ses réglages : où vont les
@@ -39,6 +39,10 @@ courriel, rétention, connexion de l’assistant — sans redémarrage.
   [Langues](/fr/admin/configure/languages/). Le fuseau horaire et la
   langue de l’instance, et comment le choix propre à chaque compte
   l’emporte.
+- **Répartir les lectures sur une seconde base** →
+  [Répartir les lectures sur une réplique](/fr/admin/configure/read-replica/).
+  La sous-entrée `replica:`, les trois clés de réglage et la garantie de
+  cohérence.
 
 ## Toutes les pages de cette section
 
@@ -48,6 +52,7 @@ courriel, rétention, connexion de l’assistant — sans redémarrage.
 4. [Stockage des fichiers](/fr/admin/configure/file-storage/)
 5. [Devises](/fr/admin/configure/currencies/)
 6. [Langues](/fr/admin/configure/languages/)
+7. [Répartir les lectures sur une réplique](/fr/admin/configure/read-replica/)
 
 ## Voir aussi
 

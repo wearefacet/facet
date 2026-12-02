@@ -9,7 +9,7 @@ verified_at: eccc9f8
 
 > Généré depuis `site-docs/inventory.yml` par `make gen-docs-feature-index`. Ne modifiez pas ce fichier à la main.
 
-Cette page relie chaque identifiant de fonctionnalité de l'inventaire (138 fonctionnalités dans 10 domaines) aux pages de documentation qui le couvrent. Le contrôle de couverture du build demande à chaque identifiant d'apparaître sur au moins une page ou de figurer sur la liste d'exclusion de `site-docs/coverage-exclude.yml`. Un tiret signifie qu'aucune page ne cite encore l'identifiant.
+Cette page relie chaque identifiant de fonctionnalité de l'inventaire (159 fonctionnalités dans 10 domaines) aux pages de documentation qui le couvrent. Le contrôle de couverture du build demande à chaque identifiant d'apparaître sur au moins une page ou de figurer sur la liste d'exclusion de `site-docs/coverage-exclude.yml`. Un tiret signifie qu'aucune page ne cite encore l'identifiant.
 
 ## AI — assistants, agent tools, MCP
 
@@ -201,6 +201,7 @@ Cette page relie chaque identifiant de fonctionnalité de l'inventaire (138 fonc
 | PLT-15 | Graceful shutdown | [Mettre à niveau Facet](/fr/admin/keep-running/upgrades/) |
 | PLT-16 | Container images | [Exécuter avec des conteneurs](/fr/admin/install/containers/), [Passer en production](/fr/admin/install/production/), [Prérequis système](/fr/admin/install/requirements/), [Installer l’environnement de dev](/fr/build/dev-environment/), [Lancer Facet](/fr/build/first-hour/run-facet/) |
 | PLT-17 | Account settings store | [Clés de réglage de compte](/fr/reference/account-settings-keys/), [Vos réglages et clés API](/fr/use/account/) |
+| PLT-18 | Read replica routing | [Répartir les lectures sur une réplique](/fr/admin/configure/read-replica/) |
 
 ## RBC — authorization and governance
 

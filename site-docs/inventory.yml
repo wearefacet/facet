@@ -1,10 +1,11 @@
-# Facet feature inventory: 158 features in 10 areas.
+# Facet feature inventory: 159 features in 10 areas.
 # Pinned to facet@8fb69df (master, 2026-11-26). The previous pin c2f1427e is
 # not reachable in this repository (history squashed at the 0.2.0-beta
 # archive); the WP 10 refresh re-derived every row from source at the new pin.
 # Source export: doc/plans/documentation/feature-list.md (decision D9, option A).
 # Consumed by site-docs/scripts/check-coverage.mjs. Do not rename or reuse IDs.
 # Re-derive this file when the platform moves; record the new commit here.
+# PLT-18 added from source at facet@0d9d1df (0.2.6, read-replica routing).
 
 # area: AI (assistants, agent tools, MCP) — 11 features
 - id: AI-01
@@ -409,7 +410,7 @@
   name: Service accounts
   area: IAM
 
-# area: PLT (platform, operations, observability) — 17 features
+# area: PLT (platform, operations, observability) — 18 features
 - id: PLT-01
   name: YAML config
   area: PLT
@@ -460,6 +461,9 @@
   area: PLT
 - id: PLT-17
   name: Account settings store
+  area: PLT
+- id: PLT-18
+  name: Read replica routing
   area: PLT
 
 # area: RBC (authorization and governance) — 12 features
