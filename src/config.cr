@@ -17,6 +17,7 @@ require "./mutation/config"
 require "./dev/config"
 require "./webhook/config"
 require "./jobs/config"
+require "./write_limiter"
 
 module Facet
   # Loads environment configuration from `config.#{APP_ENV}.yml`.
@@ -61,6 +62,7 @@ module Facet
     getter database : DatabaseConfig
     getter logs : LogsConfig
     getter localization : LocalizationConfig
+    getter write_limiter : Facet::WriteLimiter::Config
 
     # Addresses of the reverse proxies that face this server (the optional
     # top-level `trusted_proxies:` list, default empty). The client-IP
@@ -339,6 +341,7 @@ module Facet
                    @database : DatabaseConfig = DatabaseConfig.new,
                    @logs : LogsConfig = LogsConfig.new,
                    @localization : LocalizationConfig = LocalizationConfig.new,
+                   @write_limiter : Facet::WriteLimiter::Config = Facet::WriteLimiter::Config.new,
                    @trusted_proxies : Array(String) = [] of String,)
       if !@domains.included.empty? && !@domains.excluded.empty?
         raise "Domains config error: 'included' and 'excluded' are mutually exclusive. " \
@@ -437,6 +440,7 @@ module Facet
       database_config = load_database(raw)
       logs_config = load_logs(raw)
       localization_config = load_localization(raw)
+      write_limiter_config = load_write_limiter(raw)
       trusted_proxies = load_trusted_proxies(raw)
 
       config = new(
@@ -468,6 +472,7 @@ module Facet
         database: database_config,
         logs: logs_config,
         localization: localization_config,
+        write_limiter: write_limiter_config,
         trusted_proxies: trusted_proxies,
       )
 
@@ -721,6 +726,28 @@ module Facet
 
       cluster = load_cluster(database_raw)
       DatabaseConfig.new(statement_timeout_ms: timeout, cluster: cluster)
+    end
+
+    # Parses the optional `write_limiter:` section. Absent — the default,
+    # all-zero config, which means disabled: behaviour and performance are
+    # identical to no limiter. Each key may be a plain scalar or an `!env`
+    # link to the corresponding `FACET_WRITE_*` variable. Ranges are
+    # validated here so a typo stops the boot.
+    private def self.load_write_limiter(raw : YAML::Any) : Facet::WriteLimiter::Config
+      wl_raw = raw["write_limiter"]?
+      return Facet::WriteLimiter::Config.new if wl_raw.nil? || wl_raw.raw.nil?
+
+      config = Facet::WriteLimiter::Config.new(
+        rate: read_float(wl_raw["rate"]?, 0.0),
+        burst: read_int(wl_raw["burst"]?, 0),
+        bulk_rate: read_float(wl_raw["bulk_rate"]?, 0.0),
+        bulk_burst: read_int(wl_raw["bulk_burst"]?, 0),
+        max_concurrency: read_int(wl_raw["max_concurrency"]?, 0),
+        max_wait_ms: read_int(wl_raw["max_wait_ms"]?, Facet::WriteLimiter::Config::DEFAULT_MAX_WAIT_MS),
+        replicas: read_int(wl_raw["replicas"]?, 1),
+      )
+      config.validate!
+      config
     end
 
     # Parses the optional `database.cluster:` section into the route-table

@@ -170,16 +170,19 @@ With the cache on, every GET stores the response's strong ETag validator. The ne
 
 One base class, so app code branches without reading strings:
 
-| Class           | Raised on                                                                                           | Extra data                             |
-| --------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| `ApiError`      | any failed exchange                                                                                 | `status`, `message`, `details`, `meta` |
-| `AuthError`     | missing credential, or a failed refresh / refused socket credential                                 | re-login hint message                  |
-| `NotFoundError` | `404` — the backend denies with `404`, so it never discloses existence                              | —                                      |
-| `DeletedError`  | `410` tombstone                                                                                     | `displayName`, `deletedAt`             |
-| `NetworkError`  | `fetch` threw; the request never reached the server                                                 | —                                      |
-| `UsageError`    | the SDK refused a call locally — bad params, closed handle. Not an `ApiError`; no exchange happened | —                                      |
+| Class                 | Raised on                                                                                           | Extra data                             |
+| --------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `ApiError`            | any failed exchange                                                                                 | `status`, `message`, `details`, `meta` |
+| `AuthError`           | missing credential, or a failed refresh / refused socket credential                                 | re-login hint message                  |
+| `NotFoundError`       | `404` — the backend denies with `404`, so it never discloses existence                              | —                                      |
+| `DeletedError`        | `410` tombstone                                                                                     | `displayName`, `deletedAt`             |
+| `NetworkError`        | `fetch` threw; the request never reached the server                                                 | —                                      |
+| `WriteThrottledError` | `429` — the write limiter refused the write; nothing was written                                    | `retryAfterSeconds`                    |
+| `UsageError`          | the SDK refused a call locally — bad params, closed handle. Not an `ApiError`; no exchange happened | —                                      |
 
 `details` carries the server's structured validation items (`field`, `message`, `code`, `params`).
+
+A `429` from the write limiter is retried automatically for idempotent calls (`GET`, `DELETE`), up to two times, waiting the `Retry-After` hint. A mutating call (`POST`, `PATCH`) is never retried; it raises `WriteThrottledError` and you may re-issue it after `retryAfterSeconds`.
 
 ## License
 

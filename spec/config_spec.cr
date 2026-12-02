@@ -1309,4 +1309,38 @@ module Facet
       end
     end
   end
+
+  describe "WriteLimiter::Config loading" do
+    it "is disabled when the section is absent" do
+      cfg = Config.from_yaml_node(build_yaml_config(""))
+      cfg.write_limiter.disabled?.should be_true
+    end
+
+    it "parses the write_limiter section" do
+      cfg = Config.from_yaml_node(build_yaml_config(<<-YAML
+        write_limiter:
+          rate: 10
+          burst: 20
+          max_concurrency: 4
+          replicas: 2
+        YAML
+      ))
+      cfg.write_limiter.effective_rate.should eq(5.0)
+      cfg.write_limiter.effective_burst.should eq(20)
+      cfg.write_limiter.max_concurrency.should eq(4)
+      cfg.write_limiter.disabled?.should be_false
+    end
+
+    it "raises on a replica count below one" do
+      expect_raises(Exception, /replicas/) do
+        Config.from_yaml_node(build_yaml_config("write_limiter:\n  rate: 1\n  replicas: 0"))
+      end
+    end
+
+    it "raises on a negative rate" do
+      expect_raises(Exception, /rate/) do
+        Config.from_yaml_node(build_yaml_config("write_limiter:\n  rate: -1"))
+      end
+    end
+  end
 end

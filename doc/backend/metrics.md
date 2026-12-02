@@ -49,6 +49,16 @@ Counters (hooks in existing code):
 | `facet_cron_task_lease_skips_total` | `task` | `Cron::Scheduler#spawn_fire`, per dispatch skipped because another instance holds the tick lease |
 | `facet_fiber_restarts_total` | `fiber` | `Util::FiberSupervisor#supervise`, per supervised restart — covers every long-lived fiber (stream consumers, cache subscribers, fanout, cron/hooks/jobs loops, dev watcher) |
 | `facet_fiber_loop_errors_total` | `fiber` | The long-lived loop rescues: `PatternSubscriber#run`, `Fanout#run` + resubscribe pass + command drain, `Hooks::Scheduler` tick, `Jobs::Worker#tick`, `Dev::DomainWatcher#poll_once` — one increment per rescued loop turn |
+| `facet_write_throttled_total` | `class` | `Database.acquire_write_slot`, per interactive checkout refused with `WriteThrottled` |
+| `facet_write_mutations_total` | `class` | `Database.settle_write_limiter`, per committed transaction (the `mutation_count` of the transaction) |
+
+Histograms (recorded via `Facet::Metrics.histogram_observe`, rendered as `_bucket` / `_sum` / `_count`):
+
+| Metric | Labels | Hook |
+| --- | --- | --- |
+| `facet_write_throttle_wait_seconds` | `class` | `Database.acquire_write_slot`, per sleep a checkout spends waiting on the write limiter |
+
+The write-limiter series are emitted only when the limiter is enabled — a disabled limiter (the default) records nothing. See [`write-limiter.md`](write-limiter.md).
 
 Label value sets:
 
@@ -61,6 +71,7 @@ Label value sets:
 | `status_class` | `1xx` … `5xx` |
 | `task` | Registered cron task ids (`sidecar.reconcile`, `mutations.compaction`, …) |
 | `fiber` | Supervised fiber names — a bounded per-process set (`Event Stream Subscriber (hr)`, `Event Stream Liveness (hr)`, `DoctypeCache Subscriber (<service_id>)`, `Fanout Subscriber (<service_id>)`, `Fanout Command Drain (<service_id>)`, `Cron Scheduler`, `Hooks Scheduler`, `Jobs Worker`, `Dev Domain Watcher`). The service-id suffix is a per-boot ULID (`Facet::Service`): bounded per process, one new label value per subsystem per restart |
+| `class` | Write request class: `interactive`, `bulk`, `system` (`Facet::WriteClass`) |
 
 Gauges and scrape-sourced counters (no hooks — rendered from existing state at each scrape, in `MetricsRoute.collect_gauges`):
 
@@ -72,6 +83,7 @@ Gauges and scrape-sourced counters (no hooks — rendered from existing state at
 | `facet_consumer_consecutive_failures{name}` | gauge | `Event::ConsumerHealth.snapshot` |
 | `facet_consumer_restarts_total{name}` | counter | `Event::ConsumerHealth.snapshot` |
 | `facet_event_lag_max` | gauge | `Cron::EventLagCheck.max_lag` |
+| `facet_write_inflight` | gauge | `Database.acquire_write_slot`, the free permits of the concurrency semaphore after acquisition (set only when a cap is configured) |
 
 ## Cardinality policy
 
@@ -79,7 +91,7 @@ Labels must come from bounded sets — the sets above, declared in the catalog a
 
 ## Deliberately not here
 
-- Histograms (HTTP latency, shard-lock wait) — counters first; histograms need a bucket policy. A follow-up if operators ask for latency SLOs.
+- HTTP latency histograms — the write limiter's wait histogram is the first histogram; a general latency SLO set is a follow-up if operators ask for it.
 - `facet_jobs_pending` (queue depth) — needs a scrape-time DB query; can be added later without breaking the registry.
 - `mutations` growth and artifact-storage gauges — runbook material; scrape-time SQL or cron aggregation.
 - `facet_build_info{version}` — blocked on the version finding (32).

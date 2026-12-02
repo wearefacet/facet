@@ -3,7 +3,14 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { staticKey, type TokenProvider } from '../src/auth/provider.js';
-import { ApiError, AuthError, DeletedError, NetworkError, NotFoundError } from '../src/errors.js';
+import {
+	ApiError,
+	AuthError,
+	DeletedError,
+	NetworkError,
+	NotFoundError,
+	WriteThrottledError
+} from '../src/errors.js';
 import { requestJson } from '../src/http.js';
 
 const BASE = 'https://facet.example.com';
@@ -28,6 +35,20 @@ function textResponse(status: number, text: string, statusText = ''): Response {
 
 function asFetch(mock: ReturnType<typeof vi.fn>): typeof fetch {
 	return mock as unknown as typeof fetch;
+}
+
+function jsonResponseWithHeaders(
+	status: number,
+	body: unknown,
+	headers: Record<string, string>
+): Response {
+	return {
+		ok: status >= 200 && status < 300,
+		status,
+		statusText: '',
+		headers: { get: (name: string) => headers[name.toLowerCase()] ?? null },
+		text: async () => JSON.stringify(body)
+	} as unknown as Response;
 }
 
 function headersOf(mock: ReturnType<typeof vi.fn>): Record<string, string> {
@@ -274,5 +295,92 @@ describe('requestJson — 401 refresh', () => {
 			requestJson(BASE, '/Api/crm/Company', { auth, fetchImpl: asFetch(fetchImpl) })
 		).rejects.toBeInstanceOf(AuthError);
 		expect(fetchImpl).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('requestJson — write-throttle retry', () => {
+	it('retries an idempotent GET after a 429 and waits Retry-After', async () => {
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(
+				jsonResponseWithHeaders(
+					429,
+					{ error: 'write_throttled', retry_after: 2 },
+					{
+						'retry-after': '2'
+					}
+				)
+			)
+			.mockResolvedValueOnce(jsonResponse(200, { ok: true }));
+		const slept: number[] = [];
+
+		const res = await requestJson(BASE, '/Api/crm/Company', {
+			method: 'GET',
+			fetchImpl: asFetch(fetchImpl),
+			sleepImpl: async (ms) => {
+				slept.push(ms);
+			}
+		});
+
+		expect(res).toEqual({ ok: true });
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
+		expect(slept).toEqual([2000]);
+	});
+
+	it('does not retry a mutating POST and raises WriteThrottledError', async () => {
+		const fetchImpl = vi.fn().mockResolvedValue(
+			jsonResponseWithHeaders(
+				429,
+				{ error: 'write_throttled', retry_after: 3 },
+				{
+					'retry-after': '3'
+				}
+			)
+		);
+		const error = await requestJson(BASE, '/Api/crm/Company', {
+			method: 'POST',
+			json: { name: 'Acme' },
+			fetchImpl: asFetch(fetchImpl),
+			sleepImpl: async () => {}
+		}).catch((caught: unknown) => caught);
+
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		expect(error).toBeInstanceOf(WriteThrottledError);
+		expect((error as WriteThrottledError).retryAfterSeconds).toBe(3);
+	});
+
+	it('honours the body retry_after when the header is absent', async () => {
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(jsonResponse(429, { error: 'write_throttled', retry_after: 5 }))
+			.mockResolvedValueOnce(jsonResponse(200, { ok: true }));
+		const slept: number[] = [];
+
+		await requestJson(BASE, '/Api/crm/Company/1', {
+			method: 'DELETE',
+			fetchImpl: asFetch(fetchImpl),
+			sleepImpl: async (ms) => {
+				slept.push(ms);
+			}
+		});
+
+		expect(slept).toEqual([5000]);
+	});
+
+	it('gives up after writeRetries and surfaces the last 429', async () => {
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValue(
+				jsonResponseWithHeaders(429, { error: 'write_throttled' }, { 'retry-after': '1' })
+			);
+
+		const error = await requestJson(BASE, '/Api/crm/Company', {
+			fetchImpl: asFetch(fetchImpl),
+			writeRetries: 1,
+			sleepImpl: async () => {}
+		}).catch((caught: unknown) => caught);
+
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
+		expect(error).toBeInstanceOf(WriteThrottledError);
 	});
 });

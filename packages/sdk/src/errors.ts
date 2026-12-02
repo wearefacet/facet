@@ -80,6 +80,23 @@ export class NetworkError extends ApiError {
 }
 
 /**
+ * Raised for a `429` write-throttled answer the SDK did not retry, or retried
+ * and still received. The write limiter refused an interactive request; the
+ * request wrote nothing, so it may be re-issued unchanged once the wait
+ * elapses. `retryAfterSeconds` is the server's `Retry-After` hint.
+ */
+export class WriteThrottledError extends ApiError {
+	/** Seconds the server asked the caller to wait before retrying. */
+	readonly retryAfterSeconds: number;
+
+	constructor(message: string, retryAfterSeconds: number, meta: Record<string, unknown> = {}) {
+		super(message, 429, [], meta);
+		this.name = 'WriteThrottledError';
+		this.retryAfterSeconds = retryAfterSeconds;
+	}
+}
+
+/**
  * Raised when the SDK refuses a call before any network request. The caller
  * passed parameters the API cannot serve, such as an unknown filter operator.
  * This is not an `ApiError`; no exchange with the server happened.

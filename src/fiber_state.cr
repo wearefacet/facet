@@ -57,4 +57,24 @@ class Fiber
 
   # Event publish queue (set by Event::Publisher).
   property event_publish_queue : Array(Facet::Event::Publisher::PendingEvent)?
+
+  # ── Write limiter context ─────────────────────────────────────────────
+
+  # The class of writes this fiber performs. Defaults to `Interactive`; a
+  # bulk surface (import, batch endpoint, assistant batch, background job)
+  # or a system task (migration, compaction, retention, admin repair) sets
+  # it before opening its transaction. Read by `Database.with_pinned` when
+  # a read-write connection is checked out.
+  property write_class : Facet::WriteClass = Facet::WriteClass::Interactive
+
+  # Mutations inserted on the current read-write transaction since the
+  # outermost BEGIN. Incremented by `Mutation::Client.insert_mutation`;
+  # read and reset by the checkout wrapper; settled at commit.
+  property mutation_count : Int32 = 0
+
+  # True when this fiber holds a read-write connection (checked out by an
+  # outer frame). Re-entrant checkouts reuse it without paying another fee.
+  def current_rw? : Bool
+    !@db_rw.nil?
+  end
 end

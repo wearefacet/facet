@@ -316,6 +316,13 @@ module Facet
         statement_timeout_ms: Facet::Config.instance.database.statement_timeout_ms,
       )
 
+      # Install the per-instance write limiter and log its effective config
+      # once. A disabled config (the default) installs nothing — behaviour
+      # and performance match a limiter-free build.
+      write_limiter_config = Facet::Config.instance.write_limiter
+      Facet::WriteLimiter.configure(write_limiter_config)
+      Log.info { write_limiter_config.describe }
+
       # Initialize the event manager from config — Redis is required.
       # One instance id per boot (`Facet::Service`): every manager and
       # subscriber derives its service id from it, so two instances of one

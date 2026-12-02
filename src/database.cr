@@ -8,6 +8,7 @@ require "./database/cluster_config"
 require "./database/wire_guard"
 require "./metrics"
 require "./error"
+require "./write_limiter"
 require "./event/publisher"
 
 module Facet
@@ -478,11 +479,21 @@ module Facet
                entry.primary
              end
 
+      # The write limiter applies only to a fresh read-write checkout. RO
+      # checkouts, and any checkout that reuses a pin (handled above), pay
+      # no fee and take no semaphore slot. All waiting happens here, before
+      # a connection is checked out — no sleep or wait ever holds a
+      # connection, a semaphore slot or an open transaction.
+      semaphore = mode.read_write? ? acquire_write_slot(fiber) : nil
+
       Metrics.inc("facet_db_checkout_total", {"database" => slot.database, "role" => slot.role})
       conn = slot.pool.checkout
       conn.auto_release = false
       pin = Pin.new(conn, slot.database, slot.role)
       set_pin(fiber, mode, pin)
+      # A fresh read-write transaction starts its mutation count at zero; the
+      # settle at COMMIT charges what the transaction actually wrote.
+      fiber.mutation_count = 0 if mode.read_write?
       # A block that raises may have abandoned a result set mid-read (a
       # statement cancelled by `statement_timeout`, an exception inside a
       # `db.query` block). Such a connection still has frames pending on the
@@ -513,7 +524,49 @@ module Facet
         else
           conn.release
         end
+        semaphore.try(&.signal)
       end
+    end
+
+    # Acquires the write limiter slot for a fresh read-write checkout and
+    # returns the semaphore to release on exit (or `nil` when nothing was
+    # taken). System class and the disabled limiter bypass everything.
+    #
+    # The order: entry fee (GCRA) first, then the concurrency semaphore. An
+    # interactive request that cannot reserve within `max_wait` raises
+    # `WriteThrottled`; a bulk request sleeps without an upper bound. No
+    # wait ever holds a connection.
+    private def self.acquire_write_slot(fiber : Fiber) : CountingSemaphore?
+      write_class = fiber.write_class
+      bucket = Facet::WriteLimiter.bucket_for(write_class)
+      semaphore = Facet::WriteLimiter.concurrency
+      return nil if bucket.nil? && semaphore.nil?
+
+      if bucket
+        max_wait = Facet::WriteLimiter.config.try(&.max_wait_s) || 0.0
+        deadline = write_class.interactive? ? max_wait : nil
+        waited = 0.0
+        loop do
+          wait = bucket.reserve(1.0)
+          break if wait <= 0.0
+          if deadline && waited + wait > deadline
+            Metrics.inc("facet_write_throttled_total", {"class" => write_class.label})
+            raise Facet::WriteThrottled.new(wait)
+          end
+          # The hard rule: never sleep while holding a connection. A fresh
+          # checkout has not checked one out yet, so this must be false.
+          raise "write limiter: refusing to sleep while a connection is held" if fiber.current_rw?
+          Metrics.histogram_observe("facet_write_throttle_wait_seconds", wait, {"class" => write_class.label})
+          sleep wait.seconds
+          waited += wait
+        end
+      end
+
+      if semaphore
+        semaphore.wait
+        Metrics.set("facet_write_inflight", semaphore.available)
+      end
+      semaphore
     end
 
     private def self.set_pin(fiber : Fiber, mode : Mode, pin : Pin) : Nil
@@ -573,7 +626,10 @@ module Facet
       set_txn_depth(db, depth + 1)
     end
 
-    # Leaves a transaction: either COMMIT or RELEASE SAVEPOINT.
+    # Leaves a transaction: either COMMIT or RELEASE SAVEPOINT. After the
+    # outermost COMMIT, settles the write limiter with the mutations this
+    # transaction wrote (`mutation_count - 1` extra tokens; the entry fee
+    # covered the first). Savepoint frames never settle.
     private def self.leave_transaction(db : DB::Connection) : Nil
       depth = txn_depth(db)
       if depth <= 0
@@ -582,8 +638,25 @@ module Facet
       set_txn_depth(db, depth - 1)
       if depth == 1
         db.exec("COMMIT")
+        settle_write_limiter
       else
         db.exec("RELEASE SAVEPOINT facet_txn_#{depth - 1}")
+      end
+    end
+
+    # Charges the write limiter for a committed transaction: the entry fee
+    # already covered one mutation, so the rest are charged now, without
+    # blocking. A rolled-back transaction charges nothing extra (see
+    # `rollback_transaction`). No-op when the limiter is disabled.
+    private def self.settle_write_limiter : Nil
+      return unless Facet::WriteLimiter.enabled?
+      fiber = Fiber.current
+      written = fiber.mutation_count
+      return if written <= 1
+      write_class = fiber.write_class
+      Metrics.inc("facet_write_mutations_total", {"class" => write_class.label}, by: written)
+      if bucket = Facet::WriteLimiter.bucket_for(write_class)
+        bucket.charge((written - 1).to_f)
       end
     end
 

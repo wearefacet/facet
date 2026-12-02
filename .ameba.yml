@@ -104,6 +104,12 @@ Metrics/CyclomaticComplexity:
   MaxComplexity: 12
   Enabled: true
   Severity: Warning
+  # `JsonErrorHandler#call` is a rescue chain: one `rescue` clause per
+  # classified failure (write throttle, custom, route-not-found, method,
+  # query, PG conflict/unique/dependency, catch-all). It is a dispatch
+  # table, not nested logic; each clause delegates to a `write_*` method.
+  Excluded:
+    - src/http/json_error_handler.cr
 
 # `Shrine.settings.storages.any?` (uploader) and the inner `msgs.any?`
 # (stream) check element truthiness on purpose; `present?` would change

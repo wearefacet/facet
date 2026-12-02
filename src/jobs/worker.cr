@@ -392,6 +392,9 @@ class Facet::Jobs::Worker
     job, handler = claim
     # The claim pass took one slot; the fiber gives it back on exit.
     spawn do
+      # Background job work is bulk: it pays the write limiter entry fee and
+      # paces itself by sleeping rather than failing.
+      Fiber.current.write_class = Facet::WriteClass::Bulk
       begin
         process(job, handler)
       ensure

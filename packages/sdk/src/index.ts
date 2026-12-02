@@ -7,7 +7,8 @@ export {
 	DeletedError,
 	NetworkError,
 	NotFoundError,
-	UsageError
+	UsageError,
+	WriteThrottledError
 } from './errors.js';
 export type { ValidationError } from './errors.js';
 export { staticKey } from './auth/provider.js';
