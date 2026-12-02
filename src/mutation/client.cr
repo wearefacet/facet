@@ -421,6 +421,10 @@ module Facet
         if Facet::WriteLimiter.enabled?
           Fiber.current.mutation_count += 1
         end
+        # Count this mutation for the commit-LSN capture — independent of the
+        # write limiter, since a read replica needs the position of every
+        # committing transaction that wrote.
+        Fiber.current.lsn_mutation_count += 1
         # Stage the snapshot interval the `periodic_snapshot` trigger reads.
         # The YAML config is the single source of truth; a writer that does
         # not stage the GUC (raw SQL, the seed) falls back to the

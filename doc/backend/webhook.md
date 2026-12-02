@@ -355,6 +355,9 @@ every outcome to a `Result`.
 | `X-Facet-Webhook-Id`   | payload `webhook_id`               |
 | `X-Facet-Mutation-Id`  | payload `mutation_id` (if present) |
 | `X-Facet-Origin`       | `webhooks:{webhook_id}`            |
+| `X-Facet-LSN`          | the source commit WAL position, when the event carried one (see below) |
+
+`X-Facet-LSN` carries the source mutation's commit WAL position, copied from the event header (`lsn`) at enqueue time. It is header-only — it is not a `signed_body` field, so the signature and wire body are unchanged. A receiver that reads back the source document (the body's `content` is only the `{id}` frame, so the receiver fetches the record) should echo this value as `X-Facet-Min-LSN` on that read: the read then waits for, or bypasses, a lagging read replica and never sees stale data. See [`read-replica.md`](read-replica.md).
 
 Outcome mapping: HTTP 2xx → `Succeeded`; any other status and every
 transport error → `Failed` (with `http_status` or `error`). `execute`

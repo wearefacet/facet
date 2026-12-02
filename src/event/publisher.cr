@@ -189,6 +189,12 @@ module Facet
           if pe.reentrant
             headers["reentrant"] = ::JSON::Any.new(true)
           end
+          # Carry the commit WAL position so a consumer can read on a replica
+          # only once it has replayed this commit. Absent when the read
+          # replica is not configured or the transaction wrote nothing.
+          if lsn = Fiber.current.commit_lsn
+            headers["lsn"] = ::JSON::Any.new(lsn.to_s)
+          end
 
           mgr.publish_resource_event(
             domain: pe.domain,

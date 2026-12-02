@@ -77,7 +77,10 @@ module Facet
 
         # 5. Run each hook in declaration order. Hooks write (they run the
         # doctype scripts, which may mutate documents), so the handler pins
-        # the rw pool explicitly.
+        # the rw pool explicitly — and requires the primary: a stale read
+        # here does not merely show old data, it writes the stale value into
+        # a document.
+        Fiber.current.require_primary!
         Facet::Database.with_db(:read_write) do |db|
           matching.each do |hook|
             run_one(db, hook, msg, source_doctype.as(String), source_id.as(String), event_name.as(String))

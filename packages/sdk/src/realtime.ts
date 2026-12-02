@@ -3,6 +3,7 @@
 
 import { ApiError, AuthError, NetworkError, UsageError } from './errors.js';
 import type { TokenProvider } from './auth/provider.js';
+import { observeLsn } from './lsn.js';
 
 /** One change frame from the real-time bridge. A hint, never document state. */
 export interface WsFrame {
@@ -18,6 +19,8 @@ export interface WsFrame {
 		actioner_id?: string;
 		domain?: string;
 		doc_type?: string;
+		/** Commit WAL position — echoed back as `X-Facet-Min-LSN` on the next read. */
+		lsn?: string;
 	};
 }
 
@@ -507,6 +510,9 @@ class RealtimeHandleImpl implements RealtimeHandle {
 					? (record['headers'] as WsFrame['headers'])
 					: {}
 		};
+		// A frame reports a commit: remember its position so a refetch waits
+		// for (or bypasses) a replica that has not replayed it yet.
+		observeLsn(frame.headers.lsn);
 		for (const entry of [...this.paths.values()]) {
 			if (!this.entryReceives(entry, frame.channel)) {
 				continue;

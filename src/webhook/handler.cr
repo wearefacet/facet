@@ -159,6 +159,9 @@ module Facet
           url: result.url,
           secret: result.secret,
           headers: result.headers,
+          # The source commit WAL position, so the receiver can demand a
+          # caught-up replica on its callback read (see `read-replica.md`).
+          lsn: header_string(msg, "lsn"),
         )
 
         mgr = Jobs::Manager.instance

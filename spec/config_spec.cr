@@ -465,6 +465,38 @@ module Facet
         end
       end
 
+      describe "replica tuning" do
+        it "defaults the replica knobs" do
+          cfg = Config.from_yaml_node(build_database_config_yaml)
+          cfg.database.replica_poll_interval_ms.should eq(5)
+          cfg.database.replica_max_wait_ms.should eq(100)
+          cfg.database.replica_stale_after_ms.should eq(2000)
+        end
+
+        it "loads the replica knobs from the database section" do
+          cfg = Config.from_yaml_node(build_database_config_yaml(<<-YAML
+            database:
+              replica_poll_interval_ms: 10
+              replica_max_wait_ms: 250
+              replica_stale_after_ms: 5000
+            YAML
+          ))
+          cfg.database.replica_poll_interval_ms.should eq(10)
+          cfg.database.replica_max_wait_ms.should eq(250)
+          cfg.database.replica_stale_after_ms.should eq(5000)
+        end
+
+        it "rejects a non-positive replica knob" do
+          expect_raises(ArgumentError, /replica_max_wait_ms/) do
+            Config.from_yaml_node(build_database_config_yaml(<<-YAML
+              database:
+                replica_max_wait_ms: 0
+              YAML
+            ))
+          end
+        end
+      end
+
       describe "cluster" do
         it "defaults to nil (back-compat single pool) when the section is absent" do
           cfg = Config.from_yaml_node(build_database_config_yaml(<<-YAML

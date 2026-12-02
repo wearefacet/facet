@@ -40,6 +40,7 @@ private def build_payload(
   secret : String = SECRET,
   headers : JSON::Any? = nil,
   mutation_id : String? = "01JMUTATION0000000000000000",
+  lsn : String? = nil,
 ) : Facet::Webhook::Payload
   Facet::Webhook::Payload.new(
     webhook_id: "core.Webhook.wh-1",
@@ -56,6 +57,7 @@ private def build_payload(
     url: url,
     secret: secret,
     headers: headers,
+    lsn: lsn,
   )
 end
 
@@ -171,6 +173,24 @@ describe Facet::Webhook::Dispatcher do
       dispatcher = RecordingDispatcher.new
       dispatcher.execute(stub_job(build_payload(mutation_id: nil)))
       dispatcher.sent.first.headers["X-Facet-Mutation-Id"]?.should be_nil
+    end
+
+    it "emits X-Facet-LSN when the payload carries a commit position" do
+      dispatcher = RecordingDispatcher.new
+      dispatcher.next_response = HTTP::Client::Response.new(200)
+
+      dispatcher.execute(stub_job(build_payload(lsn: "16/B374D848")))
+
+      sent = dispatcher.sent.first
+      sent.headers["X-Facet-LSN"].should eq("16/B374D848")
+      # The LSN is header-only: the signed body and its signature are unchanged.
+      JSON.parse(sent.body).as_h.has_key?("lsn").should be_false
+    end
+
+    it "omits X-Facet-LSN when the payload carries none" do
+      dispatcher = RecordingDispatcher.new
+      dispatcher.execute(stub_job(build_payload))
+      dispatcher.sent.first.headers["X-Facet-LSN"]?.should be_nil
     end
 
     it "lets custom headers override Content-Type and User-Agent" do

@@ -87,9 +87,23 @@ module Facet
     # table grammar (see `Facet::Database::ClusterConfig`). `nil` — the
     # section absent — is the back-compat shape: one pool from DATABASE_URL,
     # no separate read-only pool, no read-only enforcement.
+    #
+    # The `replica_*` knobs tune the read-replica routing (see
+    # `Facet::Database::ReplicaWatermark` and `doc/backend/read-replica.md`).
+    # They apply only to entries whose `replica:` URL differs from the entry
+    # URL — a same-URL `replica:` (the test tripwire) stays inert.
+    # `replica_poll_interval_ms` — how often the watermark fiber polls the
+    # replica for its replay position. `replica_max_wait_ms` — the longest a
+    # read waits for the replica to catch up before falling back to the
+    # primary. `replica_stale_after_ms` — how long without a successful poll
+    # before the replica counts as unhealthy and every read goes to the
+    # primary.
     record DatabaseConfig,
       statement_timeout_ms : Int32? = nil,
-      cluster : Database::ClusterConfig? = nil
+      cluster : Database::ClusterConfig? = nil,
+      replica_poll_interval_ms : Int32 = 5,
+      replica_max_wait_ms : Int32 = 100,
+      replica_stale_after_ms : Int32 = 2000
 
     # ── Logging Config ─────────────────────────────────────────────────
 
@@ -725,7 +739,25 @@ module Facet
       end
 
       cluster = load_cluster(database_raw)
-      DatabaseConfig.new(statement_timeout_ms: timeout, cluster: cluster)
+
+      poll = read_int(database_raw["replica_poll_interval_ms"]?, 5)
+      max_wait = read_int(database_raw["replica_max_wait_ms"]?, 100)
+      stale_after = read_int(database_raw["replica_stale_after_ms"]?, 2000)
+      {"replica_poll_interval_ms" => poll, "replica_max_wait_ms" => max_wait,
+       "replica_stale_after_ms" => stale_after}.each do |key, value|
+        next if value.positive?
+        raise ArgumentError.new(
+          "database.#{key} must be a positive number of milliseconds (got #{value})"
+        )
+      end
+
+      DatabaseConfig.new(
+        statement_timeout_ms: timeout,
+        cluster: cluster,
+        replica_poll_interval_ms: poll,
+        replica_max_wait_ms: max_wait,
+        replica_stale_after_ms: stale_after,
+      )
     end
 
     # Parses the optional `write_limiter:` section. Absent — the default,

@@ -312,7 +312,7 @@ module Facet
       # no timeout and a single pool so long-running migration DDL and
       # reproject workers cannot be cancelled.
       Facet::Database.init(
-        Facet::Config.instance.database.cluster,
+        Facet::Config.instance.database,
         statement_timeout_ms: Facet::Config.instance.database.statement_timeout_ms,
       )
 

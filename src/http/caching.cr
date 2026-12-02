@@ -51,6 +51,17 @@ module Facet
         env.response.headers["ETag"] = "\"#{tag}\""
       end
 
+      # Sets the `X-Facet-LSN` response header from the fiber's commit WAL
+      # position, when one was captured (a write on an entry with a read
+      # replica). No header otherwise. The client echoes it back as
+      # `X-Facet-Min-LSN` on later reads so they never observe a replica
+      # that has not replayed this write.
+      def write_commit_lsn_header(env) : Nil
+        if lsn = Fiber.current.commit_lsn
+          env.response.headers["X-Facet-LSN"] = lsn.to_s
+        end
+      end
+
       # Returns true when the request's `If-None-Match` header matches `tag`.
       # Handles `*`, quoted validators, and the weak `W/"..."` prefix
       # (weak ETags are treated as equivalent to strong for the purposes of

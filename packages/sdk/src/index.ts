@@ -26,6 +26,7 @@ export { cacheKey, memoryCache } from './cache.js';
 export type { CacheEntry, CacheStore } from './cache.js';
 export { requestJson } from './http.js';
 export type { HttpMethod, RequestOptions } from './http.js';
+export { currentMinLsn, formatLsn, observeLsn, parseLsn } from './lsn.js';
 export { serializeListParams } from './query.js';
 export type { AggregateMode, ListParams } from './query.js';
 export { createFacetClient } from './client.js';

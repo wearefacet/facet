@@ -4,8 +4,10 @@
 require "pg"
 require "opentelemetry"
 require "./fiber_state"
+require "./lsn"
 require "./database/cluster_config"
 require "./database/wire_guard"
+require "./database/replica_watermark"
 require "./metrics"
 require "./error"
 require "./write_limiter"
@@ -106,12 +108,15 @@ module Facet
     # resources it holds. `read_only` is the ro pool (the `replica:` pool
     # when defined, else an enforced pool at the primary URL); `nil` only
     # in the back-compat single-pool shape, where ro requests share the
-    # primary pool.
+    # primary pool. `watermark` is set only when the `replica:` URL differs
+    # from the entry URL — a true replica. A same-URL `replica:` (the test
+    # tripwire) keeps `watermark` nil, so routing and LSN capture stay inert.
     private record Entry,
       name : String,
       primary : PoolSlot,
       read_only : PoolSlot?,
-      resources : Array(String)
+      resources : Array(String),
+      watermark : ReplicaWatermark? = nil
 
     @@entries : Array(Entry) = [] of Entry
     @@pool_slots : Array(PoolSlot) = [] of PoolSlot
@@ -129,6 +134,25 @@ module Facet
     # Statement timeout (ms) installed by the last `init` call. `nil` means
     # no timeout was requested — the PG default stays in force.
     @@statement_timeout_ms : Int32? = nil
+
+    # Read-replica tuning, installed by the last `init` call. Defaults match
+    # the documented defaults (see `Facet::Config::DatabaseConfig`); the
+    # server boot passes the config values.
+    @@replica_poll_interval : Time::Span = 5.milliseconds
+    @@replica_max_wait : Time::Span = 100.milliseconds
+    @@replica_stale_after : Time::Span = 2.seconds
+
+    # Sets the read-replica tuning spans. Called by `init` from the config
+    # before the pools open.
+    def self.configure_replica(
+      poll_interval : Time::Span,
+      max_wait : Time::Span,
+      stale_after : Time::Span,
+    ) : Nil
+      @@replica_poll_interval = poll_interval
+      @@replica_max_wait = max_wait
+      @@replica_stale_after = stale_after
+    end
 
     # Returns the statement timeout (ms) carried by the pools, or `nil`
     # when `init` ran without one.
@@ -158,6 +182,18 @@ module Facet
       else
         init(url_from_env, statement_timeout_ms)
       end
+    end
+
+    # Opens the pools from a parsed `DatabaseConfig` — the server-boot
+    # entry point. Applies the read-replica tuning spans before opening the
+    # pools so each entry's watermark is built with the configured cadence.
+    def self.init(config : Facet::Config::DatabaseConfig, statement_timeout_ms : Int32? = nil) : Nil
+      configure_replica(
+        config.replica_poll_interval_ms.milliseconds,
+        config.replica_max_wait_ms.milliseconds,
+        config.replica_stale_after_ms.milliseconds,
+      )
+      init(config.cluster, statement_timeout_ms.nil? ? config.statement_timeout_ms : statement_timeout_ms)
     end
 
     # Opens the back-compat single pool at *url* (no separate ro pool, no
@@ -199,7 +235,8 @@ module Facet
         slots << primary
 
         ro_hooks = hooks + [enforcement]
-        ro_slot = if replica = db.replica
+        replica = db.replica
+        ro_slot = if replica
                     PoolSlot.new(
                       open_pool(replica.url, replica.initial_pool_size, replica.max_pool_size, replica.checkout_timeout_s),
                       db.name, "ro", ro_hooks,
@@ -212,12 +249,24 @@ module Facet
                   end
         slots << ro_slot
 
-        entries << Entry.new(db.name, primary, ro_slot, db.resources)
+        # A true replica (its URL differs from the entry's) gets a watermark:
+        # a dedicated single-connection pool polled by one fiber. A same-URL
+        # `replica:` is the read-only tripwire, not a replica to lag behind.
+        watermark = if replica && replica.url != db.url
+                      ReplicaWatermark.new(
+                        open_pool(replica.url, 1, 1, nil),
+                        @@replica_poll_interval,
+                        @@replica_stale_after,
+                      )
+                    end
+
+        entries << Entry.new(db.name, primary, ro_slot, db.resources, watermark)
       end
 
       @@pool_slots = slots
       @@entries = entries
       sync_connection_hooks
+      @@entries.each(&.watermark.try(&.start))
     end
 
     # Hooks shared by every pool: the UTC pin first, then the statement
@@ -279,11 +328,15 @@ module Facet
       end
     end
 
-    # Closes every pool. Safe to call when not initialized.
+    # Closes every pool. Safe to call when not initialized. Stops the
+    # replica watermark fibers and their dedicated pools first, so no poll
+    # outlives the pools it reads from.
     def self.close : Nil
+      entries = @@entries
       slots = @@pool_slots
       @@pool_slots = [] of PoolSlot
       @@entries = [] of Entry
+      entries.each(&.watermark.try(&.stop))
       slots.each(&.pool.close)
     end
 
@@ -459,6 +512,20 @@ module Facet
       end
     end
 
+    # Chooses the pool for a fresh checkout. A read on an entry with a live
+    # replica is routed by `route_read` (the min-LSN / watermark rules); every
+    # other case keeps the historical selection.
+    private def self.select_slot(fiber : Fiber, mode : Mode, entry : Entry) : PoolSlot
+      return entry.primary unless mode.read_only?
+      ro = entry.read_only
+      return entry.primary unless ro
+      return ro unless entry.watermark
+
+      target, reason = route_read(fiber, entry)
+      record_read_route(target, reason)
+      target == :ro ? ro : entry.primary
+    end
+
     # Core pin logic. Resolves the route, reuses a satisfying pin, or
     # checks out a new one; yields the connection and its pin (the pin
     # labels the `db.transaction` span); releases on exit only what this
@@ -473,27 +540,44 @@ module Facet
       end
 
       entry = resolve(resource)
-      slot = if mode.read_only? && (ro = entry.read_only)
-               ro
-             else
-               entry.primary
-             end
+      slot = select_slot(fiber, mode, entry)
 
       # The write limiter applies only to a fresh read-write checkout. RO
       # checkouts, and any checkout that reuses a pin (handled above), pay
       # no fee and take no semaphore slot. All waiting happens here, before
       # a connection is checked out — no sleep or wait ever holds a
       # connection, a semaphore slot or an open transaction.
-      semaphore = mode.read_write? ? acquire_write_slot(fiber) : nil
+      semaphore = slot.role == "rw" ? acquire_write_slot(fiber) : nil
 
       Metrics.inc("facet_db_checkout_total", {"database" => slot.database, "role" => slot.role})
-      conn = slot.pool.checkout
+      begin
+        conn = slot.pool.checkout
+      rescue ex
+        semaphore.try(&.signal)
+        # A failing ro checkout (replica down, failover in progress) must not
+        # fail the request: mark the replica unhealthy and retry once on the
+        # primary.
+        raise ex unless slot.role == "ro" && (wm = entry.watermark)
+        wm.mark_unhealthy
+        record_read_route(:rw, :ro_error)
+        primary = entry.primary
+        Metrics.inc("facet_db_checkout_total", {"database" => primary.database, "role" => primary.role})
+        semaphore = acquire_write_slot(fiber)
+        conn = primary.pool.checkout
+        slot = primary
+      end
       conn.auto_release = false
       pin = Pin.new(conn, slot.database, slot.role)
       set_pin(fiber, mode, pin)
       # A fresh read-write transaction starts its mutation count at zero; the
-      # settle at COMMIT charges what the transaction actually wrote.
-      fiber.mutation_count = 0 if mode.read_write?
+      # settle at COMMIT charges what the transaction actually wrote. The
+      # commit token and the LSN mutation counter reset too, so a reused
+      # fiber never carries a prior request's token.
+      if mode.read_write?
+        fiber.mutation_count = 0
+        fiber.lsn_mutation_count = 0
+        fiber.commit_lsn = nil
+      end
       # A block that raises may have abandoned a result set mid-read (a
       # statement cancelled by `statement_timeout`, an exception inside a
       # `db.query` block). Such a connection still has frames pending on the
@@ -569,6 +653,56 @@ module Facet
       semaphore
     end
 
+    # ── Read routing (replica vs primary) ───────────────────────────────
+
+    # Decides where one read on `entry` goes, per the routing rules in
+    # `doc/backend/read-replica.md`. Returns the target and a reason label
+    # (the reason feeds `facet_db_read_route_total`).
+    #
+    # 1. no watermark (feature off / same-URL tripwire)   → rw, no_replica
+    # 2. the fiber already holds a read-write connection   → rw, in_tx
+    # 3. the request requires the primary                   → rw, primary_required
+    # 4. the replica is unhealthy                           → rw, unhealthy
+    # 5. no min LSN on the request                          → ro, no_min_lsn
+    # 6. caught up now, or within `max_wait`                → ro, caught_up
+    #    (timed out)                                        → rw, timeout
+    private def self.route_read(fiber : Fiber, entry : Entry) : {Symbol, Symbol}
+      route_read(fiber, entry.watermark)
+    end
+
+    # The routing decision given the fiber state and a watermark (or nil).
+    # Public so specs can drive every rule with a fake watermark.
+    def self.route_read(fiber : Fiber, wm : ReplicaWatermark?) : {Symbol, Symbol}
+      return {:rw, :no_replica} unless wm
+      return {:rw, :in_tx} if fiber.db_rw
+      return {:rw, :primary_required} if fiber.primary_required?
+      return {:rw, :unhealthy} unless wm.healthy?
+
+      min = fiber.min_lsn
+      return {:ro, :no_min_lsn} unless min
+
+      started = Time.instant
+      caught_up = wm.wait_for(min, @@replica_max_wait)
+      waited = (Time.instant - started).total_seconds
+      Metrics.histogram_observe("facet_db_replica_wait_seconds", waited)
+      caught_up ? {:ro, :caught_up} : {:rw, :timeout}
+    end
+
+    # Records one routing decision and refreshes the replica gauges. Cheap;
+    # skipped entirely when the feature is off (no watermark anywhere), so a
+    # replica-free deployment emits no read-route series.
+    private def self.record_read_route(target : Symbol, reason : Symbol) : Nil
+      Metrics.inc("facet_db_read_route_total", {"target" => target.to_s, "reason" => reason.to_s})
+    end
+
+    # The routing decision for one read of `resource` on the current fiber,
+    # without checking out a connection. Spec and diagnostics support; the
+    # request path calls `route_read` from `with_pinned`.
+    def self.read_route(resource : String = "*") : {Symbol, Symbol}
+      entry = resolve(resource)
+      route_read(Fiber.current, entry)
+    end
+
     private def self.set_pin(fiber : Fiber, mode : Mode, pin : Pin) : Nil
       if mode.read_only?
         fiber.db_ro = pin
@@ -630,6 +764,12 @@ module Facet
     # outermost COMMIT, settles the write limiter with the mutations this
     # transaction wrote (`mutation_count - 1` extra tokens; the entry fee
     # covered the first). Savepoint frames never settle.
+    #
+    # The outermost COMMIT of a transaction that recorded at least one
+    # mutation on an entry with a read replica also captures the commit WAL
+    # position (`pg_current_wal_lsn()`) — the read-after-write token. It runs
+    # after COMMIT returns, on the same primary connection, and only when
+    # the feature is active for this entry.
     private def self.leave_transaction(db : DB::Connection) : Nil
       depth = txn_depth(db)
       if depth <= 0
@@ -639,9 +779,45 @@ module Facet
       if depth == 1
         db.exec("COMMIT")
         settle_write_limiter
+        capture_commit_lsn(db)
       else
         db.exec("RELEASE SAVEPOINT facet_txn_#{depth - 1}")
       end
+    end
+
+    # Captures the WAL position of a just-committed transaction onto the
+    # fiber. No-op when the entry has no read replica or the transaction
+    # wrote nothing. The position is cluster-wide, so reading it on the same
+    # primary connection right after COMMIT is exact and PgBouncer-safe.
+    private def self.capture_commit_lsn(db : DB::Connection) : Nil
+      fiber = Fiber.current
+      return if fiber.nil?
+
+      written = fiber.lsn_mutation_count
+      fiber.lsn_mutation_count = 0
+      return if written <= 0
+
+      entry = entry_for_connection(db)
+      return unless entry.try(&.watermark)
+
+      raw = db.query_one("SELECT pg_current_wal_lsn()::text", as: String)
+      fiber.commit_lsn = LSN.parse?(raw)
+    rescue ex
+      # A failed LSN read must never fail a committed write — the data is
+      # already durable. The client simply gets no token and reads on the
+      # primary by default.
+      Log.warn(exception: ex) { "failed to capture commit LSN" }
+      if fiber = Fiber.current
+        fiber.commit_lsn = nil
+      end
+    end
+
+    # The route entry whose primary pool holds *conn*, by matching the
+    # fiber pin's database label. `nil` for a raw, unpinned connection.
+    private def self.entry_for_connection(db : DB::Connection) : Entry?
+      pin = pin_for(db)
+      return nil unless pin
+      @@entries.find { |e| e.name == pin.database }
     end
 
     # Charges the write limiter for a committed transaction: the entry fee
@@ -674,6 +850,10 @@ module Facet
       set_txn_depth(db, depth - 1)
       if depth == 1
         db.exec("ROLLBACK")
+        # Nothing committed: no commit token, and the mutation count must not
+        # leak into the next transaction on this fiber.
+        Fiber.current.lsn_mutation_count = 0
+        Fiber.current.commit_lsn = nil
         true
       else
         db.exec("ROLLBACK TO SAVEPOINT facet_txn_#{depth - 1}")

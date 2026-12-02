@@ -8,6 +8,8 @@
 # with `spawn`, values from the parent fiber are NOT copied — each fiber
 # starts fresh with default values.
 
+require "./lsn"
+
 module Facet
   module Database
     # A pinned pooled connection plus the route (database entry + pool role)
@@ -76,5 +78,37 @@ class Fiber
   # outer frame). Re-entrant checkouts reuse it without paying another fee.
   def current_rw? : Bool
     !@db_rw.nil?
+  end
+
+  # ── Read-replica consistency context ──────────────────────────────────
+
+  # Mutations recorded on the current read-write transaction since the
+  # outermost BEGIN, counted for the commit-LSN capture. Distinct from
+  # `mutation_count`, which is only maintained when the write limiter is
+  # enabled. Incremented by `Mutation::Client.insert_mutation`; read and
+  # reset at the outermost COMMIT/ROLLBACK.
+  property lsn_mutation_count : Int32 = 0
+
+  # The WAL position of the last commit on this fiber, captured after the
+  # outermost COMMIT when the routed entry has a read replica. Stamped onto
+  # the response (`X-Facet-LSN`) and every flushed event (`lsn`). `nil` when
+  # the feature is off, the transaction wrote nothing, or it rolled back.
+  property commit_lsn : Facet::LSN?
+
+  # The minimum WAL position a read of this request must observe
+  # (`X-Facet-Min-LSN`). A read on a lagging replica waits for it, or falls
+  # back to the primary.
+  property min_lsn : Facet::LSN?
+
+  # True when the request must read from the primary regardless of replica
+  # health — set at server-side consumers (replication, hooks, cron) where a
+  # stale read would write wrong data. See `require_primary!`.
+  property? primary_required : Bool = false
+
+  # Marks the current fiber's reads as primary-only. Server-side consumers
+  # call this at their entry points: a stale read there does not just show
+  # old data, it writes the stale value into a document.
+  def require_primary! : Nil
+    @primary_required = true
   end
 end
