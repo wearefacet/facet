@@ -25,7 +25,8 @@
 	import DocumentViewTemplate from '../../features/document-view/DocumentViewTemplate.svelte';
 	import DvtValue from '../../features/document-view/DvtValue.svelte';
 	import { fieldDefFor, resolveValue } from '$lib/template-resolve';
-	import { resolveActorIdLabel, actorFallbackLabel } from './actorLabel.js';
+	import { resolveActorIdLabel } from './actorLabel.js';
+	import { actorLine } from './documentIdentity.js';
 
 	/**
 	 * API handed to the host's `trigger` snippet so the surrounding surface can
@@ -358,10 +359,12 @@
 		}
 	});
 
-	function actorLabel(id: string | null | undefined): string | null {
-		if (!id) return null;
-		return actorLabels[id] ?? actorFallbackLabel(id);
-	}
+	// The identity actor line. The resolved-label map is keyed by every id the
+	// effect above sees — a machine principal included — so the helper (not a
+	// raw map lookup) decides which label renders.
+	const actors = $derived(
+		actorLine(selectedDoc?.meta.created_by, selectedDoc?.meta.last_updated_by, actorLabels)
+	);
 
 	/** Reload the tombstoned document after a successful restore. */
 	function reloadDeletedDoc(): void {
@@ -521,8 +524,8 @@
 				deleted={qvDeleted}
 				errorName={qvErrorName}
 				error={quickViewError}
-				createdByLabel={actorLabel(selectedDoc?.meta.created_by)}
-				lastUpdatedByLabel={actorLabel(selectedDoc?.meta.last_updated_by)}
+				createdByLabel={actors.createdBy}
+				lastUpdatedByLabel={actors.lastUpdatedBy}
 			/>
 		{/snippet}
 

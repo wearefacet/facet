@@ -10,6 +10,7 @@
  */
 import type { DocumentResponse } from '$lib/datasource/types';
 import { humanize, type DoctypeDef, type FieldDef } from '$lib/doctype/types.js';
+import { actorFallbackLabel } from './actorLabel.js';
 
 /** The loaded document the identity row renders. */
 export type QvDocument = DocumentResponse<Record<string, unknown>>;
@@ -119,6 +120,27 @@ export function sourceLabelOf(doc: QvDocument | null): string | null {
 /** Avatar tint: the doctype accent color, else the brand accent. */
 export function avatarTintOf(def: DoctypeDef): string {
 	return def.color ?? 'var(--accent)';
+}
+
+/**
+ * The actor line under the identity: the creating and last-writing account
+ * labels. A bare account id resolves through `labels`, then keeps the raw id
+ * (the caller hydrates it in the background). A machine principal
+ * (`system`, `system:replication`, …) always renders the localized system
+ * label — the same rule the Table and Grid actor cells follow. `null` means
+ * no actor and renders nothing.
+ */
+export function actorLine(
+	createdBy: string | null | undefined,
+	lastUpdatedBy: string | null | undefined,
+	labels: Record<string, string>
+): { createdBy: string | null; lastUpdatedBy: string | null } {
+	const labelOf = (id: string | null | undefined): string | null => {
+		if (!id) return null;
+		const fallback = actorFallbackLabel(id);
+		return fallback !== id ? fallback : (labels[id] ?? id);
+	};
+	return { createdBy: labelOf(createdBy), lastUpdatedBy: labelOf(lastUpdatedBy) };
 }
 
 /** Title for a deleted document: the surviving display name, else the qualified doctype name. */

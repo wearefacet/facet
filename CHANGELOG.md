@@ -41,6 +41,7 @@ Backrefs move to their own table, notifications name the app that produced them,
 - **A confirmed overwrite publish re-sends against the draft.** The publish dialog froze the draft it opened on, and the second submit (the one that carries `overwrite: true` after the 409 confirmation) now names that draft. Before, the host's builder store had already reset its draft id when the first publish landed and dropped the draft, so the confirmed re-send failed as "no active draft" and left the dialog open on a bare error.
 - **A count of one reads singular in the grid.** The new-rows chip and the read-only paste toast take a singular and a plural form (`1 new row`, `1 read-only cell skipped`) in both locales.
 - **A system principal renders as a plain actor label.** The `created_by` / `last_updated_by` columns show the localized System label for a machine principal instead of a broken `iam.Account` reference.
+- **The peek drawer names the account that created the document.** The drawer's `Created by` / `Last updated by` line resolves a bare account id to its `iam.Account` label instead of showing System. A machine principal still renders the localized System label.
 
 ### Backend and operations
 
