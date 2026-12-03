@@ -88,14 +88,31 @@
 	import {
 		initAssistantOpen,
 		getAssistantOpen,
+		getAssistantDocked,
 		toggleAssistantOpen
 	} from '$lib/assistantOpen.svelte';
 	import { initNotifications, bellProps } from '$lib/notifications.svelte';
+	import { untrack } from 'svelte';
+	import {
+		readNavCollapsed,
+		writeNavCollapsed
+	} from '$lib/components/features/chat/assistantWindowState.js';
 
 	let { data, children } = $props();
 
+	// Rail collapse state — persisted so the chosen width survives a reload.
+	// Seeded false and hydrated post-mount (see the effect below) so the SSR
+	// HTML and the first client render agree. Only explicit user toggles
+	// persist (see `setCollapsed`); `AppShell`'s phone auto-collapse writes
+	// `collapsed` directly and must not overwrite the desktop preference.
 	let collapsed = $state(false);
 	let activeDomainId = $state('');
+
+	/** Applies a rail collapse change and persists it (explicit toggles only). */
+	function setCollapsed(value: boolean) {
+		collapsed = value;
+		writeNavCollapsed(value);
+	}
 
 	// One open flag drives both assistant surfaces; state + persistence live
 	// in `assistantOpen.svelte.ts`, so it survives builder ↔ live navigation.
@@ -104,6 +121,11 @@
 	// render — that would mismatch the SSR HTML.
 	$effect(() => {
 		initAssistantOpen();
+		// Hydrate the rail collapse state once, post-mount, so it matches the
+		// SSR HTML on first render and then reflects the stored value. The
+		// storage read is untracked: reading it directly would make `collapsed`
+		// a dependency and reset the rail on every user toggle.
+		collapsed = untrack(() => readNavCollapsed());
 	});
 
 	// Builder mode is URL-driven: any route under /Builder is in builder mode.
@@ -633,7 +655,7 @@
 				label: m.shortcuts_toggle_sidebar(),
 				group: 'general',
 				handler: () => {
-					collapsed = !collapsed;
+					setCollapsed(!collapsed);
 					return true;
 				}
 			},
@@ -740,7 +762,7 @@
 				id: 'app.sidebar',
 				label: m.shortcuts_toggle_sidebar(),
 				run: () => {
-					collapsed = !collapsed;
+					setCollapsed(!collapsed);
 				}
 			},
 			{
@@ -789,6 +811,11 @@
 		the layout load so a freshly granted role is picked up. -->
 		<NoRoleScreen onrefresh={() => invalidateAll()} />
 	{:else if data.authenticated}
+		{@const assistantDockable =
+			!isBuilderRoute &&
+			assistantSurface === 'workspace' &&
+			getAssistantOpen() &&
+			getAssistantDocked()}
 		{#if previewSession}
 			<!-- Preview overlay: render the banner above AppShell so the user
 			knows they're in a throwaway draft and can exit back to the
@@ -801,46 +828,51 @@
 				onexit={() => storeEndPreview()}
 			/>
 		{/if}
-		<AppShell
-			bind:collapsed
-			bind:activeDomainId
-			domains={navDomains}
-			{activeDoctype}
-			account={data.account}
-			{activeRole}
-			{availableRoles}
-			connectivity={data.connectivity}
-			onSwitchRole={async (role) => {
-				await switchActiveRole(role);
-			}}
-			{crumbs}
-			builderMode={isBuilderRoute}
-			{builderMessage}
-			onexitbuilder={handleExitBuilder}
-			{builderDraftName}
-			{builderIsDraft}
-			{builderIsPreview}
-			{builderCheckIssueCount}
-			onselectbuild={selectBuild}
-			onselectpreview={selectPreview}
-			onpublish={handlePublishClick}
-			ondiscard={handleDiscardClick}
-			ontoggleassistant={toggleAssistantOpen}
-			assistantOpen={getAssistantOpen()}
-			assistantAvailable={data.assistantAccess}
-			assistantLabel={data.assistantName}
-			liveDomains={getNavLiveDomains()}
-			onnewdomain={handleNewDomain}
-			oneditdomain={handleEditDomain}
-			{editError}
-			onpin={handlePin}
-			driver={sidebarDriver}
-			{...bellProps()}
-			showSearch
-			onsearch={() => (paletteOpen = true)}
-		>
-			<ErrorBoundary>{@render children?.()}</ErrorBoundary>
-		</AppShell>
+		{#if !assistantDockable}
+			<!-- The docked workspace assistant renders this shell itself (it owns
+			the third column), so the standalone shell is skipped then. -->
+			<AppShell
+				bind:collapsed
+				bind:activeDomainId
+				domains={navDomains}
+				{activeDoctype}
+				account={data.account}
+				{activeRole}
+				{availableRoles}
+				connectivity={data.connectivity}
+				ontoggle={(value) => writeNavCollapsed(value)}
+				onSwitchRole={async (role) => {
+					await switchActiveRole(role);
+				}}
+				{crumbs}
+				builderMode={isBuilderRoute}
+				{builderMessage}
+				onexitbuilder={handleExitBuilder}
+				{builderDraftName}
+				{builderIsDraft}
+				{builderIsPreview}
+				{builderCheckIssueCount}
+				onselectbuild={selectBuild}
+				onselectpreview={selectPreview}
+				onpublish={handlePublishClick}
+				ondiscard={handleDiscardClick}
+				ontoggleassistant={toggleAssistantOpen}
+				assistantOpen={getAssistantOpen()}
+				assistantAvailable={data.assistantAccess}
+				assistantLabel={data.assistantName}
+				liveDomains={getNavLiveDomains()}
+				onnewdomain={handleNewDomain}
+				oneditdomain={handleEditDomain}
+				{editError}
+				onpin={handlePin}
+				driver={sidebarDriver}
+				{...bellProps()}
+				showSearch
+				onsearch={() => (paletteOpen = true)}
+			>
+				<ErrorBoundary>{@render children?.()}</ErrorBoundary>
+			</AppShell>
+		{/if}
 	{:else}
 		<ErrorBoundary>{@render children?.()}</ErrorBoundary>
 	{/if}
@@ -886,14 +918,43 @@
 	AppShell's grid no longer needs the 3rd assistant column. The configured
 	name rides down to both surfaces — workspace and builder show one name.
 	`assistantConfigured` reports whether an API key resolves; false keeps the
-	dock visible but disables conversation creation with an explanation. -->
+	dock visible but disables conversation creation with an explanation.
+	Configure owns its shell, so it passes no AppShell composition: the host
+	cannot mount the docked column there and the window floats instead —
+	passing the shell would wrap the Configure page in a second shell and
+	render it twice. -->
 	<AssistantHost
 		surface={assistantSurface}
 		{draftDomain}
 		accountId={data.account?.id ?? ''}
 		name={data.assistantName}
 		assistantConfigured={data.assistantConfigured}
-	/>
+		shell={isConfigureRoute
+			? undefined
+			: {
+					crumbs,
+					domains: navDomains,
+					activeDomainId,
+					activeDoctype,
+					collapsed,
+					ontoggle: setCollapsed,
+					assistantAvailable: data.assistantAccess,
+					assistantLabel: data.assistantName,
+					driver: sidebarDriver,
+					showSearch: true,
+					onsearch: () => (paletteOpen = true),
+					ontoggleassistant: toggleAssistantOpen,
+					account: data.account,
+					activeRole,
+					availableRoles,
+					connectivity: data.connectivity,
+					onSwitchRole: async (role: string) => {
+						await switchActiveRole(role);
+					}
+				}}
+		>
+		<ErrorBoundary>{@render children?.()}</ErrorBoundary>
+	</AssistantHost>
 
 	<!-- The draft the publish dialog is publishing. The store resets when a
 	publish lands and drops the draft, and the dialog host below stays mounted

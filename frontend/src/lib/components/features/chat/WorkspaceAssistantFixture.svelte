@@ -9,19 +9,33 @@
 
 <script lang="ts">
 	/**
-	 * Stories fixture — the mount composition the root layout owns: an
-	 * `AppShell` whose top-bar toggle renders only when the account holds
-	 * assistant access, plus the `WorkspaceAssistant` mounted while open.
+	 * Stories fixture — mirrors the root layout's shell composition: the page
+	 * renders through ONE `AppShell`, either standalone (assistant floating) or
+	 * with the assistant as the shell's dock column. The two branches are
+	 * mutually exclusive, exactly like `+layout.svelte` — rendering both would
+	 * duplicate the whole page inside a second shell, the regression this
+	 * guards against.
 	 *
-	 * Open state is hydrated from sessionStorage on mount and persisted on
-	 * every change — the same `facet.assistant.open` contract as the layout.
-	 * A remount of this fixture therefore re-derives the state from storage,
+	 * Open state comes from the shared assistant store (`assistantOpen.svelte`),
+	 * hydrated on mount like the layout. A remount re-hydrates from storage,
 	 * which is what the persistence story asserts.
 	 */
 	import AppShell from '$lib/components/primitives/surfaces/AppShell.svelte';
 	import type { AssistantDriver } from '$lib/assistant/index.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { Crumb } from '$lib/components/primitives/surfaces/Topbar.svelte';
+	import {
+		readAssistantDockWidth,
+		writeAssistantDockWidth,
+		writeAssistantCollapsed
+	} from './assistantWindowState.js';
+	import {
+		initAssistantOpen,
+		getAssistantOpen,
+		getAssistantDocked,
+		setAssistantOpen,
+		toggleAssistantDocked
+	} from '$lib/assistantOpen.svelte';
 
 	let {
 		/** Workspace-assistant availability (`me.assistant.access`). */
@@ -42,43 +56,89 @@
 		crumbs?: Crumb[];
 	} = $props();
 
-	let open = $state(
-		typeof window !== 'undefined'
-			? (() => {
-					try {
-						return window.sessionStorage.getItem('facet.assistant.open') === 'true';
-					} catch {
-						return false;
-					}
-				})()
-			: false
-	);
-
-	// Persist on change — the layout's contract.
+	// Hydrate the shared store on mount — the layout's contract. Runs in an
+	// effect (post-mount), like the root layout, so it never mutates state
+	// during render.
 	$effect(() => {
-		if (typeof window === 'undefined') return;
-		try {
-			window.sessionStorage.setItem('facet.assistant.open', open ? 'true' : 'false');
-		} catch {
-			/* storage disabled — the in-memory state still wins */
+		initAssistantOpen();
+	});
+
+	const open = $derived(getAssistantOpen());
+	const docked = $derived(getAssistantDocked());
+
+	let dockWidth = $state(readAssistantDockWidth());
+
+	// svelte-ignore state_referenced_locally — intentional initial seeding.
+	let lastDockWidth = dockWidth;
+	$effect(() => {
+		if (dockWidth !== lastDockWidth) {
+			lastDockWidth = dockWidth;
+			writeAssistantDockWidth(dockWidth);
 		}
 	});
 
 	function toggle() {
-		open = !open;
+		setAssistantOpen(!open);
 	}
+
+	function toggleDock() {
+		toggleAssistantDocked();
+		writeAssistantCollapsed(false);
+	}
+
+	// The layout's gate: only the workspace surface docks, and only while open.
+	const showDocked = $derived(access && open && docked);
+	const showFloating = $derived(access && open && !docked);
+	const dockColumnWidth = $derived(Math.max(360, Math.min(dockWidth, window.innerWidth - 320)));
 </script>
 
-<AppShell {crumbs} assistantAvailable={access} assistantOpen={open} ontoggleassistant={toggle}>
-	<div class="page">
-		<p>Workspace page</p>
-	</div>
-</AppShell>
-
-{#if open && access}
-	<!-- The layout gates the window on access as well, so a persisted open
-		state never mounts a window for an account without it. -->
-	<WorkspaceAssistant {accountId} {driver} {documentDriver} onclose={() => (open = false)} />
+{#if showDocked}
+	<!-- Docked branch: the shell itself carries the assistant column. -->
+	<AppShell
+		{crumbs}
+		assistantAvailable={access}
+		assistantOpen={open}
+		ontoggleassistant={toggle}
+		assistantLabel="Assistant"
+		dockWidth={dockColumnWidth}
+	>
+		{#snippet dock()}
+			<WorkspaceAssistant
+				{accountId}
+				{driver}
+				{documentDriver}
+				docked={true}
+				ondocktoggle={toggleDock}
+				bind:dockWidth
+				onclose={() => setAssistantOpen(false)}
+			/>
+		{/snippet}
+		<div class="page">
+			<p>Workspace page</p>
+		</div>
+	</AppShell>
+{:else}
+	<!-- Floating branch: the shell renders standalone, the window floats. -->
+	<AppShell
+		{crumbs}
+		assistantAvailable={access}
+		assistantOpen={open}
+		ontoggleassistant={toggle}
+		assistantLabel="Assistant"
+	>
+		<div class="page">
+			<p>Workspace page</p>
+		</div>
+	</AppShell>
+	{#if showFloating}
+		<WorkspaceAssistant
+			{accountId}
+			{driver}
+			{documentDriver}
+			ondocktoggle={toggleDock}
+			onclose={() => setAssistantOpen(false)}
+		/>
+	{/if}
 {/if}
 
 <style>

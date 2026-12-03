@@ -22,12 +22,16 @@
 const STORAGE_KEY_OPEN = 'facet.assistant.open';
 const STORAGE_KEY_COLLAPSED = 'facet.assistant.collapsed';
 const STORAGE_KEY_MAXIMIZED = 'facet.assistant.maximized';
+const STORAGE_KEY_DOCKED = 'facet.assistant.docked';
+const STORAGE_KEY_DOCK_WIDTH = 'facet.assistant.dock-width';
 const STORAGE_KEY_RAIL_WIDTH = 'facet.assistant.rail-width';
 const STORAGE_KEY_WIDTH = 'facet.assistant.width';
 const STORAGE_KEY_HEIGHT = 'facet.assistant.height';
 const STORAGE_KEY_BAR_X = 'facet.assistant.bar-x';
 const STORAGE_KEY_BAR_Y = 'facet.assistant.bar-y';
 const STORAGE_KEY_BAR_WIDTH = 'facet.assistant.bar-width';
+const STORAGE_KEY_CONV_COLLAPSED = 'facet.assistant.conversations-collapsed';
+const STORAGE_KEY_NAV_COLLAPSED = 'facet.nav.collapsed';
 
 /**
  * Reads a boolean from sessionStorage. SSR-safe (no `window` on the
@@ -188,6 +192,32 @@ export function writeAssistantCollapsed(value: boolean): void {
 	writeBool(STORAGE_KEY_COLLAPSED, value);
 }
 
+/**
+ * Whether the conversation rail inside the chat panel is hidden. Persisted so
+ * the user's chosen layout survives a reload.
+ */
+export function readAssistantConvCollapsed(): boolean {
+	return readBool(STORAGE_KEY_CONV_COLLAPSED, false);
+}
+
+export function writeAssistantConvCollapsed(value: boolean): void {
+	writeBool(STORAGE_KEY_CONV_COLLAPSED, value);
+}
+
+/**
+ * Whether the left navigation rail is collapsed. Persisted so the rail keeps
+ * the user's chosen width state across reloads. Read/written by the root
+ * layout; `AppShell`'s phone auto-collapse still overrides on a narrow
+ * viewport.
+ */
+export function readNavCollapsed(): boolean {
+	return readBool(STORAGE_KEY_NAV_COLLAPSED, false);
+}
+
+export function writeNavCollapsed(value: boolean): void {
+	writeBool(STORAGE_KEY_NAV_COLLAPSED, value);
+}
+
 export function readAssistantMaximized(): boolean {
 	return readBool(STORAGE_KEY_MAXIMIZED, false);
 }
@@ -208,6 +238,20 @@ export function readAssistantRailWidth(): number {
 
 export function writeAssistantRailWidth(value: number): void {
 	writeNumber(STORAGE_KEY_RAIL_WIDTH, value);
+}
+
+/** Docked-column width range (px). MIN keeps the chat column readable next
+ * to the conversation rail; the component clamps against the live viewport so
+ * a width saved on a wide screen never crowds a narrow one. */
+export const DOCK_WIDTH_MIN = 360;
+export const DOCK_WIDTH_DEFAULT = 420;
+
+export function readAssistantDockWidth(): number {
+	return readNumber(STORAGE_KEY_DOCK_WIDTH, DOCK_WIDTH_DEFAULT, DOCK_WIDTH_MIN, Infinity);
+}
+
+export function writeAssistantDockWidth(value: number): void {
+	writeNumber(STORAGE_KEY_DOCK_WIDTH, value);
 }
 
 /** Floating-window size range (px). MIN keeps the layout usable; MAX caps the
@@ -283,12 +327,16 @@ export function clearAssistantStorage(): void {
 		STORAGE_KEY_OPEN,
 		STORAGE_KEY_COLLAPSED,
 		STORAGE_KEY_MAXIMIZED,
+		STORAGE_KEY_DOCKED,
+		STORAGE_KEY_DOCK_WIDTH,
 		STORAGE_KEY_RAIL_WIDTH,
 		STORAGE_KEY_WIDTH,
 		STORAGE_KEY_HEIGHT,
 		STORAGE_KEY_BAR_X,
 		STORAGE_KEY_BAR_Y,
-		STORAGE_KEY_BAR_WIDTH
+		STORAGE_KEY_BAR_WIDTH,
+		STORAGE_KEY_CONV_COLLAPSED,
+		STORAGE_KEY_NAV_COLLAPSED
 	]) {
 		removeKey(key);
 	}

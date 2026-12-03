@@ -16,7 +16,8 @@
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import {
 		readAssistantRailWidth,
-		writeAssistantRailWidth
+		writeAssistantRailWidth,
+		readAssistantDockWidth
 	} from '$lib/components/features/chat/assistantWindowState.js';
 
 	/**
@@ -56,7 +57,17 @@
 		 * HTTP driver; stories inject a mock. */
 		documentDriver = undefined,
 		/** Called when the user clicks the close (X) button. */
-		onclose = undefined
+		onclose = undefined,
+		/** Render docked as a right-hand column (host lays it out) instead of
+		 * floating. */
+		docked = false,
+		/** Called when the user toggles dock/undock; forwarded to the window
+		 * header. */
+		ondocktoggle = undefined,
+		/** Docked-column width in px. Seeded from storage; the shell host
+		 * (AssistantHost) owns the persistence — this mount only adjusts the
+		 * value through the drag handle. */
+		dockWidth = $bindable(readAssistantDockWidth())
 	}: {
 		accountId: string;
 		name?: string;
@@ -64,6 +75,9 @@
 		driver?: AssistantDriver;
 		documentDriver?: DataDriver;
 		onclose?: () => void;
+		docked?: boolean;
+		ondocktoggle?: () => void;
+		dockWidth?: number;
 	} = $props();
 
 	const workspaceContext = $derived({ kind: 'workspace', created_by: accountId });
@@ -122,7 +136,7 @@
 	});
 </script>
 
-<AssistantWindow title={name} {onclose}>
+<AssistantWindow title={name} {onclose} {docked} {ondocktoggle} bind:dockWidth>
 	<ChatPanel
 		{driver}
 		context={{ ...workspaceContext }}

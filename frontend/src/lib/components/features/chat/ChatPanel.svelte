@@ -37,6 +37,8 @@
 		RAIL_WIDTH_DEFAULT,
 		RAIL_WIDTH_MAX,
 		RAIL_WIDTH_MIN,
+		readAssistantConvCollapsed,
+		writeAssistantConvCollapsed,
 		readAssistantDraft,
 		writeAssistantDraft
 	} from '$lib/components/features/chat/assistantWindowState.js';
@@ -201,8 +203,20 @@
 	let unconfigured = $derived(!configured);
 	/** Bump to force ConversationList to reload after a turn lands. */
 	let listVersion = $state(0);
-	/** When true, the conversation rail is hidden (mounted but display:none). */
-	let convCollapsed = $state(false);
+	/** When true, the conversation rail is hidden (mounted but display:none).
+	 * Persisted so the user's chosen layout survives a reload. */
+	let convCollapsed = $state(readAssistantConvCollapsed());
+
+	// Persist the rail collapse only on a real change; the seeded value never
+	// rewrites storage on mount.
+	// svelte-ignore state_referenced_locally — intentional initial seeding.
+	let lastConvCollapsed = convCollapsed;
+	$effect(() => {
+		if (convCollapsed !== lastConvCollapsed) {
+			lastConvCollapsed = convCollapsed;
+			writeAssistantConvCollapsed(convCollapsed);
+		}
+	});
 	/** Rolling-window usage meter data. `null` hides the meter — unlimited
 	 * budget, or the usage fetch failed (never blocks the chat). */
 	let usage = $state<AssistantUsage | null>(null);

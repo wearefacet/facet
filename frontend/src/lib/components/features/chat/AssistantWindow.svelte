@@ -4,7 +4,7 @@
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
 	import ErrorBoundary from '$lib/components/primitives/surfaces/ErrorBoundary.svelte';
-	import { Bot, X, Minus, Maximize2, Minimize2 } from '@lucide/svelte';
+	import { Bot, X, Minus, Maximize2, Minimize2, PanelRight, PanelRightClose } from '@lucide/svelte';
 	import type { Snippet } from 'svelte';
 	import {
 		readAssistantCollapsed,
@@ -22,6 +22,7 @@
 		readAssistantBarWidth,
 		writeAssistantBarWidth,
 		BAR_WIDTH_MIN,
+		DOCK_WIDTH_MIN,
 		WIN_WIDTH_MIN,
 		WIN_HEIGHT_MIN
 	} from './assistantWindowState.js';
@@ -53,12 +54,25 @@
 		badge = undefined,
 		/** Called when the user clicks the close (X) button. */
 		onclose = undefined,
+		/** Render as a docked, full-height column instead of a floating window.
+		 * Docked mode drops the fixed positioning, drag, collapse and edge
+		 * resize; the host lays it out in its own grid. */
+		docked = false,
+		/** Called when the user toggles dock/undock. Only rendered when set. */
+		ondocktoggle = undefined,
+		/** Docked-column width (px), two-way bindable. When set, the docked
+		 * window shows a right-edge drag handle that adjusts it; the host owns
+		 * the persistence and the grid column size. */
+		dockWidth = $bindable(undefined),
 		/** The surface body — normally a `ChatPanel` mount. */
 		children
 	}: {
 		title?: string;
 		badge?: string;
 		onclose?: () => void;
+		docked?: boolean;
+		ondocktoggle?: () => void;
+		dockWidth?: number;
 		children: Snippet;
 	} = $props();
 
@@ -417,6 +431,60 @@
 		(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
 	}
 
+	// ── Docked width resize ────────────────────────────────────────────────
+	//
+	// The docked column resizes from its RIGHT edge; the left edge (against the
+	// rail) stays put. The width lives in the two-way `dockWidth` prop, so the
+	// host persists it and sizes the shell grid column. Hidden while floating —
+	// the edge/corner handles own resizing then.
+	let dockResizing = $state(false);
+	let dockResizeLeft = 0;
+	let dockLastX = 0;
+	let dockRaf = 0;
+
+	function applyDockWidth(clientX: number) {
+		const win = typeof window !== 'undefined' ? window : null;
+		if (!win) return;
+		// Width = pointer x - the column's left edge, clamped to the viewport.
+		const desired = clientX - dockResizeLeft;
+		dockWidth = Math.max(DOCK_WIDTH_MIN, Math.min(desired, win.innerWidth - dockResizeLeft));
+	}
+
+	function onDockResizeStart(e: PointerEvent) {
+		if (!docked) return;
+		dockResizing = true;
+		dockLastX = e.clientX;
+		// The column's left edge cannot move mid-drag — capture it once.
+		const el = (e.currentTarget as HTMLElement).parentElement;
+		if (el) dockResizeLeft = el.getBoundingClientRect().left;
+		(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+		e.stopPropagation();
+	}
+
+	function onDockResizeMove(e: PointerEvent) {
+		if (!dockResizing) return;
+		dockLastX = e.clientX;
+		// Coalesce: pointer events can fire far faster than frames render.
+		if (dockRaf) return;
+		dockRaf = requestAnimationFrame(() => {
+			dockRaf = 0;
+			applyDockWidth(dockLastX);
+		});
+	}
+
+	function onDockResizeEnd(e: PointerEvent) {
+		if (!dockResizing) return;
+		dockResizing = false;
+		// Apply the final pointer position synchronously — a pending frame would
+		// otherwise drop the last move or land it after the release.
+		if (dockRaf) {
+			cancelAnimationFrame(dockRaf);
+			dockRaf = 0;
+		}
+		applyDockWidth(dockLastX);
+		(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+	}
+
 	// Keep the window inside the viewport on resize so it never gets lost
 	// off-screen if the user resizes their browser smaller. (Maximized geometry
 	// is recomputed reactively via `geometry` and needs no clamping here.)
@@ -434,14 +502,15 @@
 
 <div
 	class="assistant-window"
-	class:collapsed
-	class:dragging
-	class:maximized
-	class:resize-dragging={!!resizeEdge || barResizing}
-	style:left="{geometry.x}px"
-	style:top="{geometry.y}px"
-	style:width="{geometry.width}px"
-	style:height="{geometry.height}px"
+	class:collapsed={collapsed && !docked}
+	class:dragging={dragging && !docked}
+	class:maximized={maximized && !docked}
+	class:docked
+	class:resize-dragging={!!resizeEdge || barResizing || dockResizing}
+	style:left={docked ? undefined : `${geometry.x}px`}
+	style:top={docked ? undefined : `${geometry.y}px`}
+	style:width={docked ? undefined : `${geometry.width}px`}
+	style:height={docked ? undefined : `${geometry.height}px`}
 	role="dialog"
 	aria-label={m.assistant_title()}
 	tabindex="-1"
@@ -452,10 +521,10 @@
 		role="toolbar"
 		tabindex="-1"
 		aria-label={m.assistant_window_controls_aria()}
-		onpointerdown={onDragStart}
-		onpointermove={onDragMove}
-		onpointerup={onDragEnd}
-		onpointercancel={onDragEnd}
+		onpointerdown={docked ? undefined : onDragStart}
+		onpointermove={docked ? undefined : onDragMove}
+		onpointerup={docked ? undefined : onDragEnd}
+		onpointercancel={docked ? undefined : onDragEnd}
 	>
 		<span class="title">
 			<Bot size={14} stroke-width={1.9} />
@@ -465,30 +534,48 @@
 			<span class="badge" title={badge}>{badge}</span>
 		{/if}
 		<div class="header-actions">
-			<button
-				class="icon-btn"
-				type="button"
-				onclick={toggleMaximize}
-				aria-label={maximized ? m.assistant_restore_aria() : m.assistant_maximize_aria()}
-				aria-pressed={maximized}
-				title={maximized ? m.assistant_restore() : m.assistant_maximize()}
-			>
-				{#if maximized}
-					<Minimize2 size={14} stroke-width={1.9} />
-				{:else}
-					<Maximize2 size={14} stroke-width={1.9} />
-				{/if}
-			</button>
-			<button
-				class="icon-btn"
-				type="button"
-				onclick={toggleCollapse}
-				aria-label={collapsed ? m.assistant_expand_aria() : m.assistant_collapse_aria()}
-				aria-pressed={!collapsed}
-				title={collapsed ? m.assistant_expand() : m.assistant_collapse()}
-			>
-				<Minus size={14} stroke-width={1.9} />
-			</button>
+			{#if ondocktoggle}
+				<button
+					class="icon-btn"
+					type="button"
+					onclick={ondocktoggle}
+					aria-label={docked ? m.assistant_undock_aria() : m.assistant_dock_aria()}
+					aria-pressed={docked}
+					title={docked ? m.assistant_undock() : m.assistant_dock()}
+				>
+					{#if docked}
+						<PanelRightClose size={14} stroke-width={1.9} />
+					{:else}
+						<PanelRight size={14} stroke-width={1.9} />
+					{/if}
+				</button>
+			{/if}
+			{#if !docked}
+				<button
+					class="icon-btn"
+					type="button"
+					onclick={toggleMaximize}
+					aria-label={maximized ? m.assistant_restore_aria() : m.assistant_maximize_aria()}
+					aria-pressed={maximized}
+					title={maximized ? m.assistant_restore() : m.assistant_maximize()}
+				>
+					{#if maximized}
+						<Minimize2 size={14} stroke-width={1.9} />
+					{:else}
+						<Maximize2 size={14} stroke-width={1.9} />
+					{/if}
+				</button>
+				<button
+					class="icon-btn"
+					type="button"
+					onclick={toggleCollapse}
+					aria-label={collapsed ? m.assistant_expand_aria() : m.assistant_collapse_aria()}
+					aria-pressed={!collapsed}
+					title={collapsed ? m.assistant_expand() : m.assistant_collapse()}
+				>
+					<Minus size={14} stroke-width={1.9} />
+				</button>
+			{/if}
 			{#if onclose}
 				<button
 					class="icon-btn"
@@ -511,7 +598,7 @@
 	     a crash here must degrade to the fallback card inside the window, not
 	     take the whole app down through the app-level boundary. Closing and
 	     reopening the window remounts a fresh boundary. -->
-	<div class="window-body" class:body-hidden={collapsed}>
+	<div class="window-body" class:body-hidden={collapsed && !docked}>
 		<ErrorBoundary>{@render children?.()}</ErrorBoundary>
 	</div>
 
@@ -520,7 +607,7 @@
      viewport. Hidden while maximized or collapsed so they never intercept
      the maximized window or the bar — the bar has its own width handle
      below. -->
-	{#if !maximized && !collapsed}
+	{#if !docked && !maximized && !collapsed}
 		<div
 			class="resize-handle resize-left"
 			role="separator"
@@ -552,10 +639,26 @@
 		></div>
 	{/if}
 
+	<!-- Docked width handle. The docked column resizes from its RIGHT edge
+	     (against the main content); the left edge stays put against the rail.
+	     Shown only while docked and a width binding is present. -->
+	{#if docked && dockWidth !== undefined}
+		<div
+			class="resize-handle resize-right"
+			role="separator"
+			aria-orientation="vertical"
+			aria-label={m.assistant_resize_width_aria()}
+			onpointerdown={onDockResizeStart}
+			onpointermove={onDockResizeMove}
+			onpointerup={onDockResizeEnd}
+			onpointercancel={onDockResizeEnd}
+		></div>
+	{/if}
+
 	<!-- Collapsed-bar width handle. The bar resizes from its left edge; the
-     right edge stays put. Hidden while expanded — the edge/corner handles
-     above own resizing then. -->
-	{#if collapsed}
+	     right edge stays put. Hidden while expanded — the edge/corner handles
+	     above own resizing then. -->
+	{#if !docked && collapsed}
 		<div
 			class="resize-handle resize-left"
 			role="separator"
@@ -596,6 +699,31 @@
 	.assistant-window.dragging,
 	.assistant-window.resize-dragging {
 		transition: none;
+	}
+
+	/* Docked: the window fills its host grid cell as a full-height column. No
+	   fixed positioning, no floating shadow, no rounded outer corners — it
+	   reads as a panel of the shell, not a card over it. */
+	.assistant-window.docked {
+		position: static;
+		width: 100%;
+		height: 100%;
+		border-radius: 0;
+		border: none;
+		border-right: 1px solid var(--border);
+		box-shadow: none;
+		transition: none;
+		/* In-flow shell chrome, not an overlay: normal z-index (0) so it forms a
+		   base stacking context and can never paint above the rail or its
+		   floating menus. The sidebar column stacks at z 1 (see AppShell), so
+		   every rail menu — the collapsed domain dropdown included — stays above
+		   the docked column. */
+		z-index: 0;
+		isolation: auto;
+	}
+
+	.assistant-window.docked .window-header {
+		cursor: default;
 	}
 
 	/* Prevent text selection while resizing the window edges/corner. */
@@ -720,6 +848,13 @@
 	.resize-left {
 		top: 0;
 		left: 0;
+		width: 6px;
+		height: 100%;
+		cursor: col-resize;
+	}
+	.resize-right {
+		top: 0;
+		right: 0;
 		width: 6px;
 		height: 100%;
 		cursor: col-resize;
