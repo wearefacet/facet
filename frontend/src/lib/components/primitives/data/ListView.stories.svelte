@@ -472,6 +472,13 @@
 		await waitFor(async () => {
 			await expect(sortableHeader!.getAttribute('aria-sort')).toBe('ascending');
 		});
+		// The tab-less sort is persisted to localStorage under the same per-view
+		// record the table keeps its sort in, so it survives a reload.
+		const stored = JSON.parse(
+			window.localStorage.getItem('facet.viewState.crm.Deal.default.live') ?? '{}'
+		);
+		await expect(stored.sort?.key).toBeTruthy();
+		await expect(stored.sort?.desc).toBe(false);
 	}}
 >
 	{#snippet template()}

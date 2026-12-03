@@ -11,7 +11,18 @@
 	import { createChapterScroll } from '$lib/components/primitives/surfaces/chapterScroll.svelte.js';
 	import * as m from '$lib/paraglide/messages';
 	import { allTimezones } from '$lib/timezones.js';
-	import { Bot, Globe, History, KeyRound, Mail, Package, RotateCcw, X } from '@lucide/svelte';
+	import {
+		Bot,
+		Coins,
+		Globe,
+		History,
+		KeyRound,
+		Mail,
+		Package,
+		RotateCcw,
+		X
+	} from '@lucide/svelte';
+	import { can } from '$lib/permissions.svelte';
 	import Badge from '$lib/components/primitives/data/Badge.svelte';
 	import SettingsFieldRow from './SettingsFieldRow.svelte';
 	import type { FieldRow } from './SettingsFieldRow.svelte';
@@ -778,6 +789,12 @@
 
 	// A raw state array: `createChapterScroll` reads it through `ids()` inside
 	// its spy, and a raw read of a reactive array tracks the spy as a consumer.
+	// The Currencies chapter is a link to the currency catalogue (its route
+	// is unchanged): a secondary surface reached from system settings rather
+	// than a Configure nav entry. It appears only when the role may write
+	// `core.Currency` — the same key the catalogue's route guard enforces.
+	const canManageCurrencies = $derived(can('core.Currency', 'update'));
+
 	const chapters = $state<Chapter[]>([
 		{ id: 'assistant', label: m.system_settings_group_assistant(), icon: Bot },
 		{ id: 'mail', label: m.system_settings_group_mail(), icon: Mail },
@@ -787,10 +804,27 @@
 		{ id: 'retention', label: m.system_settings_group_retention(), icon: History }
 	]);
 
+	// The Currencies link chapter is appended in a derived list so it only
+	// renders for a role holding the catalogue write key. `createChapterScroll`
+	// ignores `href` chapters: they are never scroll targets.
+	const railChapters = $derived<Chapter[]>(
+		canManageCurrencies
+			? [
+					...chapters,
+					{
+						id: 'currencies',
+						label: m.configure_currencies_nav(),
+						icon: Coins,
+						href: '/Configure/currencies'
+					}
+				]
+			: chapters
+	);
+
 	let rootEl: HTMLElement | undefined = $state();
 
 	const chapterScroll = createChapterScroll({
-		ids: () => chapters.map((chapter) => chapter.id),
+		ids: () => railChapters.filter((chapter) => !chapter.href).map((chapter) => chapter.id),
 		prefix: 'settings-chapter'
 	});
 
@@ -803,7 +837,7 @@
 
 <div class="settings-shell" bind:this={rootEl}>
 	<ChapterNav
-		{chapters}
+		chapters={railChapters}
 		activeId={chapterScroll.active}
 		onNavigate={chapterScroll.scrollTo}
 		label={m.system_settings_nav_aria()}
@@ -1079,6 +1113,24 @@
 				{/each}
 			</div>
 		</section>
+
+		{#if canManageCurrencies}
+			<section id="settings-chapter-currencies" class="group" aria-labelledby="currencies-heading">
+				<div class="group-head">
+					<h2 id="currencies-heading" class="group-heading">
+						<Coins size={14} stroke-width={1.9} aria-hidden="true" />
+						{m.configure_currencies_nav()}
+					</h2>
+					<p class="group-note">{m.system_settings_group_currencies_note()}</p>
+				</div>
+
+				<div class="group-grid">
+					<Button href="/Configure/currencies" variant="secondary" size="sm">
+						{m.system_settings_group_currencies_open()}
+					</Button>
+				</div>
+			</section>
+		{/if}
 
 		<div class="save-row">
 			<span class="dirty-note">

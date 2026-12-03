@@ -837,6 +837,24 @@
 	 *  same sentinel `viewStateStorageKey` mints for the tab-less listings. */
 	let gridSorts = $state(new Map<string, SortState>());
 
+	// Seed the tab-less sort override from localStorage once per listing, so a
+	// header click survives a reload (the same per-view record the table and
+	// the grid column widths persist under). A saved view keeps its own sort in
+	// the view config and its override stays in memory for the session. A
+	// `persistKey` of `null` disables persistence, as it does for the table.
+	let sortSeeded = false;
+	$effect(() => {
+		if (sortSeeded || !plainGrid) return;
+		sortSeeded = true;
+		const key = viewStateKey;
+		if (key === null) return;
+		const stored = loadViewState(key)?.sort;
+		if (!stored) return;
+		const next = new Map(gridSorts);
+		next.set('default', stored);
+		gridSorts = next;
+	});
+
 	const gridSort = $derived.by<SortState>(() => {
 		const override = gridSorts.get(activeItem?.id ?? 'default');
 		if (override) return override;
@@ -852,9 +870,9 @@
 	});
 
 	function handleGridSort(key: string) {
-		// Tab-less mode has no saved view to persist against — its override lives
-		// for the session under the `'default'` sentinel, the same key the
-		// initial sort is read from above.
+		// Tab-less mode has no saved view to persist against — its override keys
+		// under `'default'` and is written to localStorage, so it survives a
+		// reload (the same record the table keeps its sort in).
 		const id = activeItem?.id ?? 'default';
 		// A re-sorted buffer shows a different set of rows first — drop the
 		// selection rather than carry a hidden one into a bulk write.
@@ -865,6 +883,10 @@
 		const nextMap = new Map(gridSorts);
 		nextMap.set(id, next);
 		gridSorts = nextMap;
+		// Persist only the tab-less listing's override; a saved view keeps its
+		// authored sort in the view config. `updateViewState` merges, so the
+		// grid's column widths and the table's filter map stay intact.
+		if (plainGrid && viewStateKey !== null) updateViewState(viewStateKey, { sort: next });
 	}
 
 	// ── Editor dialog state ────────────────────────────────────────────

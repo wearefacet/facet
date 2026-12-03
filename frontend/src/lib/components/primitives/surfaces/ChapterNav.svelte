@@ -18,6 +18,13 @@
 		label: string;
 		/** The icon component, rendered before the label. */
 		icon: Component;
+		/**
+		 * When set, the rail entry is a link to this route instead of an in-page
+		 * scroll target — the chapter navigates away (e.g. a chapter that opens
+		 * a separate settings page). Such a chapter never becomes the active
+		 * scroll-spy target.
+		 */
+		href?: string;
 	};
 
 	let {
@@ -39,15 +46,23 @@
 
 <nav class="chapter-nav" aria-label={label}>
 	{#each chapters as chapter (chapter.id)}
-		<button
-			class="chapter-link"
-			class:active={activeId === chapter.id}
-			onclick={() => onNavigate(chapter.id)}
-			aria-current={activeId === chapter.id ? 'true' : undefined}
-		>
-			<chapter.icon size={15} stroke-width={1.9} aria-hidden="true" />
-			<span>{chapter.label}</span>
-		</button>
+		{#if chapter.href}
+			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- href is a resolved pathname supplied by the caller; the rule cannot see through the prop. -->
+			<a class="chapter-link" href={chapter.href}>
+				<chapter.icon size={15} stroke-width={1.9} aria-hidden="true" />
+				<span>{chapter.label}</span>
+			</a>
+		{:else}
+			<button
+				class="chapter-link"
+				class:active={activeId === chapter.id}
+				onclick={() => onNavigate(chapter.id)}
+				aria-current={activeId === chapter.id ? 'true' : undefined}
+			>
+				<chapter.icon size={15} stroke-width={1.9} aria-hidden="true" />
+				<span>{chapter.label}</span>
+			</button>
+		{/if}
 	{/each}
 </nav>
 
@@ -74,6 +89,8 @@
 		cursor: pointer;
 		width: 100%;
 		text-align: left;
+		box-sizing: border-box;
+		text-decoration: none;
 		transition:
 			background 0.12s ease,
 			color 0.12s ease;

@@ -2025,6 +2025,8 @@
 	"system_settings_group_artifacts_note": "Service de stockage de fichiers. Un nouveau TTL de lien s'applique aux liens émis après l'enregistrement. La fenêtre de purge s'applique à la prochaine exécution de purge.",
 	"system_settings_group_retention": "Rétention",
 	"system_settings_group_retention_note": "Durée pendant laquelle la plateforme conserve l'historique des modifications et le contenu supprimé. Un changement s'applique à la prochaine passe quotidienne.",
+	"system_settings_group_currencies_note": "Le catalogue des devises pilote l'affichage et la validation des montants. Ouvrez-le pour ajouter une devise ou changer son symbole, sa précision ou son regroupement.",
+	"system_settings_group_currencies_open": "Ouvrir le catalogue des devises",
 	"system_settings_group_localization": "Localisation",
 	"system_settings_group_localization_note": "Valeurs par défaut de l'instance, suivies par chaque compte jusqu'à ce qu'il choisisse les siennes. La page des paramètres personnels les affiche comme valeur par défaut du serveur.",
 	"system_settings_localization_timezone": "Fuseau horaire par défaut",

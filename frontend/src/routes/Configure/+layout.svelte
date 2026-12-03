@@ -17,7 +17,6 @@
 		UserCog,
 		KeyRound,
 		AppWindow,
-		Coins,
 		ListTree,
 		Paperclip,
 		Settings2,
@@ -156,13 +155,6 @@
 				]
 			},
 			{
-				id: 'currencies',
-				label: m.configure_section_system(),
-				items: [
-					{ label: m.configure_currencies_nav(), route: '/Configure/currencies', icon: Coins }
-				]
-			},
-			{
 				id: 'audit',
 				label: m.configure_section_system(),
 				items: [{ label: m.audit_page_header(), route: '/Configure/audit', icon: ScrollText }]
@@ -207,8 +199,10 @@
 				}
 			]
 		};
-		// `currencies` and `audit` share the SYSTEM heading; both render only
-		// when their own key is held, so an access-only role sees neither.
+		// `audit` renders under the SYSTEM heading only when its own key is
+		// held. Currencies is no longer a Configure nav entry — it is reached
+		// from a chapter of the system settings page (its route and section
+		// guard stay in place so the link keeps working).
 		return all
 			.concat([platform])
 			.filter((section) => allowedSectionIds.has(section.id))
@@ -295,14 +289,6 @@
 					icon: 'user-cog'
 				}
 			);
-		}
-		if (allowedSectionIds.has('currencies')) {
-			routes.push({
-				id: 'currencies',
-				label: m.configure_currencies_nav(),
-				route: '/Configure/currencies',
-				icon: 'coins'
-			});
 		}
 		if (allowedSectionIds.has('audit')) {
 			routes.push({

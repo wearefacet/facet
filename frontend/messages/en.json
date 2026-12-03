@@ -2025,6 +2025,8 @@
 	"system_settings_group_artifacts_note": "File storage serving. A new link TTL applies to links minted after the save. The prune window applies at the next prune run.",
 	"system_settings_group_retention": "Retention",
 	"system_settings_group_retention_note": "How long the platform keeps edit history and deleted content. A change applies at the next daily pass.",
+	"system_settings_group_currencies_note": "The currency catalogue drives money display and validation. Open it to add a currency or change its symbol, precision, or grouping.",
+	"system_settings_group_currencies_open": "Open currency catalogue",
 	"system_settings_group_localization": "Localization",
 	"system_settings_group_localization_note": "Instance defaults every account follows until it picks its own values. The personal settings page shows them as the server default.",
 	"system_settings_localization_timezone": "Default timezone",
