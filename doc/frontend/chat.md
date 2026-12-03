@@ -283,7 +283,7 @@ The floating window both mounts share:
 | `onclose`  | `() => void` | —                                    | Close (X) button handler.                                     |
 | `children` | `Snippet`    | —                                    | The window body — a `ChatPanel` mount.                        |
 
-The shell owns the window chrome and behaviours: drag by the header, edge/corner resize (top / left / top-left), collapse to a movable title bar, maximize to the viewport, and persistence in `sessionStorage` under `facet.assistant.*` — collapsed, maximized, window size, and the collapsed bar's position and width (the expanded window's position is deliberately session-local; see `assistantWindowState.ts`). The window is `position: fixed` with a bottom-right default inset and `z-index: 1000`.
+The shell owns the window chrome and behaviours: drag by the header, edge/corner resize (top / left / top-left), collapse to a movable title bar, maximize to the viewport, and persistence in `sessionStorage` under `facet.assistant.*` — collapsed, maximized, window size, and the collapsed bar's position and width (the expanded window's position is deliberately session-local; see `assistantWindowState.ts`). The window is `position: fixed` with a bottom-right default inset and `z-index: 90` — above the app chrome and every in-surface popup tier, below the first dialog tier (`100`) so a modal backdrop dims the window too (see [`workflow.md`](workflow.md) → Overlay z-tiers).
 
 Collapse hides the body with `display: none` only — the body stays mounted, so the hosted `ChatPanel` keeps its state across minimize + restore: selected conversation, loaded turns, composer text, and a live stream. Close (X) removes the window, so the host loses that state again.
 

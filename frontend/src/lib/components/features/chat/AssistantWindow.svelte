@@ -581,7 +581,10 @@
 			0 10px 30px rgba(0, 0, 0, 0.18),
 			0 2px 8px rgba(0, 0, 0, 0.08);
 		overflow: hidden;
-		z-index: 1000;
+		/* Below every dialog tier (dialogs start at 100) so a modal backdrop
+		   dims the window too. Above the app chrome and every in-surface popup
+		   tier (the topmost float is 50). */
+		z-index: 90;
 		/* Animate geometry (maximize/restore, collapse) but disable during drag. */
 		transition:
 			left 0.18s ease,
