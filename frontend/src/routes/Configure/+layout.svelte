@@ -221,6 +221,18 @@
 	const crumbs = $derived<Crumb[]>(buildCrumbs(page.url.pathname));
 
 	function buildCrumbs(pathname: string): Crumb[] {
+		// The currency catalogue is reached from a chapter of the system
+		// settings page (it has no Configure nav entry of its own), so its
+		// breadcrumb reads Configure / Settings / Currencies and the middle
+		// crumb links to the system settings page. The URL stays
+		// `/Configure/currencies`.
+		if (pathname === '/Configure/currencies' || pathname.startsWith('/Configure/currencies/')) {
+			return [
+				{ label: 'Configure', href: resolve('/Configure') },
+				{ label: m.system_settings_nav(), href: resolve('/Configure/platform/settings') },
+				{ label: m.configure_currencies_title() }
+			];
+		}
 		const segs = pathname.split('/').filter(Boolean);
 		if (segs.length <= 1) return [{ label: 'Configure' }];
 		return segs.map((seg, i) => ({
