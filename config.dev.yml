@@ -306,6 +306,30 @@ websocket:
 cache:
   staleness_ttl_s: 300
 
+# Notification email channel. Per-account delivery mode lives in the
+# `notifications.email` preference (digest | instant | off); this section
+# tunes the delivery mechanics and the instance-wide switch. The section is
+# optional; defaults shown.
+# - `enabled` — instance-wide kill switch. When false, no email is queued
+#   and the hourly sweep marks every pending row skipped (air-gapped / no
+#   SMTP installs).
+# - `digest_cron` — the hourly sweep schedule.
+# - `digest_min_age_s` — rows younger than this wait for the next run.
+# - `digest_max_items` — item cap of one digest; the rest collapse into
+#   "and K more".
+# - `instant_delay_s` — grace delay before an instant email (read in-app
+#   within the window = no email). `0` for as-soon-as-possible.
+# - `max_age_hours` — rows older than this are never emailed.
+# See `doc/backend/notifications.md` → Email channel.
+notifications:
+  email:
+    enabled: true
+    digest_cron: "0 * * * *"
+    digest_min_age_s: 120
+    digest_max_items: 20
+    instant_delay_s: 60
+    max_age_hours: 24
+
 # AI Assistant. The api_key is a secret; for dev it can live in the checked-in
 # YAML, but for production it should be supplied via an env-only override or a
 # config file that is git-ignored. `!env?` is the optional tier: a missing

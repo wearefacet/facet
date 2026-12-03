@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "carbon"
+require "html"
 require "./config"
 require "../config"
 require "../system_settings"

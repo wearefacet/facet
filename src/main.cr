@@ -591,6 +591,8 @@ module Facet
         JobsHandlerEntry.new(Facet::Doctype::ReprojectJob::KIND, Facet::Doctype::ReprojectJob),
         JobsHandlerEntry.new(Facet::Doctype::AheadMigrationJob::KIND, Facet::Doctype::AheadMigrationJob),
         JobsHandlerEntry.new(Facet::Replication::BackfillJob::KIND, Facet::Replication::BackfillJob),
+        JobsHandlerEntry.new(Facet::Notification::InstantEmailJob::KIND, Facet::Notification::InstantEmailJob),
+        JobsHandlerEntry.new(Facet::Notification::DigestEmailJob::KIND, Facet::Notification::DigestEmailJob),
       ]
     end
   end

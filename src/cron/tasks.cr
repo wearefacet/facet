@@ -10,6 +10,7 @@ require "./assistant_usage_prune"
 require "./event_lag_check"
 require "./event_trim"
 require "./mutation_compaction"
+require "./notification_email_digest"
 require "./secrets_prune"
 require "./sidecar_reconcile"
 require "./tombstone_content_prune"
@@ -49,6 +50,7 @@ module Facet
           Entry.new(id: "webhook.reconcile", schedule_key: "webhook.reconcile_cron", cron: config.webhook.reconcile_cron, task: -> { Facet::Cron::WebhookReconcile.call }),
           Entry.new(id: "event.trim", schedule_key: "event.trim_cron", cron: config.event.trim_cron, task: -> { Facet::Cron::EventTrim.call }),
           Entry.new(id: "event.lag_check", schedule_key: "event.lag_check_cron", cron: config.event.lag_check_cron, task: -> { Facet::Cron::EventLagCheck.call }),
+          Entry.new(id: "notifications.email_digest", schedule_key: "notifications.email.digest_cron", cron: config.notifications.digest_cron, task: -> { Facet::Cron::NotificationEmailDigest.call }),
         ]
       end
     end

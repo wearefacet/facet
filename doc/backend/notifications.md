@@ -23,8 +23,14 @@ the preference is off, and re-enabling shows what accrued. See
 - `src/notifications/mark_read.cr` — `Notification::MarkRead`
 - `src/notifications/invoke_action.cr` — `Notification::InvokeAction`
 - `src/notifications/routes.cr` — `Notification::Routes`
+- `src/notifications/email_channel.cr` — `Notification::EmailChannel` (mode read, recipient gate, links, doctype label)
+- `src/notifications/instant_email_job.cr` — `Notification::InstantEmailJob` (kind `notification_email`)
+- `src/notifications/digest_email_job.cr` — `Notification::DigestEmailJob` (kind `notification_digest`)
+- `src/cron/notification_email_digest.cr` — `Cron::NotificationEmailDigest` (the hourly sweep, task `notifications.email_digest`)
+- `src/emails/notification_instant_email.cr`, `src/emails/notification_digest_email.cr` — the two email classes (en/fr)
 - `src/document/lua_notification_helpers.cr` — `LuaNotificationHelpers` (the `notification.*` Lua global)
 - `db/migrations/0009_notifications.sql` — table, indexes, FK
+- `db/migrations/0015_notification_email.sql` — the two email-state columns
 
 ## Storage
 
@@ -44,9 +50,11 @@ the preference is off, and re-enabling shows what accrued. See
 | `app_id` | text | The `app.App` whose token produced the notification (`oauth_app` / `app_api_key` channel); `NULL` means Facet itself — a browser session, MCP, a personal API key, or an internal write. Indexed (`notifications_app_idx`), so an app lists its own notifications with a plain filter. No FK |
 | `read_at` | timestamp | Nullable — `NULL` means unread |
 | `actioned_at` | timestamp | Nullable — set on the first successful action; `NULL` means the actions are still live |
+| `email_state` | varchar(16) | Nullable — `NULL` means no email decision taken (pending); `'sent'` means a job claimed the row; `'skipped'` means it will never be emailed. Added by migration `0015` |
+| `email_at` | timestamp | Nullable — when `email_state` was set. Observability only |
 | `created_at` | timestamp | `now()` at insert |
 
-Indexes: `notifications_account_unread_idx` (partial, `(account_id, created_at DESC, id DESC)` `WHERE read_at IS NULL`) serves the unread badge; `notifications_account_all_idx` (full, same columns) serves the paginated list; `notifications_app_idx` (`(app_id, created_at DESC, id DESC)` `WHERE app_id IS NOT NULL`) serves the per-app list. Ordering is always `created_at DESC, id DESC` — the ULID tiebreaker makes pagination deterministic for rows sharing a millisecond. This is an invariant of the API; no `sort` parameter is accepted.
+Indexes: `notifications_account_unread_idx` (partial, `(account_id, created_at DESC, id DESC)` `WHERE read_at IS NULL`) serves the unread badge; `notifications_account_all_idx` (full, same columns) serves the paginated list; `notifications_app_idx` (`(app_id, created_at DESC, id DESC)` `WHERE app_id IS NOT NULL`) serves the per-app list; `notifications_email_pending_idx` (partial, `(account_id, created_at)` `WHERE email_state IS NULL`) serves the email sweep and jobs. Ordering is always `created_at DESC, id DESC` — the ULID tiebreaker makes pagination deterministic for rows sharing a millisecond. This is an invariant of the API; no `sort` parameter is accepted.
 
 Action descriptors are `{ key, label, variant?, confirm? }`. Every descriptor is a named doctype action on the notification's source document — the descriptor does not repeat the document reference. Keys starting with `__` are reserved; `__read` is the dismiss control and only lives on the HTTP route (`Send` rejects them at write time).
 
@@ -198,6 +206,42 @@ All under `/Api/notifications`, authenticated via the JWT `sub` claim. The SQL `
 | `POST` | `/Api/notifications/read_all` | `Notification::MarkRead.mark_all_read` | `{"marked": N}` |
 | `POST` | `/Api/notifications/:id/actions/:key` | `Notification::InvokeAction.invoke_action` | Body is the optional argument object; 200 on success, 403 on RBAC denial, 409 when the notification already fired an action, 422 on unknown key, 404 on unknown/not-owned notification |
 
+## Email channel
+
+Notifications can also be emailed. The channel is opt-out at the account level through the `notifications.email` preference (see [`settings.md`](settings.md)):
+
+| Mode | Behaviour |
+|---|---|
+| `digest` (default) | One email per hour listing the recipient's unread notifications. |
+| `instant` | One email per notification, sent after `notifications.email.instant_delay_s` unless the recipient reads it in-app first. |
+| `off` | No notification email. |
+
+The mode is read at **send time**, not at notification-create time, so a mode change affects every pending row from the next job or sweep run. The in-app setting (`notifications.in_app`) is independent.
+
+### Recipient gate
+
+A row is emailed only when the recipient is an `active`, non-service account with a non-blank `email`, and the instance-wide switch `notifications.email.enabled` is on. A row failing the gate is marked `skipped` and never retried.
+
+### Timing and the at-most-once rule
+
+- **Instant:** `Send.send` enqueues a `notification_email` job on the notification's own transaction when the recipient's mode is `instant`; a rolled-back mutation leaves neither the row nor the job. The job fires after `instant_delay_s`.
+- **Digest:** the hourly `Cron::NotificationEmailDigest` sweep cleans up unclaimable rows, then fans out one `notification_digest` job per account with a backlog. The cron never sends email itself — SMTP stays off the cron fiber.
+- **At-most-once.** Each job claims its rows with a conditional `UPDATE … WHERE email_state IS NULL AND read_at IS NULL … RETURNING`, committed before delivery. Two jobs racing the same row serialize on the row lock; the loser's `RETURNING` is empty and it succeeds as a no-op. "Send time" means the claim instant, not the SMTP handshake. A crash between claim and send loses that email — accepted, and the next hourly run is the reconciliation path (no dead-letter queue).
+
+A row older than `notifications.email.max_age_hours` is never emailed, so a mail outage or a mode flip never dumps days of history. The sweep's safety net also claims `instant`-mode rows older than `instant_delay_s + 1h` (an instant job that died), sending them as a digest.
+
+### Content
+
+- **Digest:** subject `N new notifications on Facet` (the title itself when N = 1); up to `digest_max_items` items, newest first, each with title, a ~200-char plain-text excerpt, the source doctype label, a relative time, and a link to the document. Over the cap, an "and K more" line links to the app home.
+- **Instant:** subject is the notification title; the full body, the document link, and the settings footer.
+- Action descriptors are **not** rendered — they are one-shot, RBAC-checked POSTs, and a GET from a mail client is a CSRF/prefetch hazard. The email links the document; the user acts from the app.
+- Every interpolated field is HTML-escaped in the `html.ecr` templates (`HTML.escape`) — titles and bodies are user- or Lua-authored. The `List-Unsubscribe` header points at `{scheme_base_url}/Settings#notifications`.
+- Emails are English or French per the recipient's `core.language`; an unknown code falls back to English.
+
+### Configuration
+
+`notifications.email.*` in `config.{env}.yml` (see [`config.md`](config.md)): `enabled`, `digest_cron`, `digest_min_age_s`, `digest_max_items`, `instant_delay_s`, `max_age_hours`. With `enabled: false`, `Send` enqueues nothing and the sweep marks every pending row `skipped`, so no backlog builds.
+
 ## Specs
 
 - `spec/notifications/queue_spec.cr` — enqueue validation (blank/oversized fields, reserved keys, malformed `doc_ref`, unknown account) and drain semantics (FIFO order, `doc_ref = nil` resolution, log-and-drop isolation).
@@ -209,6 +253,7 @@ All under `/Api/notifications`, authenticated via the JWT `sub` claim. The SQL `
 - `spec/document/lua_notification_helpers_spec.cr` — the Lua producer: hook contexts, `doc_ref` resolution (including `doc_ref = nil` from a create hook), send-time rejection, notify-then-fail, ambient-transaction drain, and dispatch target.
 - `spec/doctype/comment_mentions_spec.cr` — the `comment_mention` producer on `core.Comment`: create notifies every mention, update notifies net-new ids only, the author is skipped, system contexts stay silent, and the degradation paths (unknown account, unreadable actor label) never fail the comment.
 - `spec/document/mention_spec.cr` — the producer is doctype-agnostic (a mention in any longtext field notifies) and the account-URN scan (link and bare forms, dedupe, trailing punctuation).
+- `spec/notifications/email_channel_spec.cr` — the email channel: the `Send.send` hook (one instant job, none for digest/off, none on rollback, none when disabled), the instant job (sends, no-ops on read/handled/old, skips service accounts, releases on mode change), the digest job (items, single-row subject, `digest_max_items` cap, HTML escaping, claim race), and the hourly sweep (per-account fan-out, `digest_min_age`, skip rules, stale-instant safety net, disabled switch).
 
 ## Design decisions
 

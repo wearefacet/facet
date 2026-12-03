@@ -1,0 +1,19 @@
+<h1 style="font-size: 18px; margin: 0 0 16px;"><%= @total == 1 ? "1 new notification" : "#{@total} new notifications" %></h1>
+
+<% @items.each do |item| %>
+<div style="border-top: 1px solid #e5e7eb; padding: 14px 0;">
+  <p style="margin: 0 0 4px; font-weight: 600;"><a href="<%= item.url %>" style="color: #111827; text-decoration: none;"><%= HTML.escape(item.title) %></a></p>
+  <% unless item.excerpt.empty? %>
+  <p style="margin: 0 0 6px; color: #374151;"><%= HTML.escape(item.excerpt) %></p>
+  <% end %>
+  <p style="margin: 0; color: #6b7280; font-size: 12px;"><%= HTML.escape(item.doctype_label) %> · <%= item.created_at.to_utc.to_s("%Y-%m-%d %H:%M UTC") %></p>
+</div>
+<% end %>
+
+<% if more_count > 0 %>
+<p style="margin: 16px 0 0;"><a href="<%= @home_url %>" style="color: #b8860b; font-weight: 600;">and <%= more_count %> more in Facet</a></p>
+<% end %>
+
+<p style="color: #6b7280; font-size: 13px; margin: 24px 0 0;">Change how often you receive these emails in <a href="<%= @settings_url %>" style="color: #6b7280;">your notification settings</a>.</p>
+
+<p style="color: #6b7280; font-size: 13px; margin: 16px 0 0;">— Facet</p>

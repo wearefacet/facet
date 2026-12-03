@@ -34,6 +34,13 @@ describe Facet::Settings::Keys do
       d.not_nil!.kind.should eq(Facet::Settings::Keys::Kind::Bool)
       d.not_nil!.default.as_bool.should be_true
     end
+
+    it "returns the notifications.email descriptor with a string kind and a digest default" do
+      d = Facet::Settings::Keys.descriptor?("notifications", "email")
+      d.should_not be_nil
+      d.not_nil!.kind.should eq(Facet::Settings::Keys::Kind::String)
+      d.not_nil!.default.as_s.should eq("digest")
+    end
   end
 
   describe ".for_app" do
@@ -49,7 +56,7 @@ describe Facet::Settings::Keys do
 
     it "lists the in_app descriptor for the notifications app" do
       descriptors = Facet::Settings::Keys.for_app("notifications")
-      descriptors.map(&.key).should eq(["in_app"])
+      descriptors.map(&.key).should eq(["in_app", "email"])
     end
   end
 
@@ -112,6 +119,24 @@ describe Facet::Settings::Keys do
       error = Facet::Settings::Keys.validate("notifications", "in_app", JSON::Any.new("yes"))
       error.should_not be_nil
       error.not_nil!.should contain("must be a boolean")
+    end
+
+    it "accepts the three notifications.email modes" do
+      %w[digest instant off].each do |mode|
+        Facet::Settings::Keys.validate("notifications", "email", JSON::Any.new(mode)).should be_nil
+      end
+    end
+
+    it "rejects an unsupported notifications.email mode" do
+      error = Facet::Settings::Keys.validate("notifications", "email", JSON::Any.new("daily"))
+      error.should_not be_nil
+      error.not_nil!.should contain("Unsupported email mode")
+    end
+
+    it "rejects a non-string notifications.email value" do
+      error = Facet::Settings::Keys.validate("notifications", "email", JSON::Any.new(1))
+      error.should_not be_nil
+      error.not_nil!.should contain("must be a string")
     end
 
     it "accepts boolean show_welcome values" do

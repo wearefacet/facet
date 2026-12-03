@@ -5,6 +5,9 @@ require "json"
 require "../database"
 require "../event/publisher"
 require "../util/script_helpers"
+require "../jobs/queries"
+require "./email_channel"
+require "./instant_email_job"
 
 module Facet
   module Notification
@@ -98,7 +101,35 @@ module Facet
         enqueue_event(id, account_id, domain, doc_type, doc_id, kind, icon,
           title, body, data, actions, created_at, app_id)
 
+        maybe_enqueue_email(db, id, account_id)
+
         SendResult.new(id, created_at)
+      end
+
+      # Enqueues the instant email job when the recipient's effective mode
+      # is `instant`. Runs in its own savepoint: an email-channel failure
+      # must never fail `Send` (and so never fail the owning mutation). A
+      # rolled-back outer transaction discards the job with the row. The
+      # event enqueue above is in-memory and stays outside this savepoint —
+      # the in-app `notified` event goes out even when the email step fails.
+      private def self.maybe_enqueue_email(db : DB::Connection, id : String, account_id : String) : Nil
+        return unless EmailChannel.enabled?
+        return unless EmailChannel.mode(db, account_id) == Settings::Keys::EMAIL_MODE_INSTANT
+
+        delay = Facet::Config.instance.notifications.instant_delay_s
+        Database.with_transaction(db) do |txn|
+          Jobs::Queries.insert(
+            txn, Util::ScriptHelpers.ulid, InstantEmailJob::KIND,
+            JSON::Any.new({"notification_id" => JSON::Any.new(id)} of String => JSON::Any),
+            max_attempts: InstantEmailJob.default_max_attempts,
+            backoff: InstantEmailJob.default_backoff,
+            run_after: Time.utc + delay.seconds,
+          )
+        end
+      rescue ex
+        EmailChannel::Log.warn do
+          "notification #{id}: email job enqueue failed (swallowed): #{ex.message}"
+        end
       end
 
       # The authoritative field validation for a notification. Public —

@@ -271,6 +271,8 @@ The handler kinds registered from `main.cr` → `job_handler_entries`:
 | `doctype_reproject` | `Doctype::ReprojectJob` | once, long lease |
 | `doctype_migrate_ahead` | `Doctype::AheadMigrationJob` | once, long lease |
 | `replication_backfill` | `Replication::BackfillJob` | once, long lease |
+| `notification_email` | `Notification::InstantEmailJob` | retried (3 attempts, backoff `[60, 300, 1800]`): one instant notification email |
+| `notification_digest` | `Notification::DigestEmailJob` | retried (3 attempts): one per-account digest email, fanned out by `Cron::NotificationEmailDigest` |
 
 ---
 

@@ -64,6 +64,7 @@ module Facet
     getter logs : LogsConfig
     getter localization : LocalizationConfig
     getter write_limiter : Facet::WriteLimiter::Config
+    getter notifications : NotificationsConfig
 
     # Addresses of the reverse proxies that face this server (the optional
     # top-level `trusted_proxies:` list, default empty). The client-IP
@@ -195,6 +196,38 @@ module Facet
     record LocalizationConfig,
       default_timezone : String = "auto",
       default_language : String = "en"
+
+    # ── Notification email config ────────────────────────────────────
+    #
+    # The instance-wide knobs for the notification email channel. The
+    # per-account mode lives in `notifications.email` (see
+    # `doc/backend/settings.md`); this section controls the delivery
+    # mechanics and the instance-wide kill switch. The section is
+    # optional — the defaults apply when absent.
+    #
+    # - `enabled` — instance-wide kill switch. When false, `Send.send`
+    #   enqueues no email job and the hourly sweep marks every pending row
+    #   `skipped`, so a backlog never builds up (air-gapped installs, no
+    #   SMTP).
+    # - `digest_cron` — the schedule of `Cron::NotificationEmailDigest`.
+    #   Defaults to hourly (`"0 * * * *"`).
+    # - `digest_min_age_s` — rows younger than this wait for the next
+    #   digest run, so a notification created at 10:59:59 is not
+    #   unread-checked one second later.
+    # - `digest_max_items` — the item cap of one digest email; the rest
+    #   collapse into an "and K more" line.
+    # - `instant_delay_s` — the grace delay before an instant email. A user
+    #   who reads the notification in-app within the window gets no email.
+    #   `0` means as soon as the job runs.
+    # - `max_age_hours` — rows older than this are never emailed, so a mail
+    #   outage or a mode flip never dumps days of history.
+    record NotificationsConfig,
+      enabled : Bool = true,
+      digest_cron : String = "0 * * * *",
+      digest_min_age_s : Int32 = 120,
+      digest_max_items : Int32 = 20,
+      instant_delay_s : Int32 = 60,
+      max_age_hours : Int32 = 24
 
     # ── Lua sandbox limits ──────────────────────────────────────────
     #
@@ -390,6 +423,7 @@ module Facet
                    @logs : LogsConfig = LogsConfig.new,
                    @localization : LocalizationConfig = LocalizationConfig.new,
                    @write_limiter : Facet::WriteLimiter::Config = Facet::WriteLimiter::Config.new,
+                   @notifications : NotificationsConfig = NotificationsConfig.new,
                    @trusted_proxies : Array(String) = [] of String,)
       if !@domains.included.empty? && !@domains.excluded.empty?
         raise "Domains config error: 'included' and 'excluded' are mutually exclusive. " \
@@ -490,6 +524,7 @@ module Facet
       logs_config = load_logs(raw)
       localization_config = load_localization(raw)
       write_limiter_config = load_write_limiter(raw)
+      notifications_config = load_notifications(raw)
       trusted_proxies = load_trusted_proxies(raw)
 
       config = new(
@@ -523,6 +558,7 @@ module Facet
         logs: logs_config,
         localization: localization_config,
         write_limiter: write_limiter_config,
+        notifications: notifications_config,
         trusted_proxies: trusted_proxies,
       )
 
@@ -1071,6 +1107,37 @@ module Facet
       end
 
       WebsocketConfig.new(collection: collection)
+    end
+
+    # Parses the notification email config from the YAML document. Returns
+    # the default `NotificationsConfig` when the `notifications:` section is
+    # absent — the section is optional. A non-positive `digest_max_items`
+    # fails loud (a digest with no item cap is a defect, not a policy); the
+    # other bounds are validated here so a typo stops the boot.
+    private def self.load_notifications(raw : YAML::Any) : NotificationsConfig
+      notif_raw = raw["notifications"]?
+      return NotificationsConfig.new if notif_raw.nil? || notif_raw.raw.nil?
+      email_raw = notif_raw["email"]?
+      return NotificationsConfig.new if email_raw.nil? || email_raw.raw.nil?
+
+      digest_min_age_s = read_int(email_raw["digest_min_age_s"]?, 120)
+      digest_max_items = read_int(email_raw["digest_max_items"]?, 20)
+      instant_delay_s = read_int(email_raw["instant_delay_s"]?, 60)
+      max_age_hours = read_int(email_raw["max_age_hours"]?, 24)
+
+      raise ArgumentError.new("notifications.email.digest_min_age_s must be 0 or positive (got #{digest_min_age_s})") if digest_min_age_s < 0
+      raise ArgumentError.new("notifications.email.digest_max_items must be positive (got #{digest_max_items})") if digest_max_items < 1
+      raise ArgumentError.new("notifications.email.instant_delay_s must be 0 or positive (got #{instant_delay_s})") if instant_delay_s < 0
+      raise ArgumentError.new("notifications.email.max_age_hours must be positive (got #{max_age_hours})") if max_age_hours < 1
+
+      NotificationsConfig.new(
+        enabled: read_bool(email_raw["enabled"]?, true),
+        digest_cron: read_str(email_raw["digest_cron"]?) || "0 * * * *",
+        digest_min_age_s: digest_min_age_s,
+        digest_max_items: digest_max_items,
+        instant_delay_s: instant_delay_s,
+        max_age_hours: max_age_hours,
+      )
     end
 
     # Parses the artifact subsystem config from the YAML document.

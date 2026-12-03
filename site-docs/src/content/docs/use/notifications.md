@@ -1,7 +1,7 @@
 ---
 type: how-to
 title: Notifications
-description: Read notifications from the top-bar bell, act on them, download finished exports, and turn the bell off when you need quiet.
+description: Read notifications from the top-bar bell, act on them, download finished exports, choose how notification emails reach you, and turn the bell off when you need quiet.
 audience: [user]
 features: [FE-09, AUT-06]
 sidebar:
@@ -49,14 +49,28 @@ An export notification carries a **Download** button instead. Select it to
 save the file — on these rows, selecting the row itself downloads too,
 instead of opening a record.
 
-## Turn the bell off
+## Choose how notifications reach you
 
 1. Open **My settings** from the account menu at the bottom of the sidebar.
-2. In the **Notifications** chapter, turn **In-app notifications** off.
+2. In the **Notifications** chapter, set **In-app notifications** and **Email notifications**.
 
-The bell hides and the badge stops counting. Nothing is lost: notifications
-sent while the bell is off appear when you turn it back on. Facet delivers
-notifications in the app only — there are no notification emails.
+**In-app notifications** controls the bell and its badge. Turn it off when you
+need quiet: the bell hides and the badge stops counting. Nothing is lost —
+notifications sent while the bell is off appear when you turn it back on.
+
+**Email notifications** is a separate choice, so you can keep the bell but
+quiet the inbox, or the other way round:
+
+| Choice | What you get |
+|---|---|
+| **Hourly summary** (default) | One email per hour with what you have not read yet. |
+| **Every notification** | One email for each notification. |
+| **Off** | No notification emails. |
+
+An email links to the record, never to a button: open the record and act
+there. A notification you read in the app before its email goes out is not
+emailed. Your administrator can turn notification emails off for the whole
+instance.
 
 ## What sends a notification
 
@@ -82,6 +96,14 @@ field on a record you can open, and an export notification only when you
 started that export. If a colleague says they mentioned you and nothing
 arrived, ask your administrator to check the automation.
 
+### No notification emails arrive
+
+Check the **Email notifications** choice in **My settings** →
+**Notifications**; it may be **Off**. If it is on, your account needs an
+active status and an email address, and your administrator must have left
+notification emails enabled for the instance. A notification you already read
+in the app is not emailed.
+
 ### The unread count looks stale
 
 The workspace refreshes the count about once a minute, and live updates
@@ -106,7 +128,7 @@ colleague who holds it to run the action.
   comment mentions come from.
 - [Import and export data](/use/documents/import-export/) — the exports
   that arrive as download notifications.
-- [Your settings and API keys](/use/account/) — the in-app notifications
-  toggle.
+- [Your settings and API keys](/use/account/) — the in-app and email
+  notification toggles.
 - [Notifications and mentions (for authors)](/build/model/automation/notifications/) —
   how the domain author sends notifications.

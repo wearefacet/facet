@@ -28,7 +28,7 @@
 	import { allTimezones, zoneOffsetLabel } from '$lib/timezones.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { createSaveFlash } from '$lib/utils/saveFlash.svelte.js';
-	import { ensureNotificationsPreference, setInAppEnabled } from '$lib/notifications.svelte';
+	import { ensureNotificationsPreference, setInAppEnabled, ensureEmailMode, getEmailMode, setEmailMode } from '$lib/notifications.svelte';
 	import { getActiveRole } from '$lib/role.svelte';
 	import * as m from '$lib/paraglide/messages';
 	import { getLocale } from '$lib/paraglide/runtime';
@@ -77,7 +77,29 @@
 	// ── Notifications — persisted via the notifications settings scope ──────
 	let inApp = $state(false);
 	let inAppLoaded = $state(false);
+	let emailMode = $state('digest');
+	let emailModeLoaded = $state(false);
 	const notifFlash = createSaveFlash(2000);
+	const emailFlash = createSaveFlash(2000);
+
+	// The email delivery modes, in display order. Labels/helpers come from
+	// Paraglide; the value is what `notifications.email` stores.
+	const emailModeOptions = $derived([
+		{ value: 'digest', label: m.settings_notifications_email_digest() },
+		{ value: 'instant', label: m.settings_notifications_email_instant() },
+		{ value: 'off', label: m.settings_notifications_email_off() }
+	]);
+
+	const emailModeHelper = $derived.by(() => {
+		switch (emailMode) {
+			case 'instant':
+				return m.settings_notifications_email_instant_helper();
+			case 'off':
+				return m.settings_notifications_email_off_helper();
+			default:
+				return m.settings_notifications_email_digest_helper();
+		}
+	});
 
 	// ── Welcome tour — the core.show_welcome flag (admin-only section) ──────
 	let welcomeEnabled = $state(true);
@@ -109,6 +131,10 @@
 		void ensureNotificationsPreference().then((enabled) => {
 			inApp = enabled;
 			inAppLoaded = true;
+		});
+		void ensureEmailMode().then((mode) => {
+			emailMode = mode;
+			emailModeLoaded = true;
 		});
 	});
 
@@ -171,6 +197,19 @@
 		} catch (e) {
 			inApp = !next;
 			notifFlash.failed(errorMessage(e, m.settings_notifications_save_error()));
+		}
+	}
+
+	async function handleEmailModeChange(next: string) {
+		emailFlash.saving();
+		const previous = getEmailMode() ?? 'digest';
+		// The bound select already shows `next`; revert on refusal.
+		try {
+			await setEmailMode(next);
+			emailFlash.saved();
+		} catch (e) {
+			emailMode = previous;
+			emailFlash.failed(errorMessage(e, m.settings_notifications_save_error()));
 		}
 	}
 
@@ -387,6 +426,26 @@
 					{#if notifFlash.message}
 						<p class="field-error" role="alert">{notifFlash.message}</p>
 					{/if}
+				</div>
+
+				<div class="field-row">
+					<div class="field-main">
+						{#if emailModeLoaded}
+							<Select
+								label={m.settings_notifications_email_label()}
+								options={emailModeOptions}
+								bind:value={emailMode}
+								onValueChange={handleEmailModeChange}
+								helper={emailModeHelper}
+							/>
+						{/if}
+						{#if emailFlash.message}
+							<p class="field-error" role="alert">{emailFlash.message}</p>
+						{/if}
+					</div>
+					<span class="field-status" class:show={emailFlash.status === 'saved'}
+						>{m.common_saved()}</span
+					>
 				</div>
 			</section>
 
