@@ -12,9 +12,9 @@
 	import * as m from '$lib/paraglide/messages';
 
 	/**
-	 * Published config detail — host of the four tab routes.
+	 * Published config detail — host of the five tab routes.
 	 *
-	 * A deeper +page.svelte replaces the parent page, so the four tab
+	 * A deeper +page.svelte replaces the parent page, so the five tab
 	 * routes render through this layout: the DomainEditor mounts once and
 	 * persists across tab switches (no remount, no domain-doc re-fetch).
 	 * This mirrors the builder `(editor)/+layout.svelte` pattern; the
@@ -52,8 +52,10 @@
 		goto(resolve('/Configure/domains/[slug]/doctypes/[dt]', { slug: domain, dt: doctype }));
 	}
 
-	function handleTabSelect(tab: 'overview' | 'doctypes' | 'editors' | 'grants' | 'check') {
-		// The published detail hosts the four live tabs. `check` is
+	function handleTabSelect(
+		tab: 'overview' | 'doctypes' | 'hooks' | 'editors' | 'grants' | 'check'
+	) {
+		// The published detail hosts the five live tabs. `check` is
 		// draft-only and has no route here, so it is ignored.
 		if (tab === 'check') return;
 		goto(resolve(`/Configure/domains/[slug]/(tabs)/${tab}`, { slug: data.slug }));

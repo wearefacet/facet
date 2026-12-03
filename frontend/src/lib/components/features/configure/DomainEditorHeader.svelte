@@ -16,6 +16,7 @@
 		flash,
 		tab,
 		doctypeCount,
+		hookCount,
 		editorCount,
 		grantCount,
 		contextSetCount,
@@ -37,8 +38,10 @@
 		/** Save-flash state from the parent's `createSaveFlash()` (status + message). */
 		flash: { status: SaveFlashStatus; message?: string };
 		/** Active tab — URL-driven via the Builder route. */
-		tab: 'overview' | 'doctypes' | 'editors' | 'grants' | 'check';
+		tab: 'overview' | 'doctypes' | 'hooks' | 'editors' | 'grants' | 'check';
 		doctypeCount: number;
+		/** Count of the domain's `hooks` entries. */
+		hookCount: number;
 		/** Count of `core.DomainEditor` grant rows on this domain. */
 		editorCount: number;
 		grantCount: number;
@@ -48,7 +51,7 @@
 		onsave: () => void;
 		/** Tab switches navigate via `goto` in the parent so the URL reflects
 		 *  the user's location and browser back/forward works. */
-		ontabselect: (tab: 'overview' | 'doctypes' | 'editors' | 'grants' | 'check') => void;
+		ontabselect: (tab: 'overview' | 'doctypes' | 'hooks' | 'editors' | 'grants' | 'check') => void;
 		/** Header crumb link — label plus resolved href. When unset, the crumb
 		 *  targets the Builder landing, the draft editor's home surface. */
 		crumb?: { label: string; href: string };
@@ -100,6 +103,9 @@
 		</button>
 		<button class:on={tab === 'doctypes'} onclick={() => ontabselect('doctypes')}>
 			{m.nav_group_doctypes()}<span class="n">{doctypeCount}</span>
+		</button>
+		<button class:on={tab === 'hooks'} onclick={() => ontabselect('hooks')}>
+			{m.configure_domains_tab_hooks()}<span class="n">{hookCount}</span>
 		</button>
 		<button class:on={tab === 'editors'} onclick={() => ontabselect('editors')}>
 			{m.configure_domains_tab_editors()}<span class="n">{editorCount}</span>

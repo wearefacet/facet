@@ -8,10 +8,10 @@ import type { LayoutLoad } from './$types';
  *
  * Mirrors the builder `(editor)/+layout.ts` pattern: explicit static
  * tab segments so they don't collide with `[doctype]` dynamic routes.
- * The published detail exposes `overview`, `doctypes`, `editors`, and
- * `grants` — `check` is draft-only and is hidden here.
+ * The published detail exposes `overview`, `doctypes`, `hooks`,
+ * `editors`, and `grants` — `check` is draft-only and is hidden here.
  */
-const TABS = ['overview', 'doctypes', 'editors', 'grants'] as const;
+const TABS = ['overview', 'doctypes', 'hooks', 'editors', 'grants'] as const;
 type Tab = (typeof TABS)[number];
 
 export const load: LayoutLoad = ({ url, params }) => {

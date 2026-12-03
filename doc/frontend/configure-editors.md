@@ -30,7 +30,9 @@ import flow.
 | `src/lib/components/features/configure/DomainEditorHeader.svelte`      | Crumb, identity row with draft badge, save flash, tab bar                                                                                                     |
 | `src/lib/components/features/configure/DomainOverviewTab.svelte`       | Label, color, Markdown description; the domain id stays read-only (the publish dialog owns the target name for drafts)                                        |
 | `src/lib/components/features/configure/DomainDoctypesTab.svelte`       | Doctype list + schematic                                                                                                                                      |
-| `src/lib/components/features/configure/DomainEditorsTab.svelte`        | Editors pane — the `core.DomainEditor` grant list: add/remove accounts (admin-only affordances), read-only otherwise; reuses `RoleMemberRow`                   |
+| `src/lib/components/features/configure/DomainEditorsTab.svelte`        | Editors pane — the `core.DomainEditor` grant list: add/remove accounts (admin-only affordances), read-only otherwise; reuses `RoleMemberRow`                                                                   |
+| `src/lib/components/features/configure/DomainHooksTab.svelte`          | Hooks pane — the domain's Lua automation (`core.Domain.hooks`): hook rail with kind badges + trigger lines, per-kind trigger config, and the script editor reused from `DoctypeLogicTab`                              |
+| `src/lib/components/features/configure/domainHooks.ts` + `.spec.ts`    | Hook wire types + flat working-copy rows (`hookRowsFromList` / `composeHooks` / `newHookRow`), the required-export and cron-shape client-side hints, and the starter scripts                                     |
 | `src/lib/components/features/configure/DomainGrantsTab.svelte`         | Grants pane — issued `core.DomainGrant` documents (resources editor + activate/deactivate) and the read-only held-access list; affordances `can()`-gated       |
 | `src/lib/components/features/configure/DomainContextSetCard.svelte`    | One context-set card incl. where rows                                                                                                                         |
 | `src/lib/components/features/configure/DomainCheck.svelte`             | Draft-only diagnostics tab                                                                                                                                    |
@@ -194,3 +196,38 @@ backend contract.
   registry's definitions, same domain prefix) and passes them to
   `DoctypeFieldEditor` as suggestion chips — free-form input stays the
   primary entry; empty means `default`.
+
+## Hooks tab
+
+- Hooks are the `hooks` array on the `core.Domain` document itself — not
+  separate documents. The parent builds `hookRows` (`hookRowsFromList`) in
+  `loadDomainDoc` next to the context-set rows; the tab mutates entries in
+  place, add/remove stay in the parent, and save folds them back with
+  `composeHooks` into the same domain PATCH (`hooks` key). The backend
+  deep-merge replaces arrays wholesale (RFC 7386), so an emptied list
+  clears the stored hooks.
+- The tab reuses `DoctypeLogicTab` for the script pane: the
+  exported-symbols rail reflects `parseExportedSymbols(script)` and the
+  filename badge is the hook id (`notify-credit.lua`). A missing required
+  export (`on_event` / `on_schedule`, per kind) renders an inline warning —
+  a hint only: a script that does not parse (or exports nothing) stays
+  silent, and the backend `Hooks::Validator` remains the hard gate on save.
+- The schedule input's client-side cron check mirrors the backend
+  restrictiveness (5 numeric fields, `/` step only) and flags the input
+  before the save round-trip; an empty value stays silent (the backend's
+  required-field check owns it).
+- An `event` hook's source is free text (domain + optional doctype), not a
+  registry select: a foreign source domain — the grant-gated case — is not
+  in the caller's registry. `events` is a free-text chip list (`StringListEditor`,
+  plain name matching); empty chips omit the key, which means all events
+  at runtime. A stored `events: []` (match-nothing) reads back as the same
+  empty chip list and normalizes to the omitted form on the next save —
+  the editor cannot express match-nothing.
+- `addHook` reads the pushed row back through the reactive proxy before
+  returning it: the tab tracks its selection by object reference, and the
+  raw object `newHookRow` built is not the identity the rail renders
+  (the `state_proxy_equality_mismatch` rule).
+- The tab is editable in both shells — Builder drafts and published
+  Configure domains — like every other domain field; backend RBAC and the
+  hooks validator gate the write. See
+  [`../backend/hooks.md`](../backend/hooks.md) for the runtime contract.

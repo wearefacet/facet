@@ -12,6 +12,7 @@
  * precedent.
  */
 import * as m from '$lib/paraglide/messages';
+import type { DomainHook } from './domainHooks.js';
 
 /** One replication grant: what a consumer may read from a source doctype. */
 export interface Grant {
@@ -31,6 +32,9 @@ export interface DomainDoc {
 	source_domain?: string;
 	grants?: Grant[];
 	context_sets?: Record<string, { from: string; select: string; where: Record<string, string> }>;
+	/** Domain-owned Lua automation — event and schedule hooks. The wire
+	 *  shape and the working-copy rules live in `./domainHooks.ts`. */
+	hooks?: DomainHook[];
 }
 
 /**
