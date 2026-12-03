@@ -119,7 +119,7 @@ module Facet
         source_domain, source_doctype_unq = parse_qualified(source_doctype)
         if source_domain && source_domain != owning_domain && source_doctype_unq
           unless Grants::Registry.active?(db, owning_domain, source_domain, source_doctype_unq)
-            Log.info do
+            Log.debug do
               "Hook '#{hook.id}' on '#{owning_domain}' skipped — no active grant " \
               "from '#{source_domain}' on '#{source_doctype}'"
             end

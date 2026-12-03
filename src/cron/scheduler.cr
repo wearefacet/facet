@@ -245,7 +245,7 @@ class Facet::Cron::Scheduler
         task.block.call
         duration = @clock.call - started
         Metrics.inc("facet_cron_task_runs_total", {"task" => task.id})
-        Log.info { "Cron task '#{task.id}' fired (tick #{tick}): #{format_duration(duration)}" }
+        Log.debug { "Cron task '#{task.id}' fired (tick #{tick}): #{format_duration(duration)}" }
       rescue e : Exception
         duration = @clock.call - started
         Log.error { "Cron task #{task.id} raised after #{format_duration(duration)}: #{e.message}" }

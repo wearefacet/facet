@@ -577,7 +577,7 @@ module Facet
             # webhooks) reads new events only, so entries published before
             # the group existed are skipped; `"0"` (replication) replays.
             skipped = @group_start_id == "$" ? "; groups start at '$' — entries published before their creation are skipped" : ""
-            Log.info do
+            Log.debug do
               "#{consumer_kind} subscriber #{@consumer_name}: added #{additions.size} channel(s), removed #{removals.size}#{skipped}"
             end
             @on_channels_added.try(&.call(additions))
