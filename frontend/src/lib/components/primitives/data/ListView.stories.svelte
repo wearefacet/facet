@@ -458,6 +458,20 @@
 			.map((h) => (h.textContent ?? '').replace(/[▲▼]/g, '').trim())
 			.filter((l) => l !== '' && l !== '#');
 		await expect(labels.slice(-2)).toEqual(['Created At', 'Updated At']);
+		// Sorting is live in tab-less mode: a header click flips the sort. The
+		// initial sort is `-updated_at`, so a sortable header that is not the
+		// current sort key starts unsorted and its first click makes it
+		// ascending.
+		const sortableHeader = canvas
+			.getAllByRole('columnheader')
+			.find(
+				(h) => h.querySelector('button.head-sort') !== null && h.getAttribute('aria-sort') === null
+			);
+		await expect(sortableHeader).toBeDefined();
+		await fireEvent.click(within(sortableHeader!).getByRole('button'));
+		await waitFor(async () => {
+			await expect(sortableHeader!.getAttribute('aria-sort')).toBe('ascending');
+		});
 	}}
 >
 	{#snippet template()}

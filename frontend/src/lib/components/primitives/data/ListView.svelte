@@ -832,11 +832,13 @@
 		return Math.max(0, Math.min(frozen, gridColumns.length));
 	});
 
-	/** Per-view runtime sort overrides — view id → the last header click. */
+	/** Per-view runtime sort overrides — view id → the last header click.
+	 *  A tab-less listing has no saved view; it keys under `'default'`, the
+	 *  same sentinel `viewStateStorageKey` mints for the tab-less listings. */
 	let gridSorts = $state(new Map<string, SortState>());
 
 	const gridSort = $derived.by<SortState>(() => {
-		const override = activeItem ? gridSorts.get(activeItem.id) : undefined;
+		const override = gridSorts.get(activeItem?.id ?? 'default');
 		if (override) return override;
 		// Tab-less mode has no saved view to carry a sort — the host's
 		// `plainGridSort` is the seed.
@@ -850,8 +852,10 @@
 	});
 
 	function handleGridSort(key: string) {
-		const id = activeItem?.id;
-		if (!id) return;
+		// Tab-less mode has no saved view to persist against — its override lives
+		// for the session under the `'default'` sentinel, the same key the
+		// initial sort is read from above.
+		const id = activeItem?.id ?? 'default';
 		// A re-sorted buffer shows a different set of rows first — drop the
 		// selection rather than carry a hidden one into a bulk write.
 		clearSelection();
