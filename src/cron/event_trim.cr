@@ -28,8 +28,11 @@ module Facet
     #
     # A group that has fallen past the window pins the stream at its
     # position: the trim holds, and the pass logs a structured warn so the
-    # operator sees the stream outgrow its time bound. A stream with no
-    # groups trims freely to the window.
+    # operator sees the stream outgrow its time bound. A group that has read
+    # nothing (`last-delivered-id = 0-0`) holds no unread entry back and does
+    # not pin — `XREADGROUP >` reads from the first entry above `0-0`
+    # regardless, so trimming to the window loses it nothing. A stream with
+    # no groups trims freely to the window.
     #
     # `MINID` is the exact form (no `~`): it deletes every entry older than
     # the boundary. The approximate form trims in whole macro-nodes and
@@ -128,10 +131,10 @@ module Facet
 
           if pinned
             group, held_id = pinned
-            # `0-0` means "read nothing" — there is no entry age to report,
-            # so the held span is measured from the window start (the pass
-            # holds by construction, not by a stalled position).
-            held_ms = held_id == "0-0" ? time_boundary_ms : (EventLagCheck.id_ms(held_id) || time_boundary_ms)
+            # A held group has read at least one entry (a `0-0` group never
+            # pins — see `trim_floor`), so its `last-delivered-id` carries
+            # the age.
+            held_ms = EventLagCheck.id_ms(held_id) || time_boundary_ms
             held << HeldWarn.new(
               stream: stream,
               group: group,
@@ -154,9 +157,9 @@ module Facet
       # any. Returns `{nil, nil}` when the key is not a readable stream.
       #
       # The floor is the time boundary, lowered to the lowest
-      # `last-delivered-id` across the stream's groups. A group that has
-      # read nothing (`0-0`) pins the floor at `0-0`, so nothing is trimmed
-      # — the same result as "no entry is safe to remove". A stream with no
+      # `last-delivered-id` across the stream's groups that have read at
+      # least one entry. A group that has read nothing (`0-0`) holds no
+      # unread entry back, so it does not lower the floor. A stream with no
       # groups trims freely to the time boundary.
       private def self.trim_floor(
         redis : ::Redis::Client,
@@ -171,7 +174,9 @@ module Facet
 
         groups_reply.each do |group|
           name, _lag, last_delivered = EventLagCheck.parse_group(group)
-          next if last_delivered.nil?
+          # A group that has read nothing holds nothing back — see the note
+          # below. Skip it when choosing the floor.
+          next if last_delivered.nil? || last_delivered == "0-0"
           if lowest_id.nil? || id_less?(last_delivered, lowest_id)
             lowest_id = last_delivered
             lowest_group = name
@@ -182,16 +187,17 @@ module Facet
           return {time_boundary, nil}
         end
 
-        # A group at `0-0` has read nothing, so no entry is safe to remove:
-        # the floor stays at `0-0` (MINID 0-0 trims nothing).
-        if lowest_id == "0-0"
-          return {"0-0", {lowest_group, lowest_id}}
-        end
-
         # Trim to just past the group's position: `XTRIM MINID X` removes
         # entries with id `< X`, and the group has read up to and including
         # its `last-delivered-id`, so that entry is safe to remove. The
         # floor is the next millisecond after it.
+        #
+        # A group at `0-0` (created on an empty stream, or with `XGROUP
+        # CREATE ... 0`) is filtered out above: it has read nothing, so it
+        # holds no unread entry back — `XREADGROUP >` reads from the first
+        # entry above `0-0` whatever the trim did. Pinning the floor at
+        # `0-0` would freeze the whole stream forever, which is exactly the
+        # `held_id=0-0` warn this skip removes.
         if id_less?(lowest_id, time_boundary)
           floor = next_id(lowest_id)
           {floor, {lowest_group, lowest_id}}

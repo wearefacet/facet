@@ -19,6 +19,8 @@ Event delivery is **at-most-once** — a decision, not an accident. PostgreSQL o
 
 A consumer group created after boot starts at `group_start_id` (`Event::Manager`, default `$` — new events only). Only replication passes `"0"`: a new binding replays the retained stream and converges (the handler diffs the source's current projection value, so a replay converges replicas instead of duplicating writes; reentrant replay events are skipped by the existing gate). Hooks and webhooks keep `$` — a replay would re-fire automations and re-deliver to external systems. Existing groups are unaffected (`BUSYGROUP` is ignored).
 
+`XGROUP CREATE ... $` on an **empty** stream leaves the group at `last-delivered-id = 0-0`; it advances only when its first `XREADGROUP >` turn runs. A group that has read nothing holds no unread entry back — the trim does not pin on it (see Stream retention), so a slow first read cannot freeze the stream.
+
 ### Stream retention
 
 Streams are bounded by **time**, not by count — and the trim never removes an entry a consumer group has not read. Entry IDs are millisecond timestamps, so `Cron::EventTrim` (cadence `event.trim_cron`, default every minute) trims every stream key under `FACET:RESOURCE:*` to a floor of
@@ -30,7 +32,7 @@ min(now - retention, lowest last-delivered-id across all groups)
 In steady state a stream holds `rate × retention` entries. The default `event.retention_seconds` is 600 (10 minutes); `0` disables the trim and leaves `maxlen` as the only bound.
 
 - `XREADGROUP` runs with `no_ack: true`, so there is no Pending Entries List. The only position that holds data back is each group's `last-delivered-id`: entries above it are still unread. The trim floor is the lowest such position across the stream's groups, so a slow group never loses an unread entry.
-- A group that has fallen past the window **pins** the stream at its position: the trim holds there, and the pass logs a structured warn (`stream`, `group`, `held_id`, `held_for`, `retention`, `trimmed_to`) so the operator sees the stream outgrow its time bound. A group that has read nothing (`last-delivered-id = 0-0`) pins the floor at `0-0` — nothing is trimmed.
+- A group that has fallen past the window **pins** the stream at its position: the trim holds there, and the pass logs a structured warn (`stream`, `group`, `held_id`, `held_for`, `retention`, `trimmed_to`) so the operator sees the stream outgrow its time bound. A group that has read nothing (`last-delivered-id = 0-0`) holds no unread entry back — `XREADGROUP >` reads from the first entry above `0-0` whatever the trim did — so it does **not** pin; the trim proceeds to the time window.
 - A stream with no groups trims freely to the time window.
 - The trim is the **exact** form (`XTRIM key MINID <id>`, no `~`): it deletes every entry below the floor. The approximate form trims in whole macro-nodes and leaves a small stream (a single node) untouched, so a quiet stream would never be trimmed and the time bound would not hold.
 - `maxlen` stays as the **burst cap**: a publication spike inside the retention window still cannot exceed the configured length. Both bounds are active — the time bound sizes steady state, the count bound caps a burst.

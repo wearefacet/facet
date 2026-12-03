@@ -133,7 +133,7 @@ module Facet
       end
     end
 
-    it "trims nothing when a group has read nothing (0-0)" do
+    it "does not pin the trim when a group has read nothing (0-0)" do
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
@@ -145,10 +145,12 @@ module Facet
         boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
         result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
 
-        # The stream is held (the group pins at 0-0) and nothing is removed.
-        result.held.size.should eq(1)
-        result.held.first.trimmed_to.should eq("0-0")
-        redis.xrange(key, "-", "+").as(Array).size.should eq(1)
+        # A `0-0` group holds nothing back — the entry is older than the
+        # window, so the trim removes it and no warn is emitted. Pinning
+        # here would freeze the stream forever (the state a `$`-positioned
+        # group created by `XGROUP CREATE` on an existing stream leaves).
+        result.held.size.should eq(0)
+        redis.xrange(key, "-", "+").as(Array).size.should eq(0)
       end
     end
 
