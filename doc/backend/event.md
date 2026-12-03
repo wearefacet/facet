@@ -32,11 +32,29 @@ min(now - retention, lowest last-delivered-id across all groups)
 In steady state a stream holds `rate × retention` entries. The default `event.retention_seconds` is 600 (10 minutes); `0` disables the trim and leaves `maxlen` as the only bound.
 
 - `XREADGROUP` runs with `no_ack: true`, so there is no Pending Entries List. The only position that holds data back is each group's `last-delivered-id`: entries above it are still unread. The trim floor is the lowest such position across the stream's groups, so a slow group never loses an unread entry.
-- A group that has fallen past the window **pins** the stream at its position: the trim holds there, and the pass logs a structured warn (`stream`, `group`, `held_id`, `held_for`, `retention`, `trimmed_to`) so the operator sees the stream outgrow its time bound. A group that has read nothing (`last-delivered-id = 0-0`) holds no unread entry back — `XREADGROUP >` reads from the first entry above `0-0` whatever the trim did — so it does **not** pin; the trim proceeds to the time window.
+- A group that has fallen past the window **pins** the stream at its position: the trim holds there, and the pass logs a structured warn (`stream`, `group`, `held_id`, `held_for`, `retention`, `trimmed_to`, `lag`) so the operator sees the stream outgrow its time bound. A group that has read nothing (`last-delivered-id = 0-0`) holds no unread entry back — `XREADGROUP >` reads from the first entry above `0-0` whatever the trim did — so it does **not** pin; the trim proceeds to the time window. The same holds for a **caught-up group** (`lag == 0`): its position may sit past the window on a quiet stream, but nothing unread waits above it — the trim runs past the position and **no warn fires**. The warn carries the group's `lag` and is the signal to check the group's owner (see Consumer-group reconcile below).
 - A stream with no groups trims freely to the time window.
 - The trim is the **exact** form (`XTRIM key MINID <id>`, no `~`): it deletes every entry below the floor. The approximate form trims in whole macro-nodes and leaves a small stream (a single node) untouched, so a quiet stream would never be trimmed and the time bound would not hold.
 - `maxlen` stays as the **burst cap**: a publication spike inside the retention window still cannot exceed the configured length. Both bounds are active — the time bound sizes steady state, the count bound caps a burst.
 - The boundary is computed once per pass, so every stream is trimmed against the same instant. A non-stream key under the prefix (or one that vanishes mid-pass) is skipped and the pass continues.
+
+### Consumer-group reconcile
+
+`Cron::EventGroupReconcile` (cadence `event.group_reconcile_cron`, default hourly) reclaims consumer groups whose owner is gone. A group outlives its owner: a domain is deleted (a dropped draft, a removed test domain, a database reset against a surviving Redis keyspace) and its `cg:repl:` / `cg:hooks:` groups stay; a grant or a hook disappears and its group stops being read. An orphaned group pins its stream at its position — the trim holds there and, while unread entries wait above it, warns once a pass forever.
+
+One pass recomputes the group set the running system would create today and destroys the rest:
+
+| Group shape | Kept while |
+|---|---|
+| `cg:repl:{domain}` | a live replication (consumer, source) pair covers the stream's doctype — the same pairs `Replication::Manager#subscription_pairs` subscribes |
+| `cg:hooks:{domain}` | a live hooks (owner, source) pair covers the stream's doctype — the same pairs `Hooks::Manager#subscription_pairs` subscribe |
+| `cg:sidecar:*`, `cg:webhooks:*` | always — subsystem-owned names, one per process |
+| any other `cg:*` | always — an unknown shape is never destroyed |
+| bare `{domain}` | a published, non-deleted `core.Domain` row carries that name |
+
+A subsystem whose manager is not installed (CLI context, tests) is "unknown" — the pass keeps that subsystem's groups instead of guessing. The pass is idempotent and logs one structured line per destroyed group.
+
+Destruction converges by the delivery contract: the subscriber whose channel set still lists a destroyed group answers `NOGROUP` (a logged, swallowed empty read — see Missing groups are loud, below), and its channel provider drops the channel on the next poll. A group recreated later starts at the manager's `group_start_id` — replication replays the retained stream and its handler is convergent; hooks and webhooks start at `$`. The reconcilers (`Cron::SidecarReconcile`, `Cron::WebhookReconcile`) repair what a skipped entry would have done.
 
 ### Consumer-lag check
 
@@ -153,6 +171,7 @@ config = Facet::Event::Config.new(
   retention_seconds: 600,             # Time-based eviction window (0 disables)
   lag_check_cron: "*/10 * * * *",    # Cadence of Cron::EventLagCheck
   trim_cron: "* * * * *",            # Cadence of Cron::EventTrim
+  group_reconcile_cron: "0 * * * *", # Cadence of Cron::EventGroupReconcile
   lag_warn_entries: 100_000,          # Warn threshold for one group's lag
   stream: Facet::Event::Config::StreamConfig.new(
     max_block_time: 2.0,              # Max seconds to block on XREADGROUP

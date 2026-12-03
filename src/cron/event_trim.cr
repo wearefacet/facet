@@ -27,12 +27,17 @@ module Facet
     #     min(now - retention, lowest last-delivered-id across all groups)
     #
     # A group that has fallen past the window pins the stream at its
-    # position: the trim holds, and the pass logs a structured warn so the
-    # operator sees the stream outgrow its time bound. A group that has read
-    # nothing (`last-delivered-id = 0-0`) holds no unread entry back and does
-    # not pin — `XREADGROUP >` reads from the first entry above `0-0`
-    # regardless, so trimming to the window loses it nothing. A stream with
-    # no groups trims freely to the window.
+    # position: the trim holds there, and the pass logs a structured warn so
+    # the operator sees the stream outgrow its time bound. A group that has
+    # read nothing (`last-delivered-id = 0-0`) holds no unread entry back and
+    # does not pin — `XREADGROUP >` reads from the first entry above `0-0`
+    # regardless, so trimming to the window loses it nothing. A caught-up
+    # group (`lag == 0`) holds nothing unread either: the pass still trims
+    # past its position, but logs no warn — a quiet stream with a caught-up
+    # group is the steady state, not an incident. The warn fires only while
+    # unread entries wait (`lag > 0`) or the lag is unknown (`nil` — Redis
+    # could not compute it, e.g. entries above the group were removed). A
+    # stream with no groups trims freely to the window.
     #
     # `MINID` is the exact form (no `~`): it deletes every entry older than
     # the boundary. The approximate form trims in whole macro-nodes and
@@ -47,14 +52,23 @@ module Facet
       # One stream pinned by a slow group — the structured warn payload.
       # `held_id` is the group's `last-delivered-id` (the lowest across the
       # stream's groups); `held_seconds` is how far past the window it is
-      # held; `trimmed_to` is the actual `MINID` used.
+      # held; `trimmed_to` is the actual `MINID` used. `lag` is the pinning
+      # group's `XINFO GROUPS` `lag` — nil when Redis could not compute it.
       record HeldWarn,
         stream : String,
         group : String?,
         held_id : String,
         held_seconds : Int64,
         retention_seconds : Int64,
-        trimmed_to : String
+        trimmed_to : String,
+        lag : Int64?
+
+      # One pinning group, as read from `XINFO GROUPS`: the lowest
+      # `last-delivered-id` on the stream, its group name, and its `lag`.
+      record Pin,
+        group : String,
+        held_id : String,
+        lag : Int64?
 
       # Runs one trim pass against the configured Redis. Builds a client per
       # pass — the cadence is minutes, so a per-pass connection is cheap and
@@ -73,7 +87,7 @@ module Facet
               "Stream trim held by a slow consumer group: stream=#{warn.stream} " \
               "group=#{warn.group || "?"} held_id=#{warn.held_id} " \
               "held_for=#{warn.held_seconds}s retention=#{warn.retention_seconds}s " \
-              "trimmed_to=#{warn.trimmed_to}"
+              "trimmed_to=#{warn.trimmed_to} lag=#{warn.lag || "?"}"
             end
           end
         ensure
@@ -129,19 +143,27 @@ module Facet
           redis.run({"XTRIM", stream, "MINID", floor_id})
           trimmed += 1
 
-          if pinned
-            group, held_id = pinned
+          if pin = pinned
+            # A caught-up group (`lag == 0`) holds no unread entry back: the
+            # trim above already removed everything up to and including its
+            # `last-delivered-id`, and nothing waits above it. A warn here
+            # would fire forever on every quiet stream with a group — the
+            # steady state, not an incident. Warn only while unread entries
+            # wait (`lag > 0`) or the lag is unknown (`nil`).
+            next if pin.lag == 0
+
             # A held group has read at least one entry (a `0-0` group never
             # pins — see `trim_floor`), so its `last-delivered-id` carries
             # the age.
-            held_ms = EventLagCheck.id_ms(held_id) || time_boundary_ms
+            held_ms = EventLagCheck.id_ms(pin.held_id) || time_boundary_ms
             held << HeldWarn.new(
               stream: stream,
-              group: group,
-              held_id: held_id,
+              group: pin.group,
+              held_id: pin.held_id,
               held_seconds: {((now_ms - held_ms) // 1000), 0_i64}.max,
               retention_seconds: retention_seconds,
               trimmed_to: floor_id,
+              lag: pin.lag,
             )
           end
         rescue e : ::Redis::Error
@@ -165,21 +187,23 @@ module Facet
         redis : ::Redis::Client,
         stream : String,
         time_boundary : String,
-      ) : {String?, {String?, String}?}
+      ) : {String?, Pin?}
         groups_reply = redis.xinfo_groups(stream)
         return {nil, nil} unless groups_reply.is_a?(Array)
 
         lowest_id : String? = nil
         lowest_group : String? = nil
+        lowest_lag : Int64? = nil
 
         groups_reply.each do |group|
-          name, _lag, last_delivered = EventLagCheck.parse_group(group)
+          name, lag, last_delivered = EventLagCheck.parse_group(group)
           # A group that has read nothing holds nothing back — see the note
           # below. Skip it when choosing the floor.
           next if last_delivered.nil? || last_delivered == "0-0"
           if lowest_id.nil? || id_less?(last_delivered, lowest_id)
             lowest_id = last_delivered
             lowest_group = name
+            lowest_lag = lag
           end
         end
 
@@ -200,7 +224,9 @@ module Facet
         # `held_id=0-0` warn this skip removes.
         if id_less?(lowest_id, time_boundary)
           floor = next_id(lowest_id)
-          {floor, {lowest_group, lowest_id}}
+          group = lowest_group
+          return {floor, nil} if group.nil?
+          {floor, Pin.new(group: group, held_id: lowest_id, lag: lowest_lag)}
         else
           {time_boundary, nil}
         end

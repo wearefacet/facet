@@ -37,6 +37,11 @@ module Facet
       # overshoot stays bounded.
       getter trim_cron : String
 
+      # Cron expression that schedules `Cron::EventGroupReconcile` (the
+      # stale consumer-group reclaim — see `doc/backend/event.md` →
+      # Consumer-group reconcile). Defaults to hourly.
+      getter group_reconcile_cron : String
+
       # Warn threshold for one consumer group's `XINFO GROUPS` `lag`: a
       # group over the threshold logs a structured warn — trim loss is
       # approaching (the stream is capped by `maxlen`). Defaults to
@@ -54,6 +59,7 @@ module Facet
         @retention_seconds : Int64 = 600_i64,
         @lag_check_cron : String = "*/10 * * * *",
         @trim_cron : String = "* * * * *",
+        @group_reconcile_cron : String = "0 * * * *",
         @lag_warn_entries : Int64 = 100_000_i64,
         @stream : StreamConfig = StreamConfig.new,
       )
@@ -67,6 +73,7 @@ module Facet
           retention_seconds: raw["retention_seconds"]?.try(&.as_i64) || 600_i64,
           lag_check_cron: raw["lag_check_cron"]?.try(&.as_s) || "*/10 * * * *",
           trim_cron: raw["trim_cron"]?.try(&.as_s) || "* * * * *",
+          group_reconcile_cron: raw["group_reconcile_cron"]?.try(&.as_s) || "0 * * * *",
           lag_warn_entries: raw["lag_warn_entries"]?.try(&.as_i64) || 100_000_i64,
           stream: StreamConfig.from_yaml(raw["stream"]?)
         )

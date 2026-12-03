@@ -18,6 +18,7 @@ describe Facet::Cron::Tasks do
         "webhook.reconcile",
         "event.trim",
         "event.lag_check",
+        "event.group_reconcile",
         "notifications.email_digest",
       ])
     end
@@ -34,6 +35,7 @@ describe Facet::Cron::Tasks do
         "webhook.reconcile_cron",
         "event.trim_cron",
         "event.lag_check_cron",
+        "event.group_reconcile_cron",
         "notifications.email.digest_cron",
       ])
     end
@@ -51,6 +53,7 @@ describe Facet::Cron::Tasks do
         Facet::Config.instance.webhook.reconcile_cron,
         Facet::Config.instance.event.trim_cron,
         Facet::Config.instance.event.lag_check_cron,
+        Facet::Config.instance.event.group_reconcile_cron,
         Facet::Config.instance.notifications.digest_cron,
       ])
 

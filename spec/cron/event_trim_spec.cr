@@ -15,6 +15,9 @@ require "../support/redis_helper"
 # - a stream with no groups trims freely to the time window;
 # - a stream with a caught-up group trims to the window;
 # - a group behind the window pins the trim at its `last-delivered-id`;
+# - a caught-up group whose position is past the window trims silently —
+#   lag 0 holds nothing unread, so no warn fires;
+# - a group whose lag is unknown (an unread entry was deleted) warns;
 # - the lowest `last-delivered-id` wins across several groups;
 # - a group that read nothing (`0-0`) trims nothing;
 # - a non-stream key under the prefix is skipped, the pass continues;
@@ -95,6 +98,9 @@ module Facet
         warn = result.held.first
         warn.group.should eq("cg:repl:sales")
         warn.held_id.should eq(ancient_id)
+        # The group read `ancient_id` and nothing else — two entries wait
+        # above it.
+        warn.lag.should eq(2)
         # The group's position is two hours old — well past the 10-minute
         # window, so the alert threshold (`held_seconds >= retention`) holds.
         warn.held_seconds.should be >= 600
@@ -151,6 +157,52 @@ module Facet
         # group created by `XGROUP CREATE` on an existing stream leaves).
         result.held.size.should eq(0)
         redis.xrange(key, "-", "+").as(Array).size.should eq(0)
+      end
+    end
+
+    it "does not warn when the pinning group is caught up (lag 0)" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        old_id = "#{now_ms - 3_600_000}-0" # one hour old
+        mid_id = "#{now_ms - 1_200_000}-0" # twenty minutes old — past the window
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(key, mid_id, {"msg" => "mid"})
+        # The group is created at the tail of a stream whose newest entry is
+        # itself past the window: caught up (lag 0), yet its position is
+        # older than the boundary. That is a quiet stream, not an incident —
+        # the trim runs past the group and no warn fires.
+        redis.xgroup_create(key, "cg:repl:sales", id: "$")
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.size.should eq(0)
+        # Every entry was read, so the trim past the group's position
+        # removes them all.
+        redis.xrange(key, "-", "+").as(Array).should be_empty
+      end
+    end
+
+    it "warns when the lag is unknown (an unread entry was deleted)" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        old_id = "#{now_ms - 7_200_000}-0"  # two hours old
+        gone_id = "#{now_ms - 3_600_000}-0" # one hour old, never read
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(key, gone_id, {"msg" => "gone"})
+        # The group read only the first entry; the second was deleted above
+        # its position, so Redis cannot compute the lag any more.
+        redis.xgroup_create(key, "cg:repl:sales", id: old_id)
+        redis.xdel(key, gone_id)
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.size.should eq(1)
+        result.held.first.group.should eq("cg:repl:sales")
+        result.held.first.lag.should be_nil
       end
     end
 

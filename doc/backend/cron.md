@@ -72,7 +72,7 @@ scheduler.stop
 
 ## Wiring
 
-The scheduler is instantiated and started in `Facet::CLI.run_server` (`src/main.cr`) alongside the other long-lived fibers, wired with `Cron::Lease.redis_acquirer` as the tick-lease acquirer so a tick fires exactly once across backend instances. It is stopped in the `at_exit` block. The domain-hooks subsystem runs its own poll loop (`Hooks::Scheduler`) — with its own lease design — and does not register tasks with `Facet::Cron::Scheduler`. Nine tasks are boot-registered from the table in `Cron::Tasks.boot_entries` (`src/cron/tasks.cr`), each with its schedule from config:
+The scheduler is instantiated and started in `Facet::CLI.run_server` (`src/main.cr`) alongside the other long-lived fibers, wired with `Cron::Lease.redis_acquirer` as the tick-lease acquirer so a tick fires exactly once across backend instances. It is stopped in the `at_exit` block. The domain-hooks subsystem runs its own poll loop (`Hooks::Scheduler`) — with its own lease design — and does not register tasks with `Facet::Cron::Scheduler`. Twelve tasks are boot-registered from the table in `Cron::Tasks.boot_entries` (`src/cron/tasks.cr`), each with its schedule from config:
 
 | Task id | Service | Schedule key | Purpose |
 |---|---|---|---|
@@ -86,6 +86,7 @@ The scheduler is instantiated and started in `Facet::CLI.run_server` (`src/main.
 | `webhook.reconcile` | `Cron::WebhookReconcile` | `webhook.reconcile_cron` | Repair the webhook enqueue hop from the `mutations` log (see [`webhook.md`](webhook.md) → Reconciler) |
 | `event.trim` | `Cron::EventTrim` | `event.trim_cron` | Time-based eviction, held at the slowest group's position; warns when a group pins a stream past the window (see [`event.md`](event.md) → Stream retention) |
 | `event.lag_check` | `Cron::EventLagCheck` | `event.lag_check_cron` | Read consumer-group lag and age, warn before trim loss (see [`event.md`](event.md) → Consumer-lag check) |
+| `event.group_reconcile` | `Cron::EventGroupReconcile` | `event.group_reconcile_cron` | Destroy consumer groups whose owning subscription is gone (see [`event.md`](event.md) → Consumer-group reconcile) |
 | `notifications.email_digest` | `Cron::NotificationEmailDigest` | `notifications.email.digest_cron` | Clean up unclaimable email rows, then fan out one `notification_digest` job per account with a backlog (see [`notifications.md`](notifications.md) → Email channel) |
 
 ---
