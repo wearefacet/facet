@@ -293,6 +293,16 @@ module Facet
       # `concurrent` defaults to `true` (production). The spec suite runs in
       # synchronous mode and passes `concurrent: false` so the drop can run
       # on the caller's transaction/stack.
+      #
+      # Non-concurrent disposal runs inside the caller's transaction. A
+      # failed DDL statement aborts that transaction, and every later
+      # statement on the connection then fails with `25P02` (in failed
+      # transaction state) — so "log and continue" without a savepoint
+      # turns one failure into a cascade of meaningless warnings. Each unit
+      # therefore runs in its own savepoint when the connection is already
+      # inside a transaction: a failure rolls back to the savepoint and the
+      # remaining units still run. Outside a transaction, the statement is
+      # its own unit and the failure leaves the connection usable.
       def self.dispose_domain_indexes(
         db : DB::Connection,
         domain : String,
@@ -314,8 +324,10 @@ module Facet
         rows.each do |doc_type, field_name, index_type|
           drop_sql = Naming.drop_index_sql(domain, doc_type, field_name, index_type, concurrent: concurrent)
           begin
-            with_ddl_gate(db, concurrent: concurrent) do
-              exec_ddl_with_deadlock_retry(db, drop_sql)
+            with_disposal_savepoint(db, concurrent: concurrent) do
+              with_ddl_gate(db, concurrent: concurrent) do
+                exec_ddl_with_deadlock_retry(db, drop_sql)
+              end
             end
           rescue ex
             Log.warn(exception: ex) do
@@ -331,8 +343,10 @@ module Facet
 
         statistics_fields.each do |doc_type, field_name|
           begin
-            with_ddl_gate(db, concurrent: concurrent) do
-              exec_ddl_with_deadlock_retry(db, Naming.drop_statistics_sql(domain, doc_type, field_name))
+            with_disposal_savepoint(db, concurrent: concurrent) do
+              with_ddl_gate(db, concurrent: concurrent) do
+                exec_ddl_with_deadlock_retry(db, Naming.drop_statistics_sql(domain, doc_type, field_name))
+              end
             end
           rescue ex
             Log.warn(exception: ex) do
@@ -341,6 +355,22 @@ module Facet
             end
           end
         end
+      end
+
+      # Wraps one non-concurrent DDL unit in a savepoint when `db` is
+      # already inside a transaction, so a failed statement does not abort
+      # the caller's transaction and poison every later statement on the
+      # connection (PostgreSQL `25P02`, "current transaction is aborted").
+      # The failure path can then still record (`record_drop_failure`) or
+      # the disposal loop can continue with the next unit.
+      #
+      # `concurrent: true` runs each unit outside a transaction (`DROP INDEX
+      # CONCURRENTLY` cannot run inside one), so it is yielded unchanged.
+      # When no transaction is open, the statement is its own unit and a
+      # failure leaves the connection usable — also yielded unchanged.
+      private def self.with_disposal_savepoint(db : DB::Connection, *, concurrent : Bool, & : -> T) : T forall T
+        return yield if concurrent
+        Database.with_transaction(db) { yield }
       end
 
       # ── Current state queries ──────────────────────────────────────────
@@ -671,12 +701,19 @@ module Facet
         begin
           with_ddl_gate(db, concurrent: concurrent) do
             begin
-              exec_ddl_with_deadlock_retry(db, sql)
-              drop_field_statistics(db, idx, remaining)
-              db.exec(
-                "UPDATE doctype_indexes SET status = 'dropped', updated_at = now() WHERE index_name = $1",
-                index_name
-              )
+              # A failed unit inside an ambient transaction (inline mode,
+              # `concurrent: false`) would abort that transaction, and the
+              # `record_drop_failure` write below would then fail with `25P02`.
+              # The savepoint scopes the unit so the failure path still
+              # records. See `with_disposal_savepoint`.
+              with_disposal_savepoint(db, concurrent: concurrent) do
+                exec_ddl_with_deadlock_retry(db, sql)
+                drop_field_statistics(db, idx, remaining)
+                db.exec(
+                  "UPDATE doctype_indexes SET status = 'dropped', updated_at = now() WHERE index_name = $1",
+                  index_name
+                )
+              end
             rescue ex
               record_drop_failure(db, idx, index_name, sql, ex)
             end

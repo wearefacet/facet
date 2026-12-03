@@ -754,6 +754,53 @@ module Facet::Domain
         end
       end
 
+      # The dev domain watcher disposes a domain inside its sync transaction
+      # (`drop_managed_domain`). A failed DDL unit there must not abort the
+      # caller's transaction: PostgreSQL then answers every later statement
+      # with `25P02` ("current transaction is aborted"), which turned one
+      # failure into a cascade of meaningless disposal warnings and left the
+      # later indexes behind. Each unit runs in its own savepoint, so the
+      # remaining units still drop.
+      #
+      # A second connection holds `ACCESS EXCLUSIVE` on `projections`, so
+      # every `DROP INDEX` unit fails with `lock_not_available` (`55P03`).
+      # The disposal runs inside a transaction on the pinned connection; a
+      # savepoint per unit keeps that transaction usable, and the caller's
+      # next statement succeeds. Without the savepoint it raises `25P02`.
+      it "keeps the caller's transaction usable when a disposal unit fails" do
+        with_db do |db|
+          draft = create_draft_domain(db)
+          defn = Facet::Doctype::DoctypeDefinition.new(
+            doctype: "Widget", domain: draft,
+            fields: {"code" => Facet::Doctype::FieldDefinition.new(
+              type: Facet::Doctype::FieldType.parse("string"),
+              filters: [Facet::Doctype::FilterCapability::Equality],
+            )},
+          )
+          Facet::Index::Manager.sync(db, defn)
+
+          # A second, independent connection takes the table lock.
+          blocker = db_open
+          begin
+            blocker.exec("BEGIN")
+            blocker.exec("LOCK TABLE projections IN ACCESS EXCLUSIVE MODE")
+
+            Facet::Database.with_transaction(db) do |txn|
+              # Every unit fails on the lock. Each failure is logged and
+              # rolled back to its savepoint.
+              Facet::Index::Manager.dispose_domain_indexes(txn, draft, concurrent: false)
+
+              # The transaction is still live: a follow-up statement answers
+              # instead of raising `25P02`.
+              txn.query_one("SELECT 1", as: Int32).should eq(1)
+            end
+          ensure
+            blocker.exec("ROLLBACK")
+            blocker.close
+          end
+        end
+      end
+
       it "leaves view rows of other domains untouched" do
         with_db do |db|
           draft_a = create_draft_domain(db)
