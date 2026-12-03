@@ -34,7 +34,7 @@ Work on currencies when:
 
 ### 1. Open the currency list
 
-Open **Configure → Currency**. The list is a standard table with the
+Open **Configure → Currency**. The list is a standard grid with the
 usual create and edit routes, `/core/Currency/new` and
 `/core/Currency/{id}/edit`. Peek and show render through the seeded view
 templates.

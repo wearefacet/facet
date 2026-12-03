@@ -440,6 +440,55 @@
 </Story>
 
 <Story
+	name="TablessGrid"
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const canvas = within(canvasElement);
+		// No saved-view strip and no view CRUD affordances.
+		await expect(canvas.queryByRole('tab')).toBeNull();
+		await expect(canvas.queryByRole('button', { name: 'Create a new view' })).toBeNull();
+		// The plain surface is the grid, not the table.
+		await expect(canvas.queryByRole('grid')).toBeVisible();
+		await expect(canvas.queryByRole('table')).toBeNull();
+		// The host's `plainColumns` lead with its named fields and trail with the
+		// system timestamps (the deal fixture has neither `name` nor `symbol`, so
+		// only the timestamp tail is assertable here).
+		const labels = canvas
+			.getAllByRole('columnheader')
+			.map((h) => (h.textContent ?? '').replace(/[▲▼]/g, '').trim())
+			.filter((l) => l !== '' && l !== '#');
+		await expect(labels.slice(-2)).toEqual(['Created At', 'Updated At']);
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={adminManifest}>
+			<div
+				style="position: relative; width: 100%; height: 80vh; min-height: 500px; overflow: hidden; padding: 24px;"
+			>
+				<ListView
+					{driver}
+					doctype={dealDef}
+					parentDocId="crm.Deal"
+					pageSize={25}
+					showTabs={false}
+					plainSurface="grid"
+					plainGridSort={['name']}
+					plainColumns={[
+						'name',
+						'symbol',
+						'ticker',
+						'active',
+						'favorite',
+						'created_at',
+						'updated_at'
+					]}
+				/>
+			</div>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<Story
 	name="KeyOnlyColumnUsesFieldTitle"
 	play={async ({ canvasElement }) => {
 		await sleep(400);

@@ -34,7 +34,7 @@ Travaillez sur les devises quand :
 
 ### 1. Ouvrez la liste des devises
 
-Ouvrez **Configurer → Devise**. La liste est une table standard avec les
+Ouvrez **Configurer → Devise**. La liste est une grille standard avec les
 routes habituelles de création et d’édition, `/core/Currency/new` et
 `/core/Currency/{id}/edit`. L’aperçu et la page détail se rendent par les
 modèles de vue pré-créés.
