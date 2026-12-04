@@ -90,10 +90,17 @@ module Facet
         # Definition-plane children of `core.DocType` (the listing surfaces and
         # presentation templates) are configuration, not document-plane
         # composition: reading/writing the described doctype governs them, so
-        # no separate ancestor line is required. Resolve them on the leaf path
-        # (the B-86 carve-out the read gates already keep).
+        # no separate ancestor line is required. A grant on the child doctype
+        # (the bare leaf line role authors write, and the frontend checks) or
+        # on the composition path (the parent prefix) governs them — resolve
+        # on both and union the outcomes (the B-86 carve-out the read gates
+        # already keep).
         if definition_child_path?(domain, path)
-          return gate_from_can_result(auth_context.can?(action, domain, path))
+          return union_gates(
+            definition_child_authorization_paths(domain, path).map do |auth_path|
+              gate_from_can_result(auth_context.can?(action, domain, auth_path))
+            end
+          )
         end
 
         # The structural metadata doctypes are governed by the metadata gate,
@@ -115,6 +122,24 @@ module Facet
       private def self.definition_child_path?(domain : String, path : Array(String)) : Bool
         domain == "core" && path.size == 2 && path[0] == "DocType" &&
           DEFINITION_CHILD_DOCTYPES.includes?(path[1])
+      end
+
+      # The authorization paths for a definition-plane child of `core.DocType`:
+      # the bare leaf doctype (the line role authors write, and the frontend
+      # checks) and the composition path (the parent prefix). A grant on
+      # either governs the child. Any other path resolves on itself.
+      def self.definition_child_authorization_paths(domain : String, path : Array(String)) : Array(Array(String))
+        return [path] unless definition_child_path?(domain, path)
+        [[path.last], path]
+      end
+
+      # Unions the outcomes of several gates over the same action: `Denied`
+      # only when every gate denies, `Allowed` when any gate is unrestricted,
+      # otherwise `Scoped` with the union of the scoped permissions.
+      private def self.union_gates(gates : Array(GateResult)) : GateResult
+        return GateResult.new(Gate::Denied) if gates.all?(&.denied?)
+        return GateResult.new(Gate::Allowed) if gates.any?(&.allowed?)
+        GateResult.new(Gate::Scoped, gates.select(&.scoped?).flat_map(&.permissions))
       end
 
       # The per-level chain gate for a document-child path. Every level of

@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "./base"
+require "../../rbac/enforcer_support"
 
 module Facet
   module Document
@@ -93,20 +94,28 @@ module Facet
         # routes), not the bare doctype: a nested-route permission on the
         # full path (or the parent) never matches a bare-path lookup, which
         # would leave `ctx.actor.scope` nil for exactly the hooks that run
-        # behind a scoped nested-route grant.
+        # behind a scoped nested-route grant. Definition-plane children of
+        # `core.DocType` are also authorized on the bare leaf path (see
+        # `EnforcerSupport.dispatch_action`), so both paths are consulted.
         private def scope_aliases_for(
           auth : RBAC::AuthContext,
           domain : String,
           doc_type : String,
           action : String,
         ) : Array(String)
-          path = @rbac_doctype_path || [doc_type]
-          case result = auth.can?(action, domain, path)
-          when RBAC::CanResult::Scoped
-            result.permissions.flat_map(&.scope_aliases)
-          else
-            [] of String
+          paths = RBAC::EnforcerSupport.definition_child_authorization_paths(
+            domain, @rbac_doctype_path || [doc_type]
+          )
+          aliases = paths.flat_map do |path|
+            case result = auth.can?(action, domain, path)
+            when RBAC::CanResult::Scoped
+              result.permissions.flat_map(&.scope_aliases)
+            else
+              [] of String
+            end
           end
+          aliases.uniq!
+          aliases
         end
 
         # Wraps `ContextResolver.resolve_for_domain` so a resolution failure
