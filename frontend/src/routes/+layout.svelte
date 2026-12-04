@@ -36,7 +36,10 @@
 		rebuildDraftNav,
 		rebuildPreviewNav,
 		setLiveFromLoad,
-		loadBuilderEntryNav
+		loadBuilderEntryNav,
+		initNavCollapsed,
+		navRail,
+		setNavCollapsed
 	} from '$lib/navState.svelte';
 	import type { PublishDoctypeOption } from '$lib/components/features/configure/PublishDialog.svelte';
 	import type { PublishDocumentsSelection } from '$lib/datasource/domainCheck.js';
@@ -92,27 +95,10 @@
 		toggleAssistantOpen
 	} from '$lib/assistantOpen.svelte';
 	import { initNotifications, bellProps } from '$lib/notifications.svelte';
-	import { untrack } from 'svelte';
-	import {
-		readNavCollapsed,
-		writeNavCollapsed
-	} from '$lib/components/features/chat/assistantWindowState.js';
 
 	let { data, children } = $props();
 
-	// Rail collapse state — persisted so the chosen width survives a reload.
-	// Seeded false and hydrated post-mount (see the effect below) so the SSR
-	// HTML and the first client render agree. Only explicit user toggles
-	// persist (see `setCollapsed`); `AppShell`'s phone auto-collapse writes
-	// `collapsed` directly and must not overwrite the desktop preference.
-	let collapsed = $state(false);
 	let activeDomainId = $state('');
-
-	/** Applies a rail collapse change and persists it (explicit toggles only). */
-	function setCollapsed(value: boolean) {
-		collapsed = value;
-		writeNavCollapsed(value);
-	}
 
 	// One open flag drives both assistant surfaces; state + persistence live
 	// in `assistantOpen.svelte.ts`, so it survives builder ↔ live navigation.
@@ -121,11 +107,12 @@
 	// render — that would mismatch the SSR HTML.
 	$effect(() => {
 		initAssistantOpen();
-		// Hydrate the rail collapse state once, post-mount, so it matches the
-		// SSR HTML on first render and then reflects the stored value. The
-		// storage read is untracked: reading it directly would make `collapsed`
-		// a dependency and reset the rail on every user toggle.
-		collapsed = untrack(() => readNavCollapsed());
+		// Hydrate the shared rail-collapse flag once, post-mount, so it matches
+		// the SSR HTML on first render and then reflects the stored value. The
+		// flag lives in `navState.svelte.ts` (`navRail.collapsed`) — one boolean
+		// for the live shell and the Configure shell; the hydration must run
+		// before either shell renders its rail toggled state.
+		initNavCollapsed();
 	});
 
 	// Builder mode is URL-driven: any route under /Builder is in builder mode.
@@ -655,7 +642,7 @@
 				label: m.shortcuts_toggle_sidebar(),
 				group: 'general',
 				handler: () => {
-					setCollapsed(!collapsed);
+					setNavCollapsed(!navRail.collapsed);
 					return true;
 				}
 			},
@@ -762,7 +749,7 @@
 				id: 'app.sidebar',
 				label: m.shortcuts_toggle_sidebar(),
 				run: () => {
-					setCollapsed(!collapsed);
+					setNavCollapsed(!navRail.collapsed);
 				}
 			},
 			{
@@ -832,7 +819,7 @@
 			<!-- The docked workspace assistant renders this shell itself (it owns
 			the third column), so the standalone shell is skipped then. -->
 			<AppShell
-				bind:collapsed
+				bind:collapsed={navRail.collapsed}
 				bind:activeDomainId
 				domains={navDomains}
 				{activeDoctype}
@@ -840,7 +827,7 @@
 				{activeRole}
 				{availableRoles}
 				connectivity={data.connectivity}
-				ontoggle={(value) => writeNavCollapsed(value)}
+				ontoggle={setNavCollapsed}
 				onSwitchRole={async (role) => {
 					await switchActiveRole(role);
 				}}
@@ -920,9 +907,11 @@
 	`assistantConfigured` reports whether an API key resolves; false keeps the
 	dock visible but disables conversation creation with an explanation.
 	Configure owns its shell, so it passes no AppShell composition: the host
-	cannot mount the docked column there and the window floats instead —
-	passing the shell would wrap the Configure page in a second shell and
-	render it twice. -->
+	cannot mount the docked column there — passing the shell would wrap the
+	Configure page in a second shell and render it twice. While docked on
+	Configure the host steps aside entirely: the Configure layout mounts the
+	same column in its own grid (same store), and the host renders the
+	floating window only while undocked. -->
 	<AssistantHost
 		surface={assistantSurface}
 		{draftDomain}
@@ -936,8 +925,8 @@
 					domains: navDomains,
 					activeDomainId,
 					activeDoctype,
-					collapsed,
-					ontoggle: setCollapsed,
+					collapsed: navRail.collapsed,
+					ontoggle: setNavCollapsed,
 					assistantAvailable: data.assistantAccess,
 					assistantLabel: data.assistantName,
 					driver: sidebarDriver,
@@ -952,7 +941,7 @@
 						await switchActiveRole(role);
 					}
 				}}
-		>
+	>
 		<ErrorBoundary>{@render children?.()}</ErrorBoundary>
 	</AssistantHost>
 

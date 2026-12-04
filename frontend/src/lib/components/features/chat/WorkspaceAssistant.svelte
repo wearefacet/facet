@@ -29,10 +29,12 @@
 	 * conversation list and every new conversation filter on
 	 * `{kind: 'workspace', created_by}` so builder conversations never leak
 	 * in (and vice versa). The root layout renders the window on
-	 * authenticated non-builder, non-Configure routes when the account holds
-	 * a role with `assistant_access`; the open state lives in `sessionStorage`
-	 * (`facet.assistant.open`) and stays owned by the layout, exactly like
-	 * the builder's floating-window state.
+	 * authenticated non-builder routes (the live routes and Configure) when
+	 * the account holds a role with `assistant_access`. While docked, the
+	 * live routes render it through `AssistantHost`'s `AppShell` column and
+	 * Configure renders it in its own shell column; the open state lives in
+	 * `sessionStorage` (`facet.assistant.open`) and stays owned by the
+	 * layout, exactly like the builder's floating-window state.
 	 *
 	 * Conversation creation and streaming run against the dedicated workspace
 	 * routes; the backend re-checks access on both. A workspace `navigate`
@@ -65,8 +67,9 @@
 		 * header. */
 		ondocktoggle = undefined,
 		/** Docked-column width in px. Seeded from storage; the shell host
-		 * (AssistantHost) owns the persistence — this mount only adjusts the
-		 * value through the drag handle. */
+		 * (AssistantHost on the live routes, the Configure layout on Configure)
+		 * owns the persistence — this mount only adjusts the value through the
+		 * drag handle. */
 		dockWidth = $bindable(readAssistantDockWidth())
 	}: {
 		accountId: string;

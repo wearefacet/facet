@@ -8,14 +8,17 @@
  * window (mount on the live routes, gated on `assistantAccess` from
  * `/Api/iam/me`) both read this flag; it persists in sessionStorage under
  * `facet.assistant.open`, so the assistant stays open as the user moves
- * between the builder and the live app. Configure (own shell) and the OAuth
- * consent page (bare page) render neither surface. Visibility is owned
- * here — the toggles are the only entry points; collapse state lives inside
- * the window shell.
+ * between the builder and the live app. Configure (own shell) mounts the
+ * same workspace surface: floating through the root layout's host, docked
+ * through its own shell column. The OAuth consent page (bare page) renders
+ * neither surface. Visibility is owned here — the toggles are the only
+ * entry points; collapse state lives inside the window shell.
  *
  * Mirrors the pattern of `theme.svelte.ts`: module-level `$state`, getter
  * and setter functions, no `setContext`.
  */
+
+import { writeAssistantCollapsed } from '$lib/components/features/chat/assistantWindowState.js';
 
 const STORAGE_KEY = 'facet.assistant.open';
 const STORAGE_KEY_DOCKED = 'facet.assistant.docked';
@@ -24,10 +27,12 @@ let open = $state(false);
 
 /**
  * Whether the workspace assistant is docked as a column of the application
- * shell (immediately after the rail) rather than a floating window. Reactive
- * module state, not a direct storage read: the root layout and the assistant
- * host must agree on this value on the very first client render, or the
- * layout renders a standalone shell and the host a second one around it.
+ * shell (immediately after the rail) rather than a floating window. The
+ * column renders in the live routes' `AppShell` (hosted by the assistant
+ * host) or in the Configure layout's own shell. Reactive module state, not
+ * a direct storage read: the root layout and the assistant host must agree
+ * on this value on the very first client render, or the layout renders a
+ * standalone shell and the host a second one around it.
  */
 let docked = $state(false);
 
@@ -71,9 +76,13 @@ export function setAssistantDocked(value: boolean): void {
 	}
 }
 
-/** Flips the docked state and persists it. */
+/** Flips the docked state and persists it. The toggle also clears the
+ * collapsed flag: a floating window restored from a collapsed bar would
+ * otherwise reopen as a bare title bar — a dock toggle always returns a
+ * full window. */
 export function toggleAssistantDocked(): void {
 	setAssistantDocked(!docked);
+	writeAssistantCollapsed(false);
 }
 
 /**

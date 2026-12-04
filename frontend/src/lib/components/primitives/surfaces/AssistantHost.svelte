@@ -18,8 +18,7 @@
 	} from '$lib/assistantOpen.svelte';
 	import {
 		readAssistantDockWidth,
-		writeAssistantDockWidth,
-		writeAssistantCollapsed
+		writeAssistantDockWidth
 	} from '$lib/components/features/chat/assistantWindowState.js';
 
 	let {
@@ -36,8 +35,9 @@
 	}: {
 		/** Which assistant mount the current route gets. `null` mounts
 		 *  nothing — the consent page and unauthenticated routes render no
-		 *  assistant. Configure uses the workspace surface with no `shell`, so
-		 *  its assistant always floats. */
+		 *  assistant. Configure uses the workspace surface with no `shell`:
+		 *  its layout hosts the docked column itself, and this host renders
+		 *  the floating window only while undocked. */
 		surface: 'builder' | 'workspace' | null;
 		/** Draft domain id for the builder surface. */
 		draftDomain: string;
@@ -52,8 +52,8 @@
 		/** AppShell composition for the docked workspace. Required for the
 		 *  docked presentation: the shell renders the assistant column, so it
 		 *  must be built here instead of by the caller. Configure passes none —
-		 *  it owns its shell, so the docked presentation never mounts there and
-		 *  the window falls back to floating. */
+		 *  it owns its shell and mounts the docked column itself (same store),
+		 *  so this host mounts nothing while docked there. */
 		shell?: {
 			crumbs: Crumb[];
 			domains: NavDomain[];
@@ -88,23 +88,21 @@
 		}
 	});
 
-	function toggleDock() {
-		toggleAssistantDocked();
-		// A floating window restored from a collapsed bar would reopen as a bare
-		// title bar; the dock toggle always returns a full window.
-		writeAssistantCollapsed(false);
-	}
-
-	// The docked column renders inside the workspace AppShell, so it needs the
-	// shell composition. Configure owns its shell and passes none: there the
-	// docked state degrades to the floating window, and the host never wraps
-	// the page in a second shell.
+	// The docked column renders inside the workspace AppShell (live routes) or
+	// inside the Configure layout's own shell. The host renders the column only
+	// for its own AppShell; on Configure it steps aside while docked — the
+	// layout mounts the column — and renders the floating window while undocked,
+	// so the two never paint two assistants over one page.
 	const showDocked = $derived(surface === 'workspace' && docked && !!shell);
-	const showFloating = $derived(surface !== null && getAssistantOpen() && !showDocked);
-	// The floating window shows the dock toggle only where docking can apply —
-	// a shell exists to host the column. Without one (Configure) the button
-	// would toggle a state no surface renders, a silent no-op.
-	const dockToggle = $derived(shell ? toggleDock : undefined);
+	const dockOwnedByRoute = $derived(surface === 'workspace' && docked && !shell);
+	const showFloating = $derived(
+		surface !== null && getAssistantOpen() && !showDocked && !dockOwnedByRoute
+	);
+	// The floating window shows the dock toggle on the whole workspace surface:
+	// the docked column renders in the host's AppShell (live routes) or in the
+	// Configure layout's own shell. The builder surface has no shell to dock
+	// into and always floats.
+	const dockToggle = $derived(surface === 'workspace' ? toggleAssistantDocked : undefined);
 
 	// Live viewport cap so a width saved on a wide screen never crowds a
 	// narrow one. Reserves room for the rail and a usable main column.
@@ -126,7 +124,7 @@
 				{name}
 				configured={assistantConfigured}
 				docked={true}
-				ondocktoggle={toggleDock}
+				ondocktoggle={toggleAssistantDocked}
 				bind:dockWidth
 				onclose={() => setAssistantOpen(false)}
 			/>

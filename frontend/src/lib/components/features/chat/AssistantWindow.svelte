@@ -15,6 +15,10 @@
 		writeAssistantWidth,
 		readAssistantHeight,
 		writeAssistantHeight,
+		readAssistantWinX,
+		writeAssistantWinX,
+		readAssistantWinY,
+		writeAssistantWinY,
 		readAssistantBarX,
 		writeAssistantBarX,
 		readAssistantBarY,
@@ -40,10 +44,11 @@
 	 *
 	 * Per the configure UX brief addendum: the assistant is a floating,
 	 * collapsible window; open/collapse state persists in local session
-	 * storage. The expanded window keeps its position session-local (to
-	 * avoid monitor-/resize-induced drift); the collapsed bar persists its
-	 * position and width, so it reopens where the user left it. The window
-	 * is `position: fixed` with a bottom-right default inset.
+	 * storage. The expanded window position persists in localStorage
+	 * (clamped into the live viewport on restore, so a monitor change can
+	 * never strand it off-screen); the collapsed bar persists its position
+	 * and width, so it reopens where the user left it. The window is
+	 * `position: fixed` with a bottom-right default inset.
 	 */
 
 	let {
@@ -134,11 +139,38 @@
 		collapsed = false;
 	}
 
-	// Drag state. The expanded window's position is session-local; the
-	// collapsed bar keeps its own persisted position (-1 = still unset —
-	// the bar then sits docked at the bottom edge, at the window's x).
+	// Drag state. The collapsed bar keeps its own persisted position (-1 =
+	// still unset — the bar then sits docked at the bottom edge, at the
+	// window's x).
 	const HEADER_HEIGHT = 40;
-	let pos = $state({ x: -1, y: -1 });
+	// User-resizable window width/height (persisted). Clamped live so the
+	// window always fits the viewport and stays above the usable minimum.
+	let winWidth = $state(readAssistantWidth());
+	let winHeight = $state(readAssistantHeight());
+
+	/**
+	 * Seeds the floating-window position from localStorage, clamped into the
+	 * live viewport (against the seeded window size), so a position saved on
+	 * a larger monitor can never strand the window off-screen. A missing
+	 * axis keeps the -1 sentinel — `geometry` then falls back to the default
+	 * bottom-right inset for that axis. The size comes from the same storage
+	 * read that seeded `winWidth` — no reactive state runs at init.
+	 */
+	function seedWindowPos(): { x: number; y: number } {
+		if (typeof window === 'undefined') return { x: -1, y: -1 };
+		const storedX = readAssistantWinX();
+		const storedY = readAssistantWinY();
+		const width = Math.max(WIN_WIDTH_MIN, readAssistantWidth());
+		return {
+			x: storedX === null ? -1 : Math.max(0, Math.min(window.innerWidth - width, storedX)),
+			y:
+				storedY === null
+					? -1
+					: Math.max(HEADER_HEIGHT, Math.min(window.innerHeight - HEADER_HEIGHT, storedY))
+		};
+	}
+
+	let pos = $state(seedWindowPos());
 	let barPos = $state({
 		x: readAssistantBarX() ?? -1,
 		y: readAssistantBarY() ?? -1
@@ -159,10 +191,6 @@
 	// Gap from the viewport edges when maximized.
 	const MAXIMIZED_GAP = 16;
 
-	// User-resizable window width/height (persisted). Clamped live so the
-	// window always fits the viewport and stays above the usable minimum.
-	let winWidth = $state(readAssistantWidth());
-	let winHeight = $state(readAssistantHeight());
 	// Collapsed-bar width. `null` = unset — the bar inherits the window
 	// width until the user resizes it; then it persists its own value.
 	let barWidth = $state<number | null>(readAssistantBarWidth());
@@ -210,6 +238,26 @@
 		if (barWidth !== lastBarWidth) {
 			lastBarWidth = barWidth;
 			if (barWidth !== null) writeAssistantBarWidth(barWidth);
+		}
+	});
+
+	// Expanded-window position persists. The writes guard on a changed value,
+	// so the seeded sentinel (-1) never stores a computed default — the
+	// position lands in storage only after the user moves or resizes the
+	// window. A half-set position (one axis still -1 after a resize without
+	// a prior drag) writes the real axis only.
+	// svelte-ignore state_referenced_locally — intentional initial seeding.
+	let lastPosX = pos.x;
+	// svelte-ignore state_referenced_locally — intentional initial seeding.
+	let lastPosY = pos.y;
+	$effect(() => {
+		if (pos.x !== lastPosX) {
+			lastPosX = pos.x;
+			if (pos.x >= 0) writeAssistantWinX(pos.x);
+		}
+		if (pos.y !== lastPosY) {
+			lastPosY = pos.y;
+			if (pos.y >= 0) writeAssistantWinY(pos.y);
 		}
 	});
 
@@ -273,11 +321,6 @@
 			width: winWidth,
 			height: winHeight
 		};
-	});
-
-	// Initial position from the default; remains -1,-1 until effect primes it.
-	$effect(() => {
-		if (!maximized && pos.x < 0) pos = { ...initialPos };
 	});
 
 	function onDragStart(e: PointerEvent) {
@@ -490,9 +533,15 @@
 	// is recomputed reactively via `geometry` and needs no clamping here.)
 	$effect(() => {
 		const handler = () => {
-			if (typeof window === 'undefined' || pos.x < 0 || maximized) return;
-			const clampedX = Math.max(0, Math.min(window.innerWidth - winWidth, pos.x));
-			const clampedY = Math.max(HEADER_HEIGHT, Math.min(window.innerHeight - HEADER_HEIGHT, pos.y));
+			if (typeof window === 'undefined' || maximized) return;
+			// A -1 axis is still unset (geometry falls back to the default for
+			// that axis) — clamp only the axes that hold a real position.
+			const clampedX =
+				pos.x < 0 ? pos.x : Math.max(0, Math.min(window.innerWidth - winWidth, pos.x));
+			const clampedY =
+				pos.y < 0
+					? pos.y
+					: Math.max(HEADER_HEIGHT, Math.min(window.innerHeight - HEADER_HEIGHT, pos.y));
 			if (clampedX !== pos.x || clampedY !== pos.y) pos = { x: clampedX, y: clampedY };
 		};
 		window.addEventListener('resize', handler);
