@@ -18,6 +18,8 @@ Hooks live in the `hooks` array of the `core.Domain` content. Each entry has thi
 | `source` | `event` | Object with `domain` (required), `doc_type` (optional), `events` (optional string array) |
 | `schedule` | `schedule` | 5-field cron expression, UTC |
 
+`source.domain` is a bare lowercase live-domain name (`^[a-z][a-z0-9\-]*$`) and `source.doc_type`, when present, is a bare CamelCase doctype name (`^[A-Z][a-zA-Z0-9]*$`) — no domain prefix. A qualified `doc_type` (`"crm.Customer"`) is rejected: the registry keys a hook by `"#{source_domain}.#{source_doc_type}"`, so the qualified form would key `crm.crm.Customer` and never fire. A `_`-prefixed draft domain is rejected too — a draft domain never fires a hook.
+
 `Hooks::Definition.parse` reads the array and returns `{hooks, errors}`. A domain with no `hooks` key is valid. Malformed entries collect as `ValidationError`s — the caller decides to reject (authoring gate) or warn (`/check`).
 
 Source selection for an `event` hook:
@@ -83,6 +85,9 @@ The overwrite drop is not silent. When the draft declares hooks that the live do
 2. `script` compiles in a fresh `Lua::Engine` and returns a Lua table.
 3. The export table carries the required function — `on_event` for `event`, `on_schedule` for `schedule` — and it is a function.
 4. For `schedule`, the cron expression passes the restrictiveness check, then `Cron::Parser` range validation.
+5. For `event`, the `source` selector is well-formed — a bare lowercase live-domain name and a bare CamelCase `doc_type` (no domain prefix).
+
+Existence of the referenced doctype is not checked at authoring time — a doctype may not be created yet while a domain is designed. `Domain::Check` surfaces a missing `source.doc_type` as a `:hooks` warning instead.
 
 The cron surface is deliberately narrow: 5 numeric fields with `/` step repetition only. `@`-macros, the 6-field seconds form, and the `L` / `W` / `#` modifiers are rejected. The validator enforces this itself so the error points at the hook author, not at the shard's generic message.
 

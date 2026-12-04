@@ -27,6 +27,10 @@ module Facet
     #    function.
     # 4. For `:schedule` hooks, the cron expression is accepted by
     #    `Facet::Cron::Parser` and passes the restrictiveness check below.
+    # 5. For `:event` hooks, the `source` selector is well-formed: a bare
+    #    lowercase live-domain name and a bare CamelCase `doc_type` (no
+    #    domain prefix). Existence of the referenced doctype is not checked
+    #    here — `Domain::Check` warns on a missing target.
     #
     # ## Cron restrictiveness
     #
@@ -39,6 +43,17 @@ module Facet
     module Validator
       # Required Lua export name per hook kind.
       REQUIRED_EXPORT = {:event => "on_event", :schedule => "on_schedule"}
+
+      # Bare doctype name — CamelCase, no domain prefix. Mirrors
+      # `DoctypeDefinition::DOCTYPE_RE`. A qualified `doc_type`
+      # (`"crm.Customer"`) would key the registry under `crm.crm.Customer`
+      # and never fire (F07-02).
+      SOURCE_DOCTYPE_RE = /^[A-Z][a-zA-Z0-9]*$/
+
+      # Live domain name — lowercase alphanumeric with dashes. Mirrors
+      # `Doctype::Validation.validate_domain_name`. A `_`-prefixed draft
+      # name is rejected: a draft domain never fires a hook.
+      SOURCE_DOMAIN_RE = /^[a-z][a-z0-9\-]*$/
 
       # Validates a parsed array of hooks. Returns an empty array when valid.
       def self.validate(hooks : Array(Hooks::Definition::Hook)) : Array(Facet::ValidationError)
@@ -64,6 +79,8 @@ module Facet
       def self.validate_hook(hook : Hooks::Definition::Hook, errors : Array(Facet::ValidationError)) : Nil
         prefix = "hooks.#{hook.id}"
 
+        validate_source(hook, prefix, errors) if hook.kind == :event
+
         export = compile_script(hook, prefix, errors)
         return if export.nil? # compile error already recorded
 
@@ -88,6 +105,38 @@ module Facet
 
         # Cron expression restrictiveness — only `:schedule` hooks.
         validate_cron_expression(hook, prefix, errors) if hook.schedule
+      end
+
+      # Validates the `source` selector of an `event` hook. The domain must
+      # be a bare lowercase live-domain name and the optional `doc_type`
+      # must be a bare CamelCase doctype name — a qualified `doc_type`
+      # (`"crm.Customer"`) would key the registry under `crm.crm.Customer`
+      # and never fire (F07-02). A `_`-prefixed draft domain is rejected: a
+      # draft domain never fires a hook. Existence is not checked here — a
+      # doctype may not exist yet while a domain is designed; `Domain::Check`
+      # warns on a missing target.
+      def self.validate_source(
+        hook : Hooks::Definition::Hook,
+        prefix : String,
+        errors : Array(Facet::ValidationError),
+      ) : Nil
+        if (domain = hook.source_domain) && !domain.matches?(SOURCE_DOMAIN_RE)
+          errors << Facet::ValidationError.new(
+            field: "#{prefix}.source.domain",
+            message: "Hook '#{hook.id}' source.domain '#{domain}' must be a lowercase live-domain name " \
+                     "(e.g. 'accountancy'); a draft domain never fires a hook",
+            code: "schema",
+          )
+        end
+
+        if (doc_type = hook.source_doc_type) && !doc_type.matches?(SOURCE_DOCTYPE_RE)
+          errors << Facet::ValidationError.new(
+            field: "#{prefix}.source.doc_type",
+            message: "Hook '#{hook.id}' source.doc_type '#{doc_type}' must be a bare CamelCase doctype name " \
+                     "without a domain prefix (e.g. 'Contract')",
+            code: "schema",
+          )
+        end
       end
 
       # Compiles the Lua script and returns its export table (a

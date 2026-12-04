@@ -80,6 +80,24 @@ module Facet::Domain
       end
     end
 
+    it "rejects a core.Domain PATCH with a qualified source.doc_type" do
+      with_db do |db|
+        seed_core_schemas(db)
+        domain_id = "test-hooks-qualified-doctype"
+        ensure_domain(db, domain_id)
+
+        patch = %({"hooks": [{"id": "h", "kind": "event", "script": "local export = {} function export.on_event(ctx) end return export", "source": {"domain": "crm", "doc_type": "crm.Customer"}}]})
+        result = Facet::Document::Update.call(
+          db, "core", "Domain", domain_id, patch,
+          Facet::RBAC::AuthContext.system,
+        )
+        result.should be_a(Facet::ServiceError)
+        err = result.as(Facet::ServiceError)
+        err.status.should eq(422)
+        err.details.not_nil!.any?(&.message.includes?("bare CamelCase doctype name")).should be_true
+      end
+    end
+
     it "accepts a core.Domain PATCH with valid hooks" do
       with_db do |db|
         seed_core_schemas(db)
@@ -156,6 +174,43 @@ module Facet::Domain
           db, "core", "Domain",
           doc_id: domain_id,
           content: %({"hooks": [{"id": "h", "kind": "event", "script": "local export = {} function export.on_event(ctx) end return export", "source": {"domain": "x"}}]}),
+          actioner_id: "system:test",
+        )
+
+        result = Check.call(db, domain_id).as(Check::Result)
+        result.domain_issues.none?(&.category.==(:hooks)).should be_true
+      end
+    end
+
+    it "warns when an event hook names a source.doc_type that does not exist" do
+      with_db do |db|
+        seed_core_schemas(db)
+        domain_id = "test-check-missing-source"
+        ensure_domain(db, domain_id)
+
+        Facet::Mutation::Client.create(
+          db, "core", "Domain",
+          doc_id: domain_id,
+          content: %({"hooks": [{"id": "h", "kind": "event", "script": "local export = {} function export.on_event(ctx) end return export", "source": {"domain": "accountancy", "doc_type": "Ghost"}}]}),
+          actioner_id: "system:test",
+        )
+
+        result = Check.call(db, domain_id).as(Check::Result)
+        hooks_issues = result.domain_issues.select(&.category.==(:hooks))
+        hooks_issues.any?(&.message.includes?("accountancy.Ghost")).should be_true
+      end
+    end
+
+    it "does not warn when an event hook names an existing source.doc_type" do
+      with_db do |db|
+        seed_core_schemas(db)
+        domain_id = "test-check-existing-source"
+        ensure_domain(db, domain_id)
+
+        Facet::Mutation::Client.create(
+          db, "core", "Domain",
+          doc_id: domain_id,
+          content: %({"hooks": [{"id": "h", "kind": "event", "script": "local export = {} function export.on_event(ctx) end return export", "source": {"domain": "core", "doc_type": "Domain"}}]}),
           actioner_id: "system:test",
         )
 

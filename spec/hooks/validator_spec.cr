@@ -107,6 +107,57 @@ module Facet::Hooks
       errors.should be_empty
     end
 
+    # ── Source selector format ─────────────────────────────────────────
+
+    it "passes for an event hook with a bare doc_type and lowercase domain" do
+      hooks = parse_hooks([{
+        "id"     => "scoped",
+        "kind"   => "event",
+        "script" => event_script("on_event"),
+        "source" => {"domain" => "accountancy", "doc_type" => "Contract"},
+      }])
+      errors = Validator.validate(hooks)
+      errors.should be_empty
+    end
+
+    it "rejects a qualified source.doc_type" do
+      hooks = parse_hooks([{
+        "id"     => "qualified",
+        "kind"   => "event",
+        "script" => event_script("on_event"),
+        "source" => {"domain" => "crm", "doc_type" => "crm.Customer"},
+      }])
+      errors = Validator.validate(hooks)
+      errors.size.should eq(1)
+      errors[0].field.should eq("hooks.qualified.source.doc_type")
+      errors[0].message.should contain("bare CamelCase doctype name")
+    end
+
+    it "rejects an uppercase source.domain" do
+      hooks = parse_hooks([{
+        "id"     => "upper-domain",
+        "kind"   => "event",
+        "script" => event_script("on_event"),
+        "source" => {"domain" => "Accountancy"},
+      }])
+      errors = Validator.validate(hooks)
+      errors.size.should eq(1)
+      errors[0].field.should eq("hooks.upper-domain.source.domain")
+      errors[0].message.should contain("lowercase live-domain name")
+    end
+
+    it "rejects a draft (underscore-prefixed) source.domain" do
+      hooks = parse_hooks([{
+        "id"     => "draft-domain",
+        "kind"   => "event",
+        "script" => event_script("on_event"),
+        "source" => {"domain" => "_abc"},
+      }])
+      errors = Validator.validate(hooks)
+      errors.size.should eq(1)
+      errors[0].field.should eq("hooks.draft-domain.source.domain")
+    end
+
     # ── Id uniqueness ──────────────────────────────────────────────────
 
     it "reports duplicate hook ids" do
