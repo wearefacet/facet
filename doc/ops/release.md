@@ -72,3 +72,13 @@ grep -n 'badge/version-' README.md
 ```
 
 All three must name the same `X.Y.Z` before `git tag vX.Y.Z`.
+
+## Push one tag per push
+
+GitHub creates no push event when a single push carries more than three tags. A batch push of four or more tags starts no workflow — the tags land, but `docker.yml` never runs. Push the project tag on its own:
+
+```bash
+git push origin vX.Y.Z
+```
+
+To recover a tag that started no run, delete it and push it again alone (`git push origin :refs/tags/vX.Y.Z`, then `git push origin vX.Y.Z`). `workflow_dispatch` does not help: it moves no channel tag.

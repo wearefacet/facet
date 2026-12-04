@@ -68,6 +68,15 @@ git push origin cli-v<version>
 
 The tag version must equal the `version` in the package's `package.json`. The workflow checks this before any gate runs, so a tag without a version bump fails fast and publishes nothing.
 
+**Push one tag per `git push`.** GitHub creates no push event when a single push carries more than three tags, so a batch push of four or more tags starts no workflow at all — the tags land, but nothing publishes. Push each tag on its own line. To recover a tag that started no run, delete it and push it again alone:
+
+```bash
+git push origin :refs/tags/cli-v<version>
+git push origin cli-v<version>
+```
+
+A publish run holds the repo-wide `release-npm` concurrency group. A second tag pushed while a publish runs waits; a third replaces the waiting one and cancels it. Push the next tag only after the previous run finishes.
+
 ## Tag namespace
 
 One tag starts exactly one release pipeline. Each npm package owns a tag prefix, and the workflow maps the prefix to the package directory (one `case` row per package, at the top of the workflow):
