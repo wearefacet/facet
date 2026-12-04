@@ -381,6 +381,14 @@ module Facet
       #
       # The preview tier stays at the call sites — each enforcer passes a
       # different call to `PreviewEnforcer`.
+      #
+      # `include_deleted` relaxes the live-row predicate: the target row and
+      # every ancestor in its parent chain are matched whether or not they are
+      # tombstoned. The restore preflight sets it — the rows it authorizes are
+      # exactly the tombstones the restore brings back, so a `deleted_at IS
+      # NULL` predicate can never pass. Every other caller keeps the default
+      # (`false`), so a tombstoned row stays invisible to ordinary reads and
+      # writes.
       def self.row_authorized?(
         db : DB::Connection,
         action : String,
@@ -389,6 +397,7 @@ module Facet
         doc_id : String,
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
+        include_deleted : Bool = false,
       ) : Bool
         return true if auth_context.system?
 
@@ -400,12 +409,13 @@ module Facet
         # skips only the leaf scope clause, not the chain.
         if gate.allowed?
           chain_clauses, chain_params = child_parent_scope_clauses(
-            db, domain, doc_type, auth_context, start_idx: 4
+            db, domain, doc_type, auth_context, start_idx: 4, include_deleted: include_deleted
           )
           return true if chain_clauses.empty?
 
+          deleted_clause = include_deleted ? "" : " AND deleted_at IS NULL"
           exists = db.query_one?(
-            "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL AND #{chain_clauses.join(" AND ")} LIMIT 1",
+            "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3#{deleted_clause} AND #{chain_clauses.join(" AND ")} LIMIT 1",
             args: [domain, doc_type, doc_id] of ::DB::Any + chain_params,
             as: Int32
           )
@@ -424,13 +434,14 @@ module Facet
         # scope. This applies on the flat route too — the endpoint is a
         # convenience, never an access path that skips the parent.
         chain_clauses, chain_params = child_parent_scope_clauses(
-          db, domain, doc_type, auth_context, start_idx: base_params.size + scope_params.size + 1
+          db, domain, doc_type, auth_context, start_idx: base_params.size + scope_params.size + 1, include_deleted: include_deleted
         )
 
         # The permission scopes are OR-ed within their own group; the parent
         # chain clauses are AND-ed after it. Joining them all with `AND`
         # would AND the permission alternatives together.
-        where_parts = ["domain = $1", "doc_type = $2", "id = $3", "deleted_at IS NULL"]
+        where_parts = ["domain = $1", "doc_type = $2", "id = $3"]
+        where_parts << "deleted_at IS NULL" unless include_deleted
         where_parts << "(#{scope_clauses.join(" OR ")})" unless scope_clauses.empty?
         where_parts.concat(chain_clauses)
 
@@ -489,6 +500,7 @@ module Facet
         doc_type : String,
         auth_context : AuthContext,
         start_idx : Int32,
+        include_deleted : Bool = false,
       ) : {Array(String), Array(::DB::Any)}
         chain = parent_chain(db, domain, doc_type)
         return {[] of String, [] of ::DB::Any} if chain.empty?
@@ -501,7 +513,7 @@ module Facet
         # just to resolve a reference to a doctype definition.
         return {[] of String, [] of ::DB::Any} if metadata_chain_exempt?(domain, doc_type, chain)
 
-        parent_chain_scope_clauses(db, domain, chain, auth_context, start_idx)
+        parent_chain_scope_clauses(db, domain, chain, auth_context, start_idx, include_deleted)
       end
 
       # True when a child doctype's parent chain must not narrow its rows: the
@@ -537,12 +549,19 @@ module Facet
       # empty (no ancestors). Every ancestor level is required even without a
       # scope line, so a broken or tombstoned parent chain makes the row
       # unreachable.
+      #
+      # `include_deleted` drops the `deleted_at IS NULL` predicate on every
+      # ancestor, so a tombstoned parent chain still resolves. The restore
+      # preflight sets it — the ancestors of a restored child are themselves
+      # tombstones. The ancestor's scope line still applies; only the
+      # live-row predicate is relaxed.
       def self.parent_chain_scope_clauses(
         db : DB::Connection,
         domain : String,
         parent_types : Array(String),
         auth_context : AuthContext,
         start_idx : Int32,
+        include_deleted : Bool = false,
       ) : {Array(String), Array(::DB::Any)}
         return {[] of String, [] of ::DB::Any} if parent_types.empty?
 
@@ -569,9 +588,9 @@ module Facet
           sub_clauses = [
             "#{alias_name}.domain = $#{hop_domain_idx}",
             "#{alias_name}.doc_type = $#{hop_doctype_idx}",
-            "#{alias_name}.deleted_at IS NULL",
-            "#{alias_name}.id = (#{parent_id_expr})",
           ]
+          sub_clauses << "#{alias_name}.deleted_at IS NULL" unless include_deleted
+          sub_clauses << "#{alias_name}.id = (#{parent_id_expr})"
           params << domain
           params << parent_type
           level_idx += 2

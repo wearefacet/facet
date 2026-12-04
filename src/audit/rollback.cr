@@ -175,8 +175,19 @@ module Facet
         t_idx = t[:idx]
         t_action = t[:action]
 
-        # 0. Authorize the rollback as an update on the target document
-        unless RBAC::WriteEnforcer.authorize_update(db, t_domain, t_doc_type, t_doc_id, auth_context)
+        # 0. Authorize the rollback as an update on the target document. A
+        # restore — the target is a delete, or the document's latest mutation
+        # is a delete — authorizes against the tombstone-tolerant gate: the
+        # row and its ancestor chain are evaluated as they were pre-delete,
+        # because the rows being brought back are exactly the tombstones. A
+        # plain rollback keeps the live-row gate.
+        undone_delete = (t_action == "delete" ? mutation_id : nil) || latest_delete_id(db, t_domain, t_doc_type, t_doc_id)
+        authorized = if undone_delete
+                       RBAC::WriteEnforcer.authorize_restore(db, t_domain, t_doc_type, t_doc_id, auth_context)
+                     else
+                       RBAC::WriteEnforcer.authorize_update(db, t_domain, t_doc_type, t_doc_id, auth_context)
+                     end
+        unless authorized
           return Facet::ServiceError.new(403, "rollback refused: your role cannot write the target document")
         end
 
@@ -187,9 +198,7 @@ module Facet
         # snapshot clears `deleted_at`, so the document is live again.
         # Degenerate history (a delete with no preceding mutation) keeps 422.
         target_mutation_id = mutation_id
-        undone_delete_id : String? = nil
         if t_action == "delete"
-          undone_delete_id = mutation_id
           prior = resolve_pre_delete_target(db, t_domain, t_doc_type, t_doc_id, t_idx, mutation_id)
           if prior.is_a?(Facet::ServiceError)
             return prior
@@ -215,7 +224,6 @@ module Facet
         # gates as a single-document rollback BEFORE any write. One denial
         # aborts the whole restore: no writes, no events, `403`.
         cascade_children = [] of CascadeChild
-        undone_delete = undone_delete_id || latest_delete_id(db, t_domain, t_doc_type, t_doc_id)
         if undone_delete
           collected = collect_cascade_restores(db, undone_delete, auth_context)
           return collected if collected.is_a?(Facet::ServiceError)
@@ -675,13 +683,16 @@ module Facet
       end
 
       # One child's preflight — the same gates a single-document rollback
-      # runs, in the same order.
+      # runs, in the same order. The update gate is the tombstone-tolerant
+      # variant: the child being authorized is a tombstone, so the live-row
+      # predicate `authorize_update` pins could never pass. A caller with no
+      # `update` permission on the child doctype still fails closed here.
       private def self.authorize_cascade_child(
         db : DB::Connection,
         child : CascadeChild,
         auth_context : RBAC::AuthContext,
       ) : Facet::ServiceError?
-        authorized = RBAC::WriteEnforcer.authorize_update(db, child.domain, child.doc_type, child.doc_id, auth_context)
+        authorized = RBAC::WriteEnforcer.authorize_restore(db, child.domain, child.doc_type, child.doc_id, auth_context)
         return Facet::ServiceError.new(403, "rollback refused: your role cannot write a cascade child document") unless authorized
 
         authorize_rollback_transition(db, child.domain, child.doc_type, child.doc_id, child.target_idx, auth_context)
