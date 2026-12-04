@@ -42,6 +42,7 @@
 	import type { ReferenceClickHandler } from '$lib/template-types';
 	import { Maximize2, Minimize2 } from '@lucide/svelte';
 	import { expandable } from '../expandable.js';
+	import { portalOverlay } from '$lib/utils/portalOverlay.js';
 	import '../shared.css';
 
 	let {
@@ -155,7 +156,7 @@
 	<!-- Scrim is a sibling of the panel root, never a child — see shared.css. -->
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="fullscreen-overlay" onclick={() => (expanded = false)}></div>
+	<div class="fullscreen-overlay" use:portalOverlay onclick={() => (expanded = false)}></div>
 {/if}
 
 <div
@@ -164,6 +165,7 @@
 	class:md-readonly={readonly}
 	class:md-expanded={expanded}
 	class:fullscreen-panel={expanded}
+	use:portalOverlay={expanded}
 	use:expandable={{ active: expanded, onescape: () => (expanded = false) }}
 	role={expanded ? 'dialog' : undefined}
 	aria-modal={expanded ? true : undefined}
