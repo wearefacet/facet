@@ -114,6 +114,22 @@ module Facet
       end
     end
 
+    it "stays silent on age for a group that has never delivered (last-delivered-id 0-0)" do
+      with_event_redis(TEST_LAG_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        # The boot state of every subscriber: a group created with `$` on an
+        # empty stream. Its `last-delivered-id` is `0-0`, which parses as
+        # epoch — the age check must treat it as nil, not a ~57-year age.
+        redis.xgroup_create(key, "cg:repl:sales", id: "$", mkstream: true)
+
+        warns = Cron::EventLagCheck.scan(
+          redis, warn_entries: 100_i64, maxlen: 1_000_000_i64, retention_seconds: 600_i64
+        )
+
+        warns.should be_empty
+      end
+    end
+
     it "stays silent on age when the retention window is disabled" do
       with_event_redis(TEST_LAG_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"

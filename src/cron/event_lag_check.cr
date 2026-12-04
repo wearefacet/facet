@@ -155,11 +155,15 @@ module Facet
       end
 
       # A group's age in seconds: now minus its `last-delivered-id`. nil
-      # when either side is unknown.
+      # when either side is unknown, or when the group has never delivered
+      # (`last-delivered-id` of `0-0`, the boot state of every group created
+      # with `$` on an empty stream). A never-delivered group has nothing
+      # pending, so its age is meaningless — treating `0-0` as epoch would
+      # fabricate a ~57-year age and warn on every healthy idle stack.
       private def self.age_seconds(now_ms : Int64, last_delivered : String?) : Int64?
         return nil if last_delivered.nil?
         ms = id_ms(last_delivered)
-        return nil if ms.nil?
+        return nil if ms.nil? || ms == 0
         {((now_ms - ms) // 1000), 0_i64}.max
       end
 
