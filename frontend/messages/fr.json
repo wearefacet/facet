@@ -1930,6 +1930,7 @@
 	"assistant_welcome_title": "Que puis-je faire pour vous ?",
 	"assistant_welcome_art_aria": "Illustration de l'assistant",
 	"assistant_welcome_examples_label": "Par exemple",
+	"assistant_welcome_recent_label": "Conversations récentes",
 	"assistant_welcome_subtitle_workspace": "Je peux rechercher et mettre à jour vos documents, exécuter des actions, calculer des totaux et vous emmener n'importe où dans Facet. Je ne vois que ce que votre rôle autorise.",
 	"assistant_welcome_example_workspace_access": "À quelles données ai-je accès ?",
 	"assistant_welcome_example_workspace_types": "Quels types de documents existent ?",

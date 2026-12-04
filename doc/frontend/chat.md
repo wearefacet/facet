@@ -18,7 +18,9 @@ The driver layer, the chat core, and the markdown layer are also extracted into 
 | `frontend/src/lib/components/features/chat/DocumentCard.svelte`         | One document inside the chat — compact row or card. Resolves the record via the data driver (60s cache), the doctype via `DoctypeRegistry`, and card mode also the doctype's document-view template. Loading and error states; click → host hook (peek drawer) or `goto`.                                                |
 | `frontend/src/lib/components/features/chat/StatsCard.svelte`            | Metric tiles for a resolved `aggregate_documents` call — one tile per currency of a money bag, one tile otherwise. The value renders as received (a computed metric, not display data).                                                                                                                                  |
 | `frontend/src/lib/components/features/chat/ChatPanel.svelte`            | Reusable chat core: conversation rail, thread, composer, and the turn logic (part accumulation, UI-tool chunk handling, cancel, replay load). One component, two hosts.                                                                                                                                                  |
-| `frontend/src/lib/components/features/chat/AssistantWelcome.svelte`     | Empty-state welcome for the chat: illustration, one-line pitch, and example prompts. Rendered by `ChatPanel` when no conversation is selected; the copy is surface-specific.                                                                                                                                             |
+| `frontend/src/lib/components/features/chat/AssistantWelcome.svelte`     | Empty-state welcome for the chat: illustration, one-line pitch, example prompts, and the recent-conversations section. Rendered by `ChatPanel` when no conversation is selected; the copy is surface-specific.                                                                                                           |
+| `frontend/src/lib/components/features/chat/WelcomeRecentChats.svelte`   | The welcome page's recent-conversations section: the surface's last five unarchived conversations, newest first. Self-fetching through `AssistantDriver.listConversations`; renders nothing on an empty or failed fetch.                                                                                                 |
+| `frontend/src/lib/components/features/chat/conversationExcerpt.ts`      | The one-line label a conversation row shows — title, kind label, or bare fallback. Shared by the rail and the welcome section.                                                                                                                                                                                           |
 | `frontend/src/lib/components/features/chat/UsageMeter.svelte`           | One-line usage meter above the composer: rolling-window percent bar + label. Hidden when the account is unlimited (`budget: null`).                                                                                                                                                                                      |
 | `frontend/src/lib/components/features/chat/AssistantWindow.svelte`      | Assistant window shell — draggable header, Maximize/Collapse/Close, edge resize, persisted window state around a `ChatPanel` mount, plus a docked column mode (no drag/resize, dock/undock toggle). Both assistant surfaces use it, so the window looks and behaves the same in the builder and in the main application. |
 | `frontend/src/lib/components/features/chat/WorkspaceAssistant.svelte`   | The workspace assistant surface: `ChatPanel` scoped to `{kind: 'workspace', created_by}` inside the shared `AssistantWindow`. Creates conversations on the dedicated route and runs workspace `navigate` targets with `goto`.                                                                                            |
@@ -252,6 +254,8 @@ The `mermaid` library is lazy-loaded on first render and initialised with `secur
 
 The panel owns the full turn logic: `handleSend` (with the `[Page context: …]` prefix), streaming part accumulation via `applyChunkToParts`, live navigation chunks (`isNavigateChunk` / `isWorkspaceNavigateChunk`), cancel of the in-flight turn, and history load via `reconstructTurns` (through `turnsFromRows`, which renders a `running` row from its persisted messages plus a live thinking placeholder, and renders terminal `error` and `capped` turns as the user bubble, the partial exchange, plus a plain error segment). Rail-width bounds live in `features/chat/assistantWindowState.ts`.
 
+The selected conversation survives a remount. The docked panel unmounts on every shell change — the live routes host the docked column in `AppShell` (through `AssistantHost`), Configure in its own layout — which used to reset the panel to the welcome screen on a live ↔ Configure round trip. The panel now records every selection in the module-level session memory (`features/chat/assistantLastConversation.ts`, one slot per surface context) and re-opens it on mount through the normal selection path (`getConversation` → `handleSelect`, so a running turn lands in the orphan watch). `+ New` forgets the entry — an intentional welcome survives a remount. The memory is module state on purpose: it outlives any mount but dies with the page, so a reload still starts on the welcome.
+
 When no conversation is selected and an AI provider is configured, the thread area renders `AssistantWelcome` instead of the thread; the composer stays mounted, so a send creates the conversation lazily (`handleSend` does this when `conversation` is null). The `+ New` action returns to this welcome state — it never persists an empty conversation. The unconfigured posture keeps its own empty hint with a disabled `New conversation` button.
 
 Two budget behaviours ride on the panel. The usage meter: `getUsage` is fetched once on mount and `UsageMeter` renders above the composer whenever the payload carries a budget (`budget !== null`) — unlimited accounts see nothing. The `429` send denial: when `streamAsk` throws `HttpAssistantError(429)` (the backend answers the budget check with a JSON `429` before the SSE headers), `handleSend` renders the localized `assistant_usage_limit_reached` message as the error line instead of the raw status text.
@@ -263,7 +267,11 @@ Two budget behaviours ride on the panel. The usage meter: `getUsage` is fetched 
   subtitle={m.assistant_welcome_subtitle_workspace()}
   examples={[m.assistant_welcome_example_workspace_access(), …]}
   onpick={(text) => (inputText = text)}
-/>
+>
+  {#snippet recent()}
+    <WelcomeRecentChats {driver} context={context} onselect={handleSelect} />
+  {/snippet}
+</AssistantWelcome>
 ```
 
 | Prop       | Type                     | Default | Description                                                                                          |
@@ -271,8 +279,24 @@ Two budget behaviours ride on the panel. The usage meter: `getUsage` is fetched 
 | `subtitle` | `string`                 | —       | One-line description of what this surface's assistant can do.                                        |
 | `examples` | `string[]`               | —       | Example prompts shown under the "For example" label.                                                 |
 | `onpick`   | `(text: string) => void` | —       | Called with an example's text when the user picks it. Without it, the examples render as plain text. |
+| `recent`   | `Snippet`                | —       | Optional recent-conversations section, rendered under the examples.                                  |
 
 The empty state of the chat: an illustration (design tokens only, so it re-themes with the window), the pitch, and the example prompts. `ChatPanel` renders it when no conversation is selected and an AI provider is configured. The copy is surface-specific — the workspace mount and the builder mount each pass their own `subtitle` and `examples`, because the two surfaces do different work (documents versus schema design). Picking an example hands its text to the composer without sending.
+
+### `WelcomeRecentChats`
+
+```svelte
+<WelcomeRecentChats {driver} context={context} limit={5} onselect={handleSelect} />
+```
+
+| Prop       | Type                                | Default | Description                                                                          |
+| ---------- | ----------------------------------- | ------- | ------------------------------------------------------------------------------------ |
+| `driver`   | `AssistantDriver`                   | —       | Backend driver; the section calls `listConversations` once on mount.                 |
+| `context`  | `Record<string, unknown>`           | `{}`    | Surface scope — each key becomes a `context.<key>__eq` filter, as in the rail.       |
+| `limit`    | `number`                            | `5`     | How many conversations to show.                                                      |
+| `onselect` | `(conversation: Conversation) => void` | —    | Called when the user picks a row. `ChatPanel` passes its own selection path.         |
+
+The welcome page's quick way back into a chat: the surface's last `limit` unarchived conversations, newest first (`updated_at DESC`, live-only like the rail's default list). The section fetches once on mount — the welcome remounts each time it appears, so every appearance is a fresh snapshot. A failed or empty fetch renders nothing; the welcome stays clean and the rail remains the full browser. Row labels come from `conversationExcerpt` — the same title → kind → fallback rules the rail applies.
 
 ### `UsageMeter`
 
