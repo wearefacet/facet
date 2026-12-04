@@ -24,13 +24,23 @@ module Facet
       # same status and message the upload routes answer, so one
       # client-side rule covers both. The cap is checked per chunk, before
       # the whole body ever sits in memory.
+      #
+      # Once the cap is crossed the body is drained and discarded up to a
+      # hard ceiling before the 413 is returned. Answering while the client
+      # is still writing makes the edge (Caddy) see a half-read upstream
+      # exchange and report 502 instead of relaying the 413 — the drain
+      # keeps the status reliable. A body past the hard ceiling is not
+      # drained: the connection closes and the caller reads a transport
+      # error, which is the correct signal for an upload far past the cap.
       def self.read_capped_body(env) : String | BodyError
         max_bytes = Config.instance.artifact.max_upload_bytes
+        hard_ceiling = max_bytes * 2
 
         io = env.request.body
         return BodyError.new(422, "Import requires a request body") if io.nil?
 
-        String.build do |str|
+        over_cap = false
+        body = String.build do |str|
           buf = Bytes.new(65_536)
           total = 0_i64
           loop do
@@ -38,11 +48,19 @@ module Facet
             break if read == 0
             total += read
             if total > max_bytes
-              return BodyError.new(413, "Upload exceeds the maximum allowed size (#{max_bytes} bytes)")
+              over_cap = true
+              return BodyError.new(413, "Upload exceeds the maximum allowed size (#{max_bytes} bytes)") if total > hard_ceiling
+              next
             end
             str.write(buf[0, read])
           end
         end
+
+        if over_cap
+          return BodyError.new(413, "Upload exceeds the maximum allowed size (#{max_bytes} bytes)")
+        end
+
+        body
       end
 
       record BodyError, status : Int32, message : String
