@@ -35,6 +35,10 @@ High-availability deployment and monitoring. Reads route to a PostgreSQL read re
 - **Import and export no longer retain per-row spans.** `Facet::Telemetry.suppress` runs the import row loop, the export row stream, and the post-commit event flush on one detached span, so a large import no longer holds a `db.statement` per row and the end-of-run `to_protobuf` burst is gone. A facet-owned Redis integration replaces the shard's, so Redis commands can be suppressed.
 - **Artifact upload and download stream.** The SHA-256 streams the spooled file, the S3 `PUT` streams with `Content-Length`, a download spools to an unlinked temp file, and the serve path copies from the S3 body with a server-side `Range`.
 
+### Index management
+
+- **A deadlock retry inside a transaction runs each attempt in a savepoint.** The inline index-disposal path (`concurrent: false`) runs its DDL in the caller's transaction. A deadlock aborts that transaction, so the next attempt answered `25P02` ("current transaction is aborted") instead of retrying, and every later statement in the caller's transaction failed with it. Each attempt now runs in a savepoint when a transaction is open, so the abort rolls back and the caller's transaction stays usable. See [`doc/backend/index-management.md`](doc/backend/index-management.md).
+
 ### RBAC
 
 - **A document child needs a line on every level of the parent chain.** A child doctype is always reached through its parent; the enforcer no longer matches the composition path by prefix, so `read crm.Opportunity` no longer grants `read crm.OpportunityTask`. Read requires the line on each level, with each level's scope evaluated against that level's row. The flat child route narrows rows by a `parent_id` `EXISTS` chain, and a child write requires the parent chain to be readable. Sidecars keep the host-derived prefix rule; `CollectionView` / `DocumentView` and `core.DocType` / `core.Domain` keep their metadata-gate exceptions.
@@ -60,6 +64,7 @@ High-availability deployment and monitoring. Reads route to a PostgreSQL read re
 - **A reference capsule in a kanban card opens its document.** The card surfaces wired no click handler, so the capsule fell back to a non-interactive span.
 - **The peek drawer's actor line resolves the account label.** A machine principal that had resolved a label earlier no longer paints it over an account-created row; a machine principal always renders the localized System label.
 - **The document history rail renders in full.** The end caps matched every row (each row button is its own `<li>`'s only child), so each rail collapsed to an 18px stub; the caps now read the `<li>` position and the rail hides for a single-row history.
+- **The floating assistant window takes the lowest floating tier.** The window drops from `z-index: 90` to `6`: a QuickView peek drawer, an in-surface popup, or a fullscreen expand opened over it now paints above it, and a modal backdrop still dims it. The collection view editor leaves its private `1000/1001` tier and joins the standard dialog tier (`100/101`). The tier map lives in [`doc/frontend/workflow.md`](doc/frontend/workflow.md) → Overlay z-tiers.
 
 ### Notifications
 
