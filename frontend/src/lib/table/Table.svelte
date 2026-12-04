@@ -9,7 +9,11 @@
 	import FieldValue from '$lib/components/primitives/data/FieldValue.svelte';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { humanize } from '$lib/doctype/types.js';
-	import { parentColumnFieldDef, SYSTEM_ACTOR_FIELD_DEFS } from '$lib/doctype/filters.js';
+	import {
+		parentColumnFieldDef,
+		sanitizeFilters,
+		SYSTEM_ACTOR_FIELD_DEFS
+	} from '$lib/doctype/filters.js';
 	import { isMachinePrincipal } from '$lib/components/primitives/surfaces/actorLabel.js';
 	import { hashColor } from '$lib/utils/color.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
@@ -312,7 +316,7 @@
 	 *  assigns an override; a change of `initialFilters` (external reset) drops
 	 *  the override, so parent resets always reach the inputs without
 	 *  clobbering in-flight toolbar edits. */
-	let activeFilters: Record<string, unknown> = $derived({ ...initialFilters });
+	let activeFilters: Record<string, unknown> = $derived(sanitizeFilters(initialFilters));
 
 	// ── Persisted view state ─────────────────────────────────────────────
 	//
@@ -332,7 +336,9 @@
 		if (persistKey === null) return;
 		const stored = loadViewState(persistKey);
 		const nextFilters =
-			Object.keys(initialFilters).length > 0 ? initialFilters : (stored?.filters ?? {});
+			Object.keys(initialFilters).length > 0
+				? sanitizeFilters(initialFilters)
+				: (stored?.filters ?? {});
 		activeFilters = { ...nextFilters };
 		sortState = stored?.sort ?? initialSort;
 		if (stored?.rowsPerPage !== undefined) rowsPerPage = stored.rowsPerPage;
