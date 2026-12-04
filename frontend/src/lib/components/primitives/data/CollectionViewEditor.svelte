@@ -517,7 +517,7 @@
 		inset: 0;
 		background: rgba(15, 17, 22, 0.45);
 		backdrop-filter: blur(2px);
-		z-index: 1000;
+		z-index: 100;
 	}
 
 	:global(.cve-panel) {
@@ -534,7 +534,7 @@
 		border-radius: var(--r-lg, 12px);
 		box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
 		overflow: hidden;
-		z-index: 1001;
+		z-index: 101;
 	}
 
 	.cve-head {

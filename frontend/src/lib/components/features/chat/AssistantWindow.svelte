@@ -733,10 +733,13 @@
 			0 10px 30px rgba(0, 0, 0, 0.18),
 			0 2px 8px rgba(0, 0, 0, 0.08);
 		overflow: hidden;
-		/* Below every dialog tier (dialogs start at 100) so a modal backdrop
-		   dims the window too. Above the app chrome and every in-surface popup
-		   tier (the topmost float is 50). */
-		z-index: 90;
+		/* The lowest floating tier: above the app chrome and every in-surface
+		   sticky layer (the Grid header/frozen cells sit at 2–5), below the
+		   QuickView peek drawer (10/11) and every in-surface popup (30/50), so a
+		   peek drawer or a fullscreen expand opened over the window paints above
+		   it. Below the first dialog tier (100) too, so a modal backdrop dims the
+		   window. */
+		z-index: 6;
 		/* Animate geometry (maximize/restore, collapse) but disable during drag. */
 		transition:
 			left 0.18s ease,
