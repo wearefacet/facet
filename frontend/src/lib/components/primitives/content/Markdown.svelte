@@ -505,10 +505,39 @@
 		overflow: visible;
 	}
 
-	/* ── Inline editor sizing ──────────────────────────────────── */
+	/* ── Inline editor sizing ──────────────────────────── */
 	.md-editor {
+		display: flex;
+		flex-direction: column;
 		min-height: 200px;
 		height: 100%;
+	}
+
+	/* The editable surface must fill the editor box: the composer reserves
+	 * the 200px-plus box while the content is one empty line, and a click on
+	 * the empty area must place the caret. ProseMirror only handles clicks
+	 * on its own element, so every level down to it stretches by flex fill —
+	 * height percentages cannot resolve here, because the box's height comes
+	 * from `min-height`, which children cannot resolve percentages against.
+	 * A content-sized (readonly) container has no free space, so flex has no
+	 * effect there. */
+	.md-editor :global(.milkdown-host) {
+		flex: 1 1 auto;
+	}
+
+	.md-editor :global(.milkdown-root) {
+		display: flex;
+		flex-direction: column;
+	}
+
+	.md-editor :global(.milkdown-root .milkdown) {
+		flex: 1 1 auto;
+		display: flex;
+		flex-direction: column;
+	}
+
+	.md-editor :global(.milkdown-root .milkdown .ProseMirror) {
+		flex: 1 1 auto;
 	}
 
 	/* Readonly previews size to their content — a short comment must not

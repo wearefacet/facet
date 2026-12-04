@@ -681,6 +681,31 @@ not a valid diagram
 </Story>
 
 <Story
+	name="Empty write surface fills its box and takes the click"
+	play={async ({ canvasElement }) => {
+		// The composer reserves a 200px editor box while the content is one
+		// empty line. The editable surface must fill the box (flex fill down
+		// to the ProseMirror element), or a click on the empty area lands on
+		// the sizing wrapper and never places the caret — only the first
+		// line answers.
+		const pm = await waitFor(() => {
+			const el = canvasElement.querySelector<HTMLElement>('.milkdown-host .ProseMirror');
+			expect(el).not.toBeNull();
+			return el as HTMLElement;
+		});
+		await expect(pm.getBoundingClientRect().height).toBeGreaterThan(150);
+		await userEvent.click(pm);
+		await expect(pm).toHaveFocus();
+	}}
+>
+	{#snippet template()}
+		<div style="max-width:760px;min-height:200px;padding:24px">
+			<Markdown value="" mode="write" bare />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
 	name="Drop image uploads artifact"
 	args={{ onchange: fn() }}
 	play={async ({ canvasElement, args }) => {
