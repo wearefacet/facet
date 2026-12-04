@@ -1934,6 +1934,7 @@
 	"assistant_welcome_title": "What can I do for you?",
 	"assistant_welcome_art_aria": "Assistant illustration",
 	"assistant_welcome_examples_label": "For example",
+	"assistant_welcome_recent_label": "Recent conversations",
 	"assistant_welcome_subtitle_workspace": "I can find and update your documents, run actions, compute totals, and take you anywhere in Facet. I only see what your role can see.",
 	"assistant_welcome_example_workspace_access": "What data can I access?",
 	"assistant_welcome_example_workspace_types": "What document types exist?",

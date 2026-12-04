@@ -543,10 +543,11 @@
 		// A capped row replays its persisted partial exchange on reload. + New
 		// returns to the welcome (no empty conversation is created), so the
 		// capped conversation is the only row; its auto-title is the first user
-		// message.
+		// message. Two surfaces show it: the rail row and the welcome page's
+		// recent-conversations row.
 		await userEvent.click(canvas.getByRole('button', { name: '+ New' }));
-		await waitFor(() => expect(canvas.getAllByText('cap it please').length).toBe(1));
-		const rows = canvas.getByText('cap it please');
+		await waitFor(() => expect(canvas.getAllByText('cap it please').length).toBe(2));
+		const rows = canvas.getAllByText('cap it please')[0]!;
 		await userEvent.click(rows);
 
 		// The rebuilt thread shows the same tool call and error line from the

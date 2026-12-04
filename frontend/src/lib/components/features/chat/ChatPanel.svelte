@@ -10,6 +10,7 @@
 	import ChatInput from './ChatInput.svelte';
 	import ConversationList from './ConversationList.svelte';
 	import AssistantWelcome from './AssistantWelcome.svelte';
+	import WelcomeRecentChats from './WelcomeRecentChats.svelte';
 	import UsageMeter from './UsageMeter.svelte';
 	import { MapPin, MessageSquarePlus, PanelLeftOpen } from '@lucide/svelte';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
@@ -946,7 +947,11 @@
 										inputText = text;
 										composer?.focus();
 									}}
-								/>
+								>
+									{#snippet recent()}
+										<WelcomeRecentChats {driver} {context} onselect={handleSelect} />
+									{/snippet}
+								</AssistantWelcome>
 							{/if}
 						{:else}
 							<ChatThread {daymark}>
