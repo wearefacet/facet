@@ -40,7 +40,8 @@ import { test, expect, type BrowserContext, type Page } from '@playwright/test';
  * its own `updated` frame pair, which the update step counts on the document
  * channel.
  *
- * The delete rides the show page's Actions menu (a `window.confirm` gate) and
+ * The delete rides the show page's Actions menu behind the app confirm
+ * dialog (UIX-04 — the native confirm() is gone) and
  * tombstones the document: the live list drops the row, the trash listing
  * still shows it (retained payload), the audit trail records the delete, and
  * the watcher receives the `deleted` frame pair — the collection frame proves
@@ -182,36 +183,41 @@ test('platform use: list, filter, search, create, edit, comment, delete, live fa
 	});
 
 	// ── 4. Create through the form, duplicate rejected (step 4) ─────────
-	await phase('create: a duplicate name is rejected, then the form creates the company', async () => {
-		await page.getByRole('button', { name: 'New', exact: true }).click();
-		await expect(page).toHaveURL(/\/crm\/Company\/new$/);
+	await phase(
+		'create: a duplicate name is rejected, then the form creates the company',
+		async () => {
+			await page.getByRole('button', { name: 'New', exact: true }).click();
+			await expect(page).toHaveURL(/\/crm\/Company\/new$/);
 
-		// Sad path in the same step: the seeded unique name fails the
-		// unique constraint with a field-scoped 422.
-		await page.getByLabel('Company Name').fill(ACME_NAME);
-		await page.getByRole('button', { name: 'Create', exact: true }).click();
-		// The UI renders the structured 422 through the validation catalogue
-		// (code `unique`), not the backend's raw message text.
-		await expect(page.locator('.alert-banner')).toContainText('already in use');
-		await expect(page.locator('.field-err', { hasText: 'This value is already in use.' })).toBeVisible();
+			// Sad path in the same step: the seeded unique name fails the
+			// unique constraint with a field-scoped 422.
+			await page.getByLabel('Company Name').fill(ACME_NAME);
+			await page.getByRole('button', { name: 'Create', exact: true }).click();
+			// The UI renders the structured 422 through the validation catalogue
+			// (code `unique`), not the backend's raw message text.
+			await expect(page.locator('.alert-banner')).toContainText('already in use');
+			await expect(
+				page.locator('.field-err', { hasText: 'This value is already in use.' })
+			).toBeVisible();
 
-		await page.getByLabel('Company Name').fill(NEW_COMPANY_NAME);
-		await page.getByLabel('Phone Number').fill(NEW_COMPANY_PHONE);
-		// The template-driven form labels `domain_name` "Domain" (not the
-		// doctype field's "Domain Name" title — the authored form template
-		// owns the label).
-		await page.getByLabel('Domain', { exact: true }).fill(NEW_COMPANY_DOMAIN);
-		await page.getByRole('button', { name: 'Create', exact: true }).click();
+			await page.getByLabel('Company Name').fill(NEW_COMPANY_NAME);
+			await page.getByLabel('Phone Number').fill(NEW_COMPANY_PHONE);
+			// The template-driven form labels `domain_name` "Domain" (not the
+			// doctype field's "Domain Name" title — the authored form template
+			// owns the label).
+			await page.getByLabel('Domain', { exact: true }).fill(NEW_COMPANY_DOMAIN);
+			await page.getByRole('button', { name: 'Create', exact: true }).click();
 
-		// Success lands on the show route of the fresh ULID id.
-		await expect(page).not.toHaveURL(/\/new$/);
-		newCompanyId = page.url().split('/').pop() ?? '';
-		expect(newCompanyId, 'the create lands on the show route of the new document').toBeTruthy();
+			// Success lands on the show route of the fresh ULID id.
+			await expect(page).not.toHaveURL(/\/new$/);
+			newCompanyId = page.url().split('/').pop() ?? '';
+			expect(newCompanyId, 'the create lands on the show route of the new document').toBeTruthy();
 
-		// The row joins the list on refetch.
-		await page.goto('/crm/Company');
-		await expect(companyRow(page, NEW_COMPANY_NAME)).toBeVisible();
-	});
+			// The row joins the list on refetch.
+			await page.goto('/crm/Company');
+			await expect(companyRow(page, NEW_COMPANY_NAME)).toBeVisible();
+		}
+	);
 
 	// ── 5. The watcher-client subscribes (step 5) ───────────────────────
 	await phase('watcher: the scripted client subscribes the crm and comment channels', async () => {
@@ -291,24 +297,29 @@ test('platform use: list, filter, search, create, edit, comment, delete, live fa
 
 	// ── 6. Edit a field, show + list reflect, history one update
 	//      (step 6) ─────────────────────────────────────────────────────
-	await phase('edit: the phone change lands on show and list; history records one update', async () => {
-		await page.getByRole('button', { name: 'Edit' }).click();
-		await expect(page).toHaveURL(/\/edit$/);
-		await page.getByLabel('Phone Number').fill(UPDATED_COMPANY_PHONE);
-		await page.getByRole('button', { name: 'Save', exact: true }).click();
-		await expect(page).not.toHaveURL(/\/edit$/);
-		await expect(page.getByRole('button', { name: `Copy ${UPDATED_COMPANY_PHONE}` })).toBeVisible();
+	await phase(
+		'edit: the phone change lands on show and list; history records one update',
+		async () => {
+			await page.getByRole('button', { name: 'Edit' }).click();
+			await expect(page).toHaveURL(/\/edit$/);
+			await page.getByLabel('Phone Number').fill(UPDATED_COMPANY_PHONE);
+			await page.getByRole('button', { name: 'Save', exact: true }).click();
+			await expect(page).not.toHaveURL(/\/edit$/);
+			await expect(
+				page.getByRole('button', { name: `Copy ${UPDATED_COMPANY_PHONE}` })
+			).toBeVisible();
 
-		await page.goto('/crm/Company');
-		await expect(companyRow(page, NEW_COMPANY_NAME)).toContainText(UPDATED_COMPANY_PHONE);
+			await page.goto('/crm/Company');
+			await expect(companyRow(page, NEW_COMPANY_NAME)).toContainText(UPDATED_COMPANY_PHONE);
 
-		// The mutation history holds one create and one update. The later
-		// status edit folds into this update row (same actor and channel
-		// inside the coalesce window), so the count stays at one.
-		await page.goto(`/crm/Company/${newCompanyId}/history`);
-		await expect(page.locator('.audit-action', { hasText: 'Created' })).toHaveCount(1);
-		await expect(page.locator('.audit-action', { hasText: 'Updated' })).toHaveCount(1);
-	});
+			// The mutation history holds one create and one update. The later
+			// status edit folds into this update row (same actor and channel
+			// inside the coalesce window), so the count stays at one.
+			await page.goto(`/crm/Company/${newCompanyId}/history`);
+			await expect(page.locator('.audit-action', { hasText: 'Created' })).toHaveCount(1);
+			await expect(page.locator('.audit-action', { hasText: 'Updated' })).toHaveCount(1);
+		}
+	);
 
 	// ── 7. Status change fans out (step 7) ──────────────────────────────
 	await phase('ws update: the status change fans out updated frames on both channels', async () => {
@@ -349,8 +360,9 @@ test('platform use: list, filter, search, create, edit, comment, delete, live fa
 		// admin passes the per-emit read check).
 		const frames = await framesOf(watcher);
 		expect(
-			frames.filter((f) => f.channel === 'fanout:crm.Company:updated' && f.payload?.id === newCompanyId)
-				.length,
+			frames.filter(
+				(f) => f.channel === 'fanout:crm.Company:updated' && f.payload?.id === newCompanyId
+			).length,
 			'the collection channel carries one updated frame per save'
 		).toBe(2);
 	});
@@ -411,16 +423,17 @@ test('platform use: list, filter, search, create, edit, comment, delete, live fa
 	await phase('delete: the tombstone leaves the live list and shows in trash', async () => {
 		await page.goto(`/crm/Company/${newCompanyId}`);
 
-		// Delete is demoted into the Actions menu behind a confirm gate.
-		// Playwright auto-dismisses dialogs — the accept handler must be
-		// registered before the click. The Actions button is a single native
-		// <button> that is its own menu trigger (the Button `menu` mode — a
-		// nested Trigger inside it would emit <button><button> and break SSR
-		// hydration; see doc/frontend/bits-ui.md).
-		page.once('dialog', (dialog) => dialog.accept());
+		// Delete is demoted into the Actions menu behind the app confirm
+		// dialog (UIX-04): the menu pick opens ConfirmDialog, and the
+		// dialog's danger button — labelled "Delete", the confirmLabel the
+		// show page passes — issues the delete. The dialog names the
+		// document, which the assertion pins: the copy must name the target.
 		// Exact: the top-bar search button's label contains the word actions.
 		await page.getByRole('button', { name: 'Actions', exact: true }).click();
 		await page.getByRole('menuitem', { name: 'Delete' }).click();
+		const confirmDialog = page.getByRole('dialog');
+		await expect(confirmDialog.getByText(`Delete ${NEW_COMPANY_NAME}?`)).toBeVisible();
+		await confirmDialog.getByRole('button', { name: 'Delete', exact: true }).click();
 		await expect(page).toHaveURL(/\/crm\/Company$/);
 
 		// The live list drops the tombstoned row on refetch.
@@ -446,7 +459,9 @@ test('platform use: list, filter, search, create, edit, comment, delete, live fa
 		await expect
 			.poll(async () => {
 				const frames = await framesOf(watcher);
-				deletedFrame = frames.find((f) => f.channel === `fanout:crm.Company:${newCompanyId}:deleted`);
+				deletedFrame = frames.find(
+					(f) => f.channel === `fanout:crm.Company:${newCompanyId}:deleted`
+				);
 				return deletedFrame;
 			})
 			.not.toBeFalsy();
