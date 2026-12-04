@@ -82,17 +82,19 @@ A version that contains a `-` (for example `0.1.0-beta.3`) is a prerelease. It p
 
 ## Current registry state
 
-Last confirmed on 2026-12-02. Re-run the confirmation commands above before relying on this table.
+Last confirmed on 2026-12-05. Re-run the confirmation commands above before relying on this table.
 
 | Package | `package.json` | On npm (`latest`) | Also published | Dist-tags |
 | ---- | ---- | ---- | ---- | ---- |
-| `@facetapp/cli` | `0.3.1` | `0.3.0` | `0.0.0-stage`, `0.0.1`, `0.1.0`, `0.2.0`, `0.2.1` | `latest` |
-| `@facetapp/sdk` | `0.1.0` | `0.1.0` | `0.0.0-stage`, `0.1.0-beta.1`, `0.1.0-beta.2` | `latest`, `beta` |
-| `@facetapp/chat` | `0.1.1` | `0.1.0` | `0.0.0-stage`, `0.1.0-beta.2` | `latest`, `beta` |
+| `@facetapp/cli` | `0.3.2` | `0.3.1` | `0.0.0-stage`, `0.0.1`, `0.1.0`, `0.2.0`, `0.2.1`, `0.3.0` | `latest` |
+| `@facetapp/sdk` | `0.2.0` | `0.1.0` | `0.0.0-stage`, `0.1.0-beta.1`, `0.1.0-beta.2` | `latest`, `beta` |
+| `@facetapp/chat` | `0.1.2` | `0.1.1` | `0.0.0-stage`, `0.1.0-beta.2`, `0.1.0` | `latest`, `beta` |
 
-`@facetapp/cli` is ahead of the registry: `package.json` says `0.3.1`, the published `latest` is `0.3.0`. The gap is expected — `0.3.1` is bumped and waiting for its `cli-v0.3.1` tag.
+`@facetapp/cli` is ahead of the registry: `package.json` says `0.3.2`, the published `latest` is `0.3.1`. The gap is expected — `0.3.2` is bumped and waiting for its `cli-v0.3.2` tag.
 
-`@facetapp/chat` is ahead of the registry: `package.json` says `0.1.1`, the published `latest` is `0.1.0`. The gap is expected — `0.1.1` is bumped and waiting for its `chat-v0.1.1` tag.
+`@facetapp/sdk` is ahead of the registry: `package.json` says `0.2.0`, the published `latest` is `0.1.0`. The gap is expected — `0.2.0` is bumped and waiting for its `sdk-v0.2.0` tag.
+
+`@facetapp/chat` is ahead of the registry: `package.json` says `0.1.2`, the published `latest` is `0.1.1`. The gap is expected — `0.1.2` is bumped and waiting for its `chat-v0.1.2` tag.
 
 `cli-v0.2.2` is a tag with no npm release. Do not reuse `0.2.2`; bump past it from `latest`.
 

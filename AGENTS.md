@@ -2,7 +2,7 @@
 
 IMPORTANT NOTES
 
-- THE FIRST PUBLIC RELEASE SHIPPED (0.2.0-BETA, 2026-11-20), FOLLOWED BY 0.2.1 (2026-11-24), 0.2.2 (2026-11-26), 0.2.3 (2026-11-29), 0.2.4 (2026-11-30), 0.2.5 (2026-12-01) AND 0.2.6 (2026-12-03). DEPLOYED INSTANCES EXIST NOW: RESPECT THE MIGRATION RULES (APPEND-ONLY) AND KEEP EXISTING DATA SAFE.
+- THE FIRST PUBLIC RELEASE SHIPPED (0.2.0-BETA, 2026-11-20), FOLLOWED BY 0.2.1 (2026-11-24), 0.2.2 (2026-11-26), 0.2.3 (2026-11-29), 0.2.4 (2026-11-30), 0.2.5 (2026-12-01) AND 0.2.6 (2026-12-05). DEPLOYED INSTANCES EXIST NOW: RESPECT THE MIGRATION RULES (APPEND-ONLY) AND KEEP EXISTING DATA SAFE.
 - CUTTING A PROJECT RELEASE: FOLLOW THE CHECKLIST IN [`doc/ops/release.md`](doc/ops/release.md). The version lives in more than `shard.yml` — the README badge is a static URL, and the site-docs release list and this file also carry it.
 - If you catch some architectural concern, it is worth it to discuss it now before we ship!
 - Use ASD-STE100 Simplified Technical English for every documentation, comments and conversation with the user.
