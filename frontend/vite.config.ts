@@ -150,6 +150,14 @@ export default defineConfig({
 		dedupe: ['@lezer/highlight', '@lezer/common', '@codemirror/state', '@codemirror/view']
 	},
 	customLogger: facetLogger,
+	// Vite binds the IPv6 loopback only. The Caddy frontend upstream is the
+	// IPv6 literal `[::1]:5173` (caddy/Caddyfile). A bare `host` default
+	// (`localhost`) resolves to the first address the OS returns, which is
+	// IPv4 `127.0.0.1` on some hosts — Caddy then dials `[::1]:5173`, gets
+	// `connection refused`, and every page answers 502. Pin both the dev and
+	// preview servers to `::1` so the upstream always matches.
+	server: { host: '::1' },
+	preview: { host: '::1' },
 	// No `server.proxy` here: in dev the browser talks to the Caddy proxy
 	// (https://facet.localhost:3443, see caddy/Caddyfile), which routes /Api/* to
 	// the backend and everything else to this dev server. A Vite-level /Api
