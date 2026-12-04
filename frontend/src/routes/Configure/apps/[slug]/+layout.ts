@@ -5,6 +5,7 @@ import { error } from '@sveltejs/kit';
 import type { LayoutLoad } from './$types';
 import { DocumentDataSource } from '$lib/datasource/DocumentDataSource';
 import { loadDoctypeCatalogue } from '$lib/doctypeCatalogue';
+import { documentDependencyKey } from '$lib/documentSocket.svelte.js';
 import type { AppContent } from '$lib/app/appTypes';
 import * as m from '$lib/paraglide/messages';
 
@@ -24,7 +25,7 @@ import * as m from '$lib/paraglide/messages';
 const TABS = ['overview', 'grants', 'settings'] as const;
 type Tab = (typeof TABS)[number];
 
-export const load: LayoutLoad = async ({ params, url, fetch }) => {
+export const load: LayoutLoad = async ({ params, url, fetch, depends }) => {
 	const slug = params.slug!;
 	const seg = url.pathname.split('/').filter(Boolean).pop();
 	const tab: Tab = TABS.includes(seg as Tab) ? (seg as Tab) : 'overview';
@@ -45,6 +46,14 @@ export const load: LayoutLoad = async ({ params, url, fetch }) => {
 	}
 
 	const id = list.data[0].meta.id;
+
+	// Declares this load as re-runnable for the live document channel: the
+	// per-document WebSocket handler invalidates this key on any actor's
+	// mutation, so an out-of-band REST flip (e.g. `client_type` changed
+	// outside the tab) re-runs the load instead of serving the warm 60s
+	// `documentShowCache` entry.
+	depends(documentDependencyKey(id));
+
 	const { data, meta } = await apps.doc(id).show();
 
 	// The doctype catalogue is shared by the Grants tab and wizard step 3.
