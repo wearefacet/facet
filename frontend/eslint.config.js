@@ -52,6 +52,14 @@ export default tseslint.config(
 		}
 	},
 	{
+		// Plain-Node maintenance scripts keep CommonJS — they run through
+		// `node scripts/*.cjs` before any bundler is involved.
+		files: ['scripts/**/*.cjs'],
+		rules: {
+			'@typescript-eslint/no-require-imports': 'off'
+		}
+	},
+	{
 		rules: {
 			// svelte-check owns compiler warnings (a11y_*, state_referenced_locally)
 			// and ESLint cannot see which svelte-ignore comments suppress them, so
