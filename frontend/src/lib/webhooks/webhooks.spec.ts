@@ -8,26 +8,30 @@ import {
 	replayCall,
 	testWebhook,
 	type CallsPage,
+	type CallRow,
 	type ReplayResult,
-	type WebhookCallRecord,
 	type WebhookTestResult
 } from './webhooks.js';
 
-const SAMPLE_CALL: WebhookCallRecord = {
-	id: '01CALL1',
-	webhook_id: '01WEBHOOK1',
-	job_id: '01JOB1',
-	event: 'updated',
-	source_doc_id: 'crm.Contract.01DOC1',
-	mutation_id: '01MUT1',
-	attempt: 2,
-	status: 'failed',
-	http_status: 500,
-	error: null,
-	response_body: 'boom',
-	duration_ms: 120,
-	created_at: '2026-01-15T08:00:00Z',
-	updated_at: '2026-01-15T08:01:00Z'
+const SAMPLE_CALL: CallRow = {
+	data: {
+		job_id: '01JOB1',
+		event: 'updated',
+		source_doc_id: 'crm.Contract.01DOC1',
+		mutation_id: '01MUT1',
+		attempt: 2,
+		status: 'failed',
+		http_status: 500,
+		error: null,
+		response_body: 'boom',
+		duration_ms: 120
+	},
+	meta: {
+		id: '01CALL1',
+		webhook_id: '01WEBHOOK1',
+		created_at: '2026-01-15T08:00:00Z',
+		updated_at: '2026-01-15T08:01:00Z'
+	}
 };
 
 const SAMPLE_PAGE: CallsPage = {

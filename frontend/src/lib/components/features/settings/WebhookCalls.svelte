@@ -9,6 +9,7 @@
 		replayCall,
 		CALL_STATUSES,
 		type CallStatus,
+		type CallRow,
 		type WebhookCallRecord
 	} from '$lib/webhooks/webhooks.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
@@ -40,7 +41,7 @@
 		replayFn?: typeof replayCall;
 	} = $props();
 
-	let calls = $state<WebhookCallRecord[] | null>(null);
+	let calls = $state<CallRow[] | null>(null);
 	let meta = $state<{ count: number; more: boolean } | null>(null);
 	let page = $state(1);
 	let statusFilter = $state<CallStatus | ''>('');
@@ -91,13 +92,13 @@
 		expandedId = expandedId === id ? null : id;
 	}
 
-	async function handleReplay(call: WebhookCallRecord) {
-		if (replayingId || call.job_id === null) return;
-		replayingId = call.id;
+	async function handleReplay(row: CallRow) {
+		if (replayingId || row.data.job_id === null) return;
+		replayingId = row.meta.id;
 		replayError = undefined;
 		replayQueued = null;
 		try {
-			const res = await replayFn(webhookId, call.id);
+			const res = await replayFn(webhookId, row.meta.id);
 			replayQueued = m.webhooks_replay_queued();
 			await load();
 			// Keep the expanded row on the refreshed list's matching call id —
@@ -165,10 +166,12 @@
 		<p class="muted">{m.webhooks_calls_empty()}</p>
 	{:else if calls !== null}
 		<ul class="call-list">
-			{#each calls as call (call.id)}
-				{@const expanded = expandedId === call.id}
+			{#each calls as row (row.meta.id)}
+				{@const call = row.data}
+				{@const meta = row.meta}
+				{@const expanded = expandedId === meta.id}
 				<li class="call-row" class:expanded>
-					<button class="row-head" aria-expanded={expanded} onclick={() => toggleExpand(call.id)}>
+					<button class="row-head" aria-expanded={expanded} onclick={() => toggleExpand(meta.id)}>
 						<span class="chev">
 							{#if expanded}
 								<ChevronDown size={14} stroke-width={1.8} />
@@ -176,7 +179,7 @@
 								<ChevronRight size={14} stroke-width={1.8} />
 							{/if}
 						</span>
-						<span class="when"><RelativeTime date={call.created_at} /></span>
+						<span class="when"><RelativeTime date={meta.created_at} /></span>
 						<span class="event">{call.event}</span>
 						<span class="attempt">#{call.attempt}</span>
 						<span class="badge badge-{call.status}">{call.status}</span>
@@ -209,12 +212,12 @@
 							{#if call.job_id !== null && call.status !== 'succeeded'}
 								<button
 									class="replay-btn"
-									disabled={replayingId === call.id}
-									onclick={() => handleReplay(call)}
+									disabled={replayingId === meta.id}
+									onclick={() => handleReplay(row)}
 								>
 									<RotateCcw size={13} stroke-width={1.8} />
 									<span
-										>{replayingId === call.id
+										>{replayingId === meta.id
 											? m.webhooks_replaying()
 											: m.webhooks_replay_button()}</span
 									>

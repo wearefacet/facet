@@ -107,7 +107,7 @@ module Facet
         more = total > HTTP::Helpers::COUNT_CAP
 
         HTTP::Helpers.write_json(env, 200, {
-          data: calls.map { |c| JSON.parse(call_json(c)) },
+          data: calls.map { |c| call_row(c) },
           meta: {count: count, more: more},
         })
       end
@@ -131,7 +131,7 @@ module Facet
           return HTTP::Helpers.error_response(env, result.status, result.message)
         end
 
-        HTTP::Helpers.write_json(env, 200, call_json(result))
+        HTTP::Helpers.write_json(env, 200, call_row(result))
       end
 
       private def self.handle_replay(env)
@@ -258,12 +258,20 @@ module Facet
         !db.query_one?("SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Webhook' AND id = $1 AND deleted_at IS NULL", webhook_id, as: Int32).nil?
       end
 
-      # Serializes one call row. The table never holds the signing
-      # `secret` (plan decision 5) — nothing to strip.
-      private def self.call_json(c : Calls::Call) : String
+      # Serializes one call row as the document-list `{ data, meta }` shape:
+      # `data` carries the attempt fields, `meta` the row's system metadata.
+      # The table never holds the signing `secret` (plan decision 5) —
+      # nothing to strip.
+      private def self.call_row(c : Calls::Call) : NamedTuple
         {
-          id:            c.id,
-          webhook_id:    c.webhook_id,
+          data: call_data(c),
+          meta: call_meta(c),
+        }
+      end
+
+      # The attempt fields of one call row — the `data` half.
+      private def self.call_data(c : Calls::Call) : NamedTuple
+        {
           job_id:        c.job_id,
           event:         c.event,
           source_doc_id: c.source_doc_id,
@@ -274,9 +282,18 @@ module Facet
           error:         c.error,
           response_body: c.response_body,
           duration_ms:   c.duration_ms,
-          created_at:    c.created_at.to_rfc3339,
-          updated_at:    c.updated_at.to_rfc3339,
-        }.to_json
+        }
+      end
+
+      # The system metadata of one call row — the `meta` half. `webhook_id`
+      # is the parent scope, the call-log analog of a document's `parent_id`.
+      private def self.call_meta(c : Calls::Call) : NamedTuple
+        {
+          id:         c.id,
+          webhook_id: c.webhook_id,
+          created_at: c.created_at.to_rfc3339,
+          updated_at: c.updated_at.to_rfc3339,
+        }
       end
 
       # The original envelope fields replayed verbatim (decision 9): the

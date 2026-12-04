@@ -63,36 +63,44 @@
 	const CALLS_PAGE: CallsPage = {
 		data: [
 			{
-				id: '01CALL1',
-				webhook_id: 'core.Webhook.01WH1',
-				job_id: '01JOB1',
-				event: 'updated',
-				source_doc_id: 'crm.Invoice.01DOC1',
-				mutation_id: '01MUT1',
-				attempt: 2,
-				status: 'failed',
-				http_status: 500,
-				error: null,
-				response_body: 'Internal Server Error',
-				duration_ms: 812,
-				created_at: '2026-01-15T08:00:00Z',
-				updated_at: '2026-01-15T08:01:00Z'
+				data: {
+					job_id: '01JOB1',
+					event: 'updated',
+					source_doc_id: 'crm.Invoice.01DOC1',
+					mutation_id: '01MUT1',
+					attempt: 2,
+					status: 'failed',
+					http_status: 500,
+					error: null,
+					response_body: 'Internal Server Error',
+					duration_ms: 812
+				},
+				meta: {
+					id: '01CALL1',
+					webhook_id: 'core.Webhook.01WH1',
+					created_at: '2026-01-15T08:00:00Z',
+					updated_at: '2026-01-15T08:01:00Z'
+				}
 			},
 			{
-				id: '01CALL2',
-				webhook_id: 'core.Webhook.01WH1',
-				job_id: '01JOB2',
-				event: 'created',
-				source_doc_id: 'crm.Invoice.01DOC2',
-				mutation_id: '01MUT2',
-				attempt: 1,
-				status: 'succeeded',
-				http_status: 200,
-				error: null,
-				response_body: null,
-				duration_ms: 121,
-				created_at: '2026-01-15T07:30:00Z',
-				updated_at: '2026-01-15T07:30:05Z'
+				data: {
+					job_id: '01JOB2',
+					event: 'created',
+					source_doc_id: 'crm.Invoice.01DOC2',
+					mutation_id: '01MUT2',
+					attempt: 1,
+					status: 'succeeded',
+					http_status: 200,
+					error: null,
+					response_body: null,
+					duration_ms: 121
+				},
+				meta: {
+					id: '01CALL2',
+					webhook_id: 'core.Webhook.01WH1',
+					created_at: '2026-01-15T07:30:00Z',
+					updated_at: '2026-01-15T07:30:05Z'
+				}
 			}
 		],
 		meta: { count: 2, more: false }

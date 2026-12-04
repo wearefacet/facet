@@ -114,8 +114,8 @@ describe "Webhook call-log HTTP routes" do
 
       json = JSON.parse(response.body)
       json["data"].as_a.size.should eq(2)
-      json["data"][0]["id"].as_s.should eq("c-3")
-      json["data"][1]["id"].as_s.should eq("c-2")
+      json["data"][0]["meta"]["id"].as_s.should eq("c-3")
+      json["data"][1]["meta"]["id"].as_s.should eq("c-2")
       json["meta"]["count"].as_i.should eq(3)
       # `more` means "counting was truncated": three rows fit under the cap.
       json["meta"]["more"].as_bool.should be_false
@@ -126,7 +126,7 @@ describe "Webhook call-log HTTP routes" do
 
       json = JSON.parse(response.body)
       json["data"].as_a.size.should eq(1)
-      json["data"][0]["id"].as_s.should eq("c-1")
+      json["data"][0]["meta"]["id"].as_s.should eq("c-1")
       # Offset-relative: one call remains from page 2's offset.
       json["meta"]["count"].as_i.should eq(1)
       json["meta"]["more"].as_bool.should be_false
@@ -145,7 +145,7 @@ describe "Webhook call-log HTTP routes" do
 
       json = JSON.parse(response.body)
       json["data"].as_a.size.should eq(1)
-      json["data"][0]["id"].as_s.should eq("c-2")
+      json["data"][0]["meta"]["id"].as_s.should eq("c-2")
       json["meta"]["count"].as_i.should eq(1)
     end
   end
@@ -169,20 +169,20 @@ describe "Webhook call-log HTTP routes" do
       assert_http_status(response, 200)
 
       json = JSON.parse(response.body)
-      json["id"].as_s.should eq("c-1")
-      json["webhook_id"].as_s.should eq("wh-log")
-      json["job_id"].as_s.should eq("c-1")
-      json["event"].as_s.should eq("updated")
-      json["source_doc_id"].as_s.should eq("inv-1")
-      json["mutation_id"].as_s.should eq("mut-1")
-      json["attempt"].as_i.should eq(1)
-      json["status"].as_s.should eq("failed")
-      json["http_status"].as_i.should eq(500)
-      json["error"].as_s.should eq("receiver exploded")
-      json["response_body"].as_s.should eq("receiver body")
-      json["duration_ms"].as_i.should eq(12)
-      json["created_at"]?.should_not be_nil
-      json["updated_at"]?.should_not be_nil
+      json["meta"]["id"].as_s.should eq("c-1")
+      json["meta"]["webhook_id"].as_s.should eq("wh-log")
+      json["data"]["job_id"].as_s.should eq("c-1")
+      json["data"]["event"].as_s.should eq("updated")
+      json["data"]["source_doc_id"].as_s.should eq("inv-1")
+      json["data"]["mutation_id"].as_s.should eq("mut-1")
+      json["data"]["attempt"].as_i.should eq(1)
+      json["data"]["status"].as_s.should eq("failed")
+      json["data"]["http_status"].as_i.should eq(500)
+      json["data"]["error"].as_s.should eq("receiver exploded")
+      json["data"]["response_body"].as_s.should eq("receiver body")
+      json["data"]["duration_ms"].as_i.should eq(12)
+      json["meta"]["created_at"]?.should_not be_nil
+      json["meta"]["updated_at"]?.should_not be_nil
 
       # The signing secret never enters the call log, so it cannot echo here.
       response.body.should_not contain("secret-key-123456")
