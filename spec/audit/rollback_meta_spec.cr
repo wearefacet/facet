@@ -324,5 +324,75 @@ describe Facet::Audit::Rollback do
         Facet::Mutation::Client.fetch_projection(db, RB_META_DOMAIN, child_dt, child.projection.id).deleted_at.should_not be_nil
       end
     end
+
+    # F06-02 — the restore preflight authorizes the tombstoned rows. A
+    # caller with the rights the live-row gate would demand must be able to
+    # restore the cascade; before the fix the tombstoned child (and its
+    # tombstoned parent chain) failed the `deleted_at IS NULL` predicate for
+    # every caller, including the sole admin.
+    it "restores the cascade child for a caller with rights on the parent and the child" do
+      with_db do |db|
+        parent_dt, child_dt, _grand_dt = rb_meta_build_trio(db)
+        parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
+        child = rb_meta_create(db, child_dt, %({"label": "C"}), parent.projection.id)
+
+        rb_meta_delete(db, parent_dt, parent.projection.id)
+
+        # `update` on the parent (the target) and the child (the cascade
+        # child), plus `read` on the parent (the child's ancestor-chain
+        # gate). Every row the gate touches is a tombstone.
+        full = Facet::RBAC::AuthContext.authenticated(
+          "restorer-#{unique_suffix}",
+          Facet::RBAC::ActiveRole.new(
+            role_id: "audit.full_restore",
+            visible_tags: Set{"default"},
+            permissions: [
+              Facet::RBAC::Permission.new(action: "update", domain: RB_META_DOMAIN, path: [parent_dt]),
+              Facet::RBAC::Permission.new(action: "read", domain: RB_META_DOMAIN, path: [parent_dt]),
+              Facet::RBAC::Permission.new(action: "update", domain: RB_META_DOMAIN, path: [child_dt]),
+            ],
+          ),
+        )
+
+        result = rb_meta_restore(db, parent_dt, parent.projection.id, full)
+        result.should be_a(Facet::Audit::Rollback::Result)
+        rb = result.as(Facet::Audit::Rollback::Result)
+        rb.projection.deleted_at.should be_nil
+        rb.cascade_restored.map(&.doc_id).should eq([child.projection.id])
+
+        Facet::Mutation::Client.fetch_projection(db, RB_META_DOMAIN, child_dt, child.projection.id).deleted_at.should be_nil
+      end
+    end
+
+    # F06-02 — the same tombstone tolerance applies to the target document
+    # when it is itself a child (a non-root restore). The target row is a
+    # tombstone under a live parent.
+    it "restores a directly-deleted child for a caller with rights on the child and its parent" do
+      with_db do |db|
+        parent_dt, child_dt, _grand_dt = rb_meta_build_trio(db)
+        parent = rb_meta_create(db, parent_dt, %({"name": "P"}))
+        child = rb_meta_create(db, child_dt, %({"label": "C"}), parent.projection.id)
+
+        rb_meta_delete(db, child_dt, child.projection.id)
+
+        full = Facet::RBAC::AuthContext.authenticated(
+          "restorer-#{unique_suffix}",
+          Facet::RBAC::ActiveRole.new(
+            role_id: "audit.child_restore",
+            visible_tags: Set{"default"},
+            permissions: [
+              Facet::RBAC::Permission.new(action: "read", domain: RB_META_DOMAIN, path: [parent_dt]),
+              Facet::RBAC::Permission.new(action: "update", domain: RB_META_DOMAIN, path: [child_dt]),
+            ],
+          ),
+        )
+
+        result = rb_meta_restore(db, child_dt, child.projection.id, full)
+        result.should be_a(Facet::Audit::Rollback::Result)
+        rb = result.as(Facet::Audit::Rollback::Result)
+        rb.projection.deleted_at.should be_nil
+        rb.cascade_restored.should be_empty
+      end
+    end
   end
 end

@@ -428,6 +428,92 @@ describe "app.App registration (Phase 1)" do
         err.details.not_nil!.any? { |e| e.field == "grants.0.target" && e.code == "required" }.should be_true
       end
     end
+
+    it "rejects `write` combined with `create` (422, action_conflict)" do
+      # `write` aliases {create, update}; declaring it alongside `create`
+      # would make `Grant.from_json` silently drop the later declaration.
+      with_db do |db|
+        body = app_body("write-create-#{unique_suffix}", %({
+          "grants": [{"target": "app.App", "actions": [
+            {"name": "write", "required": true},
+            {"name": "create", "required": true}
+          ]}]
+        }))
+        result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+        err = expect_create_error(result, 422)
+        err.details.not_nil!.any? do |e|
+          e.code == "action_conflict" && e.message.includes?("write") && e.message.includes?("create")
+        end.should be_true
+      end
+    end
+
+    it "rejects `write` combined with `update` (422, action_conflict)" do
+      with_db do |db|
+        body = app_body("write-update-#{unique_suffix}", %({
+          "grants": [{"target": "app.App", "actions": [
+            {"name": "write", "required": true},
+            {"name": "update", "required": true}
+          ]}]
+        }))
+        result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+        err = expect_create_error(result, 422)
+        err.details.not_nil!.any? { |e| e.code == "action_conflict" }.should be_true
+      end
+    end
+
+    it "rejects a repeated action (422, action_conflict)" do
+      with_db do |db|
+        body = app_body("dup-action-#{unique_suffix}", %({
+          "grants": [{"target": "app.App", "actions": [
+            {"name": "read", "required": true},
+            {"name": "read", "required": false}
+          ]}]
+        }))
+        result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+        err = expect_create_error(result, 422)
+        err.details.not_nil!.any? do |e|
+          e.code == "action_conflict" && e.message.includes?("Duplicate")
+        end.should be_true
+      end
+    end
+
+    it "rejects an unknown action on a known doctype (422, action_vocabulary)" do
+      with_db do |db|
+        body = app_body("unknown-action-#{unique_suffix}", %({
+          "grants": [{"target": "app.App", "actions": [{"name": "create/update", "required": true}]}]
+        }))
+        result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+        err = expect_create_error(result, 422)
+        err.details.not_nil!.any? do |e|
+          e.code == "action_vocabulary" && e.message.includes?("create/update")
+        end.should be_true
+      end
+    end
+
+    it "accepts the explicit create + update pair" do
+      with_db do |db|
+        body = app_body("explicit-pair-#{unique_suffix}", %({
+          "grants": [{"target": "app.App", "actions": [
+            {"name": "create", "required": true},
+            {"name": "update", "required": false}
+          ]}]
+        }))
+        result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+        expect_create_success(result)
+      end
+    end
+
+    it "accepts a named action declared on the target doctype" do
+      # `deploy` is a named action on `app.App` — not a reserved name, but
+      # declared on the target, so the vocabulary check admits it.
+      with_db do |db|
+        body = app_body("named-action-#{unique_suffix}", %({
+          "grants": [{"target": "app.App", "actions": [{"name": "deploy", "required": true}]}]
+        }))
+        result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+        expect_create_success(result)
+      end
+    end
   end
 end
 

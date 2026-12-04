@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import type { SortState } from '$lib/table/types.js';
+import { sanitizeFilters } from '$lib/doctype/filters.js';
 
 /**
  * Per-browser memory of a listing's manual state — the sort the user picked,
@@ -98,7 +99,7 @@ export function loadViewState(key: string): PersistedViewState | null {
 		const colWidths = parseColWidths(parsed.colWidths);
 		return {
 			sort: parseSort(parsed.sort),
-			filters: isPlainObject(parsed.filters) ? parsed.filters : {},
+			filters: isPlainObject(parsed.filters) ? sanitizeFilters(parsed.filters) : {},
 			...(rowsPerPage !== undefined ? { rowsPerPage } : {}),
 			...(colWidths !== undefined ? { colWidths } : {})
 		};

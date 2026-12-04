@@ -9,9 +9,10 @@ import { buildDriver, resolveDoctype } from '$lib/doctype/loadDoctypeDef.js';
  * page.
  *
  * Currencies are ordinary aggregate-root documents, so the page renders the
- * standard `ListView` (tab-less) exactly like a live doctype listing. The
- * definition resolves through the 60s-TTL cached `DoctypeRegistry` — the same
- * snapshot the live `/core/Currency` routes share.
+ * standard `ListView` (tab-less, on the grid surface) exactly like a live
+ * doctype listing. The definition resolves through the 60s-TTL cached
+ * `DoctypeRegistry` — the same snapshot the live `/core/Currency` routes
+ * share.
  */
 export const load: PageLoad = async ({ fetch }) => {
 	const driver = buildDriver(fetch);

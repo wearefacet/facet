@@ -172,6 +172,8 @@ The cascade set is the `cause_kind='cascade'` delete rows causally linked to the
 
 The preflight is all-or-nothing and mirrors the cluster preflight: the caller's `update` right plus the role-authority and field-visibility gates run on every child before any write. One denial aborts the whole restore with `403` — no writes, no events. The parent snapshot and every child restore share one transaction. `Audit::Rollback::Result.cascade_restored` lists each restored child as `{domain, doc_type, doc_id, mut_id}`; it is empty for every other rollback. Cluster-scope undo is unchanged.
 
+The restore preflight authorizes against the **tombstone-tolerant** gate (`WriteEnforcer.authorize_restore`), not the ordinary `update` gate. The rows it authorizes — the target document and every cascade child, plus their ancestor chains — are exactly the tombstones the restore brings back, so the live-row predicate (`deleted_at IS NULL`) the ordinary gate pins can never pass. `authorize_restore` keeps the same class-level check (a caller with no `update` permission on the doctype still fails closed with `403`) but evaluates the row and its ancestor chain as they were pre-delete: `deleted_at` is ignored on the target row and on every ancestor. Every other write keeps the live-row gate, so a tombstone stays invisible to ordinary reads and writes.
+
 ### Important notes
 
 - Rollback produces a `snapshot` mutation, not a new action type. The `action CHECK` constraint only allows `create/update/delete/snapshot`.

@@ -161,36 +161,44 @@ module Facet
           # process no longer holds every row's `JSON::Any` tree for the run.
           # A decode failure on row N aborts the transaction exactly as before
           # — rows 1..N-1 roll back and the report names row N.
+          #
+          # The loop runs with span creation suppressed: without it every
+          # row's SQL statements, transaction and mutation spans would be
+          # retained in the `document.import` trace until the whole import
+          # ended, growing the heap ~10 KB per row. The outer span and its
+          # `row_count`/count attributes stay on the trace.
           begin
-            Database.with_transaction(db) do
-              each_row(format, file_text, definition) do |content, i|
-                row_count += 1
-                # A file with more rows than the manifest is a structural
-                # mismatch — refuse it inside the transaction so nothing
-                # commits (a mid-loop raise rolls the whole file back).
-                if i >= ids.size
-                  raise MalformedInput.new("File carries more rows than the manifest lists #{ids.size} ids")
+            Facet::Telemetry.suppress do
+              Database.with_transaction(db) do
+                each_row(format, file_text, definition) do |content, i|
+                  row_count += 1
+                  # A file with more rows than the manifest is a structural
+                  # mismatch — refuse it inside the transaction so nothing
+                  # commits (a mid-loop raise rolls the whole file back).
+                  if i >= ids.size
+                    raise MalformedInput.new("File carries more rows than the manifest lists #{ids.size} ids")
+                  end
+                  row = ParsedRow.new(content: content)
+                  outcome = apply_row(db, domain, doc_type, definition, row, ids[i], supplied[i]?, auth_context)
+                  if outcome.is_a?(RowFailure)
+                    # The first failing row aborts the transaction — zero rows
+                    # persist. Stamp the 1-based data-row number the decode
+                    # stage cannot know.
+                    raise Failure.new(RowFailure.new(row: i + 1, field: outcome.field, message: outcome.message))
+                  end
+                  case outcome
+                  when RowOutcome::Create then created += 1
+                  when RowOutcome::Update then updated += 1
+                  when RowOutcome::Skip   then skipped += 1
+                  end
                 end
-                row = ParsedRow.new(content: content)
-                outcome = apply_row(db, domain, doc_type, definition, row, ids[i], supplied[i]?, auth_context)
-                if outcome.is_a?(RowFailure)
-                  # The first failing row aborts the transaction — zero rows
-                  # persist. Stamp the 1-based data-row number the decode
-                  # stage cannot know.
-                  raise Failure.new(RowFailure.new(row: i + 1, field: outcome.field, message: outcome.message))
-                end
-                case outcome
-                when RowOutcome::Create then created += 1
-                when RowOutcome::Update then updated += 1
-                when RowOutcome::Skip   then skipped += 1
-                end
-              end
 
-              # A file with fewer rows than the manifest is the same mismatch.
-              # Checked inside the transaction so the partial file rolls back
-              # instead of committing the rows it did carry.
-              if row_count != ids.size
-                raise MalformedInput.new("File carries #{row_count} rows but the manifest lists #{ids.size} ids")
+                # A file with fewer rows than the manifest is the same mismatch.
+                # Checked inside the transaction so the partial file rolls back
+                # instead of committing the rows it did carry.
+                if row_count != ids.size
+                  raise MalformedInput.new("File carries #{row_count} rows but the manifest lists #{ids.size} ids")
+                end
               end
             end
           rescue ex : Failure
@@ -209,8 +217,14 @@ module Facet
           span["row_count"] = row_count.to_s
 
           # The commit landed. Every created/updated event of the file goes
-          # out in one burst — nothing published before this point.
-          Event::Publisher.flush
+          # out in one burst — nothing published before this point. The flush
+          # runs under span suppression: one Redis command span per event
+          # (xadd + fanout publishes) would otherwise be retained in this
+          # trace until the root span ends, re-introducing the per-row
+          # retention the loop above just avoided.
+          Facet::Telemetry.suppress do
+            Event::Publisher.flush
+          end
 
           span["created"] = created.to_s
           span["updated"] = updated.to_s

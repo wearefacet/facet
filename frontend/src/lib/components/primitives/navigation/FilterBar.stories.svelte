@@ -258,6 +258,29 @@
 />
 
 <Story
+	name="UnknownOperatorDoesNotCrash"
+	args={{
+		filters: { status__bogus: 'open' },
+		onFilterChange: (_next: Record<string, unknown>) => {}
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// A malformed key (a deep link or a stale persisted view state) carries
+		// an operator the toolbar does not know. The chip must still render —
+		// the operator label falls back to the raw text instead of crashing the
+		// page on the `fitCh` length read.
+		await expect(canvas.getByText('Status')).toBeVisible();
+		await expect(canvas.getAllByRole('combobox').length).toBeGreaterThan(0);
+	}}
+>
+	{#snippet template(args)}
+		<div style="padding: 24px; background: var(--ground);">
+			<FilterBar {doctype} {driver} filters={args.filters} onFilterChange={args.onFilterChange} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
 	name="NotEqualOperator"
 	args={{
 		filters: { status__eq: 'open' },

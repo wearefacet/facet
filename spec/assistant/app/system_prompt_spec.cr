@@ -14,7 +14,7 @@ describe Facet::Assistant::App::SystemPrompt do
     # get_schema-first etiquette
     prompt.should contain("get_schema")
     # RBAC honesty — a denial is final
-    prompt.should contain("denial is final")
+    prompt.should contain("denial as final")
     # delete discipline
     prompt.should contain("delete_document")
   end

@@ -200,6 +200,27 @@ export function filterKey(field: string, op: FilterOperator): string {
 	return `${field}__${op}`;
 }
 
+/**
+ * Drop filter keys whose operator suffix is not one the toolbar can render.
+ * A key with no `__` (a bare field name, or the `search` term) is kept — the
+ * bar reads it as an equality filter. Guards the chip render against a
+ * malformed key from a deep link or a stale persisted view state, where an
+ * unknown operator would otherwise reach `operatorLabel` with no label.
+ */
+export function sanitizeFilters(filters: Record<string, unknown>): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(filters)) {
+		const idx = k.lastIndexOf('__');
+		if (idx < 0) {
+			out[k] = v;
+			continue;
+		}
+		const op = k.slice(idx + 2);
+		if ((ALL_OPERATORS as readonly string[]).includes(op)) out[k] = v;
+	}
+	return out;
+}
+
 /** Fields that should not appear as toolbar filter targets. */
 function isSystemHidden(f: FieldDef): boolean {
 	return f.read_only === true || f.write_only === true;
@@ -247,8 +268,14 @@ export function controlKindFor(field: FieldDef, op: FilterOperator): FilterContr
 	return 'text';
 }
 
-/** Human-facing label for an operator. Refined by field type where relevant. */
-export function operatorLabel(op: FilterOperator, field: FieldDef): string {
+/**
+ * Human-facing label for an operator. Refined by field type where relevant.
+ *
+ * Accepts any string: a filter key can carry an operator the toolbar does not
+ * know (a malformed deep link or a stale persisted view state). An unknown
+ * operator falls back to its raw text so the chip renders instead of crashing.
+ */
+export function operatorLabel(op: string, field: FieldDef): string {
 	const t = field.type as FieldType;
 	switch (op) {
 		case 'eq':
@@ -271,5 +298,7 @@ export function operatorLabel(op: FilterOperator, field: FieldDef): string {
 			return 'contains';
 		case 'currency':
 			return 'is';
+		default:
+			return op;
 	}
 }

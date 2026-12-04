@@ -1,7 +1,7 @@
 ---
 type: how-to
 title: Notifications
-description: Lisez vos notifications depuis la cloche de la barre supérieure, agissez dessus, téléchargez les exports terminés, et coupez la cloche au besoin.
+description: Lisez vos notifications depuis la cloche de la barre supérieure, agissez dessus, téléchargez les exports terminés, choisissez comment les e-mails de notification vous parviennent, et coupez la cloche au besoin.
 audience: [user]
 features: [FE-09, AUT-06]
 sidebar:
@@ -47,17 +47,32 @@ Une notification d’export porte plutôt un bouton **Télécharger**.
 Sélectionnez-le pour enregistrer le fichier — sur ces lignes, sélectionner
 la ligne elle-même télécharge aussi, au lieu d’ouvrir un enregistrement.
 
-## Couper la cloche
+## Choisir comment les notifications vous parviennent
 
 1. Ouvrez **Mes paramètres** depuis le menu du compte, en bas de la barre
    latérale.
-2. Dans le chapitre **Notifications**, désactivez **Notifications dans
-   l’application**.
+2. Dans le chapitre **Notifications**, réglez **Notifications dans
+   l’application** et **E-mails de notification**.
 
-La cloche disparaît et le badge cesse de compter. Rien ne se perd : les
-notifications envoyées pendant que la cloche est coupée apparaissent quand
-vous la rallumez. Facet livre les notifications dans l’application seulement
-— il n’y a pas d’e-mails de notification.
+**Notifications dans l’application** contrôle la cloche et son badge.
+Coupez-la quand vous voulez du calme : la cloche disparaît et le badge cesse
+de compter. Rien ne se perd — les notifications envoyées pendant que la
+cloche est coupée apparaissent quand vous la rallumez.
+
+**E-mails de notification** est un choix distinct : vous pouvez garder la
+cloche et calmer la boîte de réception, ou l’inverse :
+
+| Choix | Ce que vous recevez |
+|---|---|
+| **Résumé horaire** (par défaut) | Un e-mail par heure avec ce que vous n’avez pas encore lu. |
+| **Chaque notification** | Un e-mail pour chaque notification. |
+| **Désactivés** | Aucun e-mail de notification. |
+
+Un e-mail renvoie vers l’enregistrement, jamais vers un bouton : ouvrez
+l’enregistrement et agissez là. Une notification que vous lisez dans
+l’application avant l’envoi de son e-mail n’est pas envoyée. Votre
+administrateur peut couper les e-mails de notification pour toute
+l’instance.
 
 ## Ce qui envoie une notification
 
@@ -86,6 +101,15 @@ une notification d’export seulement quand vous avez lancé cet export. Si un
 collègue dit vous avoir mentionné et que rien n’est arrivé, demandez à votre
 administrateur de vérifier l’automatisation.
 
+### Aucun e-mail de notification n’arrive
+
+Vérifiez le choix **E-mails de notification** dans **Mes paramètres** →
+**Notifications** ; il peut être **Désactivés**. S’il est activé, votre
+compte doit avoir un statut actif et une adresse e-mail, et votre
+administrateur doit avoir laissé les e-mails de notification activés pour
+l’instance. Une notification que vous avez déjà lue dans l’application n’est
+pas envoyée.
+
 ### Le compteur de non-lues semble faux
 
 L’espace de travail rafraîchit le compteur environ une fois par minute, et
@@ -112,7 +136,7 @@ d’exécuter l’action.
   d’où viennent les mentions dans les commentaires.
 - [Importer et exporter des données](/fr/use/documents/import-export/) — les
   exports qui arrivent en notifications de téléchargement.
-- [Vos réglages et clés API](/fr/use/account/) — l’interrupteur des
-  notifications dans l’application.
+- [Vos réglages et clés API](/fr/use/account/) — les interrupteurs des
+  notifications dans l’application et par e-mail.
 - [Notifications et mentions (pour les auteurs)](/fr/build/model/automation/notifications/) —
   comment l’auteur du domaine envoie des notifications.

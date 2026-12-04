@@ -6,7 +6,7 @@
 	import type { DocumentResponse } from '$lib/datasource/types.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
-	import type { TemplateNode } from '$lib/template-types.js';
+	import type { ReferenceClickHandler, TemplateNode } from '$lib/template-types.js';
 	import type { KanbanLane } from '$lib/collectionView/types.js';
 	import KanbanCard from './KanbanCard.svelte';
 
@@ -38,6 +38,7 @@
 		cardTemplate = null,
 		onShowMore,
 		onCardClick,
+		onreferenceclick,
 		cardDraggable = false,
 		droppable = false,
 		onCardDragStart,
@@ -66,6 +67,8 @@
 		onShowMore?: () => void;
 		/** Fired when a card's identity head is clicked. */
 		onCardClick?: (docId: string) => void;
+		/** Reference capsule click handler forwarded to each card body. */
+		onreferenceclick?: ReferenceClickHandler;
 		/** Whether this lane's cards can start a drag. */
 		cardDraggable?: boolean;
 		/** Whether this lane accepts a drop right now (drives the highlight
@@ -146,6 +149,7 @@
 					{driver}
 					{cardTemplate}
 					{onCardClick}
+					{onreferenceclick}
 					draggable={cardDraggable}
 					onDragStart={() => onCardDragStart?.(doc.meta.id)}
 					{onDragEnd}

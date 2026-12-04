@@ -217,6 +217,7 @@ flowchart LR
 - A DDL fiber that dies before completing its batch (pool closed, checkout timeout, process kill) leaves its untouched rows `pending`. `index:retry` picks those up once they are stale (see below).
 - `DROP INDEX CONCURRENTLY` failures are also recorded but the row is still marked `dropped` to avoid blocking future syncs.
 - PG deadlock (SQLSTATE 40P01) is retried with exponential backoff before the row fails: up to 3 attempts on the runtime path, 5 in the `index:retry` command. Between CREATE attempts, any half-built index the failed attempt left behind is dropped first — a failed CIC commits its catalog row in phase one, so a bare `IF NOT EXISTS` retry would match the INVALID leftover by name and silently keep it.
+- **A deadlock retry inside a transaction runs each attempt in a savepoint.** The inline path (domain disposal, `concurrent: false`) runs DDL in the caller's transaction, and a deadlock aborts that transaction: the next attempt would answer `25P02` ("current transaction is aborted") instead of retrying, poisoning every later statement in the caller's transaction. `exec_ddl_with_deadlock_retry` therefore bounds each attempt with a savepoint when a transaction is open (`Database.transaction_open?`), so the abort is rolled back before the retry. Outside a transaction the statement is its own unit and the retry needs no savepoint.
 
 ### Concurrency
 

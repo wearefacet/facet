@@ -207,13 +207,22 @@ const adminSidebar = [
 		'admin/install/bootstrap',
 	]),
 	collapsed('Configure', [
+
 		'admin/configure',
+
 		'admin/configure/configuration-files',
+
 		'admin/configure/system-settings',
+
 		'admin/configure/email',
+
 		'admin/configure/file-storage',
+
 		'admin/configure/currencies',
+
 		'admin/configure/languages',
+
+		'admin/configure/read-replica',
 	]),
 	collapsed('People and access', [
 		'admin/people',

@@ -33,6 +33,12 @@ module Facet::Settings
     # chain (registry default, `localization.default_timezone` file default).
     AUTO_TIMEZONE = "auto"
 
+    # The accepted values of `notifications.email`. `digest` is the default.
+    EMAIL_MODE_DIGEST   = "digest"
+    EMAIL_MODE_INSTANT  = "instant"
+    EMAIL_MODE_OFF      = "off"
+    ALLOWED_EMAIL_MODES = Set{EMAIL_MODE_DIGEST, EMAIL_MODE_INSTANT, EMAIL_MODE_OFF}
+
     # The registered set of preference keys. The hash is keyed by
     # `{app, key}` to disambiguate keys across application scopes.
     REGISTRY = {
@@ -48,6 +54,12 @@ module Facet::Settings
       # subscription). `Send` ignores it: inserts are unconditional, so
       # re-enabling shows the notifications accrued while muted.
       {"notifications", "in_app"} => Descriptor.new("notifications", "in_app", Kind::Bool, JSON::Any.new(true)),
+      # Email delivery mode for notification emails. `digest` (default)
+      # batches unread notifications into one hourly email; `instant` sends
+      # one email per notification after a short grace delay; `off` sends
+      # nothing. Independent of `in_app`. Read at send time, so a mode change
+      # affects every pending row from the next job or sweep run.
+      {"notifications", "email"} => Descriptor.new("notifications", "email", Kind::String, JSON::Any.new(EMAIL_MODE_DIGEST)),
     } of {String, String} => Descriptor
 
     # Allowed language codes. Adding a language is a one-line change.
@@ -119,6 +131,8 @@ module Facet::Settings
         end
       when {"core", "language"}
         ALLOWED_LANGUAGES.includes?(value.as_s) ? nil : "Unsupported language '#{value.as_s}'"
+      when {"notifications", "email"}
+        ALLOWED_EMAIL_MODES.includes?(value.as_s) ? nil : "Unsupported email mode '#{value.as_s}' (expected digest, instant, or off)"
       when {"core", "pinned_doctypes"}
         validate_pinned_doctypes(value)
       when {"core", "pinned_collection_views"}

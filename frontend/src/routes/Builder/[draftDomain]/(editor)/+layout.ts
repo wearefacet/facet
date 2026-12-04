@@ -3,14 +3,14 @@
 
 import type { LayoutLoad } from './$types';
 
-const TABS = ['overview', 'doctypes', 'editors', 'grants', 'check'] as const;
+const TABS = ['overview', 'doctypes', 'hooks', 'editors', 'grants', 'check'] as const;
 type Tab = (typeof TABS)[number];
 
 /**
  * Derives the active domain-editor tab from the last path segment.
  *
- * The four domain tabs are explicit static routes (`overview`,
- * `doctypes`, `editors`, `grants`) — they cannot be collapsed into a
+ * The domain tabs are explicit static routes (`overview`,
+ * `doctypes`, `hooks`, `editors`, `grants`) — they cannot be collapsed into a
  * `[[tab]]` param without colliding with the sibling `[doctype]` dynamic
  * route. Instead, a route group `(editor)` shares this layout so a single
  * `DomainEditor` instance persists across tab switches (no remount, no

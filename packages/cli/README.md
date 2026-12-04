@@ -2,10 +2,10 @@
 
 Command-line interface for [Facet](https://github.com/wearefacet/facet). It deploys a static build folder as a new revision of a Facet app, lists and activates revisions, and manages sign-in.
 
-No install step is required. Run it through pnpx, pinned to the current release:
+No install step is required. Run it through pnpx at the latest release:
 
 ```
-pnpx @facetapp/cli@0.3.0 <command>
+pnpx @facetapp/cli@latest <command>
 ```
 
 Requires Node 20 or newer.

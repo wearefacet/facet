@@ -435,8 +435,14 @@ not a valid diagram
 		const canvas = within(canvasElement);
 		const expandBtn = canvas.getByRole('button', { name: 'Expand' });
 		await userEvent.click(expandBtn);
-		// Dialog role appears when expanded
-		await expect(canvas.getByRole('dialog')).toBeInTheDocument();
+		// Dialog role appears when expanded. The panel portals to the body
+		// root (`portalOverlay`), so the query goes to the document — and the
+		// parent assertion pins the portal: a panel still inside the surface
+		// would stay trapped in its stacking context (the assistant-window
+		// z-order bug).
+		const dialog = within(document.body).getByRole('dialog');
+		await expect(dialog).toBeInTheDocument();
+		await expect(dialog.parentElement).toBe(document.body);
 	}}
 >
 	{#snippet template()}
@@ -451,9 +457,12 @@ not a valid diagram
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 		await userEvent.click(canvas.getByRole('button', { name: 'Expand' }));
-		await expect(canvas.getByRole('dialog')).toBeInTheDocument();
+		// The expanded panel is portalled to the body root — see the
+		// Expand-opens-overlay story.
+		const body = within(document.body);
+		await expect(body.getByRole('dialog')).toBeInTheDocument();
 		await userEvent.keyboard('{Escape}');
-		await expect(canvas.queryByRole('dialog')).toBeNull();
+		await expect(body.queryByRole('dialog')).toBeNull();
 	}}
 >
 	{#snippet template()}
@@ -580,23 +589,118 @@ not a valid diagram
 		});
 		expect(img.getAttribute('src')).toBe('/Api/core/artifacts/01HZZZZZZZZZZZZZZZZZZZZZZA/download');
 		await userEvent.click(img);
+		// The lightbox portals to the body root (`portalOverlay`), so the
+		// queries leave the canvas scope.
 		const viewer = await waitFor(() => {
-			const el = canvasElement.querySelector<HTMLImageElement>('.md-lightbox-img');
+			const el = document.querySelector<HTMLImageElement>('.md-lightbox-img');
 			expect(el).not.toBeNull();
 			return el as HTMLImageElement;
 		});
+		expect(viewer.closest('.md-lightbox')!.parentElement).toBe(document.body);
 		expect(viewer.getAttribute('src')).toBe(
 			'/Api/core/artifacts/01HZZZZZZZZZZZZZZZZZZZZZZA/download'
 		);
 		await userEvent.keyboard('{Escape}');
 		await waitFor(() => {
-			expect(canvasElement.querySelector('.md-lightbox')).toBeNull();
+			expect(document.querySelector('.md-lightbox')).toBeNull();
+		});
+		// Close → reopen in place: a second click on the same image must
+		// reopen the lightbox. After the first open the block stays selected
+		// (`.selected`, ProseMirror's node selection) and its tinted overlay
+		// makes the wrapper the click target — the reopen click models that
+		// real condition instead of re-targeting the img.
+		const wrapper = canvasElement.querySelector<HTMLElement>(
+			'.milkdown-image-block .image-wrapper'
+		);
+		expect(wrapper).not.toBeNull();
+		await expect(wrapper!.closest('.milkdown-image-block')!.classList.contains('selected')).toBe(
+			true
+		);
+		await userEvent.click(wrapper!);
+		await waitFor(() => {
+			expect(document.querySelector('.md-lightbox')).not.toBeNull();
+		});
+		// Same cycle with the close button — the mouse path. The button lives
+		// in the portalled panel.
+		const closeBtn = document.querySelector<HTMLButtonElement>('.md-lightbox-close');
+		expect(closeBtn).not.toBeNull();
+		await userEvent.click(closeBtn!);
+		await waitFor(() => {
+			expect(document.querySelector('.md-lightbox')).toBeNull();
+		});
+		// And the direct img path still reopens while selected.
+		await userEvent.click(img);
+		await waitFor(() => {
+			expect(document.querySelector('.md-lightbox')).not.toBeNull();
 		});
 	}}
 >
 	{#snippet template()}
 		<div style="max-width:760px;min-height:200px;padding:24px">
 			<Markdown value={artifacts} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="Escape closes the lightbox before the expanded panel"
+	play={async () => {
+		// An image lightbox over an expanded panel: Escape must peel the
+		// layers one at a time — the lightbox first, the panel on a second
+		// press. One press closing both is the regression.
+		// The expanded panel is portalled to the body root at mount, so the
+		// image lives outside the canvas scope.
+		const img = await waitFor(() => {
+			const el = document.querySelector<HTMLImageElement>('.milkdown-image-block img');
+			expect(el).not.toBeNull();
+			return el as HTMLImageElement;
+		});
+		const body = within(document.body);
+		await userEvent.click(img);
+		await waitFor(() => {
+			expect(document.querySelector('.md-lightbox')).not.toBeNull();
+		});
+		// First press: only the lightbox closes — the expanded panel stays.
+		await userEvent.keyboard('{Escape}');
+		await waitFor(() => {
+			expect(document.querySelector('.md-lightbox')).toBeNull();
+		});
+		await expect(body.getByRole('dialog')).toBeInTheDocument();
+		// Second press: the expanded panel closes.
+		await userEvent.keyboard('{Escape}');
+		await waitFor(() => {
+			expect(body.queryByRole('dialog')).toBeNull();
+		});
+	}}
+>
+	{#snippet template()}
+		<div style="position:relative;width:100%;height:80vh;min-height:500px;overflow:hidden">
+			<Markdown value={artifacts} expanded={true} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="Empty write surface fills its box and takes the click"
+	play={async ({ canvasElement }) => {
+		// The composer reserves a 200px editor box while the content is one
+		// empty line. The editable surface must fill the box (flex fill down
+		// to the ProseMirror element), or a click on the empty area lands on
+		// the sizing wrapper and never places the caret — only the first
+		// line answers.
+		const pm = await waitFor(() => {
+			const el = canvasElement.querySelector<HTMLElement>('.milkdown-host .ProseMirror');
+			expect(el).not.toBeNull();
+			return el as HTMLElement;
+		});
+		await expect(pm.getBoundingClientRect().height).toBeGreaterThan(150);
+		await userEvent.click(pm);
+		await expect(pm).toHaveFocus();
+	}}
+>
+	{#snippet template()}
+		<div style="max-width:760px;min-height:200px;padding:24px">
+			<Markdown value="" mode="write" bare />
 		</div>
 	{/snippet}
 </Story>

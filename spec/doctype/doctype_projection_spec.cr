@@ -111,5 +111,28 @@ module Facet::Doctype
         ids.should contain(doctype_id)
       end
     end
+
+    it "clears a cached negative lookup when the doctype is created" do
+      with_db do |db|
+        restore_seeded_baseline(db)
+        domain = "b78neg#{unique_suffix}"
+        ensure_domain(db, domain)
+        dt = "Widget#{unique_suffix}"
+        doctype_id = "#{domain}.#{dt}"
+
+        # A forward reference — an `app.App` grant naming a doctype that does
+        # not exist yet — caches a nil for the id. The create must clear it,
+        # or the new doctype stays invisible for the cache's lifetime.
+        DefinitionStore.fetch(db, doctype_id).should be_nil
+
+        body = %({"doctype": "#{dt}", "domain": "#{domain}", "schema_version": 1,
+                  "search": "{{ title }}",
+                  "fields": {"title": {"type": "string"}}})
+        result = Create.call(db, "core", "DocType", body, RBAC::AuthContext.system)
+        result.should be_a(Create::Result)
+
+        DefinitionStore.fetch(db, doctype_id).should_not be_nil
+      end
+    end
   end
 end

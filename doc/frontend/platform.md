@@ -25,6 +25,8 @@ The page owns filter and pagination state and delegates rendering to `IndexesTab
 
 Columns: Domain, Doctype, Field, Type, Index name, Status (badge), Error, Updated. Identifiers and codes render in the mono face (`--font-mono`). The status badge pairs a weak tint with the matching full-colour ink: `active` → `--ok`, `pending` → `--info`, `error` → `--danger`, `dropped` → neutral (`--sunken` / `--text-2`). The error cell truncates with the full message on hover (`title`).
 
+A persistent notice above the table explains that a field declaring no `filters:` capability derives no index and so never appears in the list — the surface counterpart of the doctype editor's per-field "Not filterable" note.
+
 ### Filters
 
 `filters[status__eq]` (fixed list: `pending`, `active`, `error`, `dropped`), `filters[domain__match]`, `filters[doc_type__match]`, `filters[field_name__match]` (text inputs, case-insensitive `ILIKE` on the backend). Default sort: `-updated_at`. Pagination is prev/next driven by `meta.more`; the exact total shows only when `more` is false (count capped at 1000, same as every collection response).
@@ -32,7 +34,7 @@ Columns: Domain, Doctype, Field, Type, Index name, Status (badge), Error, Update
 ### Testing
 
 - `IndexesSource.spec.ts` — pure-logic Vitest (`server` project): query building, response parsing, error mapping.
-- `IndexesTable.stories.svelte` — component tests via play functions: rows and status badges, empty state, filter interaction (status `Select`, text inputs), `more`-driven pagination, refresh button, error banner.
+- `IndexesTable.stories.svelte` — component tests via play functions: rows and status badges, skipped-field notice, empty state, filter interaction (status `Select`, text inputs), `more`-driven pagination, refresh button, error banner.
 
 ## Artifact management page (`/Configure/platform/artifacts`)
 

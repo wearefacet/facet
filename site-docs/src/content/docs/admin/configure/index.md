@@ -1,12 +1,12 @@
 ---
 title: Configure Facet
-description: Pick the configure job — the config file, runtime settings, email, file storage, currencies, or languages.
+description: Pick the configure job — the config file, runtime settings, email, file storage, currencies, languages, or the read replica.
 type: overview
 audience: [admin, operator]
 features: []
 sidebar:
   order: 0
-verified_at: eee55a2
+verified_at: 86d0f869
 ---
 
 Facet needs its knobs set before the team arrives: where files go, how
@@ -36,6 +36,10 @@ keys — mail, retention, the assistant connection — without a restart.
 - **Set the defaults everyone sees** →
   [Languages](/admin/configure/languages/). The instance timezone and
   language, and how each account's own choice wins.
+- **Move reads to a second database** →
+  [Scale reads with a replica](/admin/configure/read-replica/). The
+  `replica:` sub-entry, the tuning keys, the circuit breaker, and the
+  consistency guarantee.
 
 ## All pages in this section
 
@@ -45,6 +49,7 @@ keys — mail, retention, the assistant connection — without a restart.
 4. [File storage](/admin/configure/file-storage/)
 5. [Currencies](/admin/configure/currencies/)
 6. [Languages](/admin/configure/languages/)
+7. [Scale reads with a replica](/admin/configure/read-replica/)
 
 ## Related
 

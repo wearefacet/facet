@@ -9,6 +9,7 @@
 	import ChatTurnPanel from './ChatTurnPanel.svelte';
 	import ChatInput from './ChatInput.svelte';
 	import ConversationList from './ConversationList.svelte';
+	import AssistantWelcome from './AssistantWelcome.svelte';
 	import UsageMeter from './UsageMeter.svelte';
 	import { MapPin, MessageSquarePlus, PanelLeftOpen } from '@lucide/svelte';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
@@ -37,6 +38,8 @@
 		RAIL_WIDTH_DEFAULT,
 		RAIL_WIDTH_MAX,
 		RAIL_WIDTH_MIN,
+		readAssistantConvCollapsed,
+		writeAssistantConvCollapsed,
 		readAssistantDraft,
 		writeAssistantDraft
 	} from '$lib/components/features/chat/assistantWindowState.js';
@@ -99,6 +102,15 @@
 		agentTag = '',
 		/** Composer placeholder. */
 		placeholder = m.assistant_input_placeholder(),
+		/** Welcome-screen subtitle — the surface's one-line pitch. */
+		welcomeSubtitle = m.assistant_welcome_subtitle_workspace(),
+		/** Welcome-screen example prompts. */
+		welcomeExamples = [
+			m.assistant_welcome_example_workspace_access(),
+			m.assistant_welcome_example_workspace_types(),
+			m.assistant_welcome_example_workspace_recent(),
+			m.assistant_welcome_example_workspace_changes()
+		],
 		/** Whether an AI provider is configured for the installation. `false`
 		 * keeps the window (and any history) browsable but disables new
 		 * conversations and the composer, with an explanatory message. */
@@ -118,6 +130,10 @@
 		agentName?: string;
 		agentTag?: string;
 		placeholder?: string;
+		/** Welcome-screen subtitle — the surface's one-line pitch. */
+		welcomeSubtitle?: string;
+		/** Welcome-screen example prompts. */
+		welcomeExamples?: string[];
 		/** Whether an AI provider is configured for the installation. */
 		configured?: boolean;
 		railWidth?: number;
@@ -189,6 +205,8 @@
 	 * a typed-but-unsent prompt survives in `sessionStorage` instead of being
 	 * destroyed with the component. */
 	let inputText = $state('');
+	/** Bound composer instance — an example pick moves focus into it. */
+	let composer = $state<{ focus(): void } | undefined>(undefined);
 	/** The conversation whose draft `inputText` currently holds. `null` is the
 	 * not-yet-created conversation — a prompt typed before the first send.
 	 * The tracker stops the persist effect from writing one conversation's
@@ -201,8 +219,20 @@
 	let unconfigured = $derived(!configured);
 	/** Bump to force ConversationList to reload after a turn lands. */
 	let listVersion = $state(0);
-	/** When true, the conversation rail is hidden (mounted but display:none). */
-	let convCollapsed = $state(false);
+	/** When true, the conversation rail is hidden (mounted but display:none).
+	 * Persisted so the user's chosen layout survives a reload. */
+	let convCollapsed = $state(readAssistantConvCollapsed());
+
+	// Persist the rail collapse only on a real change; the seeded value never
+	// rewrites storage on mount.
+	// svelte-ignore state_referenced_locally — intentional initial seeding.
+	let lastConvCollapsed = convCollapsed;
+	$effect(() => {
+		if (convCollapsed !== lastConvCollapsed) {
+			lastConvCollapsed = convCollapsed;
+			writeAssistantConvCollapsed(convCollapsed);
+		}
+	});
 	/** Rolling-window usage meter data. `null` hides the meter — unlimited
 	 * budget, or the usage fetch failed (never blocks the chat). */
 	let usage = $state<AssistantUsage | null>(null);
@@ -468,20 +498,34 @@
 		});
 	}
 
-	async function handleNew() {
+	/** The `+ New` action: return to the welcome state. The conversation is
+	 * created lazily on the first send, so an empty conversation is never
+	 * persisted. */
+	function handleNew(): void {
 		if (unconfigured) return;
 		cancelWatch();
 		busy = false;
 		orphanLocked = false;
 		currentTurnToken = null;
+		conversation = null;
+		error = null;
+	}
+
+	/** Creates a conversation and selects it — the lazy creation behind the
+	 * first send from the welcome state. Returns the conversation, or `null`
+	 * when creation failed (the error is surfaced). */
+	async function createConversationAndSelect(): Promise<Conversation | null> {
 		try {
-			conversation = await createConversation();
-			sessionOf(conversation.id); // seed the empty session
+			const created = await createConversation();
+			conversation = created;
+			sessionOf(created.id); // seed the empty session
 			sessionsVersion++;
 			error = null;
 			listVersion++;
+			return created;
 		} catch (err) {
 			error = m.assistant_conversation_create_failed({ message: (err as Error).message });
+			return null;
 		}
 	}
 
@@ -650,21 +694,22 @@
 	 * is created first and the message attaches to it. */
 	async function handleSend(text: string) {
 		if (unconfigured) return;
-		// If no conversation exists yet, create one and attach this message to
-		// it instead of silently dropping the input.
-		if (!conversation) {
-			await handleNew();
-			if (!conversation) return; // creation failed — error already surfaced
+		// No conversation yet (the welcome state): create one and attach this
+		// message to it instead of silently dropping the input.
+		let conv = conversation;
+		if (!conv) {
+			conv = await createConversationAndSelect();
+			if (!conv) return; // creation failed — error already surfaced
 		}
-		const s = sessionOf(conversation.id);
+		const s = sessionOf(conv.id);
 		// The prompt is accepted (queued or streaming) — its draft is spent.
-		clearAssistantDraft(conversation.id);
+		clearAssistantDraft(conv.id);
 		if (busy || s.streaming) {
 			s.pending = [...s.pending, text];
 			sessionsVersion++;
 			return;
 		}
-		await runTurn(conversation.id, text);
+		await runTurn(conv.id, text);
 	}
 
 	/** Runs one streamed turn on a conversation — the live half of the old
@@ -877,11 +922,11 @@
 
 		<div class="chat-shell">
 			<ChatScroll>
-				<div class="thread-inner">
-					<div class="thread-col">
+				<div class="thread-inner" class:fill={!conversation && !unconfigured}>
+					<div class="thread-col" class:fill={!conversation && !unconfigured}>
 						{#if !conversation}
-							<div class="empty-hint">
-								{#if unconfigured}
+							{#if unconfigured}
+								<div class="empty-hint">
 									<p>{m.assistant_not_configured()}</p>
 									<button
 										class="new-conv-btn"
@@ -892,14 +937,17 @@
 										<MessageSquarePlus size={14} stroke-width={1.9} />
 										{m.assistant_new_conversation()}
 									</button>
-								{:else}
-									<p>{m.assistant_empty_hint()}</p>
-									<button class="new-conv-btn" onclick={handleNew} disabled={busy}>
-										<MessageSquarePlus size={14} stroke-width={1.9} />
-										{m.assistant_new_conversation()}
-									</button>
-								{/if}
-							</div>
+								</div>
+							{:else}
+								<AssistantWelcome
+									subtitle={welcomeSubtitle}
+									examples={welcomeExamples}
+									onpick={(text) => {
+										inputText = text;
+										composer?.focus();
+									}}
+								/>
+							{/if}
 						{:else}
 							<ChatThread {daymark}>
 								{#if turns.length === 0}
@@ -943,6 +991,7 @@
 					</div>
 				{/if}
 				<ChatInput
+					bind:this={composer}
 					bind:value={inputText}
 					{placeholder}
 					{busy}
@@ -1021,6 +1070,13 @@
 		padding: 14px;
 	}
 
+	/* Empty state: let the welcome fill the scroll area so it centers. */
+	.thread-inner.fill {
+		min-height: 100%;
+		display: flex;
+		flex-direction: column;
+	}
+
 	/* Constrain the conversation body so bubbles/code don't stretch edge to
 	   edge on wide surfaces. Centered with auto margins. */
 	.thread-col {
@@ -1028,6 +1084,12 @@
 		margin: 0 auto;
 		width: 100%;
 		min-width: 0;
+	}
+
+	.thread-col.fill {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
 	}
 
 	.empty-hint {

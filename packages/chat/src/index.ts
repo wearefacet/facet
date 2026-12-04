@@ -47,7 +47,7 @@ export {
 	buildListQuery,
 	parseSseStream
 } from './driver/http-assistant-driver.js';
-export { HttpAssistantError, readErrorMessage } from './driver/errors.js';
+export { AssistantNetworkError, HttpAssistantError, readErrorMessage } from './driver/errors.js';
 
 // ── Catch-up poll ────────────────────────────────────────────────────────
 

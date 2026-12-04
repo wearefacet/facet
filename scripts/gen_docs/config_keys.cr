@@ -63,16 +63,29 @@ ROWS = [
   # ── domains ─────────────────────────────────────────────────────────────
   Row.new("domains", "included", "string list", "[]", "Serve only these domains when set."),
   Row.new("domains", "excluded", "string list", "[]", "Serve every domain except these when set. Mutually exclusive with included."),
+  # ── memory ──────────────────────────────────────────────────────────────
+  Row.new("memory", "max_heap_mb", "integer", "0", "Soft heap ceiling in MiB, exported as GC_MAXIMUM_HEAP_SIZE by the entrypoint before the server starts; 0 leaves the GC unbounded."),
   # ── event ───────────────────────────────────────────────────────────────
   Row.new("event", "url", "string", "required", "Redis connection URL for the event bus; the section itself is required."),
   Row.new("event", "partitions", "integer", "16", "Stream partitions (shards) per stream."),
   Row.new("event", "maxlen", "integer", "1000000", "Approximate stream length cap; older entries are trimmed."),
+  Row.new("event", "retention_seconds", "integer", "600", "Time-based eviction window for stream entries, in seconds. 0 disables the trim."),
   Row.new("event", "lag_check_cron", "string", "\"*/10 * * * *\"", "Schedule of the consumer-lag check."),
+  Row.new("event", "trim_cron", "string", "\"* * * * *\"", "Schedule of the time-based stream trim."),
   Row.new("event", "lag_warn_entries", "integer", "100000", "Consumer-group lag that logs a trim-loss warning."),
+  Row.new("event", "group_reconcile_cron", "string", "\"0 * * * *\"", "Schedule of the stale consumer-group reclaim."),
+  Row.new("event", "group_reconcile_idle_s", "integer", "3600", "Consumer-idle floor before a stale consumer group is destroyed, in seconds."),
   Row.new("event.stream", "max_block_time", "number", "2.0", "Longest XREADGROUP block, in seconds."),
   Row.new("event.stream", "min_block_time", "number", "0.1", "Shortest XREADGROUP block, in seconds."),
   Row.new("event.stream", "block_time_delta", "number", "0.7", "Factor the block time adapts by."),
   Row.new("event.stream", "max_messages_count", "integer", "10", "Messages read per XREADGROUP call."),
+  # ── notifications ───────────────────────────────────────────────────────
+  Row.new("notifications.email", "enabled", "boolean", "true", "Send notification emails."),
+  Row.new("notifications.email", "digest_cron", "string", "\"0 * * * *\"", "Schedule of the notification email digest."),
+  Row.new("notifications.email", "digest_min_age_s", "integer", "120", "Minimum age of a notification before it joins a digest, in seconds."),
+  Row.new("notifications.email", "digest_max_items", "integer", "20", "Maximum notifications per digest email."),
+  Row.new("notifications.email", "instant_delay_s", "integer", "60", "Delay before an instant notification email, in seconds."),
+  Row.new("notifications.email", "max_age_hours", "integer", "24", "Notifications older than this are dropped from the digest, in hours."),
   # ── iam ─────────────────────────────────────────────────────────────────
   Row.new("iam.jwt", "access_token_ttl", "integer", "900", "Access-token lifetime, in seconds."),
   Row.new("iam.jwt", "refresh_token_ttl", "integer", "1209600", "Refresh-token lifetime, in seconds."),
@@ -163,12 +176,28 @@ ROWS = [
   Row.new("import_export", "wait_poll_ms", "integer", "500", "Poll interval of a wait=true import or export request, in milliseconds."),
   Row.new("import_export", "wait_timeout_s", "integer", "30", "Seconds a wait=true request waits before falling back to the enqueue response."),
   Row.new("import_export", "max_import_rows", "integer", "100000", "Row cap of one import file; the job refuses a larger file with the limit named, before any row is written."),
+  # ── write_limiter ───────────────────────────────────────────────────────
+  Row.new("write_limiter", "rate", "number", "0.0", "Interactive writes per second, per instance; 0 leaves the limiter off."),
+  Row.new("write_limiter", "burst", "integer", "0", "Interactive tokens admitted at once; 0 with a positive rate means twice the rate."),
+  Row.new("write_limiter", "bulk_rate", "number", "0.0", "Bulk writes per second; 0 with a positive rate shares the interactive limiter."),
+  Row.new("write_limiter", "bulk_burst", "integer", "0", "Bulk tokens admitted at once; 0 with a positive bulk rate means twice the bulk rate."),
+  Row.new("write_limiter", "max_concurrency", "integer", "0", "Cap on read-write transactions in flight; 0 means unlimited."),
+  Row.new("write_limiter", "max_wait_ms", "integer", "2000", "Milliseconds a throttled interactive checkout may wait before a 429."),
+  Row.new("write_limiter", "replicas", "integer", "1", "Number of identical Facet instances sharing the write budget; rates divide by it."),
   # ── dev ─────────────────────────────────────────────────────────────────
   Row.new("dev.domain_watch", "path", "string", "required when domain_watch is set", "Watch root: a parent directory whose children are managed bundles."),
   Row.new("dev.domain_watch", "poll_ms", "integer", "500", "Poll interval, in milliseconds; minimum 100."),
   Row.new("dev.domain_watch", "documents", "string", "\"preserve\"", "Retention mode across sync cycles: preserve keeps app-created documents, discard reseeds from the bundle."),
   # ── database ────────────────────────────────────────────────────────────
   Row.new("database", "statement_timeout_ms", "integer", "—", "PostgreSQL statement_timeout on every pooled connection of the server process; absent leaves the PG default."),
+  Row.new("database", "replica_poll_interval_ms", "integer", "5", "Milliseconds between replica replay-position polls; must be positive."),
+  Row.new("database", "replica_max_wait_ms", "integer", "100", "Milliseconds a read waits for the replica to replay its minimum before it reads on the primary; must be positive."),
+  Row.new("database", "replica_stale_after_ms", "integer", "2000", "Milliseconds without a successful poll that mark the replica unhealthy — every read goes to the primary until a poll succeeds; must be positive."),
+  Row.new("database", "replica_trip_poll_interval_ms", "integer", "10000", "Milliseconds between replica polls while the circuit breaker is open; must be positive."),
+  Row.new("database", "replica_trip_after", "integer", "2", "Failed polls in a row that trip the breaker and move reads off the replica; must be positive."),
+  Row.new("database", "replica_recover_after", "integer", "3", "Successful polls in a row, each at or under the lag ceiling, that bring reads back to the replica; must be positive."),
+  Row.new("database", "replica_trip_lag_ms", "integer", "30000", "Validated but not read by the current breaker — the lag ceiling is replica_recover_lag_ms."),
+  Row.new("database", "replica_recover_lag_ms", "integer", "10000", "The lag ceiling, in replay time at 1024 bytes per millisecond: a poll above it trips the breaker at once, a poll at or under it counts toward recovery; must be positive."),
   Row.new("database.cluster.databases", "<name>.url", "string", "required", "Connection URL of one physical database."),
   Row.new("database.cluster.databases", "<name>.resources", "string list", "required", "Resources the entry serves: domain ids, $-prefixed subsystem tags, or *."),
   Row.new("database.cluster.databases", "<name>.initial_pool_size", "integer", "—", "Initial pool size; absent leaves the driver default."),
@@ -261,7 +290,7 @@ private def generate : Nil
   type: reference
   sidebar:
     order: 15
-  verified_at: 7af699f3
+  verified_at: 86d0f869
   ---
 
   > Generated from `src/config.cr` and the section loaders it calls by `make gen-docs-config-keys`. Do not edit this file by hand.
@@ -313,7 +342,7 @@ private def generate : Nil
   type: reference
   sidebar:
     order: 15
-  verified_at: 7af699f3
+  verified_at: 86d0f869
   ---
 
   #{GenDocs::FrOverlay.fetch(ov, "generated_note", "")}

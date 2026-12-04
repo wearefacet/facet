@@ -77,15 +77,17 @@ become an unvalidated dumping ground. Per-key value validation is in
 | `core.pinned_collection_views` | Array | JSON array of pinned CollectionView projection ids (ULIDs). Each element must be a non-empty string. |
 | `core.show_welcome` | Bool | Kind check only — the value must be a boolean. |
 | `notifications.in_app` | Bool | Kind check only — the value must be a boolean. |
+| `notifications.email` | String | Must be in `Keys::ALLOWED_EMAIL_MODES`: `{"digest", "instant", "off"}`. Default `digest`. |
 
 The `notifications` scope holds the in-app notification preference
-(`notifications.in_app`, default `true`). The frontend gates the bell, the
-badge poll, and the WebSocket subscription on it — see
+(`notifications.in_app`, default `true`) and the email delivery mode
+(`notifications.email`, default `digest`). The in-app gate controls the bell,
+the badge poll, and the WebSocket subscription — see
 [`frontend/notifications.md`](../frontend/notifications.md) → Preference gate.
 The gate is presentation-only: `Notification::Send` inserts unconditionally,
-so re-enabling shows the notifications accrued while muted. The other channel
-keys (`notifications.email`, a digest) stay unregistered until their delivery
-subsystems exist — a key with no consumer would be a control that lies.
+so re-enabling shows the notifications accrued while muted. The email mode
+selects digest / instant / off delivery — see
+[`notifications.md`](notifications.md) → Email channel.
 
 The `core.show_welcome` flag (default `true`) gates the first-run welcome
 tour: the tour's dismiss checkbox and final CTAs write `false`, and the

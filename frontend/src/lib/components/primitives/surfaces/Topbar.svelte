@@ -146,6 +146,9 @@
 		align-items: center;
 		gap: 14px;
 		padding: 0 18px;
+		/* Inline-size container: the narrow-width search tiers below respond
+		   to the real bar width (after the sidebar), not the viewport. */
+		container-type: inline-size;
 	}
 
 	/* ── Breadcrumbs ─────────────────────────────────────── */
@@ -161,6 +164,20 @@
 	.crumb a {
 		color: var(--text-2);
 		text-decoration: none;
+	}
+
+	/* Labels stay on one line and ellipsize when the bar is narrow —
+	   a wrapped crumb bleeds outside the fixed topbar height. */
+	.crumb a,
+	.crumb b,
+	.crumb > span:not(.sep) {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.crumb .sep {
+		flex: none;
 	}
 
 	.crumb a:hover {
@@ -190,6 +207,8 @@
 	/* ── Search trigger ───────────────────────────────── */
 	.search {
 		width: min(420px, 38vw);
+		flex: 0 1 auto;
+		min-width: 0;
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -229,6 +248,31 @@
 		border-radius: 5px;
 		padding: 1px 6px;
 		flex: none;
+	}
+
+	/* ── Narrow-bar tiers ──────────────────────────────────
+	   The crumbs and the assistant pill keep their natural width, so the
+	   search trigger yields first: the key hint goes, then the placeholder
+	   text, leaving an icon-only trigger on the tightest bars. */
+	@container (max-width: 780px) {
+		.search {
+			width: min(240px, 34vw);
+		}
+
+		.search kbd {
+			display: none;
+		}
+	}
+
+	@container (max-width: 560px) {
+		.search {
+			width: auto;
+			padding: 7px 9px;
+		}
+
+		.search-text {
+			display: none;
+		}
 	}
 
 	/* ── Assistant button ────────────────────────────────── */

@@ -13,7 +13,7 @@
 	import Icon from './Icon.svelte';
 	import { applyChunkToParts, appendTextPart, type AgentPart } from './tool-call-helpers.js';
 	import { reconstructTurns } from './reconstruct-turns.js';
-	import { HttpAssistantError } from '../driver/errors.js';
+	import { AssistantNetworkError, HttpAssistantError } from '../driver/errors.js';
 	import { runCatchup, DEFAULT_CATCHUP_OPTIONS } from '../driver/catchup.js';
 	import type { AssistantDriver } from '../driver/AssistantDriver.js';
 	import type { AssistantUsage, Conversation, Turn as TurnRow } from '../driver/types.js';
@@ -277,11 +277,14 @@
 				return;
 			}
 			// A spent budget is expected and self-explanatory — show the dedicated
-			// line instead of the bare status text.
+			// line instead of the bare status text. A request that never reached
+			// the server (CORS block, network outage) gets the origin hint.
 			const message =
 				err instanceof HttpAssistantError && err.status === 429
 					? m.assistant_usage_limit_reached()
-					: (err as Error).message;
+					: err instanceof AssistantNetworkError
+						? m.assistant_network_unreachable()
+						: (err as Error).message;
 			parts = appendTextPart(parts, `\n\n${m.assistant_error_line({ message })}`);
 			streaming = false;
 			turns = turns.map((t, i) =>

@@ -118,7 +118,11 @@ describe "WebSocket dispatch of aggregate child_changed frames" do
     it "delivers to a connection whose role can read the child" do
       with_db do |db|
         parent, child, parent_id, child_id = setup_child_frame_pair(db)
-        create_child_frame_role(db, "iam.Roles.frame_child_reader", %({"action": "read", "on": "#{CHILD_DOMAIN}.#{child}"}))
+        # A child is reached through its parent: the role needs a read line on
+        # both the parent and the child doctype.
+        create_child_frame_role(db, "iam.Roles.frame_child_reader",
+          %({"action": "read", "on": "#{CHILD_DOMAIN}.#{parent}"},
+            {"action": "read", "on": "#{CHILD_DOMAIN}.#{child}"}))
         auth = child_frame_auth_context(db, "iam.Roles.frame_child_reader", "account_child")
 
         fanout = ChildFrameFanout.new
@@ -139,8 +143,9 @@ describe "WebSocket dispatch of aggregate child_changed frames" do
     it "suppresses delivery to a connection whose role cannot read the child" do
       with_db do |db|
         parent, child, parent_id, child_id = setup_child_frame_pair(db)
-        # The role reads the PARENT only — subscribe-time RBAC would pass,
-        # but the frame names a child the principal must not see.
+        # The role reads the PARENT only — the frame names a child whose own
+        # line is missing, so the parent chain gate refuses it (a child needs
+        # its own read line too).
         create_child_frame_role(db, "iam.Roles.frame_parent_reader", %({"action": "read", "on": "#{CHILD_DOMAIN}.#{parent}"}))
         auth = child_frame_auth_context(db, "iam.Roles.frame_parent_reader", "account_child")
 

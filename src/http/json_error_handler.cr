@@ -72,6 +72,11 @@ module Facet
       def call(env)
         call_next(env)
         correct_default_content_type(env)
+      rescue ex : Facet::WriteThrottled
+        # The write limiter refused an interactive request before any
+        # transaction opened. 429 with the retry hint — the request wrote
+        # nothing, so the caller may re-issue it unchanged.
+        write_write_throttled(env, ex)
       rescue Kemal::Exceptions::CustomException
         # Route already rendered its body and set the status. Do nothing.
         nil
@@ -131,6 +136,16 @@ module Facet
         # text (it can name SQL, constraints, or internals); the class name
         # and backtrace go to the server log instead.
         handle_unexpected(env, ex)
+      end
+
+      private def write_write_throttled(env, ex : Facet::WriteThrottled) : Nil
+        retry_after = ex.retry_after_s
+        Helpers::HTTP_LOG.warn { "#{env.request.method} #{env.request.path} → 429 write_throttled (retry_after: #{retry_after}s)" }
+        env.response.headers["Retry-After"] = retry_after.to_s
+        env.response.status_code = 429
+        env.response.content_type = "application/json"
+        Helpers.no_store(env)
+        env.response.print({error: "write_throttled", retry_after: retry_after}.to_json)
       end
 
       # The catch-all outcome: a connection-level failure of a backing

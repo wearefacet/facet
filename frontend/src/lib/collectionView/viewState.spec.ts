@@ -135,6 +135,21 @@ describe('loadViewState tolerates bad data', () => {
 		expect(loadViewState(KEY)).toEqual({ sort: null, filters: {} });
 	});
 
+	it('drops filter keys whose operator is not one the toolbar renders', () => {
+		const storage = stubWindow();
+		storage.setItem(
+			KEY,
+			JSON.stringify({
+				sort: null,
+				filters: { status__eq: 'open', category__: '', status__bogus: 'x', search: 'acme' }
+			})
+		);
+		expect(loadViewState(KEY)).toEqual({
+			sort: null,
+			filters: { status__eq: 'open', search: 'acme' }
+		});
+	});
+
 	it('drops a rowsPerPage that is not an integer of at least 1', () => {
 		const storage = stubWindow();
 		storage.setItem(KEY, JSON.stringify({ sort: null, filters: {}, rowsPerPage: 0 }));

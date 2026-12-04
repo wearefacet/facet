@@ -183,6 +183,10 @@
 		return today.y === day.y && today.m === day.m && today.d === day.d;
 	}
 
+	function isPast(day: { y: number; m: number; d: number }): boolean {
+		return compareDay(day, today) < 0;
+	}
+
 	// Top/height of a placed chip in pixels.
 	function chipTop(c: { startMin: number }): number {
 		return (c.startMin / 60) * HOUR_ROW_H;
@@ -205,7 +209,12 @@
 	<div class="cal-week-header" role="row">
 		<div class="cal-gutter-corner"></div>
 		{#each weekDays as day, i (formatDay(day))}
-			<div class="cal-dayhead" class:today={isToday(day)} role="columnheader">
+			<div
+				class="cal-dayhead"
+				class:today={isToday(day)}
+				class:past={isPast(day)}
+				role="columnheader"
+			>
 				{dayHeader(day, i)}
 			</div>
 		{/each}
@@ -243,7 +252,7 @@
 			</div>
 			<div class="cal-day-cols">
 				{#each weekDays as day, _i (formatDay(day))}
-					<div class="cal-day-col" class:today={isToday(day)}>
+					<div class="cal-day-col" class:today={isToday(day)} class:past={isPast(day)}>
 						{#each HOURS as h (h)}
 							<div class="cal-hour-line" style="height: {HOUR_ROW_H * 2}px;"></div>
 						{/each}
@@ -301,6 +310,10 @@
 	}
 	.cal-dayhead.today {
 		color: var(--accent-ink);
+	}
+	/* Days before today read slightly muted; today's highlight wins. */
+	.cal-dayhead.past:not(.today) {
+		color: var(--text-3);
 	}
 
 	.cal-body {
@@ -375,6 +388,13 @@
 	}
 	.cal-day-col.today {
 		background: var(--accent-weak);
+		box-shadow:
+			inset 1.5px 0 0 color-mix(in srgb, var(--accent) 55%, transparent),
+			inset -1.5px 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+	}
+	/* Days before today read slightly muted; today's highlight wins. */
+	.cal-day-col.past:not(.today) {
+		background: color-mix(in srgb, var(--sunken) 45%, var(--surface));
 	}
 	.cal-hour-line {
 		border-bottom: 1px solid var(--border);

@@ -144,18 +144,34 @@
 	/**
 	 * A membership whose projection carries explicit actor ids — the backend
 	 * mirrors `mutations.actioner_id` onto `created_by` / `last_updated_by`.
-	 * `CREATOR_ID` is a bare account ULID with no `iam.Account` row in the mock,
-	 * so the drawer resolves it to the raw id (the fallback). `EDITOR_ID` is a
-	 * machine principal, which renders the localized system label (never a
-	 * broken `iam.Account` capsule). The values are stamped directly on the
-	 * mock record (the mock write path stamps `system`).
+	 * `CREATOR_ID` is a bare account ULID backed by a real `iam.Account` row in
+	 * the shared mock store, so the drawer resolves it to that account's label.
+	 * `EDITOR_ID` is a machine principal, which renders the localized system
+	 * label (never a broken `iam.Account` capsule). The values are stamped
+	 * directly on the mock record (the mock write path stamps `system`).
 	 */
-	const CREATOR_ID = '01JCREAT0R000000000000000A';
+	const CREATOR_ID = '06H3DZPV08AJ863GG2NXYWSZ7W';
+	const CREATOR_NAME = 'Ada Lovelace';
 	const EDITOR_ID = 'system:replication';
 	let actorId: string | null = null;
 
 	async function ensureActorSeed(): Promise<string> {
 		if (actorId === null) {
+			// The account the `created_by` id names. Without this row the drawer
+			// falls back to the raw id and the label resolution goes untested.
+			driver.docs.set(CREATOR_ID, {
+				id: CREATOR_ID,
+				domain: 'iam',
+				doc_type: 'Account',
+				content: { name: CREATOR_NAME, email: 'ada@example.com', status: 'active' },
+				version: 1,
+				schema_version: 1,
+				created_at: '2026-01-01T00:00:00Z',
+				updated_at: '2026-01-01T00:00:00Z',
+				mutations: [],
+				deleted_at: null,
+				display_name: CREATOR_NAME
+			});
 			const ds = driver.domain('crm').doctype('CompanyMembership');
 			const created = await ds.create({ name: 'primary at Acme Ltd' });
 			actorId = created.meta.id;
@@ -400,9 +416,9 @@
 
 <!--
 	The identity block shows the creating and last-writing actors from the
-	document meta (`created_by` / `last_updated_by`). A bare account ULID with no
-	resolvable label keeps the raw id; a machine principal renders the localized
-	system label.
+	document meta (`created_by` / `last_updated_by`). A bare account ULID backed
+	by an `iam.Account` row resolves to that account's display label; a machine
+	principal renders the localized system label, never a raw id.
 -->
 <Story
 	name="ShowsCreatedAndLastUpdatedBy"
@@ -411,10 +427,15 @@
 		const canvas = within(document.body);
 		await userEvent.click(canvas.getByRole('button', { name: 'Open actor document' }));
 		await waitFor(() => expect(canvas.getByText(m.common_last_updated_by())).toBeVisible());
-		// The account ULID resolves to its raw id (the fallback); the machine
-		// principal renders the localized system label, never a capsule.
-		await waitFor(() => expect(canvas.getByText(CREATOR_ID)).toBeVisible());
+		await waitFor(() => expect(canvas.getByText(m.common_created_by())).toBeVisible());
+		// The account ULID resolves to its `iam.Account` label; the machine
+		// principal renders the localized system label.
+		await waitFor(() => expect(canvas.getByText(CREATOR_NAME)).toBeVisible(), {
+			timeout: HYDRATION_TIMEOUT
+		});
 		await waitFor(() => expect(canvas.getByText(m.common_system())).toBeVisible());
+		// The machine principal never renders as its raw principal name.
+		expect(canvas.queryByText(EDITOR_ID)).toBeNull();
 	}}
 >
 	{#snippet template()}

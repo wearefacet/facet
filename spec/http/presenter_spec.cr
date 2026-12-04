@@ -20,14 +20,25 @@ private def presenter_seed(db)
 end
 
 private def presenter_role(tags : Array(String), domain : String, doctype : String)
+  presenter_role_with_child(tags, domain, doctype, nil)
+end
+
+# Same as `presenter_role`, plus the given child doctype on each action line.
+# A document child needs its own line on every level of the composition path
+# (`create domain.Parent` AND `create domain.Child`).
+private def presenter_role_with_child(tags : Array(String), domain : String, doctype : String, child_doctype : String?)
+  on_paths = ["#{domain}.#{doctype}"]
+  on_paths << "#{domain}.#{child_doctype}" if child_doctype
+  perms = [] of Facet::RBAC::Permission
+  %w[create update read].each do |action|
+    on_paths.each do |on_path|
+      perms << Facet::RBAC::Permission.from_json(JSON.parse(%({"action": "#{action}", "on": "#{on_path}"})))
+    end
+  end
   role = Facet::RBAC::ActiveRole.new(
     role_id: "presenter_role",
     visible_tags: Set.new(tags),
-    permissions: [
-      Facet::RBAC::Permission.from_json(JSON.parse(%({"action": "create", "on": "#{domain}.#{doctype}"}))),
-      Facet::RBAC::Permission.from_json(JSON.parse(%({"action": "update", "on": "#{domain}.#{doctype}"}))),
-      Facet::RBAC::Permission.from_json(JSON.parse(%({"action": "read", "on": "#{domain}.#{doctype}"}))),
-    ],
+    permissions: perms,
   )
   Facet::RBAC::AuthContext.authenticated("presenter-caller", role)
 end
@@ -190,7 +201,7 @@ describe "Document::Presenter on write responses" do
       child_defn = %({"doctype": "#{parent}Log", "domain": "#{domain}", "member_of": "#{parent}", "fields": #{child_fields}})
       Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system)
 
-      ctx = presenter_role(["default"], domain, parent)
+      ctx = presenter_role_with_child(["default"], domain, parent, "#{parent}Log")
 
       body = %({
         "$content": {"name": "p"},

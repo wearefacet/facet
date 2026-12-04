@@ -208,7 +208,7 @@ module Facet
 
         details.concat(permission_line_errors(resulting, baselines))
         details.concat(tag_errors(previous, resulting, caller))
-        details.concat(assistant_power_errors(previous, resulting, baselines, escapes))
+        details.concat(assistant_power_errors(previous, resulting, baselines, escapes, caller))
 
         details.empty? ? nil : denial(details)
       end
@@ -244,24 +244,41 @@ module Facet
       end
 
       # The assistant power pair is one value: the resulting pair must be
-      # implied by ONE baseline (previous or caller), never assembled from
-      # two. Disabled access is the narrowest state; unlimited budget is
-      # broader than every numeric budget. The assistant channel rides the
-      # `connectivity` list — the same containment covers a widening from
-      # `[]` to a channel-carrying list.
+      # implied by ONE baseline, never assembled from two. Disabled access is
+      # the narrowest state; unlimited budget is broader than every numeric
+      # budget. The assistant channel rides the `connectivity` list — the same
+      # containment covers a widening from `[]` to a channel-carrying list.
       #
-      # `escapes` holds the caller's other baselines, present only when the
-      # write targets the caller's own active role (see `assistant_escapes`).
-      # A budget at or below one of them restores the budget instead of
-      # widening it: the role is the caller's own, and the account-wide
-      # effective budget is already the maximum over every held enabling
-      # role, so the restore cannot raise what the account may spend.
-      private def self.assistant_power_errors(previous : JSON::Any?, resulting : JSON::Any?, baselines : Array(ActiveRole), escapes : Array(ActiveRole)) : Array(String)
+      # Access containment always reads the caller's own role (plus the
+      # caller's other roles): enabling the channel on your own role is a
+      # widening, not a restore.
+      #
+      # Budget containment drops the target row from the baselines when the
+      # caller edits its own active role (`self_edit?`). The role is its own
+      # ceiling, so keeping it makes the budget a one-way ratchet — a lowered
+      # budget can never be raised or cleared (F08-02). The budget is then
+      # bounded by the caller's OTHER roles (`escapes`, see
+      # `assistant_escapes`); a caller holding no other role is unbounded, so
+      # the sole-admin lockout has an API recovery path. The account-wide
+      # effective budget is the maximum over every held enabling role, so a
+      # restore at or below one of them cannot raise what the account may
+      # spend.
+      private def self.assistant_power_errors(previous : JSON::Any?, resulting : JSON::Any?, baselines : Array(ActiveRole), escapes : Array(ActiveRole), caller : ActiveRole) : Array(String)
         enabled = connectivity_contains?(resulting, "assistant")
         budget = resulting.try(&.["assistant_token_budget"]?).try(&.as_i64?)
 
-        return [] of String if baselines.any? { |b| assistant_power_implied_by?(enabled, budget, b) }
-        return [] of String if enabled && escapes.any? { |b| assistant_power_implied_by?(enabled, budget, b) }
+        # Access containment: enabling the channel must be implied by a
+        # baseline (the caller's own role or another held role).
+        if enabled && !(baselines + escapes).any?(&.channel?("assistant"))
+          return ["assistant access exceeds every enabling baseline (previous role and caller role)"]
+        end
+
+        # Budget containment. A self-edit excludes the target row: the budget
+        # is bounded by the caller's other roles, and unbounded when the
+        # caller holds none.
+        budget_baselines = self_edit?(previous, caller) ? escapes : baselines
+        return [] of String if budget_baselines.empty?
+        return [] of String if budget_baselines.any? { |b| assistant_power_implied_by?(enabled, budget, b) }
 
         if enabled
           ["assistant access or budget exceeds every enabling baseline (previous role and caller role)"]
@@ -282,7 +299,17 @@ module Facet
         budget <= baseline_budget
       end
 
-      # The assistant-budget lock escape (B-372).
+      # True when the write targets the caller's own active role — the shape
+      # where the previous role content and the caller role are the same
+      # baseline. `caller.role_id` carries the bare role name; the stored
+      # role's `name` field is the same string (role names are immutable).
+      private def self.self_edit?(previous : JSON::Any?, caller : ActiveRole) : Bool
+        return false if previous.nil?
+        previous["name"]?.try(&.as_s?) == caller.role_id
+      end
+
+      # The caller's other roles — the budget baseline when the caller edits
+      # its own active role (B-372 / F08-02).
       #
       # The guard's baselines are the caller's elected role and the previous
       # role content. When both are the same role — the caller writes their
@@ -292,14 +319,17 @@ module Facet
       # answers `429` on every assistant turn (`Assistant::Limits`), and no
       # role write can lift it.
       #
-      # The escape returns the caller's *other* baselines (the account's
-      # remaining roles, read from the account projection) and is empty in
-      # every other case. The account-wide effective budget is the maximum
-      # over its held enabling roles (`Assistant::Access.effective_budget`),
-      # so a restore at or below one of them never raises what the account
-      # may spend — it only releases the role that is its own ceiling. The
-      # `iam.Roles` write permission is still required, and the caller level
-      # and target-protection rules still apply.
+      # This returns the caller's *other* roles (the account's remaining
+      # roles, read from the account projection) and is empty in every other
+      # case. `assistant_power_errors` uses them as the budget baseline for a
+      # self-edit, so a raise or clear is bounded by the widest other
+      # enabling role — `nil` (unlimited) when any of them is unlimited,
+      # otherwise their maximum budget, the same value
+      # `Assistant::Access.effective_budget` already enforces account-wide.
+      # A caller holding no other role is unbounded: the sole-admin lockout
+      # has an API recovery path. The `iam.Roles` write permission is still
+      # required, and the caller level and target-protection rules still
+      # apply.
       private def self.assistant_escapes(
         db : DB::Connection,
         auth_context : AuthContext,
@@ -308,7 +338,7 @@ module Facet
         resulting : JSON::Any?,
       ) : Array(ActiveRole)
         return [] of ActiveRole if previous.nil? || resulting.nil?
-        return [] of ActiveRole unless previous["name"]?.try(&.as_s?) == caller.role_id
+        return [] of ActiveRole unless self_edit?(previous, caller)
         return [] of ActiveRole if auth_context.can?("update", "iam", ["Roles"]).is_a?(CanResult::Denied)
 
         role_ids = AccountLoader.load_role_ids(db, auth_context.account_id) || return [] of ActiveRole

@@ -7,7 +7,8 @@ export {
 	DeletedError,
 	NetworkError,
 	NotFoundError,
-	UsageError
+	UsageError,
+	WriteThrottledError
 } from './errors.js';
 export type { ValidationError } from './errors.js';
 export { staticKey } from './auth/provider.js';
@@ -25,6 +26,7 @@ export { cacheKey, memoryCache } from './cache.js';
 export type { CacheEntry, CacheStore } from './cache.js';
 export { requestJson } from './http.js';
 export type { HttpMethod, RequestOptions } from './http.js';
+export { formatLsn, LsnTracker, parseLsn } from './lsn.js';
 export { serializeListParams } from './query.js';
 export type { AggregateMode, ListParams } from './query.js';
 export { createFacetClient } from './client.js';

@@ -13,7 +13,7 @@
 	import { flattenNavDoctypes, type NavDomain } from '$lib/navTypes';
 	import { MoreVertical, Plus } from '@lucide/svelte';
 	import type { DataDriver } from '$lib/datasource/driver.js';
-	import { domainListCache } from '$lib/datasource/clientCache.js';
+	import { domainListCache, doctypeRegistryCache } from '$lib/datasource/clientCache.js';
 	import { buildNavModel, domainProjectionToNavDomain } from '$lib/navModel';
 	import { getPermissions } from '$lib/permissions.svelte';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
@@ -61,6 +61,10 @@
 	// builder-mode pattern). Published domains come from the host.
 	let drafts = $state<NavDomain[]>([]);
 
+	// The published domain a draft-branch is in flight for (disables the row
+	// button until the POST resolves).
+	let draftingId = $state<string | undefined>(undefined);
+
 	async function loadDrafts() {
 		try {
 			const permissions = getPermissions() ?? undefined;
@@ -106,6 +110,36 @@
 		domainListCache.invalidate();
 		loadDrafts(); // refresh the full draft list (doctype count, meta)
 		return null;
+	}
+
+	// Branches a draft copy of a published domain (`POST /Api/core/Domain/:id/draft`)
+	// and opens it in the builder. The copy carries the domain's definitions
+	// (doctypes and views), never document data. The caches that still hold the
+	// pre-creation snapshots are dropped so the builder's load sees the new
+	// draft's copied doctypes instead of a stale 60s-TTL entry.
+	async function newDraftFromPublished(sourceId: string) {
+		if (draftingId) return;
+		draftingId = sourceId;
+		try {
+			const res = await apiFetch(`/Api/core/Domain/${sourceId}/draft`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: '{}'
+			});
+			if (!res.ok) {
+				const body = await res.json().catch(() => ({}));
+				ondrafterror?.(body.error ?? m.builder_draft_failed_status({ status: res.status }));
+				return;
+			}
+			const newDraft = await res.json();
+			domainListCache.invalidate();
+			doctypeRegistryCache.invalidate();
+			onopenbuilder(newDraft.meta.id);
+		} catch {
+			ondrafterror?.(m.builder_draft_network_error());
+		} finally {
+			draftingId = undefined;
+		}
 	}
 
 	// Discard is a destructive action. It lives in the row overflow menu.
@@ -255,6 +289,14 @@
 					<Button variant="secondary" size="sm" onclick={() => onconfigure(d.id)}
 						>{m.nav_configure()}</Button
 					>
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={draftingId !== undefined}
+						onclick={() => newDraftFromPublished(d.id)}
+					>
+						{m.configure_domains_new_draft_item()}
+					</Button>
 				</div>
 			</li>
 		{/each}

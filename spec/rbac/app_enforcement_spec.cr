@@ -487,13 +487,39 @@ describe "AuthContext app-grant enforcement" do
   # ── Nested child routes authorize on the composition path (B-29) ────
   #
   # The nested REST routes create children through `Document::Create.call`
-  # with `authorize_path: [parent, child]`. The gate checks that path for
-  # BOTH the Layer-1 grant ceiling and the role permission — so a parent
-  # grant covers the nested create (prefix match), and a bare-child grant
-  # does NOT (it serves the flat route, which member-of children lack).
-  # This is the same two-gate shape `authorize_sidecar_create` applies.
+  # with `authorize_path: [parent, child]`. A document child needs a line on
+  # EVERY level of that path: `create fieldops.WorkOrder` alone is refused
+  # (no line on the child), and `create fieldops.WorkLog` alone is refused
+  # (no line on the parent). The full nested-path line
+  # `create fieldops.WorkOrder.WorkLog` does not substitute for the per-level
+  # lines either. The two levels plus the app grant must all pass.
   describe "nested child create authorizes on the composition path" do
-    it "accepts a grant and a permission on the parent doctype (the documented coverage rule)" do
+    it "accepts a grant and a permission on both levels (parent and child)" do
+      with_db do |db|
+        order = make_parent_child_doctypes(db)
+        r = rbac_role([
+          rbac_perm("create", "fieldops.WorkOrder"),
+          rbac_perm("create", "fieldops.WorkLog"),
+        ])
+        grant = effective_scope(
+          %([
+            {"target": "fieldops.WorkOrder", "actions": [{"name": "create", "required": true}]},
+            {"target": "fieldops.WorkLog", "actions": [{"name": "create", "required": true}]}
+          ]),
+          r,
+        )
+        ctx = app_ctx("alice", r, grant)
+
+        result = Facet::Document::Create.call(db, "fieldops", "WorkLog",
+          %({"note": "started"}), ctx,
+          meta_overrides: {"parent_id" => JSON::Any.new(order.id)},
+          authorize_path: ["WorkOrder", "WorkLog"],
+        )
+        result.should be_a(Facet::Document::Create::Result)
+      end
+    end
+
+    it "refuses a parent-only permission — the child level needs its own line" do
       with_db do |db|
         order = make_parent_child_doctypes(db)
         r = rbac_role([rbac_perm("create", "fieldops.WorkOrder")])
@@ -508,11 +534,12 @@ describe "AuthContext app-grant enforcement" do
           meta_overrides: {"parent_id" => JSON::Any.new(order.id)},
           authorize_path: ["WorkOrder", "WorkLog"],
         )
-        result.should be_a(Facet::Document::Create::Result)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
       end
     end
 
-    it "accepts a grant and a permission on the full composition path" do
+    it "refuses a full nested-path permission alone — it does not cover the parent level" do
       with_db do |db|
         order = make_parent_child_doctypes(db)
         r = rbac_role([rbac_perm("create", "fieldops.WorkOrder.WorkLog")])
@@ -527,17 +554,17 @@ describe "AuthContext app-grant enforcement" do
           meta_overrides: {"parent_id" => JSON::Any.new(order.id)},
           authorize_path: ["WorkOrder", "WorkLog"],
         )
-        result.should be_a(Facet::Document::Create::Result)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
       end
     end
 
     it "refuses a bare-child grant and permission — the flat rule does not reach the nested route" do
       with_db do |db|
         order = make_parent_child_doctypes(db)
-        # The probe shape that used to be the ONLY working one: a grant and
-        # a permission on the bare child doctype. Under the composition-path
-        # rule the nested route refuses it (the flat route — absent for
-        # member_of children — is where the bare path applies).
+        # A grant and a permission on the bare child doctype only. Under the
+        # composition-path rule the nested route refuses it (the flat route is
+        # where the bare path applies, and it too requires the parent line).
         r = rbac_role([rbac_perm("create", "fieldops.WorkLog")])
         grant = effective_scope(
           %([{"target": "fieldops.WorkLog", "actions": [{"name": "create", "required": true}]}]),

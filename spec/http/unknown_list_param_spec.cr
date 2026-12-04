@@ -358,7 +358,7 @@ describe "Unknown list parameters (B-169 remainder)" do
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
       body["data"].as_a.size.should eq(1)
-      body["data"][0]["id"].as_s.should eq("ulp-c-1")
+      body["data"][0]["meta"]["id"].as_s.should eq("ulp-c-1")
     end
   end
 
@@ -372,7 +372,7 @@ describe "Unknown list parameters (B-169 remainder)" do
       assert_http_status(resp, 200)
       body = JSON.parse(resp.body)
       body["data"].as_a.size.should eq(1)
-      body["data"][0]["id"].as_s.should eq("ulp-c-1")
+      body["data"][0]["meta"]["id"].as_s.should eq("ulp-c-1")
     end
   end
 end

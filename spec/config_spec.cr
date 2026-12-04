@@ -465,6 +465,38 @@ module Facet
         end
       end
 
+      describe "replica tuning" do
+        it "defaults the replica knobs" do
+          cfg = Config.from_yaml_node(build_database_config_yaml)
+          cfg.database.replica_poll_interval_ms.should eq(5)
+          cfg.database.replica_max_wait_ms.should eq(100)
+          cfg.database.replica_stale_after_ms.should eq(2000)
+        end
+
+        it "loads the replica knobs from the database section" do
+          cfg = Config.from_yaml_node(build_database_config_yaml(<<-YAML
+            database:
+              replica_poll_interval_ms: 10
+              replica_max_wait_ms: 250
+              replica_stale_after_ms: 5000
+            YAML
+          ))
+          cfg.database.replica_poll_interval_ms.should eq(10)
+          cfg.database.replica_max_wait_ms.should eq(250)
+          cfg.database.replica_stale_after_ms.should eq(5000)
+        end
+
+        it "rejects a non-positive replica knob" do
+          expect_raises(ArgumentError, /replica_max_wait_ms/) do
+            Config.from_yaml_node(build_database_config_yaml(<<-YAML
+              database:
+                replica_max_wait_ms: 0
+              YAML
+            ))
+          end
+        end
+      end
+
       describe "cluster" do
         it "defaults to nil (back-compat single pool) when the section is absent" do
           cfg = Config.from_yaml_node(build_database_config_yaml(<<-YAML
@@ -679,19 +711,22 @@ module Facet
     describe "LogsConfig" do
       it "defaults when the logs section is absent" do
         cfg = Config.from_yaml_node(build_database_config_yaml)
-        cfg.logs.format.should eq("text")
+        cfg.logs.format.should eq("json")
         cfg.logs.level.should eq("info")
+        cfg.logs.stream.should eq("stdout")
       end
 
-      it "loads format and level from the logs section" do
+      it "loads format, level and stream from the logs section" do
         cfg = Config.from_yaml_node(build_database_config_yaml(<<-YAML
           logs:
             format: json
             level: warn
+            stream: stderr
           YAML
         ))
         cfg.logs.format.should eq("json")
         cfg.logs.level.should eq("warn")
+        cfg.logs.stream.should eq("stderr")
       end
 
       it "rejects an unknown format" do
@@ -709,6 +744,16 @@ module Facet
           Config.from_yaml_node(build_database_config_yaml(<<-YAML
             logs:
               level: loudest
+            YAML
+          ))
+        end
+      end
+
+      it "rejects an unknown stream" do
+        expect_raises(ArgumentError, /logs.stream/) do
+          Config.from_yaml_node(build_database_config_yaml(<<-YAML
+            logs:
+              stream: syslog
             YAML
           ))
         end
@@ -944,6 +989,20 @@ module Facet
         cfg.import_export.wait_timeout_s.should eq(30)
       end
 
+      it "treats an empty memory: section like an absent one" do
+        cfg = Config.from_yaml_node(build_yaml_config("memory:"))
+        cfg.memory.max_heap_mb.should eq(0)
+      end
+
+      it "reads memory.max_heap_mb and rejects a negative value" do
+        cfg = Config.from_yaml_node(build_yaml_config("memory:\n  max_heap_mb: 512"))
+        cfg.memory.max_heap_mb.should eq(512)
+
+        expect_raises(ArgumentError) do
+          Config.from_yaml_node(build_yaml_config("memory:\n  max_heap_mb: -1"))
+        end
+      end
+
       it "treats an empty mutations: section like an absent one" do
         cfg = Config.from_yaml_node(build_yaml_config("mutations:"))
         cfg.mutations.retention_days.should eq(180)
@@ -1000,8 +1059,9 @@ module Facet
 
       it "treats an empty logs: section like an absent one" do
         cfg = Config.from_yaml_node(build_yaml_config("logs:"))
-        cfg.logs.format.should eq("text")
+        cfg.logs.format.should eq("json")
         cfg.logs.level.should eq("info")
+        cfg.logs.stream.should eq("stdout")
       end
 
       it "treats an empty localization: section like an absent one" do
@@ -1292,6 +1352,40 @@ module Facet
       cfg = Secrets::Config.new(master_key: TEST_MASTER_KEY)
       expect_raises(ArgumentError, /key id/) do
         cfg.key_bytes("rotated-2026")
+      end
+    end
+  end
+
+  describe "WriteLimiter::Config loading" do
+    it "is disabled when the section is absent" do
+      cfg = Config.from_yaml_node(build_yaml_config(""))
+      cfg.write_limiter.disabled?.should be_true
+    end
+
+    it "parses the write_limiter section" do
+      cfg = Config.from_yaml_node(build_yaml_config(<<-YAML
+        write_limiter:
+          rate: 10
+          burst: 20
+          max_concurrency: 4
+          replicas: 2
+        YAML
+      ))
+      cfg.write_limiter.effective_rate.should eq(5.0)
+      cfg.write_limiter.effective_burst.should eq(20)
+      cfg.write_limiter.max_concurrency.should eq(4)
+      cfg.write_limiter.disabled?.should be_false
+    end
+
+    it "raises on a replica count below one" do
+      expect_raises(Exception, /replicas/) do
+        Config.from_yaml_node(build_yaml_config("write_limiter:\n  rate: 1\n  replicas: 0"))
+      end
+    end
+
+    it "raises on a negative rate" do
+      expect_raises(Exception, /rate/) do
+        Config.from_yaml_node(build_yaml_config("write_limiter:\n  rate: -1"))
       end
     end
   end

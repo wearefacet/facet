@@ -134,7 +134,7 @@ module Facet
       ) : Nil
         result = AuthCheck.call(db, binding.id, source_domain, source_doc_type, source_id, event_name, msg.content)
         unless result.is_a?(AuthCheck::Pass)
-          Log.info do
+          Log.debug do
             "Webhook '#{binding.id}' skipped (#{AuthCheck.skip_label(result)}): " \
             "#{source_domain}.#{source_doc_type}##{source_id} (#{event_name})"
           end
@@ -159,6 +159,9 @@ module Facet
           url: result.url,
           secret: result.secret,
           headers: result.headers,
+          # The source commit WAL position, so the receiver can demand a
+          # caught-up replica on its callback read (see `read-replica.md`).
+          lsn: header_string(msg, "lsn"),
         )
 
         mgr = Jobs::Manager.instance
@@ -172,7 +175,7 @@ module Facet
           max_attempts: Config.instance.webhook.max_attempts,
           backoff: Config.instance.webhook.backoff_seconds,
         )
-        Log.info do
+        Log.debug do
           "Webhook '#{binding.id}' enqueued webhook_delivery #{payload.delivery_id} " \
           "for #{source_domain}.#{source_doc_type}##{source_id} (#{event_name})"
         end

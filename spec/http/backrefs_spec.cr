@@ -89,6 +89,51 @@ describe "Backrefs HTTP endpoint" do
     ids.size.should eq(2) # Keep + the cross-domain note; the tombstone is absent
   end
 
+  # `?references_only=true` drops sidecar (and owned-child) referrers — the
+  # shape the "Referenced by" panel uses. The QUERY transport reads the same
+  # flag from the body.
+  it "drops sidecar referrers when references_only is set" do
+    team_id, _keep_id = seed_backrefs_fixture
+
+    sidecar_dt = "Side#{unique_suffix(8)}"
+    with_db do |db|
+      ensure_domain(db, "core")
+      Facet::Document::Create.call(db, "core", "DocType", %({
+        "doctype": "#{sidecar_dt}", "domain": "core", "sidecar": true,
+        "aggregate_root": true, "search": "{{ display_name }}",
+        "fields": {
+          "target": {"type": "reference", "doctype": "bref.Team", "required": true, "read_only": true},
+          "body": {"type": "string"}
+        }
+      }), Facet::RBAC::AuthContext.system)
+      Facet::Document::Create.call(
+        db, "core", sidecar_dt,
+        %({"target": "bref.Team.#{team_id}", "body": "attached"}),
+        Facet::RBAC::AuthContext.system,
+        allow_system_writes: true, skip_authorization: true,
+      )
+    end
+
+    # Without the flag the sidecar is a referrer (Keep + Note + sidecar).
+    plain = call_api(HTTP::Request.new("GET", "/Api/bref/Team/#{team_id}/backrefs"))
+    assert_http_status(plain, 200)
+    JSON.parse(plain.body)["data"].as_a.size.should eq(3)
+
+    # GET with the flag drops it.
+    filtered = call_api(HTTP::Request.new("GET", "/Api/bref/Team/#{team_id}/backrefs?references_only=true"))
+    assert_http_status(filtered, 200)
+    rows = JSON.parse(filtered.body)["data"].as_a
+    rows.size.should eq(2)
+    rows.map(&.["doc_type"].as_s).should_not contain(sidecar_dt)
+
+    # QUERY reads the flag from the body.
+    query = call_api(HTTP::Request.new("QUERY", "/Api/bref/Team/#{team_id}/backrefs",
+      headers: HTTP::Headers{"Content-Type" => "application/json"},
+      body: %({"references_only": true})))
+    assert_http_status(query, 200)
+    JSON.parse(query.body)["data"].as_a.size.should eq(2)
+  end
+
   it "answers 404 for a missing target" do
     seed_backrefs_fixture
 

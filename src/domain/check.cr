@@ -37,8 +37,10 @@ module Facet
     # - `:no_doctypes` — the domain has zero registered doctypes (a draft
     #   with no structure to publish).
     # - `:hooks` — any hook declared on the domain fails authoring-time
-    #   validation (script compile, required export, cron shape). Mirrors
-    #   how `:replication` mirrors `Replication::Validator`.
+    #   validation (script compile, required export, cron shape, source
+    #   selector format), or an `event` hook names a `source.doc_type` that
+    #   does not exist yet. Mirrors how `:replication` mirrors
+    #   `Replication::Validator`.
     # - `:rbac` — a role permission line carries a scope on the literal
     #   `create` action. The enforcer never applies a scope at create time
     #   (no row exists); the line is an intent channel a Lua create hook or
@@ -155,8 +157,10 @@ module Facet
 
       # Loads the `core.Domain` projection content and runs `Hooks::Validator`
       # against any declared `hooks`. Each resulting `ValidationError` becomes
-      # a `:hooks` warning. Returns an empty array when the domain has no
-      # `hooks` field or all hooks are valid.
+      # a `:hooks` warning. Also warns when an `event` hook names a
+      # `source.doc_type` that does not exist yet (see `check_hook_sources`).
+      # Returns an empty array when the domain has no `hooks` field or all
+      # hooks are valid.
       private def self.check_hooks(db : DB::Connection, domain : String) : Array(Issue)
         content = db.query_one?(
           "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 AND deleted_at IS NULL",
@@ -167,7 +171,7 @@ module Facet
 
         hooks, parse_errors = Facet::Hooks::Definition.parse(content)
         validation_errors = Facet::Hooks::Validator.validate(hooks)
-        (parse_errors + validation_errors).map do |err|
+        issues = (parse_errors + validation_errors).map do |err|
           Issue.new(
             severity: :warning,
             category: :hooks,
@@ -175,6 +179,45 @@ module Facet
             message: err.message,
           )
         end
+        issues.concat(check_hook_sources(db, hooks))
+        issues
+      end
+
+      # Warns when an `event` hook names a `source.doc_type` that does not
+      # exist as a non-deleted `core.DocType` in its source domain. Existence
+      # is not a hard gate — a doctype may not be created yet while a domain
+      # is designed — so this is a `:hooks` warning, not a rejection. A hook
+      # without a `doc_type` (domain-wide) is skipped. The source domain is
+      # always a live domain (a draft never fires a hook), so the lookup is
+      # the live `{source_domain}.{doc_type}` id.
+      private def self.check_hook_sources(
+        db : DB::Connection,
+        hooks : Array(Facet::Hooks::Definition::Hook),
+      ) : Array(Issue)
+        issues = [] of Issue
+        hooks.each do |hook|
+          next unless hook.kind == :event
+          doc_type = hook.source_doc_type
+          source_domain = hook.source_domain
+          next if doc_type.nil? || source_domain.nil?
+
+          # A malformed selector (qualified `doc_type`, non-lowercase domain)
+          # is already reported by `Hooks::Validator`; skip the existence
+          # lookup so one mistake yields one warning.
+          next unless source_domain.matches?(Facet::Hooks::Validator::SOURCE_DOMAIN_RE)
+          next unless doc_type.matches?(Facet::Hooks::Validator::SOURCE_DOCTYPE_RE)
+
+          qualified = "#{source_domain}.#{doc_type}"
+          next if Util::Projections.exists?(db, "core", "DocType", qualified)
+
+          issues << Issue.new(
+            severity: :warning,
+            category: :hooks,
+            field: "hooks.#{hook.id}.source.doc_type",
+            message: "Hook '#{hook.id}' source.doc_type '#{qualified}' does not exist — create the doctype or fix the name",
+          )
+        end
+        issues
       end
 
       # ── Role-permission diagnostics ─────────────────────────────────────

@@ -90,6 +90,9 @@
 		const newDomain = canvas.getByRole('button', { name: 'New domain' });
 		await expect(newDomain).toBeVisible();
 		await expect(newDomain.closest('li')).toBeNull();
+		// The "New draft" action branches a copy of a published domain and opens
+		// it in the builder. It renders on every published row.
+		await expect(canvas.getAllByRole('button', { name: 'New draft' })).toHaveLength(2);
 		// Row actions reach the host through the callbacks.
 		await userEvent.click(canvas.getByRole('button', { name: 'Open editor' }));
 		await expect(args.onopenbuilder).toHaveBeenCalledWith(draftId);

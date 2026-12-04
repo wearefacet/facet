@@ -2,9 +2,12 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
+	import { invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import type { LayoutData } from './$types';
 	import PageHeader from '$lib/components/primitives/surfaces/PageHeader.svelte';
+	import { DocumentDataSource } from '$lib/datasource/DocumentDataSource';
+	import { documentDependencyKey, subscribeDocumentRefresh } from '$lib/documentSocket.svelte.js';
 	import * as m from '$lib/paraglide/messages';
 
 	/**
@@ -21,6 +24,29 @@
 	let app = $derived(data.app);
 
 	let status = $derived(app.data.status ?? 'draft');
+
+	// Live document refresh: the per-document WebSocket channel re-runs the
+	// layout load when any actor mutates the app — a second tab, an automation,
+	// or an out-of-band REST flip. The ref's own mutation paths invalidate the
+	// cached `show()` themselves, but anything that bypasses the datasource does
+	// not; without this the tab kept the pre-mutation `client_type` for up to the
+	// 60s TTL. Drop the cached projection first, then re-run the load through the
+	// declared dependency — `invalidateAll` alone re-ran the load into the
+	// still-warm show cache.
+	function refreshApp(): void {
+		new DocumentDataSource('app', 'App').doc(data.appId).invalidate();
+		void invalidate(documentDependencyKey(data.appId));
+	}
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		return subscribeDocumentRefresh({
+			domain: 'app',
+			docType: 'App',
+			docId: data.appId,
+			refresh: refreshApp
+		});
+	});
 </script>
 
 <svelte:head>

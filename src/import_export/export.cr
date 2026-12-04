@@ -125,7 +125,13 @@ module Facet
             return Facet::ServiceError.new(403, "Forbidden")
           end
 
-          result = run(db, domain, doc_type, format, definition, filters, auth_context, batch_size, columns, sort, location)
+          # Suppress span creation over the row stream: one `db.query` span
+          # per batch, retained in the `document.export` trace until the
+          # export ends, would grow the heap with the batch count. The outer
+          # span and its `row_count` attribute stay on the trace.
+          result = Facet::Telemetry.suppress do
+            run(db, domain, doc_type, format, definition, filters, auth_context, batch_size, columns, sort, location)
+          end
           span["row_count"] = result.row_count.to_s if result.is_a?(Result)
           result
         end

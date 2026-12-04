@@ -42,7 +42,7 @@ The Apps configuration surface brings the `app.App` document type (a regular Fac
 | App detail — Grants tab   | `/Configure/apps/[slug]/grants`             |
 | App detail — Settings tab | `/Configure/apps/[slug]/settings`           |
 
-Static segments (`setup`, `permissions`, `review`, `credentials`, `overview`, `grants`, `settings`) avoid colliding with the dynamic `[slug]`. The detail layout resolves `slug → id` once via `slug__eq`, then reads the document; the resolved document and doctype catalogue are passed down via layout data so tab switches do not refetch.
+Static segments (`setup`, `permissions`, `review`, `credentials`, `overview`, `grants`, `settings`) avoid colliding with the dynamic `[slug]`. The detail layout resolves `slug → id` once via `slug__eq`, then reads the document; the resolved document and doctype catalogue are passed down via layout data so tab switches do not refetch. The layout subscribes the app's live document channel (`subscribeDocumentRefresh`) and declares a matching `depends()` key, so an out-of-band mutation — a second tab, an automation, or a REST flip of `client_type` — drops the warm `documentShowCache` entry and re-runs the load instead of leaving the tab stale for the 60s TTL.
 
 The wizard threads the in-progress document id through the `?app=<id>` query parameter, appended after the setup step creates the draft (with `replaceState` so it does not pollute history). The draft document is the model — each step reads the current document by id, edits locally, and PATCHes on Continue. A Back navigation re-reads the persisted draft, so the wizard is always consistent with the document.
 

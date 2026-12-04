@@ -17,6 +17,7 @@ require "./mutation/config"
 require "./dev/config"
 require "./webhook/config"
 require "./jobs/config"
+require "./write_limiter"
 
 module Facet
   # Loads environment configuration from `config.#{APP_ENV}.yml`.
@@ -57,10 +58,13 @@ module Facet
     getter websocket : WebsocketConfig
     getter secrets : Facet::Secrets::Config
     getter import_export : ImportExportConfig
+    getter memory : MemoryConfig
     getter dev : DevConfig
     getter database : DatabaseConfig
     getter logs : LogsConfig
     getter localization : LocalizationConfig
+    getter write_limiter : Facet::WriteLimiter::Config
+    getter notifications : NotificationsConfig
 
     # Addresses of the reverse proxies that face this server (the optional
     # top-level `trusted_proxies:` list, default empty). The client-IP
@@ -85,9 +89,37 @@ module Facet
     # table grammar (see `Facet::Database::ClusterConfig`). `nil` — the
     # section absent — is the back-compat shape: one pool from DATABASE_URL,
     # no separate read-only pool, no read-only enforcement.
+    #
+    # The `replica_*` knobs tune the read-replica routing (see
+    # `Facet::Database::ReplicaWatermark` and `doc/backend/read-replica.md`).
+    # They apply only to entries whose `replica:` URL differs from the entry
+    # URL — a same-URL `replica:` (the test tripwire) stays inert.
+    # `replica_poll_interval_ms` — how often the watermark fiber polls the
+    # replica for its replay position. `replica_max_wait_ms` — the longest a
+    # read waits for the replica to catch up before falling back to the
+    # primary. `replica_stale_after_ms` — how long without a successful poll
+    # before the replica counts as unhealthy and every read goes to the
+    # primary.
+    #
+    # The breaker knobs (see `doc/backend/read-replica.md` → Circuit breaker):
+    # `replica_trip_poll_interval_ms` — the poll cadence while the breaker is
+    # open. `replica_trip_after` — failed polls in a row that trip it.
+    # `replica_recover_after` — healthy polls in a row that recover it.
+    # `replica_trip_lag_ms` — parsed and validated but not read by the
+    # breaker; the trip and recover lag ceilings are the same.
+    # `replica_recover_lag_ms` — a recovering poll must measure at or under
+    # this.
     record DatabaseConfig,
       statement_timeout_ms : Int32? = nil,
-      cluster : Database::ClusterConfig? = nil
+      cluster : Database::ClusterConfig? = nil,
+      replica_poll_interval_ms : Int32 = 5,
+      replica_max_wait_ms : Int32 = 100,
+      replica_stale_after_ms : Int32 = 2000,
+      replica_trip_poll_interval_ms : Int32 = 10_000,
+      replica_trip_after : Int32 = 2,
+      replica_recover_after : Int32 = 3,
+      replica_trip_lag_ms : Int32 = 30_000,
+      replica_recover_lag_ms : Int32 = 10_000
 
     # ── Logging Config ─────────────────────────────────────────────────
 
@@ -96,15 +128,23 @@ module Facet
     # binding, replacing the env-driven one the shrine shard performs at
     # require time.
     #
-    # - `format` — "text" (stdlib `Log::ShortFormat`, the historical
-    #   output) or "json" (one JSON object per line).
+    # - `format` — "json" (one JSON object per line, the default) or
+    #   "text" (stdlib `Log::ShortFormat`, human-readable, for local
+    #   development).
     # - `level` — the minimum severity bound to every source
     #   (trace … fatal). Parsed case-insensitively.
+    # - `stream` — "stdout" (default) or "stderr". An operator routes
+    #   error streams by level at the container level.
     #
-    # Both keys are validated at load — see `load_logs`.
+    # Service identity is not a config key: `OTEL_SERVICE_NAME` and
+    # `OTEL_RESOURCE_ATTRIBUTES` name the service and carry the
+    # deployment attributes (see `doc/backend/logging.md`).
+    #
+    # Every key is validated at load — see `load_logs`.
     record LogsConfig,
-      format : String = "text",
-      level : String = "info"
+      format : String = "json",
+      level : String = "info",
+      stream : String = "stdout"
 
     # ── Domain Config ──────────────────────────────────────────────────────
 
@@ -158,6 +198,38 @@ module Facet
       default_timezone : String = "auto",
       default_language : String = "en"
 
+    # ── Notification email config ────────────────────────────────────
+    #
+    # The instance-wide knobs for the notification email channel. The
+    # per-account mode lives in `notifications.email` (see
+    # `doc/backend/settings.md`); this section controls the delivery
+    # mechanics and the instance-wide kill switch. The section is
+    # optional — the defaults apply when absent.
+    #
+    # - `enabled` — instance-wide kill switch. When false, `Send.send`
+    #   enqueues no email job and the hourly sweep marks every pending row
+    #   `skipped`, so a backlog never builds up (air-gapped installs, no
+    #   SMTP).
+    # - `digest_cron` — the schedule of `Cron::NotificationEmailDigest`.
+    #   Defaults to hourly (`"0 * * * *"`).
+    # - `digest_min_age_s` — rows younger than this wait for the next
+    #   digest run, so a notification created at 10:59:59 is not
+    #   unread-checked one second later.
+    # - `digest_max_items` — the item cap of one digest email; the rest
+    #   collapse into an "and K more" line.
+    # - `instant_delay_s` — the grace delay before an instant email. A user
+    #   who reads the notification in-app within the window gets no email.
+    #   `0` means as soon as the job runs.
+    # - `max_age_hours` — rows older than this are never emailed, so a mail
+    #   outage or a mode flip never dumps days of history.
+    record NotificationsConfig,
+      enabled : Bool = true,
+      digest_cron : String = "0 * * * *",
+      digest_min_age_s : Int32 = 120,
+      digest_max_items : Int32 = 20,
+      instant_delay_s : Int32 = 60,
+      max_age_hours : Int32 = 24
+
     # ── Lua sandbox limits ──────────────────────────────────────────
     #
     # Defaults are cut hard: the server runs as one single-threaded
@@ -197,6 +269,25 @@ module Facet
       wait_poll_ms : Int32 = 500,
       wait_timeout_s : Int32 = 30,
       max_import_rows : Int32 = 100_000
+
+    # ── Process memory (one pod per tenant) ──────────────────────────
+    #
+    # Bounds one server process's heap so several tenant pods share a
+    # node without starving each other. The cap is applied by the Crystal
+    # (Boehm) GC from `GC_MAXIMUM_HEAP_SIZE`, which the runtime reads once
+    # at process start — a value set from inside the process is too late.
+    # The container entrypoint therefore exports it from
+    # `memory.max_heap_mb` before `exec ./facet` (see
+    # `docker/backend-entrypoint.sh`), and a Kubernetes manifest sets a
+    # pod `resources.limits.memory` above it to leave GC headroom. The
+    # process reads the key only to log the effective cap; the GC enforces
+    # the env value. `0` (the default) leaves the GC unbounded — the
+    # single-tenant behaviour.
+    #
+    # - `max_heap_mb` — soft heap ceiling in MiB (`GC_MAXIMUM_HEAP_SIZE`).
+    #   `0` disables the cap.
+    record MemoryConfig,
+      max_heap_mb : Int32 = 0
 
     # ── MCP (Model Context Protocol) resource-server limits ─────────────
     #
@@ -327,10 +418,13 @@ module Facet
                    @webhook : WebhookConfig = WebhookConfig.new,
                    @secrets : Facet::Secrets::Config = Facet::Secrets::Config.new,
                    @import_export : ImportExportConfig = ImportExportConfig.new,
+                   @memory : MemoryConfig = MemoryConfig.new,
                    @dev : DevConfig = DevConfig.new,
                    @database : DatabaseConfig = DatabaseConfig.new,
                    @logs : LogsConfig = LogsConfig.new,
                    @localization : LocalizationConfig = LocalizationConfig.new,
+                   @write_limiter : Facet::WriteLimiter::Config = Facet::WriteLimiter::Config.new,
+                   @notifications : NotificationsConfig = NotificationsConfig.new,
                    @trusted_proxies : Array(String) = [] of String,)
       if !@domains.included.empty? && !@domains.excluded.empty?
         raise "Domains config error: 'included' and 'excluded' are mutually exclusive. " \
@@ -425,10 +519,13 @@ module Facet
       webhook_config = load_webhook(raw)
       secrets_config = load_secrets(raw)
       import_export_config = load_import_export(raw)
+      memory_config = load_memory(raw)
       dev_config = load_dev(raw)
       database_config = load_database(raw)
       logs_config = load_logs(raw)
       localization_config = load_localization(raw)
+      write_limiter_config = load_write_limiter(raw)
+      notifications_config = load_notifications(raw)
       trusted_proxies = load_trusted_proxies(raw)
 
       config = new(
@@ -456,10 +553,13 @@ module Facet
         webhook: webhook_config,
         secrets: secrets_config,
         import_export: import_export_config,
+        memory: memory_config,
         dev: dev_config,
         database: database_config,
         logs: logs_config,
         localization: localization_config,
+        write_limiter: write_limiter_config,
+        notifications: notifications_config,
         trusted_proxies: trusted_proxies,
       )
 
@@ -695,6 +795,27 @@ module Facet
       ImportExportConfig.new(wait_poll_ms: poll_ms, wait_timeout_s: timeout_s, max_import_rows: max_rows)
     end
 
+    # Parses the process memory config from the YAML document. Returns the
+    # default when the `memory:` section is absent — the section is optional
+    # and `0` leaves the GC unbounded. A negative value is a config error.
+    # The value is a ceiling in MiB that the container entrypoint exports as
+    # `GC_MAXIMUM_HEAP_SIZE` before the process starts; the runtime itself
+    # reads the key only to log the effective cap.
+    private def self.load_memory(raw : YAML::Any) : MemoryConfig
+      memory_raw = raw["memory"]?
+      return MemoryConfig.new if memory_raw.nil? || memory_raw.raw.nil?
+
+      max_heap_mb = read_int(memory_raw["max_heap_mb"]?, 0)
+      if max_heap_mb.negative?
+        raise ArgumentError.new(
+          "memory.max_heap_mb must be zero or a positive number of MiB " \
+          "(got #{max_heap_mb})"
+        )
+      end
+
+      MemoryConfig.new(max_heap_mb: max_heap_mb)
+    end
+
     # Parses the database session config from the YAML document. Returns
     # the default `DatabaseConfig` when the `database:` section is absent —
     # the section is optional; the server-process statement timeout and the
@@ -712,7 +833,65 @@ module Facet
       end
 
       cluster = load_cluster(database_raw)
-      DatabaseConfig.new(statement_timeout_ms: timeout, cluster: cluster)
+
+      poll = read_int(database_raw["replica_poll_interval_ms"]?, 5)
+      max_wait = read_int(database_raw["replica_max_wait_ms"]?, 100)
+      stale_after = read_int(database_raw["replica_stale_after_ms"]?, 2000)
+      trip_poll = read_int(database_raw["replica_trip_poll_interval_ms"]?, 10_000)
+      trip_lag = read_int(database_raw["replica_trip_lag_ms"]?, 30_000)
+      recover_lag = read_int(database_raw["replica_recover_lag_ms"]?, 10_000)
+      {"replica_poll_interval_ms" => poll, "replica_max_wait_ms" => max_wait,
+       "replica_stale_after_ms" => stale_after,
+       "replica_trip_poll_interval_ms" => trip_poll,
+       "replica_trip_lag_ms" => trip_lag,
+       "replica_recover_lag_ms" => recover_lag}.each do |key, value|
+        next if value.positive?
+        raise ArgumentError.new(
+          "database.#{key} must be a positive number of milliseconds (got #{value})"
+        )
+      end
+
+      trip_after = read_int(database_raw["replica_trip_after"]?, 2)
+      recover_after = read_int(database_raw["replica_recover_after"]?, 3)
+      {"replica_trip_after" => trip_after, "replica_recover_after" => recover_after}.each do |key, value|
+        next if value.positive?
+        raise ArgumentError.new("database.#{key} must be a positive count (got #{value})")
+      end
+
+      DatabaseConfig.new(
+        statement_timeout_ms: timeout,
+        cluster: cluster,
+        replica_poll_interval_ms: poll,
+        replica_max_wait_ms: max_wait,
+        replica_stale_after_ms: stale_after,
+        replica_trip_poll_interval_ms: trip_poll,
+        replica_trip_after: trip_after,
+        replica_recover_after: recover_after,
+        replica_trip_lag_ms: trip_lag,
+        replica_recover_lag_ms: recover_lag,
+      )
+    end
+
+    # Parses the optional `write_limiter:` section. Absent — the default,
+    # all-zero config, which means disabled: behaviour and performance are
+    # identical to no limiter. Each key may be a plain scalar or an `!env`
+    # link to the corresponding `FACET_WRITE_*` variable. Ranges are
+    # validated here so a typo stops the boot.
+    private def self.load_write_limiter(raw : YAML::Any) : Facet::WriteLimiter::Config
+      wl_raw = raw["write_limiter"]?
+      return Facet::WriteLimiter::Config.new if wl_raw.nil? || wl_raw.raw.nil?
+
+      config = Facet::WriteLimiter::Config.new(
+        rate: read_float(wl_raw["rate"]?, 0.0),
+        burst: read_int(wl_raw["burst"]?, 0),
+        bulk_rate: read_float(wl_raw["bulk_rate"]?, 0.0),
+        bulk_burst: read_int(wl_raw["bulk_burst"]?, 0),
+        max_concurrency: read_int(wl_raw["max_concurrency"]?, 0),
+        max_wait_ms: read_int(wl_raw["max_wait_ms"]?, Facet::WriteLimiter::Config::DEFAULT_MAX_WAIT_MS),
+        replicas: read_int(wl_raw["replicas"]?, 1),
+      )
+      config.validate!
+      config
     end
 
     # Parses the optional `database.cluster:` section into the route-table
@@ -854,8 +1033,9 @@ module Facet
       logs_raw = raw["logs"]?
       return LogsConfig.new if logs_raw.nil? || logs_raw.raw.nil?
 
-      format = read_str(logs_raw["format"]?) || "text"
+      format = read_str(logs_raw["format"]?) || "json"
       level = read_str(logs_raw["level"]?) || "info"
+      stream = read_str(logs_raw["stream"]?) || "stdout"
 
       unless format == "text" || format == "json"
         raise ArgumentError.new(
@@ -870,7 +1050,13 @@ module Facet
         )
       end
 
-      LogsConfig.new(format: format, level: level)
+      unless stream == "stdout" || stream == "stderr"
+        raise ArgumentError.new(
+          "logs.stream must be 'stdout' or 'stderr' (got '#{stream}')"
+        )
+      end
+
+      LogsConfig.new(format: format, level: level, stream: stream)
     end
 
     # Parses the tombstone retention config from the YAML document. Returns
@@ -922,6 +1108,37 @@ module Facet
       end
 
       WebsocketConfig.new(collection: collection)
+    end
+
+    # Parses the notification email config from the YAML document. Returns
+    # the default `NotificationsConfig` when the `notifications:` section is
+    # absent — the section is optional. A non-positive `digest_max_items`
+    # fails loud (a digest with no item cap is a defect, not a policy); the
+    # other bounds are validated here so a typo stops the boot.
+    private def self.load_notifications(raw : YAML::Any) : NotificationsConfig
+      notif_raw = raw["notifications"]?
+      return NotificationsConfig.new if notif_raw.nil? || notif_raw.raw.nil?
+      email_raw = notif_raw["email"]?
+      return NotificationsConfig.new if email_raw.nil? || email_raw.raw.nil?
+
+      digest_min_age_s = read_int(email_raw["digest_min_age_s"]?, 120)
+      digest_max_items = read_int(email_raw["digest_max_items"]?, 20)
+      instant_delay_s = read_int(email_raw["instant_delay_s"]?, 60)
+      max_age_hours = read_int(email_raw["max_age_hours"]?, 24)
+
+      raise ArgumentError.new("notifications.email.digest_min_age_s must be 0 or positive (got #{digest_min_age_s})") if digest_min_age_s < 0
+      raise ArgumentError.new("notifications.email.digest_max_items must be positive (got #{digest_max_items})") if digest_max_items < 1
+      raise ArgumentError.new("notifications.email.instant_delay_s must be 0 or positive (got #{instant_delay_s})") if instant_delay_s < 0
+      raise ArgumentError.new("notifications.email.max_age_hours must be positive (got #{max_age_hours})") if max_age_hours < 1
+
+      NotificationsConfig.new(
+        enabled: read_bool(email_raw["enabled"]?, true),
+        digest_cron: read_str(email_raw["digest_cron"]?) || "0 * * * *",
+        digest_min_age_s: digest_min_age_s,
+        digest_max_items: digest_max_items,
+        instant_delay_s: instant_delay_s,
+        max_age_hours: max_age_hours,
+      )
     end
 
     # Parses the artifact subsystem config from the YAML document.

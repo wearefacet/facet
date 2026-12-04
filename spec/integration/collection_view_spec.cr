@@ -103,11 +103,23 @@ end
 #
 # CollectionView is a `member_of` child of core.DocType: every route that
 # touches it is a nested child route, and nested routes authorize on the
-# COMPOSITION path (`["DocType", "CollectionView"]`) — a bare child path
-# serves the flat route only, which children refuse. The permissions below
-# therefore carry the nested path, exactly as a production role would.
+# COMPOSITION path (`["DocType", "CollectionView"]`). The definition-plane
+# carve-out also accepts the bare child path (`["CollectionView"]`) — the line
+# a role author writes and the frontend checks — so both shapes are exercised
+# below. The flat child route itself is refused for `member_of` doctypes.
 
 PATH = ["DocType", "CollectionView"]
+
+# The bare child path a role author naturally writes (`create core.CollectionView`).
+# The definition-plane carve-out accepts it alongside the composition path, so a
+# role scoped to the child doctype works on the nested route.
+BARE_PATH = ["CollectionView"]
+
+def cv_create_perm_bare(scope : String | Array(String)? = nil) : Facet::RBAC::Permission
+  Facet::RBAC::Permission.new(
+    action: "create", domain: "core", path: BARE_PATH, scope: scope
+  )
+end
 
 def cv_create_perm(scope : String | Array(String)? = nil) : Facet::RBAC::Permission
   Facet::RBAC::Permission.new(
@@ -441,6 +453,19 @@ describe "core.CollectionView" do
       )
 
       result = create_collection_view_via_http(doctype_id, "Personal Table")
+      assert_http_status(result[:resp], 201)
+      data = result[:data]["data"]
+      data["owner_id"].as_s.should eq("iam.Account.account_alice")
+    end
+
+    it "forces owner_id to the actor when the create permission uses the bare child path" do
+      doctype_id = cv_create_test_doctype_id
+      Fiber.current.auth_context = cv_auth_with(
+        [cv_doctype_read_perm, cv_create_perm_bare("$mine"), cv_read_perm],
+        "account_alice",
+      )
+
+      result = create_collection_view_via_http(doctype_id, "Personal Bare")
       assert_http_status(result[:resp], 201)
       data = result[:data]["data"]
       data["owner_id"].as_s.should eq("iam.Account.account_alice")

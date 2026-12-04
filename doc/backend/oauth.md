@@ -46,6 +46,8 @@ The embedded target is guarded by `OAuth::Routes.safe_return_to?`: only a path-a
 
 The frontend login page consumes the `redirectTo` param (see `frontend/src/hooks.server.ts` → `buildLoginRedirect` and `routes/Login/+page.svelte`): after sign-in it navigates back to the authorize URL, and the consent flow proceeds normally.
 
+**The login page never honours a live session.** The bounce above sends an unauthenticated visitor to `/Login`; a browser that still holds a session cookie would otherwise skip the credential and MFA steps and return straight to the application, so the user never approves the app and must start over. On mount, `routes/Login/+page.svelte` asks `mustDiscardSessionAtLogin()` (`frontend/src/lib/auth.svelte.ts`): an access token with more than `STALE_SESSION_THRESHOLD_S` (300) seconds left, or no tracked expiry at all (a fresh page load starts with `null` although the cookie session is live), counts as an active session, and `discardSessionForLogin()` ends it server-side through `POST /Api/iam/logout` before the credentials form renders. A session that is about to expire is discarded by the same call. This makes every `/OAuth/authorize` bounce require a fresh sign-in.
+
 ### Consent hand-off contract
 
 An authenticated browser navigation to `GET /OAuth/authorize` is handed to the frontend consent route. The backend content-negotiates on `Accept`:

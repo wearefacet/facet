@@ -152,7 +152,7 @@ module Facet
 
         @mutex.synchronize { @webhooks = rebuilt; @stale = false; @built_at = Time.instant }
 
-        Log.info do
+        Log.debug do
           total = rebuilt.values.sum(&.size)
           "Webhook registry rebuilt: #{total} binding(s) across #{rebuilt.size} source doctype(s)"
         end

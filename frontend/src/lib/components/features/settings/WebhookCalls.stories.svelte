@@ -4,7 +4,7 @@
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
-	import type { CallsPage, WebhookCallRecord } from '$lib/webhooks/webhooks.js';
+	import type { CallsPage, CallRow, CallMeta, WebhookCallRecord } from '$lib/webhooks/webhooks.js';
 	import WebhookCalls from './WebhookCalls.svelte';
 
 	const { Story } = defineMeta({
@@ -23,54 +23,51 @@
 	// canned function; the stories assert row rendering, the status filter,
 	// the detail expansion, and the replay feedback.
 
-	function call(overrides: Partial<WebhookCallRecord>): WebhookCallRecord {
+	function call(data: Partial<WebhookCallRecord> = {}, meta: Partial<CallMeta> = {}): CallRow {
 		return {
-			id: '01CALL',
-			webhook_id: 'core.Webhook.01WH1',
-			job_id: '01JOB',
-			event: 'updated',
-			source_doc_id: 'crm.Invoice.01DOC1',
-			mutation_id: '01MUT',
-			attempt: 1,
-			status: 'failed',
-			http_status: 500,
-			error: null,
-			response_body: 'boom',
-			duration_ms: 250,
-			created_at: '2026-01-15T08:00:00Z',
-			updated_at: '2026-01-15T08:01:00Z',
-			...overrides
+			data: {
+				job_id: '01JOB',
+				event: 'updated',
+				source_doc_id: 'crm.Invoice.01DOC1',
+				mutation_id: '01MUT',
+				attempt: 1,
+				status: 'failed',
+				http_status: 500,
+				error: null,
+				response_body: 'boom',
+				duration_ms: 250,
+				...data
+			},
+			meta: {
+				id: '01CALL',
+				webhook_id: 'core.Webhook.01WH1',
+				created_at: '2026-01-15T08:00:00Z',
+				updated_at: '2026-01-15T08:01:00Z',
+				...meta
+			}
 		};
 	}
 
 	const PAGE: CallsPage = {
 		data: [
-			call({
-				id: '01C1',
-				event: 'updated',
-				status: 'failed',
-				http_status: 500,
-				attempt: 3,
-				response_body: 'boom'
-			}),
-			call({
-				id: '01C2',
-				event: 'created',
-				status: 'succeeded',
-				http_status: 200,
-				attempt: 1,
-				response_body: null,
-				created_at: '2026-01-15T07:00:00Z'
-			}),
-			call({
-				id: '01C3',
-				event: 'deleted',
-				status: 'pending',
-				http_status: null,
-				attempt: 1,
-				response_body: null,
-				created_at: '2026-01-15T09:00:00Z'
-			})
+			call(
+				{ event: 'updated', status: 'failed', http_status: 500, attempt: 3, response_body: 'boom' },
+				{ id: '01C1' }
+			),
+			call(
+				{
+					event: 'created',
+					status: 'succeeded',
+					http_status: 200,
+					attempt: 1,
+					response_body: null
+				},
+				{ id: '01C2', created_at: '2026-01-15T07:00:00Z' }
+			),
+			call(
+				{ event: 'deleted', status: 'pending', http_status: null, attempt: 1, response_body: null },
+				{ id: '01C3', created_at: '2026-01-15T09:00:00Z' }
+			)
 		],
 		meta: { count: 3, more: false }
 	};
@@ -172,7 +169,10 @@
 		webhookId: 'core.Webhook.01WH1',
 		listFn: async () => ({
 			data: [
-				call({ id: '01PROBE', job_id: null, event: 'test', status: 'succeeded', http_status: 200 })
+				call(
+					{ job_id: null, event: 'test', status: 'succeeded', http_status: 200 },
+					{ id: '01PROBE' }
+				)
 			],
 			meta: { count: 1, more: false }
 		})

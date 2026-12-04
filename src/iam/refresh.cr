@@ -23,6 +23,10 @@ module Facet
     # A mismatch answers `422` before any state changes: no rotation, no
     # grace entry, no delete, no event (B-278).
     #
+    # Reuse detection runs before the delivery-mode gate: a stale refresh id
+    # is theft whatever the request's delivery mode, so it answers the honest
+    # `401` instead of a misleading `422`.
+    #
     # A successful refresh writes no LoginEvent — it runs on a clock, so the
     # rows would flood the audit log. The backend log carries the trace.
     module Refresh
@@ -58,29 +62,27 @@ module Facet
           return Facet::ServiceError.new(401, "Session expired or not found")
         end
 
-        # 3. Gate checks. An app session must not refresh here (it would
+        # 3. App-session gate. An app session must not refresh here (it would
         # upgrade the app ceiling to the full role — see
-        # `app_session_refusal`), and the request's delivery mode must match
-        # the one login stored. Both run before reuse detection so a refused
-        # request never mutates session state — not even the theft response.
-        if err = pre_rotation_refusal(session, cookie)
+        # `app_session_refusal`). It runs before reuse detection so a refused
+        # request never mutates session state — the holder still refreshes it
+        # on the OAuth path.
+        if err = app_session_refusal(session)
           return err
         end
 
-        # 5. Reuse detection
-        case RedisSession.validate_refresh_id(session, presented_refresh_id)
-        when :valid
-          # Normal case — proceed
-        when :grace
-          # Parallel refresh — also valid, proceed. The client may retry
-          # with either the old or new refresh_id during the grace window.
-        when :stale
-          # Theft detected — delete the session and write a security event
-          RedisSession.delete(session_id)
-          Helpers.write_login_event(db, session.account_id, "refresh_reuse",
-            "Refresh token reuse detected for session #{session_id}",
-            app: app_for_event(session))
-          return Facet::ServiceError.new(401, "Session revoked due to token reuse")
+        # 4. Reuse detection. A stale refresh id is theft whatever the
+        # request's delivery mode, so this runs before the delivery-mode gate:
+        # a stale token answers the honest `401`, not a misleading `422`.
+        if err = reuse_refusal(db, session, session_id, presented_refresh_id)
+          return err
+        end
+
+        # 5. Delivery-mode gate. The request's delivery mode must match the one
+        # login stored. A mismatch answers `422` and rotates nothing: no
+        # rotation, no grace entry, no delete, no event (B-278).
+        if err = delivery_mismatch(session, cookie)
+          return err
         end
 
         # 6. Re-run login checks: account must exist and be enabled
@@ -152,14 +154,6 @@ module Facet
         "session=#{session_id}, role=#{effective_role}#{app_part})"
       end
 
-      # Returns the refusal for a request that must not rotate the session:
-      # an app-scoped session (its `app` field is set), or a delivery mode
-      # that does not match the one login stored. `nil` when the request may
-      # proceed.
-      private def self.pre_rotation_refusal(session : RedisSession::Session, cookie : Bool) : Facet::ServiceError?
-        app_session_refusal(session) || delivery_mismatch(session, cookie)
-      end
-
       # Returns the `403` error when the session belongs to an app (its `app`
       # field is set); `nil` for a browser session. `IAM::Refresh` mints a
       # full user token, so an app-scoped session must not refresh here: its
@@ -185,6 +179,24 @@ module Facet
           Facet::ServiceError.new(422,
             "Token delivery mismatch: this session uses cookie mode. Do not send \"cookie\": false.")
         end
+      end
+
+      # Reuse detection. Returns the `401` theft error when
+      # `presented_refresh_id` matches neither the current nor the grace-window
+      # id — after deleting the session and writing the `refresh_reuse` event;
+      # `nil` when the request may proceed (`:valid` or `:grace`).
+      private def self.reuse_refusal(
+        db : DB::Connection,
+        session : RedisSession::Session,
+        session_id : String,
+        presented_refresh_id : String,
+      ) : Facet::ServiceError?
+        return nil unless RedisSession.validate_refresh_id(session, presented_refresh_id) == :stale
+        RedisSession.delete(session_id)
+        Helpers.write_login_event(db, session.account_id, "refresh_reuse",
+          "Refresh token reuse detected for session #{session_id}",
+          app: app_for_event(session))
+        Facet::ServiceError.new(401, "Session revoked due to token reuse")
       end
 
       # True when `effective_role` may serve the session: it is assigned to

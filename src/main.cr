@@ -312,9 +312,16 @@ module Facet
       # no timeout and a single pool so long-running migration DDL and
       # reproject workers cannot be cancelled.
       Facet::Database.init(
-        Facet::Config.instance.database.cluster,
+        Facet::Config.instance.database,
         statement_timeout_ms: Facet::Config.instance.database.statement_timeout_ms,
       )
+
+      # Install the per-instance write limiter and log its effective config
+      # once. A disabled config (the default) installs nothing — behaviour
+      # and performance match a limiter-free build.
+      write_limiter_config = Facet::Config.instance.write_limiter
+      Facet::WriteLimiter.configure(write_limiter_config)
+      Log.info { write_limiter_config.describe }
 
       # Initialize the event manager from config — Redis is required.
       # One instance id per boot (`Facet::Service`): every manager and
@@ -584,6 +591,8 @@ module Facet
         JobsHandlerEntry.new(Facet::Doctype::ReprojectJob::KIND, Facet::Doctype::ReprojectJob),
         JobsHandlerEntry.new(Facet::Doctype::AheadMigrationJob::KIND, Facet::Doctype::AheadMigrationJob),
         JobsHandlerEntry.new(Facet::Replication::BackfillJob::KIND, Facet::Replication::BackfillJob),
+        JobsHandlerEntry.new(Facet::Notification::InstantEmailJob::KIND, Facet::Notification::InstantEmailJob),
+        JobsHandlerEntry.new(Facet::Notification::DigestEmailJob::KIND, Facet::Notification::DigestEmailJob),
       ]
     end
   end

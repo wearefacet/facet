@@ -74,13 +74,22 @@
 					target: 'crm.Deal.1',
 					author: 'iam.Account.account_kim'
 				});
+				// A short body that wraps to two lines — must stay under the
+				// clamp and never show the toggle (regression: a stretched
+				// wrapper once reported every short comment as long).
+				rows.push({
+					id: 'c5',
+					body: "Je confirme, ce n'etait qu'un probleme de config.",
+					target: 'crm.Deal.1',
+					author: 'iam.Account.account_rex'
+				});
 			}
 			void driver.domain('core').doctype('Comment', rows);
 		}
 		return driver;
 	}
 
-	/** Several wrapped paragraphs — tall enough to overflow the ~10-line
+	/** Several wrapped paragraphs — tall enough to overflow the ~5-line
 	 *  clamp and drive the Show more / Show less toggle. */
 	const LONG_BODY = [
 		'Checked against the filing and the enrichment output; two things need a second pass before we move this record forward.',
@@ -539,7 +548,12 @@
 		await userEvent.type(editor, 'Sent from the fullscreen editor');
 		await waitUntil(() => !sendBtn.disabled, 'submit-enabled');
 		await userEvent.click(canvas.getByRole('button', { name: 'Expand' }));
-		await expect(canvas.getByRole('dialog')).toBeInTheDocument();
+		// The expanded composer portals to the body root (`portalOverlay` in
+		// `Markdown`) — the dialog query leaves the canvas scope. The editor
+		// node reference survives the move, so the Enter dispatch below still
+		// targets the portalled editor and the document-capture submit
+		// shortcut still scopes to it.
+		await expect(within(document.body).getByRole('dialog')).toBeInTheDocument();
 
 		// Enter sends and closes the overlay.
 		editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -548,7 +562,7 @@
 			'comment-added'
 		);
 		await sleep(100);
-		await expect(canvas.queryByRole('dialog')).toBeNull();
+		await expect(within(document.body).queryByRole('dialog')).toBeNull();
 		await expect(sendBtn).toBeDisabled();
 	}}
 >
@@ -639,22 +653,24 @@ sensitivity // (see the retry // pattern in the Edit story).
 	play={async ({ canvasElement }) => {
 		await sleep(500);
 		const canvas = within(canvasElement);
-		// The long body clamps to the ~10-line max-height and offers the toggle;
-		// the three short bodies get none. scrollHeight keeps the full content
-		// height even while clipped — clientHeight is the capped box.
+		// The long body clamps to the ~5-line max-height and offers the toggle;
+		// the short bodies (including the two-line wrapping c5) get none.
+		// scrollHeight keeps the full content height even while clipped —
+		// clientHeight is the capped box.
 		await expect(canvas.getByRole('button', { name: 'Show more' })).toBeVisible();
 		const clampedBody = canvas.getByTestId('comment-body-c4');
-		await expect(clampedBody.clientHeight).toBeLessThanOrEqual(216);
-		await expect(clampedBody.scrollHeight).toBeGreaterThan(216);
+		await expect(clampedBody.clientHeight).toBeLessThanOrEqual(120);
+		await expect(clampedBody.scrollHeight).toBeGreaterThan(120);
 		await userEvent.click(canvas.getByRole('button', { name: 'Show more' }));
 		await expect(canvas.getByRole('button', { name: 'Show less' })).toBeVisible();
-		await expect(clampedBody.clientHeight).toBeGreaterThan(216);
+		await expect(clampedBody.clientHeight).toBeGreaterThan(120);
 		// The opened body sits on an inset surface strip, not the card colour.
 		const openedBg = getComputedStyle(clampedBody).backgroundColor;
 		expect(openedBg).not.toBe('rgba(0, 0, 0, 0)');
 		await userEvent.click(canvas.getByRole('button', { name: 'Show less' }));
 		await expect(canvas.getByRole('button', { name: 'Show more' })).toBeVisible();
-		// Short bodies carry no toggle at all.
+		// Only the long body carries a toggle — short bodies (c1–c3, c5) never
+		// do, even the one that wraps to two lines.
 		expect(canvas.getAllByRole('button', { name: 'Show more' }).length).toBe(1);
 	}}
 >

@@ -2,6 +2,95 @@
 
 Notable changes to Facet. The project is pre-1.0: a release can contain breaking changes.
 
+## 0.2.6 — beta (2026-12-03)
+
+High-availability deployment and monitoring. Reads route to a PostgreSQL read replica with LSN-based read-after-write consistency, and a circuit breaker falls back to a read-only primary pool when the replica is lost. Event streams are bounded by time, held at the slowest consumer group, and stale consumer groups are reclaimed. A per-instance write limiter, structured JSON logs, and streamed artifact I/O prepare a multi-pod deployment. RBAC now requires a line on every level of a document path, and the domain editors gain a Hooks tab. Notification emails ship next to the in-app bell, and the workspace assistant docks as a shell column, greets with a welcome screen, and stops guessing the filter grammar.
+
+**Deployment notes**
+
+- No new migration file. No schema or default change. Every new key below has a safe default: the read replica is inert without a `replica:` entry, and the write limiter is off until a rate is set.
+- **`logs.format` now defaults to `json`.** A deployment that parsed the old plain-text lines must read JSON, or set `logs.format: text`. `logs.stream` (`stdout` or `stderr`) is new. The process does not read a service name from config: the Helm chart sets `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` per customer.
+- **RBAC: a document child now needs a line on every level of its parent chain.** A role that held only `read domain.Child` (matched by prefix) no longer reads the child; it needs `read domain.Parent` and `read domain.Child`. A bare-domain line (`"on": "domain"`) and a wildcard line cover every level. A deployed role that relied on the old prefix match must add the parent line. See [`doc/backend/rbac.md`](doc/backend/rbac.md).
+- **New optional `database:` keys** for the read replica and its breaker: `replica_poll_interval_ms`, `replica_max_wait_ms`, `replica_stale_after_ms`, `replica_trip_poll_interval_ms`, `replica_trip_after`, `replica_recover_after`, `replica_trip_lag_ms` (validated, not read), and `replica_recover_lag_ms`. A `replica:` that can be lost should open lazily (`initial_pool_size: 0`) with a short `checkout_timeout_s`.
+- **New optional `event.retention_seconds`** (default 600, `0` disables) and `event.trim_cron`. Streams are now trimmed by time, not only by `maxlen`. `event.group_reconcile_cron` (hourly) drives the stale consumer-group reclaim.
+- **New optional `write_limiter:` section**, disabled by default (every limit `0`). Keys: `rate`, `burst`, `bulk_rate`, `bulk_burst`, `max_concurrency`, `max_wait_ms`, `replicas`; they may use `!env` links to `FACET_WRITE_*`.
+- **New optional `memory.max_heap_mb`** (default `0`, unbounded). The container entrypoint exports it as `GC_MAXIMUM_HEAP_SIZE` before the server starts. Set it below `resources.limits.memory` on a pod.
+- **New migration `0015_notification_email.sql`** adds the two email-state columns to `notifications` and backfills every pre-existing row to `skipped`, so the first digest after the upgrade never mails the unread history. **New optional `notifications.email.*` keys**: `enabled` (default `true`), `digest_cron` (default `"0 * * * *"`), `digest_min_age_s` (120), `digest_max_items` (20), `instant_delay_s` (60), `max_age_hours` (24). With `enabled: false`, no notification email is queued and the sweep marks pending rows skipped — the air-gapped / no-SMTP posture.
+
+### Read replica
+
+- **Reads route to a replica with LSN-based read-after-write consistency.** Active only when a cluster entry's `replica:` URL differs from its `url`; config-only and off by default. The commit WAL position is captured after `COMMIT`, write responses carry `X-Facet-LSN`, and flushed events carry `lsn`. A read with `X-Facet-Min-LSN` waits for the replica to catch up or falls back to the primary. Server-side consumers (hooks, replication) pin the primary, webhook deliveries carry `X-Facet-LSN` (header only), and the SDK and the web app each keep the highest LSN they have seen and echo it on every request. Routing counts on `facet_db_read_route_total`.
+- **A circuit breaker falls back to the primary.** `ReplicaWatermark` trips after `replica_trip_after` failed polls in a row, or at once when the lag exceeds `replica_recover_lag_ms`; it recovers after `replica_recover_after` healthy polls under that ceiling. While tripped, reads go to a lazily opened read-only fallback pool at the primary URL, so a lost replica degrades to a one-instance setup. A failed replica checkout trips it too and retries on the primary. A read that asked for the replica still cannot write.
+- **The replica pool is hardened for a dead node.** It opens no connection up front and sets kernel `TCP_USER_TIMEOUT` on every replica connection, so a node that drops packets cannot hang a connect. Idle connections drain on a trip.
+- **`facet_db_replica_healthy` and `facet_db_replica_lag_bytes` emit as scrape-time gauges**, labelled by entry name; a promoted primary reports zero lag. `GET /Healthcheck` gains a `replica` section with the per-entry breaker state.
+
+### Events and operations
+
+- **Event streams are bounded by time.** `Cron::EventTrim` trims every stream key to `now - event.retention_seconds` once a minute (exact `MINID` form), so steady state is rate × retention entries; `maxlen` stays as the burst cap.
+- **The trim is held at the slowest consumer group.** The floor is `min(now - retention, lowest last-delivered-id across all groups)`, so a group behind the window never loses an unread entry; the pass logs a structured warn only while a group pins the stream with unread entries (`lag > 0`) or while the lag is unknown — a caught-up group on a quiet stream stays silent.
+- **Stale consumer groups are reclaimed.** `Cron::EventGroupReconcile` (hourly, `event.group_reconcile_cron`) destroys groups whose owning subscription is gone: a deleted domain's `cg:repl:` / `cg:hooks:` groups, the groups of a removed grant or hook, and a bare group whose domain is not published. Fixed subsystem names (`cg:sidecar:*`, `cg:webhooks:*`) and unknown `cg:*` shapes are never destroyed. New replication consumer groups start at `0` and replay the retained stream (the handler converges); hooks and webhooks keep `$` so a replay cannot re-fire automations.
+- **`Cron::EventLagCheck` warns on two bounds**: count (`lag_warn_entries`) and age (a group's last-delivered-id older than 80% of the retention window).
+- **A per-instance write limiter is available, disabled by default.** A GCRA rate limiter per request class (interactive, bulk) plus an optional concurrency cap on read-write transactions. The entry fee is paid at the read-write checkout and the real cost is settled at commit; system work (migrations, compaction, retention, cron) is never throttled. A throttled write answers `429` with `Retry-After`; the SDK retries idempotent requests and surfaces `WriteThrottledError` on mutating calls. Series emit under `facet_write_*`.
+- **Logs are structured JSON aligned with OpenTelemetry.** Each line carries service and resource attributes, the active trace and span ids, the request domain, structured emit data, and a bounded exception backtrace. The request log moves to a first-party handler.
+- **Registry rebuilds and per-item chatter move to DEBUG.** Registry rebuild lines (grants, replication, hooks, webhook) and per-item or per-tick lines (hook and webhook skips, enqueue, schedule fire, cron fire, subscriber channel change) are DEBUG now; INFO stays for state changes and pass lines.
+- **Import and export no longer retain per-row spans.** `Facet::Telemetry.suppress` runs the import row loop, the export row stream, and the post-commit event flush on one detached span, so a large import no longer holds a `db.statement` per row and the end-of-run `to_protobuf` burst is gone. A facet-owned Redis integration replaces the shard's, so Redis commands can be suppressed.
+- **Artifact upload and download stream.** The SHA-256 streams the spooled file, the S3 `PUT` streams with `Content-Length`, a download spools to an unlinked temp file, and the serve path copies from the S3 body with a server-side `Range`.
+
+### Index management
+
+- **A deadlock retry inside a transaction runs each attempt in a savepoint.** The inline index-disposal path (`concurrent: false`) runs its DDL in the caller's transaction. A failed statement aborts that transaction, so every later statement on the connection failed with `25P02` ("current transaction is aborted") — the disposal loop turned one real failure into a cascade and left the remaining indexes behind, and the deadlock retry's next attempt answered `25P02` instead of retrying. Disposal units and each retry attempt now run in a savepoint when a transaction is open, so a failure rolls back to it and the caller's transaction stays usable. See [`doc/backend/index-management.md`](doc/backend/index-management.md).
+
+### RBAC
+
+- **A document child needs a line on every level of the parent chain.** A child doctype is always reached through its parent; the enforcer no longer matches the composition path by prefix, so `read crm.Opportunity` no longer grants `read crm.OpportunityTask`. Read requires the line on each level, with each level's scope evaluated against that level's row. The flat child route narrows rows by a `parent_id` `EXISTS` chain, and a child write requires the parent chain to be readable. Sidecars keep the host-derived prefix rule; `CollectionView` / `DocumentView` and `core.DocType` / `core.Domain` keep their metadata-gate exceptions.
+- **A bare-domain line covers every level of a document path.** A domain-wide role (`"on": "domain"`, no path) matches every level, the same prefix semantics a bare-domain line already had.
+
+### Authentication
+
+- **The login page discards a live session.** An unauthenticated browser bounced to `/Login?redirectTo=…` with a live cookie skipped MFA and broke a fresh PKCE flow. The page now ends a live session through `POST /Api/iam/logout` before the credentials form renders.
+
+### Security
+
+- **The email templates escape interpolated values.** The invite and password-reset `html.ecr` templates interpolated `@display_name` and the link raw; a display name containing HTML was an injection vector in the recipient's mail client. Every interpolated field in the existing and new notification templates now goes through `HTML.escape`.
+
+### Configure and builder
+
+- **The domain editors gain a Hooks tab.** Between Doctypes and Editors, in both the builder draft and the published domain, a rail lists the domain's hooks and the editor pane edits the selected hook's trigger (a foreign-domain event source with its event list, or a cron schedule) above a Lua script pane. Client-side checks flag a missing `on_event` / `on_schedule` export and a malformed cron expression. An empty event list is sent as omitted (match all).
+- **The currency catalogue is a grid.** The Configure currencies listing renders as a grid ordered by name, leading with name, symbol, ticker, active, and favorite. The currency entry leaves the sidebar and command palette and becomes a Currencies chapter on the system settings page, with the breadcrumb Configure / Platform / Settings / Currencies; the route and its section guard stay in place.
+- **A tab-less listing persists its grid sort.** A header click on a tab-less grid writes the sort to `localStorage` under the `default` key, so the order survives a reload; before, the sort handler dropped every click.
+
+### Assistant
+
+- **The workspace assistant docks as a shell column.** A Dock action moves the window into a full-height column of the `AppShell` grid, between the rail and the main content; the dock state, the column width, and the conversation-rail collapse persist under `facet.assistant.*`. While docked, the host builds the shell around the column, so the page keeps one shell and the docked grid keeps the rail's floating menus above it. The Configure shell docks the same assistant in its own grid, with the same dock and position state as the workspace window.
+- **The chat empty state greets with a welcome screen.** Example prompts sit where the blank conversation was; picking one fills the composer and places focus in it, so typing goes to the text immediately.
+- **The assistant's tool calls stop guessing the filter grammar.** `Audit::List` accepted a non-string filter value (a nested object) and compiled it to no clause, returning the unfiltered log while the caller believed it had filtered — it now answers `422` (`invalid_filter_value`), naming the flat-key form. `list_doctypes` returns the bare doctype plus domain instead of the qualified `domain.Doctype` id, so a caller passing it back no longer doubles the prefix (`crm.crm.Deal`). The three system prompts mandate `read_skill` before filters, aggregates, longtext writes, and relation work.
+
+### Workspace UI
+
+- **Calendar and kanban live-refresh on document mutations.** The table and grid reload on a collection WebSocket event, but calendar and kanban build their own data source, so the refresh signal never reached them and mutated rows stayed stale until a manual month navigation or reload. Both surfaces now track the signal and refetch with the rest.
+- **The Referenced by panel drops sidecar and child referrers.** Comments (attached sidecar records) and owned children (member_of composition) are not cross-references between independent documents, and each has its own surface; the panel requests `references_only` and the backend skips their doctypes. The opt-in filter leaves the delete-confirmation warning and the MCP `get_backrefs` tool on the full list — the warning counts dangling links, and the tool stays the inverse of `get_links`.
+- **Fullscreen overlays peel off the assistant, and Escape peels them one per press.** The fullscreen shell (image lightbox, Markdown / CodeEditor expand) painted under the floating assistant when opened from a surface that creates a stacking context (the show page's sticky sidecar rail, the peek drawer's body). The shell portals to `document.body`, so its tiers compare at the root, and layered overlays close one per Escape press (lightbox first, expanded panel second).
+- **Calendar views highlight today and mute past days.**
+- **A reference capsule in a kanban card opens its document.** The card surfaces wired no click handler, so the capsule fell back to a non-interactive span.
+- **The peek drawer's actor line resolves the account label.** A machine principal that had resolved a label earlier no longer paints it over an account-created row; a machine principal always renders the localized System label.
+- **The document history rail renders in full.** The end caps matched every row (each row button is its own `<li>`'s only child), so each rail collapsed to an 18px stub; the caps now read the `<li>` position and the rail hides for a single-row history.
+- **The floating assistant window takes the lowest floating tier.** The window drops from `z-index: 90` to `6`: a QuickView peek drawer, an in-surface popup, or a fullscreen expand opened over it now paints above it, and a modal backdrop still dims it. The collection view editor leaves its private `1000/1001` tier and joins the standard dialog tier (`100/101`). The tier map lives in [`doc/frontend/workflow.md`](doc/frontend/workflow.md) → Overlay z-tiers.
+- **The empty comment surface takes clicks below the first line.** The composer reserves a tall editor box while an empty comment is one line tall, and the chain below the sizing wrapper collapsed to that line — a click on the empty area never placed the caret. Every level down to the ProseMirror element flex-fills the box.
+
+### Notifications
+
+- **Notification emails ship.** A new per-account `notifications.email` preference (`digest` | `instant` | `off`, default `digest`) adds an email channel next to the in-app bell. `digest` batches the unread backlog into one hourly email; `instant` sends one email per notification after a grace delay (`instant_delay_s`, default 60s) unless the recipient reads it in-app first; `off` sends nothing. Delivery is at-most-once — a lost email is accepted, and the hourly sweep reconciles what a dead job left behind. The Settings → Notifications chapter gains the three-option control. See [`doc/backend/notifications.md`](doc/backend/notifications.md) → Email channel.
+
+### Documentation
+
+- The read-replica guide lands on the site (EN + FR), with the config keys, the health gauges, and the `X-Facet-LSN` / `X-Facet-Min-LSN` contract.
+- The RBAC pages describe the per-level parent-chain rule and the bare-domain scope, across the engineering docs and the site.
+- The one-pod-per-tenant Kubernetes shape and the heap cap are documented in `doc/ops/kubernetes.md`.
+
+### Packages
+
+- **`@facetapp/sdk` — the LSN watermark is now per client.** The module-global `observeLsn` / `currentMinLsn` helpers are replaced by an `LsnTracker` class, and `requestJson` tracks a position only when a tracker is passed in `RequestOptions.lsn`. `createFacetClient` wires one tracker per client, so a server-side SDK serving several users no longer shares a read-after-write watermark. A custom pipeline that called the old helpers must create its own `LsnTracker`.
+
 ## 0.2.5 — beta (2026-12-01)
 
 Backrefs move to their own table, notifications name the app that produced them, and the app assistant's embed package becomes a browser-ready bundle. Onboarding gets an invite cooldown, the builder lands on the domain it published, and a cron fire now leaves a log line. This section also carries the 2026-11-30 QA sweep and the follow-up fixes it turned up: mentions notify from every longtext field, every listing carries a bulk-action bar, projection rows name the account that created and last wrote them, and a replication backfill repairs a lost event. The WebSocket stays alive through an idle proxy and no longer raises a false refresh chip.
@@ -41,6 +130,7 @@ Backrefs move to their own table, notifications name the app that produced them,
 - **A confirmed overwrite publish re-sends against the draft.** The publish dialog froze the draft it opened on, and the second submit (the one that carries `overwrite: true` after the 409 confirmation) now names that draft. Before, the host's builder store had already reset its draft id when the first publish landed and dropped the draft, so the confirmed re-send failed as "no active draft" and left the dialog open on a bare error.
 - **A count of one reads singular in the grid.** The new-rows chip and the read-only paste toast take a singular and a plural form (`1 new row`, `1 read-only cell skipped`) in both locales.
 - **A system principal renders as a plain actor label.** The `created_by` / `last_updated_by` columns show the localized System label for a machine principal instead of a broken `iam.Account` reference.
+- **The peek drawer names the account that created the document.** The drawer's `Created by` / `Last updated by` line resolves a bare account id to its `iam.Account` label instead of showing System. A machine principal still renders the localized System label.
 
 ### Backend and operations
 

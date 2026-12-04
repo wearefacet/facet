@@ -8,6 +8,8 @@
 	import { MockDataSource } from '$lib/datasource/MockDataSource.js';
 	import { parseDoctypeDef } from '$lib/doctype/types.js';
 	import type { CalendarViewConfig } from '$lib/collectionView/types.js';
+	import type { DataDriver, Domain } from '$lib/datasource/driver.js';
+	import type { DataSource } from '$lib/datasource/interface.js';
 
 	const driver = createMockDriver();
 
@@ -18,6 +20,38 @@
 	}
 
 	const mtDef = defFor('ops.MaintenanceTask');
+
+	// ── Refresh-signal regression fixture ────────────────────────────────
+	//
+	// A driver wrapper that counts every listing `list()` call, so the story
+	// can assert that a `refreshSignal` bump actually re-queries the calendar
+	// (the live collection channel + import completion ride this seam).
+	const listingCalls = { count: 0 };
+
+	function countingDriverOf(base: DataDriver, counter: { count: number }): DataDriver {
+		function wrapDomain(name: string): Domain {
+			const domain = base.domain(name);
+			return {
+				doctype<T>(docName: string, seedData?: T[]): DataSource<T> {
+					const ds = domain.doctype<T>(docName, seedData);
+					return {
+						list: async (params) => {
+							counter.count += 1;
+							return ds.list(params);
+						},
+						create: (content) => ds.create(content),
+						doc: (id) => ds.doc(id)
+					};
+				}
+			};
+		}
+		return {
+			getDoctypeDefinition: (qualifiedName) => base.getDoctypeDefinition(qualifiedName),
+			domain: wrapDomain
+		};
+	}
+
+	const countedDriver = countingDriverOf(driver, listingCalls);
 
 	// A doctype with no date/datetime/period/dateperiod field — the system
 	// `created_at` meta key anchors the grid. LoginEvent declares only
@@ -75,7 +109,11 @@
 </script>
 
 <script lang="ts">
-	import { expect, within, userEvent } from 'storybook/test';
+	import { expect, within, userEvent, waitFor } from 'storybook/test';
+
+	// Local state for the RefreshSignalRelists story — bumps the same signal
+	// the list route passes after a live collection event or an import.
+	let refreshSignal = $state(0);
 
 	// Default config: scheduled_window is a period (datetime-range).
 	const cfgWindow: CalendarViewConfig = {
@@ -478,6 +516,33 @@
 	{#snippet template(args)}
 		<div style="padding: 24px; min-height: 720px; background: var(--ground);">
 			<Calendar {driver} doctype={mtDef} config={args.config} />
+		</div>
+	{/snippet}
+</Story>
+
+<!--
+	Regression: a `refreshSignal` bump must re-query the visible window so a
+	live collection event (or an import) refreshes the calendar. The play
+	asserts the counted source's `list()` call count grows after the bump —
+	an identity-only assertion would pass even when the surface never reloads.
+-->
+<Story
+	name="RefreshSignalRelists"
+	args={{ config: cfgWindow }}
+	play={async ({ canvasElement }) => {
+		await sleep(300);
+		const canvas = within(canvasElement);
+		await expect(canvas.getByRole('grid')).toBeVisible();
+		const before = listingCalls.count;
+		// Bump the signal the way the list route does on a live mutation.
+		await userEvent.click(canvas.getByRole('button', { name: 'Bump refresh signal' }));
+		await waitFor(() => expect(listingCalls.count).toBeGreaterThan(before));
+	}}
+>
+	{#snippet template(args)}
+		<div style="padding: 24px; min-height: 720px; background: var(--ground);">
+			<button onclick={() => (refreshSignal += 1)}>Bump refresh signal</button>
+			<Calendar driver={countedDriver} doctype={mtDef} config={args.config} {refreshSignal} />
 		</div>
 	{/snippet}
 </Story>

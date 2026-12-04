@@ -6,7 +6,7 @@ features: [PLT-06, PLT-07]
 type: reference
 sidebar:
   order: 17
-verified_at: 008dd880
+verified_at: 86d0f869
 ---
 
 > Généré depuis `src/http/healthcheck.cr`, `src/event/loss.cr`, `src/event/consumer_health.cr` et `src/metrics.cr` par `make gen-docs-health-metrics`. Ne modifiez pas ce fichier à la main.
@@ -22,7 +22,7 @@ Les deux sondes répondent sans authentification. La sonde de préparation répo
 
 ## Sonde de santé
 
-Tout ce que renvoie `GET /Healthcheck`. Un chemin `[]` est une entrée du champ tableau : la sonde renvoie une entrée de pool par pool de base de données et une entrée de consommateur par groupe de consommateurs de flux. La sonde de vivacité ne renvoie que les deux champs `live.*`.
+Tout ce que renvoie `GET /Healthcheck`. Un chemin `[]` est une entrée du champ tableau : la sonde renvoie une entrée de pool par pool de base de données, une entrée de consommateur par groupe de consommateurs de flux, et une entrée de réplique par base qui porte une réplique de lecture. La sonde de vivacité ne renvoie que les deux champs `live.*`.
 
 | Champ | Signification |
 |---|---|
@@ -44,6 +44,8 @@ Tout ce que renvoie `GET /Healthcheck`. Un chemin `[]` est une entrée du champ 
 | `events.status` | ok, in_process under the in-process manager, or degraded when a consumer reports consecutive failures. |
 | `redis.error` | The Redis error, when the probe fails. |
 | `redis.status` | ok when Redis answers, in_process under the in-process manager, error when unreachable. |
+| `replica[].database` | The database entry name this breaker state belongs to. |
+| `replica[].ro_fallback` | True while this entry's circuit breaker is open — reads are served from the read-only fallback pool at the primary URL. |
 | `service.env` | The APP_ENV the process boots in. |
 | `service.instance_id` | One instance id per boot; matches the boot log and the shard-lock holders in Redis. |
 | `status` | ok when every dependency passes, degraded otherwise; HTTP 200 answers ok, HTTP 503 answers degraded. |
@@ -52,7 +54,7 @@ Tout ce que renvoie `GET /Healthcheck`. Un chemin `[]` est une entrée du champ 
 
 ## Métriques
 
-Chaque nom de métrique émis par le serveur, avec son type d’exposition. Le même registre rend aussi tout nom non catalogué comme un compteur avec une ligne d’aide générique ; le catalogue ci-dessous est l’ensemble documenté complet.
+Chaque nom de métrique du catalogue du registre, avec son type d’exposition. Le même registre rend aussi tout nom non catalogué comme un compteur avec une ligne d’aide générique ; le catalogue ci-dessous est l’ensemble documenté complet.
 
 | Nom | Type | Signification |
 |---|---|---|
@@ -63,6 +65,11 @@ Chaque nom de métrique émis par le serveur, avec son type d’exposition. Le m
 | `facet_cron_task_runs_total` | counter | Cron task firings that completed without raising, per task id. |
 | `facet_db_checkout_total` | counter | Pooled connection checkouts, by database entry and pool role (rw/ro). |
 | `facet_db_poisoned_discards_total` | counter | Pooled connections discarded at release because a response was still queued on their socket (abandoned result set). |
+| `facet_db_read_route_total` | counter | Read routing decisions, by target (ro/rw) and reason. Emitted only when a read replica is configured. |
+| `facet_db_replica_healthy` | gauge | 1 when the last replica watermark poll is fresh, else 0. |
+| `facet_db_replica_lag_bytes` | gauge | Primary WAL position minus replica replay position, in bytes, at the last sample. |
+| `facet_db_replica_wait_seconds` | histogram | Seconds a read waited for the replica to replay its minimum LSN. |
+| `facet_db_ro_fallback` | gauge | 1 while the replica circuit breaker is open — reads are served from the read-only fallback pool at the primary URL. |
 | `facet_event_lag_max` | gauge | Maximum consumer-group lag observed by the last Cron::EventLagCheck pass. |
 | `facet_event_loss_messages_dropped_total` | counter | Dispatched messages swallowed by handler errors since process start. |
 | `facet_event_loss_publish_events_dropped_total` | counter | Events dropped by failed publish flushes since process start. |
@@ -77,6 +84,10 @@ Chaque nom de métrique émis par le serveur, avec son type d’exposition. Le m
 | `facet_jobs_failed_total` | counter | Background job attempts written as failed, per kind. |
 | `facet_jobs_succeeded_total` | counter | Background job attempts written as succeeded, per kind. |
 | `facet_messages_processed_total` | counter | Stream messages dispatched to a subscription handler, per consumer group. |
+| `facet_write_inflight` | gauge | Read-write transactions in flight under the write limiter. |
+| `facet_write_mutations_total` | counter | Mutations committed through the write limiter, by request class. |
+| `facet_write_throttle_wait_seconds` | histogram | Seconds a read-write checkout waited on the write limiter, by request class. |
+| `facet_write_throttled_total` | counter | Interactive requests refused with WriteThrottled, by request class. |
 
 ## Voir aussi
 

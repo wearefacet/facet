@@ -18,6 +18,7 @@
 	import NotificationPanelHost from '$lib/components/primitives/surfaces/NotificationPanelHost.svelte';
 	import WelcomeTour from '$lib/components/features/welcome/WelcomeTour.svelte';
 	import AssistantHost from '$lib/components/primitives/surfaces/AssistantHost.svelte';
+	import FloatingAssistant from '$lib/components/features/builder/FloatingAssistant.svelte';
 	import PublishDialog from '$lib/components/features/configure/PublishDialog.svelte';
 	import ConfirmDialog from '$lib/components/primitives/surfaces/ConfirmDialog.svelte';
 	import ToastHost from '$lib/components/primitives/surfaces/ToastHost.svelte';
@@ -36,7 +37,10 @@
 		rebuildDraftNav,
 		rebuildPreviewNav,
 		setLiveFromLoad,
-		loadBuilderEntryNav
+		loadBuilderEntryNav,
+		initNavCollapsed,
+		navRail,
+		setNavCollapsed
 	} from '$lib/navState.svelte';
 	import type { PublishDoctypeOption } from '$lib/components/features/configure/PublishDialog.svelte';
 	import type { PublishDocumentsSelection } from '$lib/datasource/domainCheck.js';
@@ -88,13 +92,19 @@
 	import {
 		initAssistantOpen,
 		getAssistantOpen,
-		toggleAssistantOpen
+		getAssistantDocked,
+		setAssistantOpen,
+		toggleAssistantOpen,
+		toggleAssistantDocked
 	} from '$lib/assistantOpen.svelte';
+	import {
+		readAssistantDockWidth,
+		writeAssistantDockWidth
+	} from '$lib/components/features/chat/assistantWindowState.js';
 	import { initNotifications, bellProps } from '$lib/notifications.svelte';
 
 	let { data, children } = $props();
 
-	let collapsed = $state(false);
 	let activeDomainId = $state('');
 
 	// One open flag drives both assistant surfaces; state + persistence live
@@ -104,7 +114,39 @@
 	// render — that would mismatch the SSR HTML.
 	$effect(() => {
 		initAssistantOpen();
+		// Hydrate the shared rail-collapse flag once, post-mount, so it matches
+		// the SSR HTML on first render and then reflects the stored value. The
+		// flag lives in `navState.svelte.ts` (`navRail.collapsed`) — one boolean
+		// for the live shell and the Configure shell; the hydration must run
+		// before either shell renders its rail toggled state.
+		initNavCollapsed();
 	});
+
+	// The docked builder assistant's column width. The builder surface docks
+	// into the standalone AppShell below (the host steps aside while docked —
+	// the same route-owned arrangement as Configure), so this layout owns the
+	// persistence, the same way the host and the Configure layout do for their
+	// columns. One shared key (`facet.assistant.dock-width`) serves every
+	// docked column; the surfaces never mount at the same time.
+	let dockWidth = $state(readAssistantDockWidth());
+	// svelte-ignore state_referenced_locally — intentional initial seeding.
+	let lastDockWidth = dockWidth;
+	$effect(() => {
+		if (dockWidth !== lastDockWidth) {
+			lastDockWidth = dockWidth;
+			writeAssistantDockWidth(dockWidth);
+		}
+	});
+
+	// Live viewport cap so a width saved on a wide screen never crowds a
+	// narrow one — the same clamp the host and the Configure layout apply.
+	// Reserves room for the rail and a usable main column.
+	const RESERVED_SHELL_WIDTH = 320;
+	const dockColumnWidth = $derived(
+		typeof window === 'undefined'
+			? dockWidth
+			: Math.max(320, Math.min(dockWidth, window.innerWidth - RESERVED_SHELL_WIDTH))
+	);
 
 	// Builder mode is URL-driven: any route under /Builder is in builder mode.
 	// The active draft domain comes from the [draftDomain] route param.
@@ -386,6 +428,14 @@
 		return null;
 	});
 
+	// The docked builder assistant renders in the standalone AppShell's dock
+	// column below (the host steps aside while docked on the builder surface,
+	// the same way it does on Configure). The gate mirrors the workspace one:
+	// the column mounts only while the assistant is open.
+	const builderAssistantDocked = $derived(
+		assistantSurface === 'builder' && getAssistantOpen() && getAssistantDocked()
+	);
+
 	// ── Draft creation handlers (builder mode authoring actions) ───────────
 	//
 	// `createDraft` / `createDraftFromSource` own the API call, the sidebar
@@ -633,7 +683,7 @@
 				label: m.shortcuts_toggle_sidebar(),
 				group: 'general',
 				handler: () => {
-					collapsed = !collapsed;
+					setNavCollapsed(!navRail.collapsed);
 					return true;
 				}
 			},
@@ -740,7 +790,7 @@
 				id: 'app.sidebar',
 				label: m.shortcuts_toggle_sidebar(),
 				run: () => {
-					collapsed = !collapsed;
+					setNavCollapsed(!navRail.collapsed);
 				}
 			},
 			{
@@ -789,6 +839,11 @@
 		the layout load so a freshly granted role is picked up. -->
 		<NoRoleScreen onrefresh={() => invalidateAll()} />
 	{:else if data.authenticated}
+		{@const assistantDockable =
+			!isBuilderRoute &&
+			assistantSurface === 'workspace' &&
+			getAssistantOpen() &&
+			getAssistantDocked()}
 		{#if previewSession}
 			<!-- Preview overlay: render the banner above AppShell so the user
 			knows they're in a throwaway draft and can exit back to the
@@ -801,46 +856,69 @@
 				onexit={() => storeEndPreview()}
 			/>
 		{/if}
-		<AppShell
-			bind:collapsed
-			bind:activeDomainId
-			domains={navDomains}
-			{activeDoctype}
-			account={data.account}
-			{activeRole}
-			{availableRoles}
-			connectivity={data.connectivity}
-			onSwitchRole={async (role) => {
-				await switchActiveRole(role);
-			}}
-			{crumbs}
-			builderMode={isBuilderRoute}
-			{builderMessage}
-			onexitbuilder={handleExitBuilder}
-			{builderDraftName}
-			{builderIsDraft}
-			{builderIsPreview}
-			{builderCheckIssueCount}
-			onselectbuild={selectBuild}
-			onselectpreview={selectPreview}
-			onpublish={handlePublishClick}
-			ondiscard={handleDiscardClick}
-			ontoggleassistant={toggleAssistantOpen}
-			assistantOpen={getAssistantOpen()}
-			assistantAvailable={data.assistantAccess}
-			assistantLabel={data.assistantName}
-			liveDomains={getNavLiveDomains()}
-			onnewdomain={handleNewDomain}
-			oneditdomain={handleEditDomain}
-			{editError}
-			onpin={handlePin}
-			driver={sidebarDriver}
-			{...bellProps()}
-			showSearch
-			onsearch={() => (paletteOpen = true)}
-		>
-			<ErrorBoundary>{@render children?.()}</ErrorBoundary>
-		</AppShell>
+		{#if !assistantDockable}
+			<!-- The docked workspace assistant renders this shell itself (it owns
+			the third column), so the standalone shell is skipped then. -->
+			{#snippet builderAssistantDock()}
+				<!-- The docked builder assistant: a third column between the rail and
+				the main content, mirroring the workspace dock. The host steps aside
+				while docked on the builder surface, so this is the only mount. A
+				preview session keeps the builder surface on the live routes, so the
+				column docks there too. -->
+				<FloatingAssistant
+					{draftDomain}
+					name={data.assistantName}
+					configured={data.assistantConfigured}
+					docked={true}
+					ondocktoggle={toggleAssistantDocked}
+					bind:dockWidth
+					onclose={() => setAssistantOpen(false)}
+				/>
+			{/snippet}
+			<AppShell
+				bind:collapsed={navRail.collapsed}
+				bind:activeDomainId
+				domains={navDomains}
+				{activeDoctype}
+				account={data.account}
+				{activeRole}
+				{availableRoles}
+				connectivity={data.connectivity}
+				ontoggle={setNavCollapsed}
+				onSwitchRole={async (role) => {
+					await switchActiveRole(role);
+				}}
+				{crumbs}
+				builderMode={isBuilderRoute}
+				{builderMessage}
+				onexitbuilder={handleExitBuilder}
+				{builderDraftName}
+				{builderIsDraft}
+				{builderIsPreview}
+				{builderCheckIssueCount}
+				onselectbuild={selectBuild}
+				onselectpreview={selectPreview}
+				onpublish={handlePublishClick}
+				ondiscard={handleDiscardClick}
+				ontoggleassistant={toggleAssistantOpen}
+				assistantOpen={getAssistantOpen()}
+				assistantAvailable={data.assistantAccess}
+				assistantLabel={data.assistantName}
+				liveDomains={getNavLiveDomains()}
+				onnewdomain={handleNewDomain}
+				oneditdomain={handleEditDomain}
+				{editError}
+				onpin={handlePin}
+				driver={sidebarDriver}
+				{...bellProps()}
+				showSearch
+				onsearch={() => (paletteOpen = true)}
+				dock={builderAssistantDocked ? builderAssistantDock : undefined}
+				dockWidth={dockColumnWidth}
+			>
+				<ErrorBoundary>{@render children?.()}</ErrorBoundary>
+			</AppShell>
+		{/if}
 	{:else}
 		<ErrorBoundary>{@render children?.()}</ErrorBoundary>
 	{/if}
@@ -886,14 +964,45 @@
 	AppShell's grid no longer needs the 3rd assistant column. The configured
 	name rides down to both surfaces — workspace and builder show one name.
 	`assistantConfigured` reports whether an API key resolves; false keeps the
-	dock visible but disables conversation creation with an explanation. -->
+	dock visible but disables conversation creation with an explanation.
+	Configure owns its shell, so it passes no AppShell composition: the host
+	cannot mount the docked column there — passing the shell would wrap the
+	Configure page in a second shell and render it twice. While docked on
+	Configure the host steps aside entirely: the Configure layout mounts the
+	same column in its own grid (same store), and the host renders the
+	floating window only while undocked. -->
 	<AssistantHost
 		surface={assistantSurface}
 		{draftDomain}
 		accountId={data.account?.id ?? ''}
 		name={data.assistantName}
 		assistantConfigured={data.assistantConfigured}
-	/>
+		shell={isConfigureRoute
+			? undefined
+			: {
+					crumbs,
+					domains: navDomains,
+					activeDomainId,
+					activeDoctype,
+					collapsed: navRail.collapsed,
+					ontoggle: setNavCollapsed,
+					assistantAvailable: data.assistantAccess,
+					assistantLabel: data.assistantName,
+					driver: sidebarDriver,
+					showSearch: true,
+					onsearch: () => (paletteOpen = true),
+					ontoggleassistant: toggleAssistantOpen,
+					account: data.account,
+					activeRole,
+					availableRoles,
+					connectivity: data.connectivity,
+					onSwitchRole: async (role: string) => {
+						await switchActiveRole(role);
+					}
+				}}
+	>
+		<ErrorBoundary>{@render children?.()}</ErrorBoundary>
+	</AssistantHost>
 
 	<!-- The draft the publish dialog is publishing. The store resets when a
 	publish lands and drops the draft, and the dialog host below stays mounted

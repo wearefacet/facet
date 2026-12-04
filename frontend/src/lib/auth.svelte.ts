@@ -19,7 +19,7 @@
  * enforced by the backend's `csrf_check`.
  */
 
-import { apiFetch, setExpiresAt } from './session.svelte';
+import { apiFetch, setExpiresAt, getExpiresAt } from './session.svelte';
 import * as m from '$lib/paraglide/messages';
 import { setRole } from './role.svelte';
 import { setPermissions, setScopes, setVisibleTags } from './permissions.svelte';
@@ -29,6 +29,7 @@ import { resetNotifications } from './notifications.svelte';
 import { clearRecentDocuments } from './recentDocuments.svelte';
 import { invalidateAll } from '$app/navigation';
 import {
+	clearEnrollContext,
 	decodeLoginError,
 	decodeLoginResponse,
 	isTokenBody,
@@ -72,6 +73,57 @@ function hydrateTokens(body: LoginTokenBody): LoginTokenBody {
 	setExpiresAt(body.expires_at);
 	setRole(body.active_role, body.available_roles);
 	return body;
+}
+
+/** Seconds a landed access token still has before expiry, at `now` (Unix
+ * seconds). A missing expiry (null) answers `Infinity` — the login page
+ * treats that as a live session. */
+function secondsUntil(expiresAt: number | null, now: number): number {
+	return expiresAt === null ? Number.POSITIVE_INFINITY : expiresAt - now;
+}
+
+/** Minimum remaining lifetime of a session the login page keeps. Below it
+ * the session is still valid, so `discardSessionForLogin` ends it and the
+ * credentials form is shown — the same outcome a session that just expired
+ * produces on the login page. An access token with only a few minutes left
+ * would force the user to sign in again moments later. */
+export const STALE_SESSION_THRESHOLD_S = 300;
+
+/** Discards a session found on the login page and enters the credentials
+ * flow: ends the session server-side (`logout()` clears both cookies), drops
+ * any persisted enroll context, and runs `onReset` (the login page's
+ * `resetFlow`, which clears the held-login state — including the
+ * `mfa_interstitial` prompt — and returns to the credentials step). */
+export async function discardSessionForLogin(onReset: () => void): Promise<void> {
+	clearEnrollContext(window.sessionStorage);
+	onReset();
+	await logout();
+}
+
+/** Decides whether a `/Login` visit must show the login form instead of
+ * handing the user back to the application.
+ *
+ * A login page must never honour a live session: the `/OAuth/authorize`
+ * bounce sends an unauthenticated visitor here with `redirectTo`, and a
+ * browser that still holds a session cookie would otherwise skip sign-in —
+ * no credential check, no MFA — and return straight to the consent screen.
+ *
+ * The session is `active` when the tracked access-token expiry is more than
+ * `STALE_SESSION_THRESHOLD_S` seconds away, or when no expiry is tracked yet
+ * (a fresh page load starts with `null` although the cookie session is
+ * live). In every other case the caller discards the session with
+ * `discardSessionForLogin`. */
+export function loginSessionState(
+	expiresAt: number | null,
+	now: number,
+	staleThresholdS: number = STALE_SESSION_THRESHOLD_S
+): 'active' | 'stale' {
+	return secondsUntil(expiresAt, now) > staleThresholdS ? 'active' : 'stale';
+}
+
+/** True when the `/Login` page must end the session it was loaded with. */
+export function mustDiscardSessionAtLogin(now: number = Math.floor(Date.now() / 1000)): boolean {
+	return loginSessionState(getExpiresAt(), now) === 'stale';
 }
 /** Re-exported for the login page's `instanceof` check — the class lives in
  * the pure `loginFlow` module so the error decoding stays Vitest-testable. */

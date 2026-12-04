@@ -12,7 +12,7 @@ require "../support/webhook_helper"
 
 # Builds a source-mutation message in the wire shape the `Event::Manager`
 # hands the handler (mirrors the `spec/hooks/handler_spec.cr` helper).
-def webhook_source_message(domain, doc_type, event_name, source_id, *, reentrant = false, mutation_id = nil, actioner_id = nil, cause : JSON::Any? = nil) : Facet::Event::Message
+def webhook_source_message(domain, doc_type, event_name, source_id, *, reentrant = false, mutation_id = nil, actioner_id = nil, cause : JSON::Any? = nil, lsn = nil) : Facet::Event::Message
   headers = {
     "domain"   => JSON::Any.new(domain),
     "doc_type" => JSON::Any.new(doc_type),
@@ -22,6 +22,7 @@ def webhook_source_message(domain, doc_type, event_name, source_id, *, reentrant
   headers["mutation_id"] = JSON::Any.new(mutation_id) if mutation_id
   headers["actioner_id"] = JSON::Any.new(actioner_id) if actioner_id
   headers["cause"] = cause if cause
+  headers["lsn"] = JSON::Any.new(lsn) if lsn
   Facet::Event::Message.new(
     content: JSON::Any.new({"id" => JSON::Any.new(source_id), "total" => JSON::Any.new(100_i64)}),
     headers: headers,
@@ -652,6 +653,37 @@ module Facet
         payloads = delivery_payloads(db)
         payloads.size.should eq(1)
         payloads.first["emitted_at"].as_s.should eq("2026-01-02T03:04:05Z")
+      end
+    end
+
+    it "carries the source commit LSN from the event header onto the payload" do
+      with_db do |db|
+        seed_webhook_source(db)
+        role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
+        account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+        create_bound_webhook(db, "wh-1", "sales.Invoice", account_id, role_id)
+
+        handler = build_webhook_handler
+        handler.call(webhook_source_message("sales", "Invoice", "updated", "inv-1",
+          mutation_id: "mut-9", actioner_id: "act-9", lsn: "16/B374D848"))
+
+        payloads = delivery_payloads(db)
+        payloads.size.should eq(1)
+        payloads.first["lsn"].as_s.should eq("16/B374D848")
+      end
+    end
+
+    it "omits the lsn field when the event carries no commit position" do
+      with_db do |db|
+        seed_webhook_source(db)
+        role_id = seed_role(db, "inv_reader", [{"action" => "read", "on" => "sales.Invoice"}])
+        account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+        create_bound_webhook(db, "wh-1", "sales.Invoice", account_id, role_id)
+
+        handler = build_webhook_handler
+        handler.call(webhook_source_message("sales", "Invoice", "updated", "inv-1"))
+
+        delivery_payloads(db).first["lsn"]?.should be_nil
       end
     end
   end

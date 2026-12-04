@@ -672,11 +672,12 @@ module Facet
         end
 
         # Authoring-time grant validation for `app.App` documents — the
-        # merged state must parse grant-by-grant and name concrete targets
-        # only (see `App::GrantsAuthoring`). The merge keeps untouched
-        # grants, so every app update re-validates the full array.
+        # merged state must parse grant-by-grant, name concrete targets only,
+        # and declare a valid action vocabulary (see `App::GrantsAuthoring`).
+        # The merge keeps untouched grants, so every app update re-validates
+        # the full array.
         if {domain, doc_type} == {"app", "App"}
-          app_grant_errors = App::GrantsAuthoring.validate(merged["grants"]?)
+          app_grant_errors = App::GrantsAuthoring.validate(db, merged["grants"]?)
           return rbac_failure(span, "Grant validation failed", app_grant_errors) unless app_grant_errors.empty?
         end
 

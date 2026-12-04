@@ -502,12 +502,22 @@
 	}
 
 	/* In the collapsed rail the disclosure opens as a floating panel: the rail
-	   is too narrow for the list, and the panel would otherwise clip. */
-	:global(.rail-collapsed .domain-dropdown) {
-		left: calc(100% + 6px);
+	   is too narrow for the list. `position: fixed` takes the panel out of the
+	   rail's `overflow: hidden` clipping (`.side`), which would otherwise cut
+	   it at the 60px rail edge — reading as if the docked assistant painted
+	   over it. The collapsed rail always sits at the viewport's left edge, so
+	   the panel opens just right of it; `top: auto` keeps the panel at its
+	   static position — right under the summary row. */
+	/* Specificity note: the base `.domain-dropdown` rule below compiles to
+	   `.domain-dropdown.svelte-<hash>` — (0,2,0), a tie with a plain
+	   `.rail-collapsed .domain-dropdown` override that also loses on source
+	   order. The extra `.domain-switch` ancestor keeps this override ahead. */
+	:global(.rail-collapsed .domain-switch .domain-dropdown) {
+		position: fixed;
+		left: calc(60px + 6px);
 		right: auto;
 		width: 220px;
-		top: 0;
+		top: auto;
 	}
 
 	/* ── Domain ───────────────────────────────────────────── */

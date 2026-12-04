@@ -163,13 +163,16 @@ module Facet
         # an HTTP-created account lands in. The first full login flips it
         # to `active`.
 
+        # No `doc_id` override: the pipeline derives the id from the
+        # lowercased email (`Document::Create.resolve_doc_id`), the same
+        # rule REST/UI create applies. The id then matches the documented
+        # `/iam/Account/<email>` lookup.
         result = Document::Create.call(
           db,
           "iam",
           "Account",
           content,
           RBAC::AuthContext.system,
-          doc_id: Util::ScriptHelpers.ulid,
         )
         case result
         in Document::Create::Result

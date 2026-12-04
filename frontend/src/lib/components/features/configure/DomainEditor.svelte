@@ -11,6 +11,7 @@
 	import DomainEditorHeader from './DomainEditorHeader.svelte';
 	import DomainOverviewTab from './DomainOverviewTab.svelte';
 	import DomainDoctypesTab from './DomainDoctypesTab.svelte';
+	import DomainHooksTab from './DomainHooksTab.svelte';
 	import DomainGrantsTab from './DomainGrantsTab.svelte';
 	import DomainContextSetCard from './DomainContextSetCard.svelte';
 	import {
@@ -21,6 +22,7 @@
 		type DomainDoc,
 		type DomainEditorContent
 	} from './domainSecurity.js';
+	import { composeHooks, hookRowsFromList, newHookRow, type HookRow } from './domainHooks.js';
 	import type { DomainGrantContent } from './domainGrants.js';
 	import { grantDomainId } from './domainGrants.js';
 	import { fetchDomainCheck, type DomainCheckResult } from '$lib/datasource/domainCheck.js';
@@ -37,10 +39,11 @@
 	import * as m from '$lib/paraglide/messages';
 
 	/** Tab vocabulary (URL-driven): overview — identity; doctypes — list +
-	 *  schematic; editors — the core.DomainEditor grant list; grants — issued
-	 *  + held core.DomainGrant documents + context-set RBAC; check —
-	 *  draft-only diagnostics, hidden on published configs. */
-	type Tab = 'overview' | 'doctypes' | 'editors' | 'grants' | 'check';
+	 *  schematic; hooks — the domain's Lua automation; editors — the
+	 *  core.DomainEditor grant list; grants — issued + held core.DomainGrant
+	 *  documents + context-set RBAC; check — draft-only diagnostics, hidden
+	 *  on published configs. */
+	type Tab = 'overview' | 'doctypes' | 'hooks' | 'editors' | 'grants' | 'check';
 
 	let {
 		registry,
@@ -99,6 +102,10 @@
 	// reorder/rename without focus loss). Rebuilt to a map on save.
 	let contextSetRows = $state<ContextSetRow[]>([]);
 
+	// Working copy of the `hooks` array (flat rows — see `./domainHooks.ts`).
+	// Folded back to the wire shape on save, next to the context sets.
+	let hookRows = $state<HookRow[]>([]);
+
 	// Working copy of the optional `color` field. `ColorInput`'s `value` prop
 	// is `$bindable('#5B8DEF')` (a fallback), and Svelte 5 rejects
 	// `bind:value={undefined}` when the prop has a fallback. Since `color` is
@@ -121,6 +128,8 @@
 			colorValue = domainDoc.color ?? '';
 			// Build the working-copy array of context sets from the map.
 			contextSetRows = contextSetRowsFromMap(domainDoc.context_sets);
+			// Build the working-copy rows of the domain's hooks.
+			hookRows = hookRowsFromList(domainDoc.hooks);
 		} catch (err) {
 			domainDoc = undefined;
 			loadError = errorMessage(err);
@@ -170,6 +179,7 @@
 	const doctypeCount = $derived(domainDoctypes.length);
 	const grantCount = $derived(issuedGrants.length + heldGrants.length);
 	const contextSetCount = $derived(contextSetRows.length);
+	const hookCount = $derived(hookRows.length);
 
 	// ── Context set editor helpers ────────────────────────────────────────
 	// On save, `composeContextSets` rebuilds the map shape the backend expects
@@ -191,6 +201,23 @@
 		row.where = row.where.filter((_, i) => i !== index);
 	}
 
+	// ── Hook editor helpers ───────────────────────────────────────────────
+	// On save, `composeHooks` rebuilds the wire shape the backend expects and
+	// it is assigned to the domain document (arrays replace wholesale).
+
+	function addHook(): HookRow {
+		const row = newHookRow(hookRows);
+		hookRows = [...hookRows, row];
+		// Read the row back through the reactive proxy — the tab tracks its
+		// selection by object reference, and the raw object the compose built
+		// is not the identity the rail renders (state_proxy_equality_mismatch).
+		return hookRows[hookRows.length - 1]!;
+	}
+
+	function removeHook(index: number) {
+		hookRows = hookRows.filter((_, i) => i !== index);
+	}
+
 	// ── Save ─────────────────────────────────────────────────────────────────
 	// PATCH /Api/core/Domain/:id — the backend deep-merges the patch, so only
 	// the keys the editor surfaces are sent; `documentShowCache` is dropped
@@ -206,6 +233,7 @@
 		// built from the same source as the editor display.
 		domainDoc.color = colorValue || undefined;
 		domainDoc.context_sets = composeContextSets(contextSetRows);
+		domainDoc.hooks = composeHooks(hookRows);
 
 		flash.saving();
 		try {
@@ -213,7 +241,8 @@
 			const patch: Record<string, unknown> = {
 				name: domainDoc.name,
 				description: domainDoc.description,
-				context_sets: domainDoc.context_sets ?? {}
+				context_sets: domainDoc.context_sets ?? {},
+				hooks: domainDoc.hooks
 			};
 			// `color` is optional — omit it when cleared so deep-merge does not
 			// override the stored value with `undefined`.
@@ -459,6 +488,7 @@
 			tab={activeTab}
 			{crumb}
 			{doctypeCount}
+			{hookCount}
 			{editorCount}
 			{grantCount}
 			{contextSetCount}
@@ -514,6 +544,10 @@
 						bind:selectedDoctype
 						{ondoctypeclick}
 					/>
+				</div>
+			{:else if activeTab === 'hooks'}
+				<div class="pane on">
+					<DomainHooksTab rows={hookRows} onadd={addHook} onremove={removeHook} />
 				</div>
 			{:else if activeTab === 'editors'}
 				<div class="pane on">

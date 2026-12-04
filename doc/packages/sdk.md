@@ -14,7 +14,7 @@ All paths are relative to `packages/sdk/`:
 | ---- | ---- |
 | `src/index.ts` | Public exports only |
 | `src/http.ts` | `requestJson` / `requestBytes`: base URL join, bearer header, JSON and multipart bodies, typed error mapping, 401 refresh-and-retry, byte downloads |
-| `src/errors.ts` | `ApiError` + typed subclasses (`AuthError`, `NotFoundError`, `DeletedError`, `NetworkError`) and `UsageError` for local refusals |
+| `src/errors.ts` | `ApiError` + typed subclasses (`AuthError`, `NotFoundError`, `DeletedError`, `NetworkError`, `WriteThrottledError`) and `UsageError` for local refusals |
 | `src/query.ts` | `ListParams` + `serializeListParams`: the `ListRequest` grammar as a query string, clamped and validated locally |
 | `src/client.ts` | `createFacetClient`, the domain → doctype → document handle tree, multipart file fields, the `artifacts` and `realtime` factories |
 | `src/cache.ts` | ETag store interface + the in-memory default |
@@ -24,6 +24,7 @@ All paths are relative to `packages/sdk/`:
 | `src/realtime.ts` | `facet.realtime()`: one lazy socket to `/Ws`, subscriptions, reconnect, close-code mapping |
 | `src/artifacts.ts` | `facet.artifacts`: upload, metadata, grants, revoke, download gateway |
 | `src/multipart.ts` | File-part naming shared by uploads and file fields |
+| `src/lsn.ts` | Read-replica consistency: parse/format a WAL position, `LsnTracker` (one per client) keeps the highest seen and sends `X-Facet-Min-LSN` |
 
 User-facing documentation lives in [`packages/sdk/README.md`](../../packages/sdk/README.md) — it ships in the npm tarball. This doc covers the module layout and the contracts behind it.
 
@@ -40,7 +41,8 @@ auth/oauth.ts ──> auth/storage.ts (tokens + sign-in flow state)
 ```
 
 - The handles mirror the frontend datasource (`frontend/src/lib/datasource/interface.ts`) one-for-one: same method names, same `ListParams`, same `{data, meta}` envelopes. The realtime handle mirrors `frontend/src/lib/websocket.svelte.ts`. The artifact helpers mirror `frontend/src/lib/artifacts.ts`. The shape match is deliberate — no shared code, no Svelte dependency.
-- `http.ts` maps non-2xx bodies (`{error, details[]}`) into typed errors. A `404` maps to `NotFoundError`. A `410` maps to `DeletedError` with `display_name`/`deleted_at` from the body. Other statuses map to `ApiError`. A fetch throw maps to `NetworkError`.
+- `http.ts` maps non-2xx bodies (`{error, details[]}`) into typed errors. A `404` maps to `NotFoundError`. A `410` maps to `DeletedError` with `display_name`/`deleted_at` from the body. A `429` maps to `WriteThrottledError` carrying the server's `retry_after` seconds. Other statuses map to `ApiError`. A fetch throw maps to `NetworkError`.
+- Write-throttle retry: a `429` from the write limiter wrote nothing, so an idempotent call (`GET`, `DELETE`) waits the `Retry-After` hint (falling back to the body's `retry_after`) and rides again, up to `writeRetries` (default `2`). A mutating call is never retried automatically — its `429` surfaces as `WriteThrottledError`, and the caller may re-issue it once the wait elapses. `RequestOptions.sleepImpl` lets tests avoid the wait.
 - `query.ts` refuses locally with `UsageError`: unknown `__op` suffixes, `page`/`items` with `aggregate: 'count'`, paging outside the backend bounds. The backend stays the validator of record for which operator serves which field family.
 - `cache.ts` is off by default. A GET with a stored validator sends `If-None-Match`; any `304` serves the stored envelope (the backend emits strong validators only). Mutating verbs never read or write the store.
 - `auth/oauth.ts` resolves the client id through the public `client-info` route. It builds the authorize URL with PKCE S256 and exchanges the callback code. The refresh runs single-flight: concurrent 401s join one call. A `429 slow_down` answer waits the 10-second floor and retries once. The consent screen elects the role — no `role` parameter exists on this surface.
@@ -55,6 +57,8 @@ auth/oauth.ts ──> auth/storage.ts (tokens + sign-in flow state)
 | History, rollback, restore, backrefs | `GET …/:id/history`, `POST …/:id/rollback`, `POST …/:id/restore`, `GET …/:id/backrefs` |
 | ETag validators | strong `ETag` on single-document and collection GETs; `If-None-Match` → `304` |
 | Tombstones | `410` with `display_name` + `deleted_at` in the body |
+| Write throttle | `429` with a `Retry-After` header and `{error: "write_throttled", retry_after: n}` — see [`../backend/write-limiter.md`](../backend/write-limiter.md) |
+| Read replica | write responses carry `X-Facet-LSN`; the client's `LsnTracker` echoes the highest seen as `X-Facet-Min-LSN` on every request, and observes `headers.lsn` on realtime frames — see [`../backend/read-replica.md`](../backend/read-replica.md) |
 | OAuth | `GET /OAuth/client-info?slug=…` (public), `GET /OAuth/authorize`, `POST /OAuth/token` (both grants) |
 | Realtime | `GET /Ws` upgrade; `subscribe`/`unsubscribe` frames; close codes `4401`/`4403`; in-band `{error, path}` frames |
 | Artifacts | `POST /Api/core/artifacts` (multipart), `GET …/:id`, `POST …/:id/grant`, `POST …/:id/publish`, `DELETE /Api/core/artifacts/grants/:gid`, `GET …/:id/download` (`302` to the signed serve URL) |

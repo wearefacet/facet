@@ -21,10 +21,17 @@ import { apiFetch } from '$lib/session.svelte';
 import { apiErrorMessage } from '$lib/http.js';
 import * as m from '$lib/paraglide/messages';
 
-/** One outbound HTTP attempt — a `webhook_calls` row. */
-export interface WebhookCallRecord {
+/** The system metadata of one call row — the `meta` half of a `{ data, meta }` row. */
+export interface CallMeta {
 	id: string;
+	/** The parent webhook — the call-log analog of a document's `parent_id`. */
 	webhook_id: string;
+	created_at: string;
+	updated_at: string;
+}
+
+/** The attempt fields of one outbound HTTP attempt — the `data` half of a `{ data, meta }` row. */
+export interface WebhookCallRecord {
 	/** Null for a test probe — a probe has no parent job to replay. */
 	job_id: string | null;
 	event: string;
@@ -37,15 +44,19 @@ export interface WebhookCallRecord {
 	/** Receiver response snippet (capped at 4 KB server-side); null on transport errors. */
 	response_body: string | null;
 	duration_ms: number | null;
-	created_at: string;
-	updated_at: string;
+}
+
+/** One call-log row — the document-list `{ data, meta }` shape. */
+export interface CallRow {
+	data: WebhookCallRecord;
+	meta: CallMeta;
 }
 
 export const CALL_STATUSES = ['pending', 'succeeded', 'failed'] as const;
 export type CallStatus = (typeof CALL_STATUSES)[number];
 
 export interface CallsPage {
-	data: WebhookCallRecord[];
+	data: CallRow[];
 	meta: { count: number; more: boolean };
 }
 
@@ -108,14 +119,14 @@ export async function findCall(
 	webhookId: string,
 	callId: string,
 	fetchFn?: FetchFn
-): Promise<WebhookCallRecord> {
+): Promise<CallRow> {
 	const res = await apiFetch(
 		`/Api/core/Webhook/${encodeURIComponent(webhookId)}/calls/${encodeURIComponent(callId)}`,
 		{},
 		{ fetch: fetchFn }
 	);
 	if (!res.ok) throw await apiErrorMessage(res, m.errors_webhooks_calls_load());
-	return (await res.json()) as WebhookCallRecord;
+	return (await res.json()) as CallRow;
 }
 
 export async function replayCall(

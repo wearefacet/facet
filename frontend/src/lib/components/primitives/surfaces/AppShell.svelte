@@ -96,6 +96,10 @@
 		onpin = (_qualified: string) => {},
 		/** Driver forwarded to `NavPanel` for lazy per-doctype count fetches. */
 		driver = undefined,
+		/** Width (px) of the docked assistant column. Ignored unless `dock` is
+		 * provided. */
+		dockWidth = 420,
+		dock = undefined,
 		children
 	}: {
 		collapsed?: boolean;
@@ -139,6 +143,11 @@
 		onpin?: (qualified: string) => void;
 		/** Driver forwarded to `NavPanel` for lazy per-doctype count fetches. */
 		driver?: DataDriver;
+		/** Optional docked-assistant column rendered between the rail and the
+		 * main content. When absent, the shell has no third column. */
+		dock?: import('svelte').Snippet;
+		/** Width (px) of the docked assistant column. */
+		dockWidth?: number;
 		children?: import('svelte').Snippet;
 	} & IdentityProps = $props();
 
@@ -173,7 +182,12 @@
 	});
 </script>
 
-<div class="app" class:rail-collapsed={collapsed}>
+<div
+	class="app"
+	class:rail-collapsed={collapsed}
+	class:docked={!!dock}
+	style:--dock-width={dock ? `${dockWidth}px` : undefined}
+>
 	{#if sidebar}
 		{@render sidebar?.()}
 	{:else if builderMode}
@@ -253,6 +267,12 @@
 	<main class="main">
 		{@render children?.()}
 	</main>
+
+	{#if dock}
+		<aside class="dock" aria-label={assistantLabel ?? m.assistant_title()}>
+			{@render dock()}
+		</aside>
+	{/if}
 </div>
 
 <style>
@@ -268,6 +288,39 @@
 
 	.app.rail-collapsed {
 		grid-template-columns: 60px minmax(0, 1fr);
+	}
+
+	/* Docked assistant: a third column between the rail and the main content —
+	   the rail stays leftmost, then the dock, then the workspace. Both rows
+	   (top bar and main) share the rail's left column and the dock's column, so
+	   the top bar keeps spanning the workspace only. */
+	.app.docked {
+		grid-template-columns: 252px var(--dock-width, 420px) minmax(0, 1fr);
+		grid-template-areas: 'side dock top' 'side dock main';
+		/* Dock-width drags push a new --dock-width every frame; the base
+		   grid-column transition would make the column chase the pointer. */
+		transition: none;
+	}
+
+	.app.docked.rail-collapsed {
+		grid-template-columns: 60px var(--dock-width, 420px) minmax(0, 1fr);
+	}
+
+	/* The rail column sits above the docked assistant column, so the collapsed
+	   rail's floating menu (and any overflow it shows) always paints over the
+	   assistant, never under it. */
+	.app.docked :global(.side) {
+		position: relative;
+		z-index: 1;
+	}
+
+	.dock {
+		grid-area: dock;
+		min-width: 0;
+		min-height: 0;
+		overflow: hidden;
+		position: relative;
+		z-index: 0;
 	}
 
 	.main {

@@ -355,6 +355,9 @@ every outcome to a `Result`.
 | `X-Facet-Webhook-Id`   | payload `webhook_id`               |
 | `X-Facet-Mutation-Id`  | payload `mutation_id` (if present) |
 | `X-Facet-Origin`       | `webhooks:{webhook_id}`            |
+| `X-Facet-LSN`          | the source commit WAL position, when the event carried one (see below) |
+
+`X-Facet-LSN` carries the source mutation's commit WAL position, copied from the event header (`lsn`) at enqueue time. It is header-only — it is not a `signed_body` field, so the signature and wire body are unchanged. A receiver that reads back the source document (the body's `content` is only the `{id}` frame, so the receiver fetches the record) should echo this value as `X-Facet-Min-LSN` on that read: the read then waits for, or bypasses, a lagging read replica and never sees stale data. See [`read-replica.md`](read-replica.md).
 
 Outcome mapping: HTTP 2xx → `Succeeded`; any other status and every
 transport error → `Failed` (with `http_status` or `error`). `execute`
@@ -408,6 +411,16 @@ catch-all. Authorization follows the platform convention
 | `GET /Api/core/Webhook/:id/calls/:call_id`                  | `read` (404 when denied) | One row; 404 when absent or owned by another webhook.                                                                    |
 | `POST /Api/core/Webhook/:id/calls/:call_id/replay`          | `update` (404 when denied) | Resolves the call's `job_id`, re-runs `AuthCheck` against the current binding and the **original** source document. Pass → 202 with the fresh `job_id`; fail → 422 with the skip reason. |
 | `POST /Api/core/Webhook/:id/test`                           | `update` (403 when denied) | Runs the test action (below).                                                                                           |
+
+The list and show routes answer the platform `{ data, meta }` envelope, and
+each call row is itself a `{ data, meta }` pair — the same shape as a
+document list row. `data` carries the attempt fields (`job_id`, `event`,
+`source_doc_id`, `mutation_id`, `attempt`, `status`, `http_status`, `error`,
+`response_body`, `duration_ms`); `meta` carries the row's system metadata
+(`id`, `webhook_id`, `created_at`, `updated_at`). `webhook_id` is the parent
+scope, the call-log analog of a document's `parent_id`. The list puts the
+rows in `data` and `count` / `more` in `meta`; the show route returns one
+`{ data, meta }` row as the whole body.
 
 Replay reuses the handler's exact gate — never a duplicate. The stored
 envelope feeds the gate, so the child-visibility step applies at replay

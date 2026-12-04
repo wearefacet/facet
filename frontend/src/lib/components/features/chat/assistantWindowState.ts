@@ -6,10 +6,12 @@
  *
  * Per the brief: the assistant is a floating, collapsible window; its
  * open/close state persists in local session storage. The expanded window
- * keeps its position session-local — it resets to its default inset each
- * session to avoid drift bugs (off-screen after a monitor change, etc.).
- * The collapsed bar persists its position and width instead, so the bar
- * reopens where the user left it.
+ * position persists in localStorage under `facet.assistant.win-x` /
+ * `facet.assistant.win-y`, so it survives an undock remount and a reload;
+ * the component clamps a restored position into the live viewport, so a
+ * value saved on a larger monitor can never strand the window off-screen.
+ * The collapsed bar persists its position and width (session storage), so
+ * the bar reopens where the user left it.
  *
  * One window design serves every mount (builder and workspace), so the
  * keys are shared: the surfaces never mount at the same time.
@@ -22,12 +24,18 @@
 const STORAGE_KEY_OPEN = 'facet.assistant.open';
 const STORAGE_KEY_COLLAPSED = 'facet.assistant.collapsed';
 const STORAGE_KEY_MAXIMIZED = 'facet.assistant.maximized';
+const STORAGE_KEY_DOCKED = 'facet.assistant.docked';
+const STORAGE_KEY_DOCK_WIDTH = 'facet.assistant.dock-width';
 const STORAGE_KEY_RAIL_WIDTH = 'facet.assistant.rail-width';
 const STORAGE_KEY_WIDTH = 'facet.assistant.width';
 const STORAGE_KEY_HEIGHT = 'facet.assistant.height';
 const STORAGE_KEY_BAR_X = 'facet.assistant.bar-x';
 const STORAGE_KEY_BAR_Y = 'facet.assistant.bar-y';
 const STORAGE_KEY_BAR_WIDTH = 'facet.assistant.bar-width';
+const STORAGE_KEY_WIN_X = 'facet.assistant.win-x';
+const STORAGE_KEY_WIN_Y = 'facet.assistant.win-y';
+const STORAGE_KEY_CONV_COLLAPSED = 'facet.assistant.conversations-collapsed';
+const STORAGE_KEY_NAV_COLLAPSED = 'facet.nav.collapsed';
 
 /**
  * Reads a boolean from sessionStorage. SSR-safe (no `window` on the
@@ -139,6 +147,33 @@ function removeKey(key: string): void {
 }
 
 /**
+ * Reads a number from localStorage. SSR-safe and access-safe; returns `null`
+ * when the key is absent or the stored value is not a finite number — the
+ * caller then keeps its computed default.
+ */
+function readLocalNumberOrNull(key: string): number | null {
+	if (typeof window === 'undefined') return null;
+	try {
+		const v = window.localStorage.getItem(key);
+		if (v === null) return null;
+		const n = Number(v);
+		return Number.isFinite(n) ? n : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Writes a number to localStorage. Access-safe; failures are dropped. */
+function writeLocalNumber(key: string, value: number): void {
+	if (typeof window === 'undefined') return;
+	try {
+		window.localStorage.setItem(key, String(value));
+	} catch {
+		/* swallow */
+	}
+}
+
+/**
  * Composer draft key prefix. The full key is
  * `facet.assistant.draft.<conversationId>`; the no-conversation draft (typed
  * before the first send creates one) uses the `new` sentinel. A draft is
@@ -188,6 +223,33 @@ export function writeAssistantCollapsed(value: boolean): void {
 	writeBool(STORAGE_KEY_COLLAPSED, value);
 }
 
+/**
+ * Whether the conversation rail inside the chat panel is hidden. Persisted so
+ * the user's chosen layout survives a reload.
+ */
+export function readAssistantConvCollapsed(): boolean {
+	return readBool(STORAGE_KEY_CONV_COLLAPSED, false);
+}
+
+export function writeAssistantConvCollapsed(value: boolean): void {
+	writeBool(STORAGE_KEY_CONV_COLLAPSED, value);
+}
+
+/**
+ * Whether the left navigation rail is collapsed. Persisted so the rail keeps
+ * the user's chosen width state across reloads. Read/written through the
+ * `navRail` store in `navState.svelte.ts` — one shared boolean for the live
+ * shell and the Configure shell; `AppShell`'s phone auto-collapse still
+ * overrides on a narrow viewport.
+ */
+export function readNavCollapsed(): boolean {
+	return readBool(STORAGE_KEY_NAV_COLLAPSED, false);
+}
+
+export function writeNavCollapsed(value: boolean): void {
+	writeBool(STORAGE_KEY_NAV_COLLAPSED, value);
+}
+
 export function readAssistantMaximized(): boolean {
 	return readBool(STORAGE_KEY_MAXIMIZED, false);
 }
@@ -208,6 +270,20 @@ export function readAssistantRailWidth(): number {
 
 export function writeAssistantRailWidth(value: number): void {
 	writeNumber(STORAGE_KEY_RAIL_WIDTH, value);
+}
+
+/** Docked-column width range (px). MIN keeps the chat column readable next
+ * to the conversation rail; the component clamps against the live viewport so
+ * a width saved on a wide screen never crowds a narrow one. */
+export const DOCK_WIDTH_MIN = 360;
+export const DOCK_WIDTH_DEFAULT = 420;
+
+export function readAssistantDockWidth(): number {
+	return readNumber(STORAGE_KEY_DOCK_WIDTH, DOCK_WIDTH_DEFAULT, DOCK_WIDTH_MIN, Infinity);
+}
+
+export function writeAssistantDockWidth(value: number): void {
+	writeNumber(STORAGE_KEY_DOCK_WIDTH, value);
 }
 
 /** Floating-window size range (px). MIN keeps the layout usable; MAX caps the
@@ -261,6 +337,26 @@ export function writeAssistantBarY(value: number): void {
 	writeNumber(STORAGE_KEY_BAR_Y, value);
 }
 
+/** Expanded-window position (px). Persists in localStorage, so the window
+ * reopens where the user left it — after an undock remount and after a
+ * reload. The component clamps a restored position into the live viewport
+ * before use. */
+export function readAssistantWinX(): number | null {
+	return readLocalNumberOrNull(STORAGE_KEY_WIN_X);
+}
+
+export function writeAssistantWinX(value: number): void {
+	writeLocalNumber(STORAGE_KEY_WIN_X, value);
+}
+
+export function readAssistantWinY(): number | null {
+	return readLocalNumberOrNull(STORAGE_KEY_WIN_Y);
+}
+
+export function writeAssistantWinY(value: number): void {
+	writeLocalNumber(STORAGE_KEY_WIN_Y, value);
+}
+
 /** Reads the persisted collapsed-bar width. `null` = unset — the bar then
  * inherits the floating window's width. A stored width clamps up to
  * `BAR_WIDTH_MIN`, so a corrupt value never shrinks the bar unreadable. */
@@ -283,12 +379,16 @@ export function clearAssistantStorage(): void {
 		STORAGE_KEY_OPEN,
 		STORAGE_KEY_COLLAPSED,
 		STORAGE_KEY_MAXIMIZED,
+		STORAGE_KEY_DOCKED,
+		STORAGE_KEY_DOCK_WIDTH,
 		STORAGE_KEY_RAIL_WIDTH,
 		STORAGE_KEY_WIDTH,
 		STORAGE_KEY_HEIGHT,
 		STORAGE_KEY_BAR_X,
 		STORAGE_KEY_BAR_Y,
-		STORAGE_KEY_BAR_WIDTH
+		STORAGE_KEY_BAR_WIDTH,
+		STORAGE_KEY_CONV_COLLAPSED,
+		STORAGE_KEY_NAV_COLLAPSED
 	]) {
 		removeKey(key);
 	}
@@ -299,6 +399,14 @@ export function clearAssistantStorage(): void {
 			if (key?.startsWith(DRAFT_KEY_PREFIX)) drafts.push(key);
 		}
 		for (const key of drafts) window.sessionStorage.removeItem(key);
+	} catch {
+		/* storage disabled — nothing to clear */
+	}
+	// The expanded-window position lives in localStorage (it outlives the
+	// session) — sweep it separately.
+	try {
+		window.localStorage.removeItem(STORAGE_KEY_WIN_X);
+		window.localStorage.removeItem(STORAGE_KEY_WIN_Y);
 	} catch {
 		/* storage disabled — nothing to clear */
 	}

@@ -225,49 +225,77 @@
 	// Mirrors the assistant input: Enter sends from the composer or the
 	// edit box, Shift+Enter inserts a newline (the editor keeps its
 	// hard-break binding; Alt+Enter stays native too). Ctrl/Cmd+Enter also
-	// sends — the earlier chord, kept for muscle memory. Listens in the
-	// capture phase on the wrapper so the Milkdown editor never sees the
-	// submit key — a keymap reacting after the send cleared the draft
-	// would re-fill the composer with stale text. Enter that confirms an
-	// IME composition never sends. While the @ reference picker popup is
+	// sends — the earlier chord, kept for muscle memory. Enter that confirms
+	// an IME composition never sends. While the @ reference picker popup is
 	// open, Enter belongs to it: the guard skips interception so the
 	// editor's keymap confirms the candidate instead (Escape closes the
 	// picker; the next Enter sends).
+	//
+	// Listens on `document` in the capture phase — above the editor's
+	// keymap, so a keymap reacting after the send cleared the draft never
+	// re-fills the composer with stale text. The scope check replaces the
+	// old wrapper-only listener: the editor root moves to the body root
+	// while its fullscreen overlay is open (`portalOverlay` in `Markdown`),
+	// so the wrapper is no longer on the event path then. Holding the
+	// editor root by reference keeps the scoping exact — this wrapper's
+	// shortcut never fires for another wrapper's editor (every comment
+	// row's edit box carries its own instance).
 	const submitShortcut: Action<HTMLElement, () => void> = (node, onsubmit) => {
 		let handler = onsubmit;
+		// The editor root is held by reference and resolved before the first
+		// expand can move it to the body root — after the move it is no
+		// longer reachable from the wrapper, so the keydown fallback below
+		// cannot find it. Actions can run before the child branch settles,
+		// so the eager resolve retries across a microtask and a frame. The
+		// same node stays tracked through the portal round trip. `.code-wrap`
+		// covers a CodeEditor root; only Markdown mounts here today.
+		let editorRoot: HTMLElement | null = null;
+		const resolveEditorRoot = (): void => {
+			if (editorRoot?.isConnected) return;
+			editorRoot = node.querySelector<HTMLElement>('.markdown, .code-wrap');
+		};
+		queueMicrotask(resolveEditorRoot);
+		const raf = requestAnimationFrame(resolveEditorRoot);
 		const onKeydown = (e: KeyboardEvent) => {
 			if (e.key !== 'Enter' || e.isComposing) return;
 			if (e.shiftKey || e.altKey) return;
-			// The picker popup lives in this wrapper's DOM while open — its
+			const target = e.target;
+			if (!(target instanceof Node)) return;
+			resolveEditorRoot();
+			if (!node.contains(target) && !editorRoot?.contains(target)) return;
+			// The picker popup lives in the editor root while open — its
 			// keymap (`pickerKeyDown` in Milkdown) owns Enter. Class owned by
 			// Milkdown.svelte.
-			if (node.querySelector('.md-ref-picker')) return;
+			if (node.querySelector('.md-ref-picker') || editorRoot?.querySelector('.md-ref-picker'))
+				return;
 			e.preventDefault();
 			e.stopPropagation();
 			handler();
 		};
-		node.addEventListener('keydown', onKeydown, true);
+		document.addEventListener('keydown', onKeydown, true);
 		return {
 			update(next: () => void) {
 				handler = next;
 			},
 			destroy() {
-				node.removeEventListener('keydown', onKeydown, true);
+				cancelAnimationFrame(raf);
+				document.removeEventListener('keydown', onKeydown, true);
 			}
 		};
 	};
 
 	// ── Long-comment clamp ──────────────────────────────────────────
-	// Only relatively long bodies — over ~10 prose lines — clamp, with a
+	// Only relatively long bodies — over ~5 prose lines — clamp, with a
 	// Show more / Show less toggle. Shorter bodies render in full.
 	// `longIds[id]`: `true` once the body renders taller than the clamp,
-	// `false` when it fits. The measure compares the rendered scroll height
-	// against the clamp threshold — valid in both states (clamped content
-	// reports its full scrollHeight; expanded content is simply taller than
-	// the threshold). A ResizeObserver drives it because the Milkdown
-	// editor mounts its content asynchronously: the first paint cannot
-	// decide, and edits change the height later.
-	const CLAMP_MAX_PX = 216; // ~10 prose lines at the editor's 13.5px/1.6 base
+	// `false` when it fits. The measure reads the INNER content element's
+	// scroll height — never the wrapper — so a stretched or clipped wrapper
+	// cannot inflate the reading (a stretched `.cs-body` once reported every
+	// short comment as long and showed the toggle on every card). A
+	// ResizeObserver drives it because the Milkdown editor mounts its content
+	// asynchronously: the first paint cannot decide, and edits change the
+	// height later.
+	const CLAMP_MAX_PX = 120; // ~5 prose lines at the editor's 13.5px/1.6 base
 	let longIds = $state<Record<string, boolean>>({});
 	let expandedIds = $state<Record<string, boolean>>({});
 
@@ -279,20 +307,43 @@
 		return !isExpanded(row) && longIds[row.meta.id] !== false;
 	}
 
+	// The element that actually carries the rendered prose height: the
+	// ProseMirror surface (WYSIWYG) or the CodeMirror scroller (source mode),
+	// inside the `.markdown` primitive. It sizes to its content and never
+	// stretches to a parent's height, unlike the wrapper it sits in.
+	function contentEl(node: HTMLElement): HTMLElement {
+		return (
+			node.querySelector<HTMLElement>('.ProseMirror') ??
+			node.querySelector<HTMLElement>('.cm-editor') ??
+			(node.firstElementChild as HTMLElement) ??
+			node
+		);
+	}
+
 	const clampObserver: Action<HTMLElement, string> = (node, id) => {
 		let current = String(id ?? '');
 		const measure = () => {
-			longIds[current] = node.scrollHeight > CLAMP_MAX_PX + 1;
+			longIds[current] = contentEl(node).scrollHeight > CLAMP_MAX_PX + 1;
 		};
-		// The `.markdown` child carries the real content height even while
-		// the clamped wrapper clips it — observe it, not the wrapper.
-		const target = (node.firstElementChild as HTMLElement) ?? node;
+		// Observe the content element so a late mount (Milkdown create is
+		// async), a font swap, or an edit re-measures. The content element is
+		// resolved lazily: on the first frames the editor may not exist yet.
 		const ro = new ResizeObserver(measure);
-		ro.observe(target);
-		requestAnimationFrame(measure);
+		let observed: HTMLElement | null = null;
+		const attach = () => {
+			const el = contentEl(node);
+			if (el === observed) return;
+			if (observed) ro.unobserve(observed);
+			observed = el;
+			ro.observe(el);
+			measure();
+		};
+		attach();
+		requestAnimationFrame(attach);
 		return {
 			update(next: string) {
 				current = String(next ?? '');
+				attach();
 			},
 			destroy() {
 				ro.disconnect();
@@ -813,7 +864,7 @@
 		position: relative;
 	}
 
-	/* Relatively long bodies (~10 prose lines or more) clamp to the height
+	/* Relatively long bodies (~5 prose lines or more) clamp to the height
 	 * from the script — single source of truth via the `--cs-clamp` custom
 	 * property. The cut fades into the card background and the toggle sits
 	 * centred on it; expanded bodies flow fully on an inset surface strip.
@@ -829,7 +880,7 @@
 		left: 0;
 		right: 0;
 		bottom: 0;
-		height: 44px;
+		height: 28px;
 		background: linear-gradient(to bottom, transparent, var(--surface-2));
 		pointer-events: none;
 	}

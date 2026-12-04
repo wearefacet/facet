@@ -440,6 +440,76 @@
 </Story>
 
 <Story
+	name="TablessGrid"
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const canvas = within(canvasElement);
+		// No saved-view strip and no view CRUD affordances.
+		await expect(canvas.queryByRole('tab')).toBeNull();
+		await expect(canvas.queryByRole('button', { name: 'Create a new view' })).toBeNull();
+		// The plain surface is the grid, not the table.
+		await expect(canvas.queryByRole('grid')).toBeVisible();
+		await expect(canvas.queryByRole('table')).toBeNull();
+		// The host's `plainColumns` lead with its named fields and trail with the
+		// system timestamps (the deal fixture has neither `name` nor `symbol`, so
+		// only the timestamp tail is assertable here).
+		const labels = canvas
+			.getAllByRole('columnheader')
+			.map((h) => (h.textContent ?? '').replace(/[▲▼]/g, '').trim())
+			.filter((l) => l !== '' && l !== '#');
+		await expect(labels.slice(-2)).toEqual(['Created At', 'Updated At']);
+		// Sorting is live in tab-less mode: a header click flips the sort. The
+		// initial sort is `-updated_at`, so a sortable header that is not the
+		// current sort key starts unsorted and its first click makes it
+		// ascending.
+		const sortableHeader = canvas
+			.getAllByRole('columnheader')
+			.find(
+				(h) => h.querySelector('button.head-sort') !== null && h.getAttribute('aria-sort') === null
+			);
+		await expect(sortableHeader).toBeDefined();
+		await fireEvent.click(within(sortableHeader!).getByRole('button'));
+		await waitFor(async () => {
+			await expect(sortableHeader!.getAttribute('aria-sort')).toBe('ascending');
+		});
+		// The tab-less sort is persisted to localStorage under the same per-view
+		// record the table keeps its sort in, so it survives a reload.
+		const stored = JSON.parse(
+			window.localStorage.getItem('facet.viewState.crm.Deal.default.live') ?? '{}'
+		);
+		await expect(stored.sort?.key).toBeTruthy();
+		await expect(stored.sort?.desc).toBe(false);
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={adminManifest}>
+			<div
+				style="position: relative; width: 100%; height: 80vh; min-height: 500px; overflow: hidden; padding: 24px;"
+			>
+				<ListView
+					{driver}
+					doctype={dealDef}
+					parentDocId="crm.Deal"
+					pageSize={25}
+					showTabs={false}
+					plainSurface="grid"
+					plainGridSort={['name']}
+					plainColumns={[
+						'name',
+						'symbol',
+						'ticker',
+						'active',
+						'favorite',
+						'created_at',
+						'updated_at'
+					]}
+				/>
+			</div>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<Story
 	name="KeyOnlyColumnUsesFieldTitle"
 	play={async ({ canvasElement }) => {
 		await sleep(400);

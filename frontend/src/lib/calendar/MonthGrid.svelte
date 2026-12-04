@@ -314,6 +314,7 @@
 				<div
 					class="cal-cell"
 					class:out={!isInMonth(day, year, month)}
+					class:past={compareDay(day, today) < 0}
 					class:today={today.y === day.y && today.m === day.m && today.d === day.d}
 					role="gridcell"
 					aria-label={formatDay(day)}
@@ -547,15 +548,36 @@
 	.cal-cell.out {
 		background: var(--sunken);
 	}
+	/* Days before today read slightly muted; today's highlight wins. */
+	.cal-cell.past:not(.today) {
+		background: color-mix(in srgb, var(--sunken) 45%, var(--surface));
+	}
+	.cal-cell.past:not(.today) .cal-daynum {
+		color: var(--text-3);
+	}
 
 	.cal-daynum {
 		font-size: 11px;
 		color: var(--text-2);
 		align-self: flex-start;
 	}
+	/* Today: tinted cell plus a filled day badge so it stands out at a glance. */
+	.cal-cell.today {
+		background: var(--accent-weak);
+		box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+	}
 	.cal-cell.today .cal-daynum {
-		color: var(--accent-ink);
+		color: var(--on-accent);
+		background: var(--accent);
 		font-weight: 700;
+		min-width: 18px;
+		height: 18px;
+		padding: 0 4px;
+		border-radius: var(--r-pill);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		line-height: 1;
 	}
 
 	/* Spacer pushing single-day chips below the reserved range-bar lane block. */

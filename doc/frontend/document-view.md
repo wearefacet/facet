@@ -17,7 +17,7 @@ The document-view template renderer turns a `core.DocumentView` template tree in
 | `frontend/src/lib/table/Table.svelte` + `Table.stories.svelte` | The schema-aware table's `referenceCell` — one capsule per collection-reference element |
 | `frontend/src/lib/template-resolve.ts` | Resolution helpers: `splitInterpolation`, `normalizeRelationColumns`, `leafReferenceColumn` |
 | `frontend/src/lib/referenceLabel.ts` | Shared reference-label resolver over the driver |
-| `frontend/src/lib/components/primitives/surfaces/documentIdentity.ts` | Pure identity derivations; `displayLabel` is the canonical label rule |
+| `frontend/src/lib/components/primitives/surfaces/documentIdentity.ts` | Pure identity derivations; `displayLabel` is the canonical label rule, `actorLine` is the peek drawer's actor rule |
 
 ## Reference-label rendering rule
 
@@ -44,6 +44,18 @@ A stored `reference` value is a URN (`crm.Supplier.01HXYZ…`) or a bare id. Sur
 The label rule mirrors `Capsule`: the backend-computed `meta.display_name` first, then the conventional content fields, then the id. The rule lives in `displayLabel` (`documentIdentity.ts`), and the resolver reuses it. A `410` tombstone resolves to `{ label: <surviving name>, deleted: true }` — the text surface then renders its failed marker. A failed fetch resolves to the stored value with `deleted: false` and drops the cache entry, so the next render retries.
 
 The cache is a `WeakMap` keyed by driver. One driver instance exists per page load, so the cache is per-page: one fetch per distinct referenced document per page. Concurrent callers share one in-flight promise. The REST driver's `show()` also dedupes and TTL-caches by URL (`documentShowCache`), so repeated capsules for the same document cost one network fetch.
+
+## Peek drawer actor line
+
+The peek drawer identity block shows `Created by` / `Last updated by` from the document `meta` (`created_by` / `last_updated_by` — the `mutations.actioner_id` of the creating and the last-writing mutation). `actorLine` (`documentIdentity.ts`) applies the rule, the same one the Table and Grid actor cells follow:
+
+| Stored id | Rendered label |
+|---|---|
+| `null` | No actor line |
+| Bare account ULID | The `iam.Account` display label, resolved in the background; the raw id while the label loads |
+| Machine principal (`system`, `system:replication`, …) | The localized System label (`m.common_system`) |
+
+A machine principal never renders a resolved label: the resolved-label map is keyed by every actor id the drawer sees, so the helper — not a raw map lookup — decides which label renders.
 
 ## Money display
 

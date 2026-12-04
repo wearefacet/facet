@@ -540,10 +540,10 @@
 			canvas.getByText(/Error: Agent error: tool call iteration limit \(100\) exceeded/)
 		).toBeVisible();
 
-		// A capped row replays its persisted partial exchange on reload. The
-		// fresh conversation sorts first (updated_at DESC), so the capped one
-		// is the second row after the new-conversation click. Both rows show
-		// their auto-titles (the first user message of each conversation).
+		// A capped row replays its persisted partial exchange on reload. + New
+		// returns to the welcome (no empty conversation is created), so the
+		// capped conversation is the only row; its auto-title is the first user
+		// message.
 		await userEvent.click(canvas.getByRole('button', { name: '+ New' }));
 		await waitFor(() => expect(canvas.getAllByText('cap it please').length).toBe(1));
 		const rows = canvas.getByText('cap it please');
@@ -803,6 +803,77 @@
 				context={{ ...WORKSPACE_CONTEXT }}
 				createConversation={() => Promise.reject(new Error('must not be called'))}
 				configured={false}
+				agentName="Kara"
+				agentTag="workspace"
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="Welcome"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The configured empty state shows the welcome: title, pitch, and the
+		// example prompts.
+		await expect(canvas.getByRole('heading', { name: 'What can I do for you?' })).toBeVisible();
+		await expect(canvas.getByText('For example')).toBeVisible();
+		// Picking an example fills the composer without sending it.
+		await userEvent.click(
+			canvas.getByRole('button', { name: 'Find the documents I updated last week' })
+		);
+		const input = canvas.getByRole('textbox') as HTMLTextAreaElement;
+		await expect(input.value).toBe('Find the documents I updated last week');
+		// The pick also moves focus into the composer, so the user can type
+		// or press Enter right away.
+		await expect(input).toHaveFocus();
+	}}
+>
+	{#snippet template()}
+		<div
+			style="position: relative; display: flex; width: 760px; height: 80vh; min-height: 560px; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg);"
+		>
+			<ChatPanel
+				driver={workspaceDriver as AssistantDriver}
+				context={{ ...WORKSPACE_CONTEXT }}
+				createConversation={createWorkspaceConversation}
+				agentName="Kara"
+				agentTag="workspace"
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="NewShowsWelcome"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The first send creates the conversation lazily and replaces the welcome.
+		const input = canvas.getByRole('textbox');
+		await userEvent.type(input, 'hello there');
+		await userEvent.click(canvas.getByRole('button', { name: 'Send message' }));
+		await waitFor(
+			async () => {
+				await expect(canvas.getByText(/anything else/)).toBeVisible();
+			},
+			{ timeout: 10_000 }
+		);
+		await expect(canvas.queryByRole('heading', { name: 'What can I do for you?' })).toBeNull();
+		// + New returns to the welcome instead of creating an empty conversation.
+		await userEvent.click(canvas.getByRole('button', { name: '+ New' }));
+		await waitFor(async () => {
+			await expect(canvas.getByRole('heading', { name: 'What can I do for you?' })).toBeVisible();
+		});
+	}}
+>
+	{#snippet template()}
+		<div
+			style="position: relative; display: flex; width: 760px; height: 80vh; min-height: 560px; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg);"
+		>
+			<ChatPanel
+				driver={workspaceDriver as AssistantDriver}
+				context={{ ...WORKSPACE_CONTEXT }}
+				createConversation={createWorkspaceConversation}
 				agentName="Kara"
 				agentTag="workspace"
 			/>

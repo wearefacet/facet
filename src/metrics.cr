@@ -51,6 +51,11 @@ module Facet
       "facet_jobs_abandoned_total"                    => MetricMeta.new("counter", "Background job rows requeued by the expired-lease sweep, per kind."),
       "facet_http_requests_total"                     => MetricMeta.new("counter", "HTTP requests handled, by method, route group, and status class."),
       "facet_db_checkout_total"                       => MetricMeta.new("counter", "Pooled connection checkouts, by database entry and pool role (rw/ro)."),
+      "facet_db_read_route_total"                     => MetricMeta.new("counter", "Read routing decisions, by target (ro/rw) and reason. Emitted only when a read replica is configured."),
+      "facet_db_replica_wait_seconds"                 => MetricMeta.new("histogram", "Seconds a read waited for the replica to replay its minimum LSN."),
+      "facet_db_replica_healthy"                      => MetricMeta.new("gauge", "1 when the last replica watermark poll is fresh, else 0."),
+      "facet_db_replica_lag_bytes"                    => MetricMeta.new("gauge", "Primary WAL position minus replica replay position, in bytes, at the last sample."),
+      "facet_db_ro_fallback"                          => MetricMeta.new("gauge", "1 while the replica circuit breaker is open — reads are served from the read-only fallback pool at the primary URL."),
       "facet_db_poisoned_discards_total"              => MetricMeta.new("counter", "Pooled connections discarded at release because a response was still queued on their socket (abandoned result set)."),
       "facet_cron_task_runs_total"                    => MetricMeta.new("counter", "Cron task firings that completed without raising, per task id."),
       "facet_cron_task_failures_total"                => MetricMeta.new("counter", "Cron task firings that raised, per task id."),
@@ -63,10 +68,38 @@ module Facet
       "facet_event_lag_max"                           => MetricMeta.new("gauge", "Maximum consumer-group lag observed by the last Cron::EventLagCheck pass."),
       "facet_fiber_restarts_total"                    => MetricMeta.new("counter", "Supervised fiber restarts, by fiber name, since process start."),
       "facet_fiber_loop_errors_total"                 => MetricMeta.new("counter", "Long-lived loop turns that rescued an exception, by fiber name."),
+      "facet_write_throttle_wait_seconds"             => MetricMeta.new("histogram", "Seconds a read-write checkout waited on the write limiter, by request class."),
+      "facet_write_throttled_total"                   => MetricMeta.new("counter", "Interactive requests refused with WriteThrottled, by request class."),
+      "facet_write_mutations_total"                   => MetricMeta.new("counter", "Mutations committed through the write limiter, by request class."),
+      "facet_write_inflight"                          => MetricMeta.new("gauge", "Read-write transactions in flight under the write limiter."),
     }
 
+    # Cumulative histogram buckets, in seconds. Prometheus-style `le`
+    # boundaries: each series exposes one counter per boundary plus `_sum`
+    # and `_count`.
+    HISTOGRAM_BUCKETS = [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0]
+
     @@series = {} of String => Hash(String, Series)
+    # Histogram state, keyed by name then label key. Each entry holds the
+    # cumulative bucket counts, the running sum and the sample count.
+    @@histograms = {} of String => Hash(String, Histogram)
     @@mutex = Mutex.new
+
+    # A histogram's accumulated state: cumulative bucket counts (aligned to
+    # `HISTOGRAM_BUCKETS`), the running sum and the observation count.
+    private class Histogram
+      getter buckets : Array(Float64)
+      property sum : Float64
+      property count : Float64
+      getter labels : Hash(String, String)
+      getter label_key : String
+
+      def initialize(@labels : Hash(String, String), @label_key : String)
+        @buckets = Array(Float64).new(HISTOGRAM_BUCKETS.size, 0.0)
+        @sum = 0.0
+        @count = 0.0
+      end
+    end
 
     # Increments a counter by `by` (default 1).
     def self.inc(name : String, labels : Hash(String, String)? = nil, by : Int = 1) : Nil
@@ -91,25 +124,50 @@ module Facet
       end
     end
 
+    # Records one observation into a histogram series.
+    def self.histogram_observe(name : String, value : Number, labels : Hash(String, String)? = nil) : Nil
+      sample = value.to_f
+      @@mutex.synchronize do
+        key = label_key(labels)
+        by_name = (@@histograms[name] ||= {} of String => Histogram)
+        hist = by_name[key] ||= Histogram.new(labels ? labels.dup : {} of String => String, key)
+        HISTOGRAM_BUCKETS.each_with_index do |bound, i|
+          hist.buckets[i] += 1.0 if sample <= bound
+        end
+        hist.sum += sample
+        hist.count += 1.0
+      end
+    end
+
+    # Returns the observation count of one histogram series. Spec support.
+    def self.histogram_count(name : String, labels : Hash(String, String)? = nil) : Float64
+      @@mutex.synchronize do
+        @@histograms[name]?.try(&.fetch(label_key(labels), nil)).try(&.count) || 0.0
+      end
+    end
+
     # Renders the whole registry as Prometheus text exposition 0.0.4:
     # one `# HELP` / `# TYPE` pair per metric name, then one sample per
     # series, names sorted, series sorted by label set.
     def self.render : String
       String.build do |io|
         @@mutex.synchronize do
-          names = CATALOG.keys + @@series.keys
+          names = CATALOG.keys + @@series.keys + @@histograms.keys
           names.uniq!
           names.sort!
           names.each do |name|
             meta = CATALOG[name]?
             io << "# HELP " << name << ' ' << (meta ? meta.help : "(undocumented metric)") << '\n'
             io << "# TYPE " << name << ' ' << (meta ? meta.kind : "counter") << '\n'
-            series = @@series[name]?
-            next unless series
-            series.values.sort_by!(&.label_key).each do |s|
-              io << name
-              io << '{' << s.label_key << '}' unless s.label_key.empty?
-              io << ' ' << format_value(s.value) << '\n'
+            if series = @@series[name]?
+              series.values.sort_by!(&.label_key).each do |s|
+                io << name
+                io << '{' << s.label_key << '}' unless s.label_key.empty?
+                io << ' ' << format_value(s.value) << '\n'
+              end
+            end
+            if hists = @@histograms[name]?
+              render_histograms(io, name, hists)
             end
           end
         end
@@ -118,7 +176,31 @@ module Facet
 
     # Clears every series. Spec support only.
     def self.reset : Nil
-      @@mutex.synchronize { @@series.clear }
+      @@mutex.synchronize do
+        @@series.clear
+        @@histograms.clear
+      end
+    end
+
+    # Renders one histogram family: one cumulative counter per bucket
+    # (with `le`), then `_sum` and `_count`.
+    private def self.render_histograms(io : IO, name : String, hists : Hash(String, Histogram)) : Nil
+      hists.values.sort_by!(&.label_key).each do |hist|
+        HISTOGRAM_BUCKETS.each_with_index do |bound, i|
+          io << name << "_bucket{"
+          io << hist.label_key << ',' unless hist.label_key.empty?
+          io << "le=\"" << bound.to_s << "\"} " << format_value(hist.buckets[i]) << '\n'
+        end
+        io << name << "_bucket{"
+        io << hist.label_key << ',' unless hist.label_key.empty?
+        io << "le=\"+Inf\"} " << format_value(hist.count) << '\n'
+        io << name << "_sum"
+        io << '{' << hist.label_key << '}' unless hist.label_key.empty?
+        io << ' ' << format_value(hist.sum) << '\n'
+        io << name << "_count"
+        io << '{' << hist.label_key << '}' unless hist.label_key.empty?
+        io << ' ' << format_value(hist.count) << '\n'
+      end
     end
 
     private def self.series(name : String, labels : Hash(String, String)?) : Series

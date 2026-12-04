@@ -220,7 +220,7 @@ module Facet
         @@stale = false
         @@refreshed_at = Time.instant
         count = rebuilt.values.sum(&.size)
-        Log.info { "Grants registry rebuilt: #{count} active grant(s)" }
+        Log.debug { "Grants registry rebuilt: #{count} active grant(s)" }
       end
 
       # Liveness map over `core.Domain` projections: a domain id is `true`

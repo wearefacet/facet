@@ -378,6 +378,10 @@ module Facet
         )
         batch_ctx = Registry::Context.new(db: ctx.db, auth_context: ctx.auth_context, cause: batch_cause)
 
+        # Assistant/MCP batch edits are bulk writes: the batch pays the entry
+        # fee once and paces itself rather than failing a mid-batch.
+        Fiber.current.write_class = Facet::WriteClass::Bulk
+
         results = [] of JSON::Any
         Database.with_transaction do |db|
           commands.each_with_index do |cmd, i|

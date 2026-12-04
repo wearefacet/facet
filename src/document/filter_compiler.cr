@@ -297,6 +297,20 @@ module Facet
         end
       end
 
+      # The value-shape contract the compiler serves for one filter key, or
+      # `nil` when the operator takes a single scalar value. Exposed so the
+      # write-time gates can refuse a value the runtime would silently
+      # mis-serve — an array bound to a scalar operator reads as "nothing
+      # matches" (F10-N2). The vocabulary is the compiler's own, so the gate
+      # and the runtime agree on which operators take an array.
+      def self.value_shape_for(
+        definition : Doctype::DoctypeDefinition,
+        key : String,
+      ) : Symbol?
+        field, op_suffix = Util::FilterSet.parse_filter_key(key)
+        value_shape_requirement(definition, field, op_suffix)
+      end
+
       private def self.unsupported_operator_error(
         key : String,
         field : String,

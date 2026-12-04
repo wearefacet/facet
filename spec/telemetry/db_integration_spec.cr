@@ -151,4 +151,38 @@ describe "Telemetry DB integration" do
       DB::Statement::MAX_STATEMENT_ATTRIBUTE_SIZE
     )
   end
+
+  it "drops every child span inside a suppress block, keeping the outer span" do
+    OpenTelemetry.trace("spec.root") do
+      Facet::Telemetry.suppress do
+        Facet::Database.with_connection do |db|
+          db.exec("SELECT 42")
+        end
+        Facet::Telemetry.trace("spec.inner") { |_| nil }
+      end
+    end
+
+    # No query, transaction or inner service span survives the suppression.
+    statements.should_not contain("SELECT 42")
+    captured_spans.map(&.name).should_not contain("spec.inner")
+    # The outer span — opened outside the scope — stays on the trace.
+    captured_spans.map(&.name).should contain("spec.root")
+  end
+
+  it "resumes tracing after the suppress block ends" do
+    Facet::Telemetry.suppress do
+      Facet::Database.with_connection do |db|
+        db.exec("SELECT 43")
+      end
+    end
+
+    OpenTelemetry.trace("spec.root") do
+      Facet::Database.with_connection do |db|
+        db.exec("SELECT 44")
+      end
+    end
+
+    statements.should_not contain("SELECT 43")
+    statements.should contain("SELECT 44")
+  end
 end

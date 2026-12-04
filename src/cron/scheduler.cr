@@ -237,11 +237,15 @@ class Facet::Cron::Scheduler
     @mutex.synchronize { @in_flight.add(task.id) }
     spawn do
       started = @clock.call
+      # Scheduled tasks are system work: compaction, retention sweeps, and
+      # similar never pay the write limiter fee and never take a
+      # concurrency slot.
+      Fiber.current.write_class = Facet::WriteClass::System
       begin
         task.block.call
         duration = @clock.call - started
         Metrics.inc("facet_cron_task_runs_total", {"task" => task.id})
-        Log.info { "Cron task '#{task.id}' fired (tick #{tick}): #{format_duration(duration)}" }
+        Log.debug { "Cron task '#{task.id}' fired (tick #{tick}): #{format_duration(duration)}" }
       rescue e : Exception
         duration = @clock.call - started
         Log.error { "Cron task #{task.id} raised after #{format_duration(duration)}: #{e.message}" }

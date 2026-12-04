@@ -510,10 +510,11 @@ module Facet
         end
 
         # Authoring-time grant validation for `app.App` documents — every
-        # entry must parse as a `Grant` and name a concrete target; the
-        # wildcard form is refused (see `App::GrantsAuthoring`).
+        # entry must parse as a `Grant`, name a concrete target, and declare
+        # a valid action vocabulary; the wildcard form is refused (see
+        # `App::GrantsAuthoring`).
         if {domain, doc_type} == {"app", "App"}
-          app_grant_errors = App::GrantsAuthoring.validate(document["grants"]?)
+          app_grant_errors = App::GrantsAuthoring.validate(db, document["grants"]?)
           return Facet::ServiceError.new(422, "Grant validation failed", details: app_grant_errors) unless app_grant_errors.empty?
         end
 

@@ -62,6 +62,7 @@
 import { getPreviewSession, clearPreviewSession } from './previewSession.svelte.js';
 import { PERMISSIONS_UPDATE_EVENT } from '$lib/authorization/permissionRefresh.svelte.js';
 import { buildLoginRedirect } from './loginRedirect.js';
+import { currentMinLsn, observeLsn } from './lsn.js';
 
 const REFRESH_THRESHOLD = 60; // seconds before expiry to trigger pre-emptive refresh
 
@@ -79,6 +80,9 @@ export function setExpiresAt(ts: number | null): void {
 	expiresAt = ts;
 }
 
+/** Reads the tracked access-token expiry (Unix seconds). `null` until a
+ * token-emitting response has landed in this tab — a fresh page load starts
+ * with `null` even when a valid cookie session exists. */
 export function getExpiresAt(): number | null {
 	// On the server the value is meaningless; report null so `apiFetch`'s
 	// pre-emptive branch is skipped and 401 recovery takes over when needed.
@@ -204,7 +208,7 @@ export async function apiFetch(
 	const attemptRefresh = opts?.attemptRefresh ?? true;
 
 	const method = (init?.method ?? 'GET').toUpperCase();
-	const headers = withCsrfHeader(init?.headers, method);
+	const headers = withMinLsn(withCsrfHeader(init?.headers, method));
 
 	// Preview-session overlay: when a preview capability token is active, it
 	// replaces the cookie as the auth source for every request. The regular
@@ -220,6 +224,7 @@ export async function apiFetch(
 		// the token as-is; if the backend rejects with 401 we clear the
 		// preview session and surface the response.
 		const res = await fetchFn(input, { ...init, headers: previewHeaders, credentials: 'include' });
+		observeResponseLsn(res);
 		if (res.status === 401) {
 			// The preview token is dead. Drop the overlay so subsequent calls
 			// (e.g. invalidation/the redirect back to Builder) use the cookie
@@ -242,6 +247,7 @@ export async function apiFetch(
 	}
 
 	const res = await fetchFn(input, { ...init, headers, credentials: 'include' });
+	observeResponseLsn(res);
 
 	// A 401 on an auth endpoint (e.g. bad credentials on `/Api/iam/login`, or a
 	// not-logged-in visitor hitting `/Api/iam/me` on `/Login`) is an expected
@@ -250,7 +256,9 @@ export async function apiFetch(
 	if (attemptRefresh && res.status === 401) {
 		const refreshed = await tryRefresh(fetchFn);
 		if (refreshed) {
-			return fetchFn(input, { ...init, headers, credentials: 'include' });
+			const retried = await fetchFn(input, { ...init, headers, credentials: 'include' });
+			observeResponseLsn(retried);
+			return retried;
 		}
 		return authFailure(redirectOnFailure);
 	}
@@ -272,6 +280,26 @@ function withCsrfHeader(headers: HeadersInit | undefined, method: string): Heade
 	if (merged.has(CSRF_HEADER)) return headers;
 	merged.set(CSRF_HEADER, CSRF_HEADER_VALUE);
 	return merged;
+}
+
+/**
+ * Adds the `X-Facet-Min-LSN` header when this tab has seen a commit position,
+ * so a read waits for (or bypasses) a replica that has not replayed it yet.
+ * Browser-only: the tracker is module state, shared across SSR requests.
+ */
+function withMinLsn(headers: HeadersInit | undefined): HeadersInit | undefined {
+	if (typeof window === 'undefined') return headers;
+	const minLsn = currentMinLsn();
+	if (minLsn === null) return headers;
+	const merged = new Headers(headers);
+	merged.set('X-Facet-Min-LSN', minLsn);
+	return merged;
+}
+
+/** Records the commit position a response carries, for the next read. */
+function observeResponseLsn(res: Response): void {
+	if (typeof window === 'undefined') return;
+	observeLsn(res.headers.get('X-Facet-LSN'));
 }
 
 /**

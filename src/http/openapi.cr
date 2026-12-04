@@ -153,7 +153,7 @@ module Facet
           [
             Op.new("GET", "Documents referencing this document (backlinks)",
               [200, 401, 403, 404, 422],
-              description: "Live documents whose `links` column contains this document's URN, in `{ data, meta: { target, total, capped } }` form with stub rows (`id`, `domain`, `doc_type`, `display_name`). Target read gate: `404` for a missing or invisible target (non-disclosing), `403` when the caller holds no read grant on the target doctype at all. Referrer rows stay inside each doctype's list visibility. `items` caps the result (server max 1000).",
+              description: "Live documents whose `links` column contains this document's URN, in `{ data, meta: { target, total, capped } }` form with stub rows (`id`, `domain`, `doc_type`, `display_name`). Target read gate: `404` for a missing or invisible target (non-disclosing), `403` when the caller holds no read grant on the target doctype at all. Referrer rows stay inside each doctype's list visibility. `items` caps the result (server max 1000). `?references_only=true` drops sidecar and owned-child (`member_of`) referrers — the shape the \"Referenced by\" panel uses.",
             ),
           ],
           query: Op.new("QUERY", "Documents referencing this document (QUERY variant)",

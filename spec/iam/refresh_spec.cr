@@ -281,5 +281,26 @@ describe Facet::IAM::Refresh do
         corrected.should be_a(Facet::IAM::Refresh::TokensEmitted)
       end
     end
+
+    it "answers 401 (reuse) to a stale refresh id even with the wrong delivery mode" do
+      with_db do |db|
+        ctx = create_body_mode_session(db)
+
+        # Two rotations push the original refresh id past the grace window, so
+        # it is stale. Present it with the wrong delivery mode (absent flag):
+        # reuse detection runs first, so the answer is the honest 401, not a
+        # misleading 422.
+        Facet::IAM::Refresh.call(db, ctx[:refresh_token], cookie: false)
+        Facet::IAM::Refresh.call(db, ctx[:refresh_token], cookie: false)
+
+        result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
+        result.should be_a(Facet::ServiceError)
+        err = result.as(Facet::ServiceError)
+        err.status.should eq(401)
+        err.message.should contain("Session revoked")
+
+        Facet::IAM::RedisSession.load(ctx[:session_id]).should be_nil
+      end
+    end
   end
 end

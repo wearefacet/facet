@@ -227,14 +227,25 @@ module Facet
               "Filter operator '#{op_suffix}' is not served for field '#{field}' (allowed: #{allowed.sort.join(", ")})")
           end
 
-          # A served `emitted_at` bound must resolve: a value that is none of
-          # ISO-8601, a calendar date or a relative date would silently drop
-          # the clause.
-          next unless field == "emitted_at"
           raw = value.raw
-          unless raw.is_a?(String) && Util::TimeHelper.resolve_bound_with_date(raw)
-            return filter_grammar_error(key, "unparseable_filter_value",
-              "Filter '#{key}' expects #{EMITTED_AT_VALUE_SHAPE}, got '#{raw}'")
+
+          if field == "emitted_at"
+            # A served `emitted_at` bound must resolve: a value that is none of
+            # ISO-8601, a calendar date or a relative date would silently drop
+            # the clause.
+            unless raw.is_a?(String) && Util::TimeHelper.resolve_bound_with_date(raw)
+              return filter_grammar_error(key, "unparseable_filter_value",
+                "Filter '#{key}' expects #{EMITTED_AT_VALUE_SHAPE}, got '#{raw}'")
+            end
+          elsif !raw.is_a?(String)
+            # Every other filterable column is text. A non-string value — a
+            # nested object, an array, a number — would compile to no clause
+            # and drop the filter silently, so the query would read as "the
+            # whole log matched". Refuse it, and point at the flat-key form:
+            # the shape a caller reaches for when it nests the operator.
+            return filter_grammar_error(key, "invalid_filter_value",
+              "Filter '#{key}' expects a string value; put the operator in the key " \
+              "(for example `#{field}__gte`) and pass the value as a plain string")
           end
         end
 

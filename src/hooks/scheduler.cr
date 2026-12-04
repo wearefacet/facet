@@ -202,7 +202,7 @@ module Facet
           return
         end
 
-        Log.info { "Schedule hook '#{owning_domain}.#{hook.id}': firing bucket #{fire_at.to_unix} (#{fire_at.to_rfc3339})" }
+        Log.debug { "Schedule hook '#{owning_domain}.#{hook.id}': firing bucket #{fire_at.to_unix} (#{fire_at.to_rfc3339})" }
         run_hook(hook, owning_domain, fire_at, now)
       end
 

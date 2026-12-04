@@ -34,6 +34,9 @@ import {
 	isInAppEnabled,
 	setInAppEnabled,
 	ensureNotificationsPreference,
+	ensureEmailMode,
+	getEmailMode,
+	setEmailMode,
 	bellProps
 } from './notifications.svelte';
 
@@ -477,5 +480,59 @@ describe('notifications preference gate', () => {
 		resetNotifications();
 
 		expect(isInAppEnabled()).toBeNull();
+	});
+});
+
+describe('notifications email preference', () => {
+	beforeEach(() => {
+		vi.stubGlobal('window', {});
+		vi.stubGlobal('document', { visibilityState: 'visible' });
+	});
+
+	function serveEmail(mode: string | undefined, opts: { failPut?: boolean } = {}): void {
+		mockApiFetch.mockImplementation((input, init) => {
+			const url = String(input);
+			if (url === '/Api/settings/notifications') {
+				return ok({ app: 'notifications', values: { in_app: true, email: mode } });
+			}
+			if (url === '/Api/settings/notifications/email') {
+				if (opts.failPut) return status(422, { error: 'Unsupported email mode' });
+				expect(init?.method).toBe('PUT');
+				return ok({ app: 'notifications', key: 'email', value: mode });
+			}
+			if (url.includes('unread_count')) return ok({ count: 0 });
+			return ok({ data: [], meta: { count: 0, more: false } });
+		});
+	}
+
+	it('defaults to digest and loads the stored mode', async () => {
+		expect(getEmailMode()).toBeNull();
+		serveEmail('instant');
+
+		expect(await ensureEmailMode()).toBe('instant');
+		expect(getEmailMode()).toBe('instant');
+	});
+
+	it('falls back to digest when the scope cannot be read', async () => {
+		mockApiFetch.mockImplementation(() => status(500, { error: 'boom' }));
+		expect(await ensureEmailMode()).toBe('digest');
+	});
+
+	it('persists a new mode', async () => {
+		serveEmail('instant');
+		await ensureEmailMode();
+
+		serveEmail('off');
+		await setEmailMode('off');
+		expect(getEmailMode()).toBe('off');
+	});
+
+	it('a failed write keeps the previous mode', async () => {
+		serveEmail('digest');
+		await ensureEmailMode();
+
+		serveEmail('off', { failPut: true });
+		await expect(setEmailMode('off')).rejects.toThrow();
+		expect(getEmailMode()).toBe('digest');
 	});
 });

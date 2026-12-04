@@ -329,24 +329,30 @@
 											</span>
 										</span>
 									{/if}
-									<span class="audit-idx">{isChildRow(m) ? `${m.doc_type} ` : ''}#{m.idx}</span>
+									<span class="audit-idx">#{m.idx}</span>
 								</span>
 								<span class="audit-summary">{describeMutation(m)}</span>
 								<span class="audit-meta">
-									<span class="audit-actioner">{actorLabel(m.actioner_id)}</span>
+									<span class="audit-actioner" title={actorLabel(m.actioner_id)}>
+										{actorLabel(m.actioner_id)}
+									</span>
 									{#if hasCause(m)}
 										{@const via = viaLine(m)}
-										<span class="audit-sep">·</span>
-										<span class="audit-cause">
-											{messages.audit_via({ name: via.label })}{#if via.sub}<span
-													class="audit-cause-name"
-												>
-													· {via.sub}</span
-												>{/if}
+										<span class="audit-meta-cause">
+											<span class="audit-sep">·</span>
+											<span class="audit-cause">
+												{messages.audit_via({ name: via.label })}{#if via.sub}<span
+														class="audit-cause-name"
+													>
+														· {via.sub}</span
+													>{/if}
+											</span>
 										</span>
 									{/if}
-									<span class="audit-sep">·</span>
-									<RelativeTime class="audit-time" date={m.emitted_at} />
+									<span class="audit-meta-when">
+										<span class="audit-sep">·</span>
+										<RelativeTime class="audit-time" date={m.emitted_at} />
+									</span>
 								</span>
 							</span>
 						</button>
@@ -504,6 +510,8 @@
 		margin: 0;
 		padding: 8px 0;
 		overflow-y: auto;
+		/* Rows shrink to fit (see .audit-meta) — never scroll sideways. */
+		overflow-x: hidden;
 		min-height: 0;
 		border-right: 1px solid var(--border);
 	}
@@ -531,23 +539,30 @@
 	}
 
 	.audit-row::before {
-		/* Vertical timeline rail */
+		/* Vertical timeline rail — centered on the dots (dot box: 15→25px, center 20px) */
 		content: '';
 		position: absolute;
-		left: 18px;
+		left: 19.5px;
 		top: 0;
 		bottom: 0;
 		width: 1px;
 		background: var(--border);
 	}
 
-	.audit-row:first-child::before {
+	/* End caps read the <li> position in the list. Anchored on .audit-row alone,
+	   they matched every row: each button is the only child of its own <li>. */
+	.audit-timeline li:first-child .audit-row::before {
 		top: 18px;
 	}
 
-	.audit-row:last-child::before {
+	.audit-timeline li:last-child .audit-row::before {
 		bottom: auto;
 		height: 18px;
+	}
+
+	/* A lone mutation has no timeline to draw — no stub below the dot. */
+	.audit-timeline li:first-child:last-child .audit-row::before {
+		display: none;
 	}
 
 	.audit-row:hover {
@@ -606,6 +621,7 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
+		min-width: 0;
 	}
 
 	.audit-action {
@@ -614,6 +630,7 @@
 		padding: 1px 7px;
 		border-radius: var(--r-pill);
 		color: var(--text);
+		flex: none;
 	}
 
 	.audit-action-ok {
@@ -637,6 +654,7 @@
 		font-family: var(--font-mono);
 		font-size: 10.5px;
 		color: var(--text-3);
+		flex: none;
 	}
 
 	.audit-child-badge {
@@ -644,6 +662,7 @@
 		align-items: center;
 		gap: 4px;
 		max-width: 100%;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -665,6 +684,9 @@
 	.audit-child-doctype {
 		font-family: var(--font-mono);
 		font-weight: 600;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.audit-summary {
@@ -673,17 +695,32 @@
 		line-height: 1.4;
 	}
 
+	/* The meta line must fit any column width — the pane's grid can push
+	   this column to its 240px floor, below the line's natural width (a mono
+	   email plus the relative time, plus a via chip when present). Wrap like
+	   the detail pane's who/when rows and let the actioner ellipsize, so the
+	   time stays visible instead of the row clipping at the pane edge. */
 	.audit-meta {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 6px;
+		row-gap: 2px;
 		font-size: 11px;
 		color: var(--text-3);
 	}
 
+	/* The shrinkable item of the meta line — a long account email is one
+	   unbreakable word, so it clips at its own box (ellipsis) while the chip
+	   and the time keep their size. The full label rides the detail pane's
+	   actor capsule; the title keeps it one hover away here too. */
 	.audit-actioner {
 		font-family: var(--font-mono);
 		color: var(--text-2);
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.audit-cause {
@@ -693,6 +730,10 @@
 		background: var(--sunken);
 		color: var(--text-2);
 		white-space: nowrap;
+		flex: none;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	/* The action name inside the via badge — `via facet · confirm`. */
@@ -702,6 +743,17 @@
 
 	.audit-sep {
 		opacity: 0.6;
+		flex: none;
+	}
+
+	/* The sep + chip and sep + time pairs wrap as one unit, so a wrapped
+	   line never ends with a dangling separator dot. */
+	.audit-meta-cause,
+	.audit-meta-when {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		flex: none;
 	}
 
 	.audit-time {

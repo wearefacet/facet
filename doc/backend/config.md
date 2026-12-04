@@ -6,7 +6,7 @@
 
 The code is split across files:
 
-- `src/config.cr` — the `Config` class core: the schema (`getter` per section), the singleton, `load` / `from_yaml_node`, `initialize` validation, the top-level keys, the shared `read_*` parsing helpers, and the loaders and records for the platform sections (`event`, `localization`, `domains`, `assistant`, `lua`, `hooks`, `mcp`, `sidecar`, `secrets`, `tombstone`, `cache`, `websocket`, `import_export`, `database`, `logs`) plus the `artifact` loader.
+- `src/config.cr` — the `Config` class core: the schema (`getter` per section), the singleton, `load` / `from_yaml_node`, `initialize` validation, the top-level keys, the shared `read_*` parsing helpers, and the loaders and records for the platform sections (`event`, `localization`, `domains`, `memory`, `assistant`, `lua`, `hooks`, `mcp`, `sidecar`, `secrets`, `tombstone`, `cache`, `websocket`, `import_export`, `database`, `logs`) plus the `artifact` loader.
 - `src/iam/config.cr` — the `iam:` section (`IAMConfig`, `JWTConfig`, `MFAConfig`, `TOTPConfig`, `AuthConfig`) and its loaders, plus the `Facet::IAM::Config` read facade.
 - `src/emails/config.cr` — the `mail:` section (`MailConfig`, `SMTPConfig`), the SMTP loader, and the production mail-adapter gate.
 - `src/mutation/config.cr` — the `mutations:` section (`MutationsConfig`).
@@ -99,6 +99,7 @@ Each section has a dedicated loader. The platform sections load in `src/config.c
 | `localization` | `load_localization` | `LocalizationConfig` — the instance defaults an account follows until it picks its own values: `default_timezone` (default `UTC`; a loadable IANA name is required at load) and `default_language` (default `en`; must be in `Settings::Keys::ALLOWED_LANGUAGES`). Both are hot keys resolved through `core.SystemSettings` (`localization.default_timezone`, `localization.default_language`) — see [`system-settings.md`](system-settings.md) |
 | `artifact` | `load_artifact` (required — `artifact.storage`) | `Facet::Artifact::Config` (wires the Shrine object store — see [`artifact.md`](artifact.md)). The serving knobs (`grant_ttl_seconds`, `grant_ttl_media_seconds`, `prune_after_days`) are hot keys resolved through `core.SystemSettings` per mint / per prune run; `storage` is file-only — the adapter wires at boot |
 | `domains` | `load_domains` | `DomainsConfig` |
+| `memory` | `load_memory` (optional — defaults when absent) | `MemoryConfig` — `max_heap_mb` (default `0`, unbounded) is the process heap ceiling in MiB. The container entrypoint exports it as `GC_MAXIMUM_HEAP_SIZE` before `exec ./facet`, because the Crystal (Boehm) GC reads that variable once at process start; the value set inside the process is too late. A negative value is a load error |
 | `mail` | `load_mail` / `load_smtp` (`src/emails/config.cr`) | `MailConfig`, `SMTPConfig` — production gate on the dev adapter, see below. The `mail.*` keys are hot keys: the effective values resolve through `core.SystemSettings` (`SystemSettings::MailView`) and a settings save rebuilds the adapter — see [`system-settings.md`](system-settings.md) |
 | `assistant` | `load_assistant` | `Facet::Assistant::Config` — the connection keys (`api_endpoint`, `api_key`, `model`, `system_prompt`, sampling knobs) are hot keys resolved per turn start from `core.SystemSettings`; `turn_timeout_seconds` (default `900`) and `turn_sweep_cron` (default `"*/5 * * * *"`) drive the stale-turn sweep that marks orphaned `running` turns `interrupted` (see [`cron.md`](cron.md) → Wiring, and [`agent-conversations.md`](agent-conversations.md) for the turn statuses); `usage_retention_days` (default `0`, never) and `usage_prune_cron` (default `"30 4 * * *"`) schedule the usage-ledger prune (see [`workspace-assistant.md`](workspace-assistant.md) → Usage ledger) |
 | `lua` | `load_lua` | `LuaConfig` |
@@ -108,11 +109,12 @@ Each section has a dedicated loader. The platform sections load in `src/config.c
 | `mutations` | `load_mutations` (`src/mutation/config.cr`) | `MutationsConfig` — retention and coalescing policy for the `mutations` table: `retention_days` (default 180; `0` keeps history forever — compaction off, per-doctype overrides stop applying for that pass) is a hot key resolved through `core.SystemSettings` at the top of every `Cron::MutationCompaction` pass, `retention_overrides` (per qualified doctype, file-only), `compaction_cron` (default `"45 3 * * *"`), `coalesce_window_minutes` (default 3; `0` disables). `Config#retention_days_for(domain, doc_type)` (in `src/config.cr`) resolves the per-doctype window |
 | `cache` | `load_cache` (optional — defaults when absent) | `CacheConfig` — `staleness_ttl_s` (default 300; `0` disables): the staleness bound for the invalidate-only process caches (doctype definitions, OAuth origins, app hosts, replication / hooks / webhook registries, currency registry). The Pub/Sub fanout is the fast invalidation path; the bound caps how long a cache may serve data when a fanout is lost (e.g. a mutation published while Redis was down). Consumed through `Util::CacheFreshness` — see [`replication.md`](replication.md) → `Event::Subscriber::DoctypeCache` → staleness bound. Keep the bound set in production: `0` turns a lost fanout into "stale until restart" — no writer republishes a no-op save (a re-applied value produces no mutation), so nothing would repair the cache. The spec suite pins `0` on purpose (examples truncate the tables the caches read) |
 | `websocket` | `load_websocket` | `WebsocketConfig` |
+| `notifications` | `load_notifications` (optional — defaults when absent) | `NotificationsConfig` — the notification email channel: `email.enabled` (instance-wide switch, default `true`), `email.digest_cron` (default `"0 * * * *"`), `email.digest_min_age_s` (default 120), `email.digest_max_items` (default 20), `email.instant_delay_s` (default 60), `email.max_age_hours` (default 24). Negative ages / delays and a non-positive item cap fail loud at load. See [`notifications.md`](notifications.md) → Email channel |
 | `jobs` | `load_jobs` (`src/jobs/config.cr`) | `JobsConfig` |
 | `import_export` | `load_import_export` (optional — defaults when absent) | `ImportExportConfig` |
 | `webhook` | `load_webhook` (`src/webhook/config.cr`, optional — defaults when absent) | `WebhookConfig` |
 | `database` | `load_database` (optional — defaults when absent) | `DatabaseConfig` — carries `statement_timeout_ms`, applied as the PG session `statement_timeout` on every pooled connection of the server process, and the optional `cluster` route table (see below) (see [`workflow.md`](workflow.md) → Database quirks) |
-| `logs` | `load_logs` (optional — defaults when absent) | `LogsConfig` — `format` (`text` \| `json`, default `text`) and `level` (default `info`), driving the explicit log setup `Facet::Logging.setup` (see [`logging.md`](logging.md)); both keys fail loud on an unknown value |
+| `logs` | `load_logs` (optional — defaults when absent) | `LogsConfig` — `format` (`json` \| `text`, default `json`), `level` (default `info`) and `stream` (`stdout` \| `stderr`, default `stdout`), driving the explicit log setup `Facet::Logging.setup` (see [`logging.md`](logging.md)); every key fails loud on an unknown value. Service identity is not a config key: `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` name the service |
 | `mcp` | `load_mcp` | `MCPConfig` |
 | `dev` | `load_dev` (`src/dev/config.cr`, optional — `domain_watch: nil` when absent) | `DevConfig` / `DomainWatchConfig` / `DocumentsMode` — see [`dev-domain-watcher.md`](dev-domain-watcher.md) |
 
@@ -164,6 +166,21 @@ Rules:
 - Entries that share a URL keep separate pools (pool isolation without a second host).
 - **Back-compat:** an absent `cluster:` section gives one unnamed pool from `DATABASE_URL`, no separate ro pool, no enforcement — every ro request shares the primary pool.
 - Pool sizing guidance: crystal-db defaults in v1 (`initial_pool_size` 1, no maximum). Tune from `facet_db_checkout_total{database, role}` once real traffic shows the checkout rate (see [`metrics.md`](metrics.md)). Escalation paths (a nested rw block inside a ro scope) hold two connections per fiber for their duration.
+
+**Read-replica routing.** When a `replica:` URL differs from its entry's `url`, reads of that entry are routed by the LSN-based rules in [`read-replica.md`](read-replica.md). A same-URL `replica:` (the test tripwire) keeps routing inert. These `database:` keys tune it:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `replica_poll_interval_ms` | 5 | Watermark poll cadence while the breaker is closed |
+| `replica_max_wait_ms` | 100 | Longest a read waits for catch-up before falling back |
+| `replica_stale_after_ms` | 2000 | No successful poll for this long marks the replica unhealthy |
+| `replica_trip_poll_interval_ms` | 10000 | Poll cadence while the breaker is open |
+| `replica_trip_after` | 2 | Failed polls in a row that trip the breaker |
+| `replica_recover_after` | 3 | Healthy polls in a row that recover it |
+| `replica_trip_lag_ms` | 30000 | Validated but not read — the breaker's lag ceiling is `replica_recover_lag_ms` |
+| `replica_recover_lag_ms` | 10000 | The lag ceiling: a poll above it trips the breaker at once, a poll at or under it counts toward recovery |
+
+All `_ms` keys must be positive; the two counts must be positive. A `replica:` that can be lost should open lazily (`initial_pool_size: 0`) and carry a short `checkout_timeout_s` — a dead node hangs a connect instead of refusing it. See [`read-replica.md`](read-replica.md) → Circuit breaker.
 
 The test suite runs the cluster with a same-URL `replica:` — the read-only tripwire (see [`test-database.md`](test-database.md)).
 

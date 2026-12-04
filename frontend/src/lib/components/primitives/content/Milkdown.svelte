@@ -29,6 +29,7 @@
 	import { onMount } from 'svelte';
 	import { X } from '@lucide/svelte';
 	import { expandable } from '../expandable.js';
+	import { portalOverlay } from '$lib/utils/portalOverlay.js';
 	import '../shared.css';
 	import { Crepe, type CrepeConfig } from '@milkdown/crepe';
 	import { getMarkdown, replaceAll } from '@milkdown/kit/utils';
@@ -1027,7 +1028,17 @@
 		const onClick = (e: MouseEvent) => {
 			if (!isReadonly) return;
 			const el = e.target as HTMLElement | null;
-			const img = el?.closest<HTMLImageElement>('.milkdown-image-block img');
+			// A selected image block paints a tinted overlay over the image
+			// (`.image-wrapper::before` in the `.selected` state), so the click
+			// lands on the wrapper, not the img — without this the reopen click
+			// after a first open is swallowed. The block's own controls (the
+			// caption toggle, the resize handle) stay out of the lightbox path.
+			if (
+				el?.closest('.milkdown-image-block .operation, .milkdown-image-block .image-resize-handle')
+			)
+				return;
+			const wrapper = el?.closest<HTMLElement>('.milkdown-image-block .image-wrapper');
+			const img = wrapper?.querySelector<HTMLImageElement>('img');
 			if (img) {
 				e.preventDefault();
 				lightbox = { src: img.getAttribute('src') ?? '', alt: img.alt };
@@ -1296,9 +1307,10 @@
 	     Escape and scrim click close; the panel is the content column. -->
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="fullscreen-overlay" onclick={() => (lightbox = null)}></div>
+	<div class="fullscreen-overlay" use:portalOverlay onclick={() => (lightbox = null)}></div>
 	<div
 		class="md-lightbox fullscreen-panel"
+		use:portalOverlay
 		use:expandable={{ active: true, onescape: () => (lightbox = null) }}
 	>
 		<button

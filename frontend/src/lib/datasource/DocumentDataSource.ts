@@ -210,6 +210,7 @@ class ConcreteDocumentRef<T = Record<string, unknown>> implements DocumentRef<T>
 	backrefs(params?: BackrefsParams): Promise<BackrefsResponse> {
 		const query = new URLSearchParams();
 		if (params?.items) query.set('items', String(params.items));
+		if (params?.referencesOnly) query.set('references_only', 'true');
 		const qs = query.toString();
 		const url = qs ? `${this.showUrl}/backrefs?${qs}` : `${this.showUrl}/backrefs`;
 		return request<BackrefsResponse>(url, {}, this.fetchFn);

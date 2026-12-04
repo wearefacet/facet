@@ -448,5 +448,68 @@ describe Facet::Index::Manager do
         end
       end
     end
+
+    # A deadlock aborts the transaction it happens in. Inside an ambient
+    # transaction — the inline disposal path (`dispose_domain_indexes` with
+    # `concurrent: false`), which runs in the dev watcher's sync transaction
+    # — the retry ran in the aborted transaction and failed with `25P02`
+    # instead of retrying the DDL. The per-attempt savepoint rolls the abort
+    # back, so the retry is meaningful and the caller's transaction stays
+    # usable.
+    it "retries a deadlock inside a transaction and keeps it usable" do
+      ready = Channel(Nil).new(1)
+      lock_now = Channel(Nil).new(1)
+
+      # The blocker holds `projections` and then waits on `doctype_indexes`,
+      # which the unit already holds — the classic two-lock cycle. Its long
+      # `deadlock_timeout` keeps it out of PG's detector, so the unit is the
+      # one PG aborts.
+      spawn do
+        blocker_db = db_open
+        blocker = blocker_db.checkout
+        begin
+          blocker.exec("SET deadlock_timeout = '10s'")
+          blocker.exec("BEGIN")
+          blocker.exec("LOCK TABLE projections IN ACCESS EXCLUSIVE MODE")
+          ready.send(nil)
+          lock_now.receive
+          blocker.exec("LOCK TABLE doctype_indexes IN ACCESS EXCLUSIVE MODE")
+        ensure
+          begin
+            blocker.exec("ROLLBACK")
+          rescue
+          end
+          blocker.close
+          blocker_db.close
+        end
+      end
+
+      with_db do |db|
+        # A short timeout makes the unit detect the cycle first, so it is
+        # the victim and the retry path is exercised.
+        db.exec("SET deadlock_timeout = '100ms'")
+        begin
+          Facet::Database.with_transaction(db) do |txn|
+            txn.exec("LOCK TABLE doctype_indexes IN ACCESS EXCLUSIVE MODE")
+            ready.receive
+            lock_now.send(nil)
+
+            begin
+              Facet::Index::Manager.exec_ddl_with_deadlock_retry(
+                txn, "LOCK TABLE projections IN ACCESS EXCLUSIVE MODE",
+              )
+            rescue ex : PQ::PQError
+              # A deadlock, never `25P02`: an aborted transaction surfaces as
+              # `wrong_transaction_state`, which is what the bug produced.
+              Facet::Util::PgError.sqlstate(ex).should eq("40P01")
+            end
+
+            txn.query_one("SELECT 1", as: Int32).should eq(1)
+          end
+        ensure
+          db.exec("SET deadlock_timeout = '1s'")
+        end
+      end
+    end
   end
 end

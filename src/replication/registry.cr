@@ -118,7 +118,7 @@ module Facet
 
         @mutex.synchronize { @bindings = rebuilt; @stale = false; @built_at = Time.instant }
 
-        Log.info do
+        Log.debug do
           total = rebuilt.values.sum(&.size)
           "Replication registry rebuilt: #{total} binding(s) across " \
           "#{rebuilt.size} source doctype(s)"

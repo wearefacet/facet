@@ -1,0 +1,13 @@
+<%= @total == 1 ? "1 nouvelle notification" : "#{@total} nouvelles notifications" %>
+
+<% @items.each do |item| %>
+- <%= item.title %> (<%= item.doctype_label %>, <%= item.created_at.to_utc.to_s("%Y-%m-%d %H:%M UTC") %>)
+  <% unless item.excerpt.empty? %><%= item.excerpt %>
+  <% end %><%= item.url %>
+<% end %>
+
+<% if more_count > 0 %>et <%= more_count %> autres dans Facet : <%= @home_url %>
+<% end %>
+Modifiez la fréquence de ces e-mails dans vos paramètres de notification : <%= @settings_url %>
+
+— Facet

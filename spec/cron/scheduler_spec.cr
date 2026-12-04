@@ -20,7 +20,7 @@ end
 SCHEDULER_LOGS = [] of String
 
 Spec.before_suite do
-  Log.builder.bind("facet.cron.scheduler", Log::Severity::Info, SchedulerLogBackend.new(SCHEDULER_LOGS))
+  Log.builder.bind("facet.cron.scheduler", Log::Severity::Debug, SchedulerLogBackend.new(SCHEDULER_LOGS))
 end
 
 # Helper: a mutable clock used by the scheduler specs so determinism does not
@@ -154,7 +154,7 @@ describe Facet::Cron::Scheduler do
     wait_until { Facet::Metrics.value("facet_cron_task_failures_total", {"task" => "failing"}) >= 1.0 }.should be_true
   end
 
-  it "logs one INFO line per successful fire and counts the run" do
+  it "logs one DEBUG line per successful fire and counts the run" do
     Facet::Metrics.reset
     SCHEDULER_LOGS.clear
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))
@@ -178,7 +178,7 @@ describe Facet::Cron::Scheduler do
     SCHEDULER_LOGS.first.should contain("ms")
   end
 
-  it "does not count a run nor log INFO when the task raises" do
+  it "does not count a run nor log DEBUG when the task raises" do
     Facet::Metrics.reset
     SCHEDULER_LOGS.clear
     clock = FakeClock.new(Time.utc(2024, 1, 1, 0, 0, 0))

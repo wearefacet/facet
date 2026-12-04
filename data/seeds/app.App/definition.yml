@@ -138,7 +138,7 @@ fields:
           type: array
           required: true
           title: Actions
-          description: "Action declarations the app may perform on the target. Permitted action names: 'read', 'write', 'delete', or a named action declared on the target doctype. 'write' is an alias that covers create and update. The 'required' flag is per action: a required action must be present in the active role (a role that lacks it is rejected); an optional action contributes to the effective scope only when the role grants it."
+          description: "Action declarations the app may perform on the target. Permitted action names: 'read', 'create', 'update', 'delete', 'write', or a named action declared on the target doctype. 'write' is an alias that covers create and update; declaring it alongside 'create' or 'update' (or repeating an action) is refused at authoring time. The 'required' flag is per action: a required action must be present in the active role (a role that lacks it is rejected); an optional action contributes to the effective scope only when the role grants it."
           items:
             type: object
             title: Grant Action
@@ -148,7 +148,7 @@ fields:
                 type: string
                 required: true
                 title: Name
-                description: "The action name. 'read', 'write', 'delete', or a named action declared on the target doctype."
+                description: "The action name. 'read', 'create', 'update', 'delete', 'write', or a named action declared on the target doctype."
               required:
                 type: boolean
                 default: false

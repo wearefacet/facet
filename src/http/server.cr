@@ -9,9 +9,11 @@ require "./helpers"
 require "./responders"
 require "./gates"
 require "./caching"
+require "./min_lsn_handler"
 require "./csrf_handler"
 require "./auth_handler"
 require "./metrics_handler"
+require "./request_log_handler"
 require "./metrics_route"
 require "./list_request"
 require "./nested_path_resolver"
@@ -71,7 +73,13 @@ module Facet
         # status it reads after `call_next` is the final one, and app-host
         # responses are counted too.
         Kemal.config.add_handler Facet::HTTP::MetricsHandler.new
+        # Structured request log (replaces Kemal's `RequestLogHandler`,
+        # which would emit a plain-text line on the `kemal` source).
+        Kemal.config.add_handler Facet::HTTP::RequestLogHandler.new
         Kemal.config.add_handler Facet::Telemetry.middleware
+        # Read the `X-Facet-Min-LSN` consistency token into the fiber before
+        # any route runs. Inert when no read replica is configured.
+        Kemal.config.add_handler Facet::HTTP::MinLSNHandler.new
         # Host-based dispatch of app deployments. Registered before every
         # other handler so a registered app host never reaches the API
         # middleware chain, and Facet's own hosts fall through before any

@@ -9,7 +9,8 @@ import {
 	operatorLabel,
 	parentColumnFieldDef,
 	parentFieldDef,
-	operatorsFor
+	operatorsFor,
+	sanitizeFilters
 } from './filters.js';
 import type { FieldDef } from './types.js';
 import type { DoctypeDef } from './types.js';
@@ -111,6 +112,40 @@ describe('operator vocabulary', () => {
 		expect(controlKindFor(field({ type: 'boolean' }), 'ne')).toBe('boolean');
 		expect(operatorLabel('eq', field({ type: 'boolean' }))).toBe('is');
 		expect(operatorLabel('ne', field({ type: 'boolean' }))).toBe('is not');
+	});
+
+	it('falls back to the raw operator text for an unknown operator', () => {
+		// A malformed key can carry an operator the toolbar does not know; the
+		// label must never be undefined (the chip render reads its length).
+		const f = field({ type: 'enum' });
+		expect(operatorLabel('bogus', f)).toBe('bogus');
+		expect(operatorLabel('', f)).toBe('');
+	});
+});
+
+describe('sanitizeFilters', () => {
+	it('keeps known operators and bare keys, drops unknown operator suffixes', () => {
+		expect(
+			sanitizeFilters({
+				status__eq: 'open',
+				expected_close_date__between: ['2026-01-01', '2026-12-31'],
+				search: 'acme',
+				category__: '',
+				status__bogus: 'x'
+			})
+		).toEqual({
+			status__eq: 'open',
+			expected_close_date__between: ['2026-01-01', '2026-12-31'],
+			search: 'acme'
+		});
+	});
+
+	it('splits on the last __ so a field name containing __ still resolves', () => {
+		expect(sanitizeFilters({ a__b__eq: 1 })).toEqual({ a__b__eq: 1 });
+	});
+
+	it('returns an empty object for empty input', () => {
+		expect(sanitizeFilters({})).toEqual({});
 	});
 });
 

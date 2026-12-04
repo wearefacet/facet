@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright (c) 2026 Amplitude Solutions Ltd
+
+require "../spec_helper"
+require "redis"
+require "../../src/cron/event_trim"
+require "../support/redis_helper"
+
+# `Cron::EventTrim` — the time-based eviction pass for the event streams,
+# bounded by the slowest consumer group.
+#
+# Drives `trim` against a real Redis (the same dedicated database the event
+# specs use — `EVENT_REDIS_URL`, default db 9) with explicit entry ids:
+#
+# - a stream with no groups trims freely to the time window;
+# - a stream with a caught-up group trims to the window;
+# - a group behind the window pins the trim at its `last-delivered-id`,
+#   which is kept along with any same-millisecond burst above it;
+# - a caught-up group whose position is past the window trims silently —
+#   lag 0 holds nothing unread, so no warn fires;
+# - a group whose lag is unknown (an unread entry was deleted) warns;
+# - the lowest `last-delivered-id` wins across several groups;
+# - a group that read nothing (`0-0`) trims nothing;
+# - a non-stream key under the prefix is skipped, the pass continues;
+# - an empty keyspace is a no-op.
+TEST_TRIM_REDIS_URL = ENV.fetch("EVENT_REDIS_URL", "redis://localhost:6379/9")
+
+module Facet
+  describe Cron::EventTrim do
+    before_each do
+      with_event_redis(TEST_TRIM_REDIS_URL, &.flushdb)
+    end
+
+    it "computes the MINID boundary from now and the retention window" do
+      now = Time.utc(2026, 1, 1, 12, 0, 0)
+      Cron::EventTrim.min_id_for(now, 600).should eq("#{now.to_unix_ms - 600_000}-0")
+    end
+
+    it "trims a group-free stream freely to the window" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        old_id = "#{now_ms - 3_600_000}-0"
+        new_id = "#{now_ms - 60_000}-0"
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(key, new_id, {"msg" => "new"})
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.trimmed.should eq(1)
+        result.held.should be_empty
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([new_id])
+      end
+    end
+
+    it "trims a caught-up stream to the window and does not hold" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        old_id = "#{now_ms - 3_600_000}-0"
+        new_id = "#{now_ms - 60_000}-0"
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(key, new_id, {"msg" => "new"})
+        # The group is created at the tail — it has read up to `new_id`.
+        redis.xgroup_create(key, "cg:repl:sales", id: "$")
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.should be_empty
+        # The group is caught up (its position is newer than the window), so
+        # the trim goes to the time boundary: the one-hour entry goes, the
+        # one-minute entry stays inside the window.
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([new_id])
+      end
+    end
+
+    it "holds the trim at a group behind the window and reports it" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        ancient_id = "#{now_ms - 7_200_000}-0" # two hours old
+        old_id = "#{now_ms - 3_600_000}-0"     # one hour old
+        new_id = "#{now_ms - 60_000}-0"        # one minute old
+        redis.xadd(key, ancient_id, {"msg" => "ancient"})
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(key, new_id, {"msg" => "new"})
+        # The group read only the first entry; it still needs `old_id` and
+        # `new_id`. Its position is 1 hour behind the 10-minute window.
+        redis.xgroup_create(key, "cg:repl:sales", id: ancient_id)
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.size.should eq(1)
+        warn = result.held.first
+        warn.group.should eq("cg:repl:sales")
+        warn.held_id.should eq(ancient_id)
+        # The group read `ancient_id` and nothing else — two entries wait
+        # above it.
+        warn.lag.should eq(2)
+        # The group's position is two hours old — well past the 10-minute
+        # window, so the alert threshold (`held_seconds >= retention`) holds.
+        warn.held_seconds.should be >= 600
+        warn.held_seconds.should be >= 3600
+        # The floor is the group's own position: the last delivered entry is
+        # kept, and nothing above it is removed.
+        warn.trimmed_to.should eq(ancient_id)
+
+        # Nothing at or past the group's position is removed.
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([ancient_id, old_id, new_id])
+      end
+    end
+
+    it "keeps a same-millisecond burst above the held group's position" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        ancient_id = "#{now_ms - 7_200_000}-0" # two hours old
+        held_ms = now_ms - 3_600_000           # one hour old — past the window
+        held_id = "#{held_ms}-0"               # the group's last-delivered-id
+        burst_ids = ["#{held_ms}-1", "#{held_ms}-2", "#{held_ms}-3"]
+        redis.xadd(key, ancient_id, {"msg" => "ancient"})
+        redis.xadd(key, held_id, {"msg" => "held"})
+        burst_ids.each { |id| redis.xadd(key, id, {"msg" => "burst"}) }
+        # The group read up to `held_id`; the three burst entries share its
+        # millisecond but carry higher sequence numbers and are still unread.
+        redis.xgroup_create(key, "cg:repl:sales", id: held_id)
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.size.should eq(1)
+        warn = result.held.first
+        warn.group.should eq("cg:repl:sales")
+        warn.held_id.should eq(held_id)
+        # Redis cannot compute the lag for a group created at a non-first id
+        # (its `entries-read` counter is unknown), so it is nil here — the
+        # trim still holds and warns, which is the path under test.
+        warn.lag.should be_nil
+        # The floor is the group's own position, not one millisecond past it:
+        # the last delivered entry is kept, and so is the same-millisecond
+        # burst above it. A floor one millisecond past would delete all four.
+        warn.trimmed_to.should eq(held_id)
+
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([held_id] + burst_ids)
+      end
+    end
+
+    it "uses the lowest last-delivered-id across several groups" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        a_id = "#{now_ms - 7_200_000}-0"
+        b_id = "#{now_ms - 3_600_000}-0"
+        c_id = "#{now_ms - 60_000}-0"
+        redis.xadd(key, a_id, {"msg" => "a"})
+        redis.xadd(key, b_id, {"msg" => "b"})
+        redis.xadd(key, c_id, {"msg" => "c"})
+        # Group A is the slowest — it read only `a`.
+        redis.xgroup_create(key, "cg:slow", id: a_id)
+        # Group B is caught up.
+        redis.xgroup_create(key, "cg:fast", id: "$")
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.size.should eq(1)
+        result.held.first.group.should eq("cg:slow")
+        result.held.first.held_id.should eq(a_id)
+      end
+    end
+
+    it "does not pin the trim when a group has read nothing (0-0)" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        old_id = "#{now_ms - 3_600_000}-0"
+        redis.xadd(key, old_id, {"msg" => "old"})
+        # A group created at `0` that never read has last-delivered-id 0-0.
+        redis.xgroup_create(key, "cg:idle", id: "0")
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        # A `0-0` group holds nothing back — the entry is older than the
+        # window, so the trim removes it and no warn is emitted. Pinning
+        # here would freeze the stream forever (the state a `$`-positioned
+        # group created by `XGROUP CREATE` on an existing stream leaves).
+        result.held.size.should eq(0)
+        redis.xrange(key, "-", "+").as(Array).size.should eq(0)
+      end
+    end
+
+    it "does not warn when the pinning group is caught up (lag 0)" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        old_id = "#{now_ms - 3_600_000}-0" # one hour old
+        mid_id = "#{now_ms - 1_200_000}-0" # twenty minutes old — past the window
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(key, mid_id, {"msg" => "mid"})
+        # The group is created at the tail of a stream whose newest entry is
+        # itself past the window: caught up (lag 0), yet its position is
+        # older than the boundary. That is a quiet stream, not an incident —
+        # the trim runs past the group and no warn fires.
+        redis.xgroup_create(key, "cg:repl:sales", id: "$")
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.size.should eq(0)
+        # Every entry was read, so the trim goes to the group's own position:
+        # the older entry goes, the last delivered entry is kept (it costs
+        # nothing — the group already read it).
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([mid_id])
+      end
+    end
+
+    it "warns when the lag is unknown (an unread entry was deleted)" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        old_id = "#{now_ms - 7_200_000}-0"  # two hours old
+        gone_id = "#{now_ms - 3_600_000}-0" # one hour old, never read
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(key, gone_id, {"msg" => "gone"})
+        # The group read only the first entry; the second was deleted above
+        # its position, so Redis cannot compute the lag any more.
+        redis.xgroup_create(key, "cg:repl:sales", id: old_id)
+        redis.xdel(key, gone_id)
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.size.should eq(1)
+        result.held.first.group.should eq("cg:repl:sales")
+        result.held.first.lag.should be_nil
+      end
+    end
+
+    it "skips a non-stream key under the prefix and continues" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        now_ms = Time.utc.to_unix_ms
+        redis.set("FACET:RESOURCE:gone$0", "x")
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        redis.xadd(key, "#{now_ms - 3_600_000}-0", {"msg" => "old"})
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.trimmed.should eq(1)
+        redis.xrange(key, "-", "+").as(Array).should be_empty
+      end
+    end
+
+    it "finds nothing on an empty keyspace" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        result = Cron::EventTrim.trim(redis, time_boundary: "1-0", retention_seconds: 600)
+        result.trimmed.should eq(0)
+        result.held.should be_empty
+      end
+    end
+  end
+end

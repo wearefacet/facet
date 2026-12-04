@@ -473,24 +473,36 @@ module Facet
 
       # ── Backrefs ─────────────────────────────────────────────────────
 
+      # The one query key the backrefs route reads beyond the list-request
+      # grammar: `references_only` drops sidecar and owned-child referrers
+      # (see `Document::Backrefs.call`).
+      BACKREFS_EXTRA_QUERY_KEYS = Set{"references_only"}
+
       private def self.handle_backrefs(env)
         list_req = HTTP::Helpers.get_list_request(env) || return
-        render_backrefs(env, list_req)
+        references_only = env.params.query["references_only"]? == "true"
+        render_backrefs(env, list_req, references_only)
       end
 
       private def self.handle_query_backrefs(env)
-        list_req = HTTP::Helpers.query_list_request(env) || return
-        render_backrefs(env, list_req)
+        references_only = false
+        list_req = HTTP::Helpers.query_list_request(env, extra_body_keys: BACKREFS_EXTRA_QUERY_KEYS) do |body|
+          references_only = body.try(&.["references_only"]?.try(&.as_bool?)) == true
+        end
+        return if list_req.nil?
+        render_backrefs(env, list_req, references_only)
       end
 
       # Only the `items` cap rides the list-request grammar (server max 1000,
       # default 100) — no filters or sort in v1: the query shape is fixed,
-      # the target's URN needle. The target read gate is the authorization
-      # (same rule as `/history`); referrer rows stay inside each doctype's
-      # list visibility. No ETag: the result changes when any referrer
-      # mutates, and a collection tag over the fan-out would cost more than
-      # it saves.
-      private def self.render_backrefs(env, list_req)
+      # the target's URN needle. `references_only` is the one extra key: when
+      # true, sidecar and owned-child referrers are dropped so the "Referenced
+      # by" view lists only genuine references between independent documents.
+      # The target read gate is the authorization (same rule as `/history`);
+      # referrer rows stay inside each doctype's list visibility. No ETag: the
+      # result changes when any referrer mutates, and a collection tag over
+      # the fan-out would cost more than it saves.
+      private def self.render_backrefs(env, list_req, references_only : Bool)
         HTTP::Helpers.accept_query(env)
         domain = env.params.url["domain"]
         doc_type = env.params.url["doctype"]
@@ -499,6 +511,7 @@ module Facet
           Facet::Document::Backrefs.call(
             db, HTTP::Helpers.auth_context(env), domain, doc_type, doc_id,
             limit: list_req.items,
+            references_only: references_only,
           )
         end
         case result

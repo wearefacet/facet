@@ -27,7 +27,12 @@ module Facet
     # The grant's `actions` vocabulary uses `write` as an alias for
     # `{create, update}`. The alias is expanded once at parse time, so a
     # grant carrying `[{name: write, required: true}]` becomes a grant with
-    # two required action declarations: `create` and `update`.
+    # two required action declarations: `create` and `update`. The primitive
+    # names `create` and `update` are also accepted directly — the explicit
+    # pair is the only way to give the two actions different `required`
+    # flags. Declaring `write` alongside `create` or `update` is refused at
+    # authoring time (`App::GrantsAuthoring`), because the alias already
+    # covers both.
     #
     # Resource scope (named scopes, context sets) is **not** encoded here.
     # A role's scope predicates survive into the app token untouched and
@@ -106,7 +111,7 @@ module Facet
           )
           required = parse_required(a["required"]?)
 
-          expand_action(name, required).each do |expanded_name|
+          expand_action_name(name).each do |expanded_name|
             # A grant that declares `write` after `create` would otherwise
             # emit two `create` declarations; deduplicate so the canonical
             # form has one entry per action name. The `required` flag of
@@ -291,7 +296,11 @@ module Facet
       # never appears on the role side. The grant vocabulary accepts `write`
       # purely as ergonomic shorthand that mirrors how a human author
       # thinks about "the app may edit".
-      private def self.expand_action(name : String, required : Bool) : Array(String)
+      #
+      # Public so the authoring gate (`App::GrantsAuthoring`) can detect a
+      # `write`/`create`/`update` conflict before `from_json` deduplicates
+      # it away.
+      def self.expand_action_name(name : String) : Array(String)
         return [name] unless name == "write"
         ["create", "update"]
       end

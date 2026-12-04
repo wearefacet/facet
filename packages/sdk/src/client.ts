@@ -5,6 +5,7 @@ import { memoryCache } from './cache.js';
 import type { CacheStore } from './cache.js';
 import { requestJson } from './http.js';
 import type { HttpMethod, RequestOptions } from './http.js';
+import { LsnTracker } from './lsn.js';
 import { serializeListParams } from './query.js';
 import type { ListParams } from './query.js';
 import { createArtifactHandle } from './artifacts.js';
@@ -319,7 +320,8 @@ class Http {
 		private readonly baseUrl: string,
 		private readonly auth: TokenProvider | undefined,
 		private readonly fetchImpl: typeof fetch | undefined,
-		private readonly cache: CacheStore | undefined
+		private readonly cache: CacheStore | undefined,
+		private readonly lsn: LsnTracker
 	) {}
 
 	private options(options: {
@@ -333,7 +335,8 @@ class Http {
 			form: options.form,
 			auth: this.auth,
 			fetchImpl: this.fetchImpl,
-			cache: this.cache
+			cache: this.cache,
+			lsn: this.lsn
 		};
 	}
 
@@ -520,7 +523,8 @@ class RestClient implements FacetClient {
 		private readonly http: Http,
 		readonly artifacts: ArtifactHandle,
 		private readonly baseUrl: string,
-		private readonly auth: TokenProvider | undefined
+		private readonly auth: TokenProvider | undefined,
+		private readonly lsn: LsnTracker
 	) {}
 
 	domain(domain: string): DomainHandle {
@@ -529,7 +533,7 @@ class RestClient implements FacetClient {
 
 	realtime(options: RealtimeOptions = {}): RealtimeHandle {
 		if (this.realtimeHandle === undefined) {
-			this.realtimeHandle = createRealtimeHandle(this.baseUrl, this.auth, options);
+			this.realtimeHandle = createRealtimeHandle(this.baseUrl, this.auth, options, this.lsn);
 		}
 		return this.realtimeHandle;
 	}
@@ -576,8 +580,18 @@ function resolveCache(cache: boolean | CacheStore | undefined): CacheStore | und
  */
 export function createFacetClient(options: FacetClientOptions): FacetClient {
 	const cache = resolveCache(options.cache);
-	const http = new Http(options.baseUrl, options.auth, options.fetchImpl, cache);
-	const artifacts = createArtifactHandle(options.baseUrl, options.auth, options.fetchImpl, cache);
-	const client = new RestClient(http, artifacts, options.baseUrl, options.auth);
+	// One LSN tracker per client: the read-after-write watermark never leaks
+	// across clients, so a server-side SDK serving several users keeps them
+	// separate.
+	const lsn = new LsnTracker();
+	const http = new Http(options.baseUrl, options.auth, options.fetchImpl, cache, lsn);
+	const artifacts = createArtifactHandle(
+		options.baseUrl,
+		options.auth,
+		options.fetchImpl,
+		cache,
+		lsn
+	);
+	const client = new RestClient(http, artifacts, options.baseUrl, options.auth, lsn);
 	return client;
 }

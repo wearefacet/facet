@@ -50,6 +50,13 @@
 		draft?: boolean;
 		source_domain?: string;
 		context_sets?: Record<string, { from: string; select: string; where: Record<string, string> }>;
+		hooks?: {
+			id: string;
+			kind: 'event' | 'schedule';
+			script: string;
+			source?: { domain: string; doc_type?: string; events?: string[] };
+			schedule?: string;
+		}[];
 	}
 
 	interface GrantContent {
@@ -179,6 +186,42 @@
 			mutations: [],
 			deleted_at: null
 		});
+	}
+
+	/** A driver with three hooks on `production`: a valid event hook on a
+	 *  foreign source, a valid nightly schedule hook, and a schedule hook
+	 *  whose script exports the wrong function — the missing-export hint's
+	 *  fixture. One story covers all three: every hooks-tab story mounts a
+	 *  CodeMirror editor, and the suite's long-lived storybook page has a
+	 *  fixed weight budget (see vite.config.ts → the storybook project). */
+	function hooksDriver(): MockDataDriver {
+		const driver = createMockDriver();
+		seedDomain(driver, 'production', {
+			name: 'Production',
+			color: '#10B981',
+			hooks: [
+				{
+					id: 'notify-credit',
+					kind: 'event',
+					script:
+						'local export = {}\n\nfunction export.on_event(ctx)\n  ctx.error("on hold")\nend\n\nreturn export',
+					source: { domain: 'accountancy', doc_type: 'Contract', events: ['created'] }
+				},
+				{
+					id: 'nightly-rollup',
+					kind: 'schedule',
+					script: 'local export = {}\n\nfunction export.on_schedule(ctx)\nend\n\nreturn export',
+					schedule: '0 3 * * *'
+				},
+				{
+					id: 'wrong-export',
+					kind: 'schedule',
+					script: 'local export = {}\n\nfunction export.on_event(ctx)\nend\n\nreturn export',
+					schedule: '0 5 * * *'
+				}
+			]
+		});
+		return driver;
 	}
 
 	/** A driver with seeded `crm`, `hr`, and `identity` domain documents. */
@@ -315,6 +358,41 @@
 		await expect(canvas.getByText('$editor_domains')).toBeInTheDocument();
 		await expect(canvas.getByText('$editor_doctypes')).toBeInTheDocument();
 		await expect(canvas.getByText('$editor_draft_domains')).toBeInTheDocument();
+	}}
+/>
+
+<Story
+	name="HooksTab"
+	args={{ domain: 'production', registry: hooksDriver(), tab: 'hooks' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// The rail lists all three hooks; the first (event, foreign source)
+		// starts selected, so its event renders twice — the rail's trigger
+		// line and the events chip of the editor pane.
+		await waitFor(() => expect(canvas.getByText('notify-credit')).toBeInTheDocument());
+		await expect(canvas.getByText('nightly-rollup')).toBeInTheDocument();
+		await expect(canvas.getByText('accountancy.Contract')).toBeInTheDocument();
+		await expect(canvas.getAllByText('created')).toHaveLength(2);
+		await expect(canvas.getByText('0 3 * * *')).toBeInTheDocument();
+		await expect(canvas.getByDisplayValue('notify-credit')).toBeInTheDocument();
+		await expect(canvas.getByDisplayValue('accountancy')).toBeInTheDocument();
+		await expect(canvas.getByDisplayValue('Contract')).toBeInTheDocument();
+		// The header tab carries the hook count.
+		await expect(canvas.getByRole('button', { name: /Hooks/ })).toHaveTextContent(/3/);
+		// Selecting the schedule hook whose script exports the wrong
+		// function shows the client-side hint naming the required export.
+		await userEvent.click(canvas.getByRole('button', { name: /^wrong-export/ }));
+		await waitFor(() =>
+			expect(canvas.getByText(/does not export the required function/)).toBeInTheDocument()
+		);
+		await expect(canvas.getByText(/on_schedule/)).toBeInTheDocument();
+		// Add selects the fresh row: the default id, event kind.
+		await userEvent.click(canvas.getByRole('button', { name: '+ Add hook' }));
+		await waitFor(() => expect(canvas.getByDisplayValue('hook')).toBeInTheDocument());
+		await expect(canvas.getByText('hook')).toBeInTheDocument();
+		// Removing the selected fresh row falls back to the first hook.
+		await userEvent.click(canvas.getByRole('button', { name: 'Remove hook hook' }));
+		await waitFor(() => expect(canvas.getByDisplayValue('notify-credit')).toBeInTheDocument());
 	}}
 />
 

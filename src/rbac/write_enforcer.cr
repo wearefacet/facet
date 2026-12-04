@@ -143,6 +143,30 @@ module Facet
         authorize_existing(db, "update", domain, doc_type, doc_id, auth_context, authorize_path)
       end
 
+      # Authorizes an update on a tombstoned document for the restore path.
+      #
+      # Same class-level gate as `authorize_update` — the caller must hold an
+      # `update` permission on the doctype — but the row and its ancestor
+      # chain are evaluated as they were pre-delete: `deleted_at` is ignored
+      # on the target row and on every ancestor. The rows being authorized
+      # are exactly the tombstones the restore brings back, so the live-row
+      # predicate `authorize_update` pins can never pass. Used only by
+      # `Audit::Rollback`'s restore preflight; every other write keeps the
+      # live-row gate.
+      def self.authorize_restore(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : AuthContext,
+        authorize_path : Array(String)? = nil,
+      ) : Bool
+        return true if auth_context.system?
+        return PreviewEnforcer.authorizes?(db, "update", domain, doc_type, doc_id, auth_context) if auth_context.preview?
+
+        EnforcerSupport.row_authorized?(db, "update", domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: true)
+      end
+
       # Enforces RBAC for a delete operation.
       #
       # Like update, the target document must exist and satisfy the named

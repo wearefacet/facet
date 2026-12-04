@@ -29,11 +29,20 @@ SPEC_BIN  := $(BUILD_DIR)/spec_run
 # track. Make mtime tracking gives the next best thing: no rebuild at all
 # when no source changed, and a full rebuild otherwise. The files embedded
 # into the binary at compile time (SQL migrations, Lua event scripts, seed
-# doctypes, the shard version) join the dependency set so a change to any
-# of them triggers a rebuild.
+# doctypes, the assistant system prompts, the shard version) join the
+# dependency set so a change to any of them triggers a rebuild.
 SRCS := $(shell find src lib -name '*.cr' 2>/dev/null)
+# Non-Crystal assets under `src/` — the assistant system prompts
+# (`src/assistant/*/system_prompt.md`) and the email templates
+# (`src/emails/templates/**/*.ecr`) are embedded at compile time by the
+# `cat` / `read_file` / Carbon `templates` macros, so a change to one must
+# trigger a rebuild. The skill corpora (`src/*/skills/*.md`) are read from
+# `src/` at runtime, so a rebuild is not strictly required for them;
+# tracking every asset keeps the rule simple and never misses a newly
+# embedded file.
+SRC_ASSETS := $(shell find src -type f ! -name '*.cr' 2>/dev/null)
 EMBEDDED := $(shell find db/migrations db/lua data/seeds -type f 2>/dev/null) shard.yml
-DEPS := $(SRCS) $(EMBEDDED) shard.lock
+DEPS := $(SRCS) $(SRC_ASSETS) $(EMBEDDED) shard.lock
 
 .DEFAULT_GOAL := help
 

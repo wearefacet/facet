@@ -379,6 +379,145 @@
 	{/snippet}
 </Story>
 
+<Story
+	name="DockPutsAssistantInShellColumn"
+	play={async ({ canvasElement }) => {
+		resetPlay();
+		remounts++;
+		await settle();
+		const canvas = within(canvasElement);
+
+		await userEvent.click(
+			await waitFor(() => canvas.getByRole('button', { name: 'Toggle assistant' }))
+		);
+		const win = await waitFor(() => canvas.getByRole('dialog', { name: 'Assistant' }));
+		const winScope = within(win);
+
+		// Floating by default: the window offers Maximize and a dock action.
+		await expect(winScope.getByRole('button', { name: 'Maximize assistant' })).toBeInTheDocument();
+		await userEvent.click(winScope.getByRole('button', { name: 'Dock assistant to the side' }));
+
+		// Docked: the same dialog now lives inside the shell's dock column, and
+		// the floating-only controls (Maximize / Collapse) are gone. The docked
+		// mount is a fresh instance, so re-query the dialog.
+		await waitFor(() => {
+			expect(canvas.getByRole('dialog', { name: 'Assistant' }).closest('.dock')).not.toBeNull();
+		});
+		// Regression guard: docking must not duplicate the shell/page. The layout
+		// renders ONE shell — standalone or docked, never both.
+		await expect(canvas.getAllByRole('main').length).toBe(1);
+		await expect(canvas.getAllByText('Workspace page').length).toBe(1);
+		await expect(canvas.getAllByRole('dialog', { name: 'Assistant' }).length).toBe(1);
+		const dockedWin = canvas.getByRole('dialog', { name: 'Assistant' });
+		const dockedScope = within(dockedWin);
+		await expect(
+			dockedScope.getByRole('button', { name: 'Undock assistant (floating window)' })
+		).toBeInTheDocument();
+		await expect(
+			dockedScope.queryByRole('button', { name: 'Maximize assistant' })
+		).not.toBeInTheDocument();
+
+		// The docked column is in-flow chrome: no floating tier. A plain
+		// `z-index: 0` (or auto) on a static box is what keeps the rail's
+		// floating menus above it.
+		const z = getComputedStyle(dockedWin).zIndex;
+		await expect(z === '0' || z === 'auto').toBe(true);
+		await expect(getComputedStyle(dockedWin).position).toBe('static');
+
+		// The chat core still works docked: a message streams back a reply.
+		await userEvent.type(dockedScope.getByRole('textbox'), 'find my active customers');
+		await userEvent.click(dockedScope.getByRole('button', { name: 'Send message' }));
+		await waitFor(
+			async () => {
+				await expect(dockedScope.getByText(/anything else/)).toBeVisible();
+			},
+			{ timeout: REPLY_TIMEOUT_MS }
+		);
+
+		// Undock returns the floating window with its controls.
+		await userEvent.click(
+			dockedScope.getByRole('button', { name: 'Undock assistant (floating window)' })
+		);
+		await waitFor(() => {
+			expect(canvas.getByRole('dialog', { name: 'Assistant' }).closest('.dock')).toBeNull();
+		});
+		await expect(
+			within(canvas.getByRole('dialog', { name: 'Assistant' })).getByRole('button', {
+				name: 'Maximize assistant'
+			})
+		).toBeInTheDocument();
+	}}
+>
+	{#snippet template()}
+		<div class="frame">
+			{#key remounts}
+				<WorkspaceAssistantFixture {accountId} {driver} {documentDriver} access={true} />
+			{/key}
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="DockedRightEdgeResizes"
+	play={async ({ canvasElement }) => {
+		resetPlay();
+		remounts++;
+		await settle();
+		const canvas = within(canvasElement);
+
+		// Dock the assistant, then drag its right edge wider.
+		await userEvent.click(
+			await waitFor(() => canvas.getByRole('button', { name: 'Toggle assistant' }))
+		);
+		const floatingWin = await waitFor(() => canvas.getByRole('dialog', { name: 'Assistant' }));
+		await userEvent.click(
+			within(floatingWin).getByRole('button', { name: 'Dock assistant to the side' })
+		);
+		await waitFor(() =>
+			expect(canvas.getByRole('dialog', { name: 'Assistant' }).closest('.dock')).not.toBeNull()
+		);
+
+		// The docked window carries a right-edge width handle.
+		const handle = await waitFor(() =>
+			within(canvas.getByRole('dialog', { name: 'Assistant' })).getByRole('separator', {
+				name: 'Resize assistant width'
+			})
+		);
+		const shell = canvasElement.querySelector('.app') as HTMLElement;
+		const before = shell.style.getPropertyValue('--dock-width');
+
+		// Drag the right edge 120px to the right.
+		const rect = handle.getBoundingClientRect();
+		const startX = rect.right;
+		await userEvent.pointer([
+			{
+				target: handle,
+				coords: { x: startX, y: rect.top + rect.height / 2 },
+				keys: '[MouseLeft>]'
+			},
+			{ target: handle, coords: { x: startX + 120, y: rect.top + rect.height / 2 } },
+			{
+				target: handle,
+				coords: { x: startX + 120, y: rect.top + rect.height / 2 },
+				keys: '[/MouseLeft]'
+			}
+		]);
+
+		await waitFor(() => {
+			const after = shell.style.getPropertyValue('--dock-width');
+			expect(after).not.toBe(before);
+		});
+	}}
+>
+	{#snippet template()}
+		<div class="frame">
+			{#key remounts}
+				<WorkspaceAssistantFixture {accountId} {driver} {documentDriver} access={true} />
+			{/key}
+		</div>
+	{/snippet}
+</Story>
+
 <Story name="Bare">
 	{#snippet template()}
 		<div class="frame frame-bare">

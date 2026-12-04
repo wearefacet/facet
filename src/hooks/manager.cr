@@ -149,22 +149,30 @@ module Facet
       # Subscribes the handler to every (owning_domain, source_doctype)
       # pair in the registry. Called before `event_manager.start`.
       protected def register_subscriptions : Nil
+        subscription_pairs.each do |owning_domain, source_resource|
+          @event_manager.subscribe_resource_stream(owning_domain, source_resource) do |msg|
+            @handler.call(msg)
+          end
+        end
+      end
+
+      # The `(owning domain, source resource type)` pairs this manager
+      # subscribes — one stream subscription each. `register_subscriptions`
+      # installs the handler per pair; the group-reconcile pass
+      # (`Cron::EventGroupReconcile`) reads the same pairs as the expected
+      # `cg:hooks:{domain}` group set.
+      def subscription_pairs : Array(Tuple(String, String))
         owner_to_sources = {} of String => Set(String)
 
         @registry.source_selectors.each do |source_doctype|
-          hooks = @registry.hooks_for(source_doctype)
-          hooks.each do |hook|
+          @registry.hooks_for(source_doctype).each do |hook|
             next if hook.owning_domain.nil?
             (owner_to_sources[hook.owning_domain.as(String)] ||= Set(String).new) << source_resource_type(source_doctype)
           end
         end
 
-        owner_to_sources.each do |owning_domain, sources|
-          sources.each do |resource_type|
-            @event_manager.subscribe_resource_stream(owning_domain, resource_type) do |msg|
-              @handler.call(msg)
-            end
-          end
+        owner_to_sources.flat_map do |owning_domain, sources|
+          sources.map { |source| {owning_domain, source} }
         end
       end
 

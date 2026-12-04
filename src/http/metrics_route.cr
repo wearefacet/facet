@@ -6,6 +6,7 @@ require "../metrics"
 require "../event/loss"
 require "../event/consumer_health"
 require "../cron/event_lag_check"
+require "../database"
 
 module Facet
   module HTTP
@@ -43,6 +44,15 @@ module Facet
           Metrics.set("facet_consumer_restarts_total", consumer[:restarts], {"name" => consumer[:name]})
         end
         Metrics.set("facet_event_lag_max", Cron::EventLagCheck.max_lag)
+        # Read-replica gauges. Emitted only when an entry has a distinct
+        # replica; a replica-free deployment produces no such series.
+        Facet::Database.each_replica_watermark do |name, wm|
+          labels = {"database" => name}
+          Metrics.set("facet_db_replica_healthy", wm.healthy? ? 1 : 0, labels)
+          Metrics.set("facet_db_replica_lag_bytes", wm.lag_bytes, labels)
+          # 1 while the breaker is open — reads served from the fallback pool.
+          Metrics.set("facet_db_ro_fallback", wm.tripped? ? 1 : 0, labels)
+        end
       end
     end
   end

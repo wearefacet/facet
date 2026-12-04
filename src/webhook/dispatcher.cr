@@ -17,6 +17,12 @@ module Facet
     # The signed envelope plus the transport-only fields stamped at enqueue
     # time. `url` / `secret` / `headers` never reach the wire body — the
     # dispatcher strips them before signing and POSTing (decision 4).
+    #
+    # `lsn` is the source mutation's commit WAL position, carried from the
+    # event headers. It rides the `X-Facet-LSN` outbound header only — NOT the
+    # signed body — so the signature and wire body stay unchanged. A receiver
+    # that echoes it back as `X-Facet-Min-LSN` on its callback read never sees
+    # a replica that has not replayed the mutation (see `read-replica.md`).
     record Payload,
       webhook_id : String,
       delivery_id : String,
@@ -31,7 +37,8 @@ module Facet
       emitted_at : String,
       url : String,
       secret : String,
-      headers : JSON::Any? do
+      headers : JSON::Any?,
+      lsn : String? = nil do
       include JSON::Serializable
 
       # Returns the JSON body sent over the wire — the envelope WITHOUT the
@@ -313,6 +320,13 @@ module Facet
           headers["X-Facet-Mutation-Id"] = mutation_id
         end
         headers["X-Facet-Origin"] = "webhooks:#{payload.webhook_id}"
+        # The source mutation's commit WAL position, when the event carried
+        # one. A receiver echoes it back as `X-Facet-Min-LSN` on its callback
+        # read to avoid a lagging replica. Header-only: the signed body and
+        # its signature are unchanged.
+        if lsn = payload.lsn
+          headers["X-Facet-LSN"] = lsn
+        end
 
         {body, headers}
       end

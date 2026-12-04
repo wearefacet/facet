@@ -8,7 +8,8 @@ Telemetry uses [OpenTelemetry](https://opentelemetry.io) (the `jgaskins/opentele
 - `src/telemetry/middleware.cr` — `Facet::Telemetry::Middleware`, the first-party HTTP middleware
 - `src/telemetry/span_patch.cr` — re-opens `OpenTelemetry::API::Span` to serialize the span status
 - `src/telemetry/db_integration.cr` — Custom DB instrumentation compatible with crystal-db 0.14.x
-- `lib/opentelemetry/` — The upstream shard (trace API, exporters, protobuf, `opentelemetry/integrations/redis`)
+- `src/telemetry/redis_integration.cr` — Facet-owned Redis instrumentation (replaces the shard's `opentelemetry/integrations/redis`), routing every command through `Facet::Telemetry.trace` so it honours suppression and the guard
+- `lib/opentelemetry/` — The upstream shard (trace API, exporters, protobuf)
 
 ## Configuration
 
@@ -58,7 +59,7 @@ Every first-party span goes through `Facet::Telemetry.trace(name) { |span| ... }
 - Exceptions raised by the traced block itself keep propagating — error handlers, `ServiceError` unions, and the Lua error conversion rely on them.
 - On a double fault (the block raises and the exporter also raises mid-unwind), the block exception wins; the exporter failure is logged and dropped.
 
-`spec/telemetry/trace_guard_spec.cr` pins the contract. Known residual: the shard's own Redis integration (`lib/opentelemetry/src/integrations/redis.cr`) still calls `OpenTelemetry.trace` directly, so a crash there can fail the Redis command it wraps — not reachable from first-party code without a fork.
+`spec/telemetry/trace_guard_spec.cr` pins the contract. The shard's own Redis integration bypassed the guard (it called `OpenTelemetry.trace` directly); `src/telemetry/redis_integration.cr` replaces it so Redis spans route through `Facet::Telemetry.trace` like every other first-party span.
 
 On requests authenticated with an app token (`typ: "app"` JWT), `HTTP::AuthHandler.build_app_auth_context` sets three additional attributes on the current span before the grant is re-resolved (Phase 6):
 
@@ -69,6 +70,16 @@ On requests authenticated with an app token (`typ: "app"` JWT), `HTTP::AuthHandl
 | `sid` | app session id from the JWT `sid` claim |
 
 `current_span` is nil only when telemetry is fully disabled (the `NullExporter` still creates spans, so this is the no-config case).
+
+## Span suppression over bulk loops
+
+`Facet::Telemetry.suppress { ... }` disables span creation for the current fiber while the block runs. Inside the block every `Facet::Telemetry.trace` — DB queries, `db.transaction`, `mutation.client.*`, service spans, and Redis commands (through `src/telemetry/redis_integration.cr`) — still runs its block but opens no span; it receives one detached span reused for the whole scope, never appended to a trace.
+
+The OpenTelemetry shard appends each span to the enclosing trace's `spans` array at open time and serializes the whole trace only when the root span ends (`lib/opentelemetry/src/opentelemetry.cr`). A per-row loop would therefore retain every row's spans — and their `db.statement` attributes — in one trace until the loop finishes, then build the whole trace at once. `Document::Import` and `Document::Export` wrap their row loops in `suppress` for this reason: the heap stays flat regardless of file size. `Document::Import` also wraps the post-commit `Event::Publisher.flush`: without it, one Redis command span per event (the `xadd` and fanout publishes) would be retained in the trace and re-introduce the same per-row retention.
+
+The operation's own span is opened **outside** the scope, so it stays on the trace and keeps its size attributes: `document.import` carries `row_count`, `created`, `updated`, `skipped`; `document.export` carries `row_count` (with `domain`, `doc_type`, `format`).
+
+`spec/telemetry/db_integration_spec.cr` pins the contract: no child span survives a `suppress` block, the outer span does, and tracing resumes after the block.
 
 ## Instrumentation spans
 
@@ -119,7 +130,7 @@ On requests authenticated with an app token (`typ: "app"` JWT), `HTTP::AuthHandl
 
 ### Automatic integrations (Redis)
 
-Redis commands are instrumented automatically via `require "opentelemetry/integrations/redis"`. Each Redis command produces a span with the command name and arguments:
+Redis commands are instrumented via `src/telemetry/redis_integration.cr` (a Facet-owned replacement for `opentelemetry/integrations/redis`). Each Redis command produces a span with the command name and arguments:
 
 | Attribute | Value |
 |---|---|

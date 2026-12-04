@@ -104,6 +104,34 @@ if (process.env.FACET_HIDE_DEV_URLS === '1') {
 	};
 }
 
+// Under Vitest, SvelteKit's SSR dev middleware stays off.
+//
+// `sveltekit()` must stay in the root plugins: the storybook project extends
+// this file (`extends: true`) and needs the setup and virtual-module plugins
+// for `$app/*`, `$env/*` and the `$lib` alias — the Storybook-derived config
+// does not supply them. But the root copy of `vite-plugin-sveltekit-compile`
+// also brings its `configureServer` hook, which mounts the SvelteKit dev
+// middleware on the Vitest browser server. Any request that falls through to
+// it runs `Server.init` → `get_hooks()`, whose `import('src/hooks.server.ts')`
+// goes through Vitest's module mocker and throws `Cannot read properties of
+// undefined (reading 'wrapDynamicImport')`. Kit catches it and logs it with
+// `console.error`, so it is not an unhandled error and `onUnhandledError`
+// never sees it; it surfaced as a `stderr |` block per affected story.
+//
+// No Vitest project serves SvelteKit pages (`server` runs in node, stories
+// render client-side), so only that one hook is dropped. The plugin's
+// `config` hook (publicDir, fs.allow, base) and every other SvelteKit plugin
+// stay active. `vite dev`, `vite build` and the Storybook CLI are untouched.
+async function sveltekitPlugins(): Promise<Plugin[]> {
+	const plugins = await sveltekit();
+	if (!process.env.VITEST) return plugins;
+	return plugins.map((plugin) =>
+		plugin.name === 'vite-plugin-sveltekit-compile'
+			? { ...plugin, configureServer: undefined }
+			: plugin
+	);
+}
+
 const dirname =
 	typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
@@ -150,6 +178,14 @@ export default defineConfig({
 		dedupe: ['@lezer/highlight', '@lezer/common', '@codemirror/state', '@codemirror/view']
 	},
 	customLogger: facetLogger,
+	// Vite binds the IPv6 loopback only. The Caddy frontend upstream is the
+	// IPv6 literal `[::1]:5173` (caddy/Caddyfile). A bare `host` default
+	// (`localhost`) resolves to the first address the OS returns, which is
+	// IPv4 `127.0.0.1` on some hosts — Caddy then dials `[::1]:5173`, gets
+	// `connection refused`, and every page answers 502. Pin both the dev and
+	// preview servers to `::1` so the upstream always matches.
+	server: { host: '::1' },
+	preview: { host: '::1' },
 	// No `server.proxy` here: in dev the browser talks to the Caddy proxy
 	// (https://facet.localhost:3443, see caddy/Caddyfile), which routes /Api/* to
 	// the backend and everything else to this dev server. A Vite-level /Api
@@ -159,7 +195,7 @@ export default defineConfig({
 		tailwindcss(),
 		// Svelte compiler and adapter options live in svelte.config.js — the
 		// plugin reads that file on its own (app build and Storybook server).
-		sveltekit(),
+		sveltekitPlugins(),
 		paraglideVitePlugin({
 			project: './project.inlang',
 			outdir: './src/lib/paraglide'
@@ -232,16 +268,7 @@ export default defineConfig({
 						]
 					},
 					testTimeout: 10_000,
-					retry: 1,
-					// One expected stderr line: `@storybook/sveltekit` strips the
-					// SvelteKit compile and guard plugins from this project's server,
-					// so the runtime it keeps cannot read its hook table
-					// (`Cannot read properties of undefined (reading
-					// 'wrapDynamicImport')`). Stories render client-side and never
-					// touch SSR hooks. Everything else stays fatal.
-					onUnhandledError(error) {
-						if (error?.message?.includes('wrapDynamicImport')) return false;
-					}
+					retry: 1
 				}
 			}
 		]

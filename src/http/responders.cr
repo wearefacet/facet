@@ -301,6 +301,9 @@ module Facet
       # presentation needs (write responses present content through the
       # shared presenter, so invisible fields never reach the wire).
       def write_result(env, result, success_status : Int32 = 200, db : DB::Connection? = nil) : String
+        # A write on an entry with a read replica carries the commit token so
+        # the client can demand it on its next read.
+        Caching.write_commit_lsn_header(env)
         case result
         # Write responses carry the single-document validator too: the write
         # produced a new projection `state`, and the header matches the

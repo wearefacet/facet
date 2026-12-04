@@ -82,7 +82,10 @@ module Facet
         end
 
         # 4-6. Apply per event type. Replication writes consumer documents,
-        # so the handler pins the rw pool explicitly.
+        # so the handler pins the rw pool explicitly — and requires the
+        # primary: reading a lagging replica here would copy a stale value
+        # into the consumer document.
+        Fiber.current.require_primary!
         Facet::Database.with_db(:read_write) do |db|
           case event_name
           when "deleted"

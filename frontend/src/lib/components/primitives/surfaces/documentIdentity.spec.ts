@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, expect, it } from 'vitest';
+import * as m from '$lib/paraglide/messages';
 import {
+	actorLine,
 	avatarTintOf,
 	deletedTitle,
 	displayLabel,
@@ -248,5 +250,35 @@ describe('deletedTitle', () => {
 		expect(deletedTitle({ def: DEF, docId: 'doc-1', displayName: null, deletedAt: null })).toBe(
 			'crm.Contact'
 		);
+	});
+});
+
+describe('actorLine', () => {
+	const ACCOUNT_ID = '06H3DZPV08AJ863GG2NXYWSZ7W';
+
+	it('resolves an account id through the label map', () => {
+		expect(actorLine(ACCOUNT_ID, ACCOUNT_ID, { [ACCOUNT_ID]: 'Ada Lovelace' })).toEqual({
+			createdBy: 'Ada Lovelace',
+			lastUpdatedBy: 'Ada Lovelace'
+		});
+	});
+
+	it('keeps the raw account id until the label resolves', () => {
+		expect(actorLine(ACCOUNT_ID, null, {})).toEqual({ createdBy: ACCOUNT_ID, lastUpdatedBy: null });
+	});
+
+	it('never renders a machine principal through the label map', () => {
+		// The label map is keyed by every actor id the host sees, machine ids
+		// included — a stale entry must not paint a resolved label for `system`.
+		expect(
+			actorLine('system', 'system:replication', {
+				system: 'someone@example.com',
+				'system:replication': 'someone@example.com'
+			})
+		).toEqual({ createdBy: m.common_system(), lastUpdatedBy: m.common_system() });
+	});
+
+	it('renders nothing without an actor', () => {
+		expect(actorLine(null, undefined, {})).toEqual({ createdBy: null, lastUpdatedBy: null });
 	});
 });

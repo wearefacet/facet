@@ -3,9 +3,11 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+	getAssistantDocked,
 	getAssistantOpen,
 	initAssistantOpen,
 	setAssistantOpen,
+	toggleAssistantDocked,
 	toggleAssistantOpen
 } from './assistantOpen.svelte';
 
@@ -125,5 +127,41 @@ describe('toggleAssistantOpen', () => {
 		toggleAssistantOpen();
 		expect(getAssistantOpen()).toBe(false);
 		expect(storage.getItem('facet.assistant.open')).toBe('false');
+	});
+});
+
+describe('toggleAssistantDocked', () => {
+	it('flips the docked state and persists it', () => {
+		const storage = stubSessionStorage();
+
+		toggleAssistantDocked();
+		expect(getAssistantDocked()).toBe(true);
+		expect(storage.getItem('facet.assistant.docked')).toBe('true');
+
+		toggleAssistantDocked();
+		expect(getAssistantDocked()).toBe(false);
+		expect(storage.getItem('facet.assistant.docked')).toBe('false');
+	});
+
+	it('clears the collapsed flag so the window never reopens as a bare bar', () => {
+		const storage = stubSessionStorage({ 'facet.assistant.collapsed': 'true' });
+
+		toggleAssistantDocked();
+
+		expect(storage.getItem('facet.assistant.collapsed')).toBe('false');
+	});
+
+	it('keeps the in-memory state when the storage write throws', () => {
+		vi.stubGlobal('window', {
+			sessionStorage: {
+				getItem: () => null,
+				setItem: () => {
+					throw new Error('blocked');
+				}
+			}
+		});
+
+		expect(() => toggleAssistantDocked()).not.toThrow();
+		expect(getAssistantDocked()).toBe(true);
 	});
 });

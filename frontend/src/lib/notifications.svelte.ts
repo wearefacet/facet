@@ -79,6 +79,8 @@ let loading: boolean = $state(false);
 let open: boolean = $state(false);
 let initialized = false;
 let inAppEnabled: boolean | null = $state(null);
+/** The email delivery mode (`digest` | `instant` | `off`). `null` until loaded. */
+let emailMode: string | null = $state(null);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let wsUnsub: (() => void) | null = null;
 
@@ -115,6 +117,14 @@ export function isNotificationPanelOpen(): boolean {
  */
 export function isInAppEnabled(): boolean | null {
 	return inAppEnabled;
+}
+
+/**
+ * The email delivery mode for this account. `null` until the preference has
+ * loaded — the Settings select renders nothing until then.
+ */
+export function getEmailMode(): string | null {
+	return emailMode;
 }
 
 /**
@@ -237,7 +247,8 @@ async function loadPreference(): Promise<boolean> {
 	try {
 		const res = await apiFetch('/Api/settings/notifications');
 		if (!res.ok) return true;
-		const body = (await res.json()) as { values?: { in_app?: boolean } };
+		const body = (await res.json()) as { values?: { in_app?: boolean; email?: string } };
+		if (emailMode === null) emailMode = body.values?.email ?? 'digest';
 		return body.values?.in_app ?? true;
 	} catch {
 		return true;
@@ -255,6 +266,17 @@ export async function ensureNotificationsPreference(): Promise<boolean> {
 	const enabled = await loadPreference();
 	if (inAppEnabled === null) inAppEnabled = enabled;
 	return inAppEnabled;
+}
+
+/**
+ * Loads the email delivery mode, reading the notifications scope once if
+ * needed. Returns `digest` (the registered default) when the scope cannot be
+ * read — a broken settings route must not hide the control.
+ */
+export async function ensureEmailMode(): Promise<string> {
+	if (emailMode !== null) return emailMode;
+	await loadPreference();
+	return emailMode ?? 'digest';
 }
 
 /**
@@ -293,6 +315,23 @@ export async function setInAppEnabled(enabled: boolean): Promise<void> {
 	}
 }
 
+/**
+ * Persists the email delivery mode (`digest` | `instant` | `off`). Throws on a
+ * failed write so callers can show an error; the local state stays unchanged
+ * then.
+ */
+export async function setEmailMode(mode: string): Promise<void> {
+	const res = await apiFetch('/Api/settings/notifications/email', {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+		body: JSON.stringify({ value: mode })
+	});
+	if (!res.ok) {
+		throw await apiErrorMessage(res, m.errors_settings_save({ key: 'email' }));
+	}
+	emailMode = mode;
+}
+
 /** Drops all state, the poll timer and the WS subscription. Called on logout. */
 export function resetNotifications(): void {
 	stopChannels();
@@ -309,6 +348,7 @@ export function resetNotifications(): void {
 	loading = false;
 	open = false;
 	inAppEnabled = null;
+	emailMode = null;
 }
 
 /**

@@ -76,10 +76,33 @@
 		/**
 		 * Render the `core.CollectionView` tab strip. `false` gives a plain
 		 * doctype listing: no tabs, no saved-view CRUD affordances, columns
-		 * always from the doctype's fallback rule. For admin surfaces that
-		 * standardize on the default table (e.g. `/Configure/access/accounts`).
+		 * always from the doctype's fallback rule (or `plainColumns`). For admin
+		 * surfaces that standardize on one surface (e.g.
+		 * `/Configure/access/accounts` on the table, `/Configure/currencies` on
+		 * the grid).
 		 */
 		showTabs = true,
+		/**
+		 * Surface rendered by a tab-less listing (`showTabs={false}`). `table`
+		 * (default) or `grid`; ignored when tabs render, since the saved views
+		 * pick their own surface. Trash mode always falls back to the table —
+		 * tombstone rows cannot edit.
+		 */
+		plainSurface = 'table',
+		/**
+		 * Initial sort of a tab-less grid (`plainSurface="grid"`), in the
+		 * `ListParams.sort` format (`-` prefix = descending). The default is
+		 * newest-updated first, the listing norm. Ignored when tabs render or on
+		 * the table surface.
+		 */
+		plainGridSort = ['-updated_at'],
+		/**
+		 * Explicit column keys of a tab-less listing, in render order. The
+		 * remaining declared fields (fallback order, actor columns last) follow.
+		 * A key the doctype no longer declares is dropped. `undefined` (default)
+		 * keeps the pure fallback rule.
+		 */
+		plainColumns = undefined,
 		/**
 		 * Callback invoked to toggle a pinned view. When omitted the component
 		 * reads and writes the settings store directly; inject it (together with
@@ -137,6 +160,12 @@
 		includeDeleted?: boolean;
 		/** Render the saved-view tab strip. `false` = plain fallback-columns listing. */
 		showTabs?: boolean;
+		/** Surface of a tab-less listing: `table` (default) or `grid`. */
+		plainSurface?: 'table' | 'grid';
+		/** Initial sort of a tab-less grid, in the `ListParams.sort` format. */
+		plainGridSort?: string[];
+		/** Leading column keys of a tab-less listing, in render order. */
+		plainColumns?: string[];
 		/** Toggle a pinned view. When omitted, the settings store is used. */
 		onTogglePin?: ((viewId: string) => void | Promise<void>) | null;
 		/** CollectionView projection ids the user pinned. */
@@ -289,6 +318,13 @@
 		if (idx >= 0 && idx !== active) active = idx;
 	});
 
+	/**
+	 * A tab-less listing rendered on the grid surface. Only the table and the
+	 * grid are eligible: a tab-less listing has no saved view to carry a
+	 * calendar or kanban config.
+	 */
+	const plainGrid = $derived(!showTabs && plainSurface === 'grid');
+
 	/** The active view item, or null when no views exist (starter screen). */
 	const activeItem = $derived(views[active] ?? null);
 	/** Convenience: the active view data (or null). */
@@ -305,7 +341,8 @@
 			!(showTabs && views.length === 0) &&
 			!(activeView?.surface === 'calendar' && activeView.config?.calendar) &&
 			!(activeView?.surface === 'kanban' && activeView.config?.kanban) &&
-			!(activeView?.surface === 'grid' && !includeDeleted)
+			!(activeView?.surface === 'grid' && !includeDeleted) &&
+			!(plainGrid && !includeDeleted)
 	);
 
 	/**
@@ -362,7 +399,43 @@
 		for (const actor of SYSTEM_ACTOR_FIELD_DEFS) {
 			cols.push({ key: actor.key, label: actor.title ?? actor.key, sortable: false });
 		}
+		if (plainColumns && plainColumns.length > 0) return leadWithPlainColumns(cols);
 		return cols;
+	}
+
+	/**
+	 * Reorder a tab-less listing's columns around the host's `plainColumns`
+	 * keys: the named keys first in that order, then every other column the
+	 * fallback rule produced, keeping its order. A key the doctype no longer
+	 * declares never renders — the fallback rule only yields known keys, so a
+	 * stale key matches nothing and drops out silently. A named system
+	 * timestamp (`created_at` / `updated_at`) is not a doctype field and so
+	 * never reaches the fallback rule; it is appended after the fallback
+	 * columns, in the order the host named it.
+	 */
+	function leadWithPlainColumns(
+		fallback: Column<Record<string, unknown>>[]
+	): Column<Record<string, unknown>>[] {
+		const byKey = new Map(fallback.map((c) => [c.key, c]));
+		const lead: Column<Record<string, unknown>>[] = [];
+		const trailing: Column<Record<string, unknown>>[] = [];
+		const taken = new Set<string>();
+		for (const key of plainColumns ?? []) {
+			if (taken.has(key)) continue;
+			const col = byKey.get(key);
+			if (col) {
+				lead.push(col);
+				taken.add(key);
+				continue;
+			}
+			const ts = SYSTEM_TIMESTAMP_FIELD_DEFS.find((f) => f.key === key);
+			if (ts) {
+				trailing.push({ key: ts.key, label: ts.title ?? ts.key, sortable: isSortableField(ts) });
+				taken.add(key);
+			}
+		}
+		const rest = fallback.filter((c) => !taken.has(c.key));
+		return [...lead, ...rest, ...trailing];
 	}
 
 	/**
@@ -759,13 +832,36 @@
 		return Math.max(0, Math.min(frozen, gridColumns.length));
 	});
 
-	/** Per-view runtime sort overrides — view id → the last header click. */
+	/** Per-view runtime sort overrides — view id → the last header click.
+	 *  A tab-less listing has no saved view; it keys under `'default'`, the
+	 *  same sentinel `viewStateStorageKey` mints for the tab-less listings. */
 	let gridSorts = $state(new Map<string, SortState>());
 
+	// Seed the tab-less sort override from localStorage once per listing, so a
+	// header click survives a reload (the same per-view record the table and
+	// the grid column widths persist under). A saved view keeps its own sort in
+	// the view config and its override stays in memory for the session. A
+	// `persistKey` of `null` disables persistence, as it does for the table.
+	let sortSeeded = false;
+	$effect(() => {
+		if (sortSeeded || !plainGrid) return;
+		sortSeeded = true;
+		const key = viewStateKey;
+		if (key === null) return;
+		const stored = loadViewState(key)?.sort;
+		if (!stored) return;
+		const next = new Map(gridSorts);
+		next.set('default', stored);
+		gridSorts = next;
+	});
+
 	const gridSort = $derived.by<SortState>(() => {
-		const override = activeItem ? gridSorts.get(activeItem.id) : undefined;
+		const override = gridSorts.get(activeItem?.id ?? 'default');
 		if (override) return override;
-		const first = activeView?.config?.grid?.sort?.find((entry) => {
+		// Tab-less mode has no saved view to carry a sort — the host's
+		// `plainGridSort` is the seed.
+		const seed = plainGrid ? plainGridSort : (activeView?.config?.grid?.sort ?? []);
+		const first = seed.find((entry) => {
 			const key = entry.startsWith('-') ? entry.slice(1) : entry;
 			return isSortableColumnKey(key);
 		});
@@ -774,8 +870,10 @@
 	});
 
 	function handleGridSort(key: string) {
-		const id = activeItem?.id;
-		if (!id) return;
+		// Tab-less mode has no saved view to persist against — its override keys
+		// under `'default'` and is written to localStorage, so it survives a
+		// reload (the same record the table keeps its sort in).
+		const id = activeItem?.id ?? 'default';
 		// A re-sorted buffer shows a different set of rows first — drop the
 		// selection rather than carry a hidden one into a bulk write.
 		clearSelection();
@@ -785,6 +883,10 @@
 		const nextMap = new Map(gridSorts);
 		nextMap.set(id, next);
 		gridSorts = nextMap;
+		// Persist only the tab-less listing's override; a saved view keeps its
+		// authored sort in the view config. `updateViewState` merges, so the
+		// grid's column widths and the table's filter map stay intact.
+		if (plainGrid && viewStateKey !== null) updateViewState(viewStateKey, { sort: next });
 	}
 
 	// ── Editor dialog state ────────────────────────────────────────────
@@ -917,7 +1019,7 @@
 		<div
 			class="listview"
 			class:kanban-fill={activeView?.surface === 'kanban' && activeView.config?.kanban}
-			class:grid-fill={activeView?.surface === 'grid' && !includeDeleted}
+			class:grid-fill={(activeView?.surface === 'grid' || plainGrid) && !includeDeleted}
 			class:table-fill={tableFill}
 		>
 			{#if showTabs && views.length > 0}
@@ -1073,6 +1175,7 @@
 					{driver}
 					{doctype}
 					config={activeView.config.calendar}
+					{refreshSignal}
 					onChipClick={(id) => {
 						if (typeof id === 'string' && id.length > 0) api.openRootDoc(id);
 					}}
@@ -1082,9 +1185,11 @@
 					{driver}
 					{doctype}
 					config={activeView.config.kanban}
+					{refreshSignal}
 					onCardClick={(id) => api.openRootDoc(id)}
+					onreferenceclick={api.openReference}
 				/>
-			{:else if activeView?.surface === 'grid' && !includeDeleted}
+			{:else if (activeView?.surface === 'grid' || plainGrid) && !includeDeleted}
 				<!-- Trash mode never renders the grid (tombstone rows cannot
 					 edit) — it falls back to the table, like the other
 					 surfaces' write affordances. The `{#key}` remounts the
@@ -1103,7 +1208,7 @@
 						frozen={gridFrozen}
 						{rowKey}
 						{pageSize}
-						allowCreate={activeView.config?.grid?.allow_create === true}
+						allowCreate={activeView?.config?.grid?.allow_create === true}
 						{toolbarActions}
 						{selectable}
 						{selected}

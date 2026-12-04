@@ -19,17 +19,56 @@ Event delivery is **at-most-once** — a decision, not an accident. PostgreSQL o
 
 A consumer group created after boot starts at `group_start_id` (`Event::Manager`, default `$` — new events only). Only replication passes `"0"`: a new binding replays the retained stream and converges (the handler diffs the source's current projection value, so a replay converges replicas instead of duplicating writes; reentrant replay events are skipped by the existing gate). Hooks and webhooks keep `$` — a replay would re-fire automations and re-deliver to external systems. Existing groups are unaffected (`BUSYGROUP` is ignored).
 
+`XGROUP CREATE ... $` on an **empty** stream leaves the group at `last-delivered-id = 0-0`; it advances only when its first `XREADGROUP >` turn runs. A group that has read nothing holds no unread entry back — the trim does not pin on it (see Stream retention), so a slow first read cannot freeze the stream.
+
+### Stream retention
+
+Streams are bounded by **time**, not by count — and the trim never removes an entry a consumer group has not read. Entry IDs are millisecond timestamps, so `Cron::EventTrim` (cadence `event.trim_cron`, default every minute) trims every stream key under `FACET:RESOURCE:*` to a floor of
+
+```
+min(now - retention, lowest last-delivered-id across all groups)
+```
+
+In steady state a stream holds `rate × retention` entries. The default `event.retention_seconds` is 600 (10 minutes); `0` disables the trim and leaves `maxlen` as the only bound.
+
+- `XREADGROUP` runs with `no_ack: true`, so there is no Pending Entries List. The only position that holds data back is each group's `last-delivered-id`: entries above it are still unread. The trim floor is the lowest such position across the stream's groups, so a slow group never loses an unread entry.
+- A group that has fallen past the window **pins** the stream at its position: the trim holds there, and the pass logs a structured warn (`stream`, `group`, `held_id`, `held_for`, `retention`, `trimmed_to`, `lag`) so the operator sees the stream outgrow its time bound. A group that has read nothing (`last-delivered-id = 0-0`) holds no unread entry back — `XREADGROUP >` reads from the first entry above `0-0` whatever the trim did — so it does **not** pin; the trim proceeds to the time window. The same holds for a **caught-up group** (`lag == 0`): its position may sit past the window on a quiet stream, but nothing unread waits above it — the trim runs past the position and **no warn fires**. The warn carries the group's `lag` and is the signal to check the group's owner (see Consumer-group reconcile below).
+- A stream with no groups trims freely to the time window.
+- The trim is the **exact** form (`XTRIM key MINID <id>`, no `~`): it deletes every entry below the floor. The approximate form trims in whole macro-nodes and leaves a small stream (a single node) untouched, so a quiet stream would never be trimmed and the time bound would not hold.
+- `maxlen` stays as the **burst cap**: a publication spike inside the retention window still cannot exceed the configured length. Both bounds are active — the time bound sizes steady state, the count bound caps a burst.
+- The boundary is computed once per pass, so every stream is trimmed against the same instant. A non-stream key under the prefix (or one that vanishes mid-pass) is skipped and the pass continues.
+
+### Consumer-group reconcile
+
+`Cron::EventGroupReconcile` (cadence `event.group_reconcile_cron`, default hourly) reclaims consumer groups whose owner is gone. A group outlives its owner: a domain is deleted (a dropped draft, a removed test domain, a database reset against a surviving Redis keyspace) and its `cg:repl:` / `cg:hooks:` groups stay; a grant or a hook disappears and its group stops being read. An orphaned group pins its stream at its position — the trim holds there and, while unread entries wait above it, warns once a pass forever.
+
+One pass recomputes the group set the running system would create today and destroys the rest:
+
+| Group shape | Kept while |
+|---|---|
+| `cg:repl:{domain}` | a live replication (consumer, source) pair covers the stream's doctype — the same pairs `Replication::Manager#subscription_pairs` subscribes |
+| `cg:hooks:{domain}` | a live hooks (owner, source) pair covers the stream's doctype — the same pairs `Hooks::Manager#subscription_pairs` subscribe |
+| `cg:sidecar:*`, `cg:webhooks:*` | always — subsystem-owned names, one per process |
+| any other `cg:*` | always — an unknown shape is never destroyed |
+| bare `{domain}` | a published, non-deleted `core.Domain` row carries that name |
+
+A subsystem whose manager is not installed (CLI context, tests) is "unknown" — the pass keeps that subsystem's groups instead of guessing. The pass is idempotent and logs one structured line per destroyed group.
+
+The registry names the candidates; Redis has the final say. A group is destroyed only when every consumer has been idle at least `event.group_reconcile_idle_s` (default 3600, the hourly cadence). A live subscriber reads in a constant loop, so its consumer's `idle` stays low; a real orphan's keeps growing. A stale registry on one instance therefore cannot kill a group another instance is still reading. A group with no consumers yet is kept (when in doubt, keep) — it pins nothing the trim does not already ignore. The cost is one extra cron pass before a real orphan is reclaimed.
+
+Destruction converges by the delivery contract: the subscriber whose channel set still lists a destroyed group answers `NOGROUP` (a logged, swallowed empty read — see Missing groups are loud, below), and its channel provider drops the channel on the next poll. A group recreated later starts at the manager's `group_start_id` — replication replays the retained stream and its handler is convergent; hooks and webhooks start at `$`. The reconcilers (`Cron::SidecarReconcile`, `Cron::WebhookReconcile`) repair what a skipped entry would have done.
+
 ### Consumer-lag check
 
 `Cron::EventLagCheck` (cadence `event.lag_check_cron`, default every 10 minutes) is the trim row's fix — visibility, not a bigger buffer:
 
-- Entries are never deleted after delivery, so every stream sits at its `maxlen` cap in steady state. A group loses entries to trim only when it falls more than `maxlen` entries behind on one shard — a dead consumer fiber or a down instance.
-- The pass discovers stream keys with `KEYS FACET:RESOURCE:*`, reads `XINFO GROUPS` per key (Redis 7.0+), and parses each group's `lag`.
-- A group whose `lag` exceeds `event.lag_warn_entries` (default 100,000 — 10% of the default `maxlen`) logs a structured warn with stream, group, lag, and maxlen. Warn means "trim loss is approaching", not "loss happened" — a client-side `XADD` cannot observe trims, and lag is the observable precursor.
+- A group loses entries to trim by exceeding either bound: the **count** cap (`lag > event.lag_warn_entries`, default 100,000 — 10% of the default `maxlen`) or the **time** window (its `last-delivered-id` older than 80% of `event.retention_seconds`). The age check matches the time bound; the count check keeps the burst cap covered. `Cron::EventTrim` logs its own warn when a group pins a stream past the window (see Stream retention above).
+- The pass discovers stream keys with `KEYS FACET:RESOURCE:*`, reads `XINFO STREAM` once per key for the newest entry id, and `XINFO GROUPS` per key (Redis 7.0+) for each group's `lag` and `last-delivered-id`.
+- A group over either threshold logs a structured warn with stream, group, lag, maxlen, age, retention, and the reason (`age` or `count`). Warn means "trim loss is approaching", not "loss happened" — a client-side `XADD` cannot observe trims.
 - The pass's max lag is kept as a gauge, exposed on `/Healthcheck` as `event_lag.max_lag` next to `event_loss`.
-- The pass is read-only (`KEYS`, `XINFO GROUPS`) and adds no write on the publish path.
+- The pass is read-only (`KEYS`, `XINFO STREAM`, `XINFO GROUPS`) and adds no write on the publish path.
 
-**Sizing rule.** `maxlen` is sized against replication catch-up depth, lag tolerance, and Redis memory — 16 shards × `maxlen` entries per doctype family is the steady-state footprint, in the gigabyte range per high-volume doctype at the default cap. `stream.max_messages_count` is the catch-up speed knob — messages per read turn while draining a backlog.
+**Sizing rule.** Steady-state memory is `rate × retention × ~560 B` per stream (16 shards × the entry size), bounded by time rather than count — a quiet deployment no longer pays for a full `maxlen` window. `maxlen` is the burst ceiling on top. Size `retention_seconds` against the out-of-band catch-up depth: a replication group created after boot replays the retained stream (`group_start_id = "0"`), and a shard stolen from a dead instance reads from its group's `last-delivered-id`, so the retention window is the deepest backlog either path can recover. `stream.max_messages_count` is the catch-up speed knob — messages per read turn while draining a backlog.
 
 ---
 
@@ -130,8 +169,12 @@ The event system is configured via `Event::Config`:
 config = Facet::Event::Config.new(
   url: "redis://localhost:6379/0",   # Redis/Valkey connection URL
   partitions: 16,                     # Number of shards per stream (max 32)
-  maxlen: 1_000_000,                  # Approximate max stream length
+  maxlen: 1_000_000,                  # Approximate max stream length (burst cap)
+  retention_seconds: 600,             # Time-based eviction window (0 disables)
   lag_check_cron: "*/10 * * * *",    # Cadence of Cron::EventLagCheck
+  trim_cron: "* * * * *",            # Cadence of Cron::EventTrim
+  group_reconcile_cron: "0 * * * *", # Cadence of Cron::EventGroupReconcile
+  group_reconcile_idle_s: 3600,       # Consumer-idle floor before a stale group is destroyed
   lag_warn_entries: 100_000,          # Warn threshold for one group's lag
   stream: Facet::Event::Config::StreamConfig.new(
     max_block_time: 2.0,              # Max seconds to block on XREADGROUP
@@ -354,7 +397,9 @@ event:
   url: "redis://localhost:6379/0"
   partitions: 16
   maxlen: 1000000
+  retention_seconds: 600
   lag_check_cron: "*/10 * * * *"
+  trim_cron: "* * * * *"
   lag_warn_entries: 100000
   stream:
     max_block_time: 2.0

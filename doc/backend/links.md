@@ -164,16 +164,19 @@ the same transaction that creates it, under the `ACCESS EXCLUSIVE` lock the
 ### Querying back-references
 
 ```sql
-SELECT p.id, p.doc_type, p.domain, p.display_name
+SELECT projections.id, projections.doc_type, projections.domain, projections.display_name
   FROM document_links l
-  JOIN projections p
-    ON p.domain = l.src_domain AND p.doc_type = l.src_doctype AND p.id = l.src_id
+  JOIN projections
+    ON projections.domain = l.src_domain AND projections.doc_type = l.src_doctype AND projections.id = l.src_id
  WHERE l.target = $1 AND l.src_domain = $2 AND l.src_doctype = $3
-   AND p.deleted_at IS NULL;
+   AND projections.deleted_at IS NULL;
 ```
 
 `$1` is the target URN, e.g. `urn:facet:hr.Employee.01AAA`. The per-doctype
 list scope clauses follow, AND-composed, starting at placeholder 4.
+`projections` stays unaliased because the RBAC scope clauses qualify the
+outer row as `projections.…` (the child parent-chain clause reads
+`projections.meta->>'parent_id'`).
 
 ### Querying back-references over HTTP
 
@@ -194,7 +197,10 @@ domain, doctype, doc_id, limit: 100)` returns
    domains), keeping the enumeration's order and skipping the pairs absent
    from step 3. A doctype with no referrer is never queried. Per pair: the
    join query above with that doctype's `list_where_clauses` AND-composed,
-   so a referrer row never leaks past the caller's list visibility.
+   so a referrer row never leaks past the caller's list visibility. With
+   `references_only: true`, a pair whose doctype is a sidecar (an attached
+   record such as a comment) or an owned child (`member_of`) is skipped too
+   — neither is a cross-reference between independent documents.
 5. Stops at `limit`; `capped` reports honestly that the result set reached
    it. Exact-URN match: a `?state=`-pinned link is a distinct reference.
 6. Pure read — no mutation, no events.
@@ -203,8 +209,12 @@ The MCP tool `get_backrefs` (`src/agent_tools/history.cr`) delegates to the
 service with `mcp.max_result_rows` as the limit; the HTTP endpoint
 `GET|QUERY /Api/:domain/:doctype/:id/backrefs` (also `src/document/routes.cr`)
 delegates with the list-style `items` cap (server max 1000, default 100) and
-answers `{ data: [stub rows], meta: { target, total, capped } }`. The
-frontend's backlinks panel and delete-confirmation warning consume it through
+answers `{ data: [stub rows], meta: { target, total, capped } }`. The HTTP
+endpoint also reads `?references_only=true` (or `{"references_only": true}`
+on QUERY) and passes it to the service; the MCP tool keeps the full list.
+The frontend's backlinks panel sets the flag so the "Referenced by" section
+lists only genuine references; the delete-confirmation warning leaves it off
+so its dangling-link count stays complete. Both consume it through
 `DocumentRef.backrefs()` — see [`../frontend/backlinks.md`](../frontend/backlinks.md).
 
 ---

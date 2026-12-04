@@ -26,6 +26,23 @@ export class HttpAssistantError extends Error {
 }
 
 /**
+ * Error thrown when a request never reached the server: `fetch` rejected
+ * before any `Response` existed, so no status is available. On an embed the
+ * usual cause is a cross-origin request the browser blocked because the
+ * app's `allowed_origins` does not list the embedding page's origin; a
+ * genuine network outage produces the same opaque failure.
+ */
+export class AssistantNetworkError extends Error {
+	constructor(cause?: unknown) {
+		super(
+			"The assistant API could not be reached. If this assistant is embedded on a different origin, add that origin to the app's allowed_origins.",
+			{ cause }
+		);
+		this.name = 'AssistantNetworkError';
+	}
+}
+
+/**
  * Reads the `{error: "…"}` payload of a failed response. Returns the text
  * when it is a non-empty string; returns `undefined` for a non-JSON body, a
  * missing or empty `error` field, or any read failure — callers then fall

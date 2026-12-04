@@ -2,11 +2,11 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "opentelemetry"
-require "opentelemetry/integrations/redis"
 require "./error"
 require "./telemetry/middleware"
 require "./telemetry/span_patch"
 require "./telemetry/db_integration"
+require "./telemetry/redis_integration"
 
 # Telemetry module — configures OpenTelemetry for the facet application.
 #
@@ -38,6 +38,36 @@ module Facet
     # One log line per swallowed telemetry failure.
     SPAN_GUARD_MESSAGE = "Telemetry span end or export failed — continuing without the trace"
 
+    # Runs the block with span creation disabled for the current fiber. Every
+    # `Facet::Telemetry.trace` inside the block (DB queries, transactions,
+    # `mutation.client.*`, service spans) runs its block but opens no span,
+    # so a bulk loop (import, export) does not retain one `API::Span` — and
+    # its statement attributes — per row until the enclosing root span ends.
+    # The outer operation span must be opened OUTSIDE this scope to stay on
+    # the trace.
+    def self.suppress(& : -> T) : T forall T
+      Fiber.current.telemetry_suppress_depth += 1
+      begin
+        yield
+      ensure
+        Fiber.current.telemetry_suppress_depth -= 1
+      end
+    end
+
+    # True while a `suppress` block is active on the current fiber.
+    def self.suppressed? : Bool
+      Fiber.current.telemetry_suppress_depth > 0
+    end
+
+    # The one detached span every suppressed `trace` call yields. Built once
+    # per fiber and reused: it never enters a trace, so its attributes are
+    # write-only noise that nobody reads.
+    private def self.null_span : ::OpenTelemetry::API::Span
+      Fiber.current.telemetry_null_span ||= ::OpenTelemetry::API::Span.new(
+        "suppressed", Bytes.empty, nil, :internal
+      )
+    end
+
     # Traced operation guard. Routes every span through `OpenTelemetry.trace`
     # so a telemetry failure can never fail the operation the span observes.
     #
@@ -53,6 +83,14 @@ module Facet
     #   and dropped. The block result is kept even when the export fails
     #   after the block has finished.
     def self.trace(name : String, & : ::OpenTelemetry::API::Span -> T) : T forall T
+      # Bulk loops (import, export) suppress span creation so they do not
+      # retain one span per row. The block still runs; it receives one detached
+      # span reused across every suppressed call on this fiber (never appended
+      # to a trace, its attributes never read), so a row loop allocates none.
+      if suppressed?
+        return yield null_span
+      end
+
       captured = [] of T
       block_ex : Exception? = nil
 

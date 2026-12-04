@@ -129,6 +129,11 @@ end
 # - proj_a managed by acc_1, proj_b managed by acc_2;
 # - child_a1 / child_a2 under proj_a, child_b1 under proj_b;
 # - root_child with no parent link.
+#
+# Under the parent-chain rule a child is reached through its parent: the
+# caller needs a read line on BOTH `Project` and `SubProject`, and the parent
+# row must satisfy the parent line's scope. The roles below therefore carry
+# both lines; the child line keeps the `$parent_id` scope under test.
 private def pid_create_fixture(db) : String
   Facet::Doctype::Seed.ensure_doctype(db, "core", "Domain")
   domain = "pm-#{Facet::Util::ScriptHelpers.ulid.tr("-", "")[0..8].downcase}"
@@ -145,12 +150,20 @@ private def pid_create_fixture(db) : String
   domain
 end
 
+# Builds a caller context for the fixture: a read line on `Project` (the
+# parent, unrestricted so the parent gate passes) plus the given child lines.
+# The parent chain requires both levels.
+def pid_ctx(domain : String, account_id : String, child_perms : Array(Facet::RBAC::Permission)) : Facet::RBAC::AuthContext
+  parent_perm = rbac_perm("read", "#{domain}.Project")
+  Facet::RBAC::AuthContext.authenticated(account_id, rbac_role([parent_perm] + child_perms))
+end
+
 module Facet::RBAC
   describe "ReadEnforcer $parent_id row gate" do
     it "authorizes the detail read of a row the scoped list shows" do
       with_db do |db|
         domain = pid_create_fixture(db)
-        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])]))
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])])
         expect_rbac_authorized(db, domain, "SubProject", "child_a1", ctx)
         expect_rbac_authorized(db, domain, "SubProject", "child_a2", ctx)
       end
@@ -159,7 +172,7 @@ module Facet::RBAC
     it "denies a child of a parent outside the resolved context set" do
       with_db do |db|
         domain = pid_create_fixture(db)
-        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])]))
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])])
         expect_rbac_denied(db, domain, "SubProject", "child_b1", ctx)
       end
     end
@@ -167,7 +180,7 @@ module Facet::RBAC
     it "denies a root row (no parent link) under an eq scope" do
       with_db do |db|
         domain = pid_create_fixture(db)
-        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])]))
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])])
         expect_rbac_denied(db, domain, "SubProject", "root_child", ctx)
       end
     end
@@ -175,7 +188,7 @@ module Facet::RBAC
     it "matches list and detail answers on the same rows" do
       with_db do |db|
         domain = pid_create_fixture(db)
-        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])]))
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])])
 
         listed = Facet::Document::List.call(
           db, domain, "SubProject",
@@ -201,7 +214,7 @@ module Facet::RBAC
         domain = pid_create_fixture(db)
         # acc_nobody manages nothing: the set resolves empty and the eq
         # against it fails closed for every row.
-        ctx = AuthContext.authenticated("acc_nobody", rbac_role([rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])]))
+        ctx = pid_ctx(domain, "acc_nobody", [rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])])
         expect_rbac_denied(db, domain, "SubProject", "child_a1", ctx)
       end
     end
@@ -209,29 +222,30 @@ module Facet::RBAC
     it "answers false — not an exception — for a row that does not exist" do
       with_db do |db|
         domain = pid_create_fixture(db)
-        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])]))
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])])
         ReadEnforcer.authorized?(db, domain, "SubProject", "no_such_row", ctx).should be_false
       end
     end
   end
 
+  # `$parent_id` operator semantics on parented rows. An orphan child (no
+  # `meta.parent_id`) is unreachable under the parent-chain rule — a child is
+  # always reached through a parent — so the fixtures below use real parents.
   describe "$parent_id null and ne semantics" do
-    it "serves only root rows under an eq $null scope" do
+    it "serves only children whose parent_id matches under an eq scope" do
       with_db do |db|
         domain = pid_create_fixture(db)
-        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", "#{domain}.SubProject", ["$roots_only"])]))
-        expect_rbac_authorized(db, domain, "SubProject", "root_child", ctx)
-        expect_rbac_denied(db, domain, "SubProject", "child_a1", ctx)
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me"])])
+        expect_rbac_authorized(db, domain, "SubProject", "child_a1", ctx)
+        expect_rbac_denied(db, domain, "SubProject", "child_b1", ctx)
       end
     end
 
-    it "serves roots and foreign children under a ne literal scope" do
+    it "serves children whose parent is not the excluded one under a ne scope" do
       with_db do |db|
         domain = pid_create_fixture(db)
-        # `ne` compiles to IS DISTINCT FROM: a root row (SQL NULL) counts as
-        # different — "not equal" includes "not set".
-        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", "#{domain}.SubProject", ["$not_parent_a"])]))
-        expect_rbac_authorized(db, domain, "SubProject", "root_child", ctx)
+        # `ne` compiles to IS DISTINCT FROM against the literal parent id.
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$not_parent_a"])])
         expect_rbac_authorized(db, domain, "SubProject", "child_b1", ctx)
         expect_rbac_denied(db, domain, "SubProject", "child_a1", ctx)
       end
@@ -240,10 +254,9 @@ module Facet::RBAC
     it "OR-s aliases on one permission across the row gate" do
       with_db do |db|
         domain = pid_create_fixture(db)
-        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me", "$roots_only"])]))
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me", "$not_parent_a"])])
         expect_rbac_authorized(db, domain, "SubProject", "child_a1", ctx)
-        expect_rbac_authorized(db, domain, "SubProject", "root_child", ctx)
-        expect_rbac_denied(db, domain, "SubProject", "child_b1", ctx)
+        expect_rbac_authorized(db, domain, "SubProject", "child_b1", ctx)
       end
     end
   end
@@ -252,7 +265,7 @@ module Facet::RBAC
     it "authorizes the update of a child inside the caller's scope" do
       with_db do |db|
         domain = pid_create_fixture(db)
-        ctx = AuthContext.authenticated("acc_1", rbac_role([rbac_perm("update", "#{domain}.SubProject", ["$managed_by_me"])]))
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("update", "#{domain}.SubProject", ["$managed_by_me"])])
         WriteEnforcer.authorize_update(db, domain, "SubProject", "child_a1", ctx).should be_true
         WriteEnforcer.authorize_update(db, domain, "SubProject", "child_b1", ctx).should be_false
         WriteEnforcer.authorize_update(db, domain, "SubProject", "root_child", ctx).should be_false

@@ -483,7 +483,9 @@ module Facet
               parent_meta = {"parent_id" => JSON::Any.new(root_id)}
               # Nested child create authorizes on the composition path — a
               # grant/permission on the parent (or the full nested path)
-              # covers it; the bare child path serves the flat route only.
+              # covers it; the bare child path serves the flat route only
+              # (except for the definition-plane children of `core.DocType`,
+              # which the carve-out also accepts on the bare path).
               Facet::Document::Create.call(db, domain, child.doctype, body, Helpers.auth_context(env), meta_overrides: parent_meta, authorize_path: [root_doctype, child.doctype])
             end
           else

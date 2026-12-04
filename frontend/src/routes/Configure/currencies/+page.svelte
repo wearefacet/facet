@@ -16,14 +16,21 @@
 	 * Currencies — the admin surface over `core.Currency`.
 	 *
 	 * Currencies are ordinary documents, so the page renders the standard
-	 * listing stack: the tab-less `ListView` (columns from the doctype's
-	 * fallback rule, shared filter toolbar, sorting, pagination, trash mode)
-	 * with the QuickView peek on row click. Create and edit are the standard
-	 * document form routes (`/core/Currency/new`, `/{id}/edit`); show page and
-	 * peek render through the seeded `core.DocumentView` templates
+	 * listing stack: the tab-less `ListView` on its grid surface (columns from
+	 * the doctype's fallback rule, shared filter toolbar, sorting, infinite
+	 * scroll) with the QuickView peek on row open. Create and edit are the
+	 * standard document form routes (`/core/Currency/new`, `/{id}/edit`); show
+	 * page and peek render through the seeded `core.DocumentView` templates
 	 * (`view` / `form` / `quickView`). Every save fans out and marks the
 	 * backend currency registry stale, so money validation and the pickers
 	 * follow within the normal consistency window.
+	 *
+	 * The grid is read-only here: the catalogue needs no inline edit, and the
+	 * form routes own writes. It orders by name — a catalogue reads best A–Z.
+	 * The columns lead with the picker-relevant fields (name, symbol, ticker,
+	 * active, favorite), then the remaining currency fields, then the
+	 * `created_at` / `updated_at` timestamps. Trash mode falls back to the
+	 * table on its own (tombstone rows cannot edit).
 	 */
 
 	let { data } = $props();
@@ -49,7 +56,7 @@
 	<title>{m.configure_currencies_page_title()}</title>
 </svelte:head>
 
-<div class="page">
+<div class="page" class:listing={!includeDeleted}>
 	<PageHeader title={m.configure_currencies_title()} subtitle={m.configure_currencies_subtitle()}>
 		{#snippet actions()}
 			<div class="trash-toggle" role="group" aria-label={m.configure_listing_mode_aria()}>
@@ -77,7 +84,16 @@
 		{/snippet}
 	</PageHeader>
 
-	<ListView {driver} doctype={def} {parentDocId} showTabs={false} {includeDeleted} />
+	<ListView
+		{driver}
+		doctype={def}
+		{parentDocId}
+		showTabs={false}
+		plainSurface="grid"
+		plainGridSort={['name']}
+		plainColumns={['name', 'symbol', 'ticker', 'active', 'favorite', 'created_at', 'updated_at']}
+		{includeDeleted}
+	/>
 </div>
 
 <style>
@@ -85,6 +101,22 @@
 		padding: 28px 32px 48px;
 		max-width: 1400px;
 		margin: 0 auto;
+	}
+
+	/* The grid fills the viewport below the header and scrolls its rows inside
+	   its own frame, so the page itself never scrolls in live mode. Trash mode
+	   keeps the table and its content-height page. */
+	.page.listing {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+		box-sizing: border-box;
+		overflow: hidden;
+	}
+
+	.page.listing :global(.listview) {
+		flex: 1;
+		min-height: 0;
 	}
 
 	.trash-toggle {

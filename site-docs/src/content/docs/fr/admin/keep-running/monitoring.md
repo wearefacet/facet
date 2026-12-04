@@ -4,7 +4,7 @@ description: "Câblez les sondes de disponibilité, lisez les compteurs de perte
 type: how-to
 audience: [admin, operator]
 features: [PLT-06, PLT-07, PLT-08, PLT-09, AUT-01]
-verified_at: eee55a2
+verified_at: 86d0f869
 sidebar:
   order: 1
 ---
@@ -96,7 +96,8 @@ l’instance d’exemple en marche :
     "publish_events_dropped": 0,
     "messages_dropped": 0
   },
-  "event_lag": { "max_lag": 0 }
+  "event_lag": { "max_lag": 0 },
+  "replica": []
 }
 ```
 
@@ -142,11 +143,13 @@ Les noms qui valent une règle d’alerte :
 | `facet_event_lag_max` | Retard de groupe de consommateurs — monte avant qu’un groupe ne perde des entrées au rognage du stream. |
 | `facet_consumer_consecutive_failures{name}` | Série d’échecs d’un consommateur de stream. |
 | `facet_cron_task_failures_total{task}` | Exécutions de tâches cron qui ont levé une exception. |
+| `facet_db_replica_healthy{database}` | Fraîcheur de la réplique — `0` tant que les lectures retombent sur le primaire. |
+| `facet_db_ro_fallback{database}` | État du coupe-circuit de réplique — `1` tant que les lectures tournent sur le pool de repli en lecture seule. |
 | `facet_jobs_failed_total{kind}` | Lignes de tâches qui ont fini en `failed`. |
 | `facet_fiber_restarts_total{fiber}` | Redémarrages de fibres supervisées. |
 | `facet_http_requests_total{method,route,status_class}` | Requêtes HTTP, par classe de statut finale. |
 
-Le registre émet 20 noms catalogués au total. Lisez la liste complète
+Le registre émet 30 noms catalogués au total. Lisez la liste complète
 avec types et significations dans
 [Noms des champs de santé et des métriques](/fr/reference/health-metrics-names/).
 

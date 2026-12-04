@@ -55,9 +55,19 @@ module Facet
       # `doctype_path` overrides the target path both gates check. It
       # defaults to the bare `[doc_type]` (the flat-route rule). Nested
       # child routes pass the composition path from the aggregate root
-      # (`["WorkOrder", "WorkLog"]`), sidecar routes the host-scoped path —
-      # the route shape picks the path the grant and the permission must
-      # match.
+      # (`["WorkOrder", "WorkLog"]`) and sidecar routes the host-scoped path
+      # (`["Employee", "Comment"]`). The two shapes resolve differently:
+      #
+      # - **Sidecar path** — the host line covers the nested grant by prefix
+      #   (`read hr.Employee` ⇒ `read hr.Employee.Comment`). No nested line
+      #   exists in the role config, so the prefix is the only grant.
+      # - **Document-child path** — every level must carry its own line
+      #   (`read on crm.Opportunity` AND `read on crm.OpportunityTask`). A
+      #   parent line does NOT cover a child doctype: children are reached
+      #   through the parent, but each level is a separate grant.
+      #
+      # `sidecar_path: true` selects the sidecar shape. Without it a
+      # multi-level path is a document-child chain.
       #
       # The preview tier stays at the call sites — only some surfaces
       # consult `PreviewEnforcer`, and each needs a different call there.
@@ -67,12 +77,152 @@ module Facet
         doc_type : String,
         auth_context : AuthContext,
         doctype_path : Array(String)? = nil,
+        sidecar_path : Bool = false,
       ) : GateResult
         return GateResult.new(Gate::Allowed) if auth_context.system?
         path = doctype_path || [doc_type]
         return GateResult.new(Gate::Denied) unless auth_context.app_grant_permits?(action, domain, path)
 
-        case result = auth_context.can?(action, domain, path)
+        # Sidecar grants are host-derived (no nested config line), so the
+        # whole path resolves through one prefix match.
+        return gate_from_can_result(auth_context.can?(action, domain, path)) if sidecar_path
+
+        # Definition-plane children of `core.DocType` (the listing surfaces and
+        # presentation templates) are configuration, not document-plane
+        # composition: reading/writing the described doctype governs them, so
+        # no separate ancestor line is required. A grant on the child doctype
+        # (the bare leaf line role authors write, and the frontend checks) or
+        # on the composition path (the parent prefix) governs them — resolve
+        # on both and union the outcomes (the B-86 carve-out the read gates
+        # already keep).
+        if definition_child_path?(domain, path)
+          return union_gates(
+            definition_child_authorization_paths(domain, path).map do |auth_path|
+              gate_from_can_result(auth_context.can?(action, domain, auth_path))
+            end
+          )
+        end
+
+        # The structural metadata doctypes are governed by the metadata gate,
+        # not by document composition: a `core.DocType` row under `core.Domain`
+        # is a registry entry, not a document child. Resolve on the leaf path.
+        if domain == "core" && (path.last == "DocType" || path.last == "Domain")
+          return gate_from_can_result(auth_context.can?(action, domain, [path.last]))
+        end
+
+        # Document children: one gate per level, all must pass.
+        chain_gate(action, domain, path, auth_context)
+      end
+
+      # The definition-plane child paths of `core.DocType`: its listing
+      # surfaces and presentation templates. Mirrors
+      # `MetadataGate.definition_child_path?` without the module dependency.
+      DEFINITION_CHILD_DOCTYPES = ["CollectionView", "DocumentView"]
+
+      private def self.definition_child_path?(domain : String, path : Array(String)) : Bool
+        domain == "core" && path.size == 2 && path[0] == "DocType" &&
+          DEFINITION_CHILD_DOCTYPES.includes?(path[1])
+      end
+
+      # The authorization paths for a definition-plane child of `core.DocType`:
+      # the bare leaf doctype (the line role authors write, and the frontend
+      # checks) and the composition path (the parent prefix). A grant on
+      # either governs the child. Any other path resolves on itself.
+      def self.definition_child_authorization_paths(domain : String, path : Array(String)) : Array(Array(String))
+        return [path] unless definition_child_path?(domain, path)
+        [[path.last], path]
+      end
+
+      # Unions the outcomes of several gates over the same action: `Denied`
+      # only when every gate denies, `Allowed` when any gate is unrestricted,
+      # otherwise `Scoped` with the union of the scoped permissions.
+      private def self.union_gates(gates : Array(GateResult)) : GateResult
+        return GateResult.new(Gate::Denied) if gates.all?(&.denied?)
+        return GateResult.new(Gate::Allowed) if gates.any?(&.allowed?)
+        GateResult.new(Gate::Scoped, gates.select(&.scoped?).flat_map(&.permissions))
+      end
+
+      # The per-level chain gate for a document-child path. Every level of
+      # `path` must carry its own line for `action` — a line on an ancestor
+      # level never covers a descendant, and a line on the full nested path
+      # does not substitute for the per-level lines.
+      #
+      # Level matching is **exact**: level `k` (`path[0..k]`) matches a line
+      # whose path equals that level's path, or a wildcard line
+      # (`domain.*` / `*.*`). This is what makes `read on crm.Opportunity` a
+      # grant on the Opportunity level only, never on `OpportunityTask`.
+      #
+      # The returned `GateResult` is:
+      #
+      # - `Denied` when any level has no matching line;
+      # - `Allowed` when every level's match is unrestricted (no scope);
+      # - `Scoped` with the union of the levels' scoped permissions when at
+      #   least one level is scoped. The caller evaluates each level's scope
+      #   against that level's row.
+      private def self.chain_gate(
+        action : String,
+        domain : String,
+        path : Array(String),
+        auth_context : AuthContext,
+      ) : GateResult
+        role = case principal = auth_context.principal
+               when Principal::Real then principal.active_role
+               else
+                 return GateResult.new(Gate::Allowed)
+               end
+
+        # Only the leaf level's scope applies to the row being checked: the
+        # ancestor levels' scopes are evaluated against their own rows by
+        # `parent_chain_scope_clauses`. Mixing them here would evaluate a
+        # parent's predicate against the child row's content.
+        leaf_perms = [] of Permission
+        scoped = [] of Permission
+
+        path.each_with_index do |level_doctype, idx|
+          matching = role.permissions.select do |perm|
+            perm.matches_action?(action) && level_match?(perm, domain, level_doctype)
+          end
+
+          return GateResult.new(Gate::Denied) if matching.empty?
+          next if matching.any?(&.unrestricted?)
+
+          scoped.concat(matching)
+          leaf_perms = matching if idx == path.size - 1
+        end
+
+        # A scoped ancestor with an unscoped leaf still yields `Scoped`, but
+        # the row-level clause is the leaf's (empty here → unrestricted row
+        # content, the chain clause does the parent narrowing).
+        if scoped.empty?
+          GateResult.new(Gate::Allowed)
+        else
+          GateResult.new(Gate::Scoped, leaf_perms)
+        end
+      end
+
+      # True when `perm` grants exactly one level: a line whose path is the
+      # bare doctype at that level (`fieldops.WorkOrder`, `fieldops.WorkLog`),
+      # or a wildcard line. A line on a deeper composition path
+      # (`fieldops.WorkOrder.WorkLog`) is NOT a level grant — it does not
+      # cover the parent level. `except` carve-outs subtract as usual.
+      #
+      # A bare-domain line (`"on": "hr"`, `path: []`) is the domain-wide
+      # scope: it covers every doctype in the domain, so it grants every
+      # level of a document-child path. `Permission#matches_path?` treats the
+      # empty path as a prefix of everything; the chain gate must agree, or a
+      # domain-wide role would lose all document access.
+      private def self.level_match?(perm : Permission, domain : String, level_doctype : String) : Bool
+        return false if perm.matches_except?(domain, [level_doctype])
+        return true if perm.domain == Permission::WILDCARD_DOMAIN
+        return false unless perm.domain == domain
+        return true if perm.path == [Permission::WILDCARD_DOCTYPE]
+        return true if perm.path.empty?
+        perm.path == [level_doctype]
+      end
+
+      # Maps a raw `CanResult` to a `GateResult`.
+      private def self.gate_from_can_result(result : CanResult) : GateResult
+        case result
         when CanResult::Denied
           GateResult.new(Gate::Denied)
         when CanResult::All
@@ -109,6 +259,8 @@ module Facet
         return PreviewEnforcer.authorizes?(db, action, sidecar_domain, sidecar_doctype, nil, auth_context) if auth_context.preview?
 
         # Nested grant on the host-scoped path (`hr.Employee.Comment`).
+        # Sidecar paths keep the host-derived prefix rule: there is no nested
+        # line in the role config.
         nested_path = [host_doctype, sidecar_doctype]
         return false unless auth_context.app_grant_permits?(action, host_domain, nested_path)
 
@@ -254,6 +406,14 @@ module Facet
       #
       # The preview tier stays at the call sites — each enforcer passes a
       # different call to `PreviewEnforcer`.
+      #
+      # `include_deleted` relaxes the live-row predicate: the target row and
+      # every ancestor in its parent chain are matched whether or not they are
+      # tombstoned. The restore preflight sets it — the rows it authorizes are
+      # exactly the tombstones the restore brings back, so a `deleted_at IS
+      # NULL` predicate can never pass. Every other caller keeps the default
+      # (`false`), so a tombstoned row stays invisible to ordinary reads and
+      # writes.
       def self.row_authorized?(
         db : DB::Connection,
         action : String,
@@ -262,12 +422,30 @@ module Facet
         doc_id : String,
         auth_context : AuthContext,
         authorize_path : Array(String)? = nil,
+        include_deleted : Bool = false,
       ) : Bool
         return true if auth_context.system?
 
         gate = dispatch_action(action, domain, doc_type, auth_context, authorize_path)
         return false if gate.denied?
-        return true if gate.allowed?
+
+        # The parent chain is checked even when the leaf gate is `Allowed`: an
+        # unscoped child line does not make the parent readable. `Allowed`
+        # skips only the leaf scope clause, not the chain.
+        if gate.allowed?
+          chain_clauses, chain_params = child_parent_scope_clauses(
+            db, domain, doc_type, auth_context, start_idx: 4, include_deleted: include_deleted
+          )
+          return true if chain_clauses.empty?
+
+          deleted_clause = include_deleted ? "" : " AND deleted_at IS NULL"
+          exists = db.query_one?(
+            "SELECT 1 FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3#{deleted_clause} AND #{chain_clauses.join(" AND ")} LIMIT 1",
+            args: [domain, doc_type, doc_id] of ::DB::Any + chain_params,
+            as: Int32
+          )
+          return !exists.nil?
+        end
 
         scope_context, context_results, definition =
           load_scope_inputs(db, domain, doc_type, auth_context)
@@ -276,18 +454,197 @@ module Facet
         scope_clauses, scope_params =
           build_permission_scope_clauses(gate.permissions, scope_context, context_results, definition, start_idx: base_params.size + 1)
 
-        where_sql = if scope_clauses.empty?
-                      "domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL"
-                    else
-                      "domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL AND (#{scope_clauses.join(" OR ")})"
-                    end
+        # A child doctype is reachable only through its ancestors: the row
+        # must sit under a parent chain that satisfies every ancestor level's
+        # scope. This applies on the flat route too — the endpoint is a
+        # convenience, never an access path that skips the parent.
+        chain_clauses, chain_params = child_parent_scope_clauses(
+          db, domain, doc_type, auth_context, start_idx: base_params.size + scope_params.size + 1, include_deleted: include_deleted
+        )
+
+        # The permission scopes are OR-ed within their own group; the parent
+        # chain clauses are AND-ed after it. Joining them all with `AND`
+        # would AND the permission alternatives together.
+        where_parts = ["domain = $1", "doc_type = $2", "id = $3"]
+        where_parts << "deleted_at IS NULL" unless include_deleted
+        where_parts << "(#{scope_clauses.join(" OR ")})" unless scope_clauses.empty?
+        where_parts.concat(chain_clauses)
 
         exists = db.query_one?(
-          "SELECT 1 FROM projections WHERE #{where_sql} LIMIT 1",
-          args: base_params + scope_params,
+          "SELECT 1 FROM projections WHERE #{where_parts.join(" AND ")} LIMIT 1",
+          args: base_params + scope_params + chain_params,
           as: Int32
         )
         !exists.nil?
+      end
+
+      # Resolves the ancestor doctype chain of a child doctype, from the
+      # aggregate root down to the immediate parent.
+      #
+      # Walks `member_of` up from `doc_type` (e.g. `OpportunityTask` →
+      # `Opportunity`), so a one-level child answers `["Opportunity"]` and a
+      # two-level child answers `["Customer", "Contact"]`. Returns an empty
+      # array for an aggregate root or an unknown doctype — the caller then
+      # adds no parent chain restriction.
+      #
+      # Guards against a malformed cyclic `member_of` chain with a depth cap:
+      # composition is validated at publish time, so a cycle here means a
+      # corrupt definition, and the enforcer fails closed by returning the
+      # chain it walked so far.
+      MAX_PARENT_DEPTH = 8
+
+      def self.parent_chain(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+      ) : Array(String)
+        chain = [] of String
+        current = doc_type
+
+        MAX_PARENT_DEPTH.times do
+          defn = Doctype::DefinitionStore.fetch(db, "#{domain}.#{current}")
+          break if defn.nil?
+          parent = defn.member_of
+          break if parent.nil?
+          chain.unshift(parent)
+          current = parent
+        end
+
+        chain
+      end
+
+      # The parent-chain scope clause for a child row (see
+      # `parent_chain_scope_clauses`), resolving the chain from the doctype
+      # definition.
+      #
+      # Returns `{clauses, params}`; an empty clause list means the doctype is
+      # an aggregate root (no ancestors).
+      def self.child_parent_scope_clauses(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        auth_context : AuthContext,
+        start_idx : Int32,
+        include_deleted : Bool = false,
+      ) : {Array(String), Array(::DB::Any)}
+        chain = parent_chain(db, domain, doc_type)
+        return {[] of String, [] of ::DB::Any} if chain.empty?
+
+        # Structural metadata (`core.DocType`, `core.Domain`) and the
+        # definition-plane children of `core.DocType` are governed by the
+        # metadata gate, not by document composition. `core.DocType` is a
+        # `member_of: Domain` registry row, but that linkage is not a document
+        # parent chain — applying it would demand a `read core.Domain` line
+        # just to resolve a reference to a doctype definition.
+        return {[] of String, [] of ::DB::Any} if metadata_chain_exempt?(domain, doc_type, chain)
+
+        parent_chain_scope_clauses(db, domain, chain, auth_context, start_idx, include_deleted)
+      end
+
+      # True when a child doctype's parent chain must not narrow its rows: the
+      # structural metadata doctypes and the definition-plane children of
+      # `core.DocType`.
+      private def self.metadata_chain_exempt?(domain : String, doc_type : String, chain : Array(String)) : Bool
+        return true if domain == "core" && (doc_type == "DocType" || doc_type == "Domain")
+        definition_child_path?(domain, [chain.last, doc_type])
+      end
+
+      # Builds the parent-chain scope clause for a child row.
+      #
+      # A child row is reachable only through its ancestors. For every
+      # ancestor level, the ancestor row reached by walking
+      # `meta->>'parent_id'` must exist, be live, and satisfy that level's
+      # scope line.
+      #
+      # `parent_types` lists the ancestor doctypes from the root down to the
+      # immediate parent (`["Customer"]` for a one-level child,
+      # `["Customer", "Contact"]` for a two-level child).
+      #
+      # Every call site filters an **unaliased** `projections` row (the
+      # single-row gate and the flat list both write `FROM projections`), so
+      # the outer row's `meta->>'parent_id'` is referenced as
+      # `projections.meta->>'parent_id'` — unambiguous inside the `EXISTS`
+      # subqueries, which alias their own copy as `pcN`.
+      #
+      # Each level becomes one `EXISTS` subquery. A later hop resolves its row
+      # id by reading the previous level's `meta->>'parent_id'` through a
+      # scalar subquery, never a cross-`EXISTS` alias reference.
+      #
+      # Returns `{clauses, params}`. An empty clause list means the chain is
+      # empty (no ancestors). Every ancestor level is required even without a
+      # scope line, so a broken or tombstoned parent chain makes the row
+      # unreachable.
+      #
+      # `include_deleted` drops the `deleted_at IS NULL` predicate on every
+      # ancestor, so a tombstoned parent chain still resolves. The restore
+      # preflight sets it — the ancestors of a restored child are themselves
+      # tombstones. The ancestor's scope line still applies; only the
+      # live-row predicate is relaxed.
+      def self.parent_chain_scope_clauses(
+        db : DB::Connection,
+        domain : String,
+        parent_types : Array(String),
+        auth_context : AuthContext,
+        start_idx : Int32,
+        include_deleted : Bool = false,
+      ) : {Array(String), Array(::DB::Any)}
+        return {[] of String, [] of ::DB::Any} if parent_types.empty?
+
+        clauses = [] of String
+        params = [] of ::DB::Any
+        idx = start_idx
+
+        # The SQL expression yielding the parent id the current hop must match.
+        # The first hop reads the outer row; each later hop reads the previous
+        # ancestor's `meta->>'parent_id'` via a scalar subquery.
+        parent_id_expr = "projections.meta->>'parent_id'"
+
+        # `parent_types` lists the chain root-first; walk it immediate-parent
+        # first, so hop 0 matches the row's own `parent_id` against its
+        # immediate parent doctype, hop 1 against that parent's parent, …
+        parent_types.reverse.each_with_index do |parent_type, level|
+          alias_name = "pc#{level}"
+          level_idx = idx
+          # This hop's domain/doctype placeholders — reused by the next hop's
+          # scalar subquery, which resolves this ancestor's row.
+          hop_domain_idx = level_idx
+          hop_doctype_idx = level_idx + 1
+
+          sub_clauses = [
+            "#{alias_name}.domain = $#{hop_domain_idx}",
+            "#{alias_name}.doc_type = $#{hop_doctype_idx}",
+          ]
+          sub_clauses << "#{alias_name}.deleted_at IS NULL" unless include_deleted
+          sub_clauses << "#{alias_name}.id = (#{parent_id_expr})"
+          params << domain
+          params << parent_type
+          level_idx += 2
+
+          gate = dispatch_action("read", domain, parent_type, auth_context)
+          return {["1=0"], [] of ::DB::Any} if gate.denied?
+
+          if gate.scoped?
+            scope_context, context_results, definition =
+              load_scope_inputs(db, domain, parent_type, auth_context)
+            scope_sql, scope_params =
+              build_permission_scope_clauses(gate.permissions, scope_context, context_results, definition, start_idx: level_idx)
+            # The permission clauses are OR-ed across permissions (the same
+            # grouping `row_authorized?` applies). Concatenating them would
+            # AND the alternatives, so an ancestor with two scoped read lines
+            # would have to satisfy both.
+            sub_clauses << "(#{scope_sql.join(" OR ")})" unless scope_sql.empty?
+            params.concat(scope_params)
+            level_idx += scope_params.size
+          end
+
+          clauses << "EXISTS (SELECT 1 FROM projections #{alias_name} WHERE #{sub_clauses.join(" AND ")})"
+          idx = level_idx
+
+          # The next hop resolves its parent id from this ancestor's row.
+          parent_id_expr = "(SELECT #{alias_name}.meta->>'parent_id' FROM projections #{alias_name} WHERE #{alias_name}.domain = $#{hop_domain_idx} AND #{alias_name}.doc_type = $#{hop_doctype_idx} AND #{alias_name}.id = (#{parent_id_expr}))"
+        end
+
+        {clauses, params}
       end
     end
   end

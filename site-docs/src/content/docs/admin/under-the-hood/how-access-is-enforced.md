@@ -4,7 +4,7 @@ description: "How Facet enforces access: role permissions, row scopes, and field
 type: explanation
 audience: [developer, admin]
 features: [RBC-03, RBC-06, RBC-09]
-verified_at: eee55a2
+verified_at: c5e1886
 sidebar:
   order: 3
 ---
@@ -84,6 +84,11 @@ doctype answers `403`. A scoped caller answers `200` with the visible rows,
 possibly none — row scoping never turns into `403`. On a nested child route,
 the parent's read gate runs first. A class denial on the parent answers
 `403`; a parent the caller cannot see answers `404`.
+
+A composition child adds one rule: every level of the path needs its own
+line. A line on the parent does not cover the child. A child doctype with no
+line of its own answers `403`; a child whose ancestors sit outside their
+scopes answers `404`.
 
 ## The metadata gate
 

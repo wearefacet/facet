@@ -152,22 +152,31 @@ module Facet
       # Subscribes the handler to every (consuming_domain, source_doctype)
       # pair in the registry. Called before `event_manager.start`.
       protected def register_subscriptions : Nil
+        subscription_pairs.each do |consuming_domain, source_resource|
+          @event_manager.subscribe_resource_stream(consuming_domain, source_resource) do |msg|
+            @handler.call(msg)
+          end
+        end
+      end
+
+      # The `(consuming domain, source resource type)` pairs this manager
+      # subscribes — one stream subscription each. `register_subscriptions`
+      # installs the handler per pair; the group-reconcile pass
+      # (`Cron::EventGroupReconcile`) reads the same pairs as the expected
+      # `cg:repl:{domain}` group set.
+      def subscription_pairs : Array(Tuple(String, String))
         consumer_to_sources = {} of String => Set(String)
 
         @registry.source_doctypes.each do |source_doctype|
-          bindings = @registry.bindings_for(source_doctype)
-          bindings.each do |binding|
+          @registry.bindings_for(source_doctype).each do |binding|
             (consumer_to_sources[binding.consumer_domain] ||= Set(String).new) << source_doctype
           end
         end
 
-        consumer_to_sources.each do |consuming_domain, sources|
-          sources.each do |source_doctype|
+        consumer_to_sources.flat_map do |consuming_domain, sources|
+          sources.map do |source_doctype|
             # Channel format: FACET:RESOURCE:{source_domain}:{source_doctype}
-            source_resource = source_resource_type(source_doctype)
-            @event_manager.subscribe_resource_stream(consuming_domain, source_resource) do |msg|
-              @handler.call(msg)
-            end
+            {consuming_domain, source_resource_type(source_doctype)}
           end
         end
       end

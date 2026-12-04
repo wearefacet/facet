@@ -17,7 +17,6 @@
 		UserCog,
 		KeyRound,
 		AppWindow,
-		Coins,
 		ListTree,
 		Paperclip,
 		Settings2,
@@ -28,6 +27,20 @@
 	import * as m from '$lib/paraglide/messages';
 	import CommandPalette from '$lib/components/features/search/CommandPalette.svelte';
 	import type { PaletteCommand } from '$lib/components/features/search/searchGroups.js';
+	import WorkspaceAssistant from '$lib/components/features/chat/WorkspaceAssistant.svelte';
+	import {
+		getAssistantOpen,
+		getAssistantDocked,
+		setAssistantOpen,
+		toggleAssistantOpen,
+		toggleAssistantDocked
+	} from '$lib/assistantOpen.svelte';
+	import { navRail, setNavCollapsed } from '$lib/navState.svelte';
+	import { isPreviewActive } from '$lib/previewSession.svelte';
+	import {
+		readAssistantDockWidth,
+		writeAssistantDockWidth
+	} from '$lib/components/features/chat/assistantWindowState.js';
 
 	/**
 	 * Configure shell layout.
@@ -55,7 +68,6 @@
 	import type { ConfigureSectionId } from '$lib/configure/sections.js';
 	import { onPermissionRefresh } from '$lib/authorization/permissionRefresh.svelte.js';
 	import { bellProps } from '$lib/notifications.svelte';
-	import { getAssistantOpen, toggleAssistantOpen } from '$lib/assistantOpen.svelte';
 
 	type LayoutData = {
 		domains: NavDomain[];
@@ -69,10 +81,15 @@
 		availableRoles?: string[];
 		connectivity?: string[] | null;
 		/** Workspace-assistant availability (`me.assistant.access`) — gates the
-		 * top-bar pill. The floating window is mounted at the root layout. */
+		 * top-bar pill and the docked column. The floating window is mounted at
+		 * the root layout. */
 		assistantAccess?: boolean;
 		/** Configured assistant display name (`me.assistant.name`). */
 		assistantName?: string;
+		/** Whether an AI provider is configured for the installation (`me.assistant
+		 * .configured`). `false` keeps the dock visible but disables conversation
+		 * creation with an explanatory message. */
+		assistantConfigured?: boolean;
 	};
 
 	/** The static, paramless Configure routes the sidebar links to. */
@@ -156,13 +173,6 @@
 				]
 			},
 			{
-				id: 'currencies',
-				label: m.configure_section_system(),
-				items: [
-					{ label: m.configure_currencies_nav(), route: '/Configure/currencies', icon: Coins }
-				]
-			},
-			{
 				id: 'audit',
 				label: m.configure_section_system(),
 				items: [{ label: m.audit_page_header(), route: '/Configure/audit', icon: ScrollText }]
@@ -207,8 +217,10 @@
 				}
 			]
 		};
-		// `currencies` and `audit` share the SYSTEM heading; both render only
-		// when their own key is held, so an access-only role sees neither.
+		// `audit` renders under the SYSTEM heading only when its own key is
+		// held. Currencies is no longer a Configure nav entry — it is reached
+		// from a chapter of the system settings page (its route and section
+		// guard stay in place so the link keeps working).
 		return all
 			.concat([platform])
 			.filter((section) => allowedSectionIds.has(section.id))
@@ -227,6 +239,19 @@
 	const crumbs = $derived<Crumb[]>(buildCrumbs(page.url.pathname));
 
 	function buildCrumbs(pathname: string): Crumb[] {
+		// The currency catalogue is reached from a chapter of the system
+		// settings page (it has no Configure nav entry of its own), so its
+		// breadcrumb follows the platform hierarchy: Configure / Platform /
+		// Settings / Currencies, matching the settings page's own crumb and
+		// linking back to it. The URL stays `/Configure/currencies`.
+		if (pathname === '/Configure/currencies' || pathname.startsWith('/Configure/currencies/')) {
+			return [
+				{ label: 'Configure', href: resolve('/Configure') },
+				{ label: 'Platform', href: resolve('/Configure/platform') },
+				{ label: m.system_settings_nav(), href: resolve('/Configure/platform/settings') },
+				{ label: m.configure_currencies_title() }
+			];
+		}
 		const segs = pathname.split('/').filter(Boolean);
 		if (segs.length <= 1) return [{ label: 'Configure' }];
 		return segs.map((seg, i) => ({
@@ -296,14 +321,6 @@
 				}
 			);
 		}
-		if (allowedSectionIds.has('currencies')) {
-			routes.push({
-				id: 'currencies',
-				label: m.configure_currencies_nav(),
-				route: '/Configure/currencies',
-				icon: 'coins'
-			});
-		}
 		if (allowedSectionIds.has('audit')) {
 			routes.push({
 				id: 'audit',
@@ -345,6 +362,17 @@
 			label: entry.label,
 			run: () => navigate(entry.route)
 		}));
+		// The assistant entry mirrors the live palette's action (same label and
+		// mark) and its top-bar pill gate: it toggles the same open flag the
+		// floating window and the docked column read.
+		if (assistantAvailable) {
+			list.push({
+				id: 'configure.assistant',
+				label: m.shortcuts_toggle_assistant(),
+				icon: 'sparkles',
+				run: toggleAssistantOpen
+			});
+		}
 		list.push({ id: 'configure.exit', label: m.configure_exit_button(), run: handleExit });
 		return list;
 	});
@@ -352,21 +380,53 @@
 	// ── Domains list reload on permission refresh ─────────────────────────────────
 	onPermissionRefresh(() => invalidateAll());
 
-	let collapsed = $state(false);
+	// The rail collapse flag is the shared one (`navState.svelte.ts` →
+	// `facet.nav.collapsed`): the Configure rail and the live `AppShell` rail
+	// keep the same boolean, and an explicit toggle here persists for the
+	// live shell too. The root layout hydrates the flag post-mount.
 
 	// The assistant pill mirrors the live shell: it renders only when the
 	// account may use the workspace assistant (`me.assistant.access`), and it
-	// toggles the same one open flag the floating window reads. The window
-	// itself is mounted at the root layout (`AssistantHost`), so it floats over
-	// this shell; the backend re-checks `assistant_access` on every create and
-	// stream.
+	// toggles the same one open flag the floating window reads. The floating
+	// window is mounted at the root layout (`AssistantHost`); while docked the
+	// column mounts HERE — the host cannot wrap this shell in `AppShell`, so
+	// it steps aside (see `AssistantHost`) and this layout owns the column,
+	// the same way `AppShell` does on the live routes. A preview session
+	// flips the surface to the builder assistant, so the column steps aside
+	// too (same gate the root layout applies to its standalone shell). The
+	// backend re-checks `assistant_access` on every create and stream.
 	const assistantAvailable = $derived(data.assistantAccess ?? false);
+	const assistantDockable = $derived(
+		assistantAvailable && !isPreviewActive() && getAssistantOpen() && getAssistantDocked()
+	);
+
+	// Docked-column width — the same persisted value the host reads on the
+	// live routes; the drag handle inside the docked window adjusts it.
+	let dockWidth = $state(readAssistantDockWidth());
+	// svelte-ignore state_referenced_locally — intentional initial seeding.
+	let lastDockWidth = dockWidth;
+	$effect(() => {
+		if (dockWidth !== lastDockWidth) {
+			lastDockWidth = dockWidth;
+			writeAssistantDockWidth(dockWidth);
+		}
+	});
+
+	// Live viewport cap so a width saved on a wide screen never crowds a
+	// narrow one — the same clamp the host applies to its shell column.
+	// Reserves room for the rail and a usable main column.
+	const RESERVED_SHELL_WIDTH = 320;
+	const dockColumnWidth = $derived(
+		typeof window === 'undefined'
+			? dockWidth
+			: Math.max(320, Math.min(dockWidth, window.innerWidth - RESERVED_SHELL_WIDTH))
+	);
 </script>
 
 <!-- Collapsed rail: rows show only their icon, so the label moves to a
 	tooltip on the right — same behaviour as the live NavPanel. -->
 {#snippet tip(label: string, trigger: import('svelte').Snippet)}
-	{#if collapsed}
+	{#if navRail.collapsed}
 		<Tooltip.Provider>
 			<Tooltip.Root>
 				<Tooltip.Trigger>
@@ -389,10 +449,15 @@
 	{/if}
 {/snippet}
 
-<div class="configure-shell" class:rail-collapsed={collapsed}>
+<div
+	class="configure-shell"
+	class:rail-collapsed={navRail.collapsed}
+	class:docked={assistantDockable}
+	style:--dock-width={assistantDockable ? `${dockColumnWidth}px` : undefined}
+>
 	<SidebarShell
-		{collapsed}
-		ontoggle={(c) => (collapsed = c)}
+		collapsed={navRail.collapsed}
+		ontoggle={setNavCollapsed}
 		account={data.account}
 		{activeRole}
 		{availableRoles}
@@ -467,6 +532,24 @@
 		{@render children?.()}
 	</main>
 
+	<!-- Docked workspace assistant: a third column between the rail and the
+		main content, mirroring `AppShell`'s docked grid. The host renders
+		nothing while docked (no shell composition on Configure), so this is
+		the only assistant mount on the page. -->
+	{#if assistantDockable}
+		<aside class="dock" aria-label={data.assistantName ?? m.assistant_title()}>
+			<WorkspaceAssistant
+				accountId={data.account?.id ?? ''}
+				name={data.assistantName}
+				configured={data.assistantConfigured ?? false}
+				docked={true}
+				ondocktoggle={toggleAssistantDocked}
+				bind:dockWidth
+				onclose={() => setAssistantOpen(false)}
+			/>
+		</aside>
+	{/if}
+
 	<!-- Own palette instance: the live shell unmounts its one on Configure
 		routes, so only this listener answers Cmd/Ctrl+K here. -->
 	<CommandPalette bind:open={paletteOpen} commands={paletteCommands} activeDomain="" />
@@ -485,6 +568,39 @@
 
 	.configure-shell.rail-collapsed {
 		grid-template-columns: 60px minmax(0, 1fr);
+	}
+
+	/* Docked assistant: a third column between the rail and the main content —
+	   same grid as `AppShell`'s docked mode. Both rows (top bar and main) share
+	   the rail's left column and the dock's column, so the top bar keeps
+	   spanning the workspace only. */
+	.configure-shell.docked {
+		grid-template-columns: 252px var(--dock-width, 420px) minmax(0, 1fr);
+		grid-template-areas: 'side dock top' 'side dock main';
+		/* Dock-width drags push a new --dock-width every frame; the base
+		   grid-column transition would make the column chase the pointer. */
+		transition: none;
+	}
+
+	.configure-shell.docked.rail-collapsed {
+		grid-template-columns: 60px var(--dock-width, 420px) minmax(0, 1fr);
+	}
+
+	/* The rail column stacks above the docked assistant column, so the
+	   collapsed rail's floating menu (and any overflow it shows) always paints
+	   over the assistant, never under it (same rule as `AppShell`). */
+	.configure-shell.docked :global(.side) {
+		position: relative;
+		z-index: 1;
+	}
+
+	.dock {
+		grid-area: dock;
+		min-width: 0;
+		min-height: 0;
+		overflow: hidden;
+		position: relative;
+		z-index: 0;
 	}
 
 	.sections {

@@ -146,7 +146,7 @@ module Facet
 
         @mutex.synchronize { @hooks = rebuilt; @schedule_hooks = rebuilt_schedule; @stale = false; @built_at = Time.instant }
 
-        Log.info do
+        Log.debug do
           total = rebuilt.values.sum(&.size)
           "Hooks registry rebuilt: #{total} event hook(s) across #{rebuilt.size} source doctype(s), " \
           "#{rebuilt_schedule.size} schedule hook(s)"

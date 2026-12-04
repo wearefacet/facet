@@ -127,6 +127,25 @@ describe "AgentTools::History" do
     end
   end
 
+  it "rejects a nested-object filter value instead of dropping the filter" do
+    with_db do |db|
+      ctx = build_context(db, "iam.Roles.viewer")
+
+      # The shape an agent reaches for when it nests the operator:
+      # {"actioner_id": {"__eq": "..."}}. The key is valid, so the tool's
+      # own key check passes; the service refuses the non-string value
+      # (422 → InvalidParams) rather than compiling to no clause and
+      # returning the unfiltered log.
+      ex = expect_raises(Facet::AgentTools::InvalidParams, /expects a string value/) do
+        call_tool(ctx, "list_mutations", %({
+          "domain": "mcphist", "doctype": "T", "doc_id": "x",
+          "filters": {"actioner_id": {"__eq": "system"}}
+        }))
+      end
+      ex.message.not_nil!.should contain("actioner_id__gte")
+    end
+  end
+
   it "filters by the action column" do
     with_db do |db|
       domain, doctype = build_simple_doctype(db, "mcphist")

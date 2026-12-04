@@ -82,6 +82,8 @@ event:
   url: "redis://localhost:6379/0"
   partitions: 16
   maxlen: 1000000
+  retention_seconds: 600
+  trim_cron: "* * * * *"
   stream:
     max_block_time: 2.0
     min_block_time: 0.1
@@ -115,12 +117,17 @@ database:
 
 # Logging — drives the explicit log setup (`Facet::Logging.setup`), which
 # replaces the env-driven binding the shrine shard performs at require
-# time. The section is optional; defaults shown. `LOG_LEVEL` no longer
-# affects the app process. Documented in `doc/backend/logging.md`.
+# time. `LOG_LEVEL` no longer affects the app process. Documented in
+# `doc/backend/logging.md`. The code default is JSON; dev keeps the
+# human-readable text format.
+logs:
+  format: json   # "json" (default, one object per line) or "text" (stdlib short format)
+  level: info    # trace | debug | info | notice | warn | error | fatal
+  stream: stdout # stdout (default) | stderr
 #
-# logs:
-#   format: text   # "text" (stdlib short format) or "json" (one JSON object per line)
-#   level: info    # trace | debug | info | notice | warn | error | fatal
+# Service identity is not set here: `OTEL_SERVICE_NAME` (default `facet`)
+# and `OTEL_RESOURCE_ATTRIBUTES` name the service and carry deployment
+# attributes (e.g. `deployment.environment=prod,facet.cell=cell-01`).
 
 # Domain filtering for horizontal scaling.
 # Uncomment to restrict which domains this server instance handles.
@@ -136,6 +143,12 @@ database:
 domains:
   included: []
   excluded: []
+
+# Process heap cap, in MiB. `0` (default) leaves the Crystal GC unbounded.
+# The container entrypoint exports `GC_MAXIMUM_HEAP_SIZE` from this key
+# before the server starts; the dev process reads it only to log the cap.
+memory:
+  max_heap_mb: 0
 
 iam:
   jwt:
@@ -292,6 +305,30 @@ websocket:
 # See `doc/backend/config.md` and `Util::CacheFreshness`.
 cache:
   staleness_ttl_s: 300
+
+# Notification email channel. Per-account delivery mode lives in the
+# `notifications.email` preference (digest | instant | off); this section
+# tunes the delivery mechanics and the instance-wide switch. The section is
+# optional; defaults shown.
+# - `enabled` — instance-wide kill switch. When false, no email is queued
+#   and the hourly sweep marks every pending row skipped (air-gapped / no
+#   SMTP installs).
+# - `digest_cron` — the hourly sweep schedule.
+# - `digest_min_age_s` — rows younger than this wait for the next run.
+# - `digest_max_items` — item cap of one digest; the rest collapse into
+#   "and K more".
+# - `instant_delay_s` — grace delay before an instant email (read in-app
+#   within the window = no email). `0` for as-soon-as-possible.
+# - `max_age_hours` — rows older than this are never emailed.
+# See `doc/backend/notifications.md` → Email channel.
+notifications:
+  email:
+    enabled: true
+    digest_cron: "0 * * * *"
+    digest_min_age_s: 120
+    digest_max_items: 20
+    instant_delay_s: 60
+    max_age_hours: 24
 
 # AI Assistant. The api_key is a secret; for dev it can live in the checked-in
 # YAML, but for production it should be supplied via an env-only override or a

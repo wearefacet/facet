@@ -9,6 +9,11 @@
  * draft domains. Because `NavPanel` lives in the root layout and the draft
  * data is fetched client-side, a module-level store bridges the two.
  *
+ * The module also owns the shared rail-collapsed flag (`navRail.collapsed`):
+ * one boolean for every shell that renders the rail chrome — the live
+ * `AppShell` and the Configure shell — persisted under `facet.nav.collapsed`
+ * on explicit toggles.
+ *
  * The module owns HOW the nav model is built: the rebuild helpers below fetch
  * through `buildNavModel` and install the result. The root layout keeps only
  * WHEN they run (auth, settings readiness, route mode, preview carve-out).
@@ -22,11 +27,47 @@ import { buildNavModel, type PermissionManifest } from '$lib/navModel';
 import { DocumentDataDriver } from '$lib/datasource/DocumentDriver';
 import { domainListCache, doctypeRegistryCache } from '$lib/datasource/clientCache.js';
 import { getPermissions } from '$lib/permissions.svelte';
+import {
+	readNavCollapsed,
+	writeNavCollapsed
+} from '$lib/components/features/chat/assistantWindowState.js';
 
 let domains = $state<NavDomain[]>([]);
 let isDraft = $state(false);
 /** Live domains cached for the EditDomainDialog (draft-from-live flow). */
 let liveDomains = $state<NavDomain[]>([]);
+
+// ── Rail collapse ────────────────────────────────────────────────────────
+//
+// One boolean serves every shell that renders the shared rail chrome: the
+// live `AppShell` (root layout) and the Configure shell. A module object
+// (not a getter/setter pair) because `AppShell` two-way binds the flag —
+// its phone auto-collapse writes the bound property directly, and a bind
+// needs a writable property. Explicit toggles go through `setNavCollapsed`,
+// which persists; direct writes (auto-collapse) never do.
+
+/** The shared rail-collapsed flag — bindable property, reactive module state. */
+export const navRail = $state({ collapsed: false });
+
+let navRailHydrated = false;
+
+/**
+ * Hydrates the rail flag from sessionStorage once, post-mount (browser
+ * only). Call from the root layout: the server never reads sessionStorage,
+ * so the stored value must not change the first client render — that would
+ * mismatch the SSR HTML.
+ */
+export function initNavCollapsed(): void {
+	if (typeof window === 'undefined' || navRailHydrated) return;
+	navRailHydrated = true;
+	navRail.collapsed = readNavCollapsed();
+}
+
+/** Applies an explicit rail toggle (either shell) and persists it. */
+export function setNavCollapsed(value: boolean): void {
+	navRail.collapsed = value;
+	writeNavCollapsed(value);
+}
 
 export function getNavDomains(): NavDomain[] {
 	return domains;
