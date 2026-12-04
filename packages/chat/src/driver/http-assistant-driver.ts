@@ -19,11 +19,11 @@ import type {
 	Turn,
 	TurnSummary
 } from './types.js';
-import { HttpAssistantError, readErrorMessage } from './errors.js';
+import { AssistantNetworkError, HttpAssistantError, readErrorMessage } from './errors.js';
 
 // Re-exported so consumers of this module (and of the package barrel)
 // keep importing the error type from the driver surface.
-export { HttpAssistantError, readErrorMessage };
+export { AssistantNetworkError, HttpAssistantError, readErrorMessage };
 
 /**
  * The CSRF header the backend demands on every state-changing
@@ -52,6 +52,9 @@ const XMLHttpRequest_HEADER = 'XMLHttpRequest';
  *
  * All non-2xx responses throw an {@link HttpAssistantError} whose `message`
  * is the backend's `{error: "…"}` payload (or the status text as a fallback).
+ * A request that never reaches the server (a CORS block on a cross-origin
+ * embed, or a network outage) throws an {@link AssistantNetworkError} that
+ * names the likely cause.
  *
  * Every POST sends `X-Requested-With` — the assistant routes are
  * CSRF-checked server-side.
@@ -247,9 +250,20 @@ export class HttpAssistantDriver implements AssistantDriver {
 	 * The single fetch funnel. Adds `credentials: 'include'` unless the
 	 * caller set it, so the default same-origin fetch carries the session
 	 * cookie; an injected host fetch can ignore or override it.
+	 *
+	 * `fetch` rejects with a `TypeError` when the request never reaches the
+	 * server — a cross-origin block (the app's `allowed_origins` does not
+	 * list the embedding page's origin) or a network outage. No `Response`
+	 * exists, so {@link assertOk} never runs; classify it here so callers
+	 * can name the likely cause instead of showing a bare `Failed to fetch`.
 	 */
-	private request(input: string, init: RequestInit = {}): Promise<Response> {
-		return this.fetchImpl(input, { credentials: 'include', ...init });
+	private async request(input: string, init: RequestInit = {}): Promise<Response> {
+		try {
+			return await this.fetchImpl(input, { credentials: 'include', ...init });
+		} catch (err) {
+			if (err instanceof TypeError) throw new AssistantNetworkError(err);
+			throw err;
+		}
 	}
 
 	private async assertOk(res: Response): Promise<void> {

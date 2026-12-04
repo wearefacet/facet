@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	AssistantNetworkError,
 	HttpAssistantDriver,
 	HttpAssistantError,
 	appConversationFilters,
@@ -34,6 +35,11 @@ function stubFetch(handler: (url: string, init: RequestInit) => Response): {
 		return Promise.resolve(handler(url, init));
 	}) as unknown as typeof fetch;
 	return { fetch: fn, calls };
+}
+
+/** An injectable fetch that rejects every call with `err`. */
+function rejectingFetch(err: unknown): typeof fetch {
+	return (() => Promise.reject(err)) as unknown as typeof fetch;
 }
 
 /** The recorded call at `i`, failing the test early when it is missing. */
@@ -338,5 +344,37 @@ describe('HttpAssistantDriver error mapping', () => {
 			message: 'assistant disabled'
 		});
 		expect(calls).toHaveLength(1);
+	});
+
+	it('classifies a fetch TypeError as AssistantNetworkError', async () => {
+		// A CORS block (or a network outage) rejects `fetch` with a TypeError
+		// before any Response exists — the driver names the likely cause.
+		const driver = new HttpAssistantDriver(
+			'https://facet.example',
+			rejectingFetch(new TypeError('Failed to fetch'))
+		);
+		await expect(driver.listConversations()).rejects.toSatisfy((err: unknown) => {
+			return (
+				err instanceof AssistantNetworkError &&
+				err.message.includes('allowed_origins') &&
+				err.cause instanceof TypeError
+			);
+		});
+	});
+
+	it('classifies a stream fetch TypeError as AssistantNetworkError', async () => {
+		const driver = new HttpAssistantDriver(
+			'https://facet.example',
+			rejectingFetch(new TypeError('Failed to fetch'))
+		);
+		await expect(collect(driver.streamAsk('c1', { content: 'hi' }))).rejects.toBeInstanceOf(
+			AssistantNetworkError
+		);
+	});
+
+	it('rethrows a non-TypeError rejection unchanged', async () => {
+		const boom = new Error('boom');
+		const driver = new HttpAssistantDriver('', rejectingFetch(boom));
+		await expect(driver.listConversations()).rejects.toBe(boom);
 	});
 });

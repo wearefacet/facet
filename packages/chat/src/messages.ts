@@ -252,6 +252,10 @@ export function assistant_usage_limit_reached(): string {
 	return 'You have used your full assistant token budget for this 30-day window. Ask an administrator to raise the budget, or wait for older usage to leave the window.';
 }
 
+export function assistant_network_unreachable(): string {
+	return "The assistant API could not be reached. If this assistant is embedded on a different origin, add that origin to the app's allowed_origins.";
+}
+
 export function assistant_turns_load_failed(params: { message: string }): string {
 	return `Failed to load turns: ${params.message}`;
 }

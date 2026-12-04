@@ -130,13 +130,14 @@ FacetAssistant.open({
 
 ## Error and empty states
 
-| State                        | What the user sees                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `403` on conversation create | "Assistant unavailable" panel. The app's assistant is off, or the role lacks assistant access. The composer hides. |
-| `429` on stream              | Budget notice on the turn — the 30-day token budget is spent.                                                      |
-| Stream or network error      | An error line on the turn. The composer stays usable.                                                              |
-| No conversations             | "No conversations yet." (archived view: "No archived conversations.")                                              |
-| Empty thread                 | "Send a message to start this conversation."                                                                       |
+| State                        | What the user sees                                                                                                                           |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `403` on conversation create | "Assistant unavailable" panel. The app's assistant is off, or the role lacks assistant access. The composer hides.                           |
+| `429` on stream              | Budget notice on the turn — the 30-day token budget is spent.                                                                                |
+| Stream error                 | An error line on the turn. The composer stays usable.                                                                                        |
+| Network / CORS error         | An error line naming the likely cause: the request never reached the API. On an embed, add the page's origin to the app's `allowed_origins`. |
+| No conversations             | "No conversations yet." (archived view: "No archived conversations.")                                                                        |
+| Empty thread                 | "Send a message to start this conversation."                                                                                                 |
 
 ## Theming
 
