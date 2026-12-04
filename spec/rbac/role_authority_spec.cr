@@ -529,7 +529,7 @@ describe "RBAC::RoleAuthority on CRUD" do
     end
   end
 
-  it "refuses a self-locked admin that holds no other role" do
+  it "lets a self-locked admin that holds no other role raise or clear the budget" do
     with_db do |db|
       authority_seed_roles(db)
       sys = Facet::RBAC::AuthContext.system
@@ -541,11 +541,37 @@ describe "RBAC::RoleAuthority on CRUD" do
       account_id = account.as(Facet::Document::Create::Result).projection.id
       ctx = authority_self_locked_ctx(db, account_id, "iam.Roles.admin", 100)
 
-      # No other baseline: the lock stays, System is the repair path.
+      # The target row is the caller's only role, so it is not its own
+      # budget baseline: the raise and the clear both land (F08-02).
       above = authority_update(db, "iam", "Roles", "iam.Roles.admin",
         %({"assistant_token_budget": 5000}), ctx)
-      above.should be_a(Facet::ServiceError)
-      above.as(Facet::ServiceError).status.should eq(403)
+      above.should be_a(Facet::Document::Update::Result)
+
+      cleared = authority_update(db, "iam", "Roles", "iam.Roles.admin",
+        %({"assistant_token_budget": null}), ctx)
+      cleared.should be_a(Facet::Document::Update::Result)
+    end
+  end
+
+  it "still refuses enabling the assistant channel on the caller's own role" do
+    with_db do |db|
+      authority_seed_roles(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      # The caller's own role is browser-only; enabling the channel on it is
+      # a widening, not a budget restore — the self-edit exclusion covers the
+      # budget only.
+      Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.admin",
+        %({"connectivity": []}), sys)
+
+      account = authority_create_account(db, "solo-off@example.test", ["iam.Roles.admin"], sys)
+      account_id = account.as(Facet::Document::Create::Result).projection.id
+      ctx = authority_self_locked_ctx(db, account_id, "iam.Roles.admin", 100)
+
+      result = authority_update(db, "iam", "Roles", "iam.Roles.admin",
+        %({"connectivity": ["assistant"]}), ctx)
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(403)
     end
   end
 
