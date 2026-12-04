@@ -165,8 +165,11 @@ mounts.
 - Long bodies clamp to ~5 prose lines (`max-height` on the body wrapper;
   the threshold is one constant shared by the clamp and the measurement)
   with a Show more / Show less toggle. A `ResizeObserver` measures the
-  rendered height — the Milkdown editor mounts asynchronously, so the
-  first paint cannot decide — and short bodies never get the toggle.
+  height of the **inner content element** (the ProseMirror surface, or the
+  CodeMirror scroller in source mode) — never the wrapper — so a stretched
+  or clipped wrapper cannot inflate the reading and show the toggle on a
+  short card. The editor mounts asynchronously, so the first paint cannot
+  decide; short bodies never get the toggle.
 - Each comment: author (avatar + display name; the `author` reference is
   resolved on demand and cached per id, tolerating failures), relative
   time, body rendered with the `Markdown` primitive.
