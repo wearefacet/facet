@@ -28,7 +28,13 @@
 	import { allTimezones, zoneOffsetLabel } from '$lib/timezones.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
 	import { createSaveFlash } from '$lib/utils/saveFlash.svelte.js';
-	import { ensureNotificationsPreference, setInAppEnabled, ensureEmailMode, getEmailMode, setEmailMode } from '$lib/notifications.svelte';
+	import {
+		ensureNotificationsPreference,
+		setInAppEnabled,
+		ensureEmailMode,
+		getEmailMode,
+		setEmailMode
+	} from '$lib/notifications.svelte';
 	import { getActiveRole } from '$lib/role.svelte';
 	import * as m from '$lib/paraglide/messages';
 	import { getLocale } from '$lib/paraglide/runtime';

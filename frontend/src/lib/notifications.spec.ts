@@ -496,7 +496,7 @@ describe('notifications email preference', () => {
 				return ok({ app: 'notifications', values: { in_app: true, email: mode } });
 			}
 			if (url === '/Api/settings/notifications/email') {
-				if (opts.failPut) return status(422, { error: "Unsupported email mode" });
+				if (opts.failPut) return status(422, { error: 'Unsupported email mode' });
 				expect(init?.method).toBe('PUT');
 				return ok({ app: 'notifications', key: 'email', value: mode });
 			}
