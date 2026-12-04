@@ -76,7 +76,7 @@ Each element of `actions` is an object with:
 
 | Property | Type | Required | Notes |
 |---|---|---|---|
-| `name` | `string` | yes | Action name. Permitted: `read`, `write`, `delete`, or a named action declared on the target doctype. `write` is an alias expanded to `{create, update}` at parse time by `Grant.from_json`. |
+| `name` | `string` | yes | Action name. Permitted: `read`, `create`, `update`, `delete`, `write`, or a named action declared on the target doctype. `write` is an alias expanded to `{create, update}` at parse time by `Grant.from_json`. Declaring `write` alongside `create` or `update` — or repeating an action — is refused at authoring time (`422`, code `action_conflict`): the alias already covers both, so the second declaration would be silently dropped. |
 | `required` | `boolean` | no | Defaults to `false`. A `true` value means a role that lacks this action is rejected for the app (see `GrantResolver.role_usable?`). A `false` value means the action is included in the effective scope only when the role grants it; its absence never rejects the role. |
 
 The `target` field is a plain `string`, not a `reference`. Grant targets are doctype paths, not document references — the `{domain}.{Doctype}.{id}` qualified-reference contract does not apply. This mirrors `core.Domain.grants[].doctype`.
@@ -85,7 +85,7 @@ Grants are stored verbatim. The `write` alias is **not** pre-expanded in storage
 
 ### Authoring gate (`App::GrantsAuthoring`)
 
-`Document::Create` and `Document::Update` run `App::GrantsAuthoring.validate` on every `app.App` write (the doctype-keyed branch, like the `core.DomainGrant` gate). Every `grants` entry must parse as a `Grant` (`422`, code `schema`) and name a **concrete** target: the wildcard form `domain.*` is refused (`422`, code `wildcard_target`, naming the target). An application names the doctypes it uses, one entry each, so the setup-time usability check and the runtime enforcer agree entry by entry, carve-outs included. The structural shape (array of objects, required `target`/`actions`) is validated by the doctype definition's field validation before the gate runs.
+`Document::Create` and `Document::Update` run `App::GrantsAuthoring.validate` on every `app.App` write (the doctype-keyed branch, like the `core.DomainGrant` gate). Every `grants` entry must parse as a `Grant` (`422`, code `schema`), name a **concrete** target (the wildcard form `domain.*` is refused, `422`, code `wildcard_target`, naming the target), and declare a valid action vocabulary: each action is `read`/`create`/`update`/`delete`/`write` or a named action declared on the target doctype (`422`, code `action_vocabulary`), and no two declarations cover the same action after `write` expansion (`422`, code `action_conflict`). An application names the doctypes it uses, one entry each, so the setup-time usability check and the runtime enforcer agree entry by entry, carve-outs included. The structural shape (array of objects, required `target`/`actions`) is validated by the doctype definition's field validation before the gate runs.
 
 ### Usability is except-aware
 

@@ -128,7 +128,7 @@ module Facet
           end
 
           if {domain, doc_type} == {"app", "App"}
-            errors = App::GrantsAuthoring.validate(content["grants"]?)
+            errors = App::GrantsAuthoring.validate(txn, content["grants"]?)
             raise_row_error!(target_qualified, doc_id, source_file, "Grant validation failed", errors)
             return
           end
