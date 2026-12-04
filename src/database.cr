@@ -946,6 +946,13 @@ module Facet
       end
     end
 
+    # True when `db` already has an open transaction on this fiber. The
+    # depth counter is maintained by `with_transaction`; a raw `BEGIN` on the
+    # connection is invisible to it.
+    def self.transaction_open?(db : DB::Connection) : Bool
+      txn_depth(db) > 0
+    end
+
     # Enters a transaction: either BEGIN (optionally with an isolation
     # clause — see `with_transaction`) or SAVEPOINT.
     private def self.enter_transaction(db : DB::Connection, isolation : String? = nil) : Nil

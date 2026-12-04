@@ -364,12 +364,27 @@ module Facet
       # The failure path can then still record (`record_drop_failure`) or
       # the disposal loop can continue with the next unit.
       #
-      # `concurrent: true` runs each unit outside a transaction (`DROP INDEX
-      # CONCURRENTLY` cannot run inside one), so it is yielded unchanged.
-      # When no transaction is open, the statement is its own unit and a
-      # failure leaves the connection usable — also yielded unchanged.
+      # A savepoint is a transaction, and an aborted transaction is only
+      # recoverable *inside* one: when no transaction is open, a `BEGIN` /
+      # `ROLLBACK` pair would start a fresh top-level transaction, run the
+      # statement in it, and leave the connection in the same failed state
+      # the wrapper exists to prevent. Outside a transaction the statement
+      # is its own unit and a failure leaves the connection usable — so it
+      # is yielded unchanged.
       private def self.with_disposal_savepoint(db : DB::Connection, *, concurrent : Bool, & : -> T) : T forall T
         return yield if concurrent
+        return yield unless Database.transaction_open?(db)
+        Database.with_transaction(db) { yield }
+      end
+
+      # The attempt-level counterpart of `with_disposal_savepoint`: a deadlock
+      # aborts the transaction it happens in, and a savepoint is the only
+      # boundary that rolls that abort back while keeping the caller's
+      # transaction alive. Outside a transaction the statement is its own
+      # unit (the implicit transaction PG rolls back by itself), so it is
+      # yielded unchanged.
+      private def self.with_attempt_savepoint(db : DB::Connection, & : -> T) : T forall T
+        return yield unless Database.transaction_open?(db)
         Database.with_transaction(db) { yield }
       end
 
@@ -650,6 +665,15 @@ module Facet
       # leftover by name and silently keep an INVALID index while the
       # tracking row turns `active`.
       #
+      # A deadlock aborts the transaction it happens in. When the caller is
+      # already inside a transaction (the inline path — `concurrent:
+      # false`), an immediate retry on the same connection would answer
+      # `25P02` ("current transaction is aborted") instead of retrying the
+      # DDL, and the caller's transaction would be poisoned. Each attempt
+      # therefore runs in its own savepoint when a transaction is open, so
+      # the abort is rolled back before the next attempt (see
+      # `with_attempt_savepoint`).
+      #
       # The caller serialises against sibling DDL — the runtime path and
       # the `index:retry` CLI wrap this in `with_ddl_gate`. Used by
       # `create_one_index` / `drop_one_index` and by `index:retry`, which
@@ -662,14 +686,19 @@ module Facet
       ) : Nil
         attempts = 0
         loop do
-          db.exec(sql)
-          return
-        rescue ex : PQ::PQError
-          # SQLSTATE lives in the field tagged `:code`. 40P01 = deadlock_detected.
-          raise ex unless deadlock_detected?(ex)
+          deadlock : PQ::PQError? = nil
+          begin
+            with_attempt_savepoint(db) { db.exec(sql) }
+          rescue ex : PQ::PQError
+            # SQLSTATE lives in the field tagged `:code`. 40P01 = deadlock_detected.
+            raise ex unless deadlock_detected?(ex)
+            deadlock = ex
+          end
+          return unless failure = deadlock
+
           attempts += 1
           db.exec(drop_sql) if drop_sql
-          raise ex if attempts >= max_attempts
+          raise failure if attempts >= max_attempts
           sleep 25.milliseconds * (2 ** (attempts - 1))
         end
       end
