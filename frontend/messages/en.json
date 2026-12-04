@@ -1094,6 +1094,7 @@
 	"platform_indexes_forbidden": "You do not have permission to view index status.",
 	"platform_indexes_load_error": "Failed to load index status.",
 	"platform_indexes_table_empty": "No indexes tracked yet.",
+	"platform_indexes_skipped_notice": "A field that declares no `filters:` capability derives no index and does not appear here — add the capability to index it.",
 	"platform_indexes_filter_all_option": "All",
 	"platform_indexes_filter_status_label": "Status",
 	"platform_indexes_filter_domain_label": "Domain",

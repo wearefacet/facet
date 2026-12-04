@@ -166,6 +166,8 @@
 		</div>
 	</div>
 
+	<p class="skipped-notice">{messages.platform_indexes_skipped_notice()}</p>
+
 	{#if error}
 		<div class="table-error" role="alert">{error}</div>
 	{/if}
@@ -288,6 +290,14 @@
 		color: var(--text-3);
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
+	}
+
+	/* Explains why a field can be absent from the list: no `filters:`
+	   capability means the planner derives no index. */
+	.skipped-notice {
+		margin: 0;
+		font-size: 12px;
+		color: var(--text-3);
 	}
 
 	/* ── Table ────────────────────────────────────────────────────────── */

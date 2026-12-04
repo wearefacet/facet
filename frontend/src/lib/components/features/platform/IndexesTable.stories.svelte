@@ -71,6 +71,7 @@
 
 <script lang="ts">
 	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+	import * as m from '$lib/paraglide/messages';
 
 	const filterSpy = fn();
 	const pageSpy = fn();
@@ -91,6 +92,24 @@
 		// Data is mono: identifiers and codes render as-is.
 		await expect(canvas.getByText('idx_env_crm_55aa11bb')).toBeVisible();
 		await expect(canvas.getByText('btree_money')).toBeVisible();
+	}}
+>
+	{#snippet template()}
+		<div style="min-height: 480px; padding: 16px;">
+			<IndexesTable items={SEED} meta={{ count: 4, more: false }} page={1} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="SkippedFieldNotice"
+	play={async () => {
+		const canvas = within(document.body);
+		// A field with no `filters:` capability derives no index — the notice
+		// explains why it is absent from the list.
+		await waitFor(() =>
+			expect(canvas.getByText(m.platform_indexes_skipped_notice())).toBeVisible()
+		);
 	}}
 >
 	{#snippet template()}

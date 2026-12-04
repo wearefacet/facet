@@ -1090,6 +1090,7 @@
 	"platform_indexes_forbidden": "Vous n'avez pas la permission de consulter l'état des index.",
 	"platform_indexes_load_error": "Échec du chargement de l'état des index.",
 	"platform_indexes_table_empty": "Aucun index suivi pour le moment.",
+	"platform_indexes_skipped_notice": "Un champ qui ne déclare aucune capacité `filters` ne génère aucun index et n'apparaît pas ici — ajoutez la capacité pour l'indexer.",
 	"platform_indexes_filter_all_option": "Tous",
 	"platform_indexes_filter_status_label": "Statut",
 	"platform_indexes_filter_domain_label": "Domaine",
