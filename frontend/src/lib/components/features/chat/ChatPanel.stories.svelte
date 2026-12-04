@@ -10,6 +10,7 @@
 		clearAssistantStorage,
 		readAssistantDraft
 	} from '$lib/components/features/chat/assistantWindowState.js';
+	import { writeAssistantLastConversation } from './assistantLastConversation.js';
 	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
 	import {
 		defaultScripts,
@@ -774,6 +775,90 @@
 </Story>
 
 <Story
+	name="RemountRestoresConversation"
+	play={async () => {
+		// Isolation: a dedicated account keeps this story's session memory out
+		// of the shared WORKSPACE_CONTEXT slot, and a retry starts clean.
+		const context = { kind: 'workspace', created_by: 'core.account_restore_test' };
+		writeAssistantLastConversation(context, null);
+
+		// Seed one settled conversation — the thread content the remount must
+		// bring back without a click.
+		const driver = new MockAssistantDriver();
+		const conv = driver.createConversationSync({ context: { ...context } });
+		driver.seedRunningTurn(conv.id, 'restore me please', 'restore-turn-token');
+		driver.settleRunningTurn(conv.id, 'The restored reply.');
+
+		const panelProps = {
+			driver: driver as AssistantDriver,
+			context: { ...context },
+			createConversation: () => Promise.resolve(conv),
+			agentName: 'Kara',
+			agentTag: 'workspace'
+		};
+
+		// First mount — the user picks the conversation from the rail.
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		const first = mount(ChatPanel, { target, props: panelProps });
+		const firstCanvas = within(target);
+		const row = await waitFor(() => firstCanvas.getAllByText('restore me please')[0]!);
+		await userEvent.click(row);
+		await waitFor(async () => {
+			await expect(firstCanvas.getByText('The restored reply.')).toBeVisible();
+		});
+
+		// The shell change: the docked panel unmounts (Configure hosts its own
+		// column) and remounts with the same context.
+		await unmount(first);
+		target.remove();
+
+		const reopened = document.createElement('div');
+		document.body.appendChild(reopened);
+		const second = mount(ChatPanel, { target: reopened, props: panelProps });
+
+		// The thread restores without a click — the conversation is selected
+		// again and its turns are on screen, not the welcome.
+		const secondCanvas = within(reopened);
+		await waitFor(async () => {
+			await expect(secondCanvas.getByText('The restored reply.')).toBeVisible();
+		});
+		await expect(
+			secondCanvas.queryByRole('heading', { name: 'What can I do for you?' })
+		).toBeNull();
+
+		// + New is an intentional welcome — the memory forgets the
+		// conversation, so the next remount stays on the welcome too.
+		await userEvent.click(secondCanvas.getByRole('button', { name: '+ New' }));
+		await waitFor(async () => {
+			await expect(
+				secondCanvas.getByRole('heading', { name: 'What can I do for you?' })
+			).toBeVisible();
+		});
+		await unmount(second);
+		reopened.remove();
+
+		const third = document.createElement('div');
+		document.body.appendChild(third);
+		const panelThree = mount(ChatPanel, { target: third, props: panelProps });
+		const thirdCanvas = within(third);
+		await waitFor(async () => {
+			await expect(
+				thirdCanvas.getByRole('heading', { name: 'What can I do for you?' })
+			).toBeVisible();
+		});
+
+		await unmount(panelThree);
+		third.remove();
+		writeAssistantLastConversation(context, null);
+	}}
+>
+	{#snippet template()}
+		<div style="width: 1px; height: 1px;"></div>
+	{/snippet}
+</Story>
+
+<Story
 	name="Unconfigured"
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
@@ -815,6 +900,9 @@
 	name="Welcome"
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
+		// A conversation left in the session memory by an earlier story (the
+		// same driver + context) would auto-restore and hide the welcome.
+		writeAssistantLastConversation(WORKSPACE_CONTEXT, null);
 		// The configured empty state shows the welcome: title, pitch, and the
 		// example prompts.
 		await expect(canvas.getByRole('heading', { name: 'What can I do for you?' })).toBeVisible();
@@ -849,6 +937,9 @@
 	name="NewShowsWelcome"
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
+		// Same clean-slate requirement as the Welcome story: the first send
+		// must exercise the lazy creation from the welcome state.
+		writeAssistantLastConversation(WORKSPACE_CONTEXT, null);
 		// The first send creates the conversation lazily and replaces the welcome.
 		const input = canvas.getByRole('textbox');
 		await userEvent.type(input, 'hello there');
