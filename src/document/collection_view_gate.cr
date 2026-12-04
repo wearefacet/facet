@@ -7,6 +7,7 @@ require "../database"
 require "../doctype/doctype_definition"
 require "../doctype/definition_store"
 require "../util/filter_set"
+require "./filter_compiler"
 require "../validation_error"
 
 module Facet
@@ -524,13 +525,16 @@ module Facet
         end
 
         if filters = grid["filters"]?.try(&.as_h?)
-          filters.each do |key, _|
-            next if grid_filter_serves?(defn, key)
-            errors << ValidationError.new(
-              field: "config.grid.filters.#{key}",
-              message: "filter '#{key}' does not name a filterable target of the parent doctype with a served operator",
-              code: "unsupported_field",
-            )
+          filters.each do |key, value|
+            unless grid_filter_serves?(defn, key)
+              errors << ValidationError.new(
+                field: "config.grid.filters.#{key}",
+                message: "filter '#{key}' does not name a filterable target of the parent doctype with a served operator",
+                code: "unsupported_field",
+              )
+              next
+            end
+            validate_grid_filter_value(key, value, defn, errors)
           end
         end
 
@@ -538,6 +542,46 @@ module Facet
           sort.each_with_index do |entry, index|
             validate_grid_sort_entry(entry, defn, index, errors)
           end
+        end
+      end
+
+      # The value-arity rule: the gate admits only a value shape the runtime
+      # serves. An array value for a single-value operator (`__eq`, `__gt`,
+      # …) passes the operator check but binds as the array's JSON string, so
+      # the listing silently returns 0 rows (F10-N2). The shape vocabulary is
+      # the compiler's own (`FilterCompiler.value_shape_for`), so the gate and
+      # the runtime agree on which operators take an array.
+      private def self.validate_grid_filter_value(
+        key : String,
+        value : JSON::Any,
+        defn : Doctype::DoctypeDefinition,
+        errors : Array(ValidationError),
+      ) : Nil
+        shape = FilterCompiler.value_shape_for(defn, key)
+        raw = value.raw
+        ok = case shape
+             when :array           then raw.is_a?(Array(JSON::Any))
+             when :point_or_array  then raw.is_a?(Array(JSON::Any) | String)
+             when :scalar_or_array then raw.is_a?(Array(JSON::Any) | String | Int64 | Float64 | Bool)
+             else                       !raw.is_a?(Array(JSON::Any))
+             end
+        return if ok
+        errors << ValidationError.new(
+          field: "config.grid.filters.#{key}",
+          message: "filter '#{key}' requires #{grid_filter_shape_message(shape)}",
+          code: "invalid_value",
+        )
+      end
+
+      # The required-shape phrase for one shape contract, embedded in the
+      # `invalid_value` message. Mirrors `FilterCompiler.shape_message`; the
+      # `nil` shape (a single-value operator) admits a scalar only.
+      private def self.grid_filter_shape_message(shape : Symbol?) : String
+        case shape
+        when :array           then "a JSON array value"
+        when :point_or_array  then "an ISO-8601 string or a JSON array value"
+        when :scalar_or_array then "a scalar or a JSON array value"
+        else                       "a single scalar value"
         end
       end
 

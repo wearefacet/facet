@@ -417,6 +417,18 @@ describe "CollectionView config write gate" do
     err.details.not_nil!.any? { |e| e.field == "config.grid.filters.created_at__match" }.should be_true
   end
 
+  it "rejects an array value for a single-value grid filter (F10-N2)" do
+    parent_id = cv_gate_parent_doctype("CvGateGridFilterArray", cv_grid_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"status__eq": ["active", "draft"]}}}))
+    cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.grid.filters.status__eq")
+  end
+
+  it "accepts an array value for the __in grid filter" do
+    parent_id = cv_gate_parent_doctype("CvGateGridFilterIn", cv_grid_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"status__in": ["active", "draft"]}}}))
+    cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
+  end
+
   it "rejects a suffixed search filter but accepts the bare key" do
     parent_id = cv_gate_parent_doctype("CvGateGridSearch", cv_grid_fields)
     bad = JSON.parse(%({"columns": [{"key": "name"}], "grid": {"filters": {"search__eq": "x"}}}))
