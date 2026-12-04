@@ -110,20 +110,12 @@ describe Facet::Assistant::DomainBuilder::SystemPrompt do
     first.should eq(second)
   end
 
-  it "lists every skill of the corpus, in loader order (drift guard)" do
+  it "names every skill of the corpus in the prompt (drift guard)" do
     prompt = Facet::Assistant::DomainBuilder::SystemPrompt.build(builder_context)
     names = Facet::Assistant::DomainBuilder::Skills.names
 
-    skills_section = prompt.split("## Skills")[1]?.not_nil!
-      .split("## Session context")[0]?.not_nil!
-    bullet_names = skills_section.lines
-      .select(&.starts_with?("- `"))
-      .map { |line| line.split("`")[1] }
-
-    # The bullet list names all skills, counts them, and follows the same
-    # alphabetical order the loader serves — a new skill file without a
-    # prompt entry fails here.
-    bullet_names.should eq(names)
-    names.each { |name| prompt.should contain(name) }
+    # The prompt points at each skill from its "Which skill to read" table.
+    # A new skill file without a prompt entry fails here.
+    names.each { |name| prompt.should contain("`#{name}`") }
   end
 end

@@ -16,7 +16,7 @@ describe Facet::Assistant::Workspace::SystemPrompt do
     # get_schema-first etiquette
     prompt.should contain("get_schema")
     # RBAC honesty — a denial is final
-    prompt.should contain("denial is final")
+    prompt.should contain("denial as final")
     # delete discipline
     prompt.should contain("delete_document")
     # when to use show_documents / navigate / aggregates
@@ -34,7 +34,7 @@ describe Facet::Assistant::Workspace::SystemPrompt do
     prompt = Facet::Assistant::Workspace::SystemPrompt.build
     names = Facet::Assistant::Workspace::Skills.names
 
-    skills_section = prompt.split("## Skills")[1]?.not_nil!
+    skills_section = prompt.split("## Reference skills")[1]?.not_nil!
       .split("## Session context")[0]?.not_nil!
     bullet_names = skills_section.lines
       .select(&.starts_with?("- `"))

@@ -36,7 +36,7 @@ module Facet
           ),
           Registry::Entry.new(
             name: "list_doctypes",
-            description: "List the document types of one domain. Pass the domain name from list_domains.",
+            description: "List the document types of one domain. Pass the domain name from list_domains. Each row carries the bare `doctype` name — pass that (not a qualified `domain.Doctype` id) to get_schema, list_documents, and aggregate_documents.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {"domain": {"type": "string"}},
@@ -102,7 +102,7 @@ module Facet
 
         rows = ctx.db.query_all(
           <<-SQL,
-            SELECT id, content->>'description' AS description,
+            SELECT content->>'doctype' AS doctype, content->>'description' AS description,
                    content->>'member_of' AS member_of
             FROM projections
             WHERE domain = 'core' AND doc_type = 'DocType' AND deleted_at IS NULL
@@ -112,10 +112,16 @@ module Facet
           domain,
           as: {String, String?, String?},
         )
-        items = rows.map do |(id, description, member_of)|
+        # Each row carries the bare `doctype` name — the exact value the
+        # sibling tools (`get_schema`, `list_documents`, `aggregate_documents`)
+        # take as their `doctype` argument. The qualified `domain.Doctype` id
+        # is never returned here: a caller that passed it back as `doctype`
+        # would double the domain prefix (`crm.crm.Deal`).
+        items = rows.map do |(doctype, description, member_of)|
           h = {
-            "name"   => JSON::Any.new(id),
-            "member" => JSON::Any.new(member_of.nil?),
+            "doctype" => JSON::Any.new(doctype),
+            "domain"  => JSON::Any.new(domain),
+            "member"  => JSON::Any.new(member_of.nil?),
           }
           h["description"] = JSON::Any.new(description) if description
           h["member_of"] = JSON::Any.new(member_of) if member_of

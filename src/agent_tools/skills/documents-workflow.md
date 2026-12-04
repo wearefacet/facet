@@ -13,8 +13,10 @@ act → verify.
 ## The loop
 
 1. **Discover.** `list_domains`, then `list_doctypes(domain)` to find
-   the doctype the user means. Never guess a doctype name from context
-   alone.
+   the doctype the user means. Each row carries the bare `doctype` name —
+   pass that to `get_schema`, `list_documents`, and `aggregate_documents`,
+   never a qualified `domain.Doctype` id. Never guess a doctype name from
+   context alone.
 2. **Inspect.** `get_schema(domain, doctype)`. Read the fields, their
    required-ness, the named actions with their typed arguments, and the
    named scopes. Do this before the first filter, create, update, or

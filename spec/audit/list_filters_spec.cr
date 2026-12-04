@@ -167,6 +167,31 @@ describe "Audit::List filter validation (B-145)" do
     end
   end
 
+  it "answers 422 for a non-string filter value, never the full log" do
+    with_db do |db|
+      ListFilters.create_doc(db, "LFValue")
+
+      # A nested object (the shape a caller reaches for when it nests the
+      # operator), an array and a number all compile to no clause and would
+      # drop the filter silently — the query would read as "the whole log
+      # matched". The service refuses each and points at the flat-key form.
+      bad_values = [JSON.parse(%({"__eq": "system"})), JSON.parse(%(["system"])), JSON::Any.new(42)]
+      bad_values.each do |bad|
+        result = Facet::Audit::List.call(db, filters: {"actioner_id" => bad}, auth_context: Facet::RBAC::AuthContext.system)
+
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("Filter 'actioner_id' expects a string value")
+        error.message.should contain("actioner_id__gte")
+
+        detail = error.details.try(&.first?)
+        detail.should_not be_nil
+        detail.try(&.field).should eq("actioner_id")
+        detail.try(&.code).should eq("invalid_filter_value")
+      end
+    end
+  end
+
   it "answers 422 for an unparseable emitted_at value, never the full log" do
     with_db do |db|
       ListFilters.create_doc(db, "LFBadTz")

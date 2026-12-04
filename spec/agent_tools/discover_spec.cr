@@ -52,8 +52,13 @@ describe "AgentTools::Discover" do
       ctx = build_context(db)
 
       result = call_tool(ctx, "list_doctypes", %({"domain": "crm"}))
-      names = result.as_h["doctypes"].as_a.map(&.as_h["name"].as_s)
-      names.should contain("crm.Deal")
+      rows = result.as_h["doctypes"].as_a
+      deal = rows.find { |r| r.as_h["doctype"].as_s == "Deal" }
+      deal.should_not be_nil
+      deal.not_nil!.as_h["domain"].as_s.should eq("crm")
+      # The bare `doctype` is what the sibling tools take — never the
+      # qualified `crm.Deal` id, which would double the prefix.
+      rows.map(&.as_h["doctype"].as_s).should_not contain("crm.Deal")
     end
   end
 
