@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "../error"
 require "../rbac"
+require "../doctype/definition_store"
 require "./read"
 require "./uri"
 
@@ -59,6 +60,13 @@ module Facet
       # Returns the live documents whose `links` contain the target's URN,
       # stopped at `limit` with `capped` set when the result set reaches it.
       # A failed target gate returns the `Facet::ServiceError` to surface.
+      #
+      # `references_only` skips referrer doctypes that are sidecars (attached
+      # records such as comments) or owned children (`member_of` composition):
+      # neither is a cross-reference between independent documents, and each
+      # already has its own surface (the sidecar panel, the children section).
+      # The "Referenced by" view sets it; the delete warning and the MCP
+      # `get_backrefs` tool keep the full list.
       def self.call(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
@@ -66,6 +74,7 @@ module Facet
         doc_type : String,
         doc_id : String,
         limit : Int32 = 100,
+        references_only : Bool = false,
       ) : Result | Facet::ServiceError
         # Target gate first — a grant holder that cannot see the target
         # (404) and a caller with no read grant on the doctype at all
@@ -80,6 +89,7 @@ module Facet
         RBAC::ReadEnforcer.readable_doctypes(db, auth_context).each do |(ref_domain, ref_doctype)|
           break if items.size >= limit
           next unless referring.includes?({ref_domain, ref_doctype})
+          next if references_only && composition_or_sidecar?(db, ref_domain, ref_doctype)
           items.concat(backrefs_of_doctype(db, auth_context, ref_domain, ref_doctype, target_urn, limit - items.size))
         end
 
@@ -87,6 +97,17 @@ module Facet
       end
 
       # ── Private ──────────────────────────────────────────────────────────
+
+      # True when the referrer doctype is a sidecar (an attached record such
+      # as a comment) or an owned child (`member_of` composition). Neither is
+      # a cross-reference between independent documents, so `references_only`
+      # skips them. An unknown definition is treated as a plain doctype — the
+      # referrer row still passes the list scope and is not hidden here.
+      private def self.composition_or_sidecar?(db : DB::Connection, domain : String, doc_type : String) : Bool
+        defn = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
+        return false if defn.nil?
+        defn.sidecar || defn.child_doctype?
+      end
 
       # The `(domain, doctype)` pairs that hold at least one live link row
       # for `target_urn`. Drives the fan-out: a pair absent from this set
@@ -103,6 +124,13 @@ module Facet
       # Runs the per-doctype backref query. The scope clauses start at
       # placeholder 4 (after the target URN, the source domain, and the
       # source doctype).
+      #
+      # `projections` stays unaliased: the RBAC scope clauses qualify the
+      # outer row as `projections.…` (the child parent-chain clause reads
+      # `projections.meta->>'parent_id'`), so an alias here would break a
+      # child referrer. `document_links` is aliased `l`; its columns never
+      # collide with the unqualified `content` / `meta` / `id` the scope
+      # clauses emit.
       private def self.backrefs_of_doctype(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
@@ -117,7 +145,7 @@ module Facet
           db, ref_domain, ref_doctype, auth_context, start_idx: 4
         )
         where = String.build do |sql|
-          sql << "l.target = $1 AND l.src_domain = $2 AND l.src_doctype = $3 AND p.deleted_at IS NULL"
+          sql << "l.target = $1 AND l.src_domain = $2 AND l.src_doctype = $3 AND projections.deleted_at IS NULL"
           scope_clauses.each { |clause| sql << " AND " << clause }
         end
         params = [target_urn, ref_domain, ref_doctype] of ::DB::Any
@@ -125,10 +153,10 @@ module Facet
 
         rows = db.query_all(
           <<-SQL,
-            SELECT p.id, p.doc_type, p.domain, p.display_name
+            SELECT projections.id, projections.doc_type, projections.domain, projections.display_name
             FROM document_links l
-            JOIN projections p
-              ON p.domain = l.src_domain AND p.doc_type = l.src_doctype AND p.id = l.src_id
+            JOIN projections
+              ON projections.domain = l.src_domain AND projections.doc_type = l.src_doctype AND projections.id = l.src_id
             WHERE #{where}
             ORDER BY l.src_id ASC
             LIMIT #{limit}

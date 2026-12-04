@@ -8,7 +8,9 @@
 	 * Lists the live documents whose `links` column carries this document's
 	 * URN (see `doc/backend/links.md`), fetched through the driver's
 	 * `backrefs()` accessor. The server already filters the referrer side by
-	 * each doctype's list scope, so only readable referrers ever arrive.
+	 * each doctype's list scope, so only readable referrers ever arrive. The
+	 * panel asks for `referencesOnly` so sidecar records (comments) and owned
+	 * children — each shown by its own surface — stay out of the list.
 	 *
 	 * The section self-hides when the target has no referrers — an empty
 	 * backlinks list is metadata noise, not a state worth a placeholder.
@@ -59,7 +61,7 @@
 				.domain(domain)
 				.doctype(docType)
 				.doc(docId)
-				.backrefs({ items });
+				.backrefs({ items, referencesOnly: true });
 			if (my !== seq) return;
 			rows = res.data;
 			capped = res.meta.capped;

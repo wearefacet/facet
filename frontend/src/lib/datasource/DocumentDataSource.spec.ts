@@ -280,6 +280,16 @@ describe('DocumentDataSource — backrefs() URL shapes', () => {
 		expect(url.searchParams.get('items')).toBe('25');
 	});
 
+	it('backrefs({ referencesOnly }) appends the references_only flag', async () => {
+		const calls: FetchCall[] = [];
+		const driver = new DocumentDataDriver('', captureFetch(calls));
+		await driver.domain('crm').doctype('Deal').doc('crm.Deal.1').backrefs({ referencesOnly: true });
+
+		const url = new URL(calls.at(-1)!.url, 'http://test');
+		expect(url.pathname).toBe('/Api/crm/Deal/crm.Deal.1/backrefs');
+		expect(url.searchParams.get('references_only')).toBe('true');
+	});
+
 	it('backrefs() surfaces a non-disclosing 404 as DataSourceError', async () => {
 		const driver = new DocumentDataDriver(
 			'',

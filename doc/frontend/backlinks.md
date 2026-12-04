@@ -12,15 +12,19 @@ Two surfaces mount on the show route (`/[domain]/[doctype]/[id]`):
 - **Referenced-by section** — a stub-row list under the view template. Each
   row links to the referrer's show route, labelled by `display_name` (the id
   when the referrer's doctype declares no template) with the doctype name as
-  the secondary tag. The section self-hides when the document has no
-  referrers — an empty list is metadata noise, not a state worth a
+  the secondary tag. The panel requests `referencesOnly`, so sidecar records
+  (comments) and owned children stay out — each already has its own surface
+  (the sidecar panel, the children section), and neither is a cross-reference
+  between independent documents. The section self-hides when the document has
+  no referrers — an empty list is metadata noise, not a state worth a
   placeholder. Past the `items` cap (default 50) a "N more" hint summarizes
   the tail.
 - **Delete confirmation warning** — before the confirm dialog opens, the
-  route calls the same endpoint; when referrers exist the message gains
-  "{count} document(s) reference it — deleting it leaves those links
-  dangling". A failed lookup (no read grant on a referrer doctype, offline)
-  falls back to the plain confirm.
+  route calls the same endpoint **without** `referencesOnly`, so the count
+  stays complete for its purpose (dangling links): when referrers exist the
+  message gains "{count} document(s) reference it — deleting it leaves those
+  links dangling". A failed lookup (no read grant on a referrer doctype,
+  offline) falls back to the plain confirm.
 
 ## Source Files
 
@@ -40,10 +44,15 @@ Two surfaces mount on the show route (`/[domain]/[doctype]/[id]`):
 `backrefs()` rides the standard `DocumentRef`, so every driver serves it:
 
 ```typescript
-const refs = await driver.domain('hr').doctype('Team').doc(id).backrefs({ items: 50 });
+const refs = await driver.domain('hr').doctype('Team').doc(id).backrefs({ items: 50, referencesOnly: true });
 // refs.data   => [{ id, domain, doc_type, display_name }]  (stub rows)
 // refs.meta   => { target: 'urn:facet:hr.Team.…', total, capped }
 ```
+
+`referencesOnly` maps to the endpoint's `?references_only=true`: the server
+drops referrers whose doctype is a sidecar or an owned child (`member_of`).
+The "Referenced by" panel sets it; the delete-confirmation warning leaves it
+off.
 
 Authorization is server-side and matches the rest of the read surface: a
 missing, tombstoned, or denied target rejects with `DataSourceError` `404`
@@ -52,7 +61,9 @@ visibility (the backend AND-composes each readable doctype's list scope).
 Unreadable referrers are simply absent — the panel renders what arrives.
 
 The mock driver has no link extraction, so stories seed the rows a document
-should report:
+should report. It also ignores `referencesOnly` — it holds no doctype
+definitions, so it cannot tell a sidecar or child from a root; a story that
+wants the filtered shape registers only the rows it wants:
 
 ```typescript
 const ds = driver.domain('bref').doctype('Team', [{ id: 't1', name: 'Core' }]) as MockDataSource;

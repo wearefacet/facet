@@ -252,6 +252,68 @@ describe Facet::Document::Backrefs do
     end
   end
 
+  # `references_only` drops the two referrer kinds that are not genuine
+  # cross-references: a sidecar (an attached record such as a comment) and an
+  # owned child (`member_of` composition). Both still appear without the flag.
+  it "drops sidecar and owned-child referrers when references_only is set" do
+    with_db do |db|
+      domain, team_dt, project_dt, _task_dt = build_backref_fixture(db)
+      team = Facet::Document::Create.call(db, domain, team_dt, %({"name": "Core"}), Facet::RBAC::AuthContext.system).as(Facet::Document::Create::Result).projection
+      Facet::Document::Create.call(db, domain, project_dt, %({"name": "P1", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system)
+
+      # A sidecar (core domain, required read-only `target`) referencing the
+      # target. The route owns `target`, so the create rides the system-write
+      # shape the nested sidecar route uses.
+      ensure_domain(db, "core")
+      sidecar_dt = "Side#{unique_suffix(8)}"
+      Facet::Document::Create.call(db, "core", "DocType", %({
+        "doctype": "#{sidecar_dt}", "domain": "core", "sidecar": true,
+        "aggregate_root": true, "search": "{{ display_name }}",
+        "fields": {
+          "target": {"type": "reference", "doctype": "#{domain}.#{team_dt}", "required": true, "read_only": true},
+          "body": {"type": "string"}
+        }
+      }), Facet::RBAC::AuthContext.system)
+      Facet::Document::Create.call(
+        db, "core", sidecar_dt,
+        %({"target": "#{domain}.#{team_dt}.#{team.id}", "body": "attached"}),
+        Facet::RBAC::AuthContext.system,
+        allow_system_writes: true, skip_authorization: true,
+      )
+
+      # An owned child (`member_of`) referencing the target through a plain
+      # reference field — a child doctype, so `references_only` drops it.
+      parent_dt = "Box#{unique_suffix(8)}"
+      child_dt = "Item#{unique_suffix(8)}"
+      Facet::Document::Create.call(db, "core", "DocType", %({
+        "doctype": "#{parent_dt}", "domain": "#{domain}", "aggregate_root": true,
+        "search": "{{ display_name }}",
+        "fields": {"name": {"type": "string"}},
+        "children": {"items": {"doctype": "#{child_dt}", "collection": true}}
+      }), Facet::RBAC::AuthContext.system)
+      Facet::Document::Create.call(db, "core", "DocType", %({
+        "doctype": "#{child_dt}", "domain": "#{domain}", "member_of": "#{parent_dt}",
+        "fields": {
+          "name": {"type": "string"},
+          "team": {"type": "reference", "doctype": "#{domain}.#{team_dt}"}
+        }
+      }), Facet::RBAC::AuthContext.system)
+      Facet::Document::CreateWithChildren.call(
+        db, domain, parent_dt,
+        %({"$content": {"name": "Box"}, "$children": {"items": [{"name": "I1", "team": "#{team.id}"}]}}),
+        Facet::RBAC::AuthContext.system,
+      )
+
+      ctx = build_context(db, "iam.Roles.viewer")
+
+      all = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id).as(Facet::Document::Backrefs::Result)
+      all.items.map(&.doc_type).sort!.should eq([child_dt, project_dt, sidecar_dt].sort!)
+
+      filtered = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id, references_only: true).as(Facet::Document::Backrefs::Result)
+      filtered.items.map(&.doc_type).should eq([project_dt])
+    end
+  end
+
   # B-99: a preview principal on a draft domain must not 500. The fan-out
   # walks `readable_doctypes`, which now branches on `preview?` and returns
   # only the bound draft's doctypes — a draft Project referrer comes back,

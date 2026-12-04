@@ -218,6 +218,14 @@ export interface BackrefItem {
 export interface BackrefsParams {
 	/** Cap on the number of returned rows (server max 1000, default 100). */
 	items?: number;
+	/**
+	 * When true, the server drops referrers whose doctype is a sidecar (an
+	 * attached record such as a comment) or an owned child (`member_of`
+	 * composition) — neither is a cross-reference between independent
+	 * documents. The "Referenced by" panel sets it; the delete-confirmation
+	 * warning leaves it off so its dangling-link count stays complete.
+	 */
+	referencesOnly?: boolean;
 }
 
 /**

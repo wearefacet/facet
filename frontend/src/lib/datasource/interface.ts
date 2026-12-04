@@ -82,7 +82,8 @@ export interface DocumentRef<T = Record<string, unknown>> {
 	 * skips doctypes the caller cannot read and applies each readable
 	 * doctype's list scope, so unreadable referrers never appear. A missing,
 	 * tombstoned, or denied target rejects with {@link DataSourceError} `404`
-	 * (non-disclosing).
+	 * (non-disclosing). Pass `referencesOnly` to drop sidecar and owned-child
+	 * referrers.
 	 */
 	backrefs(params?: BackrefsParams): Promise<BackrefsResponse>;
 
