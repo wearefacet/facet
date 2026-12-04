@@ -433,6 +433,7 @@
 	"configure_domains_doctypes_short": "{count} doctypes",
 	"configure_domains_empty": "Aucun domaine pour l'instant — créez un domaine avec Nouveau domaine.",
 	"configure_domains_draft_confirm": "Abandonner le brouillon « {name} » ? Cette action est irréversible.",
+	"configure_domains_new_draft_item": "Nouveau brouillon",
 	"configure_domains_delete_button": "Supprimer le domaine",
 	"configure_domains_network_discard_error": "Erreur réseau — impossible d'abandonner",
 	"configure_domains_network_delete_error": "Erreur réseau — impossible de supprimer le domaine",

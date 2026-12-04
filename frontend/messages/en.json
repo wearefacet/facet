@@ -435,6 +435,7 @@
 	"configure_domains_doctypes_short": "{count} doctypes",
 	"configure_domains_empty": "No domains yet — create a new domain with New domain.",
 	"configure_domains_draft_confirm": "Discard draft “{name}”? This cannot be undone.",
+	"configure_domains_new_draft_item": "New draft",
 
 	"configure_domains_delete_button": "Delete domain",
 	"configure_domains_network_discard_error": "Network error — could not discard",
