@@ -5,7 +5,11 @@
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import { expect, within } from 'storybook/test';
 	import AssistantHost from './AssistantHost.svelte';
-	import { initAssistantOpen, setAssistantOpen } from '$lib/assistantOpen.svelte';
+	import {
+		initAssistantOpen,
+		setAssistantOpen,
+		setAssistantDocked
+	} from '$lib/assistantOpen.svelte';
 
 	const { Story } = defineMeta({
 		title: 'Components/Primitives/Surfaces/AssistantHost',
@@ -53,6 +57,26 @@
 		setAssistantOpen(true);
 		const canvas = within(canvasElement);
 		await expect(canvas.queryByText('Assistant')).toBeNull();
+		closeAssistant();
+	}}
+/>
+
+<Story
+	name="BuilderDockedStepsAside"
+	args={{ surface: 'builder', draftDomain: '_abc', accountId: '01JACC1' }}
+	play={async ({ canvasElement }) => {
+		// While docked on the builder surface the host mounts nothing: the
+		// layout's standalone AppShell owns the dock column (the Configure
+		// arrangement) — a floating window here would paint a second assistant
+		// beside it. Undocked, the host renders the floating window again (the
+		// dock story on the FloatingAssistant surface covers the window itself;
+		// this mount would need a live backend).
+		setAssistantDocked(false);
+		setAssistantOpen(true);
+		setAssistantDocked(true);
+		const canvas = within(canvasElement);
+		await expect(canvas.queryByRole('dialog', { name: 'Assistant' })).toBeNull();
+		setAssistantDocked(false);
 		closeAssistant();
 	}}
 />

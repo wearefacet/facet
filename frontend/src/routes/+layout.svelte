@@ -18,6 +18,7 @@
 	import NotificationPanelHost from '$lib/components/primitives/surfaces/NotificationPanelHost.svelte';
 	import WelcomeTour from '$lib/components/features/welcome/WelcomeTour.svelte';
 	import AssistantHost from '$lib/components/primitives/surfaces/AssistantHost.svelte';
+	import FloatingAssistant from '$lib/components/features/builder/FloatingAssistant.svelte';
 	import PublishDialog from '$lib/components/features/configure/PublishDialog.svelte';
 	import ConfirmDialog from '$lib/components/primitives/surfaces/ConfirmDialog.svelte';
 	import ToastHost from '$lib/components/primitives/surfaces/ToastHost.svelte';
@@ -92,8 +93,14 @@
 		initAssistantOpen,
 		getAssistantOpen,
 		getAssistantDocked,
-		toggleAssistantOpen
+		setAssistantOpen,
+		toggleAssistantOpen,
+		toggleAssistantDocked
 	} from '$lib/assistantOpen.svelte';
+	import {
+		readAssistantDockWidth,
+		writeAssistantDockWidth
+	} from '$lib/components/features/chat/assistantWindowState.js';
 	import { initNotifications, bellProps } from '$lib/notifications.svelte';
 
 	let { data, children } = $props();
@@ -114,6 +121,32 @@
 		// before either shell renders its rail toggled state.
 		initNavCollapsed();
 	});
+
+	// The docked builder assistant's column width. The builder surface docks
+	// into the standalone AppShell below (the host steps aside while docked —
+	// the same route-owned arrangement as Configure), so this layout owns the
+	// persistence, the same way the host and the Configure layout do for their
+	// columns. One shared key (`facet.assistant.dock-width`) serves every
+	// docked column; the surfaces never mount at the same time.
+	let dockWidth = $state(readAssistantDockWidth());
+	// svelte-ignore state_referenced_locally — intentional initial seeding.
+	let lastDockWidth = dockWidth;
+	$effect(() => {
+		if (dockWidth !== lastDockWidth) {
+			lastDockWidth = dockWidth;
+			writeAssistantDockWidth(dockWidth);
+		}
+	});
+
+	// Live viewport cap so a width saved on a wide screen never crowds a
+	// narrow one — the same clamp the host and the Configure layout apply.
+	// Reserves room for the rail and a usable main column.
+	const RESERVED_SHELL_WIDTH = 320;
+	const dockColumnWidth = $derived(
+		typeof window === 'undefined'
+			? dockWidth
+			: Math.max(320, Math.min(dockWidth, window.innerWidth - RESERVED_SHELL_WIDTH))
+	);
 
 	// Builder mode is URL-driven: any route under /Builder is in builder mode.
 	// The active draft domain comes from the [draftDomain] route param.
@@ -394,6 +427,14 @@
 		}
 		return null;
 	});
+
+	// The docked builder assistant renders in the standalone AppShell's dock
+	// column below (the host steps aside while docked on the builder surface,
+	// the same way it does on Configure). The gate mirrors the workspace one:
+	// the column mounts only while the assistant is open.
+	const builderAssistantDocked = $derived(
+		assistantSurface === 'builder' && getAssistantOpen() && getAssistantDocked()
+	);
 
 	// ── Draft creation handlers (builder mode authoring actions) ───────────
 	//
@@ -818,6 +859,22 @@
 		{#if !assistantDockable}
 			<!-- The docked workspace assistant renders this shell itself (it owns
 			the third column), so the standalone shell is skipped then. -->
+			{#snippet builderAssistantDock()}
+				<!-- The docked builder assistant: a third column between the rail and
+				the main content, mirroring the workspace dock. The host steps aside
+				while docked on the builder surface, so this is the only mount. A
+				preview session keeps the builder surface on the live routes, so the
+				column docks there too. -->
+				<FloatingAssistant
+					{draftDomain}
+					name={data.assistantName}
+					configured={data.assistantConfigured}
+					docked={true}
+					ondocktoggle={toggleAssistantDocked}
+					bind:dockWidth
+					onclose={() => setAssistantOpen(false)}
+				/>
+			{/snippet}
 			<AppShell
 				bind:collapsed={navRail.collapsed}
 				bind:activeDomainId
@@ -856,6 +913,8 @@
 				{...bellProps()}
 				showSearch
 				onsearch={() => (paletteOpen = true)}
+				dock={builderAssistantDocked ? builderAssistantDock : undefined}
+				dockWidth={dockColumnWidth}
 			>
 				<ErrorBoundary>{@render children?.()}</ErrorBoundary>
 			</AppShell>

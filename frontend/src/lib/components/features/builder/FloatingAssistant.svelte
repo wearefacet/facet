@@ -7,6 +7,7 @@
 	import ChatPanel from '$lib/components/features/chat/ChatPanel.svelte';
 	import {
 		HttpAssistantDriver,
+		type AssistantDriver,
 		type Conversation,
 		type GoToPageArgs
 	} from '$lib/assistant/index.js';
@@ -16,7 +17,8 @@
 	import { getDomainLabel } from '$lib/navState.svelte';
 	import {
 		readAssistantRailWidth,
-		writeAssistantRailWidth
+		writeAssistantRailWidth,
+		readAssistantDockWidth
 	} from '$lib/components/features/chat/assistantWindowState.js';
 
 	/**
@@ -38,6 +40,11 @@
 	 * The window then shows a note instead of the chat: the composer and
 	 * the conversation factory stay unmounted, so no conversation creation
 	 * can fire against an empty draft domain.
+	 *
+	 * The mount serves both presentations of the window: floating
+	 * (`AssistantHost`, while undocked) and docked as the shell's column
+	 * (the root layout's `AppShell` dock snippet, while docked) — the same
+	 * two presentations the workspace surface mounts.
 	 */
 
 	let {
@@ -47,7 +54,19 @@
 		/** Whether an AI provider is configured for the installation. `false`
 		 * disables conversation creation with an explanatory message. */
 		configured = true,
-		onclose
+		/** Data source. Defaults to the HTTP driver; stories inject the mock. */
+		driver = new HttpAssistantDriver(),
+		/** Called when the user clicks the close (X) button. */
+		onclose,
+		/** Render docked as the shell's column instead of floating. */
+		docked = false,
+		/** Called when the user toggles dock/undock; forwarded to the window
+		 * header. */
+		ondocktoggle = undefined,
+		/** Docked-column width in px. Seeded from storage; the shell host (the
+		 * root layout on the builder routes) owns the persistence — this mount
+		 * only adjusts the value through the drag handle. */
+		dockWidth = $bindable(readAssistantDockWidth())
 	}: {
 		/** Draft domain id this panel is scoped to. */
 		draftDomain: string;
@@ -55,11 +74,17 @@
 		name?: string;
 		/** Whether an AI provider is configured for the installation. */
 		configured?: boolean;
+		/** Data source for conversations and turns. */
+		driver?: AssistantDriver;
 		/** Called when the user clicks the close (X) button. */
 		onclose?: () => void;
+		/** Render docked as the shell's column instead of floating. */
+		docked?: boolean;
+		/** Dock/undock toggle handler forwarded to the window header. */
+		ondocktoggle?: () => void;
+		/** Bindable docked-column width; written back on change. */
+		dockWidth?: number;
 	} = $props();
-
-	const driver = new HttpAssistantDriver();
 
 	const assistantContext = $derived({ kind: 'domain-builder', draft_domain: draftDomain });
 
@@ -165,7 +190,7 @@
 	});
 </script>
 
-<AssistantWindow title={name} badge={draftLabel} {onclose}>
+<AssistantWindow title={name} badge={draftLabel} {onclose} {docked} {ondocktoggle} bind:dockWidth>
 	{#if draftDomain}
 		<ChatPanel
 			{driver}

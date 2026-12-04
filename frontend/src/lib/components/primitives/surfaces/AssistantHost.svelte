@@ -37,7 +37,9 @@
 		 *  nothing — the consent page and unauthenticated routes render no
 		 *  assistant. Configure uses the workspace surface with no `shell`:
 		 *  its layout hosts the docked column itself, and this host renders
-		 *  the floating window only while undocked. */
+		 *  the floating window only while undocked. The builder surface docks
+		 *  the same way: while docked, the root layout's standalone AppShell
+		 *  hosts the column and this host renders nothing. */
 		surface: 'builder' | 'workspace' | null;
 		/** Draft domain id for the builder surface. */
 		draftDomain: string;
@@ -89,20 +91,22 @@
 	});
 
 	// The docked column renders inside the workspace AppShell (live routes) or
-	// inside the Configure layout's own shell. The host renders the column only
-	// for its own AppShell; on Configure it steps aside while docked — the
-	// layout mounts the column — and renders the floating window while undocked,
-	// so the two never paint two assistants over one page.
+	// inside the Configure layout's own shell. On the builder surface the root
+	// layout's standalone AppShell owns the column — the same route-owned
+	// arrangement as Configure — so the host steps aside while docked there
+	// too, and renders the floating window while undocked, so the two never
+	// paint two assistants over one page.
 	const showDocked = $derived(surface === 'workspace' && docked && !!shell);
-	const dockOwnedByRoute = $derived(surface === 'workspace' && docked && !shell);
+	const dockOwnedByRoute = $derived(
+		docked && (surface === 'builder' || (surface === 'workspace' && !shell))
+	);
 	const showFloating = $derived(
 		surface !== null && getAssistantOpen() && !showDocked && !dockOwnedByRoute
 	);
-	// The floating window shows the dock toggle on the whole workspace surface:
-	// the docked column renders in the host's AppShell (live routes) or in the
-	// Configure layout's own shell. The builder surface has no shell to dock
-	// into and always floats.
-	const dockToggle = $derived(surface === 'workspace' ? toggleAssistantDocked : undefined);
+	// The floating window shows the dock toggle on both surfaces: the docked
+	// column renders in the host's AppShell (live routes), in the Configure
+	// layout's own shell, or in the builder routes' standalone AppShell.
+	const dockToggle = $derived(surface !== null ? toggleAssistantDocked : undefined);
 
 	// Live viewport cap so a width saved on a wide screen never crowds a
 	// narrow one. Reserves room for the rail and a usable main column.
@@ -135,11 +139,14 @@
 	{#if surface === 'builder'}
 		<!-- FloatingAssistant is position:fixed, so it floats over the AppShell
 			regardless of the grid layout. Rendered outside AppShell so the
-			AppShell's grid no longer needs the 3rd assistant column. -->
+			AppShell's grid no longer needs the 3rd assistant column. While docked
+			the host steps aside: the layout's standalone AppShell owns the dock
+			column (see `dockOwnedByRoute`). -->
 		<FloatingAssistant
 			{draftDomain}
 			{name}
 			configured={assistantConfigured}
+			ondocktoggle={dockToggle}
 			onclose={() => setAssistantOpen(false)}
 		/>
 	{:else if surface === 'workspace'}
