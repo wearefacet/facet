@@ -28,6 +28,8 @@ The backend exposes a small Makefile at the repository root wrapping the common 
 | `make clean`     | `rm -rf build/`                             | Remove the `build/` directory                                        |
 | `make license_check` | `scripts/check-license-headers.sh`      | Fail when a first-party source file misses the SPDX header (same check CI runs as its `License headers` step) |
 
+The `build`, `build_release`, and `test_build` targets are mtime-tracked: they rebuild only when a dependency is newer than the artifact. The dependency set is every `.cr` file under `src/` and `lib/`, every non-`.cr` asset under `src/` (the assistant system prompts and the email templates are embedded at compile time; the skill corpora are read from `src/` at runtime), the embedded `db/migrations`, `db/lua`, and `data/seeds` trees, and `shard.yml` / `shard.lock`. A change to any of them triggers a rebuild — so editing a system prompt or an email template rebuilds the backend, while a skill-corpus edit only needs a process restart.
+
 The Makefile is **backend-only**. The frontend lifecycle (`pnpm dev`, `pnpm build`, `pnpm test`, `pnpm check`, …) stays driven by `frontend/package.json` — see [`doc/frontend/workflow.md`](../frontend/workflow.md). For the full dev experience (migrate + backend + frontend in parallel) use [`./scripts/dev`](../../scripts/dev); `make run` only starts the backend.
 
 `make check` is a compile gate (Crystal semantic analysis + LLVM IR, no machine code). It is **not** a linter — style checks still run via `bin/ameba` (see below).
