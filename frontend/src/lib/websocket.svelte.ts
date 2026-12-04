@@ -33,6 +33,7 @@
 import { untrack } from 'svelte';
 import { SvelteSet } from 'svelte/reactivity';
 import { apiFetch, redirectToLogin } from './session.svelte.js';
+import { observeLsn } from './lsn.js';
 
 export interface WsDocumentEvent {
 	/** The fanout channel, e.g. `fanout:core.DocType:core.DocType._abc.Invoice`. */
@@ -47,6 +48,8 @@ export interface WsDocumentEvent {
 		actioner_id?: string;
 		domain?: string;
 		doc_type?: string;
+		/** The commit WAL position, when a read replica is configured. */
+		lsn?: string;
 	};
 }
 
@@ -275,6 +278,10 @@ class WebSocketClient {
 
 		const wsEvent = msg as unknown as WsDocumentEvent;
 		if (!wsEvent.channel || !wsEvent.event) return;
+
+		// A frame reports a commit: remember its position so a refetch waits for
+		// (or bypasses) a replica that has not replayed it yet.
+		observeLsn(wsEvent.headers?.lsn);
 
 		// Dispatch to all listeners whose subscribed path matches the channel.
 		untrack(() => {

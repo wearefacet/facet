@@ -118,8 +118,11 @@ replica and back:
   with a connection-level error (the host is gone), the request trips the
   breaker at once (no statement ran yet) and retries that read on the
   primary — reason `ro_error`. A `DB::PoolTimeout` is not a dead replica but
-  a healthy pool at its concurrency limit, so it re-raises without tripping.
-  The next read picks the fallback until the breaker recovers.
+  a healthy pool at its concurrency limit: on the replica pool it re-raises
+  without tripping, and on the fallback pool it overflows the read to the
+  primary without tripping (the fallback pool is small, so a busy one must
+  not fail reads). The next read picks the fallback until the breaker
+  recovers.
 
 The polls measure lag in WAL bytes (the `facet_db_replica_lag_bytes`
 gauge). The `_ms` lag keys set the ceiling in equivalent replay time,
@@ -158,6 +161,16 @@ replication handler and the hooks handler call
 `X-Facet-Min-LSN` on every request. The tracker is per client, so a
 server-side SDK serving several users never shares one watermark. See
 [`../packages/sdk.md`](../packages/sdk.md).
+
+## Web app
+
+The SvelteKit app does not use the SDK; it keeps the same watermark in
+`frontend/src/lib/lsn.ts`. `apiFetch` adds `X-Facet-Min-LSN` when the tab has
+seen a position and records the `X-Facet-LSN` of every response, and the
+WebSocket client records `headers.lsn` on each frame. The state is
+module-level and per tab; every read and write is guarded on `typeof window`,
+so SSR never touches it. Without this the app would read a stale replica
+after a save (routing rule 5, `no_min_lsn`).
 
 ## Webhook receivers
 

@@ -261,6 +261,53 @@ describe "Facet::Database cluster" do
         wm.tripped?.should be_false
       end
     end
+
+    it "overflows a busy fallback pool to the primary instead of erroring" do
+      url = ENV.fetch("DATABASE_URL")
+      cluster = Facet::Database::ClusterConfig.new(
+        databases: [
+          Facet::Database::ClusterDatabase.new(
+            name: "spec_main",
+            url: url,
+            resources: ["*"],
+            replica: Facet::Database::ClusterReplica.new(
+              url: distinct_replica_url(url),
+              initial_pool_size: 1,
+              max_pool_size: 1,
+              checkout_timeout_s: 0.05,
+            ),
+          ),
+        ],
+      )
+      Facet::Database.init(cluster)
+
+      # The replica read pool exists before the trip; the fallback pool is
+      # opened lazily on the first read after it.
+      replica_pool = nil
+      Facet::Database.each_pool { |_db, role, pool| replica_pool = pool if role == "ro" }
+      Facet::Database.each_replica_watermark { |_name, wm| wm.trip("spec") }
+      Facet::Database.with_db(:read_only) { |db| db.query_one("SELECT 1", as: Int32) }
+
+      fallback = nil
+      Facet::Database.each_pool do |_db, role, pool|
+        fallback = pool if role == "ro" && !pool.same?(replica_pool)
+      end
+      fallback.should_not be_nil
+
+      # Saturate the fallback pool: hold both of its connections.
+      held = [] of DB::Connection
+      2.times { held << fallback.not_nil!.checkout }
+      begin
+        # A third read waits out the short checkout timeout, then overflows to
+        # the primary instead of raising — the fallback pool is small, so a
+        # busy one must not fail reads.
+        Facet::Database.with_db(:read_only) do |db|
+          db.query_one("SELECT 1", as: Int32).should eq(1)
+        end
+      ensure
+        held.each(&.release)
+      end
+    end
   end
 
   describe "read routing and the write limiter" do

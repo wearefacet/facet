@@ -19,7 +19,7 @@ High-availability deployment and monitoring. Reads route to a PostgreSQL read re
 
 ### Read replica
 
-- **Reads route to a replica with LSN-based read-after-write consistency.** Active only when a cluster entry's `replica:` URL differs from its `url`; config-only and off by default. The commit WAL position is captured after `COMMIT`, write responses carry `X-Facet-LSN`, and flushed events carry `lsn`. A read with `X-Facet-Min-LSN` waits for the replica to catch up or falls back to the primary. Server-side consumers (hooks, replication) pin the primary, webhook deliveries carry `X-Facet-LSN` (header only), and the SDK keeps the session's highest LSN and echoes it on every request. Routing counts on `facet_db_read_route_total`.
+- **Reads route to a replica with LSN-based read-after-write consistency.** Active only when a cluster entry's `replica:` URL differs from its `url`; config-only and off by default. The commit WAL position is captured after `COMMIT`, write responses carry `X-Facet-LSN`, and flushed events carry `lsn`. A read with `X-Facet-Min-LSN` waits for the replica to catch up or falls back to the primary. Server-side consumers (hooks, replication) pin the primary, webhook deliveries carry `X-Facet-LSN` (header only), and the SDK and the web app each keep the highest LSN they have seen and echo it on every request. Routing counts on `facet_db_read_route_total`.
 - **A circuit breaker falls back to the primary.** `ReplicaWatermark` trips after `replica_trip_after` failed polls in a row, or at once when the lag exceeds `replica_recover_lag_ms`; it recovers after `replica_recover_after` healthy polls under that ceiling. While tripped, reads go to a lazily opened read-only fallback pool at the primary URL, so a lost replica degrades to a one-instance setup. A failed replica checkout trips it too and retries on the primary. A read that asked for the replica still cannot write.
 - **The replica pool is hardened for a dead node.** It opens no connection up front and sets kernel `TCP_USER_TIMEOUT` on every replica connection, so a node that drops packets cannot hang a connect. Idle connections drain on a trip.
 - **`facet_db_replica_healthy` and `facet_db_replica_lag_bytes` emit as scrape-time gauges**, labelled by entry name; a promoted primary reports zero lag. `GET /Healthcheck` gains a `replica` section with the per-entry breaker state.
@@ -86,6 +86,10 @@ High-availability deployment and monitoring. Reads route to a PostgreSQL read re
 - The read-replica guide lands on the site (EN + FR), with the config keys, the health gauges, and the `X-Facet-LSN` / `X-Facet-Min-LSN` contract.
 - The RBAC pages describe the per-level parent-chain rule and the bare-domain scope, across the engineering docs and the site.
 - The one-pod-per-tenant Kubernetes shape and the heap cap are documented in `doc/ops/kubernetes.md`.
+
+### Packages
+
+- **`@facetapp/sdk` — the LSN watermark is now per client.** The module-global `observeLsn` / `currentMinLsn` helpers are replaced by an `LsnTracker` class, and `requestJson` tracks a position only when a tracker is passed in `RequestOptions.lsn`. `createFacetClient` wires one tracker per client, so a server-side SDK serving several users no longer shares a read-after-write watermark. A custom pipeline that called the old helpers must create its own `LsnTracker`.
 
 ## 0.2.5 — beta (2026-12-01)
 

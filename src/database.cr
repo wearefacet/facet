@@ -195,6 +195,10 @@ module Facet
     # The degraded-mode fallback pool stays small — it serves only the reads
     # that used to go to the replica, and only while the replica is down.
     @@replica_fallback_max_pool : Int32 = 2
+    # A short checkout timeout on the fallback pool: a saturated one overflows
+    # the read to the primary (see `recover_checkout`) instead of waiting out
+    # the driver's 5s default first.
+    @@replica_fallback_checkout_timeout_s : Float64 = 0.5
 
     # Sets the read-replica tuning spans. Called by `init` from the config
     # before the pools open. The trailing arguments default to the code
@@ -351,14 +355,14 @@ module Facet
         # fails instead and trips the breaker.
         watermark = if replica && replica.url != db.url
                       replica_poll = open_pool(replica.url, 0, 1, nil)
-                      primary_poll = open_pool(db.url, 1, 1, nil)
+                      primary_poll = open_pool(db.url, 0, 1, nil)
                       # The poll pools are not in `@@pool_slots`, so
                       # `sync_connection_hooks` never reaches them. Install the
                       # TCP user timeout directly: a replica that silently drops
                       # traffic would otherwise hang `poll_once` for minutes and
-                      # the breaker would never trip. The replica poll pool is
-                      # lazy (`initial_pool_size: 0`), so no existing connection
-                      # misses the hook.
+                      # the breaker would never trip. Both poll pools open lazily
+                      # (`initial_pool_size: 0`), so the first connection — the
+                      # one the poller keeps — gets the hook too.
                       replica_poll.setup_connection(&tcp_user_timeout_hook)
                       primary_poll.setup_connection(&tcp_user_timeout_hook)
                       ReplicaWatermark.new(
@@ -417,7 +421,7 @@ module Facet
         return current.ro_fallback if current.ro_fallback
 
         slot = PoolSlot.new(
-          open_pool(url, 1, @@replica_fallback_max_pool, nil),
+          open_pool(url, 1, @@replica_fallback_max_pool, @@replica_fallback_checkout_timeout_s),
           entry.name, "ro", hooks,
         )
         entries = @@entries
@@ -822,10 +826,14 @@ module Facet
     # Recovers from a failed checkout. A failed ro checkout (replica down,
     # failover in progress) must not fail the request: no statement ran yet, so
     # trip the breaker at once and retry this request on the primary — the next
-    # read picks the fallback pool until the breaker recovers. A
-    # `DB::PoolTimeout` is not a dead replica but a healthy pool at its
-    # concurrency limit, so it re-raises without tripping. Every other failure
-    # re-raises. Returns the retried connection, its slot, and the semaphore to
+    # read picks the fallback pool until the breaker recovers.
+    #
+    # A `DB::PoolTimeout` is not a dead replica but a healthy pool at its
+    # concurrency limit. On the replica pool it re-raises without tripping or
+    # rerouting. On the fallback pool (the breaker is already open) it overflows
+    # this read to the primary without tripping — the fallback pool is small, so
+    # a busy one must not fail reads. Every other failure trips the breaker and
+    # reroutes. Returns the retried connection, its slot, and the semaphore to
     # release on exit.
     private def self.recover_checkout(
       fiber : Fiber,
@@ -840,10 +848,16 @@ module Facet
         raise ex
       end
       if ex.is_a?(DB::PoolTimeout)
-        semaphore.try(&.signal)
-        raise ex
+        # A busy healthy replica is not a dead one: don't trip, don't reroute.
+        if slot.is_read_pool?
+          semaphore.try(&.signal)
+          raise ex
+        end
+        # A busy fallback pool (the breaker is already open): overflow this
+        # read to the primary without tripping.
+      else
+        wm.trip("checkout")
       end
-      wm.trip("checkout")
       record_read_route(:rw, :ro_error)
       primary = entry.primary
       Metrics.inc("facet_db_checkout_total", {"database" => primary.database, "role" => primary.role})
