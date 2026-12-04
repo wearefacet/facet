@@ -107,55 +107,70 @@
 	const canSend = $derived(value.trim().length > 0 && !locked);
 </script>
 
-<div class="composer" class:disabled class:busy>
-	<div class="inputwrap">
-		<textarea
-			bind:this={textarea}
-			class="ta"
-			rows="1"
-			placeholder={busy ? m.assistant_input_thinking() : placeholder}
-			disabled={locked}
-			bind:value
-			{onkeydown}
-			{...rest}></textarea>
-		{#if queueCount > 0}
-			<div class="queue-hint" role="status">
-				{m.assistant_input_queued({ count: queueCount })}
-			</div>
-		{/if}
-		{#if children}
-			<div class="crow">
-				{@render children()}
-			</div>
-		{/if}
+<div class="chat-input">
+	<div class="composer" class:disabled class:busy>
+		<div class="inputwrap">
+			<textarea
+				bind:this={textarea}
+				class="ta"
+				rows="1"
+				placeholder={busy ? m.assistant_input_thinking() : placeholder}
+				disabled={locked}
+				bind:value
+				{onkeydown}
+				{...rest}></textarea>
+			{#if queueCount > 0}
+				<div class="queue-hint" role="status">
+					{m.assistant_input_queued({ count: queueCount })}
+				</div>
+			{/if}
+			{#if children}
+				<div class="crow">
+					{@render children()}
+				</div>
+			{/if}
+		</div>
+		<button
+			class="send"
+			class:stop={busy && !canSend}
+			type="button"
+			title={busy
+				? canSend
+					? m.assistant_send_title()
+					: m.assistant_stop_title()
+				: m.assistant_send_title()}
+			aria-label={busy
+				? canSend
+					? m.assistant_send_aria()
+					: m.assistant_stop_aria()
+				: m.assistant_send_aria()}
+			disabled={!locked && !canSend && !busy}
+			onclick={onButtonClick}
+		>
+			{#if busy && !canSend}
+				<Square size={13} fill="currentColor" />
+			{:else}
+				<Send size={17} />
+			{/if}
+		</button>
 	</div>
-	<button
-		class="send"
-		class:stop={busy && !canSend}
-		type="button"
-		title={busy
-			? canSend
-				? m.assistant_send_title()
-				: m.assistant_stop_title()
-			: m.assistant_send_title()}
-		aria-label={busy
-			? canSend
-				? m.assistant_send_aria()
-				: m.assistant_stop_aria()
-			: m.assistant_send_aria()}
-		disabled={!locked && !canSend && !busy}
-		onclick={onButtonClick}
-	>
-		{#if busy && !canSend}
-			<Square size={13} fill="currentColor" />
-		{:else}
-			<Send size={17} />
-		{/if}
-	</button>
+	<p class="hint">{m.assistant_input_hint()}</p>
 </div>
 
 <style>
 	/* ── Composer — matches .composer / .inputwrap / .send from mockup ─── */
+	.chat-input {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.hint {
+		margin: 0;
+		font-size: 11px;
+		color: var(--text-3);
+	}
+
 	.composer {
 		display: flex;
 		align-items: flex-end;

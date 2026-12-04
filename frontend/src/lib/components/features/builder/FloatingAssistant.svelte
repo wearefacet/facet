@@ -178,6 +178,13 @@
 			daymark={draftLabel}
 			agentName={name}
 			agentTag={m.assistant_tag_schema()}
+			welcomeSubtitle={m.assistant_welcome_subtitle_builder()}
+			welcomeExamples={[
+				m.assistant_welcome_example_builder_domain(),
+				m.assistant_welcome_example_builder_field(),
+				m.assistant_welcome_example_builder_view(),
+				m.assistant_welcome_example_builder_preview()
+			]}
 			bind:railWidth
 		/>
 	{:else}
