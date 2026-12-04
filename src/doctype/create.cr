@@ -255,6 +255,14 @@ module Facet
           {this_mut_id, this_proj}
         end
 
+        # Invalidate cache so subsequent reads see the new definition. A
+        # negative entry may already be cached for this id — an authoring
+        # check that resolved the target before it existed (e.g. an
+        # `app.App` grant naming a forward doctype) caches `nil`, and the
+        # create must clear it or the new doctype stays invisible for the
+        # cache's lifetime. Mirrors `Doctype::Update`.
+        DefinitionStore.invalidate(doc_id)
+
         # Trigger index sync asynchronously — indexes are created in a
         # background fiber so the HTTP response is not blocked.
         Index::Manager.sync(db, definition)
