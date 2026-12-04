@@ -105,6 +105,11 @@
 
 	const locked = $derived(disabled || busy);
 	const canSend = $derived(value.trim().length > 0 && !locked);
+
+	/** Focus the textarea. The panel calls it after an example pick. */
+	export function focus(): void {
+		textarea?.focus();
+	}
 </script>
 
 <div class="chat-input">

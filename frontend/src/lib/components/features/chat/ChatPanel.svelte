@@ -205,6 +205,8 @@
 	 * a typed-but-unsent prompt survives in `sessionStorage` instead of being
 	 * destroyed with the component. */
 	let inputText = $state('');
+	/** Bound composer instance — an example pick moves focus into it. */
+	let composer = $state<{ focus(): void } | undefined>(undefined);
 	/** The conversation whose draft `inputText` currently holds. `null` is the
 	 * not-yet-created conversation — a prompt typed before the first send.
 	 * The tracker stops the persist effect from writing one conversation's
@@ -940,7 +942,10 @@
 								<AssistantWelcome
 									subtitle={welcomeSubtitle}
 									examples={welcomeExamples}
-									onpick={(text) => (inputText = text)}
+									onpick={(text) => {
+										inputText = text;
+										composer?.focus();
+									}}
 								/>
 							{/if}
 						{:else}
@@ -986,6 +991,7 @@
 					</div>
 				{/if}
 				<ChatInput
+					bind:this={composer}
 					bind:value={inputText}
 					{placeholder}
 					{busy}

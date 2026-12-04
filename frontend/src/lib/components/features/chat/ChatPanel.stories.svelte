@@ -824,6 +824,9 @@
 		);
 		const input = canvas.getByRole('textbox') as HTMLTextAreaElement;
 		await expect(input.value).toBe('Find the documents I updated last week');
+		// The pick also moves focus into the composer, so the user can type
+		// or press Enter right away.
+		await expect(input).toHaveFocus();
 	}}
 >
 	{#snippet template()}
