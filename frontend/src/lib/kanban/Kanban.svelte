@@ -62,7 +62,8 @@
 		doctype,
 		config,
 		onCardClick,
-		onreferenceclick
+		onreferenceclick,
+		refreshSignal = 0
 	}: {
 		driver: DataDriver;
 		doctype: DoctypeDef;
@@ -71,6 +72,10 @@
 		onCardClick?: (docId: string) => void;
 		/** Reference capsule click handler forwarded to the card bodies. */
 		onreferenceclick?: ReferenceClickHandler;
+		/** Bump to force a refetch of every lane (live collection channel,
+		 *  import completion). Mirrors the `Table` reload seam: the surface
+		 *  owns its `DataSource`, so it re-queries when this signal changes. */
+		refreshSignal?: number;
 	} = $props();
 
 	// ── Lane resolution ────────────────────────────────────────────────────
@@ -198,6 +203,11 @@
 		const current = lanes;
 		const cfg = config;
 		const ds = datasource;
+		// A live collection event (or an import) bumps the signal: re-run every
+		// lane query so mutated cards appear without a manual reload. Tracked
+		// here because the surface rebuilds its own `DataSource` from
+		// `driver`/`doctype` — it never sees the wrapped one.
+		void refreshSignal;
 		const my = ++fetchSeq;
 		if (current.length === 0) {
 			laneStates = [];

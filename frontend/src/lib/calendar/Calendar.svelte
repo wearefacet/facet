@@ -35,12 +35,17 @@
 		driver,
 		doctype,
 		config,
-		onChipClick
+		onChipClick,
+		refreshSignal = 0
 	}: {
 		driver: DataDriver;
 		doctype: DoctypeDef;
 		config: CalendarViewConfig;
 		onChipClick?: (docId: string) => void;
+		/** Bump to force a refetch of the visible window (live collection channel,
+		 *  import completion). Mirrors the `Table` reload seam: the surface owns
+		 *  its `DataSource`, so it re-queries when this signal changes. */
+		refreshSignal?: number;
 	} = $props();
 
 	// ── Display state (UI only, not persisted) ──────────────────────────────
@@ -208,6 +213,11 @@
 	$effect(() => {
 		void [anchor.y, anchor.m, anchor.d];
 		void granularity;
+		// A live collection event (or an import) bumps the signal: re-run the
+		// query against the current window so mutated rows appear without a
+		// manual reload. Tracked here because the surface rebuilds its own
+		// `DataSource` from `driver`/`doctype` — it never sees the wrapped one.
+		void refreshSignal;
 		const c = config;
 		const k = kind;
 		if (!k) {

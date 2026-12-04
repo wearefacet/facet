@@ -289,6 +289,10 @@
 
 <script lang="ts">
 	import { expect, within, waitFor, userEvent } from 'storybook/test';
+
+	// Local state for the RefreshSignalRelists story — bumps the same signal
+	// the list route passes after a live collection event or an import.
+	let refreshSignal = $state(0);
 </script>
 
 <!--
@@ -663,6 +667,35 @@
 			style="padding: 24px; height: 720px; display: flex; flex-direction: column; background: var(--ground);"
 		>
 			<Kanban driver={args.driver} doctype={args.doctype} config={args.config} />
+		</div>
+	{/snippet}
+</Story>
+
+<!--
+	Regression: a `refreshSignal` bump must re-query every lane so a live
+	collection event (or an import) refreshes the board. The play asserts the
+	call spy's `list()` count grows after the bump — an identity-only assertion
+	would pass even when the surface never reloads.
+-->
+<Story
+	name="RefreshSignalRelists"
+	args={{ config: pipelineCfg }}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		const canvas = within(canvasElement);
+		await expect(canvas.getByText('Acme Corp — Platform License')).toBeVisible();
+		const before = listCalls().length;
+		// Bump the signal the way the list route does on a live mutation.
+		await userEvent.click(canvas.getByRole('button', { name: 'Bump refresh signal' }));
+		await waitFor(() => expect(listCalls().length).toBeGreaterThan(before));
+	}}
+>
+	{#snippet template(args)}
+		<div
+			style="padding: 24px; height: 720px; display: flex; flex-direction: column; background: var(--ground);"
+		>
+			<button onclick={() => (refreshSignal += 1)}>Bump refresh signal</button>
+			<Kanban {driver} doctype={dealDef} config={args.config} {refreshSignal} />
 		</div>
 	{/snippet}
 </Story>

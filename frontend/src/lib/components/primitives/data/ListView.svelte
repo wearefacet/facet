@@ -1175,6 +1175,7 @@
 					{driver}
 					{doctype}
 					config={activeView.config.calendar}
+					{refreshSignal}
 					onChipClick={(id) => {
 						if (typeof id === 'string' && id.length > 0) api.openRootDoc(id);
 					}}
@@ -1184,6 +1185,7 @@
 					{driver}
 					{doctype}
 					config={activeView.config.kanban}
+					{refreshSignal}
 					onCardClick={(id) => api.openRootDoc(id)}
 					onreferenceclick={api.openReference}
 				/>
