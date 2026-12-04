@@ -35,6 +35,16 @@ describe Facet::Util::TimeHelper do
       subject = Facet::Util::TimeHelper.to_utc_rfc3339("2025-01-15T10:30:00")
       subject.should be_nil
     end
+
+    it "returns nil for an ISO-shaped but out-of-range value (ArgumentError)" do
+      # `Time.parse_iso8601` raises `ArgumentError: Invalid time` for these
+      # shapes rather than `Time::Format::Error`; both must degrade to nil so
+      # the caller answers 422, never 500.
+      ["2026-13-45T99:99:99Z", "2026-02-30T00:00:00Z",
+       "2026-01-01T25:00:00Z", "2026-01-01T23:60:00Z"].each do |value|
+        Facet::Util::TimeHelper.to_utc_rfc3339(value).should be_nil
+      end
+    end
   end
 
   # `m` is a minute and `mo` a month — the grammar's one collision point.
@@ -169,6 +179,10 @@ describe Facet::Util::TimeHelper do
 
     it "returns nil for an out-of-range calendar date" do
       Facet::Util::TimeHelper.resolve_bound_with_date("2026-02-30").should be_nil
+    end
+
+    it "returns nil for an ISO-shaped but out-of-range datetime" do
+      Facet::Util::TimeHelper.resolve_bound_with_date("2026-01-01T25:00:00Z").should be_nil
     end
   end
 

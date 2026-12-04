@@ -196,11 +196,12 @@ describe "Audit::List filter validation (B-145)" do
     with_db do |db|
       ListFilters.create_doc(db, "LFBadTz")
 
-      # A non-date, a broken relative value, an out-of-range calendar date and
-      # a non-string each fail to resolve — the filter would silently drop, so
-      # the service refuses with the accepted shapes instead of returning the
-      # unfiltered log.
-      bad_values = ["not-a-date", "-1x", "2026-02-30", 42]
+      # A non-date, a broken relative value, an out-of-range calendar date,
+      # an ISO-shaped but out-of-range datetime and a non-string each fail to
+      # resolve — the filter would silently drop, so the service refuses with
+      # the accepted shapes instead of returning the unfiltered log.
+      bad_values = ["not-a-date", "-1x", "2026-02-30", "2026-13-45T99:99:99Z",
+                    "2026-02-30T00:00:00Z", "2026-01-01T25:00:00Z", "2026-01-01T23:60:00Z", 42]
       bad_values.each do |bad|
         ["emitted_at__gte", "emitted_at__lte"].each do |key|
           result = Facet::Audit::List.call(db, filters: {key => JSON::Any.new(bad)}, auth_context: Facet::RBAC::AuthContext.system)
