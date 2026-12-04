@@ -112,6 +112,9 @@ describe Facet::IAM::AccountCLI do
           "SELECT id FROM projections WHERE domain = 'iam' AND doc_type = 'Account' AND content->>'email' = 'new@example.com' AND deleted_at IS NULL",
           as: String
         )
+        # The id is the lowercased email — the documented rule REST/UI
+        # create applies, so `/iam/Account/<email>` resolves.
+        account_id.should eq("new@example.com")
         content = db.query_one(
           "SELECT content FROM projections WHERE id = $1 AND deleted_at IS NULL",
           account_id,
@@ -152,6 +155,22 @@ describe Facet::IAM::AccountCLI do
         content["name"].as_s.should eq("noreply@example.com")
         content["roles"]?.should be_nil
         content["default_role"]?.should be_nil
+      end
+    end
+
+    it "derives the id from the lowercased email" do
+      with_db do |db|
+        code = 0
+        silence_stdout do
+          code = Facet::IAM::AccountCLI.create_account(["Mixed.Case@Example.COM"])
+        end
+        code.should eq(0)
+
+        account_id = db.query_one(
+          "SELECT id FROM projections WHERE domain = 'iam' AND doc_type = 'Account' AND deleted_at IS NULL",
+          as: String
+        )
+        account_id.should eq("mixed.case@example.com")
       end
     end
 
