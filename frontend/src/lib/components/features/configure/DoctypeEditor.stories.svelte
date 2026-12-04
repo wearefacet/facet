@@ -196,6 +196,47 @@
 	}}
 />
 
+<!-- A refused collision must not leak its error to the next field the user
+	selects: the pending key text is cleared when the selection changes. The
+	stale `value` would otherwise collide with the sibling `value` and show a
+	phantom error on a field whose own key is valid. -->
+<Story
+	name="Deal — refused collision does not leak to another field"
+	args={{ qualifiedName: 'crm.Deal', tab: 'fields', registry: createMockDriver() }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// Rename `title` onto the sibling `value` — the write is refused and the
+		// inline error shows.
+		await userEvent.click(canvas.getByRole('button', { name: /title/ }));
+		const keyInput = canvas.getByLabelText('Key');
+		await userEvent.clear(keyInput);
+		await userEvent.type(keyInput, 'value');
+		await expect(canvas.getByText('Key "value" already exists')).toBeVisible();
+		// Select another field. Its own key is valid, so no error may show.
+		await userEvent.click(canvas.getByRole('button', { name: /status/ }));
+		await expect(canvas.getByLabelText('Key')).toHaveValue('status');
+		await expect(canvas.queryByText(/already exists/)).toBeNull();
+	}}
+/>
+
+<!-- A successful save clears a pending duplicate-key error: the definition
+	was persisted, so the refused-collision error must not outlive it. -->
+<Story
+	name="Deal — save clears a pending duplicate-key error"
+	args={{ qualifiedName: 'crm.Deal', tab: 'fields', registry: createMockDriver() }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await userEvent.click(canvas.getByRole('button', { name: /title/ }));
+		const keyInput = canvas.getByLabelText('Key');
+		await userEvent.clear(keyInput);
+		await userEvent.type(keyInput, 'value');
+		await expect(canvas.getByText('Key "value" already exists')).toBeVisible();
+		await saveAndCaptureBody(canvas);
+		await waitFor(() => expect(canvas.queryByText(/already exists/)).toBeNull());
+		await expect(canvas.getByLabelText('Key')).toHaveValue('valu');
+	}}
+/>
+
 <Story
 	name="Deal — add child"
 	args={{ qualifiedName: 'crm.Deal', tab: 'children', registry: createMockDriver() }}

@@ -219,6 +219,9 @@
 	// Bumped after every successful save, so a notice the save fixed
 	// disappears without a reload.
 	let checkToken = $state(0);
+	// Bumped after every successful save. The field editor reads it to clear a
+	// pending duplicate-key error that the save has made moot.
+	let saveToken = $state(0);
 
 	$effect(() => {
 		if (activeTab !== 'general') return;
@@ -573,6 +576,8 @@
 			// A save can add or remove a template — the notices refresh so a
 			// fixed one disappears at once.
 			checkToken += 1;
+			// The field editor clears its pending key text on the same signal.
+			saveToken += 1;
 		} catch (err) {
 			flash.failed(errorMessage(err));
 		}
@@ -645,6 +650,7 @@
 							allFields={doctypeDef?.fields ?? []}
 							tagSuggestions={domainTagSuggestions}
 							domain={doctypeDef.domain}
+							savedAt={saveToken}
 							{readonly}
 							onchange={updateField}
 							ondelete={deleteField}

@@ -19,6 +19,7 @@
 		tagSuggestions = [],
 		domain = '',
 		readonly = false,
+		savedAt = 0,
 		ondelete,
 		onchange
 	}: {
@@ -35,6 +36,10 @@
 		 *  (empty when unknown — no qualification). */
 		domain?: string;
 		readonly?: boolean;
+		/** Bumped by the parent after a successful save. The editor clears its
+		 *  pending key text when it changes, so a refused-collision error does not
+		 *  outlive the save that persisted the definition. */
+		savedAt?: number;
 		ondelete?: () => void;
 		/** Reports the edited field after every edit. The parent owns the
 		 *  definition; a form that passes no handler keeps the edits local to
@@ -62,21 +67,39 @@
 		onchange?.(next);
 	}
 
-	// Duplicate-key error derived from the edited field. It reads the key the
-	// input just committed (`typedKey`) ahead of the stored one, so the inline
-	// error appears at once, before the parent has re-rendered.
+	/** The key input's text. It shadows the committed key so a refused
+	 *  collision can show its inline error before the parent re-renders, and so
+	 *  the input can be re-seeded when the selected field changes or a save
+	 *  lands. */
+	let keyText = $state('');
+
+	/** The committed key as a string, so the reset effect below tracks the key
+	 *  value and not the field object — editing another property of the same
+	 *  field must not clear a pending collision. */
+	const committedKey = $derived(draft?.key ?? '');
+
+	// Re-seed the input text from the committed key when the selection changes
+	// (a rename landed or the user selected another field) or a save lands. A
+	// refused collision leaves `keyText` at the colliding value; without this
+	// reset it would surface a phantom duplicate error on the next field the
+	// user selects, and the stale text would outlive the save that persisted the
+	// definition. `savedAt` is read for its reactivity only.
+	$effect(() => {
+		const committed = committedKey;
+		const _savedAt = savedAt;
+		keyText = committed;
+	});
+
+	// Duplicate-key error derived from the input text, so the inline error
+	// appears at once, before the parent has re-rendered.
 	let keyError = $derived.by(() => {
 		if (!draft) return undefined;
-		const k = typedKey ?? draft.key;
+		const k = keyText;
 		if (!k) return undefined;
 		return allFields.some((f) => f !== draft && f.key === k)
 			? m.configure_doctypes_key_duplicate_error({ key: k })
 			: undefined;
 	});
-
-	/** The last text committed by the key input, so `keyError` reflects it
-	 *  immediately (the parent re-renders on its own schedule). */
-	let typedKey: string | undefined = $state(undefined);
 
 	function handleTypeChange(next: string) {
 		if (!draft || readonly) return;
@@ -119,7 +142,7 @@
 		// DoctypeFieldList. Refuse the write and keep the typed text in the
 		// input, so the user can type past the collision. The inline error
 		// names the key that already exists.
-		typedKey = v;
+		keyText = v;
 		if (keyError) return;
 		edit((f) => {
 			f.key = v;
@@ -245,7 +268,7 @@
 				<div class="f">
 					<Input
 						label={m.configure_doctypes_key_label()}
-						value={draft.key}
+						value={keyText}
 						oninput={handleFieldChange}
 						error={keyError}
 						helper={keyError ? undefined : m.configure_doctypes_key_helper()}
