@@ -13,7 +13,7 @@ import {
 import type { TokenProvider } from './auth/provider.js';
 import { cacheKey } from './cache.js';
 import type { CacheStore } from './cache.js';
-import { currentMinLsn, observeLsn } from './lsn.js';
+import type { LsnTracker } from './lsn.js';
 
 /** The HTTP verbs the Facet API uses. */
 export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -32,6 +32,12 @@ export interface RequestOptions {
 	fetchImpl?: typeof fetch;
 	/** ETag store for conditional GETs. Only a GET reads or writes it. */
 	cache?: CacheStore;
+	/**
+	 * The client's LSN tracker. When present, the request echoes the highest
+	 * position seen as `X-Facet-Min-LSN` and records the `X-Facet-LSN` of the
+	 * response. Omit it for a request that needs no replica consistency.
+	 */
+	lsn?: LsnTracker;
 	/**
 	 * Replacement sleep; tests inject one so a `429` retry does not wait. Only
 	 * used for the write-throttle retry.
@@ -90,9 +96,9 @@ export async function requestJson<T>(
 	if (cached !== undefined) {
 		headers['if-none-match'] = cached.validator;
 	}
-	// Demand the replica be caught up to the newest position this session has
+	// Demand the replica be caught up to the newest position this client has
 	// seen — read-your-own-writes and event-then-refetch, in one header.
-	const minLsn = currentMinLsn();
+	const minLsn = options.lsn?.currentMinLsn() ?? null;
 	if (minLsn !== null) {
 		headers['x-facet-min-lsn'] = minLsn;
 	}
@@ -108,7 +114,7 @@ export async function requestJson<T>(
 	let response = await exchange(fetchImpl, baseUrl, url, method, headers, body, options.auth);
 	// A write response carries the commit position; keep the highest seen so
 	// the next read demands it. A test double may omit `headers`.
-	observeLsn(response.headers?.get?.('x-facet-lsn'));
+	options.lsn?.observe(response.headers?.get?.('x-facet-lsn'));
 
 	// One 401 retry: a refresh-capable provider hands over a fresh token and
 	// the request rides again with new headers. A failed refresh raises

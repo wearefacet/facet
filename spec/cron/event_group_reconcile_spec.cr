@@ -18,6 +18,9 @@ require "../support/redis_helper"
 # - an unknown `cg:*` shape is never destroyed;
 # - a bare group is kept only while a published domain carries its name;
 # - a subsystem marked unknown (nil pairs) keeps its groups;
+# - a stale group is destroyed only when its consumers are all idle past
+#   the threshold — a fresh consumer keeps it (the multi-instance case),
+#   and a group with no consumers is kept;
 # - a non-stream key under the prefix is skipped; an empty keyspace is a
 #   no-op.
 TEST_RECONCILE_REDIS_URL = ENV.fetch("EVENT_REDIS_URL", "redis://localhost:6379/9")
@@ -48,13 +51,15 @@ module Facet
         redis.xadd(key, "1-0", {"msg" => "x"})
         redis.xgroup_create(key, "cg:repl:rentals", id: "$")
         redis.xgroup_create(key, "cg:repl:gone", id: "$")
+        # A consumer, so the idle gate lets the destroy through (threshold 0).
+        redis.xgroup_create_consumer(key, "cg:repl:gone", "c1")
 
         expected = Cron::EventGroupReconcile::Expected.new(
           repl_pairs: reconcile_pairs([{"rentals", "clients:Company"}]),
           hooks_pairs: reconcile_pairs([] of Tuple(String, String)),
           domains: Set{"rentals", "clients"},
         )
-        result = Cron::EventGroupReconcile.reconcile(redis, expected)
+        result = Cron::EventGroupReconcile.reconcile(redis, expected, idle_threshold_ms: 0)
 
         result.destroyed.size.should eq(1)
         result.destroyed.first.group.should eq("cg:repl:gone")
@@ -72,13 +77,14 @@ module Facet
         redis.xadd(key, "1-0", {"msg" => "x"})
         redis.xgroup_create(key, "cg:hooks:equipment", id: "$")
         redis.xgroup_create(key, "cg:hooks:equipment-copy", id: "$")
+        redis.xgroup_create_consumer(key, "cg:hooks:equipment-copy", "c1")
 
         expected = Cron::EventGroupReconcile::Expected.new(
           repl_pairs: reconcile_pairs([] of Tuple(String, String)),
           hooks_pairs: reconcile_pairs([{"equipment", "rentals:Booking"}]),
           domains: Set{"equipment", "rentals"},
         )
-        result = Cron::EventGroupReconcile.reconcile(redis, expected)
+        result = Cron::EventGroupReconcile.reconcile(redis, expected, idle_threshold_ms: 0)
 
         result.destroyed.size.should eq(1)
         result.destroyed.first.group.should eq("cg:hooks:equipment-copy")
@@ -133,13 +139,14 @@ module Facet
         redis.xadd(key, "1-0", {"msg" => "x"})
         redis.xgroup_create(key, "iam", id: "$")
         redis.xgroup_create(key, "ghost", id: "$")
+        redis.xgroup_create_consumer(key, "ghost", "c1")
 
         expected = Cron::EventGroupReconcile::Expected.new(
           repl_pairs: reconcile_pairs([] of Tuple(String, String)),
           hooks_pairs: reconcile_pairs([] of Tuple(String, String)),
           domains: Set{"iam"},
         )
-        result = Cron::EventGroupReconcile.reconcile(redis, expected)
+        result = Cron::EventGroupReconcile.reconcile(redis, expected, idle_threshold_ms: 0)
 
         result.destroyed.size.should eq(1)
         result.destroyed.first.group.should eq("ghost")
@@ -157,13 +164,14 @@ module Facet
         redis.xgroup_create(key, "cg:repl:anything", id: "$")
         # A hooks group is still judged — its pairs are known and empty.
         redis.xgroup_create(key, "cg:hooks:anything", id: "$")
+        redis.xgroup_create_consumer(key, "cg:hooks:anything", "c1")
 
         expected = Cron::EventGroupReconcile::Expected.new(
           repl_pairs: nil,
           hooks_pairs: reconcile_pairs([] of Tuple(String, String)),
           domains: Set(String).new,
         )
-        result = Cron::EventGroupReconcile.reconcile(redis, expected)
+        result = Cron::EventGroupReconcile.reconcile(redis, expected, idle_threshold_ms: 0)
 
         result.destroyed.size.should eq(1)
         result.destroyed.first.group.should eq("cg:hooks:anything")
@@ -177,16 +185,79 @@ module Facet
         key = "FACET:RESOURCE:sales:Invoice$0"
         redis.xadd(key, "1-0", {"msg" => "x"})
         redis.xgroup_create(key, "ghost", id: "$")
+        redis.xgroup_create_consumer(key, "ghost", "c1")
 
         expected = Cron::EventGroupReconcile::Expected.new(
           repl_pairs: reconcile_pairs([] of Tuple(String, String)),
           hooks_pairs: reconcile_pairs([] of Tuple(String, String)),
           domains: Set(String).new,
         )
-        result = Cron::EventGroupReconcile.reconcile(redis, expected)
+        result = Cron::EventGroupReconcile.reconcile(redis, expected, idle_threshold_ms: 0)
 
         result.destroyed.size.should eq(1)
         result.destroyed.first.group.should eq("ghost")
+      end
+    end
+
+    describe "consumer-idle gate" do
+      it "destroys a stale group whose consumers are all idle past the threshold" do
+        with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
+          key = "FACET:RESOURCE:sales:Invoice$0"
+          redis.xadd(key, "1-0", {"msg" => "x"})
+          redis.xgroup_create(key, "ghost", id: "$")
+          redis.xgroup_create_consumer(key, "ghost", "c1")
+
+          expected = Cron::EventGroupReconcile::Expected.new(
+            repl_pairs: reconcile_pairs([] of Tuple(String, String)),
+            hooks_pairs: reconcile_pairs([] of Tuple(String, String)),
+            domains: Set(String).new,
+          )
+          # Threshold 0: every consumer counts as idle past it.
+          result = Cron::EventGroupReconcile.reconcile(redis, expected, idle_threshold_ms: 0)
+
+          result.destroyed.map(&.group).should eq(["ghost"])
+          reconcile_group_names(redis, key).should_not contain("ghost")
+        end
+      end
+
+      it "keeps a stale group with a recently active consumer" do
+        with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
+          key = "FACET:RESOURCE:sales:Invoice$0"
+          redis.xadd(key, "1-0", {"msg" => "x"})
+          redis.xgroup_create(key, "ghost", id: "$")
+          # A consumer that just read — the #9 case: the registry calls the
+          # group stale, but another instance is still reading it.
+          redis.xgroup_create_consumer(key, "ghost", "c1")
+
+          expected = Cron::EventGroupReconcile::Expected.new(
+            repl_pairs: reconcile_pairs([] of Tuple(String, String)),
+            hooks_pairs: reconcile_pairs([] of Tuple(String, String)),
+            domains: Set(String).new,
+          )
+          # A one-hour threshold: the fresh consumer is well inside it.
+          result = Cron::EventGroupReconcile.reconcile(redis, expected, idle_threshold_ms: 3_600_000)
+
+          result.destroyed.should be_empty
+          reconcile_group_names(redis, key).should contain("ghost")
+        end
+      end
+
+      it "keeps a stale group with no consumers (when in doubt, keep)" do
+        with_event_redis(TEST_RECONCILE_REDIS_URL) do |redis|
+          key = "FACET:RESOURCE:sales:Invoice$0"
+          redis.xadd(key, "1-0", {"msg" => "x"})
+          redis.xgroup_create(key, "ghost", id: "$")
+
+          expected = Cron::EventGroupReconcile::Expected.new(
+            repl_pairs: reconcile_pairs([] of Tuple(String, String)),
+            hooks_pairs: reconcile_pairs([] of Tuple(String, String)),
+            domains: Set(String).new,
+          )
+          result = Cron::EventGroupReconcile.reconcile(redis, expected, idle_threshold_ms: 0)
+
+          result.destroyed.should be_empty
+          reconcile_group_names(redis, key).should contain("ghost")
+        end
       end
     end
 

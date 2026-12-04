@@ -584,7 +584,11 @@ module Facet
               load_scope_inputs(db, domain, parent_type, auth_context)
             scope_sql, scope_params =
               build_permission_scope_clauses(gate.permissions, scope_context, context_results, definition, start_idx: level_idx)
-            sub_clauses.concat(scope_sql)
+            # The permission clauses are OR-ed across permissions (the same
+            # grouping `row_authorized?` applies). Concatenating them would
+            # AND the alternatives, so an ancestor with two scoped read lines
+            # would have to satisfy both.
+            sub_clauses << "(#{scope_sql.join(" OR ")})" unless scope_sql.empty?
             params.concat(scope_params)
             level_idx += scope_params.size
           end

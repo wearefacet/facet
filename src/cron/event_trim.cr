@@ -211,10 +211,14 @@ module Facet
           return {time_boundary, nil}
         end
 
-        # Trim to just past the group's position: `XTRIM MINID X` removes
-        # entries with id `< X`, and the group has read up to and including
-        # its `last-delivered-id`, so that entry is safe to remove. The
-        # floor is the next millisecond after it.
+        # Trim to the group's own position: `XTRIM MINID X` removes entries
+        # with id `< X`, so the floor is the group's `last-delivered-id`
+        # itself. That keeps the last delivered entry — which costs nothing,
+        # the group has already read it — and, crucially, keeps every entry
+        # that shares its millisecond but carries a higher sequence number:
+        # a burst within one millisecond (imports, batch writes) is still
+        # unread by the group, and a floor one millisecond past would delete
+        # it. The floor is `min(now - retention, this position)`.
         #
         # A group at `0-0` (created on an empty stream, or with `XGROUP
         # CREATE ... 0`) is filtered out above: it has read nothing, so it
@@ -223,7 +227,7 @@ module Facet
         # `0-0` would freeze the whole stream forever, which is exactly the
         # `held_id=0-0` warn this skip removes.
         if id_less?(lowest_id, time_boundary)
-          floor = next_id(lowest_id)
+          floor = lowest_id
           group = lowest_group
           return {floor, nil} if group.nil?
           {floor, Pin.new(group: group, held_id: lowest_id, lag: lowest_lag)}
@@ -243,14 +247,6 @@ module Facet
         b_ms, b_seq = split_id(b)
         return a_ms < b_ms unless a_ms == b_ms
         a_seq < b_seq
-      end
-
-      # The first id strictly after *id*: one millisecond past its ms
-      # component, sequence 0. `XTRIM MINID` removes everything below the
-      # floor, so this removes *id* itself.
-      private def self.next_id(id : String) : String
-        ms, _seq = split_id(id)
-        "#{ms + 1}-0"
       end
 
       private def self.split_id(id : String) : {Int64, Int64}

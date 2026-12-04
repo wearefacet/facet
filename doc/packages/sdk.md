@@ -24,7 +24,7 @@ All paths are relative to `packages/sdk/`:
 | `src/realtime.ts` | `facet.realtime()`: one lazy socket to `/Ws`, subscriptions, reconnect, close-code mapping |
 | `src/artifacts.ts` | `facet.artifacts`: upload, metadata, grants, revoke, download gateway |
 | `src/multipart.ts` | File-part naming shared by uploads and file fields |
-| `src/lsn.ts` | Read-replica consistency: parse/format a WAL position, keep the session's highest seen, send `X-Facet-Min-LSN` |
+| `src/lsn.ts` | Read-replica consistency: parse/format a WAL position, `LsnTracker` (one per client) keeps the highest seen and sends `X-Facet-Min-LSN` |
 
 User-facing documentation lives in [`packages/sdk/README.md`](../../packages/sdk/README.md) — it ships in the npm tarball. This doc covers the module layout and the contracts behind it.
 
@@ -58,7 +58,7 @@ auth/oauth.ts ──> auth/storage.ts (tokens + sign-in flow state)
 | ETag validators | strong `ETag` on single-document and collection GETs; `If-None-Match` → `304` |
 | Tombstones | `410` with `display_name` + `deleted_at` in the body |
 | Write throttle | `429` with a `Retry-After` header and `{error: "write_throttled", retry_after: n}` — see [`../backend/write-limiter.md`](../backend/write-limiter.md) |
-| Read replica | write responses carry `X-Facet-LSN`; the SDK echoes the highest seen as `X-Facet-Min-LSN` on every request, and observes `headers.lsn` on realtime frames — see [`../backend/read-replica.md`](../backend/read-replica.md) |
+| Read replica | write responses carry `X-Facet-LSN`; the client's `LsnTracker` echoes the highest seen as `X-Facet-Min-LSN` on every request, and observes `headers.lsn` on realtime frames — see [`../backend/read-replica.md`](../backend/read-replica.md) |
 | OAuth | `GET /OAuth/client-info?slug=…` (public), `GET /OAuth/authorize`, `POST /OAuth/token` (both grants) |
 | Realtime | `GET /Ws` upgrade; `subscribe`/`unsubscribe` frames; close codes `4401`/`4403`; in-band `{error, path}` frames |
 | Artifacts | `POST /Api/core/artifacts` (multipart), `GET …/:id`, `POST …/:id/grant`, `POST …/:id/publish`, `DELETE /Api/core/artifacts/grants/:gid`, `GET …/:id/download` (`302` to the signed serve URL) |

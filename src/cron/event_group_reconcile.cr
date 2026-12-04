@@ -42,6 +42,14 @@ module Facet
     # (`Cron::SidecarReconcile`, `Cron::WebhookReconcile`) repair what a
     # skipped entry would have done.
     #
+    # The registry names the candidates; Redis has the final say. A group is
+    # destroyed only when its consumers have all been idle past
+    # `event.group_reconcile_idle_s` — a live subscriber reads in a constant
+    # loop, so its consumer's `idle` stays low, while a real orphan's keeps
+    # growing. A stale registry on one instance therefore cannot kill a group
+    # another instance is still reading. A group with no consumers yet is
+    # kept (when in doubt, keep).
+    #
     # A subsystem whose manager is not installed (CLI context, tests) is
     # "unknown" — the pass keeps that subsystem's groups instead of guessing.
     #
@@ -110,7 +118,15 @@ module Facet
       # One pass: for each stream key, destroys every consumer group the
       # expected set does not cover. Public (and client-injectable) so
       # specs drive the pass against a real Redis.
-      def self.reconcile(redis : ::Redis::Client, expected : Expected) : Result
+      #
+      # `idle_threshold_ms` is the consumer-idle floor: a candidate group is
+      # destroyed only when every consumer has been idle at least this long.
+      # Defaults to `event.group_reconcile_idle_s`.
+      def self.reconcile(
+        redis : ::Redis::Client,
+        expected : Expected,
+        idle_threshold_ms : Int64 = default_idle_threshold_ms,
+      ) : Result
         destroyed = [] of Destroyed
 
         keys_reply = redis.keys("#{EventLagCheck::STREAM_KEY_PREFIX}*")
@@ -130,6 +146,11 @@ module Facet
             next if group_name.nil?
             reason = stale_reason(group_name, resource_type, expected)
             next if reason.nil?
+            # The registry names the candidate; Redis confirms it. A live
+            # subscriber reads in a constant loop, so its consumer's `idle`
+            # stays low; a real orphan's keeps growing. A stale registry on
+            # one instance cannot kill a group another instance reads.
+            next if recently_read?(redis, stream, group_name, idle_threshold_ms)
             begin
               redis.xgroup_destroy(stream, group_name)
             rescue e : ::Redis::Error
@@ -150,6 +171,48 @@ module Facet
       end
 
       # ── Private ────────────────────────────────────────────────────────
+
+      # The consumer-idle floor (ms) from config — `event.group_reconcile_idle_s`
+      # in seconds, default 3600 (the hourly cron cadence).
+      private def self.default_idle_threshold_ms : Int64
+        Facet::Config.instance.event.group_reconcile_idle_s * 1000
+      end
+
+      # True when the group shows signs of life: at least one consumer has
+      # read within the threshold, or the group has no consumers yet
+      # (created, not read). A destroy is only safe on a group nobody reads —
+      # the registry names the candidate, Redis confirms it. When in doubt
+      # (an unreadable reply, a missing `idle` field, no consumers) it keeps
+      # the group.
+      private def self.recently_read?(
+        redis : ::Redis::Client,
+        stream : String,
+        group : String,
+        threshold_ms : Int64,
+      ) : Bool
+        reply = redis.xinfo_consumers(stream, group)
+        return true unless reply.is_a?(Array)
+        return true if reply.empty?
+        reply.any? do |entry|
+          idle = parse_consumer_idle(entry)
+          idle.nil? || idle < threshold_ms
+        end
+      rescue ::Redis::Error
+        true # can't tell → keep
+      end
+
+      # The `idle` field (ms since the consumer's last read attempt) from one
+      # `XINFO CONSUMERS` entry, or nil when the reply shape is unexpected.
+      # `idle` counts empty reads too, so an idle subscriber on a quiet
+      # stream still reads as alive — unlike Redis 7.2+'s `inactive`, which
+      # only counts successful reads.
+      private def self.parse_consumer_idle(entry) : Int64?
+        return nil unless entry.is_a?(Array)
+        entry.each_slice(2) do |pair|
+          return pair[1].to_s.to_i64? if pair.size == 2 && pair[0].to_s == "idle"
+        end
+        nil
+      end
 
       # The replication manager's `(consuming domain, source resource type)`
       # pairs — the same set `register_subscriptions` installs. `nil` when

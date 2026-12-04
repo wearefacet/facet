@@ -3,7 +3,7 @@
 
 import { ApiError, AuthError, NetworkError, UsageError } from './errors.js';
 import type { TokenProvider } from './auth/provider.js';
-import { observeLsn } from './lsn.js';
+import type { LsnTracker } from './lsn.js';
 
 /** One change frame from the real-time bridge. A hint, never document state. */
 export interface WsFrame {
@@ -184,9 +184,10 @@ function errorMessage(error: unknown): string {
 export function createRealtimeHandle(
 	baseUrl: string,
 	auth: TokenProvider | undefined,
-	options: RealtimeOptions
+	options: RealtimeOptions,
+	lsn: LsnTracker
 ): RealtimeHandle {
-	return new RealtimeHandleImpl(baseUrl, auth, options);
+	return new RealtimeHandleImpl(baseUrl, auth, options, lsn);
 }
 
 class RealtimeHandleImpl implements RealtimeHandle {
@@ -214,7 +215,8 @@ class RealtimeHandleImpl implements RealtimeHandle {
 	constructor(
 		private readonly baseUrl: string,
 		private readonly auth: TokenProvider | undefined,
-		options: RealtimeOptions
+		options: RealtimeOptions,
+		private readonly lsn: LsnTracker
 	) {
 		this.injectedTransport = options.WebSocket !== undefined;
 		this.transportCtor = options.WebSocket;
@@ -512,7 +514,7 @@ class RealtimeHandleImpl implements RealtimeHandle {
 		};
 		// A frame reports a commit: remember its position so a refetch waits
 		// for (or bypasses) a replica that has not replayed it yet.
-		observeLsn(frame.headers.lsn);
+		this.lsn.observe(frame.headers.lsn);
 		for (const entry of [...this.paths.values()]) {
 			if (!this.entryReceives(entry, frame.channel)) {
 				continue;

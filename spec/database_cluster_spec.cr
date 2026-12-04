@@ -29,6 +29,17 @@ def unreachable_replica_url(url : String) : String
   uri.to_s
 end
 
+# A replica URL that differs from the primary URL as a string (so the entry
+# builds a watermark) but reaches the same database — the pool is real, only
+# the `application_name` label differs.
+def distinct_replica_url(url : String) : String
+  uri = URI.parse(url)
+  params = URI::Params.parse(uri.query || "")
+  params["application_name"] = "facet_replica_spec"
+  uri.query = params.to_s
+  uri.to_s
+end
+
 describe "Facet::Database cluster" do
   after_each do
     # Restore the suite setup — configured timeout + session tuning — for
@@ -197,6 +208,96 @@ describe "Facet::Database cluster" do
       Facet::Database.with_db(:read_only) do |db|
         db.query_one("SELECT 1", as: Int32).should eq(1)
         db.query_one("SHOW transaction_read_only", as: String).should eq("on")
+      end
+    end
+  end
+
+  describe "read pool saturation" do
+    it "does not trip the breaker on a DB::PoolTimeout from the read pool" do
+      url = ENV.fetch("DATABASE_URL")
+      cluster = Facet::Database::ClusterConfig.new(
+        databases: [
+          Facet::Database::ClusterDatabase.new(
+            name: "spec_main",
+            url: url,
+            resources: ["*"],
+            # A true replica (the URL string differs) with a one-connection
+            # read pool and a short checkout timeout, so a held connection
+            # makes the next checkout time out.
+            replica: Facet::Database::ClusterReplica.new(
+              url: distinct_replica_url(url),
+              initial_pool_size: 1,
+              max_pool_size: 1,
+              checkout_timeout_s: 0.05,
+            ),
+          ),
+        ],
+      )
+      Facet::Database.init(cluster)
+
+      # A healthy watermark routes reads to the replica pool.
+      Facet::Database.each_replica_watermark do |_name, wm|
+        wm.poll_once
+        wm.healthy?.should be_true
+      end
+
+      # Exhaust the read pool: hold its only connection, so the next checkout
+      # waits and times out.
+      ro_pool = nil
+      Facet::Database.each_pool do |_database, role, pool|
+        ro_pool = pool if role == "ro"
+      end
+      held = ro_pool.not_nil!.checkout
+      begin
+        expect_raises(DB::PoolTimeout) do
+          Facet::Database.with_db(:read_only) { |db| db.query_one("SELECT 1", as: Int32) }
+        end
+      ensure
+        held.release
+      end
+
+      # A busy pool is not a dead replica: the breaker stays closed.
+      Facet::Database.each_replica_watermark do |_name, wm|
+        wm.tripped?.should be_false
+      end
+    end
+  end
+
+  describe "read routing and the write limiter" do
+    it "does not charge a read routed to the primary a write-limiter slot" do
+      url = ENV.fetch("DATABASE_URL")
+      cluster = Facet::Database::ClusterConfig.new(
+        databases: [
+          Facet::Database::ClusterDatabase.new(
+            name: "spec_main",
+            url: url,
+            resources: ["*"],
+            replica: Facet::Database::ClusterReplica.new(
+              url: distinct_replica_url(url), initial_pool_size: 1, max_pool_size: 2,
+            ),
+          ),
+        ],
+      )
+      Facet::Database.init(cluster)
+      Facet::Database.each_replica_watermark { |_name, wm| wm.poll_once }
+
+      Facet::WriteLimiter.configure(
+        Facet::WriteLimiter::Config.new(rate: 1.0, burst: 1, max_concurrency: 1),
+      )
+      begin
+        semaphore = Facet::WriteLimiter.concurrency.not_nil!
+        # The request demands the primary: the read routes to the primary pool
+        # (role "rw") and must not take the concurrency slot.
+        fiber = Fiber.current
+        fiber.require_primary!
+        begin
+          Facet::Database.with_db(:read_only) { |db| db.query_one("SELECT 1", as: Int32) }
+        ensure
+          fiber.primary_required = false
+        end
+        semaphore.available.should eq(1)
+      ensure
+        Facet::WriteLimiter.reset
       end
     end
   end

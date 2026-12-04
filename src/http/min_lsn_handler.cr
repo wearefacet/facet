@@ -19,7 +19,19 @@ module Facet
       include ::HTTP::Handler
 
       def call(context : ::HTTP::Server::Context) : Nil
-        Fiber.current.min_lsn = Facet::LSN.parse?(context.request.headers["X-Facet-Min-LSN"]?)
+        # The HTTP server reuses one fiber across the keep-alive requests of a
+        # connection, so request-scoped state must be reset here, at the start
+        # of every request. A bulk surface (an MCP batch, a background job)
+        # sets `write_class` and never resets it; without this reset, later
+        # requests on the same connection would inherit Bulk and pace instead
+        # of getting the interactive throttle. `commit_lsn` and
+        # `primary_required` leak the same way.
+        fiber = Fiber.current
+        fiber.write_class = Facet::WriteClass::Interactive
+        fiber.commit_lsn = nil
+        fiber.primary_required = false
+
+        fiber.min_lsn = Facet::LSN.parse?(context.request.headers["X-Facet-Min-LSN"]?)
         call_next(context)
       end
     end

@@ -42,6 +42,14 @@ module Facet
       # Consumer-group reconcile). Defaults to hourly.
       getter group_reconcile_cron : String
 
+      # Idle threshold (seconds) for the consumer-group reclaim. A group the
+      # registry names as stale is destroyed only when every consumer has
+      # been idle at least this long — a live subscriber reads in a constant
+      # loop, so its consumer's `idle` stays low, while a real orphan's keeps
+      # growing. Defaults to 3600 (the hourly cron cadence); anything well
+      # above the subscriber's `BLOCK` timeout works.
+      getter group_reconcile_idle_s : Int64
+
       # Warn threshold for one consumer group's `XINFO GROUPS` `lag`: a
       # group over the threshold logs a structured warn — trim loss is
       # approaching (the stream is capped by `maxlen`). Defaults to
@@ -60,6 +68,7 @@ module Facet
         @lag_check_cron : String = "*/10 * * * *",
         @trim_cron : String = "* * * * *",
         @group_reconcile_cron : String = "0 * * * *",
+        @group_reconcile_idle_s : Int64 = 3600_i64,
         @lag_warn_entries : Int64 = 100_000_i64,
         @stream : StreamConfig = StreamConfig.new,
       )
@@ -74,6 +83,7 @@ module Facet
           lag_check_cron: raw["lag_check_cron"]?.try(&.as_s) || "*/10 * * * *",
           trim_cron: raw["trim_cron"]?.try(&.as_s) || "* * * * *",
           group_reconcile_cron: raw["group_reconcile_cron"]?.try(&.as_s) || "0 * * * *",
+          group_reconcile_idle_s: raw["group_reconcile_idle_s"]?.try(&.as_i64) || 3600_i64,
           lag_warn_entries: raw["lag_warn_entries"]?.try(&.as_i64) || 100_000_i64,
           stream: StreamConfig.from_yaml(raw["stream"]?)
         )

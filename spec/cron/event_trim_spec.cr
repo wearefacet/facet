@@ -14,7 +14,8 @@ require "../support/redis_helper"
 #
 # - a stream with no groups trims freely to the time window;
 # - a stream with a caught-up group trims to the window;
-# - a group behind the window pins the trim at its `last-delivered-id`;
+# - a group behind the window pins the trim at its `last-delivered-id`,
+#   which is kept along with any same-millisecond burst above it;
 # - a caught-up group whose position is past the window trims silently —
 #   lag 0 holds nothing unread, so no warn fires;
 # - a group whose lag is unknown (an unread entry was deleted) warns;
@@ -105,13 +106,49 @@ module Facet
         # window, so the alert threshold (`held_seconds >= retention`) holds.
         warn.held_seconds.should be >= 600
         warn.held_seconds.should be >= 3600
-        # The group read `ancient_id`, so it is removed; the floor is just
-        # past it, leaving the unread entries.
-        warn.trimmed_to.should eq("#{Cron::EventLagCheck.id_ms(ancient_id).not_nil! + 1}-0")
+        # The floor is the group's own position: the last delivered entry is
+        # kept, and nothing above it is removed.
+        warn.trimmed_to.should eq(ancient_id)
 
-        # Nothing past the group's position is removed.
+        # Nothing at or past the group's position is removed.
         remaining = redis.xrange(key, "-", "+").as(Array)
-        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([old_id, new_id])
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([ancient_id, old_id, new_id])
+      end
+    end
+
+    it "keeps a same-millisecond burst above the held group's position" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        ancient_id = "#{now_ms - 7_200_000}-0" # two hours old
+        held_ms = now_ms - 3_600_000           # one hour old — past the window
+        held_id = "#{held_ms}-0"               # the group's last-delivered-id
+        burst_ids = ["#{held_ms}-1", "#{held_ms}-2", "#{held_ms}-3"]
+        redis.xadd(key, ancient_id, {"msg" => "ancient"})
+        redis.xadd(key, held_id, {"msg" => "held"})
+        burst_ids.each { |id| redis.xadd(key, id, {"msg" => "burst"}) }
+        # The group read up to `held_id`; the three burst entries share its
+        # millisecond but carry higher sequence numbers and are still unread.
+        redis.xgroup_create(key, "cg:repl:sales", id: held_id)
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.size.should eq(1)
+        warn = result.held.first
+        warn.group.should eq("cg:repl:sales")
+        warn.held_id.should eq(held_id)
+        # Redis cannot compute the lag for a group created at a non-first id
+        # (its `entries-read` counter is unknown), so it is nil here — the
+        # trim still holds and warns, which is the path under test.
+        warn.lag.should be_nil
+        # The floor is the group's own position, not one millisecond past it:
+        # the last delivered entry is kept, and so is the same-millisecond
+        # burst above it. A floor one millisecond past would delete all four.
+        warn.trimmed_to.should eq(held_id)
+
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([held_id] + burst_ids)
       end
     end
 
@@ -178,9 +215,11 @@ module Facet
         result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
 
         result.held.size.should eq(0)
-        # Every entry was read, so the trim past the group's position
-        # removes them all.
-        redis.xrange(key, "-", "+").as(Array).should be_empty
+        # Every entry was read, so the trim goes to the group's own position:
+        # the older entry goes, the last delivered entry is kept (it costs
+        # nothing — the group already read it).
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([mid_id])
       end
     end
 

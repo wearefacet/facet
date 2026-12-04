@@ -29,10 +29,11 @@ module Facet
     # ## The breaker
     #
     # The breaker **trips** (reads leave the replica) after `trip_after`
-    # failed polls in a row, or as soon as a successful poll measures a lag
-    # above `trip_lag_bytes`. It **recovers** after `recover_after`
+    # failed polls in a row. It **recovers** after `recover_after`
     # successful polls in a row, each with a lag at or under
-    # `recover_lag_bytes`. Several polls in a row on each side keep the
+    # `recover_lag_bytes` — the trip and recover lag ceilings are the same,
+    # since the breaker does not read `trip_lag_bytes` (it is parsed and
+    # validated only). Several polls in a row on each side keep the
     # breaker from flapping between the two pools. A request that fails to
     # check a connection out of the read pool also trips it at once
     # (`trip`) — no statement ran, so the request safely retries on the

@@ -167,4 +167,31 @@ describe "Write limiter at the database choke point" do
       Facet::WriteLimiter.concurrency.not_nil!.available.should eq(1)
     end
   end
+
+  it "does not charge a read routed to the primary a write-limiter slot" do
+    clock = LimiterClock.new
+    with_limiter(rate: 1.0, burst: 1, max_concurrency: 1, clock: clock) do
+      semaphore = Facet::WriteLimiter.concurrency.not_nil!
+      # A read-only checkout resolves to the primary pool (role "rw") in the
+      # back-compat shape. It must not take the concurrency slot.
+      Facet::Database.with_db(:read_only) { |db| db.query_one("SELECT 1", as: Int32) }
+      semaphore.available.should eq(1)
+    end
+  end
+
+  it "does not take a concurrency slot for a system write" do
+    clock = LimiterClock.new
+    domain = fresh_domain("limitersysconc")
+    doctype = "T#{unique_suffix}"
+    with_limiter(rate: 1000.0, burst: 1000, max_concurrency: 1, clock: clock) do
+      semaphore = Facet::WriteLimiter.concurrency.not_nil!
+      Fiber.current.write_class = Facet::WriteClass::System
+      begin
+        Facet::Database.with_transaction { |txn| insert_one(txn, domain, doctype) }
+      ensure
+        Fiber.current.write_class = Facet::WriteClass::Interactive
+      end
+      semaphore.available.should eq(1)
+    end
+  end
 end

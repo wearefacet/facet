@@ -105,7 +105,8 @@ module Facet
     # `replica_trip_poll_interval_ms` — the poll cadence while the breaker is
     # open. `replica_trip_after` — failed polls in a row that trip it.
     # `replica_recover_after` — healthy polls in a row that recover it.
-    # `replica_trip_lag_ms` — a measured lag above this trips it at once.
+    # `replica_trip_lag_ms` — parsed and validated but not read by the
+    # breaker; the trip and recover lag ceilings are the same.
     # `replica_recover_lag_ms` — a recovering poll must measure at or under
     # this.
     record DatabaseConfig,

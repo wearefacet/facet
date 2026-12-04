@@ -4,6 +4,7 @@
 import type { TokenProvider } from './auth/provider.js';
 import type { CacheStore } from './cache.js';
 import { requestBytes, requestJson } from './http.js';
+import type { LsnTracker } from './lsn.js';
 import { filePartName } from './multipart.js';
 
 /** The prefix of an inline artifact link in a longtext field. */
@@ -116,7 +117,8 @@ class RestArtifacts implements ArtifactHandle {
 		private readonly baseUrl: string,
 		private readonly auth: TokenProvider | undefined,
 		private readonly fetchImpl: typeof fetch | undefined,
-		private readonly cache: CacheStore | undefined
+		private readonly cache: CacheStore | undefined,
+		private readonly lsn: LsnTracker
 	) {}
 
 	private request<T>(
@@ -129,7 +131,8 @@ class RestArtifacts implements ArtifactHandle {
 			form: options.form,
 			auth: this.auth,
 			fetchImpl: this.fetchImpl,
-			cache: this.cache
+			cache: this.cache,
+			lsn: this.lsn
 		});
 	}
 
@@ -193,7 +196,8 @@ export function createArtifactHandle(
 	baseUrl: string,
 	auth: TokenProvider | undefined,
 	fetchImpl: typeof fetch | undefined,
-	cache: CacheStore | undefined
+	cache: CacheStore | undefined,
+	lsn: LsnTracker
 ): ArtifactHandle {
-	return new RestArtifacts(baseUrl, auth, fetchImpl, cache);
+	return new RestArtifacts(baseUrl, auth, fetchImpl, cache, lsn);
 }

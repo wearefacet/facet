@@ -160,6 +160,10 @@ module Facet
     @@entries : Array(Entry) = [] of Entry
     @@pool_slots : Array(PoolSlot) = [] of PoolSlot
 
+    # Guards `ensure_read_fallback`: two fibers can observe a nil
+    # `ro_fallback` at the same time and both open a pool, leaking the first.
+    @@fallback_mutex = Mutex.new
+
     # Per-connection hooks, run in registration order on every pooled
     # connection of every pool — existing and future. crystal-db's
     # `DB::Database#setup_connection` holds a single proc, so registering
@@ -346,11 +350,22 @@ module Facet
         # that is already down at boot does not refuse `init` — the poll
         # fails instead and trips the breaker.
         watermark = if replica && replica.url != db.url
+                      replica_poll = open_pool(replica.url, 0, 1, nil)
+                      primary_poll = open_pool(db.url, 1, 1, nil)
+                      # The poll pools are not in `@@pool_slots`, so
+                      # `sync_connection_hooks` never reaches them. Install the
+                      # TCP user timeout directly: a replica that silently drops
+                      # traffic would otherwise hang `poll_once` for minutes and
+                      # the breaker would never trip. The replica poll pool is
+                      # lazy (`initial_pool_size: 0`), so no existing connection
+                      # misses the hook.
+                      replica_poll.setup_connection(&tcp_user_timeout_hook)
+                      primary_poll.setup_connection(&tcp_user_timeout_hook)
                       ReplicaWatermark.new(
-                        open_pool(replica.url, 0, 1, nil),
+                        replica_poll,
                         @@replica_poll_interval,
                         @@replica_stale_after,
-                        open_pool(db.url, 1, 1, nil),
+                        primary_poll,
                         @@replica_trip_poll_interval,
                         @@replica_trip_after,
                         @@replica_recover_after,
@@ -394,21 +409,29 @@ module Facet
       hooks = entry.fallback_hooks
       return nil unless url && hooks
 
-      slot = PoolSlot.new(
-        open_pool(url, 1, @@replica_fallback_max_pool, nil),
-        entry.name, "ro", hooks,
-      )
-      entries = @@entries
-      if index = entries.index { |e| e.name == entry.name }
-        entries[index] = Entry.new(
-          entry.name, entry.primary, entry.read_only, entry.resources, entry.watermark,
-          slot, entry.primary_url, entry.fallback_hooks,
+      @@fallback_mutex.synchronize do
+        # Another fiber may have installed the fallback while this one waited
+        # on the lock. Re-read the live entry and reuse it instead of opening
+        # a second pool that would overwrite (and leak) the first.
+        current = @@entries.find { |e| e.name == entry.name } || entry
+        return current.ro_fallback if current.ro_fallback
+
+        slot = PoolSlot.new(
+          open_pool(url, 1, @@replica_fallback_max_pool, nil),
+          entry.name, "ro", hooks,
         )
-        @@entries = entries
+        entries = @@entries
+        if index = entries.index { |e| e.name == entry.name }
+          entries[index] = Entry.new(
+            entry.name, entry.primary, entry.read_only, entry.resources, entry.watermark,
+            slot, entry.primary_url, entry.fallback_hooks,
+          )
+          @@entries = entries
+        end
+        @@pool_slots << slot
+        sync_connection_hooks
+        slot
       end
-      @@pool_slots << slot
-      sync_connection_hooks
-      slot
     end
 
     # Hooks shared by every pool: the UTC pin first, then the statement
@@ -738,27 +761,17 @@ module Facet
       # no fee and take no semaphore slot. All waiting happens here, before
       # a connection is checked out — no sleep or wait ever holds a
       # connection, a semaphore slot or an open transaction.
-      semaphore = slot.role == "rw" ? acquire_write_slot(fiber) : nil
+      #
+      # Keyed on the request mode, not the pool role: `select_slot` returns the
+      # primary (role "rw") for reads that hit `:timeout` or
+      # `:primary_required`, and such a read must not be charged write budget.
+      semaphore = mode.read_write? ? acquire_write_slot(fiber) : nil
 
       Metrics.inc("facet_db_checkout_total", {"database" => slot.database, "role" => slot.role})
       begin
         conn = slot.pool.checkout
       rescue ex
-        # A failing ro checkout (replica down, failover in progress) must not
-        # fail the request: no statement ran yet, so trip the breaker at once
-        # and retry this request on the primary. The next read picks the
-        # fallback pool until the breaker recovers.
-        unless slot.role == "ro" && (wm = entry.watermark)
-          semaphore.try(&.signal)
-          raise ex
-        end
-        wm.trip("checkout")
-        record_read_route(:rw, :ro_error)
-        primary = entry.primary
-        Metrics.inc("facet_db_checkout_total", {"database" => primary.database, "role" => primary.role})
-        semaphore = acquire_write_slot(fiber)
-        conn = primary.pool.checkout
-        slot = primary
+        conn, slot, semaphore = recover_checkout(fiber, mode, entry, slot, ex, semaphore)
       end
       conn.auto_release = false
       pin = Pin.new(conn, slot.database, slot.role)
@@ -806,6 +819,48 @@ module Facet
       end
     end
 
+    # Recovers from a failed checkout. A failed ro checkout (replica down,
+    # failover in progress) must not fail the request: no statement ran yet, so
+    # trip the breaker at once and retry this request on the primary — the next
+    # read picks the fallback pool until the breaker recovers. A
+    # `DB::PoolTimeout` is not a dead replica but a healthy pool at its
+    # concurrency limit, so it re-raises without tripping. Every other failure
+    # re-raises. Returns the retried connection, its slot, and the semaphore to
+    # release on exit.
+    private def self.recover_checkout(
+      fiber : Fiber,
+      mode : Mode,
+      entry : Entry,
+      slot : PoolSlot,
+      ex : Exception,
+      semaphore : CountingSemaphore?,
+    ) : {DB::Connection, PoolSlot, CountingSemaphore?}
+      unless slot.role == "ro" && (wm = entry.watermark)
+        semaphore.try(&.signal)
+        raise ex
+      end
+      if ex.is_a?(DB::PoolTimeout)
+        semaphore.try(&.signal)
+        raise ex
+      end
+      wm.trip("checkout")
+      record_read_route(:rw, :ro_error)
+      primary = entry.primary
+      Metrics.inc("facet_db_checkout_total", {"database" => primary.database, "role" => primary.role})
+      # The retry is still a read when `mode.read_only?`, so it takes no
+      # write-limiter slot either.
+      retry_semaphore = mode.read_write? ? acquire_write_slot(fiber) : nil
+      begin
+        conn = primary.pool.checkout
+      rescue e
+        # Both hosts unreachable: release the permit before propagating, or the
+        # `ensure` further down is never reached and it leaks.
+        retry_semaphore.try(&.signal)
+        raise e
+      end
+      {conn, primary, retry_semaphore}
+    end
+
     # Acquires the write limiter slot for a fresh read-write checkout and
     # returns the semaphore to release on exit (or `nil` when nothing was
     # taken). System class and the disabled limiter bypass everything.
@@ -816,6 +871,9 @@ module Facet
     # wait ever holds a connection.
     private def self.acquire_write_slot(fiber : Fiber) : CountingSemaphore?
       write_class = fiber.write_class
+      # The System class bypasses everything: it is never throttled and never
+      # counted against the concurrency cap.
+      return nil if write_class.system?
       bucket = Facet::WriteLimiter.bucket_for(write_class)
       semaphore = Facet::WriteLimiter.concurrency
       return nil if bucket.nil? && semaphore.nil?

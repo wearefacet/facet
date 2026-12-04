@@ -1,6 +1,6 @@
 # Write limiter
 
-Per-instance write limiter that stops a single Facet instance from saturating the shared PostgreSQL write capacity of a cell. Throttling happens when a read-write connection is checked out; the real cost is settled at commit.
+Per-instance write limiter that stops a single Facet instance from saturating the shared PostgreSQL write capacity of a cell. Throttling happens when a read-write request checks out a connection; the real cost is settled at commit.
 
 ## Source files
 
@@ -31,7 +31,7 @@ Bulk surfaces set the class on their entry fiber: `Jobs::Worker#spawn_process` (
 
 Two GCRA rate limiters, one per throttled class, plus one concurrency semaphore.
 
-- **Entry fee.** At a fresh read-write checkout, `reserve(1)` admits or reports the wait. The bucket's state is the theoretical arrival time (`@tat`) in monotonic seconds; the tolerance is `(burst - 1) * interval`, so exactly `burst` tokens fit at once.
+- **Entry fee.** At a fresh read-write checkout — a read-write request; a read routed to the primary (a `timeout` or `primary_required` read) takes no fee — `reserve(1)` admits or reports the wait. The bucket's state is the theoretical arrival time (`@tat`) in monotonic seconds; the tolerance is `(burst - 1) * interval`, so exactly `burst` tokens fit at once.
 - **Settle.** At the outermost `COMMIT`, `mutation_count - 1` extra tokens are charged without blocking — the bucket may go into debt, which delays the *next* checkout. A rollback charges nothing extra.
 - **Concurrency cap.** A semaphore bounds read-write transactions in flight. It applies to `interactive` + `bulk`, not `system`.
 

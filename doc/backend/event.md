@@ -54,6 +54,8 @@ One pass recomputes the group set the running system would create today and dest
 
 A subsystem whose manager is not installed (CLI context, tests) is "unknown" — the pass keeps that subsystem's groups instead of guessing. The pass is idempotent and logs one structured line per destroyed group.
 
+The registry names the candidates; Redis has the final say. A group is destroyed only when every consumer has been idle at least `event.group_reconcile_idle_s` (default 3600, the hourly cadence). A live subscriber reads in a constant loop, so its consumer's `idle` stays low; a real orphan's keeps growing. A stale registry on one instance therefore cannot kill a group another instance is still reading. A group with no consumers yet is kept (when in doubt, keep) — it pins nothing the trim does not already ignore. The cost is one extra cron pass before a real orphan is reclaimed.
+
 Destruction converges by the delivery contract: the subscriber whose channel set still lists a destroyed group answers `NOGROUP` (a logged, swallowed empty read — see Missing groups are loud, below), and its channel provider drops the channel on the next poll. A group recreated later starts at the manager's `group_start_id` — replication replays the retained stream and its handler is convergent; hooks and webhooks start at `$`. The reconcilers (`Cron::SidecarReconcile`, `Cron::WebhookReconcile`) repair what a skipped entry would have done.
 
 ### Consumer-lag check
@@ -172,6 +174,7 @@ config = Facet::Event::Config.new(
   lag_check_cron: "*/10 * * * *",    # Cadence of Cron::EventLagCheck
   trim_cron: "* * * * *",            # Cadence of Cron::EventTrim
   group_reconcile_cron: "0 * * * *", # Cadence of Cron::EventGroupReconcile
+  group_reconcile_idle_s: 3600,       # Consumer-idle floor before a stale group is destroyed
   lag_warn_entries: 100_000,          # Warn threshold for one group's lag
   stream: Facet::Event::Config::StreamConfig.new(
     max_block_time: 2.0,              # Max seconds to block on XREADGROUP

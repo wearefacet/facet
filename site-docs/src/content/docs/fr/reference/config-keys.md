@@ -81,6 +81,8 @@ Les chargeurs lisent les clés ci-dessous :
 | dev.domain_watch | `poll_ms` | integer | 500 | Poll interval, in milliseconds; minimum 100. |
 | domains | `excluded` | string list | [] | Serve every domain except these when set. Mutually exclusive with included. |
 | domains | `included` | string list | [] | Serve only these domains when set. |
+| event | `group_reconcile_cron` | string | "0 * * * *" | Schedule of the stale consumer-group reclaim. |
+| event | `group_reconcile_idle_s` | integer | 3600 | Consumer-idle floor before a stale consumer group is destroyed, in seconds. |
 | event | `lag_check_cron` | string | "*/10 * * * *" | Schedule of the consumer-lag check. |
 | event | `lag_warn_entries` | integer | 100000 | Consumer-group lag that logs a trim-loss warning. |
 | event | `maxlen` | integer | 1000000 | Approximate stream length cap; older entries are trimmed. |
@@ -145,6 +147,12 @@ Les chargeurs lisent les clés ci-dessous :
 | mutations | `compaction_cron` | string | "45 3 * * *" | Schedule of the mutation compaction pass. |
 | mutations | `retention_days` | integer | 180 | Days of mutation history before compaction folds them into a snapshot; 0 keeps history forever. |
 | mutations | `retention_overrides` | map | {} | Per-doctype retention window in days, keyed by domain.Doctype. |
+| notifications.email | `digest_cron` | string | "0 * * * *" | Schedule of the notification email digest. |
+| notifications.email | `digest_max_items` | integer | 20 | Maximum notifications per digest email. |
+| notifications.email | `digest_min_age_s` | integer | 120 | Minimum age of a notification before it joins a digest, in seconds. |
+| notifications.email | `enabled` | boolean | true | Send notification emails. |
+| notifications.email | `instant_delay_s` | integer | 60 | Delay before an instant notification email, in seconds. |
+| notifications.email | `max_age_hours` | integer | 24 | Notifications older than this are dropped from the digest, in hours. |
 | secrets | `bcrypt_cost` | integer | 12 | Cost parameter for hash-mode payloads. |
 | secrets | `master_key` | string | required | Base64 AES-256 key for the secret store; production supplies it via !env SECRETS_MASTER_KEY. |
 | secrets | `prune_after_days` | integer | 30 | Days sealed rows are kept before the prune task deletes them. |

@@ -12,10 +12,13 @@
  *
  * Positions compare numerically, never as strings (`9/0` is less than
  * `10/0`), so they are kept as `bigint`.
+ *
+ * The position lives on an `LsnTracker`, one per client — never module-global.
+ * Two clients in one process (a server-side SDK serving several users) then
+ * keep separate watermarks, so one user's writes never make another user's
+ * reads wait on the replica. A custom pipeline creates its own tracker and
+ * passes it in `RequestOptions.lsn`.
  */
-
-/** The highest WAL position seen this session; `0n` means none yet. */
-let maxSeenLsn = 0n;
 
 /** Parses an `X/Y` hex position to a `bigint`, or `null` when malformed. */
 export function parseLsn(lsn: string): bigint | null {
@@ -47,23 +50,33 @@ export function formatLsn(value: bigint): string {
 	return `${hi}/${lo}`;
 }
 
-/** Records a position seen on a write response or an event. */
-export function observeLsn(lsn: string | null | undefined): void {
-	if (!lsn) {
-		return;
-	}
-	const value = parseLsn(lsn);
-	if (value !== null && value > maxSeenLsn) {
-		maxSeenLsn = value;
-	}
-}
+/**
+ * The highest WAL position one client has seen, echoed as `X-Facet-Min-LSN`.
+ * One tracker per client keeps the watermark from leaking across users when
+ * the SDK runs server-side.
+ */
+export class LsnTracker {
+	/** The highest position seen; `0n` means none yet. */
+	private maxSeenLsn = 0n;
 
-/** The current `X-Facet-Min-LSN` value, or `null` when nothing was seen. */
-export function currentMinLsn(): string | null {
-	return maxSeenLsn > 0n ? formatLsn(maxSeenLsn) : null;
-}
+	/** Records a position seen on a write response or an event. */
+	observe(lsn: string | null | undefined): void {
+		if (!lsn) {
+			return;
+		}
+		const value = parseLsn(lsn);
+		if (value !== null && value > this.maxSeenLsn) {
+			this.maxSeenLsn = value;
+		}
+	}
 
-/** Clears the session position. Tests use this. */
-export function resetLsn(): void {
-	maxSeenLsn = 0n;
+	/** The current `X-Facet-Min-LSN` value, or `null` when nothing was seen. */
+	currentMinLsn(): string | null {
+		return this.maxSeenLsn > 0n ? formatLsn(this.maxSeenLsn) : null;
+	}
+
+	/** Clears the tracked position. */
+	reset(): void {
+		this.maxSeenLsn = 0n;
+	}
 }

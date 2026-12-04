@@ -114,10 +114,12 @@ replica and back:
   keep it from flapping.
 - **Cadence.** The watermark polls every `replica_poll_interval_ms` while
   healthy and every `replica_trip_poll_interval_ms` while tripped.
-- **A request trips it too.** When a checkout from the replica pool fails,
-  the request trips the breaker at once (no statement ran yet) and retries
-  that read on the primary — reason `ro_error`. The next read picks the
-  fallback until the breaker recovers.
+- **A request trips it too.** When a checkout from the replica pool fails
+  with a connection-level error (the host is gone), the request trips the
+  breaker at once (no statement ran yet) and retries that read on the
+  primary — reason `ro_error`. A `DB::PoolTimeout` is not a dead replica but
+  a healthy pool at its concurrency limit, so it re-raises without tripping.
+  The next read picks the fallback until the breaker recovers.
 
 The polls measure lag in WAL bytes (the `facet_db_replica_lag_bytes`
 gauge). The `_ms` lag keys set the ceiling in equivalent replay time,
@@ -151,9 +153,10 @@ replication handler and the hooks handler call
 
 ## SDK
 
-`@facetapp/sdk` keeps the highest LSN seen this session (`observeLsn`), from
+`@facetapp/sdk` keeps the highest LSN seen by each client (`LsnTracker`), from
 `X-Facet-LSN` headers and WebSocket frame `headers.lsn`, and sends
-`X-Facet-Min-LSN` on every request. See
+`X-Facet-Min-LSN` on every request. The tracker is per client, so a
+server-side SDK serving several users never shares one watermark. See
 [`../packages/sdk.md`](../packages/sdk.md).
 
 ## Webhook receivers

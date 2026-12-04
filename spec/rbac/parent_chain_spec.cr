@@ -27,7 +27,7 @@ private def chain_domain(db) : String
     "doctype": "Order", "domain": "#{domain}", "schema_version": 1,
     "aggregate_root": true, "search": "{{ title }}",
     "fields": {"title": {"type": "string"}, "owner": {"type": "string"}},
-    "scopes": {"mine": {"where": {"owner": "$self"}}},
+    "scopes": {"mine": {"where": {"owner": "$self"}}, "other": {"where": {"owner": "acc_2"}}},
     "children": {"lines": {"doctype": "Line", "collection": true}}
   })
   Facet::Document::Create.call(db, "core", "DocType", order, Facet::RBAC::AuthContext.system)
@@ -91,6 +91,34 @@ module Facet::RBAC
         ]))
         listed = Facet::Document::List.call(db, domain, "Line", auth_context: ctx).as(Facet::Document::List::Result)
         listed.items.map(&.id).sort!.should eq(["l_a"])
+      end
+    end
+
+    it "ORs the parent's scoped read lines — either line admits the child" do
+      with_db do |db|
+        domain = chain_domain(db)
+        # Two scoped read lines on the parent — `$mine` (owner acc_1) and
+        # `$other` (owner acc_2) — must OR, not AND. o_a satisfies `$mine` and
+        # o_b satisfies `$other`, so both children are reachable. AND-ing the
+        # lines would deny both.
+        both = AuthContext.authenticated("acc_1", rbac_role([
+          rbac_perm("read", "#{domain}.Order", ["$mine"]),
+          rbac_perm("read", "#{domain}.Order", ["$other"]),
+          rbac_perm("read", "#{domain}.Line"),
+        ]))
+        expect_rbac_authorized(db, domain, "Line", "l_a", both)
+        expect_rbac_authorized(db, domain, "Line", "l_b", both)
+        listed = Facet::Document::List.call(db, domain, "Line", auth_context: both).as(Facet::Document::List::Result)
+        listed.items.map(&.id).sort!.should eq(["l_a", "l_b"])
+
+        # A single scoped line still narrows: only the matching parent's child
+        # is reachable.
+        one = AuthContext.authenticated("acc_1", rbac_role([
+          rbac_perm("read", "#{domain}.Order", ["$mine"]),
+          rbac_perm("read", "#{domain}.Line"),
+        ]))
+        expect_rbac_authorized(db, domain, "Line", "l_a", one)
+        expect_rbac_denied(db, domain, "Line", "l_b", one)
       end
     end
 
