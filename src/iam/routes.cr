@@ -9,6 +9,8 @@ require "../config"
 require "../mutation/client"
 require "../event"
 require "../http/helpers"
+require "../http/caching"
+require "../app/discovery_cache"
 require "../fiber_state"
 require "../assistant/access"
 require "../assistant/app/gate"
@@ -188,6 +190,9 @@ module Facet
         end
         get "/Api/iam/apps" do |env|
           handle_apps(env)
+        end
+        get "/Api/iam/apps/:slug/discovery" do |env|
+          handle_app_discovery(env)
         end
         get "/Api/iam/oidc/providers" do |env|
           handle_oidc_providers(env)
@@ -386,6 +391,168 @@ module Facet
         end
 
         Facet::HTTP::Helpers.write_json(env, 200, payload)
+      end
+
+      # ── GET /Api/iam/apps/:slug/discovery ───────────────────────────────
+      #
+      # The app's data cross-section: the effective manifest (grant ∩ role),
+      # the declared grants with their per-role activity, and the doctype
+      # definitions the effective scope reaches, field-masked to the role's
+      # visible tags. An agent calls it at build time with a user
+      # credential; the app calls it at run time with its own credential —
+      # for the same role the two answers are byte-identical.
+      #
+      # The gate is the launcher predicate (plan D1): a caller that can open
+      # the app can discover it — no `read` right on `app.App` is needed.
+      # An unknown slug, a non-active app, and an app the role cannot open
+      # all answer the same `404` (D4, non-disclosing). An app-scoped
+      # caller (an app token, an app-owned API key) may only ask for its
+      # own app — another slug answers `404` (D5) — and `?role=` answers
+      # `422` because the credential pins the role (D5). `?role=` for
+      # everyone else must name an assigned role, else `422` (D3).
+      #
+      # The payload is a pure function of `(app, role)`, so the bytes come
+      # from `App::DiscoveryCache` (invalidated by the app, role, and
+      # doctype fanouts, bounded by `cache.staleness_ttl_s`). The gate runs
+      # **before** the ETag comparison — a role that lost access gets `404`,
+      # never `304`. A hit answers `200` with a strong ETag computed from
+      # the body, `Cache-Control: private, no-cache` (the answer depends on
+      # the credential), and `Vary: Authorization, Cookie`; a matching
+      # `If-None-Match` answers `304` with no body.
+      private def self.handle_app_discovery(env) : Nil
+        caller = require_caller(env) || return
+        slug = Facet::HTTP::Helpers.require_path_param(env, "slug") || return
+        requested_role = env.params.query["role"]?
+        context = caller[:context]
+
+        targets = if app_id_ctx = context.app_id
+                    app_scoped_targets(env, app_id_ctx, principal_role_ref(context), slug, requested_role)
+                  else
+                    user_targets(env, caller, slug, requested_role)
+                  end
+        return if targets.nil?
+        app_id, role_ref = targets
+
+        # The gate and the build are one cache step: a refused caller (the
+        # role cannot open the app, the app is not active, the scope is
+        # empty) answers 404 from a cached non-usable entry, and the
+        # gate-before-ETag rule holds — the comparison below only runs once
+        # a usable entry came back.
+        entry = Database.with_db(:read_only) do |db|
+          Facet::App::DiscoveryCache.fetch(db, app_id, role_ref) do
+            Facet::App::DiscoveryCache.build_entry(db, app_id, role_ref)
+          end
+        end
+        return discovery_not_found(env) unless entry.usable
+
+        write_discovery_response(env, entry)
+      end
+
+      # The qualified role reference of a real principal — the same form
+      # `find_role_content` and the cache key speak. Only called for
+      # principals that carry an app id, which are always Real.
+      private def self.principal_role_ref(context : Facet::RBAC::AuthContext) : String
+        principal = context.principal.as(Facet::RBAC::Principal::Real)
+        "iam.Roles.#{principal.active_role.role_id}"
+      end
+
+      # Resolves the discovery targets for an app-scoped caller (D5): the
+      # role is pinned by the credential, `?role=` is refused, and the slug
+      # must name the credential's own app. Writes the error response and
+      # returns nil on refusal.
+      private def self.app_scoped_targets(
+        env,
+        app_id : String,
+        role_ref : String,
+        slug : String,
+        requested_role : String?,
+      ) : {String, String}?
+        unless requested_role.nil?
+          Facet::HTTP::Helpers.error_response(env, 422, "Role not assignable to an app credential")
+          return nil
+        end
+
+        row = Database.with_db(:read_only) do |db|
+          db.query_one?(<<-SQL, app_id, as: JSON::Any)
+            SELECT content FROM projections
+            WHERE id = $1 AND domain = 'app' AND doc_type = 'App' AND deleted_at IS NULL
+          SQL
+        end
+        if row.nil? || row.as_h["slug"]?.try(&.as_s?) != slug
+          discovery_not_found(env)
+          return nil
+        end
+        {app_id, role_ref}
+      end
+
+      # Resolves the discovery targets for a user caller (D3): the active
+      # role, or `?role=` out of the account's assigned roles — the
+      # assignment check is per account, so it runs on every request,
+      # outside the cache. Then loads the app by slug with the launcher's
+      # active-only rule. Writes the error response and returns nil on
+      # refusal.
+      private def self.user_targets(
+        env,
+        caller : NamedTuple(account_id: String, role_name: String, channel: String, token_role: String?, context: Facet::RBAC::AuthContext),
+        slug : String,
+        requested_role : String?,
+      ) : {String, String}?
+        role_ref = Database.with_db(:read_only) do |db|
+          account = Facet::IAM::Helpers.find_account_by_id(db, caller[:account_id])
+          next nil if account.nil?
+
+          if requested_role
+            next nil unless account[:roles].includes?(requested_role)
+            # An assigned role must also resolve to a live projection — a
+            # role deleted after assignment answers the same 422, the shape
+            # `Refresh` enforces at role switch. The check stays outside the
+            # cache: it reads the account's own row, one projection read.
+            next nil if Facet::IAM::Helpers.find_role_content(db, requested_role).nil?
+            requested_role
+          else
+            active_role = caller[:token_role] ||
+                          resolve_active_role_ref(db, account[:roles], caller[:role_name])
+            next nil if active_role.nil?
+            active_role
+          end
+        end
+        if role_ref.nil?
+          Facet::HTTP::Helpers.error_response(env, 422, "Role not assigned")
+          return nil
+        end
+
+        app_row = Database.with_db(:read_only) do |db|
+          Facet::IAM::AppLauncher.find_active_by_slug(db, slug)
+        end
+        if app_row.nil?
+          discovery_not_found(env)
+          return nil
+        end
+        {app_row[0], role_ref}
+      end
+
+      # Writes the discovery answer with its revalidation headers. A
+      # matching `If-None-Match` answers 304 with no body; the gate already
+      # ran, so the ETag comparison can never resurrect a refused caller.
+      private def self.write_discovery_response(env, entry : Facet::App::DiscoveryCache::Entry) : Nil
+        tag = entry.etag
+        env.response.headers["ETag"] = "\"#{tag}\""
+        env.response.headers["Cache-Control"] = "private, no-cache"
+        env.response.headers["Vary"] = "Authorization, Cookie"
+        if Facet::HTTP::Caching.not_modified?(env, tag)
+          env.response.status_code = 304
+          return
+        end
+        Facet::HTTP::Helpers.write_json(env, 200, entry.body)
+      end
+
+      # The non-disclosing 404 every discovery refusal shares: unknown slug,
+      # non-active app, an app the role cannot open, an empty effective
+      # scope, an app-scoped caller asking for another app. The body names
+      # nothing (plan D4) and carries `Cache-Control: no-store` like every
+      # error, so a proxy never holds the refusal.
+      private def self.discovery_not_found(env) : Nil
+        Facet::HTTP::Helpers.error_response(env, 404, "Not found")
       end
 
       # ── GET /Api/iam/oidc/providers ────────────────────────────

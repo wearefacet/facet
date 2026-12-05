@@ -93,7 +93,7 @@ Grants are stored verbatim. The `write` alias is **not** pre-expanded in storage
 
 Grant coverage follows the route shape. Nested child routes (`/Api/:domain/:doctype/:id/...`) check the grant ceiling against the full composition path (`domain.Parent.Child...`), prefix-matched — a grant target on the parent covers the child level. Flat routes (`/Api/:domain/:doctype`) check the bare doctype path. Sidecar routes keep the host-scoped rule: a host grant implies the sidecar operation. A grant on the bare child doctype serves flat routes only. The grant ceiling is necessary but not sufficient on a nested child route: the role must also carry a permission line at every level of the composition path — parent and child (see [`rbac.md`](rbac.md) → Enforcement rules). Member-of children have no flat create route, so a nested create needs the parent-covered grant **and** the per-level role lines; a full-path role line alone is refused.
 
-An app token cannot read `core.DocType` unless the app holds a `core.DocType` grant. Apps that render enum labels or colours from the definition must hardcode them — or the administrator grants `core.DocType` read.
+An app token cannot read `core.DocType` unless the app holds a `core.DocType` grant. Apps that render enum labels or colours from the definition must hardcode them — or call the discovery endpoint, which carries the definitions the app may see (see [Discovery](#discovery)).
 
 ---
 
@@ -352,6 +352,85 @@ The launcher returns only the public, non-secret fields a dashboard card needs: 
 The HTTP route is `GET /Api/iam/apps` (AuthHandler-protected, session-gated). See [`iam.md`](iam.md) → HTTP Routes.
 
 **Source file:** `src/iam/app_launcher.cr`
+
+---
+
+## Discovery
+
+`GET /Api/iam/apps/:slug/discovery` (AuthHandler-protected) answers one app's whole data cross-section in one payload: the effective permission manifest (grant ∩ role), the app's declared grants with their per-role activity, and every doctype definition the effective scope reaches. An agent reads it once to learn what the app serves; the app itself calls it at run time with its own slug.
+
+**Source files:** `src/app/discovery.cr` (builder), `src/app/discovery_cache.cr` (cache), `src/iam/routes.cr` (route), `src/doctype/schema_json.cr` (shared schema serializer).
+
+### Gate and status rule
+
+The caller resolves in two ways:
+
+- **User credential** (session or user API key): the role is `?role=` when present — it must be one the account holds and must resolve to a live projection, else `422 {"error": "Role not assigned"}` — otherwise the credential's active role. The app loads by slug with the launcher's active-only rule (`find_active_by_slug`): unknown slug, `draft`, or `disabled` answers `404`.
+- **App-scoped credential** (app token or app-owned API key): `?role=` is refused with `422`; the slug must name the credential's own app, else `404`; the role is the credential's pinned one.
+
+After the role resolves, the standard engine gates: `GrantResolver.role_usable?` false → `404`, an empty resolved effective scope → `404` (the same fail-closed rule `AuthHandler` applies at token time). Every refusal is the one non-disclosing `404` — the body names nothing.
+
+| Status | When |
+|---|---|
+| `401` | Missing or invalid credential (AuthHandler) |
+| `404` | Unknown slug, app not `active`, the role cannot open the app, empty effective scope, or an app-scoped caller asking for another app |
+| `422` | `?role=` on an app-scoped caller; `?role=` not assigned to the account or not resolvable |
+
+### Payload
+
+```json
+{
+  "app":  { "id": "…", "slug": "crm-mobile", "display_name": "CRM Mobile", "description": "…" },
+  "role": "iam.Roles.sales",
+  "permissions": { "crm.Contact": ["read", "update"] },
+  "scopes":     { "crm.Contact": { "read": [], "update": ["mine"] } },
+  "grants": [
+    { "target": "crm.Contact", "actions": [
+      { "name": "read",   "required": true,  "active": true },
+      { "name": "update", "required": false, "active": false }
+    ] }
+  ],
+  "doctypes": {
+    "crm.Contact": {
+      "description": "…",
+      "fields":   { "…": "MCP get_schema shape, invisible fields removed" },
+      "actions":  { "…": "granted named actions only" },
+      "children": {}, "member_of": null, "sidecars": {}, "scopes": {}
+    }
+  }
+}
+```
+
+- `permissions` / `scopes` — `IAM::Helpers.build_effective_manifest` output, byte-identical to `/Api/iam/me` for an app token of the same app and role.
+- `grants` — the app's declared grant targets and actions. `required` comes from the app content; `active` is true when the effective scope permits the action at the target point. This tells the agent which optional features are off for this role.
+- `doctypes` — keyed by the qualified `domain.Doctype` id; field and action shapes are the MCP `get_schema` shapes, cut to the role's `visible_tags` and the granted named actions. A domain-wildcard grant expands to every live definition of the domain; a nested child grant resolves to the child's own definition. Scope aliases stay aliases (`["mine"]`), never resolved to rows.
+
+The payload never carries `client_id`, `redirect_uris`, `allowed_origins`, or any secret. Cross-section, not installation: a doctype the effective scope does not reach does not appear.
+
+### Build-time and run-time equivalence
+
+The payload is a pure function of `(app content, role content, definitions)` — every input, including the field mask and the action filter, depends only on those three. For the same role, an agent's build-time answer (user credential) and the app's run-time answer (app credential) are byte-identical. Scope aliases stay aliases, so the answer never depends on the caller's rows.
+
+### Caching
+
+`App::DiscoveryCache` holds a process-wide map `(app_id, role_id) → Entry{body, etag, usable, generation, built_at}`. `body` is the serialized JSON — serialize once, serve the bytes. A refused caller (`usable == false`) is cached too, so a repeated `404` does not rebuild. The bound is apps × roles entries, so no LRU is needed.
+
+Invalidation follows the invalidate-only contract (`Util::CacheFreshness`):
+
+| Source | Effect |
+|---|---|
+| `Event::Subscriber::AppCache` (`fanout:app.App:*`) | Evicts that app's entries |
+| `Event::Subscriber::RoleCache` (`fanout:iam.Roles:*`) | Evicts that role's entries |
+| `Event::Subscriber::DoctypeCache` (`fanout:core.DocType:*`, `fanout:core.Domain:*`) | Bumps a global generation — a definition change or a domain publish can change any entry, and a domain-wildcard grant gains new doctypes |
+
+Reads past `cache.staleness_ttl_s` rebuild even without a fanout, which bounds the worst case when a Pub/Sub message is missed.
+
+HTTP revalidation: the `ETag` is a strong SHA-256 of the body, computed once at build time and stored in the entry. `Cache-Control: private, no-cache` (the answer depends on the credential) plus `Vary: Authorization, Cookie`; a matching `If-None-Match` answers `304` with no body. **Gate before ETag:** the full gate above runs before the comparison, so a caller whose role lost access gets `404`, never `304`.
+
+### Clients
+
+- SDK: `facet.discovery(slug, { role? })` — see [`doc/packages/sdk.md`](../packages/sdk.md).
+- CLI: `facet-cli discover [--app <slug>] [--role <id>] [--out <file>]` — see [`doc/packages/cli.md`](../packages/cli.md). `--out` writes the payload with the ETag at the top level; on `304` the file stays unchanged.
 
 ---
 

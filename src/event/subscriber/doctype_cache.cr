@@ -3,6 +3,7 @@
 
 require "log"
 require "../../doctype/definition_store"
+require "../../app/discovery_cache"
 require "../../replication"
 require "../../grants"
 require "../../hooks"
@@ -24,9 +25,13 @@ module Facet
       # Uses a single long-lived `PSUBSCRIBE` connection on five patterns:
       #
       # - `fanout:core.DocType:*` — evicts the cached doctype definition
-      #   and marks the replication registry stale.
+      #   and marks the replication registry stale, and bumps the app
+      #   discovery cache's global generation (a definition change can
+      #   change any discovery payload).
       # - `fanout:core.Domain:*` — marks the replication and hooks
-      #   registries stale (both re-read `core.Domain` state at rebuild).
+      #   registries stale (both re-read `core.Domain` state at rebuild),
+      #   and bumps the discovery cache's generation (a domain publish can
+      #   add doctypes under a domain-wide grant).
       # - `fanout:core.DomainGrant:*` — marks the grants registry stale
       #   (grants live on `core.DomainGrant` projections) plus the
       #   replication and hooks registries: a grant change must cut or
@@ -140,10 +145,13 @@ module Facet
           # The replication registry re-asserts grant coverage at build
           # time (fail-closed) and the hooks registry gates foreign-source
           # fires — a domain write (draft flag, hooks array) can change
-          # both verdicts.
+          # both verdicts. A domain publish can also change any discovery
+          # payload (a domain-wide grant gains new doctypes), so the
+          # discovery cache reads its global generation.
           Facet::Grants::Registry.mark_stale
           Facet::Replication::Manager.instance.try(&.mark_registry_stale)
           Facet::Hooks::Manager.instance.try(&.mark_registry_stale)
+          Facet::App::DiscoveryCache.bump_generation
           Log.debug { "Invalidated grants + replication + hooks registries: #{domain_id}" }
         end
 
@@ -154,6 +162,10 @@ module Facet
 
           Doctype::DefinitionStore.invalidate(doctype_id)
           Facet::Replication::Manager.instance.try(&.mark_registry_stale)
+          # A definition change can change any discovery payload (a new
+          # field, a renamed action), so the discovery cache reads its
+          # global generation.
+          Facet::App::DiscoveryCache.bump_generation
           Log.debug { "Invalidated doctype cache + replication registry: #{doctype_id}" }
         end
 

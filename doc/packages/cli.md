@@ -10,7 +10,7 @@ All paths are relative to `packages/cli/`:
 
 | File | Role |
 | ---- | ---- |
-| `src/index.ts` | Commander program: the ten commands, one error boundary per action |
+| `src/index.ts` | Commander program: the commands, one error boundary per action |
 | `src/commands/context.ts` | Config + target resolution into a `CommandContext`; readline prompts |
 | `src/commands/init.ts` | `facet.config.json` writer; flag, piped-stdin, and interactive answers; app lookup + create offer |
 | `src/commands/setup-dev.ts` | `dev:install` (alias `setup-dev`): create or repair the GHCR dev stack, seed the dev admin once, fetch an API key |
@@ -22,6 +22,7 @@ All paths are relative to `packages/cli/`:
 | `src/commands/login.ts` | Command wrapper around the OAuth flow in `src/login.ts` |
 | `src/commands/logout.ts` | Stored-session removal |
 | `src/commands/whoami.ts` | Session profile + active revision readout |
+| `src/commands/discover.ts` | `discover`: fetch the app's data cross-section (stdout JSON or an ETag-revalidated `--out` file) |
 | `src/commands/deploy.ts` | Build-folder walk, multipart upload, revision printout |
 | `src/commands/releases.ts` | Deployment list with the active marker |
 | `src/commands/rollback.ts` | `active_deployment` PATCH by revision |
@@ -48,6 +49,7 @@ commands ──> api.ts ──> auth.ts      (token resolution + refresh)
 - `config.ts` and `deploy.ts` are pure logic with no network access; they carry the strictest tests.
 - `auth.ts` owns the session file. Every command resolves its bearer token through `currentToken`: `FACET_TOKEN` first, then the stored session, refreshed only near expiry (the server enforces a refresh floor — eager refresh is a `slow_down` rejection).
 - `api.ts` wraps one `fetch` per request, maps error bodies into `ApiError` (`error` name + joined `details[].message`), and retries once through `refreshSession` on a 401. A 401 after a failed refresh raises `AuthError` with the re-login hint.
+- `discovery` in `api.ts` keeps its own exchange (it still resolves the token through `currentToken` and refreshes once on a 401) because `requestJson` maps every non-2xx to an `ApiError` — and a `304` is a valid discovery answer, not a failure. It returns `null` on a `304`; `discover --out` then leaves the stored file untouched and prints `unchanged`.
 - `login.ts` resolves the CLI's own registration through `GET /OAuth/client-info?slug=facet-cli` (public route on the backend), then runs authorization code + PKCE S256 against a one-shot loopback server on an ephemeral `127.0.0.1` port. Sessions are keyed by instance URL.
 
 ## Dev environment (`dev:install`)
@@ -121,6 +123,7 @@ Stored keys live in `.facet.local.json` at the project root, next to `facet.conf
 | App read / create / rollback | `GET/POST /Api/app/App`, `PATCH /Api/app/App/:id` |
 | Deployment list | `GET /Api/app/Deployment?filters[app_id__eq]=…&sort=-revision` |
 | Deploy | `POST /Api/app/:id/deploy` (multipart; `$content` part + `files[<i>].file` parts; `activate` read from `$content`) |
+| Discovery | `GET /Api/iam/apps/:slug/discovery` (`?role=`); `If-None-Match` → `304` means the stored file stays as it is |
 
 The deploy route answers `{id, revision, activated, files}` — not a document envelope. Reference filters carry the qualified form (`app.App.<id>`), and `active_deployment` is set to a qualified `app.Deployment.<id>` token.
 

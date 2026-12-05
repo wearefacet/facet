@@ -4,7 +4,7 @@ description: Point a coding agent at the docs site, the .md twins, and the llms.
 type: how-to
 audience: [developer]
 features: [AI-06]
-verified_at: eee55a2
+verified_at: e300e96
 sidebar:
   order: 0
 ---
@@ -67,7 +67,22 @@ when the task spans many sections.
 For a single task, fetch the twin of the page that teaches it, and put the
 text into the agent's context. The Example below carries the commands.
 
-### 4. Ask for the change
+### 4. Give the agent the app's schema
+
+Before you ask for app code, let the agent read what the app serves. The
+`discover` command fetches one app's whole data cross-section: the
+permissions the credential holds, the app's declared grants, and the schema
+of every doctype the credential can reach:
+
+```sh
+pnpx @facetapp/cli discover --out facet.schema.json
+```
+
+The file carries the real field names, types, and actions — no invented
+endpoints or parameters. Run it again before every build step; the answer
+comes back `unchanged` unless the schema moved.
+
+### 5. Ask for the change
 
 Ask the agent to copy the complete code blocks the pages carry, instead of
 inventing calls. When a call fails, send the agent back to the page twin.
@@ -141,7 +156,8 @@ const page = await loadFacetPage('/build/apps/data/rest-api.md');
 **The agent invents an endpoint.**
 
 The page is not in its context. Fetch the twin into its context, then
-repeat the request.
+repeat the request. Run `facet-cli discover` too — it names the doctypes,
+fields, and actions the app's credential can actually reach.
 
 **The agent writes elided code.**
 

@@ -12,12 +12,12 @@ The document is a **declarative slice**: paths, methods, summaries, and status c
 | --- | --- |
 | Documents | `GET|POST /Api/{domain}/{doctype}` (+ QUERY twin), `GET|PATCH|DELETE /Api/{domain}/{doctype}/{id}` |
 | Audit | history (`GET` + QUERY twin, parent and child), rollback (parent, child, global), restore, global list (`GET` + QUERY twin) |
-| IAM | `GET /Api/iam/me`, `GET /Api/iam/accounts/credential-states`, `POST /Api/iam/accounts/{id}/temporary-password`, `POST /Api/iam/accounts/{id}/invite` |
+| IAM | `GET /Api/iam/me`, `GET /Api/iam/apps`, `GET /Api/iam/apps/{slug}/discovery`, `GET /Api/iam/accounts/credential-states`, `POST /Api/iam/accounts/{id}/temporary-password`, `POST /Api/iam/accounts/{id}/invite` |
 | Secrets | `POST /Api/secrets/stage` |
 | Import/Export | `POST /Api/{domain}/{doctype}/export`, `POST /Api/{domain}/{doctype}/export_view`, `POST /Api/{domain}/{doctype}/import`, `GET /Api/{domain}/{doctype}/import_export/{job_id}`, `GET /Api/{domain}/{doctype}/import_export/{job_id}/download` |
 | Platform | `GET|QUERY /Api/Indexes`, `GET|QUERY /Api/Artifacts`, `DELETE /Api/Artifacts/{id}`, `GET /Api/Artifacts/{id}/grants`, `GET /Api/Artifacts/{id}/references`, `GET /Api/SystemSettings`, `POST /Api/SystemSettings/mail/test` |
 
-Roles are `iam.Roles` documents — they ride the document CRUD routes; there are no dedicated role-management paths, and the spec says so in `info.description`. Nested-children routes (the REST catch-all), actions, search, settings, notifications, webhooks, apps, and the portable-domain import/export are **out of scope**. Three surfaces stay out by decision, stated in the module header and in `info.description`:
+Roles are `iam.Roles` documents — they ride the document CRUD routes; there are no dedicated role-management paths, and the spec says so in `info.description`. Nested-children routes (the REST catch-all), actions, search, settings, notifications, webhooks, app sessions and API keys, and the portable-domain import/export are **out of scope**. Three surfaces stay out by decision, stated in the module header and in `info.description`:
 
 - **MCP** (`/Api/_mcp/...`) is not an API surface — it is the agent data plane (see [`mcp.md`](mcp.md)).
 - **OAuth** (`/OAuth/...`) is outside the declarative slice.
@@ -53,7 +53,7 @@ Kemal's route table is enumerable — `Kemal::RouteHandler::INSTANCE.routes` is 
 | --- | --- |
 | declared but not registered | The spec documents a route the server no longer serves |
 | registered but not declared | A new method landed on a documented path |
-| registered but not declared (in scope) | A new route landed inside the v1 scope (audit `/Api/Audit*`, `/Api/iam/accounts*`, `/Api/iam/me`, `/Api/secrets*`, `/Api/Artifacts*`, `/Api/Indexes`, `/Api/SystemSettings`, the document path templates, and the import/export templates) and must be added to `DECLARATIONS` or scoped out explicitly |
+| registered but not declared (in scope) | A new route landed inside the v1 scope (audit `/Api/Audit*`, `/Api/iam/accounts*`, `/Api/iam/apps*`, `/Api/iam/me`, `/Api/secrets*`, `/Api/Artifacts*`, `/Api/Indexes`, `/Api/SystemSettings`, the document path templates, and the import/export templates) and must be added to `DECLARATIONS` or scoped out explicitly |
 
 Routes outside the v1 scope are ignored — adding an unrelated route does not fail the check; that is the documented v1 boundary. MCP, OAuth, and the assistant are outside the boundary by decision.
 

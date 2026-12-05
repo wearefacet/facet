@@ -50,6 +50,24 @@ module Facet
         description : String?,
         usable : Bool
 
+      # Loads one active `app.App` projection by its slug — the launcher's
+      # row query narrowed to a single slug. Shared by every consumer that
+      # must resolve a slug to a live, `active` app row (the launcher list
+      # keeps its own full scan). Returns `{id, content}` or `nil` when no
+      # row matches: an unknown slug, a `draft` or `disabled` app, and a
+      # deleted row all answer `nil`, so callers fail closed with one
+      # non-disclosing answer.
+      def self.find_active_by_slug(db : DB::Connection, slug : String) : {String, JSON::Any}?
+        db.query_one?(<<-SQL, slug, as: {String, JSON::Any})
+          SELECT id, content
+          FROM projections
+          WHERE domain = 'app' AND doc_type = 'App'
+            AND content->>'status' = 'active'
+            AND content->>'slug' = $1
+            AND deleted_at IS NULL
+        SQL
+      end
+
       # Returns every active frontend app, in projection `id` order
       # (ULID-sortable, so roughly creation order). `usable` on each entry
       # reports whether the given role can open the app.

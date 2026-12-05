@@ -605,6 +605,7 @@ All routes are under `/Api/iam`. State-changing requests require the `X-Requeste
 | `POST` | `/Api/iam/logout` | `Logout.call` | Destroy session + clear cookies |
 | `GET` | `/Api/iam/me` | (route inline) | Current account profile, token expiration, and nav data |
 | `GET` | `/Api/iam/apps` | `AppLauncher.launcher_apps` | Launcher apps for the active role (active, not marked `no_launcher`), each flagged `usable` (grant-satisfiable) |
+| `GET` | `/Api/iam/apps/:slug/discovery` | `App::Discovery.build` | One app's data cross-section: effective manifest (grant ∩ role), declared grants with per-role activity, reachable doctype definitions field-masked to `visible_tags`; ETag/`304`; see [`app-system.md`](app-system.md) → Discovery |
 | `POST` | `/Api/iam/change-password` | (route inline) | Change password (bootstrap via `change_token` or authenticated session); per-account throttle, `429` after 5 wrong `old_password` attempts in 5 minutes |
 | `POST` | `/Api/iam/password-reset/request` | `PasswordReset.request` | Anti-enumeration reset-link request |
 | `POST` | `/Api/iam/password-reset/confirm` | `PasswordReset.confirm` | Validate reset token + set new password (first credential auto-logs in; no session under `always` enforcement — the sign-in holds at enrollment) |

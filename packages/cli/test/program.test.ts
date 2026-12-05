@@ -20,6 +20,7 @@ vi.mock('../src/commands/host.js', () => ({ runHost: vi.fn() }));
 vi.mock('../src/commands/login.js', () => ({ runLogin: vi.fn() }));
 vi.mock('../src/commands/logout.js', () => ({ runLogout: vi.fn() }));
 vi.mock('../src/commands/whoami.js', () => ({ runWhoami: vi.fn() }));
+vi.mock('../src/commands/discover.js', () => ({ runDiscover: vi.fn() }));
 vi.mock('../src/commands/deploy.js', () => ({ runDeploy: vi.fn() }));
 vi.mock('../src/commands/releases.js', () => ({ runReleases: vi.fn() }));
 vi.mock('../src/commands/rollback.js', () => ({ runRollback: vi.fn() }));
@@ -34,6 +35,7 @@ import { runHost } from '../src/commands/host.js';
 import { runLogin } from '../src/commands/login.js';
 import { runLogout } from '../src/commands/logout.js';
 import { runWhoami } from '../src/commands/whoami.js';
+import { runDiscover } from '../src/commands/discover.js';
 import { runDeploy } from '../src/commands/deploy.js';
 import { runReleases } from '../src/commands/releases.js';
 import { runRollback } from '../src/commands/rollback.js';
@@ -50,6 +52,7 @@ const COMMANDS = [
 	'login',
 	'logout',
 	'whoami',
+	'discover',
 	'deploy',
 	'releases',
 	'rollback'
@@ -78,7 +81,7 @@ async function run(...args: string[]): Promise<void> {
 }
 
 describe('cli program', () => {
-	it('registers the ten commands in order', () => {
+	it('registers the commands in order', () => {
 		const program = createProgram();
 		expect(program.commands.map((command) => command.name())).toEqual([...COMMANDS]);
 	});
@@ -123,6 +126,14 @@ describe('cli program', () => {
 	it('hides the deprecated setup-dev alias from help', () => {
 		const alias = findCommand(createProgram(), 'setup-dev');
 		expect(alias._hidden).toBe(true);
+	});
+
+	it('declares the discover flags', () => {
+		const flags = findCommand(createProgram(), 'discover').options.map((option) => option.flags);
+		expect(flags).toContain('--target <name>');
+		expect(flags).toContain('--app <slug>');
+		expect(flags).toContain('--role <id>');
+		expect(flags).toContain('--out <file>');
 	});
 
 	it('declares the dev:status and dev:stop flags', () => {

@@ -4,6 +4,7 @@
 require "json"
 require "../database"
 require "../doctype/definition_store"
+require "../doctype/schema_json"
 require "../iam/helpers"
 require "../agent_tools"
 require "./errors"
@@ -138,145 +139,37 @@ module Facet
         definition = Doctype::DefinitionStore.fetch(ctx.db, doctype_id)
         raise NotFound.new("Unknown doctype: #{doctype_id}", data: JSON.parse(%({"reason": "not_found"}))) unless definition
 
+        parts = Doctype::SchemaJson.build(definition)
         payload = {
           "doctype"        => JSON::Any.new(definition.doctype),
           "domain"         => JSON::Any.new(definition.domain),
           "schema_version" => JSON::Any.new(definition.schema_version.to_i64),
           "aggregate_root" => JSON::Any.new(definition.aggregate_root),
-          "fields"         => fields_json(definition),
-          "actions"        => actions_json(definition),
-          "children"       => children_json(definition),
-          "scopes"         => scopes_json(definition),
+          "fields"         => parts.fields,
+          "actions"        => parts.actions,
+          "children"       => parts.children,
+          "scopes"         => parts.scopes,
         } of String => JSON::Any
         # The child side of the composition link: a doctype with member_of
         # hangs off that parent and lists through parent_id.
-        if member_of = definition.member_of
+        if member_of = parts.member_of
           payload["member_of"] = JSON::Any.new(member_of)
         end
         # The host side of the sidecar link: each segment names a
         # cross-doctype record type attached through the host's nested
         # routes (e.g. comments → create_sidecar / list_sidecars).
         unless definition.sidecars.empty?
-          payload["sidecars"] = sidecars_json(definition)
+          payload["sidecars"] = parts.sidecars
         end
         JSON::Any.new(payload)
       end
 
       # ── Schema serialization ────────────────────────────────────────────
-
-      private def self.fields_json(definition : Doctype::DoctypeDefinition) : JSON::Any
-        h = {} of String => JSON::Any
-        definition.fields.each do |name, field|
-          h[name] = JSON::Any.new(field_json(field))
-        end
-        JSON::Any.new(h)
-      end
-
-      private def self.field_json(field : Doctype::FieldDefinition) : Hash(String, JSON::Any)
-        field_h = {"type" => JSON::Any.new(field.type.try(&.type_name) || "any")} of String => JSON::Any
-        field_h["required"] = JSON::Any.new(field.required)
-        field_h["collection"] = JSON::Any.new(field.collection)
-        field_h["read_only"] = JSON::Any.new(field.read_only?) if field.read_only?
-        field_h["write_only"] = JSON::Any.new(field.write_only?) if field.write_only?
-        field_h["unique"] = JSON::Any.new(field.unique) if field.unique
-        field_h["title"] = JSON::Any.new(field.title) if field.title
-        field_h["description"] = JSON::Any.new(field.description) if field.description
-        set_optional_field_constraints(field_h, field)
-        field_h
-      end
-
-      # Emits the optional constraint keys (default/min/max/target/values)
-      # shared by the field serializer. Split out to keep both callers under
-      # the cyclomatic-complexity threshold.
-      private def self.set_optional_field_constraints(field_h : Hash(String, JSON::Any), field : Doctype::FieldDefinition) : Nil
-        if d = field.default
-          field_h["default"] = d
-        end
-        if m = field.min
-          field_h["min"] = JSON::Any.new(m)
-        end
-        if m = field.max
-          field_h["max"] = JSON::Any.new(m)
-        end
-        if t = field.qualified_doctype
-          field_h["target"] = JSON::Any.new(t)
-        end
-        if values = field.values
-          field_h["values"] = JSON::Any.new(values.map { |v| JSON::Any.new(v.key) })
-        end
-        if mode = field.mode
-          field_h["mode"] = JSON::Any.new(mode)
-        end
-        if ttl = field.ttl_seconds
-          field_h["ttl_seconds"] = JSON::Any.new(ttl)
-        end
-      end
-
-      private def self.actions_json(definition : Doctype::DoctypeDefinition) : JSON::Any
-        h = {} of String => JSON::Any
-        definition.actions.each do |name, action|
-          args_h = {} of String => JSON::Any
-          action.args.each do |arg_name, arg|
-            arg_h = {"type" => JSON::Any.new(arg.type.type_name)} of String => JSON::Any
-            arg_h["required"] = JSON::Any.new(arg.required) if arg.required
-            if d = arg.default
-              arg_h["default"] = d
-            end
-            if values = arg.values
-              arg_h["values"] = JSON::Any.new(values.map { |v| JSON::Any.new(v) })
-            end
-            if m = arg.min
-              arg_h["min"] = JSON::Any.new(m)
-            end
-            if m = arg.max
-              arg_h["max"] = JSON::Any.new(m)
-            end
-            if t = arg.qualified_doctype
-              arg_h["target"] = JSON::Any.new(t)
-            end
-            arg_h["collection"] = JSON::Any.new(arg.collection) if arg.collection
-            args_h[arg_name] = JSON::Any.new(arg_h)
-          end
-          action_h = {"args" => JSON::Any.new(args_h)} of String => JSON::Any
-          action_h["event_name"] = JSON::Any.new(action.event_name) if action.event_name
-          h[name] = JSON::Any.new(action_h)
-        end
-        JSON::Any.new(h)
-      end
-
-      private def self.children_json(definition : Doctype::DoctypeDefinition) : JSON::Any
-        h = {} of String => JSON::Any
-        definition.children.each do |rel_name, child|
-          h[rel_name] = JSON::Any.new({
-            "doctype" => JSON::Any.new(child.doctype),
-          })
-        end
-        JSON::Any.new(h)
-      end
-
-      private def self.sidecars_json(definition : Doctype::DoctypeDefinition) : JSON::Any
-        h = {} of String => JSON::Any
-        definition.sidecars.each do |segment, ref|
-          h[segment] = JSON::Any.new({
-            "doctype" => JSON::Any.new(ref.doctype),
-            "column"  => JSON::Any.new(ref.column),
-          } of String => JSON::Any)
-        end
-        JSON::Any.new(h)
-      end
-
-      private def self.scopes_json(definition : Doctype::DoctypeDefinition) : JSON::Any
-        h = {} of String => JSON::Any
-        definition.scopes.each do |name, scope|
-          scope_h = {} of String => JSON::Any
-          scope_h["description"] = JSON::Any.new(scope.description) if scope.description
-          where_h = {} of String => JSON::Any
-          scope.where.each { |k, v| where_h[k] = JSON::Any.new(v) }
-          scope_h["where"] = JSON::Any.new(where_h)
-          h[name] = JSON::Any.new(scope_h)
-        end
-        JSON::Any.new(h)
-      end
+      #
+      # Moved to `Doctype::SchemaJson` (`src/doctype/schema_json.cr`) so the
+      # app discovery endpoint serializes definitions through the same code.
+      # MCP stays unfiltered by decision — `build` with no filters reproduces
+      # the exact pre-extraction output.
 
       # ── whoami: the caller's own access manifest ─────────────────────
 
