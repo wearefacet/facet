@@ -452,8 +452,11 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       # The entry sits at [Contact, Comment] — the grant's coordinates —
       # but the parent-only role has no line at the Comment level. The
       # chain gate would refuse the read, so the cross-section is empty
-      # and discovery answers the non-disclosing 404. Enforcement agrees:
-      # the app token is refused on the nested list.
+      # and discovery answers the non-disclosing 404. The app token is
+      # refused on the nested list as well — today by the bare-parent
+      # grant check in rest_get, which runs before the chain gate, not
+      # by the chain gate itself. When the parent-gate ticket lands, the
+      # refusal moves to the chain gate.
       resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
         discovery_session_headers(account_id, parent_only))
       assert_http_status(resp, 404)
