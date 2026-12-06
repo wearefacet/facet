@@ -4,7 +4,7 @@ description: Fetch one app's data cross-section — permissions, grants, and doc
 type: how-to
 audience: [developer]
 features: [APP-13]
-verified_at: 68ab59a
+verified_at: dbeeeb2
 sidebar:
   order: 6
 ---
@@ -86,12 +86,14 @@ doctype, and the doctypes the credential reaches:
 | `permissions` | Action names per doctype id, for example `"sales.Order": ["read", "update"]` |
 | `scopes` | The scope aliases per doctype and action, for example `{"sales.Order": {"read": ["mine"]}}` |
 | `grants` | The app's declared grants, each action with its `required` flag and whether it is `active` for this role |
-| `doctypes` | One schema per doctype the scope reaches: `fields`, `actions`, `children`, `member_of`, `sidecars`, `scopes` |
+| `doctypes` | One schema per doctype the scope reaches, including the composition children of a reached doctype: `fields`, `actions`, `children`, `member_of`, `sidecars`, `scopes` |
 
 The `doctypes` schemas carry the real field names and types, with the
 fields the role cannot see removed and the named actions cut to the
 granted ones. A doctype the scope does not reach does not appear — the
-answer is a cross-section, not the installation.
+answer is a cross-section, not the installation. A grant on a parent
+doctype brings the schemas of its composition children too, each cut to
+the actions the `except` carve-outs leave at that child.
 
 ### 3. Revalidate instead of re-downloading
 
@@ -140,10 +142,11 @@ except the two `422` cases, which name the problem with the query
 parameter.
 
 :::tip
-The definition set an app credential sees here is the same set the
-credential resolves from `GET /Api/core/DocType`. A grant on a doctype
-is enough to read its definition — the app needs no
-`read core.DocType` grant.
+A grant on a doctype is enough to read its definition through
+`GET /Api/core/DocType` — the app needs no `read core.DocType` grant.
+For an app credential, that registry never shows more than this
+endpoint: discovery is the authoritative source for the app's schema,
+and it also carries the composition children of a reached doctype.
 :::
 
 ## Troubleshooting
