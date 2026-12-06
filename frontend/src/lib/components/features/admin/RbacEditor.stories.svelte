@@ -21,7 +21,9 @@
 	import * as m from '$lib/paraglide/messages';
 	import type { ListItem } from '$lib/datasource/types.js';
 	import RbacEditorInner from './RbacEditor.svelte';
-	import type { PermissionRaw } from './rbacModel.js';
+	import ConfirmDialog from '../../primitives/surfaces/ConfirmDialog.svelte';
+	import type { PermissionRaw, TemplateListItem } from './rbacModel.js';
+	import type { RoleTemplateContent, RoleDerivedFrom } from '$lib/iam/content.js';
 
 	// A fresh driver per story mount — keeps stories isolated and avoids
 	// importing the singleton from `.storybook/preview.ts` (which lives
@@ -145,6 +147,101 @@
 			}
 		}
 	];
+
+	// ── Role-template harness ──────────────────────────────────────────
+	// Synthetic templates mounted through the `templates` prop (the mock
+	// driver has no RoleTemplate seed, and adding one would deploy it). The
+	// composed role follows two of them; the derived role carries the
+	// `derived_from` provenance the detach flow writes.
+	const salesRepPermissions: PermissionRaw[] = [
+		{ action: 'read', on: 'crm.Deal', scope: ['$mine'] },
+		{ action: 'create', on: 'crm.Deal', scope: ['$mine'] },
+		{ action: 'update', on: 'crm.Deal', scope: ['$mine'] },
+		{ action: 'read', on: 'crm.Contact' }
+	];
+	const employeeBasicsPermissions: PermissionRaw[] = [
+		{ action: 'read', on: 'iam.Account', scope: ['$self'] },
+		{ action: 'update', on: 'iam.Account', scope: ['$self'] }
+	];
+	const salesManagerPermissions: PermissionRaw[] = [
+		{ action: 'read', on: 'crm.Deal' },
+		{ action: 'update', on: 'crm.Deal' },
+		{ action: 'delete', on: 'crm.Deal', scope: ['$mine'] }
+	];
+
+	function templateItem(
+		name: string,
+		label: string,
+		description: string,
+		permissions: PermissionRaw[],
+		mid: string
+	): TemplateListItem {
+		const data: RoleTemplateContent = { name, label, description, permissions, visible_tags: {} };
+		return { data, meta: { id: `iam.RoleTemplate.${name}`, mid } };
+	}
+
+	const harnessTemplates: TemplateListItem[] = [
+		templateItem(
+			'sales_rep',
+			'Sales rep',
+			'Works own deals and reads every contact.',
+			salesRepPermissions,
+			'mid-sales-rep-v1'
+		),
+		templateItem(
+			'employee_basics',
+			'Employee basics',
+			'Sees and edits the own account card.',
+			employeeBasicsPermissions,
+			'mid-employee-v1'
+		),
+		templateItem(
+			'sales_manager',
+			'Sales manager',
+			'Full reach on the pipeline the team works.',
+			salesManagerPermissions,
+			'mid-manager-v2'
+		)
+	];
+	const harnessTemplateMidByName = new Map(
+		harnessTemplates.map((t) => [t.data.name as string, t.meta.mid as string])
+	);
+
+	type HarnessRoleData = {
+		name?: string;
+		description?: string;
+		visible_tags?: unknown;
+		permissions?: PermissionRaw[];
+		template_refs?: string[];
+		derived_from?: RoleDerivedFrom | null;
+	};
+	function harnessRole(id: string, data: HarnessRoleData) {
+		return { id, data };
+	}
+
+	const composedRole = harnessRole('iam.Roles.field_sales', {
+		name: 'field_sales',
+		description: 'Composed from the sales templates.',
+		template_refs: ['sales_rep', 'employee_basics']
+	});
+
+	const derivedRole = harnessRole('iam.Roles.ex_sales', {
+		name: 'ex_sales',
+		description: 'Was composed from templates, then made custom.',
+		permissions: [
+			{ action: 'read', on: 'crm.Deal', scope: ['$mine'] },
+			{ action: 'create', on: 'crm.Deal', scope: ['$mine'] },
+			{ action: 'read', on: 'crm.Contact' },
+			{ action: 'read', on: 'iam.Account', scope: ['$self'] }
+		],
+		visible_tags: { '*.*': ['default'] },
+		derived_from: {
+			refs: ['sales_rep', 'employee_basics'],
+			revisions: { sales_rep: 'mid-sales-rep-OLD', employee_basics: 'mid-employee-v1' },
+			detached_at: '2026-12-03T10:00:00Z',
+			detached_by: 'acc_yacine'
+		} as unknown as RoleDerivedFrom
+	});
 
 	$effect(() => {
 		(async () => {
@@ -280,6 +377,8 @@
 		const trigger = cell.querySelector('.scope-select button');
 		if (!trigger) throw new Error('provision_credentials picker trigger not found');
 		await userEvent.click(trigger);
+		// Bits UI opens the dropdown on a later tick than the click returns.
+		await expect(trigger).toHaveAttribute('data-state', 'open');
 		await userEvent.click(await within(document.body).findByRole('option', { name: 'All' }));
 
 		// Save and assert the wire payload carries the named-action line —
@@ -301,8 +400,8 @@
 					{roles}
 					{domains}
 					selectedRoleId={args.selectedRoleId}
-					onsave={async (_roleId, perms) => {
-						savedPermissions = perms;
+					onsave={async (_roleId, payload) => {
+						savedPermissions = payload.permissions ?? [];
 					}}
 				/>
 			</div>
@@ -410,6 +509,8 @@
 		const trigger = cell.querySelector('.scope-select button');
 		if (!trigger) throw new Error('provision_credentials picker trigger not found');
 		await userEvent.click(trigger);
+		// Bits UI opens the dropdown on a later tick than the click returns.
+		await expect(trigger).toHaveAttribute('data-state', 'open');
 		await userEvent.click(await within(document.body).findByRole('option', { name: 'All' }));
 
 		// Save: the payload must still carry every wildcard carve-out line.
@@ -471,9 +572,148 @@
 					roles={carveOutRoles}
 					{domains}
 					selectedRoleId={args.selectedRoleId}
-					onsave={async (_roleId, perms) => {
-						savedPermissions = perms;
+					onsave={async (_roleId, payload) => {
+						savedPermissions = payload.permissions ?? [];
 					}}
+				/>
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
+<!-- A composed role renders the live merge of its templates: the gold
+		"Built from" strip with one chip per template, origin dots on every
+		touched cell, and read-only tag editors. Touching any control opens the
+		amber detach bar; confirming turns the editor into a dirty custom role
+		whose save writes the rights (the backend detaches server-side). -->
+<Story
+	name="ComposedRole"
+	args={{ selectedRoleId: 'field_sales' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const body = within(document.body);
+
+		// The mode badge reads Composed.
+		await canvas.findByText(m.rbac_mode_composed());
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+
+		// The Built-from strip carries one chip per template, with its label,
+		// its rights count, and a remove control.
+		await expect(canvas.getByText(m.rbac_built_from())).toBeVisible();
+		await expect(canvas.getByText('Sales rep')).toBeVisible();
+		await expect(canvas.getByText('Employee basics')).toBeVisible();
+		await expect(canvas.getByText(m.rbac_chip_rights({ count: 4 }))).toBeVisible();
+		await expect(canvas.getByText(m.rbac_chip_rights({ count: 2 }))).toBeVisible();
+
+		// The merged grant renders with origin dots on the touched rows.
+		await userEvent.click(canvas.getByRole('button', { name: 'Expand all' }));
+		const dealName = await canvas.findByText('Deal', { selector: '.node-name' });
+		const dealRow = within(dealName.closest('.node-row') as HTMLElement);
+		// Origin dots are colour spans, not text — count them.
+		expect(
+			(dealName.closest('.node-row') as HTMLElement).querySelectorAll('.scope-dot').length
+		).toBeGreaterThan(0);
+
+		// A rights touch opens the amber detach bar instead of editing.
+		const readLabel = dealRow.getByText('Read', { exact: true });
+		const readCell = readLabel.closest('.node-action') as HTMLElement;
+		const trigger = readCell.querySelector('.scope-select-trigger');
+		if (!trigger) throw new Error('scope trigger not found');
+		await userEvent.click(trigger);
+		await expect(canvas.getByRole('alert')).toBeVisible();
+		await expect(canvas.getByText(m.rbac_bar_title({ count: 2 }))).toBeVisible();
+
+		// Cancel keeps the composed role.
+		await userEvent.click(canvas.getByRole('button', { name: m.common_cancel() }));
+		await expect(canvas.queryByRole('alert')).not.toBeInTheDocument();
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+
+		// Confirming the bar makes it a dirty custom role.
+		await userEvent.click(trigger);
+		await userEvent.click(canvas.getByRole('button', { name: m.rbac_make_custom() }));
+		const badge = canvas.getByText(m.rbac_mode_custom_unsaved());
+		await expect(badge).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.rbac_save_as_custom() })).toBeVisible();
+
+		// Discard returns to the composed role.
+		await userEvent.click(canvas.getByRole('button', { name: m.admin_discard_button() }));
+		const confirmDialog = await body.findByRole('dialog');
+		await userEvent.click(
+			within(confirmDialog).getByRole('button', { name: m.admin_discard_button() })
+		);
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={[composedRole]}
+					{domains}
+					templates={harnessTemplates}
+					templateMidByName={harnessTemplateMidByName}
+					accountNames={new Map([['acc_yacine', 'Yacine']])}
+					selectedRoleId={args.selectedRoleId}
+				/>
+				<ConfirmDialog />
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
+<!-- A custom role that came from templates carries its provenance strip:
+		what it was derived from, when and by whom it detached, and a stale
+		warning when a source template changed since. Rebuild re-follows the
+		templates (pendingCompose) without a server round trip. -->
+<Story
+	name="CustomDerivedRole"
+	args={{ selectedRoleId: 'ex_sales' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+
+		// The provenance strip: label, derivation text, stale warning, actions.
+		await expect(canvas.getByText(m.rbac_custom_strip())).toBeVisible();
+		await expect(
+			canvas.getByText(
+				m.rbac_derived_from({ names: 'Sales rep + Employee basics' }) +
+					m.rbac_detached_when({ when: 'Dec 3, 2026' }) +
+					m.rbac_detached_by({ by: 'Yacine' }),
+				{ exact: false }
+			)
+		).toBeVisible();
+		await expect(canvas.getByText(m.rbac_stale_warning({ names: 'Sales rep' }))).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.rbac_compare() })).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.rbac_rebuild() })).toBeVisible();
+
+		// The mode badge reads Custom (not composed, not unsaved yet).
+		await expect(canvas.getByText(m.rbac_mode_custom())).toBeVisible();
+
+		// Rebuild re-follows the templates: the strip flips to the composed
+		// Built-from form and the editor turns into a dirty composed role.
+		await userEvent.click(canvas.getByRole('button', { name: m.rbac_rebuild() }));
+		await expect(canvas.getByText(m.rbac_built_from())).toBeVisible();
+		// Rebuild queues the composition (pendingCompose): the badge reads
+		// Composed again and Save is armed to persist the new template_refs.
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.common_save() })).toBeEnabled();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={[derivedRole]}
+					{domains}
+					templates={harnessTemplates}
+					templateMidByName={harnessTemplateMidByName}
+					accountNames={new Map([['acc_yacine', 'Yacine']])}
+					selectedRoleId={args.selectedRoleId}
 				/>
 			</div>
 		{:else}

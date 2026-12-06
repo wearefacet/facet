@@ -4,6 +4,7 @@
 // See https://svelte.dev/docs/kit/types#app.d.ts
 // for information about these interfaces
 import type { PermissionManifest, ScopeManifest } from '$lib/navModel';
+import type { VisibleTagsMap } from '$lib/iam/roleTags';
 
 declare global {
 	namespace App {
@@ -15,10 +16,10 @@ declare global {
 			permissions: PermissionManifest | null;
 			scopes: ScopeManifest | null;
 			/** The active role's `visible_tags` (B-176) — forwarded from
-			 * `GET /Api/iam/me`. Null when not hydrated (unauthenticated, an
-			 * older payload, or a missing role projection); the field-visibility
-			 * filter then applies nothing. */
-			visibleTags: string[] | null;
+			 * `GET /Api/iam/me` in the per-doctype map form. Null when not
+			 * hydrated (unauthenticated, an older payload, or a missing role
+			 * projection); the field-visibility filter then applies nothing. */
+			visibleTags: VisibleTagsMap | null;
 			expiresAt: number | null;
 			/**
 			 * Whether any held role enables the workspace assistant

@@ -173,10 +173,11 @@ interface MeResponse {
 	expires_at: number;
 	permissions?: PermissionManifest;
 	scopes?: ScopeManifest;
-	/** The active role's `visible_tags` — the field-tag visibility set the
-	 * backend read mask applies (B-176). Absent on older payloads or when
-	 * the role projection is missing; the store then applies no filter. */
-	visible_tags?: string[];
+	/** The active role's `visible_tags` — the per-doctype field-tag visibility
+	 * map the backend read mask applies (B-176, map form: doctype path →
+	 * tags). Absent on older payloads or when the role projection is
+	 * missing; the store then applies no filter. */
+	visible_tags?: Record<string, string[]>;
 	/** Workspace-assistant availability of the request's ACTIVE role
 	 * (`Assistant::Access` — exactly one role is active per request);
 	 * `token_budget` stays the MAX over the account's held roles. `configured`

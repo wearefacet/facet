@@ -380,8 +380,9 @@
 	/** Editable fields of the child definition, in declaration order. */
 	const fallbackFields = $derived.by<FieldDef[]>(() => {
 		if (!relationDef) return [];
+		const target = relationDef.domain ? `${relationDef.domain}.${relationDef.doctype}` : undefined;
 		return relationDef.fields.filter(
-			(f) => f.type !== 'data' && !f.read_only && !f.replicate && fieldVisible(f)
+			(f) => f.type !== 'data' && !f.read_only && !f.replicate && fieldVisible(f, target)
 		);
 	});
 

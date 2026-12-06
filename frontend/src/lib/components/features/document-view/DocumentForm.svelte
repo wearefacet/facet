@@ -259,7 +259,13 @@
 	// no widget at all before, and the dictionary one submitted raw text the
 	// backend always rejected.
 	const fallbackFields = $derived.by<FieldDef[]>(() =>
-		def.fields.filter((f) => f.type !== 'data' && !f.read_only && !f.replicate && fieldVisible(f))
+		def.fields.filter(
+			(f) =>
+				f.type !== 'data' &&
+				!f.read_only &&
+				!f.replicate &&
+				fieldVisible(f, `${def.domain}.${def.doctype}`)
+		)
 	);
 
 	/** Build the `input-secret` node the fallback form feeds to `DvtInputSecret`. */

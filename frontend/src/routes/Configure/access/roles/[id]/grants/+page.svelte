@@ -128,15 +128,19 @@
 		});
 	});
 
-	// Persist the edited `permissions` array back to the `iam.Roles` document.
-	// Same contract as the roles list page's `saveRole`. The document id is the
-	// qualified form `iam.Roles.<name>`.
-	async function saveRole(roleName: string, permissions: PermissionRaw[]): Promise<void> {
-		await driver
-			.domain('iam')
-			.doctype('Roles')
-			.doc(`iam.Roles.${roleName}`)
-			.update({ permissions });
+	// Persist the editor's write back to the `iam.Roles` document. The payload
+	// is partial by mode: `template_refs` (composed save) or `permissions` +
+	// `visible_tags` (custom save, which detaches a composed role server-side).
+	// The document id is the qualified form `iam.Roles.<name>`.
+	async function saveRole(
+		roleName: string,
+		payload: {
+			template_refs?: string[];
+			permissions?: PermissionRaw[];
+			visible_tags?: unknown;
+		}
+	): Promise<void> {
+		await driver.domain('iam').doctype('Roles').doc(`iam.Roles.${roleName}`).update(payload);
 		await loadAll();
 		await invalidateAll();
 	}

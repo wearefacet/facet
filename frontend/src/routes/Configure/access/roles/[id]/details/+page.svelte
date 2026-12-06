@@ -20,8 +20,13 @@
 	import { onPermissionRefresh } from '$lib/authorization/permissionRefresh.svelte.js';
 	import { budgetInputToValue, budgetInputValid, budgetToInput } from '$lib/iam/roleBudget.js';
 	import { levelToInput, parseLevelInput } from '$lib/iam/roleLevel.js';
-	import { tagUnionOverflow } from '$lib/iam/roleTags.js';
-	import { getVisibleTags } from '$lib/permissions.svelte.js';
+	import {
+		tagUnionOverflowForKey,
+		TAG_WILDCARD_KEY,
+		normalizeVisibleTags,
+		type VisibleTagsMap
+	} from '$lib/iam/roleTags.js';
+	import { getVisibleTagsMap } from '$lib/permissions.svelte.js';
 	import { setUnsavedEditsGate, clearUnsavedEditsGate } from '$lib/unsavedEdits.js';
 	import { CONNECTIVITY_CHANNELS } from '$lib/iam/content.js';
 	import type { RoleContent } from '$lib/iam/content.js';
@@ -54,10 +59,17 @@
 	// of a silent zero; `parseLevelInput` owns the number.
 	let level = $state('');
 	let connectivity: string[] = $state([]);
-	// Field-visibility tags. `StringListEditor` mutates the bound array in
-	// place; the committed copy is the union's second baseline.
+	// Field-visibility tags — only the `*.*` baseline entry is editable here;
+	// per-doctype entries live in the grants editor. `StringListEditor`
+	// mutates the bound array in place; the committed copy is the union's
+	// second baseline. `loadedMap` holds the full map so a save preserves
+	// every other key.
+	let loadedMap = $state<VisibleTagsMap>(normalizeVisibleTags(null));
 	let visibleTags = $state<string[]>([]);
 	let committedTags = $state<string[]>([]);
+	// A composed role's rights (visible_tags included) are server-derived;
+	// a rights write here would silently detach it.
+	let composedRole = $state(false);
 	// The explicit Unlimited switch owns the null: checked clears the input and
 	// the save sends an explicit null (the update pipeline restores it).
 	let unlimited = $state(true);
@@ -88,9 +100,10 @@
 			committedLevel = level;
 			connectivity = Array.isArray(data.connectivity) ? data.connectivity : [];
 			committedConnectivity = [...connectivity];
-			const tags = Array.isArray(data.visible_tags) ? data.visible_tags : [];
-			visibleTags = [...tags];
-			committedTags = [...tags];
+			loadedMap = normalizeVisibleTags(data.visible_tags);
+			visibleTags = [...(loadedMap[TAG_WILDCARD_KEY] ?? [])];
+			committedTags = [...visibleTags];
+			composedRole = (data.template_refs?.length ?? 0) > 0;
 			assistantBudget = budgetToInput(data.assistant_token_budget);
 			committedBudget = assistantBudget;
 			unlimited = data.assistant_token_budget == null;
@@ -127,12 +140,17 @@
 			)
 	);
 
-	// ── Visible tags — the field-visibility union ─────────────────────────
-	// The backend denies a write whose new tags leave the union of the
-	// caller's own tags and the role's previous tags. Mirror it client-side:
-	// unknown caller tags (store not hydrated) defer to the backend.
-	const callerTags = $derived(getVisibleTags());
-	const overflowTags = $derived(tagUnionOverflow(visibleTags, committedTags, callerTags));
+	// ── Visible tags — the field-visibility union ─────────────────────
+	// The backend denies a write whose new `*.*` tags leave the union of the
+	// caller's own tags and the role's previous tags (per-key: a baseline
+	// entry is covered when a caller entry whose key prefix-matches carries
+	// the tag). Mirror it client-side against the role's loaded map plus the
+	// active role's map; unknown caller tags (store not hydrated) defer to
+	// the backend.
+	const callerTagsMap = $derived(getVisibleTagsMap());
+	const overflowTags = $derived(
+		tagUnionOverflowForKey(TAG_WILDCARD_KEY, visibleTags, [loadedMap, callerTagsMap])
+	);
 	// An empty list would make the role field-blind (every field carries at
 	// least the implicit `default` tag), so the editor requires one tag.
 	const tagsValid = $derived(overflowTags.length === 0 && visibleTags.length > 0);
@@ -158,7 +176,7 @@
 	);
 
 	function validateTag(value: string): string | null {
-		return tagUnionOverflow([value], committedTags, callerTags).length > 0
+		return tagUnionOverflowForKey(TAG_WILDCARD_KEY, [value], [loadedMap, callerTagsMap]).length > 0
 			? m.configure_role_tags_union_error({ tags: value })
 			: null;
 	}
@@ -176,6 +194,11 @@
 		actionError = undefined;
 		actionDetails = [];
 		try {
+			// Merge the edited `*.*` baseline back into the loaded map — the
+			// other keys (per-doctype entries) pass through untouched.
+			const nextMap: VisibleTagsMap = { ...loadedMap };
+			if (visibleTags.length === 0) delete nextMap[TAG_WILDCARD_KEY];
+			else nextMap[TAG_WILDCARD_KEY] = [...visibleTags];
 			await driver
 				.domain('iam')
 				.doctype('Roles')
@@ -184,7 +207,7 @@
 					level: nextLevel,
 					description,
 					connectivity,
-					visible_tags: visibleTags,
+					visible_tags: nextMap,
 					// An explicit null unsets the field (unlimited) — the update
 					// pipeline restores explicit nulls from the patch.
 					assistant_token_budget: budgetInputToValue(unlimited, assistantBudget)
@@ -301,13 +324,18 @@
 					</label>
 
 					<div class="tags-block">
-						<StringListEditor
-							label={m.configure_role_tags_label()}
-							helper={m.configure_role_tags_helper()}
-							bind:values={visibleTags}
-							error={tagsError}
-							validator={validateTag}
-						/>
+						{#if composedRole}
+							<span class="field-label">{m.configure_role_tags_label()}</span>
+							<p class="tags-composed-note">{m.rbac_tags_composed_note()}</p>
+						{:else}
+							<StringListEditor
+								label={m.configure_role_tags_label()}
+								helper={m.configure_role_tags_helper()}
+								bind:values={visibleTags}
+								error={tagsError}
+								validator={validateTag}
+							/>
+						{/if}
 					</div>
 
 					<div class="assistant-block">
@@ -450,6 +478,11 @@
 		gap: 10px;
 		padding-top: 14px;
 		border-top: 1px solid var(--border);
+	}
+	.tags-composed-note {
+		margin: 0;
+		font-size: 12.5px;
+		color: var(--text-3);
 	}
 
 	.assistant-block {
