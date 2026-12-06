@@ -80,7 +80,9 @@ pnpx @facetapp/cli discover --out facet.schema.json
 
 The file carries the real field names, types, and actions — no invented
 endpoints or parameters. Run it again before every build step; the answer
-comes back `unchanged` unless the schema moved.
+comes back `unchanged` unless the schema moved. The command wraps the
+discovery endpoint — for the raw HTTP call and the payload shape, see
+[Read the app's schema](/build/apps/data/schema/).
 
 ### 5. Ask for the change
 
@@ -175,6 +177,7 @@ Re-fetch the pages that teach that doctype.
 ## Related
 
 - [Build domains with a coding agent](/build/model/in-files/with-a-coding-agent/) — the domain half: files, watcher, check loop.
+- [Read the app's schema](/build/apps/data/schema/) — the discovery endpoint the `discover` command wraps.
 - [Use the REST API](/build/apps/data/rest-api/) — the page agents fetch most.
 - [The TypeScript SDK](/build/apps/data/sdk/) — typed calls the agent can copy.
 - [What agents can do](/build/apps/agents/agent-tools/) — the catalogue for runtime agents.

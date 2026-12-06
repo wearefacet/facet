@@ -176,6 +176,7 @@ const buildSidebar = [
 		collapsed('Read and write data', [
 			'build/apps/data/rest-api',
 			'build/apps/data/sdk',
+			'build/apps/data/schema',
 			'build/apps/data/search',
 			'build/apps/data/realtime',
 			'build/apps/data/files',
