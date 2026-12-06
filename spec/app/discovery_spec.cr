@@ -96,10 +96,11 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         JSON.parse(%({"name": "update", "required": false, "active": true})),
       ])
 
-      # Cross-section, not installation: one doctype, not the whole
-      # installation (core.DocType, iam.Roles, app.App all live too).
+      # Cross-section, not installation: the granted doctype and its
+      # composition child, not the whole installation (core.DocType,
+      # iam.Roles, app.App all live too).
       doctypes = body["doctypes"].as_h
-      doctypes.keys.should eq(["crm.Contact"])
+      doctypes.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
       dt = doctypes["crm.Contact"]
       dt["description"].as_s.should eq("A person")
       # A wildcard-tag role runs the unfiltered walk — every field, no
@@ -233,6 +234,115 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       body["doctypes"].as_h.keys.should eq(["crm.Comment"])
       body["doctypes"]["crm.Comment"]["member_of"].as_s.should eq("Contact")
       body["permissions"].as_h.keys.should eq(["crm.Contact.Comment"])
+    end
+  end
+
+  it "walks the composition children of a reached doctype into the cross-section" do
+    with_db do |db|
+      role_id = create_discovery_role(db, "disc_tree", [oauth_perm("read", "*.*")])
+      app_id, _client_id = create_test_app(db, "disc-tree",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, role_id))
+      assert_http_status(resp, 200)
+
+      body = JSON.parse(resp.body)
+      body["doctypes"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
+      # The child rides the same shape and mask as the parent: its own
+      # definition, filtered by the role's visible tags and granted actions.
+      comment = body["doctypes"]["crm.Comment"]
+      comment["member_of"].as_s.should eq("Contact")
+      comment["fields"].as_h.keys.should eq(["body"])
+      comment["actions"].as_h.should be_empty
+      comment["children"].as_h.should be_empty
+    end
+  end
+
+  it "drops a composition child its carve-out removes" do
+    with_db do |db|
+      role_id = create_discovery_role(db, "disc_carve_child", [
+        {"action" => "read", "on" => "*.*", "except" => ["crm.Contact.Comment"]},
+      ])
+      app_id, _client_id = create_test_app(db, "disc-carve-child",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, role_id))
+      assert_http_status(resp, 200)
+
+      # The parent keeps its `read` — the carve-out names the child path,
+      # not the parent — but the child is gone: `read` was its last
+      # surviving action, and it dies at the child's composition path. The
+      # manifest carries the fold under the reserved descendant-carve-out
+      # key so a client matcher can subtract it too.
+      body = JSON.parse(resp.body)
+      body["doctypes"].as_h.keys.should eq(["crm.Contact"])
+      body["permissions"].as_h.keys.sort!.should eq(["crm.Contact", "crm.Contact.except.read"])
+    end
+  end
+
+  it "keeps a composition child when only one of two actions is carved out" do
+    with_db do |db|
+      role_id = create_discovery_role(db, "disc_carve_action", [
+        {"action" => "read", "on" => "*.*", "except" => ["crm.Contact.Comment"]},
+        oauth_perm("update", "*.*"),
+      ])
+      app_id, _client_id = create_test_app(db, "disc-carve-action",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true), oauth_action("update")])])
+      account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, role_id))
+      assert_http_status(resp, 200)
+
+      # The carve-out takes `read` at the child's path, but `update` still
+      # reaches it — the fold is per action, so the child stays. The read
+      # fold rides the reserved descendant-carve-out key.
+      body = JSON.parse(resp.body)
+      body["doctypes"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
+      body["permissions"].as_h.keys.sort!.should eq(["crm.Contact", "crm.Contact.except.read"])
+      body["permissions"]["crm.Contact"].as_a.map(&.as_s).sort!.should eq(["read", "update"])
+    end
+  end
+
+  it "walks a composition grandchild into the cross-section" do
+    with_db do |db|
+      create_discovery_doctype(db, "crm.LogEntry", %({
+        "doctype": "LogEntry", "domain": "crm", "schema_version": 1,
+        "aggregate_root": false, "member_of": "Task",
+        "description": "A log line",
+        "fields": {"line": {"type": "string", "required": true}}
+      }))
+      create_discovery_doctype(db, "crm.Task", %({
+        "doctype": "Task", "domain": "crm", "schema_version": 1,
+        "aggregate_root": false, "member_of": "Project",
+        "description": "A task",
+        "fields": {"title": {"type": "string", "required": true}},
+        "children": {"logs": {"doctype": "LogEntry", "collection": true}}
+      }))
+      create_discovery_doctype(db, "crm.Project", %({
+        "doctype": "Project", "domain": "crm", "schema_version": 1,
+        "aggregate_root": true, "search": "{{ name }}",
+        "description": "A project",
+        "fields": {"name": {"type": "string", "required": true}},
+        "children": {"tasks": {"doctype": "Task", "collection": true}}
+      }))
+      role_id = create_discovery_role(db, "disc_grand", [oauth_perm("read", "*.*")])
+      app_id, _client_id = create_test_app(db, "disc-grand",
+        grants: [oauth_grant("crm.Project", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, role_id))
+      assert_http_status(resp, 200)
+
+      body = JSON.parse(resp.body)
+      body["doctypes"].as_h.keys.sort!.should eq(["crm.LogEntry", "crm.Project", "crm.Task"])
+      body["doctypes"]["crm.Task"]["member_of"].as_s.should eq("Project")
+      body["doctypes"]["crm.LogEntry"]["member_of"].as_s.should eq("Task")
     end
   end
 
@@ -607,7 +717,8 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       a2 = get_discovery("/Api/iam/apps/#{app_slug(db, app_a)}/discovery", headers)
       assert_http_status(a2, 200)
       a2.headers["ETag"].should_not eq(a1.headers["ETag"])
-      JSON.parse(a2.body)["doctypes"].as_h.keys.sort!.should eq(["crm.Contact", "crm.Deal"])
+      JSON.parse(a2.body)["doctypes"].as_h.keys.sort!.should eq(
+        ["crm.Comment", "crm.Contact", "crm.Deal"])
 
       b2 = get_discovery("/Api/iam/apps/#{app_slug(db, app_b)}/discovery", headers)
       assert_http_status(b2, 200)

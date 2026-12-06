@@ -403,7 +403,7 @@ After the role resolves, the standard engine gates: `GrantResolver.role_usable?`
 
 - `permissions` / `scopes` — `IAM::Helpers.build_effective_manifest` output, byte-identical to `/Api/iam/me` for an app token of the same app and role.
 - `grants` — the app's declared grant targets and actions. `required` comes from the app content; `active` is true when the effective scope permits the action at the target point. This tells the agent which optional features are off for this role.
-- `doctypes` — keyed by the qualified `domain.Doctype` id; field and action shapes are the MCP `get_schema` shapes, cut to the role's `visible_tags` and the granted named actions. A domain-wildcard grant expands to every live definition of the domain; a nested child grant resolves to the child's own definition. Scope aliases stay aliases (`["mine"]`), never resolved to rows.
+- `doctypes` — keyed by the qualified `domain.Doctype` id; field and action shapes are the MCP `get_schema` shapes, cut to the role's `visible_tags` and the granted named actions. A domain-wildcard grant expands to every live definition of the domain; a nested child grant resolves to the child's own definition. A concrete or nested grant also reaches the composition tree: every child of a reached definition — and their children in turn — joins the map, with the actions that survive the `except` fold at the child's own composition path. Scope aliases stay aliases (`["mine"]`), never resolved to rows.
 
 The payload never carries `client_id`, `redirect_uris`, `allowed_origins`, or any secret. Cross-section, not installation: a doctype the effective scope does not reach does not appear.
 

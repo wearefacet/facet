@@ -130,7 +130,9 @@ module Facet
       # entry (`domain.*`, the collapse of a wildcard grant with a wildcard
       # role line) expands to every live definition of the domain, minus the
       # doctypes a fold covers — enforcement denies a carved doctype at the
-      # role line before the grant is ever consulted.
+      # role line before the grant is ever consulted. A concrete or nested
+      # entry walks the composition tree (`add_reached`): the grant reaches
+      # the children of the doctype it names, and their children in turn.
       private def self.reached_doctypes(db : DB::Connection, effective : RBAC::EffectiveScope) : Hash(String, Set(String))
         reached = {} of String => Set(String)
 
@@ -149,14 +151,47 @@ module Facet
             # A nested path resolves to the leaf doctype's own definition in
             # the same domain — the composition path carries doctype names,
             # and every definition is keyed `{domain}.{Doctype}` (the way
-            # the nested route resolver walks `children` entries).
-            doctype_id = "#{entry.domain}.#{entry.path.last}"
-            set = reached[doctype_id] ||= Set(String).new
-            surviving.each_key { |action| set << action }
+            # the nested route resolver walks `children` entries). The
+            # composition tree comes with the leaf: each child of a reached
+            # definition joins the cross-section (`add_reached`).
+            add_reached(reached, db, entry.domain, entry.path, surviving)
           end
         end
 
         reached
+      end
+
+      # Adds the definition at `path`, then walks its composition children
+      # recursively. A grant on `crm.Account` reaches `crm.Account.LineItem`
+      # rows through the composition (the enforcement prefix rule on grant
+      # targets), so the child's definition belongs in the cross-section —
+      # without the walk the agent could read and write child rows whose
+      # schema it never sees. Each child carries the actions whose folded
+      # `except` list does not cover the child's own composition path: a
+      # carve-out on the parent carries down, and a carve-out naming the
+      # child path removes the action there — or the child itself, when it
+      # takes the child's last surviving action. Composition is a tree
+      # (`member_of` names a single parent), so a leaf id never repeats
+      # inside one entry's walk.
+      private def self.add_reached(
+        reached : Hash(String, Set(String)),
+        db : DB::Connection,
+        domain : String,
+        path : Array(String),
+        granted : Hash(String, Array(String)),
+      ) : Nil
+        doctype_id = "#{domain}.#{path.last}"
+        set = reached[doctype_id] ||= Set(String).new
+        granted.each_key { |action| set << action }
+
+        definition = Doctype::DefinitionStore.fetch(db, doctype_id)
+        return if definition.nil?
+        definition.children.each_value do |child|
+          child_path = path + [child.doctype]
+          child_granted = granted.select { |_, folded| !except_covers?(folded, domain, child_path) }
+          next if child_granted.empty?
+          add_reached(reached, db, domain, child_path, child_granted)
+        end
       end
 
       # The entry's actions that survive the carve-out fold, each mapped to
