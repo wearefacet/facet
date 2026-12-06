@@ -340,7 +340,18 @@
 		<p class="status">{m.configure_roles_no_registry()}</p>
 	{/if}
 
-	<NewRoleDialog bind:open={newRoleOpen} oncreate={createRole} />
+	<NewRoleDialog
+		bind:open={newRoleOpen}
+		oncreate={createRole}
+		templates={templates.map((t) => ({
+			name: String(t.data.name ?? ''),
+			label: t.data.label?.trim() || String(t.data.name ?? ''),
+			description: t.data.description,
+			source: t.data.source ?? null,
+			rightsCount: Array.isArray(t.data.permissions) ? t.data.permissions.length : 0,
+			content: t.data
+		}))}
+	/>
 </div>
 
 <style>
