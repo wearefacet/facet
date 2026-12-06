@@ -437,9 +437,12 @@ module Facet
         # role cannot open the app, the app is not active, the scope is
         # empty) answers 404 from a cached non-usable entry, and the
         # gate-before-ETag rule holds — the comparison below only runs once
-        # a usable entry came back.
-        entry = Database.with_db(:read_only) do |db|
-          Facet::App::DiscoveryCache.fetch(db, app_id, role_ref) do
+        # a usable entry came back. The rebuild runs on the primary: a
+        # change notification publishes once the write commits, so a
+        # rebuild against a lagging replica could cache the old payload and
+        # pin it behind a 304 until the staleness timeout.
+        entry = Facet::App::DiscoveryCache.fetch(app_id, role_ref) do
+          Database.with_db(:read_write) do |db|
             Facet::App::DiscoveryCache.build_entry(db, app_id, role_ref)
           end
         end

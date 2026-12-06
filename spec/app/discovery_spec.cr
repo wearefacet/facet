@@ -705,17 +705,17 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       with_cache_ttl(1) do
         build = -> { Facet::App::DiscoveryCache.build_entry(db, app_id, role_id) }
 
-        e1 = Facet::App::DiscoveryCache.fetch(db, app_id, role_id, &build)
-        e2 = Facet::App::DiscoveryCache.fetch(db, app_id, role_id, &build)
+        e1 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
+        e2 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
         e2.built_at.should eq(e1.built_at) # served, not rebuilt
 
         # The fanout is missed: the app is disabled behind the cache.
         db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', '\"disabled\"') WHERE id = $1", app_id)
-        e3 = Facet::App::DiscoveryCache.fetch(db, app_id, role_id, &build)
+        e3 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
         e3.built_at.should eq(e1.built_at) # still inside the bound
 
         sleep 1.2.seconds
-        e4 = Facet::App::DiscoveryCache.fetch(db, app_id, role_id, &build)
+        e4 = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
         e4.built_at.should_not eq(e1.built_at) # the bound expired — rebuilt
         e4.usable.should be_false              # the rebuild sees the disabled app
       end
@@ -744,6 +744,31 @@ describe "GET /Api/iam/apps/:slug/discovery" do
 
       fanout_role_changed(role_id)
       assert_http_status(get_discovery(path, headers), 200)
+    end
+  end
+
+  it "marks an entry stale when the eviction lands mid-build" do
+    with_db do |db|
+      role_id = create_discovery_role(db, "disc_race", [oauth_perm("read", "*.*")])
+      app_id, _ = create_test_app(db, "disc-race",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+
+      # The eviction lands between the build and the store — the window
+      # where an in-flight build used to re-store its result under the
+      # still-current generation and serve it as fresh until the bound.
+      build = -> {
+        entry = Facet::App::DiscoveryCache.build_entry(db, app_id, role_id)
+        Facet::App::DiscoveryCache.invalidate_app(app_id)
+        entry
+      }
+      racer = Facet::App::DiscoveryCache.fetch(app_id, role_id, &build)
+      Facet::App::DiscoveryCache.size.should eq(1)
+      racer.generation.should be < Facet::App::DiscoveryCache.current_generation
+
+      plain = -> { Facet::App::DiscoveryCache.build_entry(db, app_id, role_id) }
+      e = Facet::App::DiscoveryCache.fetch(app_id, role_id, &plain)
+      e.built_at.should_not eq(racer.built_at) # rebuilt, not served
+      e.generation.should eq(Facet::App::DiscoveryCache.current_generation)
     end
   end
 end

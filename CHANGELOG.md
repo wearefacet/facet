@@ -2,6 +2,12 @@
 
 Notable changes to Facet. The project is pre-1.0: a release can contain breaking changes.
 
+## Unreleased
+
+- **Apps: definition visibility for app credentials now follows the grant surface.** An app token or an app-owned API key reading `core.DocType` / `core.Domain` used to answer from the user's role lines: an app holding a `read core.DocType` grant pinned to a broad role saw every definition in the installation. It now sees exactly the definitions its effective scope reaches — a grant on a doctype implies read on the definition it describes, and a `read core.DocType` grant entry is no longer needed. A deployed app that relied on the wider role reach must add explicit grants for the doctypes it renders from. See [`doc/backend/rbac.md`](doc/backend/rbac.md).
+- Discovery: cache rebuilds run on the primary database, and an app or role eviction bumps the cache generation, so an in-flight build can no longer store a payload built from pre-eviction data as fresh until the staleness timeout.
+- Discovery: a discovery build that fails closed on malformed app or role content logs the reason at warn level instead of caching the refusal silently.
+
 ## 0.2.6 — beta (2026-12-05)
 
 High-availability deployment and monitoring. Reads route to a PostgreSQL read replica with LSN-based read-after-write consistency, and a circuit breaker falls back to a read-only primary pool when the replica is lost. Event streams are bounded by time, held at the slowest consumer group, and stale consumer groups are reclaimed. A per-instance write limiter, structured JSON logs, and streamed artifact I/O prepare a multi-pod deployment. RBAC now requires a line on every level of a document path, and the domain editors gain a Hooks tab. Notification emails ship next to the in-app bell, and the workspace assistant docks as a shell column, greets with a welcome screen, and stops guessing the filter grammar.

@@ -75,8 +75,10 @@ module Facet
       # Returns the cached entry for `(app_id, role_id)`, rebuilding through
       # the block when the entry is missing, generation-stale, or past the
       # staleness bound. The block runs outside the lock: concurrent misses
-      # both rebuild, and the store keeps the newer generation.
-      def self.fetch(db : DB::Connection, app_id : String, role_id : String, & : -> Entry) : Entry
+      # both rebuild, and the store keeps the newer generation. The block
+      # owns its database access — the route builds on the primary, so a
+      # rebuild can never cache a payload read from a lagging replica.
+      def self.fetch(app_id : String, role_id : String, & : -> Entry) : Entry
         key = {app_id, role_id}
         @@mutex.synchronize do
           if entry = @@store[key]?
@@ -121,9 +123,17 @@ module Facet
       # Drops every entry of one app. Called by the `AppCache` subscriber on
       # every `fanout:app.App:*` message — any mutation (create, update,
       # delete) may have changed the grants or the status.
+      #
+      # The bump matters when a build is in flight: the build read its
+      # generation at start, so an eviction without a bump lets it store a
+      # body built from the old app content under the still-current
+      # generation — fresh until the staleness timeout. Bumping the global
+      # generation marks that entry stale for its next read. The cost is a
+      # full rebuild fan-out, and app mutations are rare events.
       def self.invalidate_app(app_id : String) : Nil
         @@mutex.synchronize do
           @@store.select! { |(id, _), _| id != app_id }
+          @@generation += 1
         end
         Log.debug { "Evicted discovery cache entries for app #{app_id}" }
       end
@@ -131,9 +141,12 @@ module Facet
       # Drops every entry of one role. Called by the `RoleCache` subscriber
       # on every `fanout:iam.Roles:*` message — the role id in the channel
       # is the qualified projection id, the same form the cache keys on.
+      # Bumps the generation for the same in-flight-build reason as
+      # `invalidate_app`.
       def self.invalidate_role(role_id : String) : Nil
         @@mutex.synchronize do
           @@store.select! { |(_, rid), _| rid != role_id }
+          @@generation += 1
         end
         Log.debug { "Evicted discovery cache entries for role #{role_id}" }
       end
@@ -199,9 +212,12 @@ module Facet
           return nil if payload["doctypes"].as_h.empty?
 
           payload.to_json
-        rescue ArgumentError
+        rescue e : ArgumentError
           # A corrupt grant or role payload fails closed — the same
-          # non-usable answer as a missing row, never a crash.
+          # non-usable answer as a missing row, never a crash. Logged at
+          # warn so an operator can tell broken data apart from an app the
+          # role simply cannot open.
+          Log.warn { "Discovery build for app #{app_id} / #{role_id} failed closed: #{e.message}" }
           nil
         end
       end
