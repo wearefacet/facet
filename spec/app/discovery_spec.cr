@@ -434,6 +434,51 @@ describe "GET /Api/iam/apps/:slug/discovery" do
     end
   end
 
+  it "gates a nested grant on the role's chain lines at the grant's own level" do
+    with_db do |db|
+      parent_only = create_discovery_role(db, "disc_nested_gap", [oauth_perm("read", "crm.Contact")])
+      parent_and_child = create_discovery_role(db, "disc_nested_full", [
+        oauth_perm("read", "crm.Contact"), oauth_perm("read", "crm.Comment"),
+      ])
+      app_id, _client_id = create_test_app(db, "disc-nested-gap",
+        grants: [oauth_grant("crm.Contact.Comment", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, roles: [parent_only, parent_and_child],
+        default_role: parent_only)
+
+      contact = Facet::Document::Create.call(db, "crm", "Contact",
+        %({"name": "Gap Contact"}), Facet::RBAC::AuthContext.system)
+      contact_id = contact.as(Facet::Document::Create::Result).projection.id
+
+      # The entry sits at [Contact, Comment] — the grant's coordinates —
+      # but the parent-only role has no line at the Comment level. The
+      # chain gate would refuse the read, so the cross-section is empty
+      # and discovery answers the non-disclosing 404. Enforcement agrees:
+      # the app token is refused on the nested list.
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, parent_only))
+      assert_http_status(resp, 404)
+
+      token = sign_app_token(account_id, parent_only, app_id)
+      assert_http_status(
+        get_discovery("/Api/crm/Contact/#{contact_id}/comments", bearer_headers(token)), 403)
+
+      # The child-level line completes the chain: the leaf definition
+      # joins the cross-section, and the chain gate lets the read through.
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery?role=#{parent_and_child}",
+        discovery_session_headers(account_id, parent_only))
+      assert_http_status(resp, 200)
+      JSON.parse(resp.body)["doctypes"].as_h.keys.should eq(["crm.Comment"])
+
+      # The served half is pinned with a user credential, which runs the
+      # same chain gate the predicate mirrors. The app-token read waits
+      # on the parent-gate ticket: rest_get checks the bare parent path,
+      # which a nested-grant entry never covers.
+      assert_http_status(
+        get_discovery("/Api/crm/Contact/#{contact_id}/comments",
+          discovery_session_headers(account_id, parent_and_child)), 200)
+    end
+  end
+
   it "serves the ?role= answer for a second assigned role" do
     with_db do |db|
       r1 = create_discovery_role(db, "disc_role_one", [

@@ -159,9 +159,16 @@ module Facet
             # the same domain — the composition path carries doctype names,
             # and every definition is keyed `{domain}.{Doctype}` (the way
             # the nested route resolver walks `children` entries). The
-            # composition tree comes with the leaf, under the same chain
-            # rule enforcement applies (`add_reached`).
-            add_reached(reached, db, role_permissions, entry.domain, entry.path, surviving.keys.to_set)
+            # entry's own doctype is under the same chain rule as its
+            # children: a nested grant over a parent-only line puts the
+            # entry on a path no role line reaches per level, and
+            # enforcement would refuse the read there. Single-level entries
+            # always pass — their own line matches their one level.
+            roots = surviving.keys.select do |action|
+              RBAC::EnforcerSupport.chain_reaches?(role_permissions, action, entry.domain, entry.path)
+            end.to_set
+            next if roots.empty?
+            add_reached(reached, db, role_permissions, entry.domain, entry.path, roots)
           end
         end
 
