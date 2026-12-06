@@ -519,16 +519,17 @@ module Facet
       # Field-level visibility for one field under the given auth context.
       # Delegates to the shared walker (`RBAC::FieldVisibility`), which
       # keeps the read-mask bypasses — system and preview principals see
-      # every field, as does a role carrying the wildcard tag — and falls
-      # back to the `field_def.tags || ["default"]` tag-subset check for
-      # Real principals. Shared by the row read mask, the aggregate
-      # field-tag guard, and the write guards: an aggregate returns no
-      # rows, so the mask alone cannot protect a tagged field.
+      # every field, as does a role carrying the wildcard tag on the target
+      # doctype — and falls back to the `field_def.tags || ["default"]`
+      # tag-subset check for Real principals. Shared by the row read mask,
+      # the aggregate field-tag guard, and the write guards: an aggregate
+      # returns no rows, so the mask alone cannot protect a tagged field.
       def self.field_visible?(
         auth_context : AuthContext,
+        definition : Doctype::DoctypeDefinition,
         field_def : Doctype::FieldDefinition,
       ) : Bool
-        FieldVisibility.field_visible?(auth_context, field_def)
+        FieldVisibility.field_visible?(auth_context, definition, field_def)
       end
 
       # The definition-child rule shared by the three read gates: a nested

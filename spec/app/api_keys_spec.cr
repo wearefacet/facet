@@ -298,7 +298,7 @@ describe "App::ApiKeys" do
       role_id = "iam.Roles.noapi-#{unique_suffix}"
       Facet::Mutation::Client.create(
         db, "iam", "Roles", doc_id: role_id,
-        content: %({"name": "noapi-#{unique_suffix}", "description": "Browser-only role", "visible_tags": ["default"], "connectivity": [], "permissions": [{"action": "read", "on": "*.*"}]}),
+        content: %({"name": "noapi-#{unique_suffix}", "description": "Browser-only role", "visible_tags": {"*.*": ["default"]}, "connectivity": [], "permissions": [{"action": "read", "on": "*.*"}]}),
         actioner_id: "system",
       )
       body = %({
@@ -465,7 +465,7 @@ describe "App API-key routes" do
       role_id = "iam.Roles.domain-wide-#{unique_suffix}"
       Facet::Mutation::Client.create(
         db, "iam", "Roles", doc_id: role_id,
-        content: %({"name": "domain-wide-#{unique_suffix}", "description": "Domain-wide role", "visible_tags": ["default"], "connectivity": ["api"], "permissions": [{"action": "*", "on": "crm"}]}),
+        content: %({"name": "domain-wide-#{unique_suffix}", "description": "Domain-wide role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "*", "on": "crm"}]}),
         actioner_id: "system",
       )
       app_id = create_backend_app_with_role(db, role_id, [
@@ -487,7 +487,7 @@ describe "App API-key routes" do
       role_id = "iam.Roles.disjoint-#{unique_suffix}"
       Facet::Mutation::Client.create(
         db, "iam", "Roles", doc_id: role_id,
-        content: %({"name": "disjoint-#{unique_suffix}", "description": "Disjoint role", "visible_tags": ["default"], "connectivity": ["api"], "permissions": [{"action": "*", "on": "hr"}]}),
+        content: %({"name": "disjoint-#{unique_suffix}", "description": "Disjoint role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "*", "on": "hr"}]}),
         actioner_id: "system",
       )
       app_id = create_backend_app_with_role(db, role_id, [
@@ -517,7 +517,7 @@ describe "App API-key routes" do
       role_id = "iam.Roles.concrete-#{unique_suffix}"
       Facet::Mutation::Client.create(
         db, "iam", "Roles", doc_id: role_id,
-        content: %({"name": "concrete-#{unique_suffix}", "description": "Concrete role", "visible_tags": ["default"], "connectivity": ["api"], "permissions": [{"action": "*", "on": "crm.Contact"}]}),
+        content: %({"name": "concrete-#{unique_suffix}", "description": "Concrete role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "*", "on": "crm.Contact"}]}),
         actioner_id: "system",
       )
       app_id = create_backend_app_with_role(db, role_id, [

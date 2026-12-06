@@ -79,7 +79,7 @@ AUTHORING_VALID_ROLE = %({
     {"on": "iam.Account", "action": "read"},
     {"on": "*.*", "action": "read", "except": ["core.Domain", "core.DocType"]}
   ],
-  "visible_tags": ["default"]
+  "visible_tags": {"*.*": ["default"]}
 })
 
 # The B-277 row shape: a permission line with no `on` (what YAML 1.1 makes
@@ -91,7 +91,7 @@ AUTHORING_ROLE_MISSING_ON = %({
     {"on": "iam.Account", "action": "read"},
     {"action": "delete", "scope": ["$mine"]}
   ],
-  "visible_tags": ["default"]
+  "visible_tags": {"*.*": ["default"]}
 })
 
 # A scoped row whose target doctype is not registered — the same
@@ -102,7 +102,7 @@ AUTHORING_ROLE_UNKNOWN_SCOPE = %({
   "permissions": [
     {"on": "authcheck.Widget", "action": "read", "scope": ["$mine"]}
   ],
-  "visible_tags": ["default"]
+  "visible_tags": {"*.*": ["default"]}
 })
 
 # An app whose grants all parse and name concrete targets.

@@ -104,6 +104,12 @@ module Facet
         # one warning per line. Runs for the `iam` domain check only.
         domain_issues.concat(check_role_permissions(db)) if domain == "iam"
 
+        # Role-template lint: a template line can outlive its doctype (a
+        # domain uninstalled). The line stays inert; surface it so the
+        # template author can repair it. Runs for the `iam` domain check
+        # only.
+        domain_issues.concat(check_template_paths(db)) if domain == "iam"
+
         doctype_results = doctype_ids.map do |doctype_id|
           # A corrupt or unparseable definition raises from
           # `DoctypeDefinition.from_json` inside `DefinitionStore.fetch_uncached`.
@@ -254,6 +260,65 @@ module Facet
           end
         end
         issues
+      end
+
+      # ── Role-template diagnostics ───────────────────────────────────────
+
+      # Scans the live `iam.RoleTemplate` documents for permission lines
+      # whose `on` path names no registered doctype — a line that outlived
+      # its domain. The line stays inert at enforcement; the warning lets
+      # the template author repair it. Emits one `:rbac` warning per
+      # dangling line, prefixed with the template id.
+      private def self.check_template_paths(db : DB::Connection) : Array(Issue)
+        sql = <<-SQL
+          SELECT id, content->'permissions' FROM projections
+          WHERE domain = 'iam' AND doc_type = 'RoleTemplate'
+            AND deleted_at IS NULL
+          ORDER BY id ASC
+        SQL
+        templates = db.query_all(sql) do |rs|
+          rs.read(String, JSON::Any?)
+        end
+
+        issues = [] of Issue
+        templates.each do |template_id, perms_raw|
+          next unless perms = perms_raw.try(&.as_a?)
+          perms.each_with_index do |raw, idx|
+            perm = begin
+              RBAC::Permission.from_json(raw)
+            rescue ArgumentError
+              next
+            end
+            next unless dangling_path?(db, perm)
+
+            issues << Issue.new(
+              severity: :warning,
+              category: :rbac,
+              field: nil,
+              message: "Template '#{template_id}': dangling_template_path — permission ##{idx} " \
+                       "(#{perm.action} on #{perm.domain}.#{perm.path.join(".")}) targets a doctype that is not registered",
+            )
+          end
+        end
+        issues
+      end
+
+      # True when a permission's `on` path names no registered doctype. A
+      # wildcard (`*.*`) is never dangling. A bare domain is dangling when
+      # no doctype of the domain is registered.
+      private def self.dangling_path?(db : DB::Connection, perm : RBAC::Permission) : Bool
+        return false if perm.domain == "*"
+
+        if perm.path.empty?
+          db.query_one?(
+            "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+            "AND content->>'domain' = $1 AND deleted_at IS NULL LIMIT 1",
+            perm.domain,
+            as: Int32,
+          ).nil?
+        else
+          !Util::Projections.exists?(db, "core", "DocType", "#{perm.domain}.#{perm.path.last}")
+        end
       end
 
       # ── Publish-gate diagnostics ─────────────────────────────────────────

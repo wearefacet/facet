@@ -5,6 +5,7 @@ require "json"
 require "./auth_context"
 require "./principal"
 require "./active_role"
+require "./visible_tags"
 require "../doctype/doctype_definition"
 require "../doctype/field_path"
 require "../mutation/json_diff"
@@ -35,10 +36,11 @@ module Facet
     #   owns it, at every level of the descent.
     #
     # Visibility semantics (identical on every surface): System and Preview
-    # see every field; a Real caller with the wildcard tag sees every
-    # field; otherwise a field is visible when all of its tags
-    # (`field_def.tags || ["default"]`) sit in the active role's
-    # `visible_tags`.
+    # see every field; a Real caller whose effective tag set for the target
+    # doctype carries the wildcard tag sees every field; otherwise a field
+    # is visible when all of its tags (`field_def.tags || ["default"]`) sit
+    # in the caller's effective tag set for that doctype (see
+    # `RBAC::VisibleTags`).
     module FieldVisibility
       # Applies the read mask to a whole document content. Idempotent:
       # masking already-masked content returns the same shape.
@@ -59,7 +61,7 @@ module Facet
             masked[key] = value unless real?(auth_context)
             next
           end
-          masked_value = mask_field(value, field_def, auth_context)
+          masked_value = mask_field(value, field_def, auth_context, definition)
           masked[key] = masked_value unless masked_value.nil?
         end
         JSON::Any.new(masked)
@@ -82,7 +84,7 @@ module Facet
         return violations if submitted_h.nil?
 
         submitted_h.each do |key, value|
-          walk_submitted(value, definition.fields[key]?, [key], auth_context, violations)
+          walk_submitted(value, definition.fields[key]?, [key], auth_context, definition, violations)
         end
         violations.uniq!
         violations
@@ -108,7 +110,7 @@ module Facet
           levels = Doctype::FieldPath.levels(definition, entry.path)
           next if levels.nil?
 
-          if levels.any? { |level| !field_visible?(auth_context, level) }
+          if levels.any? { |level| !field_visible?(auth_context, definition, level) }
             # The change lands under an invisible field or descriptor —
             # refuse at the changed path itself.
             violations << entry.path
@@ -117,13 +119,13 @@ module Facet
             # nested content (a visible parent set with invisible
             # children). A `nil` value is the line-patch form — one
             # long string, decided at the levels above.
-            walk_submitted(value, levels.last, entry.path, auth_context, violations)
+            walk_submitted(value, levels.last, entry.path, auth_context, definition, violations)
           end
         end
         diff.unset.each do |path|
           levels = Doctype::FieldPath.levels(definition, path)
           next if levels.nil?
-          violations << path if levels.any? { |level| !field_visible?(auth_context, level) }
+          violations << path if levels.any? { |level| !field_visible?(auth_context, definition, level) }
         end
         violations.uniq!
         violations
@@ -131,27 +133,33 @@ module Facet
 
       # One field's visibility under the given auth context — the shared
       # predicate for the read mask, the aggregate field gate, and the
-      # write guards. System, Preview, and the wildcard tag see everything;
-      # otherwise all of the field's tags must sit in the caller's
-      # visible_tags (untagged fields resolve to `["default"]`).
+      # write guards. System, Preview, and a wildcard tag on the target
+      # doctype see everything; otherwise all of the field's tags must sit
+      # in the caller's effective tag set for that doctype (untagged fields
+      # resolve to `["default"]`).
       def self.field_visible?(
         auth_context : AuthContext,
+        definition : Doctype::DoctypeDefinition,
         field_def : Doctype::FieldDefinition,
       ) : Bool
         return true if auth_context.system?
         return true if auth_context.preview?
 
         p = auth_context.principal.as(Principal::Real)
-        return true if p.active_role.wildcard_tags?
+        tags = p.active_role.tags_for(definition.domain, [definition.doctype])
+        return true if tags.includes?(VisibleTags::WILDCARD_TAG)
 
-        field_visible?(field_def, p.active_role.visible_tags)
+        field_visible?(field_def, tags)
       end
 
-      # Tag-subset form shared with the aggregate gate.
+      # Tag-subset form shared with the aggregate gate and the discovery
+      # field filter.
       def self.field_visible?(
         field_def : Doctype::FieldDefinition,
         active_tags : Set(String),
       ) : Bool
+        return true if active_tags.includes?(VisibleTags::WILDCARD_TAG)
+
         field_tags = field_def.tags || ["default"]
         field_tags.all? { |t| active_tags.includes?(t) }
       end
@@ -165,9 +173,10 @@ module Facet
         value : JSON::Any,
         field_def : Doctype::FieldDefinition,
         auth_context : AuthContext,
+        definition : Doctype::DoctypeDefinition,
       ) : JSON::Any?
-        return nil unless field_visible?(auth_context, field_def)
-        mask_nested(value, field_def, auth_context)
+        return nil unless field_visible?(auth_context, definition, field_def)
+        mask_nested(value, field_def, auth_context, definition)
       end
 
       # Recurses into a visible field's structural children: object
@@ -178,6 +187,7 @@ module Facet
         value : JSON::Any,
         field_def : Doctype::FieldDefinition,
         auth_context : AuthContext,
+        definition : Doctype::DoctypeDefinition,
       ) : JSON::Any
         if props = field_def.properties
           if value_h = value.as_h?
@@ -188,7 +198,7 @@ module Facet
                 masked_h[key] = child_value unless real?(auth_context)
                 next
               end
-              masked_child = mask_field(child_value, child_def, auth_context)
+              masked_child = mask_field(child_value, child_def, auth_context, definition)
               masked_h[key] = masked_child unless masked_child.nil?
             end
             return JSON::Any.new(masked_h)
@@ -200,7 +210,7 @@ module Facet
           if value_arr = value.as_a?
             masked_arr = [] of JSON::Any
             value_arr.each do |item|
-              masked_item = mask_field(item, items, auth_context)
+              masked_item = mask_field(item, items, auth_context, definition)
               masked_arr << masked_item unless masked_item.nil?
             end
             return JSON::Any.new(masked_arr)
@@ -212,7 +222,7 @@ module Facet
           if value_h = value.as_h?
             masked_h = {} of String => JSON::Any
             value_h.each do |key, child_value|
-              masked_child = mask_field(child_value, dict_value, auth_context)
+              masked_child = mask_field(child_value, dict_value, auth_context, definition)
               masked_h[key] = masked_child unless masked_child.nil?
             end
             return JSON::Any.new(masked_h)
@@ -230,11 +240,12 @@ module Facet
         field_def : Doctype::FieldDefinition?,
         path : Array(String),
         auth_context : AuthContext,
+        definition : Doctype::DoctypeDefinition,
         violations : Array(Array(String)),
       ) : Nil
         return if field_def.nil?
 
-        unless field_visible?(auth_context, field_def)
+        unless field_visible?(auth_context, definition, field_def)
           violations << path
           return
         end
@@ -242,7 +253,7 @@ module Facet
         if props = field_def.properties
           if value_h = value.as_h?
             value_h.each do |key, child_value|
-              walk_submitted(child_value, props[key]?, path + [key], auth_context, violations)
+              walk_submitted(child_value, props[key]?, path + [key], auth_context, definition, violations)
             end
           end
           return
@@ -251,7 +262,7 @@ module Facet
         if items = field_def.items
           if value_arr = value.as_a?
             value_arr.each do |item|
-              walk_submitted(item, items, path, auth_context, violations)
+              walk_submitted(item, items, path, auth_context, definition, violations)
             end
           end
           return
@@ -260,7 +271,7 @@ module Facet
         if dict_value = field_def.dictionary_value
           if value_h = value.as_h?
             value_h.each do |key, child_value|
-              walk_submitted(child_value, dict_value, path + [key], auth_context, violations)
+              walk_submitted(child_value, dict_value, path + [key], auth_context, definition, violations)
             end
           end
         end

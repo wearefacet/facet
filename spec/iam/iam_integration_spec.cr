@@ -330,9 +330,9 @@ describe "IAM HTTP Integration" do
     json["account"]["mfa_enforcement"].to_s.should eq(effective)
     effective_type = Facet::Database.with_db { |db| Facet::IAM::Policy.mfa_type(db) }
     json["account"]["mfa_type"].to_s.should eq(effective_type)
-    # The active role's field-tag visibility set (B-176) rides the response:
+    # The active role's field-tag visibility map (B-176) rides the response:
     # the seeded admin carries the wildcard tag, so every field is visible.
-    json["visible_tags"].as_a.map(&.as_s).should contain("*")
+    json["visible_tags"].as_h["*.*"].as_a.map(&.as_s).should contain("*")
   end
 
   it "GET /Api/iam/me returns 401 when not authenticated" do

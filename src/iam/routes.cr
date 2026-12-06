@@ -43,6 +43,7 @@ module Facet
         register_profile_routes
         register_api_key_routes
         register_account_admin_routes
+        register_role_template_routes
         register_mfa_routes
         register_password_routes
         register_session_admin_routes
@@ -851,6 +852,38 @@ module Facet
             resend_available_at: s.resend_available_at,
           }
         end})
+      end
+
+      # ── Role templates ─────────────────────────────────────────────────
+
+      private def self.register_role_template_routes : Nil
+        post "/Api/iam/RoleTemplate/:name/impact" do |env|
+          handle_role_template_impact(env)
+        end
+      end
+
+      # ── POST /Api/iam/RoleTemplate/:name/impact ──────────────────────
+      #
+      # Dry-run impact of a proposed template content on every composed
+      # role that references it. No write. The caller needs
+      # `update iam.RoleTemplate`.
+      private def self.handle_role_template_impact(env) : Nil
+        authorize(env, "update", "iam.RoleTemplate") || return
+        name = env.params.url["name"]?
+        return Facet::HTTP::Helpers.error_response(env, 422, "Missing template name") if name.nil? || name.empty?
+
+        body = Facet::HTTP::Helpers.require_body(env)
+        return Facet::HTTP::Helpers.error_response(env, 422, "Request body is required") if body.nil?
+        parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
+
+        permissions = parsed["permissions"]?.try(&.as_a?) || [] of JSON::Any
+        tags = parsed["visible_tags"]?
+
+        result = Database.with_db(:read_only) do |db|
+          Facet::RBAC::RoleTemplateImpact.call(db, name, permissions, tags)
+        end
+
+        Facet::HTTP::Helpers.write_json(env, 200, result)
       end
 
       # ── MFA ────────────────────────────────────────────────────────────

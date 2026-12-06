@@ -316,7 +316,7 @@ def create_role_projection(db, role_id, permissions = [] of JSON::Any, visible_t
     "name"         => JSON::Any.new(role_id),
     "level"        => JSON::Any.new(level.to_i64),
     "permissions"  => JSON::Any.new(permissions),
-    "visible_tags" => JSON::Any.new(visible_tags.map { |t| JSON::Any.new(t) }),
+    "visible_tags" => JSON::Any.new({"*.*" => JSON::Any.new(visible_tags.map { |t| JSON::Any.new(t) })}),
   })
   Facet::Mutation::Client.create(
     db, "iam", "Role",

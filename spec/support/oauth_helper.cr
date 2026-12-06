@@ -95,7 +95,7 @@ def create_test_role(db, name : String, perms : Array, level : Int32, connectivi
     name:         name,
     level:        level,
     description:  "Test role #{name}",
-    visible_tags: ["*"],
+    visible_tags: {"*.*" => ["*"]},
     connectivity: connectivity,
     permissions:  perms,
   }.to_json

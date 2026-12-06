@@ -264,6 +264,16 @@ module Facet
             ),
           ],
         ),
+        PathSpec.new(
+          "/Api/iam/RoleTemplate/:name/impact", "IAM",
+          [
+            Op.new("POST", "Preview a role template's impact",
+              [200, 401, 403, 422],
+              description: "Dry-run impact of a proposed template content on every composed role that references it: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. No write. The caller needs `update iam.RoleTemplate`.",
+              body: "`{ \"permissions\": [...], \"visible_tags\": { ... } }` — the proposed template content.",
+            ),
+          ],
+        ),
 
         # ── Secrets ─────────────────────────────────────────────────────
         PathSpec.new(
@@ -597,6 +607,7 @@ module Facet
         return true if path.starts_with?("/Api/Audit")
         return true if path.starts_with?("/Api/iam/accounts")
         return true if path.starts_with?("/Api/iam/apps")
+        return true if path.starts_with?("/Api/iam/RoleTemplate")
         return true if path.starts_with?("/Api/secrets")
         return true if path.starts_with?("/Api/Artifacts")
         return true if path == "/Api/iam/me"

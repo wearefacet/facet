@@ -876,7 +876,7 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       JSON.parse(before.body)["doctypes"]["crm.Contact"]["fields"].as_h.has_key?("ssn").should be_false
 
       db.exec(
-        "UPDATE projections SET content = jsonb_set(content, '{visible_tags}', '[\"*\"]'::jsonb) WHERE id = $1",
+        "UPDATE projections SET content = jsonb_set(content, '{visible_tags}', '{\"*.*\": [\"*\"]}'::jsonb) WHERE id = $1",
         role_id,
       )
       fanout_role_changed(role_id)
@@ -1078,7 +1078,7 @@ private def create_discovery_role(db, name : String, perms : Array, tags : Array
     name:         name,
     level:        20,
     description:  "Discovery role #{name}",
-    visible_tags: tags,
+    visible_tags: {"*.*" => tags},
     connectivity: ["mcp", "webhook", "api", "assistant"],
     permissions:  perms,
   }.to_json

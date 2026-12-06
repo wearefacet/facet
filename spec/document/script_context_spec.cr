@@ -220,7 +220,8 @@ module Facet::Document
             if ctx.actor.system ~= false then ctx.error("system should be false") end
             if ctx.actor.id ~= "account_abc" then ctx.error("bad id") end
             if ctx.actor.role_id ~= "editor" then ctx.error("bad role_id") end
-            if #ctx.actor.visible_tags ~= 2 then ctx.error("bad tags count") end
+            if ctx.actor.visible_tags["*.*"] == nil then ctx.error("missing wildcard tags") end
+            if #ctx.actor.visible_tags["*.*"] ~= 2 then ctx.error("bad tags count") end
             -- Without a domain/doc_type, scope/scopes are absent
             if ctx.actor.scope ~= nil then ctx.error("scope should be nil") end
             if ctx.actor.scopes ~= nil then ctx.error("scopes should be nil") end

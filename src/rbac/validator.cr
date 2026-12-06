@@ -300,17 +300,19 @@ module Facet
       # Validates the `visible_tags` and `view` tags across a role and its
       # domain's doctypes. Advisory only (warn).
       def self.validate_tags(
-        visible_tags : Array(String)?,
+        visible_tags : VisibleTags?,
         known_tags : Set(String),
         warnings : Array(String),
         context : String = "role",
       ) : Nil
         return if visible_tags.nil?
 
-        visible_tags.each do |tag|
-          next if tag == "*" || tag == "default"
-          unless known_tags.includes?(tag)
-            warnings << "#{context}: unknown tag '#{tag}' (will fail closed if unused)"
+        visible_tags.entries.each_value do |tags|
+          tags.each do |tag|
+            next if tag == "*" || tag == "default"
+            unless known_tags.includes?(tag)
+              warnings << "#{context}: unknown tag '#{tag}' (will fail closed if unused)"
+            end
           end
         end
       end

@@ -29,11 +29,13 @@ fields:
     title: Description
     description: "A human-readable description of what this role grants access to."
   visible_tags:
-    type: array
+    type: dictionary
     title: "Visible Tags"
-    description: 'Tags controlling field-level read visibility. Only fields whose `view` tags are all present in this list will be emitted on read. Defaults to ["default"] if not set. Use ["*"] for full visibility.'
-    items:
-      type: string
+    description: 'Per-doctype field-tag visibility. A map keyed by doctype path (`*.*`, `domain.*`, `domain.Doctype`, `domain.Doctype.Child`) to the tags a caller may see on that doctype. The effective tag set for a doctype is the union of every entry whose key matches it (prefix-match, like a permission `on`). A field is emitted only when all of its `view` tags are in that set. Defaults to `{"*.*": ["default"]}` if not set. Use `{"*.*": ["*"]}` for full visibility.'
+    values:
+      type: array
+      items:
+        type: string
   connectivity:
     type: array
     title: "Connectivity"
@@ -49,7 +51,7 @@ fields:
   permissions:
     type: array
     title: Permissions
-    description: "A list of structured permission objects. Each permission has 'action', 'on', and optional 'scope' and 'except' fields."
+    description: "A list of structured permission objects. Each permission has 'action', 'on', and optional 'scope' and 'except' fields. On a composed role (non-empty `template_refs`) this field is derived — the server writes it from the templates; a client write turns the role custom."
     items:
       type: object
       properties:
@@ -75,3 +77,33 @@ fields:
           description: "Optional list of concrete 'domain.Doctype' paths subtracted from the permission's reach. A target matching an entry never matches the permission, even when it matches 'on'; entries prefix-match (an entry on 'core.DocType' also excludes 'core.DocType.Comment'). No wildcards. Lets a blanket line step aside for a scoped re-grant on the same doctypes."
           items:
             type: string
+  template_refs:
+    type: array
+    title: "Template Refs"
+    description: "Ordered role-template names this role follows. Non-empty means the role is composed: the server derives `permissions` and `visible_tags` from the templates and updates them when a template changes. Empty means the role is custom. A client write of `permissions` or `visible_tags` on a composed role turns it custom."
+    items:
+      type: string
+    default: []
+  derived_from:
+    type: object
+    title: "Derived From"
+    description: "Server-written provenance for a custom role that came from templates: the refs it was built from, each template's document version at detach time, and when/by whom it detached. Absent on a role that never followed a template."
+    properties:
+      refs:
+        type: array
+        title: "Refs"
+        description: "The template names the role followed before it became custom."
+        items:
+          type: string
+      revisions:
+        type: object
+        title: "Revisions"
+        description: "Each template's document version at detach time, keyed by template name."
+      detached_at:
+        type: datetime
+        title: "Detached At"
+        description: "When the role stopped following its templates."
+      detached_by:
+        type: string
+        title: "Detached By"
+        description: "The account id that made the role custom."

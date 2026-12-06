@@ -1,0 +1,27 @@
+{
+  "name": "union",
+  "description": "Distinct lines from distinct templates concatenate in template_refs order.",
+  "templates": [
+    {
+      "permissions": [
+        { "action": "read", "on": "crm.Deal" },
+        { "action": "read", "on": "crm.Contact" }
+      ],
+      "visible_tags": { "*.*": ["default"] }
+    },
+    {
+      "permissions": [
+        { "action": "update", "on": "crm.Deal" }
+      ],
+      "visible_tags": { "crm.Deal": ["finance"] }
+    }
+  ],
+  "expected": {
+    "permissions": [
+      { "action": "read", "on": "crm.Deal" },
+      { "action": "read", "on": "crm.Contact" },
+      { "action": "update", "on": "crm.Deal" }
+    ],
+    "visible_tags": { "*.*": ["default"], "crm.Deal": ["finance"] }
+  }
+}

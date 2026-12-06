@@ -346,7 +346,7 @@ module Facet
 
         field_def = definition.fields[field]?
         return nil if field_def.nil?
-        return nil if RBAC::ReadEnforcer.field_visible?(auth_context, field_def)
+        return nil if RBAC::ReadEnforcer.field_visible?(auth_context, definition, field_def)
 
         Util::FilterClauses::FilterGrammarError.new(field, "invisible_filter_field",
           "field '#{field}' is not visible to the active role")

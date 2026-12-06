@@ -28,6 +28,7 @@ require "./reference_check"
 require "./file_mime_check"
 require "./money_currency_check"
 require "./unique_constraint"
+require "./role_template_propagation"
 require "./view_template_gate"
 require "./collection_view_gate"
 require "../secrets/adoption"
@@ -93,7 +94,7 @@ module Facet
           # override so a system-authorized mutation (e.g. a Lua `document.*`
           # call driven by a user action) can still be attributed to the
           # original caller in the audit log.
-          actioner_id = actioner_id || auth_context.account_id
+          actioner_id = resolve_actioner_id(actioner_id, auth_context)
 
           # core.DocType: the definition is an ordinary projection row to
           # the patch pipeline, so the flat PATCH used to write it with
@@ -244,6 +245,13 @@ module Facet
 
             result = finalize_and_persist(span, txn, defn, domain, doc_type, doc_id, actioner_id, auth_context, cause, provenance, mut_id, reentrant, current, merged, projection)
 
+            # Propagate a role-template write to every composed role that
+            # references it, in the same transaction. The role mutations
+            # share the template mutation's causal trace.
+            if prop_error = propagate_role_template(txn, domain, doc_type, doc_id, result, cause, auth_context)
+              next prop_error
+            end
+
             # Drain the update hook's notification queue now that the
             # operation succeeded (a no-op update included — the hook ran
             # and may have sent). `doc_ref = nil` entries resolve to the
@@ -255,6 +263,12 @@ module Facet
 
           result
         end
+      end
+
+      # The actioner id for the mutation: the explicit override when given,
+      # otherwise the auth context's account id.
+      private def self.resolve_actioner_id(actioner_id : String?, auth_context : RBAC::AuthContext) : String
+        actioner_id || auth_context.account_id
       end
 
       # Records a finished update on the span — the mutation id on success,
@@ -270,6 +284,23 @@ module Facet
         in Facet::ServiceError
           Telemetry.record_error(span, result)
         end
+      end
+
+      # Propagates an `iam.RoleTemplate` write to every composed role that
+      # references it. No-op for every other doctype.
+      private def self.propagate_role_template(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        result : Result | Facet::ServiceError,
+        cause : Mutation::Cause?,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        return nil unless {domain, doc_type} == {"iam", "RoleTemplate"}
+        return nil unless result.is_a?(Result)
+
+        RoleTemplatePropagation.call(db, doc_id, result.mutation_id, cause.try(&.trace), auth_context)
       end
 
       # core.DocType PATCH dispatch (B-371): merges the patch over the
@@ -330,6 +361,16 @@ module Facet
         patch : JSON::Any,
         auth_context : RBAC::AuthContext,
       ) : JSON::Any | Facet::ServiceError
+        # Role composition normalization (iam.Roles only): a composed role's
+        # rights are derived from its templates; a client write of rights on
+        # a composed role turns it custom. Runs before the authority
+        # boundary so authority judges the content that will land.
+        if {domain, doc_type} == {"iam", "Roles"}
+          normalized = RBAC::RoleComposition.normalize(db, "update", current, merged, patch, auth_context)
+          return normalized if normalized.is_a?(Facet::ServiceError)
+          merged = normalized
+        end
+
         gated = validate_rbac_definitions?(db, span, domain, doc_type, merged, projection, patch)
         return gated if gated.is_a?(Facet::ServiceError)
         merged = gated
@@ -652,7 +693,7 @@ module Facet
         merged : JSON::Any,
         projection : Mutation::Client::Projection?,
       ) : Facet::ServiceError?
-        if {domain, doc_type} == {"iam", "Roles"}
+        if {domain, doc_type} == {"iam", "Roles"} || {domain, doc_type} == {"iam", "RoleTemplate"}
           return validate_role_permissions?(db, span, merged)
         end
 

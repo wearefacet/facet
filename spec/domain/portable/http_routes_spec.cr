@@ -563,7 +563,7 @@ describe Facet::Domain::Portable::Routes do
           Facet::Mutation::Client.create(
             db, "iam", "Roles",
             doc_id: "iam.Roles.portable_route_real",
-            content: %({"name": "portable_route_real", "visible_tags": ["default"], "permissions": [{"action": "read", "on": "core.Domain"}]}),
+            content: %({"name": "portable_route_real", "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "read", "on": "core.Domain"}]}),
             actioner_id: "system",
           ).should be_a(String)
           role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.portable_route_real").not_nil!

@@ -416,6 +416,15 @@ module Facet
         # Normalize canonical formats (e.g. \r\n → \n in longtext)
         document = Document::Normalize.call(document, definition)
 
+        # Role composition normalization (iam.Roles only): a composed role's
+        # rights are derived from its templates. Runs before the authority
+        # boundary so authority judges the content that will land.
+        if {domain, doc_type} == {"iam", "Roles"}
+          normalized = RBAC::RoleComposition.normalize(db, "create", nil, document, document, auth_context)
+          return normalized if normalized.is_a?(Facet::ServiceError)
+          document = normalized
+        end
+
         # The read-only gate already ran on the raw caller body above. The
         # materialized defaults are in the document now; the gate must not
         # re-run (B-349).
@@ -486,10 +495,11 @@ module Facet
         parent_id : String?,
         auth_context : RBAC::AuthContext,
       ) : Facet::ServiceError?
-        # Authoring-time RBAC validation for role documents — reject
-        # permission lines that reference unknown scope aliases or are
-        # malformed (fail closed at authoring time, never a silent empty set).
-        if {domain, doc_type} == {"iam", "Roles"}
+        # Authoring-time RBAC validation for role and role-template
+        # documents — reject permission lines that reference unknown scope
+        # aliases or are malformed (fail closed at authoring time, never a
+        # silent empty set).
+        if {domain, doc_type} == {"iam", "Roles"} || {domain, doc_type} == {"iam", "RoleTemplate"}
           perms_raw = document["permissions"]?.try(&.as_a) || [] of JSON::Any
           rbac_errors = RBAC::Validator.validate_permissions_for(perms_raw, db)
           return Facet::ServiceError.new(422, "RBAC permission validation failed", details: rbac_errors) unless rbac_errors.empty?
@@ -710,6 +720,8 @@ module Facet
       #   same everywhere (the account's `roles` array, login election,
       #   and the projections table). The `name` field's
       #   `^[a-z][a-z0-9_]*$` pattern guarantees a slug-safe suffix.
+      # - `iam.RoleTemplate` → `iam.RoleTemplate.{name}`, the same named-id
+      #   form a composed role's `template_refs` stores.
       # - `iam.Account` → the email address, lowercased. Every surface
       #   that shows a raw id (the mutation log's `actioner_id`, CSV
       #   exports of reference fields, API paths) then names the actor
@@ -727,25 +739,12 @@ module Facet
       ) : String
         return doc_id if doc_id
 
-        if {domain, doc_type} == {"iam", "Roles"}
-          name = final_document["name"]?.try(&.as_s?)
-          raise Facet::NamedIdError.new(422, "Role creation requires a 'name'") if name.nil? || name.empty?
-          role_doc_id = "iam.Roles.#{name}"
-          lock_named_id(txn, "iam", "Roles", role_doc_id)
-          if Facet::Util::Projections.exists?(txn, "iam", "Roles", role_doc_id)
-            raise Facet::NamedIdError.new(409, "Role '#{name}' already exists")
-          end
-          return role_doc_id
+        if {domain, doc_type} == {"iam", "Roles"} || {domain, doc_type} == {"iam", "RoleTemplate"}
+          return resolve_named_doctype_id(txn, domain, doc_type, final_document)
         end
 
         if {domain, doc_type} == {"iam", "Account"}
-          email = final_document["email"]?.try(&.as_s?).try(&.strip.downcase)
-          raise Facet::NamedIdError.new(422, "Account creation requires an 'email'") if email.nil? || email.empty?
-          lock_named_id(txn, "iam", "Account", email)
-          if Facet::Util::Projections.exists?(txn, "iam", "Account", email)
-            raise Facet::NamedIdError.new(409, "Account '#{email}' already exists")
-          end
-          return email
+          return resolve_account_id(txn, final_document)
         end
 
         if id_defn = definition.identifier
@@ -753,6 +752,36 @@ module Facet
         else
           Util::ScriptHelpers.ulid
         end
+      end
+
+      # The named-id form `{domain}.{doc_type}.{name}` for `iam.Roles` and
+      # `iam.RoleTemplate`. The `name` field's `^[a-z][a-z0-9_]*$` pattern
+      # guarantees a slug-safe suffix.
+      private def self.resolve_named_doctype_id(
+        txn : DB::Connection,
+        domain : String,
+        doc_type : String,
+        final_document : JSON::Any,
+      ) : String
+        name = final_document["name"]?.try(&.as_s?)
+        raise Facet::NamedIdError.new(422, "#{doc_type} creation requires a 'name'") if name.nil? || name.empty?
+        named_doc_id = "#{domain}.#{doc_type}.#{name}"
+        lock_named_id(txn, domain, doc_type, named_doc_id)
+        if Facet::Util::Projections.exists?(txn, domain, doc_type, named_doc_id)
+          raise Facet::NamedIdError.new(409, "#{doc_type} '#{name}' already exists")
+        end
+        named_doc_id
+      end
+
+      # The lowercased email as the `iam.Account` id.
+      private def self.resolve_account_id(txn : DB::Connection, final_document : JSON::Any) : String
+        email = final_document["email"]?.try(&.as_s?).try(&.strip.downcase)
+        raise Facet::NamedIdError.new(422, "Account creation requires an 'email'") if email.nil? || email.empty?
+        lock_named_id(txn, "iam", "Account", email)
+        if Facet::Util::Projections.exists?(txn, "iam", "Account", email)
+          raise Facet::NamedIdError.new(409, "Account '#{email}' already exists")
+        end
+        email
       end
 
       # Serialises concurrent creates that derive the same business-key id

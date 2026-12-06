@@ -206,6 +206,20 @@ module Facet
         error = RBAC::RoleAuthority.authorize_transition(db, "delete", domain, doc_type, proj.content, nil, auth_context)
         return error if error
 
+        # A referenced role template cannot be deleted directly — the client
+        # resolves it first (detach every role, or remove the ref and
+        # re-merge). See `doc/plans/role-templates.md` §7.4.
+        if {domain, doc_type} == {"iam", "RoleTemplate"}
+          roles = RBAC::RoleComposition.referencing_roles(db, RBAC::RoleComposition.template_name(doc_id))
+          unless roles.empty?
+            return Facet::ServiceError.new(
+              409,
+              "template is still referenced by #{roles.size} role(s)",
+              details: roles.map { |r| ValidationError.new(r, code: "template_in_use") },
+            )
+          end
+        end
+
         {defn, proj}
       end
 

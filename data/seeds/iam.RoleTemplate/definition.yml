@@ -1,0 +1,79 @@
+doctype: RoleTemplate
+domain: iam
+schema_version: 1
+aggregate_root: true
+display_name: "{{ label }}"
+search: "{{ label }} {{ description }}"
+description: "A reusable bundle of role concerns. A composed role follows one or more templates and its rights are the union of theirs; editing a template updates every composed role that references it. A template is never assigned to an account and carries no role powers (level, connectivity, assistant budget)."
+icon: layers
+fields:
+  name:
+    type: string
+    required: true
+    unique: true
+    title: "Template Name"
+    description: "A unique identifier for the template (e.g. 'sales_rep', 'employee_basics')."
+    pattern: "^[a-z][a-z0-9_]*$"
+    pattern_flags: ""
+    filters: [equality, text_search]
+  label:
+    type: string
+    required: true
+    title: "Label"
+    description: "The display name shown in the template picker (e.g. 'Sales rep')."
+    filters: [equality, text_search]
+  description:
+    type: longtext
+    required: true
+    title: Description
+    description: "The concern this template grants and its justification. Shown in the template picker and the role's 'built from' strip."
+  permissions:
+    type: array
+    title: Permissions
+    description: "A list of structured permission objects, the same line shape as a role's permissions. A composed role's rights are the union of its templates' lines."
+    items:
+      type: object
+      properties:
+        action:
+          type: string
+          required: true
+          title: Action
+          description: "The granted action: 'read', 'create', 'update', 'delete', 'action_name', or '*' for all."
+        "on":
+          type: string
+          required: true
+          title: "On"
+          description: "The target resource path: 'domain.DocType' or 'domain.DocType.ChildDocType' or '*.*' for all."
+        scope:
+          type: array
+          title: Scope
+          description: "Optional list of named-scope aliases referencing `scopes:` entries on the leaf doctype. Pass one or more '$<name>' aliases to restrict this permission to rows matching any (OR) of those named scopes' `where` clauses. Omit (or include '$all') for unrestricted access. Roles cannot author custom query predicates."
+          items:
+            type: string
+        except:
+          type: array
+          title: Except
+          description: "Optional list of concrete 'domain.Doctype' paths subtracted from the permission's reach. A target matching an entry never matches the permission, even when it matches 'on'; entries prefix-match (an entry on 'core.DocType' also excludes 'core.DocType.Comment'). No wildcards."
+          items:
+            type: string
+  visible_tags:
+    type: dictionary
+    title: "Visible Tags"
+    description: 'Per-doctype field-tag visibility. A map keyed by doctype path (`*.*`, `domain.*`, `domain.Doctype`, `domain.Doctype.Child`) to the tags a caller may see on that doctype. The effective tag set for a doctype is the union of every entry whose key matches it (prefix-match, like a permission `on`). A field is emitted only when all of its `view` tags are in that set. Defaults to `{"*.*": ["default"]}` if not set. Use `{"*.*": ["*"]}` for full visibility.'
+    values:
+      type: array
+      items:
+        type: string
+  source:
+    type: object
+    title: "Source"
+    description: "Set by the package importer when a marketplace package ships this template. Absent for a template authored in the app."
+    properties:
+      package:
+        type: string
+        title: "Package"
+        description: "The package that shipped this template."
+      version:
+        type: string
+        title: "Version"
+        description: "The package version that shipped this template."

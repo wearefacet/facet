@@ -197,7 +197,9 @@ module Facet
             "display_name" => account ? JSON::Any.new(account[:display_name]) : JSON::Any.new(nil),
           } of String => JSON::Any),
           "role"         => JSON::Any.new(active_role.role_id),
-          "visible_tags" => JSON::Any.new(active_role.visible_tags.to_a.sort.map { |t| JSON::Any.new(t) }),
+          "visible_tags" => JSON::Any.new(
+            active_role.visible_tags.to_h.transform_values { |tags| JSON::Any.new(tags.map { |t| JSON::Any.new(t) }) }
+          ),
         } of String => JSON::Any
         if perms = manifest[:permissions]
           perms_h = {} of String => JSON::Any

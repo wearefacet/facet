@@ -17,7 +17,7 @@ private def authority_caller_ctx(level : Int32, perms : Array(String) = ["*|*.*"
     action, on = p.split("|", 2)
     %( {"action": "#{action}", "on": "#{on}"} )
   end
-  role_content = %({"name": "caller_role", "level": #{level}, "visible_tags": ["default", "hr"], "connectivity": [], "permissions": [#{lines.join(", ")}]})
+  role_content = %({"name": "caller_role", "level": #{level}, "visible_tags": {"*.*": ["default", "hr"]}, "connectivity": [], "permissions": [#{lines.join(", ")}]})
   role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
   Facet::RBAC::AuthContext.authenticated("caller-#{level}", role)
 end
@@ -258,7 +258,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       # viewer carries [default]; the caller carries [default, hr]. The
       # "finance" tag is in neither union → denied.
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
-        %({"visible_tags": ["default", "finance"]}), ctx)
+        %({"visible_tags": {"*.*": ["default", "finance"]}}), ctx)
       result.should be_a(Facet::ServiceError)
       err = result.as(Facet::ServiceError)
       err.status.should eq(403)
@@ -274,11 +274,11 @@ describe "RBAC::RoleAuthority on CRUD" do
       # Same shape as the denial above, but the caller's visible_tags
       # carry the wildcard: the union contains everything, so the write
       # lands (the admin escape hatch in tag_errors).
-      role_content = %({"name": "wildcard_caller", "level": 30, "visible_tags": ["*"], "permissions": [{"action": "update", "on": "*.*"}]})
+      role_content = %({"name": "wildcard_caller", "level": 30, "visible_tags": {"*.*": ["*"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
       ctx = Facet::RBAC::AuthContext.authenticated("wildcard-caller", role)
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
-        %({"visible_tags": ["default", "finance"]}), ctx)
+        %({"visible_tags": {"*.*": ["default", "finance"]}}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
   end
@@ -288,7 +288,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
-        %({"visible_tags": ["default", "hr"]}), ctx)
+        %({"visible_tags": {"*.*": ["default", "hr"]}}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
   end
@@ -321,7 +321,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.viewer",
         %({"connectivity": ["assistant"], "assistant_token_budget": 500}), Facet::RBAC::AuthContext.system)
 
-      role_content = %({"name": "budget_caller", "level": 30, "connectivity": ["assistant"], "assistant_token_budget": 100, "visible_tags": ["default"], "permissions": [{"action": "update", "on": "*.*"}]})
+      role_content = %({"name": "budget_caller", "level": 30, "connectivity": ["assistant"], "assistant_token_budget": 100, "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
       ctx = Facet::RBAC::AuthContext.authenticated("budget-caller", role)
 
@@ -344,7 +344,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       # Caller: enabled, unlimited budget. Previous viewer: disabled.
       # A resulting enabled+unlimited write is implied by the caller alone
       # here — flip the shapes: caller disabled, previous enabled with 50.
-      role_content = %({"name": "no_access_caller", "level": 30, "connectivity": [], "assistant_token_budget": null, "visible_tags": ["default"], "permissions": [{"action": "update", "on": "*.*"}]})
+      role_content = %({"name": "no_access_caller", "level": 30, "connectivity": [], "assistant_token_budget": null, "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
       ctx = Facet::RBAC::AuthContext.authenticated("no-access-caller", role)
 
@@ -394,7 +394,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       account = authority_create_account(db, "dual@example.test", ["iam.Roles.admin"], Facet::RBAC::AuthContext.system)
       account_id = account.as(Facet::Document::Create::Result).projection.id
 
-      viewer_content = %({"name": "viewer", "level": 20, "visible_tags": ["default"], "permissions": [{"action": "read", "on": "*.*", "except": ["core.SystemSettings", "iam.OIDCProvider"]}]})
+      viewer_content = %({"name": "viewer", "level": 20, "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "read", "on": "*.*", "except": ["core.SystemSettings", "iam.OIDCProvider"]}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(viewer_content))
       ctx = Facet::RBAC::AuthContext.authenticated(account_id, role)
 
@@ -404,7 +404,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.as(Facet::ServiceError).status.should eq(403)
 
       # Even with the write grant, viewer's level (20) cannot assign admin.
-      writer_content = %({"name": "viewer_writer", "level": 20, "visible_tags": ["default"], "permissions": [{"action": "update", "on": "*.*"}]})
+      writer_content = %({"name": "viewer_writer", "level": 20, "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       writer = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(writer_content))
       writer_ctx = Facet::RBAC::AuthContext.authenticated(account_id, writer)
       result2 = authority_update(db, "iam", "Account", account_id, %({"roles": ["iam.Roles.admin"]}), writer_ctx)
@@ -435,7 +435,7 @@ describe "RBAC::RoleAuthority on CRUD" do
   it "denies a Real write when the elected role carries no level (fail closed)" do
     with_db do |db|
       authority_seed_roles(db)
-      role_content = %({"name": "levelless", "visible_tags": ["default"], "permissions": [{"action": "update", "on": "*.*"}]})
+      role_content = %({"name": "levelless", "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
       ctx = Facet::RBAC::AuthContext.authenticated("levelless-caller", role)
 

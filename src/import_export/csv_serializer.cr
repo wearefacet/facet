@@ -77,7 +77,7 @@ module Facet
       # Shared by `header` and `encode_row` so the two never disagree.
       private def self.visible_field_names(definition : Doctype::DoctypeDefinition, auth_context : RBAC::AuthContext) : Array(String)
         definition.fields.keys.select do |name|
-          RBAC::FieldVisibility.field_visible?(auth_context, definition.fields[name])
+          RBAC::FieldVisibility.field_visible?(auth_context, definition, definition.fields[name])
         end
       end
 

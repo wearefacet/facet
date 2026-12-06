@@ -58,12 +58,12 @@ module Facet
         manifest = IAM::Helpers.build_effective_manifest(effective)
         doctype_actions = reached_doctypes(db, effective, role.permissions)
 
-        fields_filter = field_filter_for(role)
         doctypes = {} of String => JSON::Any
         doctype_actions.each do |doctype_id, actions|
           definition = Doctype::DefinitionStore.fetch(db, doctype_id)
           next if definition.nil?
 
+          fields_filter = field_filter_for(role, definition)
           action_filter = ->(name : String) { actions.includes?(name) }
           parts = Doctype::SchemaJson.build(definition, fields_filter, action_filter)
           payload = {
@@ -110,15 +110,16 @@ module Facet
 
       # ── Internals ───────────────────────────────────────────────────────
 
-      # Builds the field filter for one role. `nil` means no filter — a
-      # wildcard-tag role sees every field, so `SchemaJson` runs its exact
-      # unfiltered walk. Any other role filters through the shared
+      # Builds the field filter for one role against one doctype. `nil`
+      # means no filter — a role whose effective tag set for the doctype
+      # carries the wildcard tag sees every field, so `SchemaJson` runs its
+      # exact unfiltered walk. Any other role filters through the shared
       # `FieldVisibility` tag-subset rule (untagged fields resolve to
       # `["default"]`, fail closed).
-      private def self.field_filter_for(role : RBAC::ActiveRole) : Proc(Doctype::FieldDefinition, Bool)?
-        return nil if role.wildcard_tags?
-        visible_tags = role.visible_tags
-        ->(field : Doctype::FieldDefinition) { RBAC::FieldVisibility.field_visible?(field, visible_tags) }
+      private def self.field_filter_for(role : RBAC::ActiveRole, definition : Doctype::DoctypeDefinition) : Proc(Doctype::FieldDefinition, Bool)?
+        tags = role.tags_for(definition.domain, [definition.doctype])
+        return nil if tags.includes?(RBAC::VisibleTags::WILDCARD_TAG)
+        ->(field : Doctype::FieldDefinition) { RBAC::FieldVisibility.field_visible?(field, tags) }
       end
 
       # The doctypes the effective scope reaches, each carrying the union of

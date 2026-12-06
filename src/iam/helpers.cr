@@ -164,15 +164,16 @@ module Facet
         channels.any?(&.as_s?.try(&.==("mcp")))
       end
 
-      # The active role's `visible_tags` as a sorted wire array — the same
-      # set the read mask and the write guards apply (`RBAC::FieldVisibility`).
-      # Served by `GET /Api/iam/me` and the refresh/login emits so the SPA can
-      # hide affordances for fields the caller can never see (B-176). Nil
-      # when the role projection is missing; the frontend then applies no
-      # filter (an affordance hint only — the enforcers stay the boundary).
-      def self.build_visible_tags(role_content : JSON::Any?) : Array(String)?
+      # The active role's `visible_tags` map (doctype path → sorted tag
+      # array) — the same per-doctype tag sets the read mask and the write
+      # guards apply (`RBAC::FieldVisibility`). Served by `GET /Api/iam/me`
+      # and the refresh/login emits so the SPA can hide affordances for
+      # fields the caller can never see (B-176). Nil when the role
+      # projection is missing; the frontend then applies no filter (an
+      # affordance hint only — the enforcers stay the boundary).
+      def self.build_visible_tags(role_content : JSON::Any?) : Hash(String, Array(String))?
         return nil if role_content.nil?
-        RBAC::ActiveRole.from_projection_content(role_content).visible_tags.to_a.sort
+        RBAC::ActiveRole.from_projection_content(role_content).visible_tags.to_h
       end
 
       # Builds the permission manifest (UX only) from the role definition.
