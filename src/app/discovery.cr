@@ -3,9 +3,11 @@
 
 require "json"
 require "pg"
+require "set"
 require "../rbac/app_scope"
 require "../rbac/grant_resolver"
 require "../rbac/active_role"
+require "../rbac/enforcer_support"
 require "../rbac/field_visibility"
 require "../iam/helpers"
 require "../doctype/definition_store"
@@ -54,7 +56,7 @@ module Facet
         app_content : JSON::Any,
       ) : JSON::Any
         manifest = IAM::Helpers.build_effective_manifest(effective)
-        doctype_actions = reached_doctypes(db, effective)
+        doctype_actions = reached_doctypes(db, effective, role.permissions)
 
         fields_filter = field_filter_for(role)
         doctypes = {} of String => JSON::Any
@@ -132,8 +134,13 @@ module Facet
       # doctypes a fold covers — enforcement denies a carved doctype at the
       # role line before the grant is ever consulted. A concrete or nested
       # entry walks the composition tree (`add_reached`): the grant reaches
-      # the children of the doctype it names, and their children in turn.
-      private def self.reached_doctypes(db : DB::Connection, effective : RBAC::EffectiveScope) : Hash(String, Set(String))
+      # the children of the doctype it names, and their children in turn,
+      # each under the per-level chain rule the document enforcer applies.
+      private def self.reached_doctypes(
+        db : DB::Connection,
+        effective : RBAC::EffectiveScope,
+        role_permissions : Array(RBAC::Permission),
+      ) : Hash(String, Set(String))
         reached = {} of String => Set(String)
 
         effective.entries.each do |entry|
@@ -152,9 +159,9 @@ module Facet
             # the same domain — the composition path carries doctype names,
             # and every definition is keyed `{domain}.{Doctype}` (the way
             # the nested route resolver walks `children` entries). The
-            # composition tree comes with the leaf: each child of a reached
-            # definition joins the cross-section (`add_reached`).
-            add_reached(reached, db, entry.domain, entry.path, surviving)
+            # composition tree comes with the leaf, under the same chain
+            # rule enforcement applies (`add_reached`).
+            add_reached(reached, db, role_permissions, entry.domain, entry.path, surviving.keys.to_set)
           end
         end
 
@@ -164,33 +171,37 @@ module Facet
       # Adds the definition at `path`, then walks its composition children
       # recursively. A grant on `crm.Account` reaches `crm.Account.LineItem`
       # rows through the composition (the enforcement prefix rule on grant
-      # targets), so the child's definition belongs in the cross-section —
-      # without the walk the agent could read and write child rows whose
-      # schema it never sees. Each child carries the actions whose folded
-      # `except` list does not cover the child's own composition path: a
-      # carve-out on the parent carries down, and a carve-out naming the
-      # child path removes the action there — or the child itself, when it
-      # takes the child's last surviving action. Composition is a tree
-      # (`member_of` names a single parent), so a leaf id never repeats
-      # inside one entry's walk.
+      # targets) — but only when the ROLE reaches them too: enforcement
+      # gates a document child one level at a time, and a parent line never
+      # covers the child level. So each child joins the cross-section only
+      # when `EnforcerSupport.chain_reaches?` holds for the action on the
+      # child's full path against the role's own lines — the same predicate
+      # the chain gate's deny branch applies, so the payload and the
+      # enforced surfaces cannot drift apart. A carve-out subtracts at the
+      # level it names (`crm.Comment`, the leaf form the chain gate reads).
+      # Composition is a tree (`member_of` names a single parent), so a leaf
+      # id never repeats inside one entry's walk.
       private def self.add_reached(
         reached : Hash(String, Set(String)),
         db : DB::Connection,
+        role_permissions : Array(RBAC::Permission),
         domain : String,
         path : Array(String),
-        granted : Hash(String, Array(String)),
+        granted : Set(String),
       ) : Nil
         doctype_id = "#{domain}.#{path.last}"
         set = reached[doctype_id] ||= Set(String).new
-        granted.each_key { |action| set << action }
+        granted.each { |action| set << action }
 
         definition = Doctype::DefinitionStore.fetch(db, doctype_id)
         return if definition.nil?
         definition.children.each_value do |child|
           child_path = path + [child.doctype]
-          child_granted = granted.select { |_, folded| !except_covers?(folded, domain, child_path) }
+          child_granted = granted.select do |action|
+            RBAC::EnforcerSupport.chain_reaches?(role_permissions, action, domain, child_path)
+          end.to_set
           next if child_granted.empty?
-          add_reached(reached, db, domain, child_path, child_granted)
+          add_reached(reached, db, role_permissions, domain, child_path, child_granted)
         end
       end
 

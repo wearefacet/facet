@@ -263,7 +263,7 @@ describe "GET /Api/iam/apps/:slug/discovery" do
   it "drops a composition child its carve-out removes" do
     with_db do |db|
       role_id = create_discovery_role(db, "disc_carve_child", [
-        {"action" => "read", "on" => "*.*", "except" => ["crm.Contact.Comment"]},
+        {"action" => "read", "on" => "*.*", "except" => ["crm.Comment"]},
       ])
       app_id, _client_id = create_test_app(db, "disc-carve-child",
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
@@ -273,11 +273,13 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         discovery_session_headers(account_id, role_id))
       assert_http_status(resp, 200)
 
-      # The parent keeps its `read` — the carve-out names the child path,
-      # not the parent — but the child is gone: `read` was its last
-      # surviving action, and it dies at the child's composition path. The
-      # manifest carries the fold under the reserved descendant-carve-out
-      # key so a client matcher can subtract it too.
+      # The parent keeps its `read` — the carve-out names the child doctype,
+      # not the parent — but the child is gone: the chain gate checks the
+      # carve-out at the child's own level (`crm.Comment`, the leaf form it
+      # reads), the line no longer matches that level, and `read` was the
+      # child's last surviving action. The manifest carries the fold under
+      # the reserved descendant-carve-out key so a client matcher can
+      # subtract it too.
       body = JSON.parse(resp.body)
       body["doctypes"].as_h.keys.should eq(["crm.Contact"])
       body["permissions"].as_h.keys.sort!.should eq(["crm.Contact", "crm.Contact.except.read"])
@@ -287,7 +289,7 @@ describe "GET /Api/iam/apps/:slug/discovery" do
   it "keeps a composition child when only one of two actions is carved out" do
     with_db do |db|
       role_id = create_discovery_role(db, "disc_carve_action", [
-        {"action" => "read", "on" => "*.*", "except" => ["crm.Contact.Comment"]},
+        {"action" => "read", "on" => "*.*", "except" => ["crm.Comment"]},
         oauth_perm("update", "*.*"),
       ])
       app_id, _client_id = create_test_app(db, "disc-carve-action",
@@ -298,9 +300,9 @@ describe "GET /Api/iam/apps/:slug/discovery" do
         discovery_session_headers(account_id, role_id))
       assert_http_status(resp, 200)
 
-      # The carve-out takes `read` at the child's path, but `update` still
-      # reaches it — the fold is per action, so the child stays. The read
-      # fold rides the reserved descendant-carve-out key.
+      # The carve-out takes `read` at the child's level, but `update` still
+      # reaches it — the chain rule is per action, so the child stays. The
+      # read fold rides the reserved descendant-carve-out key.
       body = JSON.parse(resp.body)
       body["doctypes"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
       body["permissions"].as_h.keys.sort!.should eq(["crm.Contact", "crm.Contact.except.read"])
@@ -343,6 +345,92 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       body["doctypes"].as_h.keys.sort!.should eq(["crm.LogEntry", "crm.Project", "crm.Task"])
       body["doctypes"]["crm.Task"]["member_of"].as_s.should eq("Project")
       body["doctypes"]["crm.LogEntry"]["member_of"].as_s.should eq("Task")
+
+      # Enforcement agrees at every level: an app token for the same role
+      # reads the root flat, the child through the nested list, and the
+      # grandchild through the doubly-nested list.
+      project = Facet::Document::Create.call(db, "crm", "Project",
+        %({"name": "Eq Project"}), Facet::RBAC::AuthContext.system)
+      project_id = project.as(Facet::Document::Create::Result).projection.id
+      task = Facet::Document::Create.call(db, "crm", "Task",
+        %({"title": "Eq Task"}), Facet::RBAC::AuthContext.system,
+        meta_overrides: {"parent_id" => JSON::Any.new(project_id)},
+        authorize_path: ["Project", "Task"])
+      task_id = task.as(Facet::Document::Create::Result).projection.id
+
+      token = sign_app_token(account_id, role_id, app_id)
+      assert_http_status(get_discovery("/Api/crm/Project", bearer_headers(token)), 200)
+      tasks = get_discovery("/Api/crm/Project/#{project_id}/tasks", bearer_headers(token))
+      assert_http_status(tasks, 200)
+      rows = JSON.parse(tasks.body)["data"].as_a
+      rows.any? { |row| row["meta"]["id"].as_s == task_id }.should be_true
+    end
+  end
+
+  it "reaches a composition child only when the role carries a line at the child's level" do
+    with_db do |db|
+      parent_only = create_discovery_role(db, "disc_parent_only", [oauth_perm("read", "crm.Contact")])
+      parent_and_child = create_discovery_role(db, "disc_parent_child", [
+        oauth_perm("read", "crm.Contact"), oauth_perm("read", "crm.Comment"),
+      ])
+      app_id, _client_id = create_test_app(db, "disc-chain",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, roles: [parent_only, parent_and_child],
+        default_role: parent_only)
+
+      # The grant reaches the child by prefix, but the parent-only role has
+      # no line at the child's level — the chain gate would refuse the read,
+      # so the child stays out of the payload.
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, parent_only))
+      assert_http_status(resp, 200)
+      JSON.parse(resp.body)["doctypes"].as_h.keys.should eq(["crm.Contact"])
+
+      # Adding the child-level line makes the chain hold, and the child
+      # joins the cross-section.
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery?role=#{parent_and_child}",
+        discovery_session_headers(account_id, parent_only))
+      assert_http_status(resp, 200)
+      JSON.parse(resp.body)["doctypes"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
+    end
+  end
+
+  it "keeps the payload aligned with enforcement: listed doctypes read, omitted children are refused" do
+    with_db do |db|
+      wildcard_role = create_discovery_role(db, "disc_eq_wild", [oauth_perm("read", "*.*")])
+      parent_only = create_discovery_role(db, "disc_eq_parent", [oauth_perm("read", "crm.Contact")])
+      app_id, _client_id = create_test_app(db, "disc-eq",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, roles: [wildcard_role, parent_only],
+        default_role: wildcard_role)
+
+      contact = Facet::Document::Create.call(db, "crm", "Contact",
+        %({"name": "Eq Contact"}), Facet::RBAC::AuthContext.system)
+      contact_id = contact.as(Facet::Document::Create::Result).projection.id
+
+      # The wildcard role's payload lists both doctypes; an app token reads
+      # the parent flat and the child through the nested list.
+      disc = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, wildcard_role))
+      assert_http_status(disc, 200)
+      JSON.parse(disc.body)["doctypes"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
+
+      token = sign_app_token(account_id, wildcard_role, app_id)
+      assert_http_status(get_discovery("/Api/crm/Contact", bearer_headers(token)), 200)
+      assert_http_status(
+        get_discovery("/Api/crm/Contact/#{contact_id}/comments", bearer_headers(token)), 200)
+
+      # The parent-only role's payload lists the parent alone; the same app
+      # token shape reads the parent and is refused on the child.
+      disc = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery?role=#{parent_only}",
+        discovery_session_headers(account_id, wildcard_role))
+      assert_http_status(disc, 200)
+      JSON.parse(disc.body)["doctypes"].as_h.keys.should eq(["crm.Contact"])
+
+      token = sign_app_token(account_id, parent_only, app_id)
+      assert_http_status(get_discovery("/Api/crm/Contact", bearer_headers(token)), 200)
+      assert_http_status(
+        get_discovery("/Api/crm/Contact/#{contact_id}/comments", bearer_headers(token)), 403)
     end
   end
 
