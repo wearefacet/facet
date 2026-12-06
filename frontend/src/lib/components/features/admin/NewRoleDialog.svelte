@@ -343,7 +343,11 @@
 							</label>
 							{#if startMode === 'copy'}
 								<div class="start-detail">
-									<select class="copy-select" bind:value={copySource}>
+									<select
+										class="copy-select"
+										bind:value={copySource}
+										aria-label={m.rbac_start_copy()}
+									>
 										<option value="" disabled>{m.rbac_start_copy_placeholder()}</option>
 										{#each roles as r (r.name)}
 											<option value={r.name}>{r.label}</option>
