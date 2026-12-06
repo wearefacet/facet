@@ -5,7 +5,7 @@ Plans are temporary. A plan retires into the docs it produced.
 | Plan                                                                        | Topic                                          |
 | --------------------------------------------------------------------------- | ---------------------------------------------- |
 | [`artifact-variants.md`](artifact-variants.md)                              | Artifact variants — backend-generated renditions in the flat `artifacts` table (draft — decisions D1–D9 in §8) |
-| [`app-discovery.md`](app-discovery.md)                                      | App discovery endpoint — `GET /Api/iam/apps/:slug/discovery`, the app's data cross-section (implemented; Phase 4 `MetadataGate` follow-up open in §5) |
+| [`app-discovery.md`](app-discovery.md)                                      | App discovery endpoint — `GET /Api/iam/apps/:slug/discovery`, the app's data cross-section (implemented, incl. the `MetadataGate` follow-up in §5) |
 | [`container-release.md`](container-release.md)                              | Container release — backend changes, images, GHCR pipeline (Phases 0–7 green; Phase 8 first release run open — see the progress file) |
 | [`db-per-domain-placement.md`](db-per-domain-placement.md)                  | Per-domain database placement (phase target 2)  |
 | [`docker-install.md`](docker-install.md)                            | One-command Docker install (dev machines)       |

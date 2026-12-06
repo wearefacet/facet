@@ -52,6 +52,10 @@ module Facet
         # gate — no read line on the metadata doctype at all — serves the
         # rows the grants reach (flat gate only).
         metadata = authorize_path.nil? && MetadataGate.metadata_doctype?(domain, doc_type)
+        # App-scoped caller: the metadata plane answers solely from the
+        # effective scope (`MetadataGate`). The role-line branches below
+        # would widen the answer past the grant.
+        return MetadataGate.row_readable?(doc_type, doc_id, auth_context) if metadata && auth_context.app_scoped?
         if metadata &&
            EnforcerSupport.dispatch_action("read", domain, doc_type, auth_context, authorize_path).denied?
           return MetadataGate.row_readable?(doc_type, doc_id, auth_context)
@@ -92,6 +96,15 @@ module Facet
           return false unless PreviewEnforcer.authorizes?(db, "read", domain, doc_type, doc_id, auth_context)
           return EnforcerSupport.exists_undeleted?(db, domain, doc_type, doc_id)
         end
+
+        # App-scoped caller on a structural row: the metadata gate alone
+        # decides (the role gate below would widen past the grant); the
+        # existence check then runs as usual. `nil` when the caller is not
+        # app-scoped or the row is not structural — the regular gate runs.
+        app_gate = app_metadata_parent_gate(
+          db, domain, doc_type, doc_id, auth_context, authorize_path,
+        )
+        return app_gate unless app_gate.nil?
 
         gate = EnforcerSupport.dispatch_action("read", domain, doc_type, auth_context, authorize_path)
         if gate.denied?
@@ -138,6 +151,25 @@ module Facet
           )
           !exists.nil?
         end
+      end
+
+      # The app-scoped branch of the parent gate on a structural row:
+      # the metadata gate decides readability, then existence is verified
+      # in the same statement (a not-found and a denied read both surface
+      # as a non-disclosing `false`). Returns `nil` when the branch does
+      # not apply — a non-app caller, or any route with an authorize path.
+      private def self.app_metadata_parent_gate(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : AuthContext,
+        authorize_path : Array(String)?,
+      ) : Bool?
+        return nil unless authorize_path.nil? && MetadataGate.metadata_doctype?(domain, doc_type)
+        return nil unless auth_context.app_scoped?
+        return false unless MetadataGate.row_readable?(doc_type, doc_id, auth_context)
+        EnforcerSupport.exists_undeleted?(db, domain, doc_type, doc_id)
       end
 
       # Monotonic union (B-123) for the parent gate: OR the metadata clause
@@ -251,9 +283,16 @@ module Facet
         # denies) and the role dispatch collapse into one `Gate::Denied`,
         # which narrows to `1=0` here — the fan-out surfaces filter
         # silently; the primary endpoints answer 403 via `list_denied?`.
-        gate = EnforcerSupport.dispatch_action("read", domain, doc_type, auth_context, authorize_path)
-
         metadata = authorize_path.nil? && MetadataGate.metadata_doctype?(domain, doc_type)
+
+        # App-scoped caller: the list answers solely from the effective
+        # scope (`MetadataGate`) — the role-line branches below would
+        # widen past the grant.
+        if metadata && auth_context.app_scoped?
+          return MetadataGate.list_clause(doc_type, auth_context, start_idx)
+        end
+
+        gate = EnforcerSupport.dispatch_action("read", domain, doc_type, auth_context, authorize_path)
 
         if gate.denied?
           # Structural metadata (B-86): a caller with no read line on the
@@ -395,9 +434,12 @@ module Facet
 
         # The structural doctypes mirror their list gate (B-86): a caller
         # whose grants reach structural rows holds them for aggregates too.
-        if authorize_path.nil? && MetadataGate.metadata_doctype?(domain, doc_type) &&
-           MetadataGate.collection_reachable?(doc_type, auth_context)
-          return false
+        if authorize_path.nil? && MetadataGate.metadata_doctype?(domain, doc_type)
+          reachable = MetadataGate.collection_reachable?(doc_type, auth_context)
+          # App-scoped caller: the metadata gate alone decides — the role
+          # dispatch below would widen past the grant.
+          return !reachable if auth_context.app_scoped?
+          return false if reachable
         end
 
         # Definition-plane children of a readable doctype — see `list_denied?`.

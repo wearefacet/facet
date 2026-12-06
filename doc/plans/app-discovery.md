@@ -397,11 +397,16 @@ Regression: all MCP `get_schema` specs pass unchanged (Phase 1).
 
 ## 8. Done when
 
-- [x] Phases 1, 2, 2b, 3 implemented. Phase 4 (`MetadataGate` for app
-      callers) still awaits user validation.
+- [x] Phases 1, 2, 2b, 3, 4 implemented. Phase 4: definition reach for
+      app callers comes from the effective scope — `MetadataGate` builds
+      synthetic role-shaped lines from the entries, the role lines are not
+      consulted on the metadata plane, and the `read core.DocType` grant
+      entry is unnecessary.
 - [x] `bin/ameba` clean; `pnpm check` clean for `packages/sdk` and
       `packages/cli`.
-- [x] New specs green (31 examples in `spec/app/discovery_spec.cr`); full
-      backend suite green (8104 examples); OpenAPI drift check green.
+- [x] New specs green (31 examples in `spec/app/discovery_spec.cr`; 14
+      metadata-plane examples across `spec/rbac/read_enforcer_spec.cr` and
+      `spec/rbac/app_enforcement_spec.cr`); full backend suite green;
+      OpenAPI drift check green.
 - [x] Docs in §7 updated.
-- [ ] Commit on a feature branch, no tool signature in the message.
+- [x] Commit on a feature branch, no tool signature in the message.

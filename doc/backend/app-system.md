@@ -93,7 +93,7 @@ Grants are stored verbatim. The `write` alias is **not** pre-expanded in storage
 
 Grant coverage follows the route shape. Nested child routes (`/Api/:domain/:doctype/:id/...`) check the grant ceiling against the full composition path (`domain.Parent.Child...`), prefix-matched — a grant target on the parent covers the child level. Flat routes (`/Api/:domain/:doctype`) check the bare doctype path. Sidecar routes keep the host-scoped rule: a host grant implies the sidecar operation. A grant on the bare child doctype serves flat routes only. The grant ceiling is necessary but not sufficient on a nested child route: the role must also carry a permission line at every level of the composition path — parent and child (see [`rbac.md`](rbac.md) → Enforcement rules). Member-of children have no flat create route, so a nested create needs the parent-covered grant **and** the per-level role lines; a full-path role line alone is refused.
 
-An app token cannot read `core.DocType` unless the app holds a `core.DocType` grant. Apps that render enum labels or colours from the definition must hardcode them — or call the discovery endpoint, which carries the definitions the app may see (see [Discovery](#discovery)).
+An app credential reads the definitions (and domain rows) its effective scope reaches: a grant on a doctype implies read on the definition it describes — the same B-86 rule the metadata gate applies to roles. The pinned role's breadth never widens the answer, and a `core.DocType` grant entry is unnecessary (see [`rbac.md`](rbac.md) → Definition and domain visibility). Apps that render enum labels or colours from a definition call the discovery endpoint, which carries the definitions the app may see (see [Discovery](#discovery)).
 
 ---
 
@@ -357,7 +357,7 @@ The HTTP route is `GET /Api/iam/apps` (AuthHandler-protected, session-gated). Se
 
 ## Discovery
 
-`GET /Api/iam/apps/:slug/discovery` (AuthHandler-protected) answers one app's whole data cross-section in one payload: the effective permission manifest (grant ∩ role), the app's declared grants with their per-role activity, and every doctype definition the effective scope reaches. An agent reads it once to learn what the app serves; the app itself calls it at run time with its own slug.
+`GET /Api/iam/apps/:slug/discovery` (AuthHandler-protected) answers one app's whole data cross-section in one payload: the effective permission manifest (grant ∩ role), the app's declared grants with their per-role activity, and every doctype definition the effective scope reaches. An agent reads it once to learn what the app serves; the app itself calls it at run time with its own slug. The definition set matches what the app credential itself resolves from `core.DocType` and `core.Domain` (see [`rbac.md`](rbac.md) → Definition and domain visibility).
 
 **Source files:** `src/app/discovery.cr` (builder), `src/app/discovery_cache.cr` (cache), `src/iam/routes.cr` (route), `src/doctype/schema_json.cr` (shared schema serializer).
 
