@@ -4,7 +4,7 @@ description: Fetch one app's data cross-section — permissions, grants, and doc
 type: how-to
 audience: [developer]
 features: [APP-13]
-verified_at: dbeeeb2
+verified_at: 4e452a2
 sidebar:
   order: 6
 ---
@@ -92,8 +92,9 @@ The `doctypes` schemas carry the real field names and types, with the
 fields the role cannot see removed and the named actions cut to the
 granted ones. A doctype the scope does not reach does not appear — the
 answer is a cross-section, not the installation. A grant on a parent
-doctype brings the schemas of its composition children too, each cut to
-the actions the `except` carve-outs leave at that child.
+doctype brings the schemas of its composition children too — each one
+only when the role carries a line for the action at every level of that
+child's path, the same chain rule the API applies to the rows.
 
 ### 3. Revalidate instead of re-downloading
 
