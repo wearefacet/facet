@@ -189,9 +189,6 @@ covers `iam.RoleTemplate` and:
 removed, scopes widened/narrowed, visible tags added/removed, member
 count. The editor calls it before save (§8.4).
 
-When the impact widens any role, the template write requires a
-`reason`, stored on the mutation and carried through the causal chain.
-
 ### 7.4 Template deletion
 
 Deleting a referenced template answers `409 template_in_use` with the
@@ -288,7 +285,6 @@ Saving "Sales rep" updates 3 roles · 14 members
   sales_rep        9         + crm.Deal delete ($mine)        ▲ widens
   sales_manager    4         no change (already All)
   field_sales      1         + crm.Deal delete ($mine)        ▲ widens
-Reason (required when rights widen) [______________________]
                                         [ Cancel ]  [ Save & update roles ]
 ```
 
@@ -315,7 +311,7 @@ role's current rights, with an option **"and make this role follow it"**
 |---|---|
 | Why does this role hold right X? | Origin template + its `description` |
 | What is this role made of? | `template_refs` (composed) or `derived_from` (custom) |
-| Who widened this role, and why? | The role mutation → `cause_parent` → template mutation (actor, `reason`) |
+| Who widened this role? | The role mutation → `cause_parent` → template mutation (actor, timestamp) |
 | What would a template edit change? | The impact endpoint / dialog, before save |
 
 ## 10. Phases

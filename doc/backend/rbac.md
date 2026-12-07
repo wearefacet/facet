@@ -193,8 +193,8 @@ Every document service accepts an `AuthContext` as its last parameter:
 |---|---|
 | `Document::Create.call(…, auth_context, meta_overrides:)` | positional, defaults to `AuthContext.system` |
 | `Document::Read.call(…, auth_context)` | positional, **required** (no default) |
-| `Document::Update.call(…, auth_context, reason:)` | positional, defaults to `AuthContext.system` |
-| `Document::Delete.call(…, auth_context, reason:)` | positional, defaults to `AuthContext.system` |
+| `Document::Update.call(…, auth_context)` | positional, defaults to `AuthContext.system` |
+| `Document::Delete.call(…, auth_context)` | positional, defaults to `AuthContext.system` |
 | `Document::List.call(…, auth_context:)` | keyword arg, defaults to `AuthContext.system` |
 | `Document::Action.call(…, auth_context)` | positional, defaults to `AuthContext.system` |
 | `Doctype::Create.call(…, auth_context)` | positional, defaults to `AuthContext.system` |
@@ -512,7 +512,7 @@ Deleting a referenced template answers `409 template_in_use` with the role list.
 
 ### Impact preview
 
-`POST /Api/iam/RoleTemplate/:name/impact` with the proposed content (dry run, no write) answers, per affected role: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. The editor calls it before save; when the impact widens any role, the template write requires a `reason`.
+`POST /Api/iam/RoleTemplate/:name/impact` with the proposed content (dry run, no write) answers, per affected role: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. The editor calls it before save.
 
 ### Dangling paths
 

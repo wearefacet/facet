@@ -446,7 +446,6 @@ Facet::Document::Delete.call(
   doc_type : String,
   doc_id : String,
   auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
-  reason : String? = nil,
 ) : Result | Error
 ```
 
