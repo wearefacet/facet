@@ -151,6 +151,7 @@ The seeding is called automatically at the end of `Migrate.db_reset`, which mean
 1. Edit the seed files under `data/seeds/` — a definition change, a new seed document, or a `schema_version` bump with a `migrations` map + `script.lua` function for a breaking change.
 2. Rebuild (the corpus is embedded at compile time).
 3. The next server start reconciles: changed definitions update, new seed documents land. Definitions of gate-clean doctypes go through the full `Doctype::Update` pipeline, so documents of that doctype migrate through the normal machinery; the three gate-exempt bootstrap doctypes take the raw write path — a data migration for those is a manual step, not part of the boot reconcile.
+4. The corpus-upgrade gate spec (`spec/doctype/seed_upgrade_spec.cr`) runs in CI and fails before the release: it compares the corpus against the latest `v*` tag — the definitions an upgraded database holds — through the same gates the boot uses. It fails when a seed changes the data shape at the same `schema_version` (the gate-exempt seeds included: their raw write path applies such a change silently, so the spec is the only net), when the version moves by more than one, or when a version gap has no `migrations` entry. It extracts the old corpus with `git show` and caches it under `tmp/seed_corpus_cache/`; CI checkouts fetch with `fetch-depth: 0` so the tags are present.
 
 ### Public API
 
