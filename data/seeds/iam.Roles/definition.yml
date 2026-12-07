@@ -1,6 +1,8 @@
 doctype: Roles
 domain: iam
-schema_version: 1
+schema_version: 2
+migrations:
+  "1": migrate_from_1
 aggregate_root: true
 display_name: "{{ name }}"
 search: "{{ name }} {{ description }}"

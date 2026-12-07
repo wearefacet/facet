@@ -18,6 +18,9 @@ require "json"
 #   - a drifted definition is re-applied through `Doctype::Update`
 #     (`Report#updated`, stored content back to the seed, `seed` cause)
 #   - a stored definition ahead of the seed (version downgrade) fails loudly
+#   - a seed `schema_version` bump applies as the automated system-doctype
+#     migration (a database holding the pre-bump definition and stale role
+#     documents upgrades; the stale documents lazily migrate on read)
 #   - a deleted seed document is re-created by the documents pass
 #   - a busy reconcile lock skips the pass
 # ─────────────────────────────────────────────────────────────────────────────
@@ -86,6 +89,59 @@ describe "Doctype::Seed reconcile" do
       expect_raises(Exception, "Seed update for core.Domain failed") do
         Facet::Doctype::Seed.seed(db)
       end
+    end
+  end
+
+  it "applies a seed schema_version bump as the automated system-doctype migration" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+
+      # Stage the pre-bump database: the roles definition back on v1 with
+      # the legacy array `visible_tags`, and one role document still on the
+      # array form at meta v1 — the shape a database upgraded from before
+      # the definition bump holds.
+      legacy = stored_definition(db, "iam.Roles").as_h
+      legacy["schema_version"] = JSON::Any.new(1)
+      legacy.delete("migrations")
+      legacy["fields"].as_h["visible_tags"] = JSON.parse(
+        %({"type": "array", "title": "Visible Tags", "items": {"type": "string"}}),
+      )
+      db.exec(
+        "UPDATE projections SET content = $1 " \
+        "WHERE domain = 'core' AND doc_type = 'DocType' AND id = 'iam.Roles'",
+        legacy.to_json,
+      )
+      db.exec(
+        "UPDATE projections SET content = jsonb_set(content, '{visible_tags}', '[\"default\"]'), " \
+        "meta = jsonb_set(meta, '{schema_version}', '1') " \
+        "WHERE domain = 'iam' AND doc_type = 'Roles' AND id = 'iam.Roles.editor'",
+      )
+
+      report = Facet::Doctype::Seed.seed(db)
+
+      # The definition lands on v2 through the real pipeline: no exception,
+      # the migration map persisted, the `seed` cause on the mutation.
+      report.updated.should eq(["iam.Roles"])
+      stored = stored_definition(db, "iam.Roles")
+      stored["schema_version"].as_i.should eq(2)
+      stored["migrations"]["1"].as_s.should eq("migrate_from_1")
+      stored["fields"]["visible_tags"]["type"].as_s.should eq("dictionary")
+      latest_cause_kind(db, "iam.Roles").should eq("seed")
+
+      # The stale role document lazily migrates on read: the legacy array
+      # becomes the wildcard entry, and the second read is a no-op.
+      result = Facet::Document::Read.call(db, "iam", "Roles", "iam.Roles.editor", Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::Document::Read::Result)
+      read = result.as(Facet::Document::Read::Result)
+      read.migrated.should be_true
+      read.projection.meta["schema_version"].as_i.should eq(2)
+      tags = read.projection.content["visible_tags"].as_h
+      tags.keys.should eq(["*.*"])
+      tags["*.*"].as_a.map(&.as_s).should eq(["default"])
+
+      second = Facet::Document::Read.call(db, "iam", "Roles", "iam.Roles.editor", Facet::RBAC::AuthContext.system)
+      second.should be_a(Facet::Document::Read::Result)
+      second.as(Facet::Document::Read::Result).migrated.should be_false
     end
   end
 

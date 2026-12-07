@@ -99,4 +99,18 @@ function export.delete(ctx)
   end
 end
 
+-- v1 → v2: `visible_tags` leaves the flat tag array for the per-doctype
+-- map. The legacy array becomes the wildcard entry (`{"*.*": [...]}`) — the
+-- same rewrite `db/migrations/0016_role_visible_tags.sql` applies to the
+-- stored projections, and the shape `RBAC::VisibleTags` still normalises the
+-- legacy form to on read. Idempotent: an absent value, a non-table value,
+-- and the map form a database already migrated all pass through untouched.
+-- An empty array passes through too — in Lua it is indistinguishable from an
+-- empty map, and the read side already normalises it.
+function export.migrate_from_1(ctx)
+  local tags = ctx.root and ctx.root.visible_tags
+  if type(tags) ~= "table" or tags[1] == nil then return end
+  ctx.root.visible_tags = { ["*.*"] = tags }
+end
+
 return export

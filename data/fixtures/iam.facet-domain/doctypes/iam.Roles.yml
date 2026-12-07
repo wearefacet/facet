@@ -149,6 +149,8 @@ content:
   display_name: "{{ name }}"
   search: "{{ name }} {{ description }}"
   aggregate_root: true
-  schema_version: 1
+  schema_version: 2
+  migrations:
+    "1": migrate_from_1
 meta:
   parent_id: iam
