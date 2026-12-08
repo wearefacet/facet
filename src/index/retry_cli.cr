@@ -22,8 +22,9 @@ module Facet
       # DDL fiber — retrying it would race the live CREATE under the DDL
       # gate. Only stale rows (left behind by a fiber that died before
       # completing its batch — pool closed, connection lost, process
-      # killed) are picked up.
-      PENDING_STALE_MINUTES = 10
+      # killed) are picked up. The HTTP retry endpoint applies the same
+      # rule; the constant lives in `Manager`.
+      PENDING_STALE_MINUTES = Manager::PENDING_STALE_MINUTES
 
       # The `fetch_retryable_rows` projection: one retryable row of
       # `doctype_indexes`. A type alias (not a record) because
@@ -345,32 +346,11 @@ module Facet
 
         begin
           sql = Naming.create_index_sql(domain, doc_type, field_name, index_type)
-          drop_sql = Naming.drop_index_sql(domain, doc_type, field_name, index_type)
 
-          # The gate serialises this retry against the running server's
-          # index DDL. Two `CREATE INDEX CONCURRENTLY` statements on
-          # `projections` deadlock when they overlap, and the server may
-          # be scheduling its own DDL while this CLI runs.
-          #
-          # The leftover removal runs inside the gate too: if a failed
-          # attempt left a half-built index behind and the removal
-          # silently failed outside the gate, the CREATE's
-          # `IF NOT EXISTS` would match the leftover by name and mark an
-          # INVALID index `active`.
-          Manager.with_ddl_gate(db) do
-            begin
-              db.exec(drop_sql)
-            rescue
-              # Best-effort cleanup
-            end
-            Manager.exec_ddl_with_deadlock_retry(db, sql, drop_sql, max_attempts: 5)
-            # A retried index also recreates its field's statistics object
-            # when an earlier attempt failed before reaching it (see
-            # `Naming.create_statistics_sql`).
-            if stats_sql = Naming.create_statistics_sql(domain, doc_type, field_name, index_type)
-              Manager.exec_ddl_with_deadlock_retry(db, stats_sql, max_attempts: 5)
-            end
-          end
+          # The gate, the leftover removal, the deadlock-retried CREATE and
+          # the statistics object live in `Manager.rebuild_index` — the
+          # same code the server's HTTP retry endpoint runs.
+          Manager.rebuild_index(db, domain, doc_type, field_name, index_type)
 
           db.exec(
             "UPDATE doctype_indexes SET status = 'active', updated_at = now() WHERE index_name = $1",
@@ -408,26 +388,12 @@ module Facet
         desired : Set(DesiredIndex) = Set(DesiredIndex).new,
       ) : Nil
         begin
-          # First gate attempt: the DDL statement under the DDL gate, so
-          # it cannot deadlock against the server's index DDL.
-          Manager.with_ddl_gate(db) do
-            Manager.exec_ddl_with_deadlock_retry(
-              db,
-              Naming.drop_index_sql(domain, doc_type, field_name, index_type),
-              max_attempts: 5,
-            )
-            still_needed = desired.any? do |other|
-              other.field_name == field_name &&
-                !Naming.create_statistics_sql(other.domain, other.doc_type, other.field_name, other.index_type).nil?
-            end
-            unless still_needed || Naming.create_statistics_sql(domain, doc_type, field_name, index_type).nil?
-              Manager.exec_ddl_with_deadlock_retry(
-                db,
-                Naming.drop_statistics_sql(domain, doc_type, field_name),
-                max_attempts: 5,
-              )
-            end
-          end
+          # The DDL runs under the DDL gate (`Manager.remove_index`), so it
+          # cannot deadlock against the server's index DDL. The field's
+          # statistics object goes with the last btree variant of the
+          # field: the recheck already knows whether a sibling btree index
+          # of the same field is still desired (`desired`).
+          Manager.remove_index(db, domain, doc_type, field_name, index_type, desired)
         rescue ex
           Manager::Log.warn(exception: ex) do
             "Index retry DROP failed for #{domain}.#{doc_type}.#{field_name}: #{ex.class}: #{ex.message}"

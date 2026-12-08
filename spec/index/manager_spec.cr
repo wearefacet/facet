@@ -512,4 +512,29 @@ describe Facet::Index::Manager do
       end
     end
   end
+
+  # The server process installs an interactive `statement_timeout` on every
+  # pooled connection (`database.statement_timeout_ms`, applied by the
+  # `Database.init` setup hook). A `CREATE INDEX CONCURRENTLY` can wait for
+  # long concurrent transactions in its snapshot-wait phase, so the budget
+  # would kill the build mid-flight (57014). Each DDL unit lifts the
+  # timeout for its run and restores the captured value afterwards.
+  describe "statement_timeout" do
+    it "lifts the timeout for the DDL unit and restores it afterwards" do
+      with_db do |db|
+        previous = db.query_one("SELECT current_setting('statement_timeout')", as: String)
+        begin
+          db.exec("SET statement_timeout = '100ms'")
+
+          # Without the lift, a 300 ms statement would die at 100 ms with
+          # `canceling statement due to statement timeout` (57014).
+          Facet::Index::Manager.exec_ddl_with_deadlock_retry(db, "SELECT pg_sleep(0.3)")
+
+          db.query_one("SELECT current_setting('statement_timeout')", as: String).should eq("100ms")
+        ensure
+          db.exec("SELECT set_config('statement_timeout', $1, false)", previous)
+        end
+      end
+    end
+  end
 end

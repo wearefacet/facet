@@ -19,9 +19,11 @@
 		filters = {} as Record<string, unknown>,
 		emptyMessage = messages.platform_indexes_table_empty(),
 		refreshing = false,
+		retryingId = null as string | null,
 		onFilterChange,
 		onPageChange,
-		onRefresh
+		onRefresh,
+		onRetry
 	}: {
 		/** Rows for the current page (already fetched by the parent page). */
 		items?: IndexRow[];
@@ -38,9 +40,13 @@
 		emptyMessage?: string;
 		/** True while a manual refresh is in flight — the button shows it. */
 		refreshing?: boolean;
+		/** Id of the row whose retry is in flight — that row's button shows it. */
+		retryingId?: string | null;
 		onFilterChange?: (filters: Record<string, unknown>) => void;
 		onPageChange?: (page: number) => void;
 		onRefresh?: () => void;
+		/** Enqueue a rebuild for one failed row (`POST /Api/Indexes/:id/retry`). */
+		onRetry?: (row: IndexRow) => void;
 	} = $props();
 
 	// Local copy of the controlled filter map — a writable derived: reads the
@@ -184,6 +190,7 @@
 					<th style="width: 92px">{messages.platform_indexes_col_status()}</th>
 					<th style="width: 1.2fr">{messages.platform_indexes_col_error()}</th>
 					<th style="width: 110px">{messages.platform_indexes_col_updated()}</th>
+					<th style="width: 90px">{messages.platform_indexes_col_actions()}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -202,11 +209,24 @@
 							{row.error_message ?? '—'}
 						</td>
 						<td><RelativeTime date={row.updated_at} /></td>
+						<td class="actions-cell">
+							{#if row.status === 'error' && onRetry}
+								<button
+									type="button"
+									class="retry-index-btn"
+									disabled={retryingId === row.id}
+									onclick={() => onRetry(row)}
+									aria-label={messages.platform_indexes_retry_aria({ name: row.index_name })}
+								>
+									{messages.platform_indexes_retry()}
+								</button>
+							{/if}
+						</td>
 					</tr>
 				{:else}
 					{#if !loading && !error}
 						<tr class="row-empty">
-							<td colspan="8">{emptyMessage}</td>
+							<td colspan="9">{emptyMessage}</td>
 						</tr>
 					{/if}
 				{/each}
@@ -360,6 +380,35 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.actions-cell {
+		white-space: nowrap;
+	}
+
+	.retry-index-btn {
+		padding: 4px 10px;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--r);
+		background: var(--surface);
+		color: var(--text);
+		font-size: 12px;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.retry-index-btn:hover:not(:disabled) {
+		background: var(--sunken);
+	}
+
+	.retry-index-btn:focus-visible {
+		outline: 2px solid var(--accent-ink);
+		outline-offset: 1px;
+	}
+
+	.retry-index-btn:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
 	}
 
 	.status-badge {

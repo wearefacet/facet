@@ -46,6 +46,16 @@ module Facet
       # larger budget explicitly.
       MAX_DDL_ATTEMPTS = 3
 
+      # Attempts per DDL statement in the retry paths (the `index:retry`
+      # CLI and the HTTP retry endpoint). A retry runs against a row that
+      # already failed once, so it gets a wider budget than the runtime.
+      RETRY_MAX_ATTEMPTS = 5
+
+      # A `pending` row younger than this belongs to a live DDL fiber and
+      # must not be claimed by a retry. The `index:retry` CLI applies the
+      # same rule — `RetryCLI::PENDING_STALE_MINUTES` aliases this constant.
+      PENDING_STALE_MINUTES = 10
+
       # Backoff bounds for the DDL gate poll loop (see `with_ddl_gate`).
       # The first retry waits `GATE_POLL_MIN`; each failed attempt doubles
       # the wait up to `GATE_POLL_MAX` (2^5 × 25 ms). The poll never
@@ -388,6 +398,250 @@ module Facet
         Database.with_transaction(db) { yield }
       end
 
+      # ── Single-index rebuild / removal (shared with RetryCLI) ───────
+
+      # Rebuilds one managed index under the DDL gate: best-effort removal
+      # of any half-built leftover, `CREATE INDEX CONCURRENTLY` with
+      # deadlock retry, and the field's statistics object (an earlier
+      # failed attempt may have died before reaching it). Raises on
+      # failure — the caller owns the `doctype_indexes` status transitions
+      # around it. Shared by the `index:retry` CLI and the HTTP retry
+      # endpoint.
+      #
+      # The leftover removal runs inside the gate: a failed attempt's
+      # `CREATE INDEX CONCURRENTLY` commits its phase-one catalog row, and
+      # a removal that silently failed outside the gate would let the
+      # CREATE's `IF NOT EXISTS` match the INVALID leftover by name and
+      # mark it `active`.
+      def self.rebuild_index(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        field_name : String,
+        index_type : String,
+        *,
+        max_attempts : Int = RETRY_MAX_ATTEMPTS,
+      ) : Nil
+        sql = Naming.create_index_sql(domain, doc_type, field_name, index_type)
+        drop_sql = Naming.drop_index_sql(domain, doc_type, field_name, index_type)
+
+        with_ddl_gate(db) do
+          begin
+            db.exec(drop_sql)
+          rescue
+            # Best-effort cleanup — the CREATE's own failure path re-runs
+            # the drop between deadlock attempts.
+          end
+          exec_ddl_with_deadlock_retry(db, sql, drop_sql, max_attempts: max_attempts)
+          if stats_sql = Naming.create_statistics_sql(domain, doc_type, field_name, index_type)
+            exec_ddl_with_deadlock_retry(db, stats_sql, max_attempts: max_attempts)
+          end
+        end
+      end
+
+      # Removes one managed index under the DDL gate: `DROP INDEX` with
+      # deadlock retry, plus the field's statistics object when no sibling
+      # index of the same field still needs it (*desired* carries the
+      # doctype's remaining desired set). Raises on failure — the caller
+      # owns the status transitions and decides whether a failure blocks
+      # it.
+      def self.remove_index(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        field_name : String,
+        index_type : String,
+        desired : Set(DesiredIndex) = Set(DesiredIndex).new,
+        *,
+        max_attempts : Int = RETRY_MAX_ATTEMPTS,
+      ) : Nil
+        with_ddl_gate(db) do
+          exec_ddl_with_deadlock_retry(
+            db,
+            Naming.drop_index_sql(domain, doc_type, field_name, index_type),
+            max_attempts: max_attempts,
+          )
+          still_needed = desired.any? do |other|
+            other.field_name == field_name &&
+              !Naming.create_statistics_sql(other.domain, other.doc_type, other.field_name, other.index_type).nil?
+          end
+          unless still_needed || Naming.create_statistics_sql(domain, doc_type, field_name, index_type).nil?
+            exec_ddl_with_deadlock_retry(
+              db,
+              Naming.drop_statistics_sql(domain, doc_type, field_name),
+              max_attempts: max_attempts,
+            )
+          end
+        end
+      end
+
+      # ── HTTP retry endpoint ──────────────────────────────────────
+
+      # Outcome of `enqueue_retry`.
+      enum RetryOutcome
+        # The row was claimed (`pending`) and a background fiber runs the
+        # DDL.
+        Enqueued
+        # No `doctype_indexes` row carries the id.
+        NotFound
+        # The row is not retryable — an `active` or `dropped` row, or a
+        # `pending` row fresh enough to belong to a live DDL fiber.
+        NotRetryable
+        # The doctype behind the row does not exist or its definition does
+        # not parse — the row was left untouched.
+        DoctypeUnreadable
+      end
+
+      # Result of `enqueue_retry`. `status` carries the row's current
+      # status for `NotRetryable` (a diagnostic for the 409 message) and
+      # `pending` for `Enqueued`.
+      record RetryRequest, outcome : RetryOutcome, status : String? = nil
+
+      # Requests an asynchronous rebuild of one `doctype_indexes` row — the
+      # HTTP counterpart of `index:retry` for a single row (the platform
+      # indexes page). The synchronous part reads the row, refuses
+      # non-retryable statuses, re-checks the index against the current
+      # doctype definition (a field that left the definition schedules a
+      # removal; an unreadable definition refuses), and claims the row with
+      # one conditional UPDATE — `error` rows, and `pending` rows stale
+      # beyond `PENDING_STALE_MINUTES` (a fresh `pending` row belongs to a
+      # live DDL fiber). The claim is the concurrency guard: racing
+      # requests serialise on the row lock, the loser re-evaluates the
+      # predicate against the winner's committed `updated_at`, and exactly
+      # one claim wins. The DDL then runs in a tracked background fiber
+      # (drained by `wait_for_pending_fibers` at shutdown) on a fresh
+      # pooled connection, under the DDL gate — the HTTP response never
+      # blocks on it.
+      def self.enqueue_retry(db : DB::Connection, row_id : String) : RetryRequest
+        row = fetch_tracking_row(db, row_id)
+        return RetryRequest.new(RetryOutcome::NotFound) unless row
+
+        _id, domain, doc_type, field_name, index_type, _index_name, status, retryable = row
+
+        # Cheap status gate before the definition fetch: an `active` or
+        # `dropped` row, and a `pending` row fresh enough to belong to a
+        # live DDL fiber, are refused without touching the doctype. The
+        # claim re-checks the full predicate atomically.
+        unless retryable
+          return RetryRequest.new(RetryOutcome::NotRetryable, status)
+        end
+
+        defn = begin
+          Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
+        rescue
+          nil
+        end
+        return RetryRequest.new(RetryOutcome::DoctypeUnreadable) if defn.nil?
+
+        desired = Planner.compute_desired(defn)
+        still_desired = desired.any? { |d| d.field_name == field_name && d.index_type == index_type }
+
+        unless claim_retry(db, row_id)
+          current = db.query_one("SELECT status FROM doctype_indexes WHERE id = $1", row_id, as: String)
+          return RetryRequest.new(RetryOutcome::NotRetryable, current)
+        end
+
+        if still_desired
+          track_fiber { run_retry_rebuild(row[0..5]) }
+        else
+          track_fiber { run_retry_remove(row[0..5], desired) }
+        end
+
+        RetryRequest.new(RetryOutcome::Enqueued, "pending")
+      end
+
+      # Reads one tracking row for the retry flow. `retryable` mirrors the
+      # claim's predicate (`error`, or `pending` stale beyond
+      # `PENDING_STALE_MINUTES`) so the refusal answers before the
+      # definition fetch — a mid-flight row must be refused regardless of
+      # the doctype's state. Computed in SQL, so the server clock that
+      # decides staleness is the same one the claim uses.
+      private def self.fetch_tracking_row(db : DB::Connection, row_id : String)
+        db.query_one?(<<-SQL, row_id,
+          SELECT id, domain, doc_type, field_name, index_type, index_name, status,
+                 (status = 'error'
+                  OR (status = 'pending' AND updated_at < now() - make_interval(mins => #{PENDING_STALE_MINUTES}))) AS retryable
+          FROM doctype_indexes WHERE id = $1
+        SQL
+
+
+          as: {String, String, String, String, String, String, String, Bool},
+        )
+      end
+
+      # Claims one row for a background rebuild: the conditional UPDATE is
+      # the retry guard. `active` / `dropped` rows and fresh `pending` rows
+      # fail the predicate; two racing claims serialise on the row lock and
+      # the loser re-evaluates against the winner's committed `updated_at`.
+      private def self.claim_retry(db : DB::Connection, row_id : String) : Bool
+        granted = db.query_one?(<<-SQL, row_id, as: Bool)
+          UPDATE doctype_indexes
+          SET status = 'pending', error_message = NULL, updated_at = now()
+          WHERE id = $1
+            AND (
+              status = 'error'
+              OR (status = 'pending' AND updated_at < now() - make_interval(mins => #{PENDING_STALE_MINUTES}))
+            )
+          RETURNING TRUE
+        SQL
+        !granted.nil?
+      end
+
+      # The background body of a claimed rebuild: the DDL on a fresh pooled
+      # connection, then the status settles to `active` or back to `error`
+      # with the message stored. A connection-level failure (pool closed,
+      # checkout timeout) leaves the row `pending` — the stale-pending
+      # rule of a later `enqueue_retry` or `index:retry` run recovers it.
+      private def self.run_retry_rebuild(row : {String, String, String, String, String, String}) : Nil
+        _id, domain, doc_type, field_name, index_type, index_name = row
+        Database.with_db(:read_write) do |ddb|
+          begin
+            rebuild_index(ddb, domain, doc_type, field_name, index_type)
+            ddb.exec(
+              "UPDATE doctype_indexes SET status = 'active', updated_at = now() WHERE index_name = $1",
+              index_name,
+            )
+          rescue ex
+            error_message = "#{ex.class}: #{ex.message || "(no message)"}"
+            Log.error(exception: ex) do
+              "Enqueued index retry failed for #{domain}.#{doc_type}.#{field_name} " \
+              "(#{index_type}, index_name=#{index_name}): #{error_message}"
+            end
+            ddb.exec(
+              "UPDATE doctype_indexes SET status = 'error', error_message = $1, updated_at = now() WHERE index_name = $2",
+              error_message,
+              index_name,
+            )
+          end
+        end
+      end
+
+      # The background body of a claimed removal (the field left the
+      # doctype definition): the drop runs best-effort — a leftover index
+      # is a performance problem, never a correctness one — and the row
+      # always settles to `dropped` so future syncs stay unblocked.
+      private def self.run_retry_remove(
+        row : {String, String, String, String, String, String},
+        desired : Set(DesiredIndex),
+      ) : Nil
+        _id, domain, doc_type, field_name, index_type, index_name = row
+        Database.with_db(:read_write) do |ddb|
+          begin
+            remove_index(ddb, domain, doc_type, field_name, index_type, desired)
+          rescue ex
+            Log.warn(exception: ex) do
+              "Enqueued index retry DROP failed for #{domain}.#{doc_type}.#{field_name}: " \
+              "#{ex.class}: #{ex.message || "(no message)"}"
+            end
+          end
+
+          ddb.exec(
+            "UPDATE doctype_indexes SET status = 'dropped', updated_at = now() WHERE index_name = $1",
+            index_name,
+          )
+        end
+      end
+
       # ── Current state queries ──────────────────────────────────────────
 
       # Fetches all non-dropped index records for a given domain/doctype.
@@ -684,28 +938,77 @@ module Facet
         drop_sql : String? = nil,
         max_attempts : Int = MAX_DDL_ATTEMPTS,
       ) : Nil
-        attempts = 0
-        loop do
-          deadlock : PQ::PQError? = nil
-          begin
-            with_attempt_savepoint(db) { db.exec(sql) }
-          rescue ex : PQ::PQError
-            # SQLSTATE lives in the field tagged `:code`. 40P01 = deadlock_detected.
-            raise ex unless deadlock_detected?(ex)
-            deadlock = ex
-          end
-          return unless failure = deadlock
+        # Inside a caller's transaction the caller's statement budget
+        # governs: lifting it there would turn a contended inline DROP
+        # (e.g. a draft-domain disposal racing a live CIC) into an
+        # unbounded block inside someone else's transaction. Only
+        # transaction-free units — the background CIC, the retry fibers
+        # and the CLI — lift the budget.
+        previous_timeout : String? = nil
+        unless Database.transaction_open?(db)
+          previous_timeout = lift_statement_timeout(db)
+        end
+        begin
+          attempts = 0
+          loop do
+            deadlock : PQ::PQError? = nil
+            begin
+              with_attempt_savepoint(db) { db.exec(sql) }
+            rescue ex : PQ::PQError
+              # SQLSTATE lives in the field tagged `:code`. 40P01 = deadlock_detected.
+              raise ex unless deadlock_detected?(ex)
+              deadlock = ex
+            end
+            return unless failure = deadlock
 
-          attempts += 1
-          db.exec(drop_sql) if drop_sql
-          raise failure if attempts >= max_attempts
-          sleep 25.milliseconds * (2 ** (attempts - 1))
+            attempts += 1
+            db.exec(drop_sql) if drop_sql
+            raise failure if attempts >= max_attempts
+            sleep 25.milliseconds * (2 ** (attempts - 1))
+          end
+        ensure
+          restore_statement_timeout(db, previous_timeout) if previous_timeout
         end
       end
 
       # True when the PG error is a detected deadlock (SQLSTATE 40P01).
       private def self.deadlock_detected?(ex : PQ::PQError) : Bool
         Util::PgError.sqlstate(ex) == "40P01"
+      end
+
+      # Lifts the session `statement_timeout` for one managed DDL unit and
+      # returns the previous setting. The server process installs an
+      # interactive budget on every pooled connection
+      # (`database.statement_timeout_ms`, applied by the `Database.init`
+      # setup hook) to bound runaway request work — but a `CREATE INDEX
+      # CONCURRENTLY` can legitimately wait for long concurrent
+      # transactions in its snapshot-wait phase, and the budget kills it
+      # with 57014 ("canceling statement due to statement timeout")
+      # mid-build. The CLI entry points keep no timeout for the same
+      # reason (see `doc/backend/workflow.md` → Database quirks). The
+      # caller skips the lift inside an open transaction — there the
+      # caller's budget governs, because an unbounded block inside
+      # someone else's transaction is unacceptable. The `ensure` in
+      # `exec_ddl_with_deadlock_retry` restores the captured value on
+      # every path, so the pooled connection keeps protecting request
+      # work after the unit.
+      private def self.lift_statement_timeout(db : DB::Connection) : String
+        previous = db.query_one("SELECT current_setting('statement_timeout')", as: String)
+        db.exec("SELECT set_config('statement_timeout', '0', false)")
+        previous
+      end
+
+      # Restores the session `statement_timeout` captured by
+      # `lift_statement_timeout`. Best-effort: a dead connection cannot be
+      # repaired here — the next use of the pooled connection fails the
+      # same way it would have, and any freshly created pool connection
+      # re-applies the configured budget in the `Database.init` setup hook.
+      private def self.restore_statement_timeout(db : DB::Connection, previous : String) : Nil
+        db.exec("SELECT set_config('statement_timeout', $1, false)", previous)
+      rescue ex
+        Log.warn(exception: ex) do
+          "Failed to restore statement_timeout after managed DDL: #{ex.class}: #{ex.message || "(no message)"}"
+        end
       end
 
       # Runs one `DROP INDEX` (concurrent or not, per the `concurrent` flag)
