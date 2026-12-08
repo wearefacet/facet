@@ -19,13 +19,21 @@
 # - `archive` — the `.facet-pkg` zip (and directory) reader, the
 #   `Envelope` model, the cross-reference validation, and the staging /
 #   zip writers the build uses.
-# - `cli` — `facet package:build`.
+# - `rewrite` — the rename rewriting for the envelope's own surfaces
+#   (app grants, seed documents); the domain bundles rewrite inside
+#   `Portable::Import`.
+# - `install` — the fresh-install service: verify, one outer transaction
+#   over the bundles, templates, roles, apps, seeds, and the
+#   `core.InstalledPackage` record.
+# - `cli` — `facet package:build` and `facet package:install`.
 #
-# The install / upgrade / uninstall services, the registry, and the
-# HTTP surface land in the phases that follow (plan §5).
+# The upgrade / uninstall services, the registry, and the HTTP surface
+# land in the phases that follow (plan §5).
 
 require "./package/constraint"
 require "./package/manifest"
 require "./package/checksums"
 require "./package/archive"
+require "./package/rewrite"
+require "./package/install"
 require "./package/cli"

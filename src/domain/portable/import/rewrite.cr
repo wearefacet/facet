@@ -40,60 +40,6 @@ module Facet
           rewrite_leading_segment(source_qualified, source_domain, target_domain)
         end
 
-        # Rewrites a document id's leading `{source_domain}.` segment to
-        # `{target_domain}.` when the bundle is being imported under a
-        # different domain name. Mirrors `target_qualified_name`: only the
-        # leading *segment* is rewritten. Free-form ids (`exp_a1`,
-        # `cand_01HZX9Q2`) that do not start with `{source}.` are left
-        # untouched — they are doctype-local ids, not qualified.
-        private def self.rewrite_document_id(
-          doc_id : String,
-          source_domain : String,
-          target_domain : String,
-        ) : String
-          rewrite_leading_segment(doc_id, source_domain, target_domain)
-        end
-
-        # Rewrites every string leaf inside a document's content that
-        # starts with `{source_domain}.` so the leading segment becomes
-        # `{target_domain}.` — document `content` and `meta` both flow
-        # through this walk. This catches cross-doctype `reference`
-        # tokens (e.g. `owner_id: "iam.Account.account_recruiter_kim"` on an
-        # `hr` bundle imported `--into hr2`) and composition parent ids
-        # stored inside `content` (uncommon — `meta.parent_id` is the
-        # canonical parent link, but a doctype may also embed it).
-        #
-        # References to doctypes outside the bundle (e.g. an `iam.*`
-        # reference inside an `hr` bundle) are left untouched — Facet
-        # documents may reference objects that do not yet exist, and the
-        # cross-domain reference integrity is never enforced (see
-        # `doc/backend/portable-domains.md` → Cross-domain references).
-        #
-        # When the domains are equal the walk is a no-op —
-        # `rewrite_leading_segment` rewrites nothing and non-string leaves
-        # pass through. Recursively walks a `JSON::Any` tree and rewrites
-        # the leading `{source}.` segment of every matching string scalar.
-        private def self.rewrite_any_strings(
-          value : JSON::Any,
-          source_domain : String,
-          target_domain : String,
-        ) : JSON::Any
-          case raw = value.raw
-          when Hash(String, JSON::Any)
-            h = {} of String => JSON::Any
-            raw.each { |k, v| h[k] = rewrite_any_strings(v, source_domain, target_domain) }
-            JSON::Any.new(h)
-          when Array(JSON::Any)
-            a = [] of JSON::Any
-            raw.each { |v| a << rewrite_any_strings(v, source_domain, target_domain) }
-            JSON::Any.new(a)
-          when String
-            JSON::Any.new(rewrite_leading_segment(raw, source_domain, target_domain))
-          else
-            value
-          end
-        end
-
         # Rewrites `value` if it starts with `{source}.`, splitting on the
         # first `.` exactly as `target_qualified_name` does.
         private def self.rewrite_leading_segment(
@@ -101,9 +47,7 @@ module Facet
           source_domain : String,
           target_domain : String,
         ) : String
-          prefix = "#{source_domain}."
-          return target_domain + value[source_domain.size..] if value.starts_with?(prefix)
-          value
+          Portable::Rewrite.leading_segment(value, {source_domain => target_domain})
         end
 
         # Removes the `$force` key from a content root. The flag is
@@ -166,67 +110,14 @@ module Facet
         # No-op when the domains are equal. A line or key without the
         # leading `{source}.` segment (a cross-domain path, a `*.*`
         # wildcard, a bare non-matching domain) is left untouched.
+        # Delegates to the shared map-based `Portable::Rewrite` primitives.
         private def self.rewrite_template_content(
           content : JSON::Any,
           source_domain : String,
           target_domain : String,
         ) : JSON::Any
           return content if source_domain == target_domain
-          h = content.as_h? || return content
-          h = h.dup
-
-          perms = h["permissions"]?
-          lines = perms.try(&.as_a?)
-          if lines
-            h["permissions"] = JSON::Any.new(lines.map { |line| rewrite_template_line(line, source_domain, target_domain) })
-          end
-
-          tags = h["visible_tags"]?
-          tags_h = tags.try(&.as_h?)
-          if tags_h
-            rewritten = {} of String => JSON::Any
-            tags_h.each do |key, value|
-              rewritten[rewrite_leading_segment(key, source_domain, target_domain)] = value
-            end
-            h["visible_tags"] = JSON::Any.new(rewritten)
-          end
-
-          JSON::Any.new(h)
-        end
-
-        # Rewrites one permission line's `on` path and `except[]` entries.
-        # A non-mapping line, a non-string `on`, or a non-array `except`
-        # is left untouched — the authoring gate refuses the malformed
-        # shapes downstream with a named row error.
-        private def self.rewrite_template_line(
-          line : JSON::Any,
-          source_domain : String,
-          target_domain : String,
-        ) : JSON::Any
-          h = line.as_h?
-          return line unless h
-          h = h.dup
-          on_value = h["on"]?
-          if on_value
-            h["on"] = rewrite_path_value(on_value, source_domain, target_domain)
-          end
-          except_arr = h["except"]?.try(&.as_a?)
-          if except_arr
-            h["except"] = JSON::Any.new(except_arr.map { |e| rewrite_path_value(e, source_domain, target_domain) })
-          end
-          JSON::Any.new(h)
-        end
-
-        # Rewrites one string-valued path node, leaving any non-string
-        # node untouched.
-        private def self.rewrite_path_value(
-          value : JSON::Any,
-          source_domain : String,
-          target_domain : String,
-        ) : JSON::Any
-          s = value.as_s?
-          return value unless s
-          JSON::Any.new(rewrite_leading_segment(s, source_domain, target_domain))
+          Portable::Rewrite.template_content(content, {source_domain => target_domain})
         end
 
         # Returns `meta` with `parent_id` removed (top-level documents

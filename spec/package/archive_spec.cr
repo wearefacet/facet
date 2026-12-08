@@ -76,8 +76,8 @@ module Facet
       File.write(File.join(app_dir, "app.yml"), "title: Pipeline Board\ngrants: []\n")
       File.write(File.join(app_dir, "dist", "index.html"), "<html></html>\n")
 
-      Dir.mkdir_p(File.join(root, "seed", "crm.PipelineStage"))
-      File.write(File.join(root, "seed", "crm.PipelineStage", "stage1.yml"),
+      Dir.mkdir_p(File.join(root, "seed", "crm.Widget"))
+      File.write(File.join(root, "seed", "crm.Widget", "stage1.yml"),
         "content:\n  label: New\nmeta: {}\n")
     end
 
@@ -113,8 +113,8 @@ module Facet
             envelope.roles.map(&.name).should eq(["sales"])
             envelope.apps.map(&.slug).should eq(["pipeline-board"])
             envelope.apps.first.dist.keys.should eq(["index.html"])
-            envelope.seed.keys.should eq(["crm.PipelineStage"])
-            envelope.seed["crm.PipelineStage"].first.id.should eq("stage1")
+            envelope.seed.keys.should eq(["crm.Widget"])
+            envelope.seed["crm.Widget"].first.id.should eq("stage1")
             envelope.readme.should be_nil
           end
         end
@@ -206,7 +206,7 @@ module Facet
             envelope.domains.first.bundle.doctypes.size.should eq(1)
             envelope.role_templates.map(&.name).should eq(["crm_sales"])
             envelope.apps.first.dist.keys.should eq(["index.html"])
-            envelope.seed["crm.PipelineStage"].size.should eq(1)
+            envelope.seed["crm.Widget"].size.should eq(1)
           end
         end
 
@@ -255,7 +255,7 @@ module Facet
             File.file?(File.join(target, "package.yml")).should be_true
             File.file?(File.join(target, "domains", "crm.facet-domain", "bundle.yml")).should be_true
             File.file?(File.join(target, "apps", "pipeline-board", "dist", "index.html")).should be_true
-            File.file?(File.join(target, "seed", "crm.PipelineStage", "stage1.yml")).should be_true
+            File.file?(File.join(target, "seed", "crm.Widget", "stage1.yml")).should be_true
             File.file?(File.join(target, "notes.txt")).should be_false
             ignored.should contain("notes.txt")
           end

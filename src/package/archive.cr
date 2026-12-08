@@ -391,17 +391,33 @@ module Facet
 
         # Seed rows may only land in domains the package provides — a
         # cross-domain seed would write into an unrelated domain at
-        # install time.
+        # install time — and only into doctypes the package ships: a row
+        # for an undeclared doctype would land raw, under a doctype no
+        # definition describes.
         envelope.seed.each_key do |qualified|
-          domain_segment = qualified.split(".").first?
-          if domain_segment.nil? || domain_segment.empty?
-            problems << "seed/#{qualified}: the directory name must be a qualified doctype (domain.Doctype)"
-          elsif !manifest.provides_domains.includes?(domain_segment)
-            problems << "seed/#{qualified}: seeds domain '#{domain_segment}', which the package does not provide"
-          end
+          problems.concat(seed_problems(envelope, manifest, qualified))
         end
 
         problems
+      end
+
+      # The cross-reference problems of one seed directory key — the
+      # qualified doctype must name a provided domain whose bundle
+      # declares the doctype.
+      private def self.seed_problems(envelope : Envelope, manifest : Manifest, qualified : String) : Array(String)
+        domain_segment = qualified.split(".").first?
+        if domain_segment.nil? || domain_segment.empty?
+          return ["seed/#{qualified}: the directory name must be a qualified doctype (domain.Doctype)"]
+        end
+        unless manifest.provides_domains.includes?(domain_segment)
+          return ["seed/#{qualified}: seeds domain '#{domain_segment}', which the package does not provide"]
+        end
+
+        slot = envelope.domains.find { |entry| entry.name == domain_segment }
+        if slot && !slot.bundle.doctypes.any? { |d| d[:doctype] == qualified }
+          return ["seed/#{qualified}: the '#{domain_segment}' bundle does not declare this doctype"]
+        end
+        [] of String
       end
 
       # Values that appear more than once, in first-seen order.

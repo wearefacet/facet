@@ -115,6 +115,9 @@ module Facet
         command("package:build", "Assemble a .facet-pkg package from a package source directory (run standalone to pass options)", true) do |trailing|
           Facet::Package::CLI.run_build(trailing)
         end,
+        command("package:install", "Install a .facet-pkg package (or its directory) into the database (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_install(trailing)
+        end,
         command("doctype:reproject", "Re-project a doctype's search/links/display_name columns for every live document", true) do |trailing|
           Facet::Doctype::ReprojectCLI.run(trailing)
         end,
