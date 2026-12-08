@@ -160,7 +160,7 @@ Pins the authentication mode on the `core.SystemSettings` document. The command 
 facet domain:export <domain> [--output <path>]
 ```
 
-Builds a portable-domain bundle from a live domain and writes it to `--output` (default `./{domain}.facet-domain`). `--output` may be a directory tree or a `.tar.gz` / `.tgz` tarball — the form is auto-detected by the path extension. The bundle is definition-only: `core.Domain`, every `core.DocType` in the domain, every owned `core.DocumentView`, and every **general** `core.CollectionView`. Personal collection views and document data are not exported. Refuses a `draft = true` domain with a non-zero exit code — publish the draft first. See [`doc/backend/portable-domains.md`](portable-domains.md).
+Builds a portable-domain bundle from a live domain and writes it to `--output` (default `./{domain}.facet-domain`). `--output` may be a directory tree or a `.tar.gz` / `.tgz` tarball — the form is auto-detected by the path extension. The bundle is definition-only: `core.Domain`, every `core.DocType` in the domain, every owned `core.DocumentView`, every **general** `core.CollectionView`, and every `iam.RoleTemplate` whose permission lines govern the domain (see [`portable-domains.md`](portable-domains.md) → Role templates). Personal collection views and document data are not exported. Refuses a `draft = true` domain with a non-zero exit code — publish the draft first. See [`doc/backend/portable-domains.md`](portable-domains.md).
 
 ### `domain:import`
 

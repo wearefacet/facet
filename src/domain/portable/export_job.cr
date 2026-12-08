@@ -177,6 +177,7 @@ module Facet
             "doctype_count"         => exported.doctype_count,
             "document_view_count"   => exported.document_view_count,
             "collection_view_count" => exported.collection_view_count,
+            "role_template_count"   => exported.role_template_count,
             "format"                => "zip",
           }.to_json)
         end
@@ -197,7 +198,11 @@ module Facet
           detail["doctype_count"] = JSON::Any.new(exported.doctype_count)
           detail["document_view_count"] = JSON::Any.new(exported.document_view_count)
           detail["collection_view_count"] = JSON::Any.new(exported.collection_view_count)
+          detail["role_template_count"] = JSON::Any.new(exported.role_template_count)
           detail["artifact_id"] = JSON::Any.new(put.artifact_id)
+
+          body = "#{export_filename(payload)} — #{exported.doctype_count} doctypes"
+          body += ", #{exported.role_template_count} role template(s)" if exported.role_template_count > 0
 
           ImportExport::JobOutcome.emit(
             db,
@@ -210,13 +215,14 @@ module Facet
             detail: detail,
             notification: {
               title: "Domain export ready",
-              body:  "#{export_filename(payload)} — #{exported.doctype_count} doctypes",
+              body:  body,
               data:  JSON.parse({
-                "job_id"        => job_id,
-                "domain"        => payload.domain,
-                "doctype_count" => JSON::Any.new(exported.doctype_count),
-                "artifact_id"   => put.artifact_id,
-                "download"      => "/Api/core/Domain/import_export/#{job_id}/download",
+                "job_id"              => job_id,
+                "domain"              => payload.domain,
+                "doctype_count"       => JSON::Any.new(exported.doctype_count),
+                "role_template_count" => JSON::Any.new(exported.role_template_count),
+                "artifact_id"         => put.artifact_id,
+                "download"            => "/Api/core/Domain/import_export/#{job_id}/download",
               }.to_json),
             },
             notification_doc_type: "Domain",

@@ -153,6 +153,82 @@ module Facet
           JSON::Any.new(h)
         end
 
+        # Rewrites a bundled `iam.RoleTemplate` content under `--into`:
+        # every `permissions[].on` path, every `permissions[].except[]`
+        # path, and every `visible_tags` map key whose leading segment is
+        # `{source}.` becomes `{target}.`. `except[]` carries doctype
+        # paths exactly like `on` does — a missed `except` entry would
+        # leave the renamed line excluding a target that no longer
+        # exists. Without the rewrite the imported templates govern a
+        # domain name that no longer exists and every line goes dangling
+        # (`Domain::Check` would warn `dangling_template_path`).
+        #
+        # No-op when the domains are equal. A line or key without the
+        # leading `{source}.` segment (a cross-domain path, a `*.*`
+        # wildcard, a bare non-matching domain) is left untouched.
+        private def self.rewrite_template_content(
+          content : JSON::Any,
+          source_domain : String,
+          target_domain : String,
+        ) : JSON::Any
+          return content if source_domain == target_domain
+          h = content.as_h? || return content
+          h = h.dup
+
+          perms = h["permissions"]?
+          lines = perms.try(&.as_a?)
+          if lines
+            h["permissions"] = JSON::Any.new(lines.map { |line| rewrite_template_line(line, source_domain, target_domain) })
+          end
+
+          tags = h["visible_tags"]?
+          tags_h = tags.try(&.as_h?)
+          if tags_h
+            rewritten = {} of String => JSON::Any
+            tags_h.each do |key, value|
+              rewritten[rewrite_leading_segment(key, source_domain, target_domain)] = value
+            end
+            h["visible_tags"] = JSON::Any.new(rewritten)
+          end
+
+          JSON::Any.new(h)
+        end
+
+        # Rewrites one permission line's `on` path and `except[]` entries.
+        # A non-mapping line, a non-string `on`, or a non-array `except`
+        # is left untouched — the authoring gate refuses the malformed
+        # shapes downstream with a named row error.
+        private def self.rewrite_template_line(
+          line : JSON::Any,
+          source_domain : String,
+          target_domain : String,
+        ) : JSON::Any
+          h = line.as_h?
+          return line unless h
+          h = h.dup
+          on_value = h["on"]?
+          if on_value
+            h["on"] = rewrite_path_value(on_value, source_domain, target_domain)
+          end
+          except_arr = h["except"]?.try(&.as_a?)
+          if except_arr
+            h["except"] = JSON::Any.new(except_arr.map { |e| rewrite_path_value(e, source_domain, target_domain) })
+          end
+          JSON::Any.new(h)
+        end
+
+        # Rewrites one string-valued path node, leaving any non-string
+        # node untouched.
+        private def self.rewrite_path_value(
+          value : JSON::Any,
+          source_domain : String,
+          target_domain : String,
+        ) : JSON::Any
+          s = value.as_s?
+          return value unless s
+          JSON::Any.new(rewrite_leading_segment(s, source_domain, target_domain))
+        end
+
         # Returns `meta` with `parent_id` removed (top-level documents
         # like `core.Domain` are not children).
         private def self.drop_parent_id(meta : JSON::Any) : JSON::Any

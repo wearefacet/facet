@@ -122,6 +122,28 @@ def watcher_mutations(db, domain, doc_type, doc_id) : Int64
     domain, doc_type, doc_id, as: Int64)
 end
 
+# Writes a `role_templates/{name}.yml` entry into an exported bundle
+# folder. JSON is valid YAML, so the entry body can be a JSON literal —
+# the reader round-trips it like any entry file.
+def watcher_write_template(bundle_path : String, name : String, on_path : String, action : String = "read") : Nil
+  Dir.mkdir_p(File.join(bundle_path, "role_templates"))
+  File.write(File.join(bundle_path, "role_templates", "#{name}.yml"), %({
+    "content": {
+      "name": #{name.to_json},
+      "label": #{name.to_json},
+      "description": "template #{name}",
+      "permissions": [{"action": #{action.to_json}, "on": #{on_path.to_json}}],
+      "visible_tags": {"*.*": ["default"]}
+    },
+    "meta": {}
+  }))
+end
+
+# The live stored content of `iam.RoleTemplate.<name>`, or `nil`.
+def watcher_template_row(db, name : String) : JSON::Any?
+  db.query_one?("SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND id = $1 AND deleted_at IS NULL", "iam.RoleTemplate.#{name}", as: JSON::Any)
+end
+
 def watcher_reproject_mutations(db, domain, doc_type, doc_id) : Int64
   db.query_one(
     "SELECT count(*) FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND actioner_id = 'system:reproject'",
@@ -786,6 +808,141 @@ module Facet
 
           watcher.stop
           assert_eventually { !watcher.running? }
+        end
+      end
+    end
+  end
+
+  describe "role templates in the sync cycle" do
+    it "creates the bundled template in iam, stamped with the folder bundle's source_domain" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+
+          watcher_live?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep").should be_true
+          row = watcher_template_row(db, "sales_rep").not_nil!
+          row["source"]["package"].as_s.should eq("wrt")
+          row["source"]["version"].as_s.should match(/\A[0-9a-f]{12}\z/)
+          row["permissions"][0]["on"].as_s.should eq("wrt.Widget")
+        end
+      end
+    end
+
+    it "re-syncs an unchanged template as a no-op — no mutation spam on every poll" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+          before = db.query_one("SELECT count(*) FROM mutations WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND doc_id = 'iam.RoleTemplate.sales_rep'", as: Int64)
+
+          watcher_polls(watcher, 3)
+          db.query_one("SELECT count(*) FROM mutations WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND doc_id = 'iam.RoleTemplate.sales_rep'", as: Int64).should eq(before)
+        end
+      end
+    end
+
+    it "merges a template file edit and re-merges the composed roles in the same cycle" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+
+          # The composed role follows the template before it lands; the
+          # propagation on the merge cycle re-derives its rights.
+          Facet::Mutation::Client.create(
+            db, "iam", "Roles",
+            doc_id: "iam.Roles.closer",
+            content: %({"name": "closer", "level": 20, "template_refs": ["sales_rep"], "permissions": []}),
+            actioner_id: "system:test",
+          )
+
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+          watcher_live?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep").should be_true
+
+          # The file edit: the line's action widens from read to update.
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget", action: "update")
+          watcher_polls(watcher)
+
+          row = watcher_template_row(db, "sales_rep").not_nil!
+          row["permissions"][0]["action"].as_s.should eq("update")
+
+          role = Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.closer")
+          role["permissions"][0]["action"].as_s.should eq("update")
+          role["permissions"][0]["on"].as_s.should eq("wrt.Widget")
+          role_cause = db.query_one("SELECT cause_name FROM mutations WHERE domain = 'iam' AND doc_type = 'Roles' AND doc_id = 'iam.Roles.closer' ORDER BY idx DESC LIMIT 1", as: String)
+          role_cause.should eq("role_template_propagation")
+        end
+      end
+    end
+
+    it "overrides a template hand-edited in the app — the folder is the authority" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+
+          # Hand-edit in the app: the stored content drifts from the
+          # last import's version hash.
+          stored = watcher_template_row(db, "sales_rep").not_nil!
+          edited = stored.as_h.dup
+          edited["description"] = JSON::Any.new("hand edit")
+          diff = Facet::Mutation::JsonDiff.diff(stored, JSON::Any.new(edited))
+          Facet::Mutation::Client.update(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep",
+            diff_json: diff.to_json, actioner_id: "system:test")
+
+          # Any file change cycles the child; the sync then merges the
+          # folder content over the hand edit.
+          watcher_touch_file(File.join(a_path, "domain.yml"),
+            "content:\n  description: \"edited\"\n  color: \"#654321\"\n")
+          watcher_polls(watcher)
+
+          row = watcher_template_row(db, "sales_rep").not_nil!
+          row["description"].as_s.should eq("template sales_rep")
+        end
+      end
+    end
+
+    it "keeps a template removed from the bundle (never delete)" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+          watcher_live?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep").should be_true
+
+          File.delete(File.join(a_path, "role_templates", "sales_rep.yml"))
+          watcher_polls(watcher)
+
+          watcher_live?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep").should be_true
         end
       end
     end

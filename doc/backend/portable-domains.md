@@ -2,7 +2,7 @@
 
 **Files:** `src/domain/portable.cr`, `src/domain/portable/archive.cr` (require root), `src/domain/portable/archive/` (`bundle.cr`, `writer.cr`, `reader.cr`, `yaml_encode.cr`), `src/domain/portable/export.cr`, `src/domain/portable/secret_stripper.cr`, `src/domain/portable/import.cr`, `src/domain/portable/cli.cr`, `src/util/yaml_json.cr`, `src/main.cr`
 
-A portable-domain bundle is a self-contained snapshot of a domain's **definition** — the `core.Domain` document, every `core.DocType` definition in that domain, every owned `core.DocumentView`, and every **general** `core.CollectionView`. It is the interchange format for moving a domain's schema between Facet instances (e.g. staging → production, or vendoring a domain definition out of a repo).
+A portable-domain bundle is a self-contained snapshot of a domain's **definition** — the `core.Domain` document, every `core.DocType` definition in that domain, every owned `core.DocumentView`, every **general** `core.CollectionView`, and every `iam.RoleTemplate` whose permission lines govern the source domain. It is the interchange format for moving a domain's schema between Facet instances (e.g. staging → production, or vendoring a domain definition out of a repo).
 
 An opt-in `--with-documents` mode additionally captures every non-deleted document of every user doctype in the source domain. Document data is opt-in by design so the default export stays a definition-only interchange; a domain bundle with documents is the interchange format the dev fixtures move under (see *Document data* below).
 
@@ -29,6 +29,8 @@ Document **data** (live projections) and personal collection views are **not por
 │       │   └── {kind}.yml
 │       └── collection_views/
 │       └── {slug}.yml
+├── role_templates/                  # only when the export captured any
+│   └── {name}.yml                    # { content: …, meta: … } — one iam.RoleTemplate row
 └── documents/                       # only when the bundle was exported with --with-documents
     └── {qualified-doctype}/
         └── {doc_id}.yml              # { content: …, meta: … } — one file per document
@@ -73,6 +75,8 @@ meta: {}
 | `1` | Entry files written as JSON (`domain.json`, `doctypes/*.json`, `views/.../*.json`). `bundle.yml`'s string fields were double-encoded via `String#to_json`. | Read by the current reader for backward compatibility — a v1 bundle on disk still loads, but a fresh export always emits v2. |
 | `2` (current) | Entry files are YAML (`*.yml`). `bundle.yml` emits scalars via the hand-rolled formatter (no document markers, minimal quoting). | The reader dispatches the entry decoder by `format_version` (YAML for v2+, JSON for v1). |
 
+The `role_templates/` section is additive — `format_version` stays `2`. A bundle without the directory reads as an empty template set, and a reader that predates the section does not read the directory at all, so bundles still exchange in both directions without a bump.
+
 ---
 
 ## CLI
@@ -99,7 +103,7 @@ Multi-domain exports and imports run sequentially. The chain stops on the first 
 
 Events are flushed once at the end of a multi-domain import (after every domain succeeded). The import CLI installs an `Event::InProcessManager` — a one-shot run has no subscribers, so the enqueued events are dropped and no Redis connection is needed. The post-commit display_name backfill runs per-domain inside its own `Import.call`.
 
-The output of `facet domain:check`'s `domain:export` summary line lists doctype, document-view, and collection-view counts; the import summary lists created / updated / unchanged counts (split by branch).
+The `domain:export` summary line lists the doctype, document-view, and collection-view counts, plus the role-template count when the bundle captured any. The import summary lists the created / updated / unchanged counts (split by branch), and adds the role-template counters and the re-merged-roles count when the bundle carried templates.
 
 ---
 
@@ -137,11 +141,11 @@ The bundle parses synchronously before any job row exists: a body over `artifact
 
 ### `domain_export` job
 
-`Portable::ExportJob < Jobs::Handler`, kind `domain_export`, `max_attempts: 1`, the queue's long lease horizon (`jobs.long_lease_ttl_s`). The payload carries `{domain, account_id, role_id?, app_id?, api_key_id?}` — `role_id` is the qualified `iam.Roles` reference (`CallerContext.role_reference`, the form the execution-time rebuild resolves). Each run: the read gate re-runs, `Portable::Export.call` builds the in-memory bundle (definition-only), `Archive.write` produces `{domain}.facet-domain.zip`, the bytes store as an artifact owned by the requesting account, the temp file is deleted, and the job result records `{artifact_id, doctype_count, document_view_count, collection_view_count, format: "zip"}`. Retrieval surfaces: the download URL in the notification, and the artifact gateway through the `_account` owner row (identity match; an operator holding `download *.*` binds its grant to the same row). Retention does not change — the artifact still prunes with the dangling-sweep window.
+`Portable::ExportJob < Jobs::Handler`, kind `domain_export`, `max_attempts: 1`, the queue's long lease horizon (`jobs.long_lease_ttl_s`). The payload carries `{domain, account_id, role_id?, app_id?, api_key_id?}` — `role_id` is the qualified `iam.Roles` reference (`CallerContext.role_reference`, the form the execution-time rebuild resolves). Each run: the read gate re-runs, `Portable::Export.call` builds the in-memory bundle (definition-only), `Archive.write` produces `{domain}.facet-domain.zip`, the bytes store as an artifact owned by the requesting account, the temp file is deleted, and the job result records `{artifact_id, doctype_count, document_view_count, collection_view_count, role_template_count, format: "zip"}`. Retrieval surfaces: the download URL in the notification, and the artifact gateway through the `_account` owner row (identity match; an operator holding `download *.*` binds its grant to the same row). Retention does not change — the artifact still prunes with the dangling-sweep window.
 
 ### `domain_import` job
 
-`Portable::ImportJob < Jobs::Handler`, kind `domain_import`, `max_attempts: 1`, the same lease horizon. The payload carries `{bundle_artifact_id, source_domain, into, merge, account_id, role_id?, app_id?, api_key_id?}`. Each run: the stored bytes spool to a temp file, `Archive.read` parses the container (zip or tarball, by magic bytes), the documents-section guard and the write gate re-run, and `Portable::Import.call` applies the whole bundle in its one outer transaction. The success result is the import counters (`{domain, created, doctypes_created, …, documents_created}` — always `0` documents). Expected failures (unreadable bundle, documents section, denied gate, authoring-gate rejection, version-gate rejection, `409` conflict) return a `Failed` result. When the refusal carries structured `ValidationError`s (a schema, authoring, or version gate), the status route surfaces them in a top-level `details` array — one entry per broken field (`{field?, message, code?}`) — beside `error`; the same list rides the `domain_import_failed` event and the notification. The internal `expected` marker stays inside the job row: the status route drops it, so the caller-facing `result` is null on a failure. The wait mode maps an expected failure to `422`; a crash-class failure (vanished artifact, database error) answers `500`.
+`Portable::ImportJob < Jobs::Handler`, kind `domain_import`, `max_attempts: 1`, the same lease horizon. The payload carries `{bundle_artifact_id, source_domain, into, merge, account_id, role_id?, app_id?, api_key_id?}`. Each run: the stored bytes spool to a temp file, `Archive.read` parses the container (zip or tarball, by magic bytes), the documents-section guard and the write gate re-run, and `Portable::Import.call` applies the whole bundle in its one outer transaction. The success result is the import counters (`{domain, created, doctypes_created, …, documents_created, role_templates_created, role_templates_updated, role_templates_unchanged, roles_remerged}` — always `0` documents). Expected failures (unreadable bundle, documents section, denied gate, authoring-gate rejection, version-gate rejection, `409` conflict) return a `Failed` result. When the refusal carries structured `ValidationError`s (a schema, authoring, or version gate), the status route surfaces them in a top-level `details` array — one entry per broken field (`{field?, message, code?}`) — beside `error`; the same list rides the `domain_import_failed` event and the notification. The internal `expected` marker stays inside the job row: the status route drops it, so the caller-facing `result` is null on a failure. The wait mode maps an expected failure to `422`; a crash-class failure (vanished artifact, database error) answers `500`.
 
 ### Completion events and notification
 
@@ -157,17 +161,17 @@ All three modules are top-level singletons whose entry points return `Result | F
 
 | Method | Returns | Notes |
 |---|---|---|
-| `Export.call(db, source_domain, *, with_documents = false, omit_secrets = false)` | `Export::Result \| Facet::ServiceError` | Builds the in-memory `Archive::Bundle`. Refuses a `draft = true` domain with a `422`. Returns `404` when the source domain does not exist. When `with_documents: true` is set, every non-deleted document of every user doctype in the source domain is captured into `bundle.documents`; the `core` domain is never captured as documents. When `omit_secrets: true` is also set, every `secret` marker in a captured document is replaced with `null` (`SecretStripper`) — the secret state is lost and the fields import unset. |
+| `Export.call(db, source_domain, *, with_documents = false, omit_secrets = false)` | `Export::Result \| Facet::ServiceError` | Builds the in-memory `Archive::Bundle`. Refuses a `draft = true` domain with a `422`. Returns `404` when the source domain does not exist. Every `iam.RoleTemplate` whose permission lines govern the source domain is captured into `bundle.role_templates` (see *Role templates* below). When `with_documents: true` is set, every non-deleted document of every user doctype in the source domain is captured into `bundle.documents`; the `core` domain is never captured as documents. When `omit_secrets: true` is also set, every `secret` marker in a captured document is replaced with `null` (`SecretStripper`) — the secret state is lost and the fields import unset. |
 
-`Export::Result` carries the `bundle` plus the four summary counts (`doctype_count`, `document_view_count`, `collection_view_count`, `document_count`) so the CLI can print without re-querying.
+`Export::Result` carries the `bundle` plus the five summary counts (`doctype_count`, `document_view_count`, `collection_view_count`, `document_count`, `role_template_count`) so the CLI can print without re-querying.
 
 ### `Domain::Portable::Import`
 
 | Method | Returns | Notes |
 |---|---|---|
-| `Import.call(db, bundle, *, merge = false, into = nil)` | `Import::Result \| Facet::ServiceError` | Applies the bundle to the database. The whole import runs in **one outer transaction** — any rejection rolls back every mutation produced so far. The import runs the write door's structural validation on every bundled document row (F09-01 — defaults, normalization, required/unknown/type checks), the same authoring validation the document pipeline runs on `iam.Roles`, `core.DomainGrant`, `app.App`, and `core.Domain` rows (B-277), the same battery on every bundled doctype definition (B-302 — see Authoring gate on bundled definitions), and the hard replication invariants — a row that fails one of them rejects the whole import with a `422` that names the doctype and the row. |
+| `Import.call(db, bundle, *, merge = false, into = nil, identity = nil, override_drift = false)` | `Import::Result \| Facet::ServiceError` | Applies the bundle to the database. The whole import runs in **one outer transaction** — any rejection rolls back every mutation produced so far. The import runs the write door's structural validation on every bundled document row (F09-01 — defaults, normalization, required/unknown/type checks), the same authoring validation the document pipeline runs on `iam.Roles`, `core.DomainGrant`, `app.App`, and `core.Domain` rows (B-277), the same battery on every bundled doctype definition (B-302 — see Authoring gate on bundled definitions), and the hard replication invariants — a row that fails one of them rejects the whole import with a `422` that names the doctype and the row. `identity` pins an explicit package lineage on the bundle's role templates (`Import::PackageIdentity`, `package` + `version`) — `nil` derives it from the bundle. `override_drift: true` overrides the role-template drift refusal (`422 template_modified`) — the dev watcher's sync passes it because the folder is the authority; the CLI and HTTP paths keep it strict. |
 
-`Import::Result` carries the resolved `domain` name, a `created` flag (true on fresh import, false on merge), and per-type created / updated / unchanged / deleted counters (plus `documents_created` when the bundle carried documents).
+`Import::Result` carries the resolved `domain` name, a `created` flag (true on fresh import, false on merge), per-type created / updated / unchanged / deleted counters (plus `documents_created` when the bundle carried documents), the role-template counters (`role_templates_created`, `role_templates_updated`, `role_templates_unchanged`, `roles_remerged`), and `grant_tickets`.
 
 ### `Domain::Portable::Archive`
 
@@ -205,7 +209,66 @@ The HTTP surface produces and accepts zip; the import route also accepts tarball
 | `core.DocumentView` (every non-deleted child of each doctype, joined via `meta.parent_id`) | yes | Keyed by qualified doctype, enumerated by `kind`. Children are always definition-owned — there is no personal DocumentView. |
 | `core.CollectionView` — **general** (owner-less) | yes | Personal views (`owner_id` present) are excluded — they are user data. See [`doc/backend/collection-view.md`](collection-view.md) → General vs Personal. |
 | `core.CollectionView` — personal | no | User data; never exported, never deleted by merge. |
+| `iam.RoleTemplate` (every template whose `permissions[].on` lines govern the source domain) | yes | Captured under `role_templates/{name}.yml` — see *Role templates* below for the selection rule and the import gate. When the source domain is `iam` itself, template rows are excluded from `documents/` — the dedicated section carries them. |
 | Document data (any user doctype's live documents) | **opt-in** (`--with-documents`) | Default off. When enabled, every non-deleted document of every user doctype in the source domain is carried under `documents/{qualified}/{doc_id}.yml`. The `core` domain is never captured as documents — those rows are already carried as definition entries. |
+
+---
+
+## Role templates
+
+A bundle carries every `iam.RoleTemplate` whose permission lines govern the source domain. Templates are instance-global rights definitions, so they travel with the domain they govern and land in the target's `iam` domain on import — independent of `--into`. Composed roles and accounts stay instance-local; the receiving admin composes roles from the imported templates (see [`rbac.md`](rbac.md) → Role templates and composition).
+
+### Export selection
+
+A template qualifies when at least one `permissions[].on` path names the source domain — a leading-segment match with the same path grammar `Domain::Check.check_template_paths` walks (`crm.Deal`, `crm.Deal.Child`, `crm.*`). A template whose only lines are `*.*` does **not** qualify: an `*.*` line is instance-level (an admin template), not a right that governs one domain. Rows export ordered by id for a stable bundle, `meta.parent_id` is dropped (aggregate roots have none), and the stored `content` is carried verbatim — including any existing `source` stamp; the importing side decides what to do with it.
+
+### The package-lineage gate
+
+The import applies the `role_templates/` section in **both** branches (fresh and `--merge`) — templates are instance-global, so the branch split that governs doctypes does not apply. The pass runs after the doctypes land (the authoring gate resolves scope aliases against registered doctypes — the same ordering constraint the iam fixture bundle follows: `production` before `iam`) and before the documents pass.
+
+For each `role_templates/{name}.yml`:
+
+| Target `iam.RoleTemplate.<name>` | Behaviour |
+|---|---|
+| Absent | **Create.** Stamp `source` (below). |
+| Present, `source.package` = bundle package, content identical | **No-op.** No mutation, no event. |
+| Present, same package, content differs, stored hash version stale | **Refuse `422 template_modified`.** The template was hand-edited in the app since the last import; a merge would silently overwrite the edit. The operator discards the edit, or detaches and deletes the template by hand. |
+| Present, same package, content differs (no drift) | **Merge.** Update the content, refresh `source.version`, then propagate (below). |
+| Present, no `source` | **Refuse `422`.** The name is held by a hand-authored template; the admin detaches, renames, or deletes it first. |
+| Present, `source.package` different | **Refuse `422`.** Forked or colliding lineage; a human decides. |
+
+The comparison is content, not the stored version string: the import strips `source` from both sides, normalizes the bundled content through the live `iam.RoleTemplate` definition (defaults + `Document::Normalize`), and compares canonical JSON. A re-import of the same bundle is therefore a content no-op. A template that leaves the bundle stays on the target — the import never deletes; deletion stays manual, and `409 template_in_use` keeps protecting referenced rows.
+
+Refusals use the established error convention and name the bundle file: `Bundle document 'iam.RoleTemplate.sales_rep' from role_templates/sales_rep.yml: …`. The whole import rolls back — no partial template set.
+
+### Version hash and drift self-check
+
+The default `source.version` is the first 12 hex chars of the SHA-256 of the canonical JSON of the content minus `source`. Same content gives the same version, so a re-export needs no hand-bumping, and the stored hash doubles as the hand-edit detector: the drift self-check reads the stored version only when it is hash-shaped (`[0-9a-f]{12}`). A non-hash version (for example a caller-supplied semver stamp through the explicit identity below) skips the self-check — that path owns its drift through its own fingerprints.
+
+### Stamp semantics
+
+- The identity comes from the bundle by default: `source = {package: bundle.source_domain, version: <content hash>}`. The package is the **bundle's** `source_domain`, read before `--into` renaming — the lineage is the bundle, not the landing name.
+- `Import.call` accepts an explicit identity (`identity: PackageIdentity`, `package` + `version`); the caller's values then land verbatim. Every other rule of the gate — lineage refusal, no-op, propagation, never-delete — stays the same.
+- Create stamps `source`. A merge refreshes `source.version` and keeps `source.package` — the original lineage never changes.
+- A `source` carried inside the bundle is **always ignored** — stripped before the hash and the compare, never written. Lineage is decided by the bundle that lands the row, never by a value riding in it.
+
+### Rewrite under `--into`
+
+When the import renames the domain, every `permissions[].on` path, every `permissions[].except[]` path, and every `visible_tags` map key whose leading segment names the source domain is rewritten to the target — the shared `rewrite_leading_segment` primitive. `except[]` carries doctype paths exactly like `on` does. Without the rewrite the imported templates would govern a domain name that no longer exists, and every line would go dangling (`Domain::Check` warns `dangling_template_path`).
+
+### Row gates and propagation
+
+A template row goes through the same battery a bundled document row goes through: the authoring gate (`validate_document_authoring!` runs `RBAC::Validator.validate_permissions_for` for the `iam.RoleTemplate` branch exactly as for `iam.Roles`), the schema pass, the unique-constraint check (`name` is unique), and the projection-GUC staging. `visible_tags` values get only the advisory warn-level tag check (`validate_tags`) — not part of the hard gate.
+
+On a merge, after the template mutation lands, the import calls `Document::RoleTemplatePropagation.call` inside the import transaction: every live role whose `template_refs` contains the template re-merges in the same transaction, each role write carrying `cause_parent` → the template mutation → the import (root cause `role_template_import`), so the audit chain reads "this role changed because the bundle landed". The propagation runs under `RBAC::AuthContext.system` — the bypass tier the CLI already operates under; an import-driven re-merge must not fail because the operator's own level sits below the template ceiling.
+
+### Counters
+
+`Import::Result` carries `role_templates_created`, `role_templates_updated`, `role_templates_unchanged`, and `roles_remerged`. The CLI import summary prints them, the HTTP import job result carries them, and the watcher summary picks them up.
+
+### The dev watcher
+
+The watcher calls the same `Import.call` with `override_drift: true` — in the dev loop the folder is the authority, so a template hand-edited in the app is overwritten by the folder content and re-merged on the next sync. The refusal stays strict on the CLI and HTTP paths. See [`dev-domain-watcher.md`](dev-domain-watcher.md) → Role templates.
 
 ---
 
@@ -368,4 +431,6 @@ A **document row** is checked for schema shape but not for reference existence, 
 - [`collection-view.md`](collection-view.md) — General vs Personal CollectionView distinction drives what the bundle captures.
 - [`doctype-system.md`](doctype-system.md) — The version gate and `$force` semantics mirror `Doctype::Update`'s behaviour.
 - [`cli.md`](cli.md) — `domain:export` and `domain:import` CLI entry points.
+- [`rbac.md`](rbac.md) — Role templates and composition; the `source` lineage stamp the bundle import writes.
+- [`dev-domain-watcher.md`](dev-domain-watcher.md) — The dev watcher syncs folder bundles, role templates included, through the same `Import.call`.
 - [`shared/fixtures.md`](../shared/fixtures.md) — The `data/fixtures/` directory IS this bundle format; `scripts/import-fixtures` runs `domain:import` across every fixture bundle in dependency order (`production` before `iam` — the import authoring gate validates bundled role scopes against registered doctypes).

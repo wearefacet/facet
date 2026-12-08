@@ -472,7 +472,7 @@ Enforcement never sees a template. Rights stay materialized on the role document
 
 ### `iam.RoleTemplate`
 
-Aggregate root `iam.RoleTemplate.<name>` (the `name` field's `^[a-z][a-z0-9_]*$` pattern; the `update` hook refuses a PATCH that carries `name`). Fields: `name`, `label`, `description`, `permissions` (same line shape as a role's), `visible_tags` (same map shape as a role's), and an optional `source` object (`{package, version}`) set by the package importer. A template carries no `level`, `connectivity`, or `assistant_token_budget` — those are role powers. A template is never assigned to an account and references no other template.
+Aggregate root `iam.RoleTemplate.<name>` (the `name` field's `^[a-z][a-z0-9_]*$` pattern; the `update` hook refuses a PATCH that carries `name`). Fields: `name`, `label`, `description`, `permissions` (same line shape as a role's), `visible_tags` (same map shape as a role's), and an optional `source` object (`{package, version}`) written by the portable-domain import when the template lands from a bundle (see Package lineage below). A template carries no `level`, `connectivity`, or `assistant_token_budget` — those are role powers. A template is never assigned to an account and references no other template.
 
 ### Write semantics (`RBAC::RoleComposition.normalize`)
 
@@ -517,6 +517,17 @@ Deleting a referenced template answers `409 template_in_use` with the role list.
 ### Dangling paths
 
 A template line can outlive its doctype (a domain uninstalled). The line stays inert. `Domain::Check` emits a `:rbac` warning `dangling_template_path` listing it.
+
+### Package lineage (`source`)
+
+The `source` stamp records the lineage of a template that landed from a portable-domain bundle (see [`portable-domains.md`](portable-domains.md) → Role templates):
+
+- `package` names the lineage — the bundle's `source_domain`, read before any `--into` renaming (the lineage is the bundle, not the landing name).
+- `version` is the content hash of the template content — the first 12 hex chars of the SHA-256 of the canonical JSON. Same content gives the same version.
+
+A template authored in the app has no `source`. The import gate refuses a bundled template whose name is held by a foreign lineage or by a hand-authored template, and refuses a merge whose stored hash version no longer matches the current content (`422 template_modified` — the template was hand-edited since the last import; the dev watcher's sync overrides the refusal, because the folder is the authority there). On a merge the import refreshes `version` and keeps `package`. A `source` value carried inside a bundle is always ignored — lineage is decided by the bundle that lands the row, never by a value riding in it.
+
+Propagation driven by an import runs under `RBAC::AuthContext.system` — the bypass tier the CLI operates under — so an import-driven re-merge never fails because the operator's own level sits below the template ceiling. Every propagated role write binds `cause_parent` to the template mutation, whose root cause names the import (`role_template_import`), so the audit chain reads "this role changed because the bundle landed".
 
 ## Key design decisions
 

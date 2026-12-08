@@ -113,6 +113,19 @@ module Facet
             return
           end
 
+          # A bundled role template runs the same permission battery an
+          # `iam.Roles` row runs: the line shape, the named-scope aliases,
+          # and the target doctypes all resolve against the live
+          # registrations. Runs on the bundle's `role_templates/` rows
+          # (the import's dedicated pass) and on any `iam.RoleTemplate`
+          # document row a bundle carries.
+          if {domain, doc_type} == {"iam", "RoleTemplate"}
+            perms_raw = content["permissions"]?.try(&.as_a) || [] of JSON::Any
+            errors = RBAC::Validator.validate_permissions_for(perms_raw, txn)
+            raise_row_error!(target_qualified, doc_id, source_file, "RBAC permission validation failed", errors)
+            return
+          end
+
           if {domain, doc_type} == {"core", "DomainGrant"}
             parent_domain = grant_parent_domain(meta)
             return if parent_domain.nil?

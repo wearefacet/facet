@@ -43,7 +43,7 @@ For each child whose fingerprint changed (see Change detection):
 1. `Portable::Archive.read` reads the child directory. A read failure logs for this child and keeps its previous state.
 2. Capture the domain's pre-sync state: the parsed definition (a corrupt definition row is skipped) and the live document count of every doctype.
 3. Teardown per the documents mode, inside the sync transaction: `preserve` runs `Domain::Scratch.dispose_definitions!` (definitions only — documents, personal views, and artifact provenance survive); `discard` runs `Domain::Scratch.dispose!` (everything). When the domain does not exist, teardown is skipped.
-4. Fresh `Portable::Import.call` re-applies the whole bundle into the now-absent domain, joining the same transaction (its `ignore_if_set` wrapper). The teardown and the import share ONE transaction: a failed import — a returned error or a raise — rolls the teardown back with it, so the domain keeps its previous state, and the events the import enqueued are discarded with the rollback. On success the transaction commits once. The document replay is idempotent — existing rows are skipped — so `preserve` keeps app-created documents and `discard` reseeds from the bundles' `documents/` trees.
+4. Fresh `Portable::Import.call` re-applies the whole bundle into the now-absent domain, joining the same transaction (its `ignore_if_set` wrapper), with `override_drift: true` — in the dev loop the folder is the authority, so the import's role-template drift refusal (`422 template_modified`) is overridden (see Role templates below). The teardown and the import share ONE transaction: a failed import — a returned error or a raise — rolls the teardown back with it, so the domain keeps its previous state, and the events the import enqueued are discarded with the rollback. On success the transaction commits once. The document replay is idempotent — existing rows are skipped — so `preserve` keeps app-created documents and `discard` reseeds from the bundles' `documents/` trees.
 5. Removed-doctype data tombstone: a doctype that left the bundle has its live rows tombstoned **after** the commit, in both modes — the idempotent replay would otherwise re-create rows from a stale `documents/` tree.
 6. `Event::Publisher.flush` — a background task must flush itself.
 7. Structure warnings (`preserve`): every doctype whose fields changed in any data-shape way (additive included) or whose derived surface (`search` paths, `display_name` template) changed, while carrying live documents, warns with the kept document count. Composition-only (`children` / `member_of`) and actions-only edits stay silent — no derived column depends on them.
@@ -116,6 +116,20 @@ When a cycle fails at the import step (schema validation), the watcher logs the 
 |---|---|---|---|
 | `preserve` (default) | `Scratch.dispose_definitions!` — definitions only | App-created documents, personal collection views, artifact provenance | Bundled documents fill only missing rows |
 | `discard` | `Scratch.dispose!` — everything | Nothing; every cycle rebuilds from the bundle | Every bundled document replays fresh |
+
+### Role templates
+
+A bundle may carry a `role_templates/` section (see [`portable-domains.md`](portable-domains.md) → Role templates). The sync lands the templates in the `iam` domain with the bundle's `source_domain` as the lineage package:
+
+| Folder event | Sync behaviour |
+|---|---|
+| Bundle with templates synced for the first time | Templates created in `iam`, stamped with the bundle's lineage |
+| Next sync, templates unchanged | No-op — no mutation spam on every poll |
+| Template file edited | The sync merges the template; the propagation re-merges every composed role inside the same teardown+import transaction, and the post-sync `Event::Publisher.flush` evicts the live role caches — a file save updates live roles |
+| Template hand-edited in the app | The next sync overrides the drift refusal — the folder is the authority, the same consent line that lets every cycle replace definitions |
+| Template removed from the bundle | Left in place (the import never deletes); `Domain::Check` keeps it visible |
+
+The watcher tears down the **managed domain only** — `iam` is never touched, so templates and role compositions survive every cycle in both documents modes. A failed propagated write rolls the whole cycle back; the domain keeps its previous state.
 
 ## Change detection
 

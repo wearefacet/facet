@@ -455,6 +455,59 @@ describe Facet::Domain::Portable::Archive do
     Facet::Domain::Portable::Archive.collection_view_slug(nil, nil).should eq("view")
   end
 
+  # The `role_templates/` section carries the iam.RoleTemplate rows the
+  # export captured. The writer emits the directory only when the bundle
+  # carries any; the reader treats its absence as an empty set, so an
+  # older bundle (or one with nothing to carry) reads unchanged.
+  describe "role_templates section" do
+    it "round-trips role template entries" do
+      with_portable_tempdir do |bundle|
+        content = JSON.parse(%({
+          "name": "sales_rep",
+          "label": "Sales rep",
+          "description": "Deals",
+          "permissions": [{"action": "read", "on": "test.Widget"}],
+          "visible_tags": {"*.*": ["default"]},
+          "source": {"package": "test", "version": "abc123def456"}
+        }))
+        entry = Facet::Domain::Portable::Archive::Entry.new(content, JSON.parse(%({})))
+        rt = Facet::Domain::Portable::Archive::RoleTemplateEntry.new("sales_rep", entry)
+        template_bundle = Facet::Domain::Portable::Archive::Bundle.new(
+          source_domain: "test",
+          exported_at: "2024-01-01T00:00:00Z",
+          facet_version: "0.1.0",
+          domain: Facet::Domain::Portable::Archive::Entry.new(JSON.parse(%({"description":"d"})), JSON.parse(%({}))),
+          doctypes: [] of {doctype: String, entry: Facet::Domain::Portable::Archive::Entry},
+          document_views: {} of String => Array({kind: String, entry: Facet::Domain::Portable::Archive::Entry}),
+          collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
+          role_templates: [rt],
+        )
+
+        Facet::Domain::Portable::Archive.write(template_bundle, bundle)
+
+        File.exists?(File.join(bundle, "role_templates", "sales_rep.yml")).should be_true
+
+        loaded = Facet::Domain::Portable::Archive.read(bundle)
+        loaded.role_templates.size.should eq(1)
+        loaded.role_templates[0].name.should eq("sales_rep")
+        loaded.role_templates[0].entry.content["name"].as_s.should eq("sales_rep")
+        loaded.role_templates[0].entry.content["source"]["version"].as_s.should eq("abc123def456")
+      end
+    end
+
+    it "emits no role_templates directory when the bundle carries none, and reads one without it as an empty set" do
+      with_portable_tempdir do |bundle|
+        original = build_portable_bundle
+        Facet::Domain::Portable::Archive.write(original, bundle)
+
+        Dir.exists?(File.join(bundle, "role_templates")).should be_false
+
+        loaded = Facet::Domain::Portable::Archive.read(bundle)
+        loaded.role_templates.should be_empty
+      end
+    end
+  end
+
   # A format-version-1 bundle writes JSON entry files and the legacy
   # double-encoded facet_version. The v2 reader must still load such a
   # bundle so an operator can migrate an old checkout. This spec builds a

@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "json"
+require "digest"
 require "pg"
 
 require "../../database"
@@ -93,7 +94,23 @@ module Facet
           collection_views_created : Int32,
           collection_views_updated : Int32,
           documents_created : Int32,
+          role_templates_created : Int32 = 0,
+          role_templates_updated : Int32 = 0,
+          role_templates_unchanged : Int32 = 0,
+          roles_remerged : Int32 = 0,
           grant_tickets : Array(Grants::PublishTickets::Ticket) = [] of Grants::PublishTickets::Ticket
+
+        # The package identity a caller can pin on the import — the
+        # lineage the bundle's role templates are stamped and gated
+        # with. The future marketplace package installer passes the
+        # manifest identity here; every other caller leaves it `nil`, and
+        # the identity derives from the bundle: the package is the
+        # bundle's `source_domain` (read before `--into` renaming — the
+        # lineage is the bundle, not the landing name), the version the
+        # per-template content hash. One gate, one stamper.
+        record PackageIdentity,
+          package : String,
+          version : String
 
         # Actioner id stamped on every mutation produced by the import.
         # The `system:import` prefix makes import-authored mutations
@@ -112,12 +129,21 @@ module Facet
         #   different target name. Useful for cloning a domain into a
         #   fresh slot under a different name (still subject to the
         #   `merge` flag).
+        # - `identity`: optional explicit package identity for the role
+        #   templates (see `PackageIdentity`). `nil` derives it from the
+        #   bundle.
+        # - `override_drift`: when true, the role-template drift
+        #   self-check (`422 template_modified`) is overridden — the dev
+        #   watcher's sync passes it, because in the dev loop the folder
+        #   is the authority. The CLI and HTTP paths keep it strict.
         def self.call(
           db : DB::Connection,
           bundle : Archive::Bundle,
           *,
           merge : Bool = false,
           into : String? = nil,
+          identity : PackageIdentity? = nil,
+          override_drift : Bool = false,
         ) : Result | Facet::ServiceError
           target_domain = into || bundle.source_domain
 
@@ -171,9 +197,9 @@ module Facet
           begin
             Database.with_transaction(db, ignore_if_set: true) do |txn|
               if target_exists
-                apply_merge(txn, bundle, target_domain, stats)
+                apply_merge(txn, bundle, target_domain, stats, identity, override_drift)
               else
-                apply_fresh(txn, bundle, target_domain, stats)
+                apply_fresh(txn, bundle, target_domain, stats, identity, override_drift)
               end
             end
           rescue ex : ImportError
@@ -207,6 +233,10 @@ module Facet
             collection_views_created: stats.collection_views_created,
             collection_views_updated: stats.collection_views_updated,
             documents_created: stats.documents_created,
+            role_templates_created: stats.role_templates_created,
+            role_templates_updated: stats.role_templates_updated,
+            role_templates_unchanged: stats.role_templates_unchanged,
+            roles_remerged: stats.roles_remerged,
             grant_tickets: stats.grant_tickets,
           )
         end
@@ -284,6 +314,10 @@ module Facet
           property collection_views_created : Int32 = 0
           property collection_views_updated : Int32 = 0
           property documents_created : Int32 = 0
+          property role_templates_created : Int32 = 0
+          property role_templates_updated : Int32 = 0
+          property role_templates_unchanged : Int32 = 0
+          property roles_remerged : Int32 = 0
           property grant_tickets : Array(Grants::PublishTickets::Ticket) = [] of Grants::PublishTickets::Ticket
         end
 
@@ -296,6 +330,8 @@ module Facet
           bundle : Archive::Bundle,
           target_domain : String,
           stats : Stats,
+          identity : PackageIdentity?,
+          override_drift : Bool,
         ) : Nil
           # 1. Create the core.Domain document. The bundled content is
           #    rewritten so `id` (the implicit projection id) and any
@@ -313,6 +349,14 @@ module Facet
           #    so tickets file inactive.
           grant_tickets = file_grant_tickets(txn, target_domain, definitions)
           stats.grant_tickets = grant_tickets
+
+          # 2.7 Land the bundle's role templates. Templates are
+          #    instance-global, so the branch split that governs doctypes
+          #    does not apply — both branches run the same gate. The pass
+          #    runs after the doctypes (the authoring gate resolves scope
+          #    aliases against registered doctypes) and before the
+          #    documents.
+          apply_role_templates(txn, bundle, target_domain, stats, identity, override_drift)
 
           # 3. Create every bundled document. Doctypes are now registered,
           #    so `DefinitionStore.fetch` resolves for every one of them.
@@ -333,6 +377,8 @@ module Facet
           bundle : Archive::Bundle,
           target_domain : String,
           stats : Stats,
+          identity : PackageIdentity?,
+          override_drift : Bool,
         ) : Nil
           # Reconcile doctypes: bundled, plus target-only ones become
           # orphan detection (we do NOT delete target-only doctypes —
@@ -345,6 +391,9 @@ module Facet
           # target already carries widens nothing and touches no grant.
           grant_tickets = file_grant_tickets(txn, target_domain, definitions)
           stats.grant_tickets = grant_tickets
+
+          # Role templates: the same gate both branches run (above).
+          apply_role_templates(txn, bundle, target_domain, stats, identity, override_drift)
 
           # Documents are idempotently created — re-running an import
           # on top of an existing target is a no-op for created rows.
@@ -440,6 +489,226 @@ module Facet
         ) : Array(Grants::PublishTickets::Ticket)
           hooks = fetch_target_hooks(txn, target_domain)
           Grants::PublishTickets.file(txn, target_domain, definitions, hooks, false, ACTIONER_ID)
+        end
+
+        # ── Role templates ──────────────────────────────────────────────
+
+        # Applies the bundle's `role_templates/` section. Called by BOTH
+        # import branches — templates are instance-global, so the branch
+        # split that governs doctypes does not apply. The pass runs after
+        # the doctypes land (the authoring gate resolves scope aliases
+        # against registered doctypes — the same ordering constraint the
+        # iam fixture bundle documents: `production` before `iam`) and
+        # before the documents pass.
+        #
+        # The package-lineage merge rule, per `role_templates/{name}.yml`:
+        #
+        # | Target `iam.RoleTemplate.<name>` | Behaviour |
+        # |---|---|
+        # | Absent | Create. Stamp `source`. |
+        # | Same `source.package`, content identical | No-op. No mutation, no event. |
+        # | Same package, content differs, drifted | Refuse `422 template_modified` — the template was hand-edited in the app since the last import. |
+        # | Same package, content differs (no drift) | Merge. Update content, refresh `source.version`, propagate. |
+        # | No `source` (authored in the app) | Refuse `422` — the name is held by a hand-authored template. |
+        # | Different `source.package` | Refuse `422` — forked or colliding lineage. |
+        #
+        # Never deletes: a template that leaves the bundle stays on the
+        # target; deletion stays manual and `409 template_in_use` keeps
+        # protecting referenced rows.
+        private def self.apply_role_templates(
+          txn : DB::Connection,
+          bundle : Archive::Bundle,
+          target_domain : String,
+          stats : Stats,
+          identity : PackageIdentity?,
+          override_drift : Bool,
+        ) : Nil
+          return if bundle.role_templates.empty?
+
+          bundle.role_templates.each do |rt|
+            apply_role_template(txn, bundle, target_domain, rt, stats, identity, override_drift)
+          end
+        end
+
+        # Runs the lineage gate for one bundled role template.
+        private def self.apply_role_template(
+          txn : DB::Connection,
+          bundle : Archive::Bundle,
+          target_domain : String,
+          rt : Archive::RoleTemplateEntry,
+          stats : Stats,
+          identity : PackageIdentity?,
+          override_drift : Bool,
+        ) : Nil
+          target_id = "iam.RoleTemplate.#{rt.name}"
+          source_file = "role_templates/#{rt.name}.yml"
+
+          # A `source` carried inside the bundle is always ignored —
+          # stripped before the hash and the compare, never written.
+          # Lineage is decided by the bundle that lands the row, never by
+          # a value riding in it.
+          bare = strip_source(rt.entry.content)
+
+          # Under `--into`, every permission line and visible-tags key
+          # naming the source domain is rewritten to the target — without
+          # it the imported templates govern a domain name that no longer
+          # exists and every line goes dangling.
+          bare = rewrite_template_content(bare, bundle.source_domain, target_domain)
+
+          # Normalize through the live `iam.RoleTemplate` definition so
+          # the content that lands — and the version hash computed from
+          # it — matches what the document pipeline would have stored. A
+          # re-import of the same bundle is then a content no-op.
+          defn = Doctype::DefinitionStore.fetch(txn, "iam.RoleTemplate")
+          normalized = defn ? normalize_role_template(bare, defn) : bare
+
+          version = role_template_version_hash(normalized)
+          package = identity ? identity.package : bundle.source_domain
+          stamped_version = identity ? identity.version : version
+
+          existing = fetch_role_template_content(txn, target_id)
+          if existing.nil?
+            create_role_template(txn, target_id, source_file, defn, normalized, rt.entry.meta,
+              package, stamped_version, stats)
+            return
+          end
+
+          stored_package = source_field(existing, "package")
+          if stored_package.nil?
+            raise ImportError.new(
+              422,
+              "Bundle document '#{target_id}' from #{source_file}: the name is held by a " \
+              "hand-authored template (no source lineage); detach, rename, or delete it first.",
+            )
+          end
+
+          if stored_package != package
+            raise ImportError.new(
+              422,
+              "Bundle document '#{target_id}' from #{source_file}: the name is held by package " \
+              "'#{stored_package}', but this bundle's lineage is '#{package}' — a human decides.",
+            )
+          end
+
+          stored_bare = strip_source(existing)
+          if content_identical?(stored_bare, normalized)
+            stats.role_templates_unchanged += 1
+            return
+          end
+
+          # Drift self-check: the stored hash version is the content
+          # fingerprint of the last import. A mismatch means the template
+          # was hand-edited in the app since then; a merge would silently
+          # overwrite the edit. A non-hash version (a future package
+          # semver stamp) skips the self-check — that path owns its drift
+          # through its own fingerprints. The watcher sync overrides the
+          # refusal: in the dev loop the folder is the authority.
+          stored_version = source_field(existing, "version")
+          if !override_drift && hash_shaped_version?(stored_version) &&
+             stored_version != role_template_version_hash(stored_bare)
+            raise ImportError.new(
+              422,
+              "Bundle document '#{target_id}' from #{source_file}: the template was modified " \
+              "after the last import (template_modified); discard the edit, or detach and " \
+              "delete the template by hand.",
+            )
+          end
+
+          merge_role_template(txn, target_id, source_file, defn, normalized, package, stamped_version, stats)
+        end
+
+        # Creates the template row through the same battery a bundled
+        # document row goes through (`create_document`'s pipeline: the
+        # authoring gate's `iam.RoleTemplate` branch, the schema pass,
+        # the unique-constraint check, the projection-GUC staging), then
+        # stamps `source` and enqueues the `created` event.
+        private def self.create_role_template(
+          txn : DB::Connection,
+          target_id : String,
+          source_file : String,
+          defn : Doctype::DoctypeDefinition?,
+          normalized : JSON::Any,
+          bundled_meta : JSON::Any,
+          package : String,
+          version : String,
+          stats : Stats,
+        ) : Nil
+          content = stamp_role_template_source(normalized, package, version)
+          # `iam.RoleTemplate` is an aggregate root — drop a stale
+          # bundled `meta.parent_id`.
+          meta = drop_parent_id(bundled_meta)
+          mut_id = create_document(txn, "iam.RoleTemplate", target_id, content, meta, source_file)
+          Event::Publisher.enqueue(
+            domain: "iam", doc_type: "RoleTemplate",
+            doc_id: target_id, event: "created",
+            mutation_id: mut_id, actioner_id: ACTIONER_ID,
+          )
+          stats.role_templates_created += 1
+        end
+
+        # Updates the template row in place (JsonDiff over the full
+        # content — permission lines and the refreshed `source.version`),
+        # then re-merges every composed role that references it inside
+        # the import transaction. Each propagated role write carries
+        # `cause_parent` → the template mutation → the import, so the
+        # audit chain reads "this role changed because the bundle
+        # landed". The System context is the bypass tier the CLI already
+        # operates under — an import-driven re-merge must not fail on
+        # the operator's own level being below the template ceiling.
+        private def self.merge_role_template(
+          txn : DB::Connection,
+          target_id : String,
+          source_file : String,
+          defn : Doctype::DoctypeDefinition?,
+          normalized : JSON::Any,
+          package : String,
+          version : String,
+          stats : Stats,
+        ) : Nil
+          content = stamp_role_template_source(normalized, package, version)
+          current = fetch_role_template_content(txn, target_id)
+          raise ImportError.new(422, "Bundle document '#{target_id}' from #{source_file}: the row vanished mid-import") unless current
+
+          diff = Mutation::JsonDiff.diff(current, content)
+          if diff.empty?
+            stats.role_templates_unchanged += 1
+            return
+          end
+
+          # Stage the projection GUCs from the new content before the raw
+          # update — the trigger recomputes the row's derived columns from
+          # them, and the raw mutation path stages nothing on its own
+          # (B-78: the template carries a `search` template, so an
+          # unstaged GUC keeps a stale corpus).
+          if defn
+            Document::ProjectionGucs.set_all(txn, defn, content)
+          else
+            Document::ProjectionGucs.clear_all(txn)
+          end
+
+          mut_id = Mutation::Client.update(
+            txn, "iam", "RoleTemplate", target_id,
+            diff_json: diff.to_json,
+            actioner_id: ACTIONER_ID,
+            cause: Mutation::Cause.root(Mutation::CauseKind::Request,
+              name: "role_template_import", source: package),
+          )
+          Event::Publisher.enqueue(
+            domain: "iam", doc_type: "RoleTemplate",
+            doc_id: target_id, event: "updated",
+            mutation_id: mut_id, actioner_id: ACTIONER_ID,
+          )
+          stats.role_templates_updated += 1
+
+          template_name = target_id.lchop("iam.RoleTemplate.")
+          stats.roles_remerged += RBAC::RoleComposition.referencing_roles(txn, template_name).size
+          propagation_error = Document::RoleTemplatePropagation.call(txn, target_id, mut_id, nil, RBAC::AuthContext.system)
+          if propagation_error.is_a?(Facet::ServiceError)
+            raise ImportError.new(
+              propagation_error.status,
+              "Bundle document '#{target_id}' from #{source_file}: role propagation failed: #{propagation_error.message}",
+            )
+          end
         end
 
         # Parses the target domain document's `hooks` array — the second
@@ -664,6 +933,9 @@ module Facet
         # the same transaction: a source document that has not landed yet
         # (e.g. a cross-bundle reference) leaves the replica null, exactly
         # like the create path on a missing source.
+        #
+        # Returns the mutation ULID, so a caller that enqueues the row's
+        # `created` event can bind it to the mutation.
         private def self.create_document(
           txn : DB::Connection,
           target_qualified : String,
@@ -672,7 +944,7 @@ module Facet
           meta : JSON::Any,
           source_file : String? = nil,
           actioner_id : String = ACTIONER_ID,
-        ) : Nil
+        ) : String
           domain_segment, _, doctype_segment = target_qualified.partition('.')
           # Authoring gate (B-277) — the same validators the document
           # pipeline runs on the RBAC-relevant doctypes. Runs before the
@@ -1088,6 +1360,83 @@ module Facet
           message = Doctype::DefinitionGate.render(violations, Doctype::DefinitionGate::Style::Import).first?
           details = Doctype::DefinitionGate.details(violations)
           raise ImportError.new(422, "#{qualified}: #{message}", details) if message
+        end
+
+        # ── Helpers — role templates ─────────────────────────────────
+
+        # Returns `content` with the `source` field removed. The carried
+        # stamp is never read and never written — lineage is decided by
+        # the bundle that lands the row.
+        private def self.strip_source(content : JSON::Any) : JSON::Any
+          h = content.as_h?
+          return content unless h && h.has_key?("source")
+          stripped = h.dup
+          stripped.delete("source")
+          JSON::Any.new(stripped)
+        end
+
+        # Reads one field of the stored row's `source` object as a
+        # string, or `nil` when the object or the field is absent.
+        private def self.source_field(content : JSON::Any, field : String) : String?
+          content.as_h?.try(&.["source"]?).try(&.as_h?).try(&.[field]?).try(&.as_s?)
+        end
+
+        # The template version: the first 12 hex chars of the SHA-256 of
+        # the canonical JSON of the content minus `source`. Same content
+        # ⇒ same version, so a re-import is idempotent with no
+        # hand-bumping, and the stored hash doubles as the hand-edit
+        # detector (the drift self-check).
+        private def self.role_template_version_hash(content : JSON::Any) : String
+          Digest::SHA256.hexdigest(canonical_json(content))[0, 12]
+        end
+
+        # True when `version` carries the 12-hex shape this import
+        # stamps. A non-hash version (a future package semver stamp)
+        # skips the drift self-check — that path owns its drift through
+        # its own fingerprints.
+        private def self.hash_shaped_version?(version : String?) : Bool
+          return false if version.nil?
+          version.matches?(/\A[0-9a-f]{12}\z/)
+        end
+
+        # Returns `content` with the `source` stamp set to
+        # `{package, version}`.
+        private def self.stamp_role_template_source(
+          content : JSON::Any,
+          package : String,
+          version : String,
+        ) : JSON::Any
+          h = content.as_h? || {} of String => JSON::Any
+          h = h.dup
+          h["source"] = JSON::Any.new({
+            "package" => JSON::Any.new(package),
+            "version" => JSON::Any.new(version),
+          } of String => JSON::Any)
+          JSON::Any.new(h)
+        end
+
+        # Runs the bundled template content through the definition's
+        # defaults + normalization — the same structural pass the write
+        # door runs, so the stored form is canonical.
+        private def self.normalize_role_template(
+          content : JSON::Any,
+          defn : Doctype::DoctypeDefinition,
+        ) : JSON::Any
+          document = Document::ApplyDefaults.call(content, defn)
+          Document::Normalize.call(document, defn)
+        end
+
+        # The live `iam.RoleTemplate.<name>` projection content, or `nil`
+        # when the row is absent or deleted.
+        private def self.fetch_role_template_content(
+          db : DB::Connection,
+          target_id : String,
+        ) : JSON::Any?
+          db.query_one?(
+            "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND id = $1 AND deleted_at IS NULL",
+            target_id,
+            as: JSON::Any,
+          )
         end
 
         # ── Helpers — DB lookups ─────────────────────────────────────────

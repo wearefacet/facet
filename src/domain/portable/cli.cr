@@ -289,6 +289,7 @@ module Facet
           puts "  doctypes:          #{result.doctype_count}"
           puts "  document views:    #{result.document_view_count}"
           puts "  collection views:  #{result.collection_view_count} (general only; personal excluded)"
+          puts "  role templates:    #{result.role_template_count}" if result.role_template_count > 0
           puts "  documents:         #{result.document_count}" if result.document_count > 0
         end
 
@@ -304,6 +305,11 @@ module Facet
             puts "  collection views:  #{result.collection_views_created} created, #{result.collection_views_updated} updated (general; target views left alone)"
           end
           puts "  documents:         #{result.documents_created} created" if result.documents_created > 0
+          if result.role_templates_created > 0 || result.role_templates_updated > 0 ||
+             result.role_templates_unchanged > 0 || result.roles_remerged > 0
+            puts "  role templates:    #{result.role_templates_created} created, #{result.role_templates_updated} updated, #{result.role_templates_unchanged} unchanged"
+            puts "  roles re-merged:   #{result.roles_remerged}" if result.roles_remerged > 0
+          end
           result.grant_tickets.each do |t|
             state = t.active ? "active" : "inactive — awaiting the producer's acceptance"
             action = t.filed ? "filed" : "merged"

@@ -15,6 +15,7 @@ Plans are temporary. A plan retires into the docs it produced.
 | [`passkey-mfa-channel.md`](passkey-mfa-channel.md)                          | Passkey (WebAuthn) as an MFA channel — feasibility study, five open decisions in §8 |
 | [`qa-bugs/`](qa-bugs/)                                                     | QA bug verification — one file per finding of the 2026-12-04 F-series full re-run against `0.2.6` (see [`qa-bugs/INDEX.md`](qa-bugs/INDEX.md)) |
 | [`role-templates.md`](role-templates.md)                    | Role templates — compose a role from reusable concern bundles; rights + scope merge at authoring time, drift check for compliance (draft — seven open decisions in §8) |
+| [`role-templates-in-bundles.md`](role-templates-in-bundles.md) | Role templates travel in domain bundles — the rights that govern a domain move with it; package-lineage merge, hand-edit guard, dev-watcher support; prerequisite of the marketplace v1 plan (draft — D1–D10 in §7) |
 | [`structure-readability.md`](structure-readability.md)                      | Source structure readability refactor          |
 | [`test-baseline-restore.md`](test-baseline-restore.md)                      | Per-example test baseline restore — snapshot instead of re-seed (draft — precursors implemented, see §8) |
 

@@ -381,7 +381,12 @@ module Facet
           result = Database.with_transaction(db) do |txn|
             drop_managed_domain(txn, domain, pre, bundle)
             @managed_domains.add(domain)
-            Domain::Portable::Import.call(txn, bundle)
+            # `override_drift` — in the dev loop the folder is the
+            # authority, the same consent line that lets every cycle
+            # replace definitions. A template hand-edited in the app is
+            # overwritten by the folder content and re-merged; the
+            # refusal stays strict on the CLI/HTTP path.
+            Domain::Portable::Import.call(txn, bundle, override_drift: true)
           end
 
           case result
@@ -400,7 +405,7 @@ module Facet
             Event::Publisher.flush
             log_check_summary(db, domain)
             reproject_changed(db, changed) if changed
-            Log.info { "[dev-sync] synced '#{domain}' from '#{child_path}': #{result.doctypes_created} doctype(s) created, #{result.doctypes_updated} updated, #{result.doctypes_unchanged} unchanged, #{result.documents_created} document(s) replayed" }
+            Log.info { "[dev-sync] synced '#{domain}' from '#{child_path}': #{result.doctypes_created} doctype(s) created, #{result.doctypes_updated} updated, #{result.doctypes_unchanged} unchanged, #{result.documents_created} document(s) replayed, #{result.role_templates_created} role template(s) created, #{result.role_templates_updated} updated, #{result.roles_remerged} role(s) re-merged" }
           end
         end
       end
