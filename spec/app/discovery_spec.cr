@@ -32,8 +32,8 @@ HTTPTest.init
 # gate runs before the ETag comparison, so a role that lost access gets
 # `404`, never `304`.
 #
-# See `doc/plans/app-discovery.md` for the contract and
-# `doc/backend/app-system.md` → Discovery for the served behaviour.
+# See `doc/backend/app-system.md` → Discovery for the contract and the
+# served behaviour.
 describe "GET /Api/iam/apps/:slug/discovery" do
   around_each do |example|
     redis_cleanup
