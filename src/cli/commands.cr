@@ -112,6 +112,9 @@ module Facet
         command("domain:import", "Import a domain definition from a directory or .tar.gz (run standalone to pass options)", true) do |trailing|
           Facet::Domain::Portable::CLI.run_import(trailing)
         end,
+        command("package:build", "Assemble a .facet-pkg package from a package source directory (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_build(trailing)
+        end,
         command("doctype:reproject", "Re-project a doctype's search/links/display_name columns for every live document", true) do |trailing|
           Facet::Doctype::ReprojectCLI.run(trailing)
         end,

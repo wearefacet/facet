@@ -1,0 +1,554 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright (c) 2026 Amplitude Solutions Ltd
+
+require "compress/zip"
+require "json"
+require "yaml"
+require "file"
+require "file_utils"
+
+require "../util/yaml_include"
+require "../util/yaml_json"
+require "../domain/portable/archive"
+require "./manifest"
+require "./checksums"
+
+module Facet
+  module Package
+    # The package archive — the `.facet-pkg` zip (or its unpacked
+    # directory form) and the in-memory `Envelope` model.
+    #
+    # A package is an **envelope around unchanged domain bundles**
+    # (plan §3): `domains/` carries `format_version: 2` bundles exactly
+    # as `facet domain:export` produced them, and the envelope adds the
+    # sections a bundle deliberately lacks — the manifest, role
+    # templates, suggested roles, hosted apps, seed data, and the
+    # checksum sheet.
+    #
+    # ```text
+    # crm-b2b-1.2.0.facet-pkg/
+    # ├── package.yml            # the manifest (see Manifest)
+    # ├── domains/
+    # │   └── crm.facet-domain/  # unchanged v2 domain bundle
+    # ├── role_templates/        # { content, meta } — iam.RoleTemplate
+    # ├── roles/                 # suggested roles: { name, label, level, template_refs }
+    # ├── apps/
+    # │   └── pipeline-board/
+    # │       ├── app.yml        # app.App content minus instance fields
+    # │       └── dist/…         # static build
+    # ├── seed/                  # reference data, documents/ shape
+    # ├── README.md
+    # └── CHECKSUMS              # sha256 of every file (see Checksums)
+    # ```
+    #
+    # Reading is strict: unknown section layouts, unsafe zip entry names,
+    # duplicate entries, and a failing `CHECKSUMS` verification all raise
+    # `Package::Error` with a message that names the offending path. The
+    # cross-reference checks between the manifest and the sections live
+    # in `validate` — `read` accepts structurally well-formed input,
+    # `validate` judges it against its own manifest.
+    module Archive
+      # One domain bundle inside the package. `name` is the directory
+      # basename without the `.facet-domain` suffix — the package's
+      # default target name for the domain (renamable at install).
+      # `bundle` is the unchanged portable-domain bundle.
+      record DomainEntry, name : String, bundle : Domain::Portable::Archive::Bundle
+
+      # One suggested role (`roles/{name}.yml`). The content is the raw
+      # `{ name, label, level, template_refs }` descriptor — it is **not**
+      # an `iam.Role` document; the installer composes the role from the
+      # referenced templates when the admin ticks it.
+      record Role, name : String, content : JSON::Any
+
+      # One hosted app (`apps/{slug}/`). `content` is the `app.yml`
+      # mapping (app.App content minus the instance fields the installer
+      # writes); `dist` maps every file under `dist/`, keyed by its path
+      # relative to `dist/`, to its bytes.
+      record App, slug : String, content : JSON::Any, dist : Hash(String, Bytes)
+
+      # The in-memory model of one package.
+      class Envelope
+        getter manifest : Manifest
+        getter domains : Array(DomainEntry)
+        getter role_templates : Array(Domain::Portable::Archive::RoleTemplateEntry)
+        getter roles : Array(Role)
+        getter apps : Array(App)
+        getter seed : Hash(String, Array(Domain::Portable::Archive::DocumentEntry))
+        getter readme : String?
+
+        def initialize(
+          @manifest : Manifest,
+          @domains : Array(DomainEntry),
+          @role_templates : Array(Domain::Portable::Archive::RoleTemplateEntry),
+          @roles : Array(Role),
+          @apps : Array(App),
+          @seed : Hash(String, Array(Domain::Portable::Archive::DocumentEntry)),
+          @readme : String?,
+        )
+        end
+      end
+
+      # ── Read ────────────────────────────────────────────────────────────
+
+      # Reads a package from `path`. A directory reads in place; anything
+      # else must be a zip (the `.facet-pkg` container — detected by
+      # extension or `PK` magic bytes). With `verify_checksums: true`
+      # (the default), the tree must carry a matching `CHECKSUMS` file.
+      # The build passes `false` — it reads a source directory that has
+      # no `CHECKSUMS` yet, then writes one into the staged copy.
+      def self.read(path : String, verify_checksums : Bool = true) : Envelope
+        unless File.exists?(path)
+          raise Error.new("Package path does not exist: #{path}")
+        end
+        if File.directory?(path)
+          read_directory(path, verify_checksums)
+        elsif zip?(path)
+          read_zip(path)
+        else
+          raise Error.new("Unsupported package container: #{path} — expected a directory or a .facet-pkg zip")
+        end
+      end
+
+      # Reads a package from a directory tree.
+      def self.read_directory(path : String, verify_checksums : Bool = true) : Envelope
+        Checksums.verify(path) if verify_checksums
+
+        manifest = Manifest.parse_file(File.join(path, "package.yml"))
+        readme_path = File.join(path, "README.md")
+        readme = File.file?(readme_path) ? File.read(readme_path) : nil
+
+        domains = read_domains(path)
+        role_templates = read_role_templates(path)
+        roles = read_roles(path)
+        apps = read_apps(path)
+        seed = read_seed(path)
+
+        Envelope.new(manifest, domains, role_templates, roles, apps, seed, readme)
+      end
+
+      # Reads a `.facet-pkg` zip by extracting it into a temp directory
+      # and delegating to `read_directory`. Entry names are validated
+      # before any byte lands on disk (no `..`, no absolute paths) and
+      # duplicates after normalisation are refused — an archive arriving
+      # over HTTP is untrusted input.
+      private def self.read_zip(path : String) : Envelope
+        scratch = File.tempname("facet-package-extract")
+        Dir.mkdir_p(scratch)
+        begin
+          seen = Set(String).new
+          Compress::Zip::File.open(path) do |zip|
+            zip.entries.each do |entry|
+              name = safe_entry_name(entry.filename)
+              unless seen.add?(name)
+                raise Error.new("Duplicate zip entry after normalisation: #{name.inspect}")
+              end
+              target = File.join(scratch, name)
+              if entry.dir?
+                Dir.mkdir_p(target)
+              else
+                Dir.mkdir_p(File.dirname(target))
+                File.open(target, "wb") do |f|
+                  entry.open { |io| IO.copy(io, f) }
+                end
+              end
+            end
+          end
+
+          root = find_package_root(scratch)
+          read_directory(root, verify_checksums: true)
+        rescue ex : Compress::Zip::Error
+          raise Error.new("Unreadable zip archive: #{ex.message}")
+        ensure
+          FileUtils.rm_r(scratch) if Dir.exists?(scratch)
+        end
+      end
+
+      # Validates one zip entry name and returns it in normalised form.
+      # Raises `Error` when the name would escape the extraction root.
+      private def self.safe_entry_name(name : String) : String
+        normalised = name.gsub('\\', '/')
+        if normalised.empty? || normalised.starts_with?('/') || normalised.split('/').includes?("..")
+          raise Error.new("Unsafe zip entry name: #{name.inspect}")
+        end
+        normalised
+      end
+
+      # Searches the extraction root for a `package.yml` — at the root or
+      # one directory deep (a zip built with a wrapping folder). Raises
+      # when neither exists.
+      private def self.find_package_root(scratch : String) : String
+        return scratch if File.exists?(File.join(scratch, "package.yml"))
+
+        Dir.glob(File.join(scratch, "*")).each do |child|
+          return child if Dir.exists?(child) && File.exists?(File.join(child, "package.yml"))
+        end
+
+        raise Error.new("No package.yml found inside the archive")
+      end
+
+      # True when `path` looks like a zip container: the `.facet-pkg` or
+      # `.zip` extension, or a file whose first bytes carry a `PK` magic
+      # signature (see `Domain::Portable::Archive.zip?`).
+      def self.zip?(path : String) : Bool
+        down = path.downcase
+        return true if down.ends_with?(".facet-pkg") || down.ends_with?(".zip")
+        return false unless File.file?(path)
+
+        header = Bytes.new(4)
+        File.open(path, "rb") do |f|
+          return false unless f.read_fully?(header)
+        end
+        Domain::Portable::Archive::ZIP_MAGICS.includes?(header)
+      end
+
+      # ── Section readers ───────────────────────────────────────────────
+
+      # Reads every `domains/{name}.facet-domain` directory. A stray file
+      # or an unsuffixed directory under `domains/` is refused — the
+      # layout has one shape and the error should say so.
+      private def self.read_domains(path : String) : Array(DomainEntry)
+        domains_root = File.join(path, "domains")
+        return [] of DomainEntry unless Dir.exists?(domains_root)
+
+        entries = [] of DomainEntry
+        Dir.children(domains_root).sort!.each do |child|
+          child_path = File.join(domains_root, child)
+          unless child.ends_with?(".facet-domain") && Dir.exists?(child_path)
+            raise Error.new("domains/#{child}: unexpected entry — a package carries one .facet-domain directory per provided domain")
+          end
+          name = child.sub(/\.facet-domain\z/, "")
+          begin
+            bundle = Domain::Portable::Archive.read(child_path)
+          rescue ex : Domain::Portable::Archive::Error
+            # Re-wrap so the package surface raises one error type and
+            # the message still names the offending bundle file.
+            raise Error.new("domains/#{child}: #{ex.message}")
+          end
+          entries << DomainEntry.new(name, bundle)
+        end
+        entries
+      end
+
+      # Reads every `role_templates/{name}.yml` — the same `{content,
+      # meta}` shape the domain bundles carry.
+      private def self.read_role_templates(path : String) : Array(Domain::Portable::Archive::RoleTemplateEntry)
+        root = File.join(path, "role_templates")
+        return [] of Domain::Portable::Archive::RoleTemplateEntry unless Dir.exists?(root)
+
+        Dir.glob(File.join(root, "*.yml")).sort!.map do |file|
+          name = File.basename(file, ".yml")
+          Domain::Portable::Archive::RoleTemplateEntry.new(name, read_entry(file))
+        end
+      end
+
+      # Reads every `roles/{name}.yml` — a plain descriptor mapping.
+      private def self.read_roles(path : String) : Array(Role)
+        root = File.join(path, "roles")
+        return [] of Role unless Dir.exists?(root)
+
+        Dir.glob(File.join(root, "*.yml")).sort!.map do |file|
+          name = File.basename(file, ".yml")
+          Role.new(name, read_mapping(file))
+        end
+      end
+
+      # Reads every app directory: `apps/{slug}/app.yml` plus the files
+      # under `dist/`. `dist/` may be absent (the installer decides
+      # whether that is acceptable for the surface it is building).
+      private def self.read_apps(path : String) : Array(App)
+        apps_root = File.join(path, "apps")
+        return [] of App unless Dir.exists?(apps_root)
+
+        Dir.children(apps_root).sort!.map do |slug|
+          app_path = File.join(apps_root, slug)
+          unless Dir.exists?(app_path)
+            raise Error.new("apps/#{slug}: unexpected entry — a package carries one directory per app")
+          end
+
+          app_yml = File.join(app_path, "app.yml")
+          unless File.file?(app_yml)
+            raise Error.new("apps/#{slug}: app.yml is missing")
+          end
+
+          dist = {} of String => Bytes
+          dist_root = File.join(app_path, "dist")
+          if Dir.exists?(dist_root)
+            Dir.glob(File.join(dist_root, "**", "*")).select { |f| File.file?(f) }.sort!.each do |file|
+              relative = file[dist_root.size..].lstrip('/')
+              dist[relative] = read_bytes(file)
+            end
+          end
+
+          App.new(slug, read_mapping(app_yml), dist)
+        end
+      end
+
+      # Reads the `seed/` reference data — the same tree shape a bundle's
+      # `documents/` section uses: `seed/{QualifiedDoctype}/{id}.yml`,
+      # one `{content, meta}` entry per file.
+      private def self.read_seed(path : String) : Hash(String, Array(Domain::Portable::Archive::DocumentEntry))
+        seed_root = File.join(path, "seed")
+        result = {} of String => Array(Domain::Portable::Archive::DocumentEntry)
+        return result unless Dir.exists?(seed_root)
+
+        Dir.glob(File.join(seed_root, "*")).sort!.each do |qualified_dir|
+          next unless Dir.exists?(qualified_dir)
+          qualified = File.basename(qualified_dir)
+          rows = result[qualified] ||= [] of Domain::Portable::Archive::DocumentEntry
+          Dir.glob(File.join(qualified_dir, "*.yml")).sort!.each do |file|
+            doc_id = File.basename(file, ".yml")
+            rows << Domain::Portable::Archive::DocumentEntry.new(doc_id, read_entry(file))
+          end
+        end
+        result
+      end
+
+      # ── Validation ─────────────────────────────────────────────────────
+
+      # Cross-references the envelope against its own manifest. Returns
+      # every problem found — empty means the package is consistent. The
+      # build aborts on any problem; the install path runs the same list
+      # before writing anything.
+      def self.validate(envelope : Envelope) : Array(String)
+        manifest = envelope.manifest
+        problems = [] of String
+
+        # Domains: the section must carry exactly the provided set, and
+        # each bundle's own source_domain must agree with its slot — the
+        # slot name is the default target name (renamable at install),
+        # and a mismatch would make the rename machinery rewrite the
+        # wrong identity.
+        domain_names = envelope.domains.map(&.name)
+        (manifest.provides_domains - domain_names).each do |name|
+          problems << "provides.domains lists '#{name}' but domains/#{name}.facet-domain is missing"
+        end
+        (domain_names - manifest.provides_domains).each do |name|
+          problems << "domains/#{name}.facet-domain is present but not listed in provides.domains"
+        end
+        envelope.domains.each do |entry|
+          if entry.bundle.source_domain != entry.name
+            problems << "domains/#{entry.name}.facet-domain: bundle source_domain is '#{entry.bundle.source_domain}' — it must match the slot name"
+          end
+        end
+        duplicates(envelope.domains.map(&.bundle.source_domain)).each do |source|
+          problems << "two domain bundles export the same source_domain '#{source}'"
+        end
+
+        # Role templates: exact set match against provides.
+        template_names = envelope.role_templates.map(&.name)
+        (manifest.provides_role_templates - template_names).each do |name|
+          problems << "provides.role_templates lists '#{name}' but role_templates/#{name}.yml is missing"
+        end
+        (template_names - manifest.provides_role_templates).each do |name|
+          problems << "role_templates/#{name}.yml is present but not listed in provides.role_templates"
+        end
+
+        # Suggested roles: shape and template references.
+        envelope.roles.each do |role|
+          content = role.content.as_h?
+          unless content
+            problems << "roles/#{role.name}.yml must be a mapping"
+            next
+          end
+          label = content["label"]?.try(&.as_s?)
+          if label.nil? || label.empty?
+            problems << "roles/#{role.name}.yml: label must be a non-empty string"
+          end
+          unless content["level"]?.try(&.as_i?)
+            problems << "roles/#{role.name}.yml: level must be an integer"
+          end
+          refs = content["template_refs"]?.try(&.as_a?)
+          if refs.nil?
+            problems << "roles/#{role.name}.yml: template_refs must be a list of template names"
+          else
+            unknown_refs = refs.reject(&.as_s?).map { |value| "non-string entry #{value.raw.inspect}" }
+            known_refs = refs.compact_map(&.as_s?)
+            unknown_refs.each do |raw|
+              problems << "roles/#{role.name}.yml: template_refs carries a #{raw}"
+            end
+            (known_refs - manifest.provides_role_templates).each do |ref|
+              problems << "roles/#{role.name}.yml: template_refs references '#{ref}', which the package does not provide"
+            end
+          end
+        end
+
+        # Apps: exact set match, a mapping app.yml, and a non-empty dist.
+        app_slugs = envelope.apps.map(&.slug)
+        (manifest.provides_apps - app_slugs).each do |slug|
+          problems << "provides.apps lists '#{slug}' but apps/#{slug}/ is missing"
+        end
+        (app_slugs - manifest.provides_apps).each do |slug|
+          problems << "apps/#{slug}/ is present but not listed in provides.apps"
+        end
+        envelope.apps.each do |app|
+          unless app.content.as_h?
+            problems << "apps/#{app.slug}/app.yml must be a mapping"
+          end
+          if app.dist.empty?
+            problems << "apps/#{app.slug}/dist: a packaged app ships its static build — dist/ is missing or empty"
+          end
+        end
+
+        # Seed rows may only land in domains the package provides — a
+        # cross-domain seed would write into an unrelated domain at
+        # install time.
+        envelope.seed.each_key do |qualified|
+          domain_segment = qualified.split(".").first?
+          if domain_segment.nil? || domain_segment.empty?
+            problems << "seed/#{qualified}: the directory name must be a qualified doctype (domain.Doctype)"
+          elsif !manifest.provides_domains.includes?(domain_segment)
+            problems << "seed/#{qualified}: seeds domain '#{domain_segment}', which the package does not provide"
+          end
+        end
+
+        problems
+      end
+
+      # Values that appear more than once, in first-seen order.
+      private def self.duplicates(values : Array(String)) : Array(String)
+        counts = Hash(String, Int32).new(0)
+        values.each { |value| counts[value] += 1 }
+        values.uniq.select { |value| counts[value] > 1 }
+      end
+
+      # ── Build helpers ──────────────────────────────────────────────────
+
+      # Copies the package layout from the author's `source` directory
+      # into a fresh `target` directory — exactly the whitelisted paths,
+      # never the stray files an authoring folder accumulates. Returns
+      # the source paths outside the layout (not copied), so the build
+      # can tell the author what the package does not carry.
+      def self.stage(source : String, target : String) : Array(String)
+        Dir.mkdir_p(target)
+        ignored = [] of String
+
+        copy_file(File.join(source, "package.yml"), File.join(target, "package.yml"))
+        copy_file(File.join(source, "README.md"), File.join(target, "README.md"))
+
+        copy_section_dirs(source, target, "domains", "*.facet-domain", ignored)
+        copy_section_files(source, target, "role_templates", ignored)
+        copy_section_files(source, target, "roles", ignored)
+
+        apps_root = File.join(source, "apps")
+        if Dir.exists?(apps_root)
+          Dir.children(apps_root).sort!.each do |slug|
+            app_source = File.join(apps_root, slug)
+            next unless Dir.exists?(app_source)
+            app_target = File.join(target, "apps", slug)
+            Dir.mkdir_p(app_target)
+            copy_file(File.join(app_source, "app.yml"), File.join(app_target, "app.yml"))
+            dist_source = File.join(app_source, "dist")
+            if Dir.exists?(dist_source)
+              dist_target = File.join(app_target, "dist")
+              FileUtils.cp_r(dist_source, dist_target)
+            end
+          end
+        end
+
+        seed_root = File.join(source, "seed")
+        if Dir.exists?(seed_root)
+          Dir.children(seed_root).sort!.each do |qualified|
+            row_source = File.join(seed_root, qualified)
+            next unless Dir.exists?(row_source)
+            Dir.mkdir_p(File.join(target, "seed"))
+            FileUtils.cp_r(row_source, File.join(target, "seed", qualified))
+          end
+        end
+
+        # Anything else in the source tree that the layout does not name.
+        known_roots = %w[package.yml README.md domains role_templates roles apps seed]
+        Dir.children(source).sort!.each do |child|
+          ignored << child unless known_roots.includes?(child)
+        end
+        ignored
+      end
+
+      # Zips every file under `root` into `path` (a `.facet-pkg`), with
+      # entries sorted so builds are reproducible.
+      def self.write_zip(root : String, path : String) : String
+        parent = File.dirname(File.expand_path(path))
+        Dir.mkdir_p(parent)
+
+        Compress::Zip::Writer.open(path) do |zip|
+          tree_files(root).each do |file|
+            relative = file[(root.size + 1)..]
+            zip.add(relative, File.open(file))
+          end
+        end
+        File.expand_path(path)
+      end
+
+      private def self.tree_files(root : String) : Array(String)
+        Dir.glob(File.join(root, "**", "*")).select { |p| File.file?(p) }.sort!
+      end
+
+      private def self.copy_file(from : String, to : String) : Nil
+        return unless File.file?(from)
+        Dir.mkdir_p(File.dirname(to))
+        FileUtils.cp(from, to)
+      end
+
+      private def self.copy_section_dirs(source : String, target : String, section : String, pattern : String, ignored : Array(String)) : Nil
+        section_root = File.join(source, section)
+        return unless Dir.exists?(section_root)
+        Dir.glob(File.join(section_root, pattern)).sort!.each do |path|
+          next unless Dir.exists?(path)
+          Dir.mkdir_p(File.join(target, section))
+          FileUtils.cp_r(path, File.join(target, section, File.basename(path)))
+        end
+      end
+
+      private def self.copy_section_files(source : String, target : String, section : String, ignored : Array(String)) : Nil
+        section_root = File.join(source, section)
+        return unless Dir.exists?(section_root)
+        Dir.glob(File.join(section_root, "*.yml")).sort!.each do |path|
+          next unless File.file?(path)
+          Dir.mkdir_p(File.join(target, section))
+          FileUtils.cp(path, File.join(target, section, File.basename(path)))
+        end
+      end
+
+      # ── Entry readers ──────────────────────────────────────────────────
+
+      # Reads a `{content, meta}` YAML entry — the same call shape the
+      # portable reader uses, including `!read_file` sidecar expansion
+      # jailed to the entry's own directory.
+      private def self.read_entry(path : String) : Domain::Portable::Archive::Entry
+        parsed = parse_yml(path)
+        hash = parsed.as_h?
+        content_any = hash && hash["content"]?
+        meta_any = hash && hash["meta"]?
+        content = content_any ? Util::YamlJson.to_json_any(content_any) : JSON::Any.new(nil)
+        meta = meta_any ? Util::YamlJson.to_json_any(meta_any) : JSON::Any.new(nil)
+        Domain::Portable::Archive::Entry.new(content, meta)
+      end
+
+      # Reads a plain YAML mapping (role descriptors, app.yml).
+      private def self.read_mapping(path : String) : JSON::Any
+        parsed = parse_yml(path)
+        unless parsed.as_h?
+          raise Error.new("#{path}: expected a YAML mapping")
+        end
+        Util::YamlJson.to_json_any(parsed)
+      end
+
+      private def self.parse_yml(path : String) : YAML::Any
+        begin
+          Util::YamlInclude.parse_file(path, [Util::YamlTag::ReadFileTag.new])
+        rescue ex : YAML::ParseException
+          raise Error.new("#{path}: line #{ex.line_number}: #{ex.message}")
+        rescue ex : Util::YamlInclude::IncludeError
+          raise Error.new(ex.message || "#{path}: unreadable YAML file")
+        end
+      end
+
+      private def self.read_bytes(path : String) : Bytes
+        File.open(path, "rb") do |f|
+          buffer = Bytes.new(f.size)
+          f.read_fully(buffer)
+          buffer
+        end
+      end
+    end
+  end
+end
