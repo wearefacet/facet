@@ -10,10 +10,10 @@
 	import * as m from '$lib/paraglide/messages';
 
 	/**
-	 * NewRoleDialog — the two-step create flow (`doc/plans/role-templates.md`
-	 * §8.5). Step 1 collects name, level, description. Step 2 picks the
-	 * start: follow role templates (composed — the server merges their
-	 * rights), start empty, or copy an existing role (both custom).
+	 * NewRoleDialog — the two-step create flow (`doc/frontend/access-roles.md`
+	 * → New-role dialog). Step 1 collects name, level, description. Step 2
+	 * picks the start: follow role templates (composed — the server merges
+	 * their rights), start empty, or copy an existing role (both custom).
 	 *
 	 * The host resolves `oncreate`; a composed start sends `template_refs`
 	 * only, so the backend materializes the rights itself.

@@ -208,7 +208,7 @@ module Facet
 
         # A referenced role template cannot be deleted directly — the client
         # resolves it first (detach every role, or remove the ref and
-        # re-merge). See `doc/plans/role-templates.md` §7.4.
+        # re-merge). See `doc/backend/rbac.md` → Deletion.
         if {domain, doc_type} == {"iam", "RoleTemplate"}
           roles = RBAC::RoleComposition.referencing_roles(db, RBAC::RoleComposition.template_name(doc_id))
           unless roles.empty?

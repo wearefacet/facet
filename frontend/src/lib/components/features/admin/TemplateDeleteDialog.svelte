@@ -9,9 +9,10 @@
 
 	/**
 	 * TemplateDeleteDialog — the two-choice resolution for deleting a
-	 * template that composed roles still follow (`doc/plans/role-templates.md`
-	 * §7.4). The backend answers `409 template_in_use`; the client picks a
-	 * resolution and each becomes a normal role write before the delete:
+	 * template that composed roles still follow (`doc/frontend/access-roles.md`
+	 * → Template editor and templates page). The backend answers
+	 * `409 template_in_use`; the client picks a resolution and each becomes
+	 * a normal role write before the delete:
 	 *
 	 * - **Detach** — every referencing role becomes custom, keeping its
 	 *   current rights (`{template_refs: []}` per role).

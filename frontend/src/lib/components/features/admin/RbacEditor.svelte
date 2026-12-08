@@ -51,7 +51,8 @@
 	/**
 	 * The roles editor — pick a role, then edit what it grants.
 	 *
-	 * A role is in one of two modes (`doc/plans/role-templates.md`):
+	 * A role is in one of two modes (`doc/frontend/access-roles.md` →
+	 * Role modes):
 	 *
 	 * - **Composed** — the role follows role templates; its rights are the
 	 *   live merge of those templates (`mergeTemplates`), rendered with

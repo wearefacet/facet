@@ -18,7 +18,8 @@ module Facet
     # `permissions` and `visible_tags` are then the server's merge of the
     # templates. A client write of rights on a composed role turns it
     # custom (the role keeps its current rights and records provenance in
-    # `derived_from`). See `doc/plans/role-templates.md` §5.
+    # `derived_from`). See `doc/backend/rbac.md` → Role templates and
+    # composition.
     module RoleComposition
       TEMPLATE_DOMAIN  = "iam"
       TEMPLATE_DOCTYPE = "RoleTemplate"

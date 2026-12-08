@@ -8,7 +8,7 @@
 // `mergeTemplates` is specced against the shared fixture set in
 // `spec/fixtures/rbac/template_merge/` — the same fixtures the backend
 // merge spec runs (rbacModel.spec.ts reads them directly). See
-// `doc/plans/role-templates.md` §6.
+// `doc/backend/rbac.md` → Merge.
 
 import { TAG_WILDCARD_KEY, mergeTagMaps, type VisibleTagsMap } from '$lib/iam/roleTags.js';
 import type { PermissionRaw } from './rbacModel.js';

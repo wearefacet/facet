@@ -12,12 +12,12 @@
 
 	/**
 	 * TemplateImpactDialog — the pre-save preview for a used template
-	 * (`doc/plans/role-templates.md` §7.3 / §8.4). The backend impact
-	 * endpoint answers, per composed role that references the template:
-	 * lines added and removed, visible tags added and removed, member
-	 * count, and whether the change widens the role. Confirming lets the
-	 * host issue the template write; the propagation re-merges every
-	 * listed role in the same transaction.
+	 * (`doc/frontend/access-roles.md` → Template editor and templates
+	 * page). The backend impact endpoint answers, per composed role that
+	 * references the template: lines added and removed, visible tags added
+	 * and removed, member count, and whether the change widens the role.
+	 * Confirming lets the host issue the template write; the propagation
+	 * re-merges every listed role in the same transaction.
 	 */
 
 	let {

@@ -19,7 +19,7 @@ import type { PermissionRaw } from './rbacModel.js';
 // ── Shared merge fixtures ──────────────────────────────────────────────────
 // The same fixture set the backend merge spec runs
 // (`spec/fixtures/rbac/template_merge/`), read directly so the TS port and
-// the Crystal original stay provably in step (doc/plans/role-templates.md §6).
+// the Crystal original stay provably in step (`doc/backend/rbac.md` → Merge).
 
 const FIXTURE_DIR = join(__dirname, '../../../../../../spec/fixtures/rbac/template_merge');
 
