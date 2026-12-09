@@ -487,7 +487,7 @@ Runs on every `iam.Roles` create/update **before** `RoleAuthority`, so authority
 | `name`, `description`, `level`, `connectivity`, `assistant_token_budget` | Mode unchanged |
 | Unknown ref | `422 unknown_template` |
 
-`derived_from` is server-written only (`{refs, revisions, detached_at, detached_by}`); a client value is ignored. `KNOWN_ROLE_FIELDS` carries `template_refs` and `derived_from`; neither joins `SAFE_ROLE_FIELDS`.
+`derived_from` is server-written only (`{refs, revisions, detached_at, detached_by}`); a client value is ignored. A PATCH that mentions `derived_from` — a whole-document echo, or an explicit `null` — keeps the stored provenance, and a mention-only PATCH stays a no-op. On create the client value is dropped. `KNOWN_ROLE_FIELDS` carries `template_refs` and `derived_from`; neither joins `SAFE_ROLE_FIELDS`.
 
 ### Merge (`RBAC::TemplateMerge.merge`)
 

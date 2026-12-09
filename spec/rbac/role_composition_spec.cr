@@ -99,6 +99,41 @@ module Facet::RBAC
       end
     end
 
+    it "keeps the stored provenance when a PATCH mentions derived_from" do
+      with_db do |db|
+        seed_role_composition(db)
+        create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
+        create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
+        Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.sales",
+          %({"template_refs": []}), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Update::Result)
+        stored = Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.sales")["derived_from"]
+
+        # An explicit null (the minimal mention) keeps the stored object.
+        result = Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.sales",
+          %({"derived_from": null}), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::Document::Update::Result)
+        content = result.as(Facet::Document::Update::Result).projection.content
+        content["derived_from"].should eq(stored)
+
+        # A whole-document echo (a read-modify-write client) keeps it too.
+        result = Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.sales",
+          %({"description": "echo", "derived_from": #{stored.to_json}}), Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::Document::Update::Result)
+        content = result.as(Facet::Document::Update::Result).projection.content
+        content["derived_from"].should eq(stored)
+        content["description"].as_s.should eq("echo")
+      end
+    end
+
+    it "drops a client supplied derived_from on create" do
+      with_db do |db|
+        seed_role_composition(db)
+        result = create_composed_role(db, "sales", %(, "derived_from": {"refs": ["sales_rep"]}))
+        result.should be_a(Facet::Document::Create::Result)
+        created_role_content(result).as_h.has_key?("derived_from").should be_false
+      end
+    end
+
     it "propagates a template update to every composed role" do
       with_db do |db|
         seed_role_composition(db)

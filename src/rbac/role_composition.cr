@@ -63,8 +63,8 @@ module Facet
         end
 
         # Mode unchanged. `derived_from` is server-written only — a client
-        # value is ignored.
-        strip_client_derived_from(merged_h, merged, write)
+        # value is ignored, the stored value stays.
+        strip_client_derived_from(merged_h, previous, write)
       end
 
       # The intent of a raw caller write: whether it names templates, the
@@ -78,16 +78,25 @@ module Facet
         Intent.new(has_refs, refs, has_rights)
       end
 
-      # Drops a client-supplied `derived_from` (server-written only).
+      # Keeps the stored `derived_from` (server-written only): a client
+      # value is ignored. A patch that mentions the key — a whole-document
+      # echo, or an explicit `null` — restores the stored provenance, so a
+      # mention-only patch stays a no-op. On create there is no stored
+      # value; the client value is dropped.
       private def self.strip_client_derived_from(
         merged_h : Hash(String, JSON::Any),
-        merged : JSON::Any,
+        previous : JSON::Any?,
         write : Hash(String, JSON::Any)?,
       ) : JSON::Any
-        return merged unless write.try(&.has_key?("derived_from")) || false
+        return JSON::Any.new(merged_h) unless write.try(&.has_key?("derived_from")) || false
 
         result = merged_h.dup
-        result.delete("derived_from")
+        stored = previous.try(&.as_h?).try { |h| h["derived_from"]? }
+        if stored
+          result["derived_from"] = stored
+        else
+          result.delete("derived_from")
+        end
         JSON::Any.new(result)
       end
 
