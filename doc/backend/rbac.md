@@ -512,7 +512,7 @@ Deleting a referenced template answers `409 template_in_use` with the role list.
 
 ### Impact preview
 
-`POST /Api/iam/RoleTemplate/:name/impact` with the proposed content (dry run, no write) answers, per affected role: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. The editor calls it before save.
+`POST /Api/iam/RoleTemplate/:name/impact` with the proposed content (dry run, no write) answers, per affected role: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. The editor calls it before save. The save's ceiling gates the preview too (`RBAC::RoleAuthority.impact_denial`): a template whose ceiling exceeds the caller level answers `403` with the same refusal the save produces, so the dry run never discloses the composed roles' content to a caller who could not save the template.
 
 ### Dangling paths
 

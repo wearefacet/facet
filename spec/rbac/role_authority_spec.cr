@@ -603,4 +603,73 @@ describe "RBAC::RoleAuthority on CRUD" do
       above.as(Facet::ServiceError).status.should eq(403)
     end
   end
+
+  # ── iam.RoleTemplate impact dry-run ──────────────────────────────────
+
+  it "gates the template impact dry-run on the template ceiling" do
+    with_db do |db|
+      authority_seed_roles(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      authority_create(db, "iam", "RoleTemplate",
+        %({"name": "sales_rep", "label": "sales_rep", "description": "concern sales_rep", "permissions": [{"action": "read", "on": "core.Domain"}], "visible_tags": {"*.*": ["default"]}}), sys
+      ).should be_a(Facet::Document::Create::Result)
+      authority_create(db, "iam", "Roles",
+        %({"name": "senior_sales", "level": 60, "description": "role senior_sales", "template_refs": ["sales_rep"]}), sys
+      ).should be_a(Facet::Document::Create::Result)
+
+      # Below the ceiling: the same refusal the save produces.
+      below = authority_caller_ctx(40, ["update|iam.RoleTemplate"])
+      denial = Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", below)
+      denial.should be_a(Facet::ServiceError)
+      err = denial.as(Facet::ServiceError)
+      err.status.should eq(403)
+      err.details.not_nil!.first.message.should eq(
+        "template is referenced by a role at level 60, above the caller level (40)")
+
+      # At the ceiling the preview goes through.
+      at_ceiling = authority_caller_ctx(60, ["update|iam.RoleTemplate"])
+      Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", at_ceiling).should be_nil
+
+      # The system bypass skips the gate exactly as the write plane does.
+      Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", sys).should be_nil
+    end
+  end
+
+  it "lets the impact dry-run through when no composed role references the template" do
+    with_db do |db|
+      authority_seed_roles(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      authority_create(db, "iam", "RoleTemplate",
+        %({"name": "lonely", "label": "lonely", "description": "concern lonely", "permissions": [{"action": "read", "on": "core.Domain"}], "visible_tags": {"*.*": ["default"]}}), sys
+      ).should be_a(Facet::Document::Create::Result)
+
+      # An unreferenced template has ceiling 0 — any grant holder passes.
+      low = authority_caller_ctx(10, ["update|iam.RoleTemplate"])
+      Facet::RBAC::RoleAuthority.impact_denial(db, "lonely", low).should be_nil
+    end
+  end
+
+  it "gates the impact dry-run on a qualified stored ref too" do
+    with_db do |db|
+      authority_seed_roles(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      authority_create(db, "iam", "RoleTemplate",
+        %({"name": "sales_rep", "label": "sales_rep", "description": "concern sales_rep", "permissions": [{"action": "read", "on": "core.Domain"}], "visible_tags": {"*.*": ["default"]}}), sys
+      ).should be_a(Facet::Document::Create::Result)
+      # A ref is stored verbatim as the client sent it; a caller that
+      # names the qualified document id stores that form.
+      Facet::Mutation::Client.create(db, "iam", "Roles",
+        doc_id: "iam.Roles.senior_qualified",
+        content: %({"name": "senior_qualified", "level": 60, "template_refs": ["iam.RoleTemplate.sales_rep"]}),
+        actioner_id: "system")
+
+      below = authority_caller_ctx(40, ["update|iam.RoleTemplate"])
+      denial = Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", below)
+      denial.should be_a(Facet::ServiceError)
+      denial.as(Facet::ServiceError).status.should eq(403)
+    end
+  end
 end

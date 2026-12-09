@@ -866,9 +866,12 @@ module Facet
       #
       # Dry-run impact of a proposed template content on every composed
       # role that references it. No write. The caller needs
-      # `update iam.RoleTemplate`.
+      # `update iam.RoleTemplate`, and the save's ceiling gate applies:
+      # a template referenced by a composed role above the caller level
+      # answers `403` — the preview is the save's pre-step, so it never
+      # shows content the caller could not write.
       private def self.handle_role_template_impact(env) : Nil
-        authorize(env, "update", "iam.RoleTemplate") || return
+        context = authorize(env, "update", "iam.RoleTemplate") || return
         name = env.params.url["name"]?
         return Facet::HTTP::Helpers.error_response(env, 422, "Missing template name") if name.nil? || name.empty?
 
@@ -880,8 +883,14 @@ module Facet
         tags = parsed["visible_tags"]?
 
         result = Database.with_db(:read_only) do |db|
+          denial = Facet::RBAC::RoleAuthority.impact_denial(db, name, context)
+          if denial
+            Facet::HTTP::Helpers.error_response(env, denial.status, denial.message, denial.details, denial.meta)
+            next nil
+          end
           Facet::RBAC::RoleTemplateImpact.call(db, name, permissions, tags)
         end
+        return if result.nil?
 
         Facet::HTTP::Helpers.write_json(env, 200, result)
       end

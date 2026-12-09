@@ -161,6 +161,22 @@ module Facet
 
       # ── iam.RoleTemplate ────────────────────────────────────────────────
 
+      # The ceiling gate for the template impact dry-run (`POST
+      # /Api/iam/RoleTemplate/:name/impact`): the same ceiling the save
+      # applies, so the preview never shows content the caller could not
+      # write and cannot end in a save the ceiling refuses. `system` and
+      # `preview` contexts skip the gate exactly as `authorize_transition`
+      # does; a principal without a usable level fails closed.
+      def self.impact_denial(db : DB::Connection, template_name : String, auth_context : AuthContext) : Facet::ServiceError?
+        return nil if auth_context.system?
+        return nil if auth_context.preview?
+        principal = auth_context.principal
+        return denial(["elected role carries no usable authority level"]) unless principal.is_a?(Principal::Real)
+        caller_level = principal.active_role.level
+        return denial(["elected role carries no usable authority level"]) if caller_level.nil?
+        template_ceiling_denial(db, template_name, caller_level)
+      end
+
       # A template write is allowed iff the caller could have made each
       # resulting role write by hand: every template line must be implied
       # by a caller line, and the template's tags must be contained by the
@@ -180,13 +196,7 @@ module Facet
         # among the composed roles that reference it.
         if previous && operation != "create"
           name = previous["name"]?.try(&.as_s?)
-          if name
-            ceiling = template_ceiling(db, name)
-            return ceiling if ceiling.is_a?(Facet::ServiceError)
-            if (c = ceiling.as(Int32)) > caller_level
-              return denial(["template is referenced by a role at level #{c}, above the caller level (#{caller_level})"])
-            end
-          end
+          return template_ceiling_denial(db, name, caller_level) if name
         end
 
         return nil if resulting.nil?
@@ -203,9 +213,26 @@ module Facet
         details.empty? ? nil : denial(details)
       end
 
+      # The ceiling gate shared by the template save and its impact
+      # dry-run: denies when the template's ceiling — the highest level
+      # among the composed roles that reference it — exceeds the caller
+      # level. Returns `nil` when the caller may proceed.
+      private def self.template_ceiling_denial(db : DB::Connection, template_name : String, caller_level : Int32) : Facet::ServiceError?
+        ceiling = template_ceiling(db, template_name)
+        return ceiling if ceiling.is_a?(Facet::ServiceError)
+        if (c = ceiling.as(Int32)) > caller_level
+          return denial(["template is referenced by a role at level #{c}, above the caller level (#{caller_level})"])
+        end
+        nil
+      end
+
       # The highest level among the live roles whose `template_refs`
       # contains the template. Zero when no role references it. A
-      # referencing role with no usable level denies — fail closed.
+      # referencing role with no usable level denies — fail closed. A ref
+      # is stored verbatim as the client sent it — the bare name (the UI
+      # and the composed-role save) or the qualified document id — and
+      # both forms match here; template names carry no dots, so the two
+      # cannot collide.
       private def self.template_ceiling(db : DB::Connection, template_name : String) : Int32 | Facet::ServiceError
         ref = "iam.RoleTemplate.#{template_name}"
         rows = db.query_all(
@@ -215,7 +242,7 @@ module Facet
         ceiling = 0
         rows.each do |content|
           refs = content["template_refs"]?.try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
-          next unless refs.includes?(ref)
+          next unless refs.includes?(template_name) || refs.includes?(ref)
           level = content_level(content)
           return denial(["referencing role carries no usable level"]) if level.nil?
           ceiling = level if level > ceiling
