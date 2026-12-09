@@ -625,7 +625,16 @@
 		right: { permissions: PermissionRaw[]; visible_tags: VisibleTagsMap }
 	) {
 		if (!onsavetemplate) return null;
-		return onsavetemplate(payload, right);
+		const err = await onsavetemplate(payload, right);
+		// A follow write changes the server refs of the still-selected role,
+		// so the switch effect does not run. Re-baseline from the refreshed
+		// role (same pattern as save()), or the stale workingRefs hold a
+		// false dirty flag and Save would send `template_refs: []` — it would
+		// detach the role from the template it just started to follow. With
+		// follow false the role did not change, and a reset would drop real
+		// edits in progress.
+		if (err === null && payload.follow) resyncCommitted();
+		return err;
 	}
 </script>
 

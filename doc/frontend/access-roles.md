@@ -57,7 +57,7 @@ The write rule: a rights write on a composed role detaches it. The server stores
 | `onsave(role, payload)` | `payload.template_refs` = composed save (the server re-merges); `payload.permissions` + `visible_tags` = custom save (a composed role detaches) |
 | `onnew()` | Open the host's new-role dialog |
 | `ondelete(role)` | Delete the role (refused while accounts hold it) |
-| `onsavetemplate(payload, rights)` | Save-as-template; `payload.follow` also makes the role follow the new template |
+| `onsavetemplate(payload, rights)` | Save-as-template; `payload.follow` also makes the role follow the new template. After a follow save the editor re-baselines from the refreshed role — a queued composition is dropped (the host write overwrote it server-side) |
 
 ### Composed mode
 

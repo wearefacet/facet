@@ -55,7 +55,7 @@ render in all views).
 | F11-02 | low | CONFIRMED | Name-immutability refusal names the NEW name | The script context root is the patch-merged doc, so the Lua message prints the new name in the "template id" slot. Fix is one Lua line via `ctx.doc_id`. **Fixed:** the message prints `ctx.doc_id`; the same fix landed on `iam.Roles` (seed + fixture). |
 | F11-03 | high | CONFIRMED | "Copy of" start in the new-role dialog unreachable | The copy block renders only when the `roles` prop is non-empty; the only app call site passes `templates` but not `roles`. `c3411669` added only an aria-label. **Fixed:** the roles page passes the `roles` prop (mapped through `roleOptions`), so the copy choice renders whenever roles exist. |
 | F11-05 | high | CONFIRMED | PATCH carrying `derived_from` → 200 and wipes the stored provenance | DATA LOSS: the strip deletes `derived_from` from the post-merge doc instead of restoring the stored value; persisted with 200. Frontend does not echo the key, so only raw read-modify-write API clients are exposed; no spec covers it. |
-| F11-06 | low | CONFIRMED | Save-as-template + "make role follow it" leaves a false dirty state | The follow write changes refs under an unchanged role id; the re-baseline keys on role id only → dirty with zero keystrokes → `beforeunload` armed. Extra hazard: a Save click sends `template_refs: []` (detach). |
+| F11-06 | low | CONFIRMED | Save-as-template + "make role follow it" leaves a false dirty state | The follow write changes refs under an unchanged role id; the re-baseline keys on role id only → dirty with zero keystrokes → `beforeunload` armed. Extra hazard: a Save click sends `template_refs: []` (detach). **Fixed:** the editor re-baselines from the refreshed role after a follow save — no false dirty flag, no detach path. |
 | F11-07 | low | CONFIRMED | Impact dry-run grant-gated but not ceiling-gated | The impact route needs only `update iam.RoleTemplate`; the impact call has no level check, while the save is ceiling-checked. A lvl-40 caller previews a lvl-60 template's diff. |
 
 ### Corrections to the report
@@ -80,6 +80,6 @@ Claims the source contradicts, beyond the verdict column:
 ### Priorities for triage
 
 Data-integrity first: **F11-05** (provenance wipe, 200). Then silent
-failures that lose user work: **F10-N6**, **F02-N1**, **F04-N1**, **F11-06**
-(the `template_refs: []` detach hazard). Then contract gaps: **F02-N2**,
-**F06-N4**, **F11-07**. The rest are message/docs/UX polish.
+failures that lose user work: **F10-N6**, **F02-N1**, **F04-N1**. Then
+contract gaps: **F02-N2**, **F06-N4**, **F11-07**. The rest are
+message/docs/UX polish.

@@ -243,6 +243,24 @@
 		} as unknown as RoleDerivedFrom
 	});
 
+	// ── Save-as-template follow harness ─────────────────────────
+	// Mutable copies the follow story's mock host handler writes into:
+	// it appends the created template and PATCHes the role's
+	// `template_refs` — the same effect the real host's create + PATCH
+	// + list refresh has. The editor must re-baseline from the
+	// refreshed props (F11-06): the stale workingRefs would hold a
+	// false dirty flag, and a Save click would detach the fresh
+	// follow. The play resets both, so a retry starts clean.
+	const followRoles = $state([
+		harnessRole('iam.Roles.pipeline_viewer', {
+			name: 'pipeline_viewer',
+			description: 'Custom role that will follow the template created from it.',
+			permissions: salesRepPermissions,
+			visible_tags: { '*.*': ['default'] }
+		})
+	]);
+	const followTemplates: TemplateListItem[] = $state([...harnessTemplates]);
+
 	$effect(() => {
 		(async () => {
 			const [r, d] = await Promise.all([
@@ -763,6 +781,88 @@
 					templateMidByName={harnessTemplateMidByName}
 					accountNames={new Map([['acc_yacine', 'Yacine']])}
 					selectedRoleId={args.selectedRoleId}
+				/>
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
+<!-- F11-06: save-as-template with "make this role follow it" moves the
+		server refs under the same selected role id, so the role-switch
+		effect does not re-run. The editor must re-baseline from the
+		refreshed role: the mode flips to Composed with no unsaved edits.
+		Before the fix the stale workingRefs armed a false dirty state — the
+		leave dialog fired with zero editor keystrokes, and a Save click
+		sent `template_refs: []` and detached the fresh follow. -->
+<Story
+	name="SaveAsTemplateFollowRebaselines"
+	args={{ selectedRoleId: 'pipeline_viewer' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const body = within(document.body);
+
+		// A retry re-runs against the previous attempt's side effects —
+		// start from the pristine custom role and template list.
+		followRoles[0].data.template_refs = [];
+		followTemplates.length = 0;
+		followTemplates.push(...harnessTemplates);
+
+		// The custom role renders; Save as template is available.
+		await canvas.findByText(m.rbac_mode_custom());
+		await userEvent.click(canvas.getByRole('button', { name: m.rbac_save_as_template() }));
+
+		// Fill the dialog: name, label, tick follow, confirm.
+		await waitFor(() => expect(body.getByText(m.rbac_new_template())).toBeVisible());
+		await userEvent.type(body.getByPlaceholderText('sales_rep'), 'pipeline_viewer_tpl');
+		await userEvent.type(body.getByLabelText(m.rbac_template_label()), 'Pipeline viewer');
+		await userEvent.click(body.getByRole('checkbox'));
+		await userEvent.click(body.getByRole('button', { name: m.rbac_create_template_button() }));
+
+		// The dialog closes on success.
+		await waitFor(() => {
+			expect(body.queryByText(m.rbac_new_template())).toBeNull();
+		});
+
+		// The editor re-baselined from the refreshed role: composed, with
+		// no unsaved edits. Save and Discard sit disabled — a Save click
+		// here would detach the role from the template it just started to
+		// follow.
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+		await expect(canvas.getByText(m.rbac_built_from())).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.common_save() })).toBeDisabled();
+		await expect(canvas.getByRole('button', { name: m.admin_discard_button() })).toBeDisabled();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={followRoles}
+					{domains}
+					templates={followTemplates}
+					templateMidByName={harnessTemplateMidByName}
+					accountNames={new Map()}
+					selectedRoleId={args.selectedRoleId}
+					onsavetemplate={async (payload, rights) => {
+						// Replays the host's saveAsTemplate: create the template,
+						// PATCH the role on follow, refresh the lists — here the
+						// mock store is the props themselves. The editor reads
+						// the refreshed serverRefs when this resolves.
+						followTemplates.push(
+							templateItem(
+								payload.name,
+								payload.label,
+								payload.description,
+								rights.permissions,
+								'mid-pipeline-viewer-v1'
+							)
+						);
+						if (payload.follow) followRoles[0].data.template_refs = [payload.name];
+						return null;
+					}}
 				/>
 			</div>
 		{:else}
