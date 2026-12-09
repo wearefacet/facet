@@ -114,6 +114,28 @@ module Facet
       end
     end
 
+    it "stays silent on age for a caught-up group (lag 0) on a quiet stream" do
+      with_event_redis(TEST_LAG_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        # A group created at `$` on a non-empty stream delivers the newest
+        # entry at once: lag 0, and the last-delivered-id ages while the
+        # stream stays quiet. The trim holds the stream at that id, so the
+        # computed age grows without bound — but nothing is pending, so the
+        # age bound must not fire.
+        old_id = "#{now_ms - 600_000}-0"
+        redis.xadd(key, old_id, {"msg" => "x"})
+        redis.xgroup_create(key, "cg:webhooks:core", id: "$")
+
+        warns = Cron::EventLagCheck.scan(
+          redis, warn_entries: 100_i64, maxlen: 1_000_000_i64, retention_seconds: 600_i64
+        )
+
+        warns.should be_empty
+        Cron::EventLagCheck.max_lag.should eq(0)
+      end
+    end
+
     it "stays silent on age for a group that has never delivered (last-delivered-id 0-0)" do
       with_event_redis(TEST_LAG_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"

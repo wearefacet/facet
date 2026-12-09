@@ -22,8 +22,8 @@ module Facet
     # group reaches the trim point.
     #
     # Threshold semantics: a warn means "trim loss is approaching", not
-    # "loss happened". The pass is read-only (`KEYS`, `XINFO GROUPS`,
-    # `XINFO STREAM`) and adds no write on the publish path.
+    # "loss happened". The pass is read-only (`KEYS`, `XINFO GROUPS`) and
+    # adds no write on the publish path.
     #
     # Two bounds drive the warn. A stream is capped by `maxlen` (a count)
     # and by `event.retention_seconds` (a time window, enforced by
@@ -32,6 +32,12 @@ module Facet
     # *time* (its `last-delivered-id` older than 80% of the retention
     # window). The age check is the one that matches the time bound; the
     # count check keeps the burst cap covered.
+    #
+    # Both bounds need pending work. A caught-up group (`lag == 0`) has
+    # nothing at trim risk, so it never warns: its `last-delivered-id` sits
+    # at the newest entry, and on a stream quiet past the window the trim
+    # holds that entry forever — the computed age grows without bound while
+    # the risk stays nil.
     class EventLagCheck
       Log = ::Log.for("facet.cron.event_lag_check")
 
@@ -129,7 +135,9 @@ module Facet
             max_lag = {max_lag, lag}.max
             age = age_seconds(now_ms, last_delivered)
             over_count = lag > warn_entries
-            over_age = retention_seconds > 0 && !age.nil? && age > age_threshold
+            # Both bounds need pending work: a caught-up group risks nothing
+            # at trim, however old its last-delivered-id reads.
+            over_age = retention_seconds > 0 && lag > 0 && !age.nil? && age > age_threshold
             next unless over_count || over_age
 
             warns << LagWarn.new(
