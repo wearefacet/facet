@@ -109,7 +109,7 @@ The templates page lists the templates in a nav column (label, source, rights co
 | `templateDotColor(name)` | The stable dot colour for a template name |
 | `effectiveScopeOf(p)` | The line's scope with `$all` collapsed |
 
-`roleTemplateApi.ts` holds `fetchTemplateImpact(name, content)` — `POST /Api/iam/RoleTemplate/:name/impact`, a dry run that needs the same `update iam.RoleTemplate` grant as the save itself.
+`roleTemplateApi.ts` holds `fetchTemplateImpact(name, content)` — `POST /Api/iam/RoleTemplate/:name/impact`, a dry run that needs the same `update iam.RoleTemplate` grant as the save itself, and the save's ceiling too: a template referenced by a composed role above the caller's level answers `403`.
 
 ## New-role dialog
 
