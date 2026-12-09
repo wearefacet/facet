@@ -6,7 +6,7 @@ audience: [developer, operator]
 features: [AUT-03]
 sidebar:
   order: 7
-verified_at: 008dd880
+verified_at: db0f4d45
 ---
 
 Use this page to read a webhook body and to verify its signature on your receiver.
@@ -63,7 +63,7 @@ The transport fields the webhook document carries — `url`, `secret`,
 | Document mutations: `created`, `updated`, `deleted`, a named action, `migrated`, `rolled_back` | `{ "id": "<doc_id>" }` — a document-id frame, not a document body. Fetch the document through the API when you need its content. |
 | `child_changed` | `{ "id", "action", "child": {"doc_type", "doc_id"}, "parent": {"doc_type", "doc_id"} }` — the parent aggregate's change frame. |
 | `notified` | `{ "id", "notification": { ... } }` — the notification record: `notification_id`, `account_id`, `kind`, `title`, `body`, `data`, `actions`, `created_at`, and the document pointers. |
-| Job lifecycle: `export_completed`, `export_failed`, `import_completed`, `import_failed`, and the four `domain_*` names | `{ "id": "<job_id>", "export" \| "import": { ... } }` — the job report: counts such as `row_count`, `created`, `updated`, `skipped`, plus `artifact_id` and `format` where they apply. |
+| Job lifecycle: `export_completed`, `export_failed`, `import_completed`, `import_failed`, and the `domain_*` and `package_*` names | `{ "id": "<job_id>", "export" \| "import" \| "package_install": { ... } }` — the job report: counts such as `row_count`, `created`, `updated`, `skipped`, plus `artifact_id` and `format` where they apply. |
 
 ### Event names
 
@@ -81,6 +81,9 @@ A webhook binds to one source doctype and to a list of event names.
 | `child_changed` | Changes to owned children of the bound aggregate. | yes |
 | `export_completed`, `export_failed`, `import_completed`, `import_failed` | Document import/export jobs. | yes |
 | `domain_export_completed`, `domain_export_failed`, `domain_import_completed`, `domain_import_failed` | Portable-domain jobs on `core.Domain`. | yes |
+| `package_install_completed`, `package_install_failed` | Marketplace-package install jobs on `core.InstalledPackage`. | yes |
+| `package_upgrade_completed`, `package_upgrade_failed` | Marketplace-package upgrade jobs on `core.InstalledPackage`. | yes |
+| `package_uninstall_completed`, `package_uninstall_failed` | Marketplace-package uninstall jobs on `core.InstalledPackage`. | yes |
 
 An opt-in event fires only when the webhook's `events` list names it. A
 webhook without an `events` list never receives one.

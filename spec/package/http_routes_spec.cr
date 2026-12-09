@@ -1,0 +1,902 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright (c) 2026 Amplitude Solutions Ltd
+
+require "../spec_helper"
+require "json"
+require "http"
+
+require "../../src/jobs"
+require "../../src/http/server"
+require "../../src/package"
+require "../support/http_helper"
+
+# Specs for the marketplace-package HTTP routes: plan (dry run), install
+# enqueue, upgrade enqueue, uninstall enqueue, catalog, status.
+#
+# The install *service* is covered by `install_spec.cr`, the upgrade and
+# uninstall services by `upgrade_spec.cr` / `uninstall_spec.cr`; here the
+# concern is the HTTP contract — the gates (create on `core.Domain` +
+# `iam.RoleTemplate`, plus `app.App` when the package ships apps), the
+# detached-signature requirement on uploads, the synchronous validations
+# (unreadable archive, inconsistent package, target collisions, unknown
+# roles, upload cap), the requester-scoped status route, and the job +
+# artifact rows the enqueue routes stage.
+#
+# Tests run with `AuthHandler` disabled: `call_api` answers as system,
+# and `call_api_as` pins a specific `AuthContext` for the RBAC paths.
+#
+# Every upload carries the detached Ed25519 signature of its exact bytes
+# (the `signature` query parameter). The private half of the fixed test
+# keypair lives here; the public half is the `packages.trusted_keys`
+# entry in `config.test.yml` — see `signature_spec.cr`.
+
+require "../../src/doctype/seed"
+
+private def pkg_http_reseed(db) : Nil
+  restore_seeded_baseline(db)
+  Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "InstalledPackage")
+  Facet::Doctype::DefinitionStore.cache.clear
+end
+
+# ── Package fixtures ──────────────────────────────────────────────────────
+
+# Writes a minimal but complete package source tree for `pkgname 1.0.0`:
+# one `pkgspec.Widget` doctype bundle, one role template, one suggested
+# role, one seed row — and, when `with_app`, one app with a `dist/`.
+private def pkg_http_write_source(root : String, name : String = "spec-pkg", with_app : Bool = false, version : String = "1.0.0") : Nil
+  manifest = String.build do |io|
+    io << "format: 1\n"
+    io << "name: #{name}\n"
+    io << "version: #{version}\n"
+    io << "title: #{name} title\n"
+    io << "summary: #{name} summary\n"
+    io << "publisher: amplitude\n"
+    io << "license: Apache-2.0\n"
+    io << "facet: \">=0.0.0\"\n"
+    io << "provides:\n"
+    io << "  domains: [pkgspec]\n"
+    io << "  role_templates: [spec_t]\n"
+    io << "  apps: [specapp]\n" if with_app
+    io << "requires:\n"
+    io << "  domains: [iam]\n"
+  end
+  File.write(File.join(root, "package.yml"), manifest)
+
+  bundle_dir = File.join(root, "domains", "pkgspec.facet-domain")
+  Dir.mkdir_p(File.join(bundle_dir, "doctypes"))
+  Dir.mkdir_p(File.join(bundle_dir, "views", "pkgspec.Widget", "document_views"))
+  File.write(File.join(bundle_dir, "bundle.yml"),
+    "format_version: 2\nsource_domain: pkgspec\nexported_at: \"2026-01-01T00:00:00Z\"\nfacet_version: 0.2.7\n")
+  File.write(File.join(bundle_dir, "domain.yml"),
+    "content:\n  description: spec package domain\n  color: \"#abc\"\nmeta: {}\n")
+  File.write(File.join(bundle_dir, "doctypes", "pkgspec.Widget.yml"),
+    "content:\n  doctype: Widget\n  domain: pkgspec\n  schema_version: 1\n  search: \"{{ name }}\"\n  fields:\n    name:\n      type: string\nmeta:\n  parent_id: pkgspec\n")
+  File.write(File.join(bundle_dir, "views", "pkgspec.Widget", "document_views", "view.yml"),
+    "content:\n  parent_doctype: pkgspec.Widget\n  kind: view\n  template:\n    layout: single\nmeta:\n  parent_id: pkgspec.Widget\n")
+
+  Dir.mkdir_p(File.join(root, "role_templates"))
+  File.write(File.join(root, "role_templates", "spec_t.yml"),
+    "content:\n  name: spec_t\n  label: Spec Template\n  description: template spec_t\n  permissions:\n  - \"on\": pkgspec.Widget\n    action: read\n  visible_tags:\n    '*.*': [default]\nmeta: {}\n")
+
+  Dir.mkdir_p(File.join(root, "roles"))
+  File.write(File.join(root, "roles", "sales.yml"),
+    "name: sales\nlabel: Sales role\nlevel: 20\ntemplate_refs: [spec_t]\n")
+
+  Dir.mkdir_p(File.join(root, "seed", "pkgspec.Widget"))
+  File.write(File.join(root, "seed", "pkgspec.Widget", "s1.yml"),
+    "content:\n  name: Acme\nmeta: {}\n")
+
+  return unless with_app
+
+  app_dir = File.join(root, "apps", "specapp")
+  Dir.mkdir_p(File.join(app_dir, "dist"))
+  File.write(File.join(app_dir, "app.yml"),
+    "name: Spec App\ngrants:\n- target: pkgspec.Widget\n  actions:\n  - name: read\n    required: true\n")
+  File.write(File.join(app_dir, "dist", "index.html"), "<html></html>\n")
+end
+
+# Builds the `.facet-pkg` zip bytes for a package source tree — the
+# natural way to produce a valid upload body.
+private def pkg_http_zip(root : String) : Bytes
+  scratch = File.join(root, "stage-#{Random::Secure.hex(4)}")
+  Dir.mkdir_p(scratch)
+  Facet::Package::Archive.stage(root, scratch)
+  Facet::Package::Checksums.write(scratch)
+  zip_path = File.tempname("spec-pkg", ".facet-pkg")
+  Facet::Package::Archive.write_zip(scratch, zip_path)
+  FileUtils.rm_r(scratch)
+  bytes = File.read(zip_path).to_slice
+  File.delete?(zip_path)
+  bytes
+end
+
+# One valid upload body from a fresh temp source tree.
+private def pkg_http_body(name : String = "spec-pkg", with_app : Bool = false, version : String = "1.0.0") : Bytes
+  root = File.join(Dir.tempdir, "facet-pkg-spec-#{Random::Secure.hex(8)}")
+  Dir.mkdir_p(root)
+  begin
+    pkg_http_write_source(root, name, with_app, version)
+    pkg_http_zip(root)
+  ensure
+    FileUtils.rm_r(root)
+  end
+end
+
+# The private half of the fixed test keypair (public half in
+# `config.test.yml` → `packages.trusted_keys`).
+PKG_HTTP_PRIVATE_KEY = <<-PEM
+  -----BEGIN PRIVATE KEY-----
+  MC4CAQAwBQYDK2VwBCIEIKmCTY1FfJYkKciK7zdIAwqeWY/dUUz+rlir2Di0b2Ik
+  -----END PRIVATE KEY-----
+  PEM
+
+# The base64 detached signature of the given bytes — the value the
+# routes' `signature` query parameter expects.
+private def pkg_sign(bytes : Bytes) : String
+  path = File.tempname("facet-pkg-http-spec")
+  begin
+    File.write(path, bytes)
+    Facet::Package::Signature.sign(path, PKG_HTTP_PRIVATE_KEY)
+  ensure
+    File.delete?(path)
+  end
+end
+
+# ── HTTP helpers ──────────────────────────────────────────────────────
+
+# Appends the signature parameter the routes demand — URL-encoded, so
+# the base64's `+` and `/` survive the query parse.
+private def pkg_signed_query(bytes : Bytes, query : String = "") : String
+  param = "signature=#{URI.encode_www_form(pkg_sign(bytes))}"
+  query.empty? ? param : "#{query}&#{param}"
+end
+
+private def post_package_plan(bytes : Bytes, query : String = "", csrf : Bool = true) : HTTP::Client::Response
+  headers = HTTP::Headers{"Content-Type" => "application/octet-stream"}
+  headers["X-Requested-With"] = "XMLHttpRequest" if csrf
+  suffix = pkg_signed_query(bytes, query)
+  suffix = "?#{suffix}" unless suffix.empty?
+  request = HTTP::Request.new("POST", "/Api/core/Package/plan#{suffix}", headers, body: bytes)
+  # Raw dispatch: the csrf flag owns the header's presence, so the harness
+  # default must not re-add it.
+  call_api_raw(request)
+end
+
+private def post_package_install(bytes : Bytes, query : String = "", csrf : Bool = true) : HTTP::Client::Response
+  headers = HTTP::Headers{"Content-Type" => "application/octet-stream"}
+  headers["X-Requested-With"] = "XMLHttpRequest" if csrf
+  suffix = pkg_signed_query(bytes, query)
+  suffix = "?#{suffix}" unless suffix.empty?
+  request = HTTP::Request.new("POST", "/Api/core/Package/install#{suffix}", headers, body: bytes)
+  call_api_raw(request)
+end
+
+# A signed upload request for `call_api_as` — the query carries the
+# signature of the exact body bytes.
+private def pkg_signed_request(method : String, path : String, bytes : Bytes, query : String = "") : HTTP::Request
+  headers = HTTP::Headers{"Content-Type" => "application/octet-stream", "X-Requested-With" => "XMLHttpRequest"}
+  suffix = pkg_signed_query(bytes, query)
+  suffix = "?#{suffix}" unless suffix.empty?
+  HTTP::Request.new(method, "#{path}#{suffix}", headers, body: bytes)
+end
+
+private def post_json_package_install(json : String) : HTTP::Client::Response
+  headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
+  call_api_raw(HTTP::Request.new("POST", "/Api/core/Package/install", headers, body: json))
+end
+
+private def post_package_upgrade(name : String, bytes : Bytes, query : String = "") : HTTP::Client::Response
+  call_api_raw(pkg_signed_request("POST", "/Api/core/Package/#{name}/upgrade", bytes, query))
+end
+
+private def post_package_uninstall(name : String) : HTTP::Client::Response
+  headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
+  call_api_raw(HTTP::Request.new("POST", "/Api/core/Package/#{name}/uninstall", headers))
+end
+
+private def get_package_catalog : HTTP::Client::Response
+  call_api(HTTP::Request.new("GET", "/Api/core/Package/catalog"))
+end
+
+private def get_package_status(job_id : String) : HTTP::Client::Response
+  call_api(HTTP::Request.new("GET", "/Api/core/Package/install/#{job_id}"))
+end
+
+private def body_json(response : HTTP::Client::Response) : JSON::Any
+  JSON.parse(response.body)
+end
+
+# ── Auth contexts ─────────────────────────────────────────────────────────
+
+# create core.Domain + create iam.RoleTemplate — the unconditional pair.
+private def pkg_writer_auth(account_id : String = "iam.Account.pkgwriter") : Facet::RBAC::AuthContext
+  perms = [
+    rbac_perm("create", "core.Domain"),
+    rbac_perm("create", "iam.RoleTemplate"),
+  ]
+  Facet::RBAC::AuthContext.authenticated(account_id, rbac_role(perms, "pkg_writer"))
+end
+
+# The writer pair minus the template create — the conditional-gate probe.
+private def pkg_domain_only_auth(account_id : String = "iam.Account.pkgdomain") : Facet::RBAC::AuthContext
+  Facet::RBAC::AuthContext.authenticated(account_id, rbac_role([rbac_perm("create", "core.Domain")], "pkg_domain_only"))
+end
+
+# The full pair plus create app.App — for packages that ship apps.
+private def pkg_app_writer_auth(account_id : String = "iam.Account.pkgapp") : Facet::RBAC::AuthContext
+  perms = [
+    rbac_perm("create", "core.Domain"),
+    rbac_perm("create", "iam.RoleTemplate"),
+    rbac_perm("create", "app.App"),
+  ]
+  Facet::RBAC::AuthContext.authenticated(account_id, rbac_role(perms, "pkg_app_writer"))
+end
+
+private def pkg_viewer_auth(account_id : String = "iam.Account.pkgviewer") : Facet::RBAC::AuthContext
+  Facet::RBAC::AuthContext.authenticated(account_id, rbac_role([] of Facet::RBAC::Permission, "pkg_nobody"))
+end
+
+# Installs an enqueue-only jobs manager — the routes must stage readable
+# job rows without a running worker.
+private def install_package_enqueue_only_manager : Facet::Jobs::Manager
+  mgr = Facet::Jobs::Manager.new(handlers: {
+    Facet::Package::InstallJob::KIND   => Facet::Package::InstallJob,
+    Facet::Package::UpgradeJob::KIND   => Facet::Package::UpgradeJob,
+    Facet::Package::UninstallJob::KIND => Facet::Package::UninstallJob,
+  } of String => Facet::Jobs::Handler.class)
+  Facet::Jobs::Manager.instance = mgr
+  mgr
+end
+
+# Claims one row and records the outcome the way the worker does — the
+# synchronous counterpart of the real worker path. The handler follows
+# the row's kind: the three package job kinds share the claim queue.
+private def run_claimed_package_job(db, job_id : String) : Nil
+  claimed = Facet::Jobs::Queries.claim(db, "spec-worker", 600, 10)
+  job = claimed.find! { |j| j.id == job_id }
+  handler = case job.kind
+            when Facet::Package::InstallJob::KIND   then Facet::Package::InstallJob.new
+            when Facet::Package::UpgradeJob::KIND   then Facet::Package::UpgradeJob.new
+            when Facet::Package::UninstallJob::KIND then Facet::Package::UninstallJob.new
+            else                                         raise "unexpected job kind #{job.kind}"
+            end
+  result = handler.execute(job)
+  case result.status
+  in .succeeded?
+    Facet::Jobs::Queries.write_succeeded(db, job.id, result: result.result)
+  in .failed?
+    Facet::Jobs::Queries.write_failed(db, job.id, error: result.error, result: result.result, backoff_seconds: job.backoff)
+  end
+end
+
+# Installs the v1 fixture through the route + job path — the state every
+# upgrade / uninstall example starts from.
+private def pkg_http_install_v1(db) : Nil
+  response = post_package_install(pkg_http_body, "roles=sales")
+  response.status_code.should eq(202)
+  run_claimed_package_job(db, body_json(response)["job_id"].as_s)
+end
+
+# The live view row of the fixture doctype — the surface a drift probe
+# deletes.
+private def pkg_http_view_id(db) : String
+  db.query_one(
+    "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' " \
+    "AND deleted_at IS NULL AND content->>'parent_doctype' = 'pkgspec.Widget'",
+    as: String)
+end
+
+module Facet
+  module Package
+    describe Routes do
+      before_each do
+        Facet::Config.reset!
+        Facet::Config.instance
+        HTTPTest.init
+
+        Facet::Jobs::Manager.reset!
+        with_db(&.exec("DELETE FROM background_jobs"))
+        with_db(&.exec("DELETE FROM notifications"))
+      end
+
+      describe "plan route" do
+        it "answers 200 with the plan JSON" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_package_plan(pkg_http_body)
+            response.status_code.should eq(200)
+            plan = body_json(response)
+
+            plan["manifest"]["name"].as_s.should eq("spec-pkg")
+            plan["manifest"]["version"].as_s.should eq("1.0.0")
+            plan["domains"].as_a.size.should eq(1)
+            plan["domains"][0]["provided"].as_s.should eq("pkgspec")
+            plan["domains"][0]["target"].as_s.should eq("pkgspec")
+            plan["doctypes"].as_a.should eq(["pkgspec.Widget"])
+            plan["role_templates"].as_a.should eq(["spec_t"])
+            plan["offered_roles"].as_a.should eq(["sales"])
+            plan["apps"].as_a.should be_empty
+            plan["seed_documents"].as_i.should eq(1)
+          end
+        end
+
+        it "answers 200 with the rename applied" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_package_plan(pkg_http_body, "into=pkgspec=pkgspec2")
+            response.status_code.should eq(200)
+            plan = body_json(response)
+            plan["domains"][0]["target"].as_s.should eq("pkgspec2")
+          end
+        end
+
+        it "answers 403 without the CSRF header" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_package_plan(pkg_http_body, csrf: false)
+            response.status_code.should eq(403)
+          end
+        end
+
+        it "answers 403 for a caller without the create keys, before reading the body" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/plan", pkg_http_body),
+              pkg_viewer_auth)
+            response.status_code.should eq(403)
+          end
+        end
+
+        it "answers 403 when the caller holds only one of the two unconditional keys" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/plan", pkg_http_body),
+              pkg_domain_only_auth)
+            response.status_code.should eq(403)
+          end
+        end
+
+        it "answers 422 for an upload without a verifiable signature" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            headers = ::HTTP::Headers{"Content-Type" => "application/octet-stream", "X-Requested-With" => "XMLHttpRequest"}
+            response = call_api_raw(::HTTP::Request.new("POST", "/Api/core/Package/plan", headers, body: pkg_http_body))
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("signature")
+          end
+        end
+
+        it "answers 422 for a signature that does not verify" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            bytes = pkg_http_body
+            headers = ::HTTP::Headers{"Content-Type" => "application/octet-stream", "X-Requested-With" => "XMLHttpRequest"}
+            other = pkg_sign("other bytes".to_slice)
+            response = call_api_raw(::HTTP::Request.new("POST", "/Api/core/Package/plan?signature=#{URI.encode_www_form(other)}", headers, body: bytes))
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("signature")
+          end
+        end
+
+        it "answers 422 for an unreadable archive" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            # zip magic, garbage content: the spool, the signature, and the
+            # sniff pass; the read fails.
+            garbage = Bytes[0x50, 0x4b, 0x03, 0x04, 0x00, 0x00]
+            response = post_package_plan(garbage)
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("Unreadable package")
+          end
+        end
+
+        it "answers 413 once the body passes the package upload cap" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            cap = Facet::Config.instance.packages.max_bytes
+            # One byte past the cap: the spool drains the remainder and answers 413.
+            oversized = Bytes.new(cap.to_i + 1, 0x61_u8)
+            response = post_package_plan(oversized)
+            response.status_code.should eq(413)
+            body_json(response)["error"].as_s.should contain("maximum allowed size")
+          end
+        end
+
+        it "answers 422 for a target name outside the live-domain grammar" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_package_plan(pkg_http_body, "into=pkgspec=Bad_Name")
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("Target name")
+          end
+        end
+
+        it "answers 409 when a target name a live domain already holds" do
+          with_db do |db|
+            pkg_http_reseed(db)
+            Facet::Mutation::Client.create(db, "core", "Domain",
+              doc_id: "pkgspec2", content: %({"description": "already here"}), actioner_id: "system:test")
+
+            response = post_package_plan(pkg_http_body, "into=pkgspec=pkgspec2")
+            response.status_code.should eq(409)
+            body_json(response)["error"].as_s.should contain("already exists")
+          end
+        end
+
+        it "answers 422 for a role tick the package does not offer" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_package_plan(pkg_http_body, "roles=nosuch")
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("nosuch")
+          end
+        end
+
+        it "answers 422 for an inconsistent package (seed of an undeclared doctype)" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            bytes = begin
+              root = File.join(Dir.tempdir, "facet-pkg-spec-#{Random::Secure.hex(8)}")
+              Dir.mkdir_p(root)
+              begin
+                pkg_http_write_source(root)
+                Dir.mkdir_p(File.join(root, "seed", "pkgspec.Nosuch"))
+                File.write(File.join(root, "seed", "pkgspec.Nosuch", "n.yml"), "content:\n  name: x\nmeta: {}\n")
+                pkg_http_zip(root)
+              ensure
+                FileUtils.rm_r(root)
+              end
+            end
+
+            response = post_package_plan(bytes)
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("not self-consistent")
+          end
+        end
+      end
+
+      describe "install enqueue route" do
+        it "answers 202, stages the artifact, and stages a pending job" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_package_install(pkg_http_body, "roles=sales")
+            response.status_code.should eq(202)
+            body = body_json(response)
+            job_id = body["job_id"].as_s
+            body["package"].as_s.should eq("spec-pkg")
+            body["version"].as_s.should eq("1.0.0")
+            body["status_url"].as_s.should eq("/Api/core/Package/install/#{job_id}")
+
+            row = Facet::Jobs::Queries.find(db, job_id).not_nil!
+            row.kind.should eq("package_install")
+            row.payload["package_name"].as_s.should eq("spec-pkg")
+            row.payload["account_id"].as_s.should eq("system")
+            row.payload["roles"].as_a.map(&.as_s).should eq(["sales"])
+            row.payload["into"].as_h.should be_empty
+            row.max_attempts.should eq(1)
+
+            artifact_id = row.payload["package_artifact_id"].as_s
+            artifact = Facet::Artifact::Store.find_artifact(db, artifact_id).not_nil!
+            artifact.filename.should eq("spec-pkg-1.0.0.facet-pkg")
+
+            status, lease = db.query_one(
+              "SELECT status, lease_ttl_s FROM background_jobs WHERE id = $1", job_id,
+              as: {String, Int32?},
+            )
+            status.should eq("pending")
+            lease.should eq(3600)
+          end
+        end
+
+        it "answers 403 without the CSRF header and stages nothing" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_package_install(pkg_http_body, csrf: false)
+            response.status_code.should eq(403)
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs", as: Int64).should eq(0) }
+          end
+        end
+
+        it "answers 409 on a target collision and never enqueues" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            Facet::Mutation::Client.create(db, "core", "Domain",
+              doc_id: "pkgspec2", content: %({"description": "already here"}), actioner_id: "system:test")
+
+            response = post_package_install(pkg_http_body, "into=pkgspec=pkgspec2")
+            response.status_code.should eq(409)
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs", as: Int64).should eq(0) }
+          end
+        end
+
+        it "answers 403 when the package ships apps and the caller cannot create them" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/install", pkg_http_body(with_app: true)),
+              pkg_writer_auth)
+            response.status_code.should eq(403)
+          end
+        end
+
+        it "answers 202 when the package ships apps and the caller holds all three keys" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/install", pkg_http_body(with_app: true)),
+              pkg_app_writer_auth)
+            response.status_code.should eq(202)
+          end
+        end
+
+        it "answers 422 for a JSON body while no registry is configured" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0"}))
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("registry")
+          end
+        end
+      end
+
+      describe "catalog route" do
+        it "answers enabled:false while no registry is configured" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = get_package_catalog
+            response.status_code.should eq(200)
+            body_json(response)["enabled"].as_bool.should be_false
+            body_json(response)["packages"]?.should be_nil
+          end
+        end
+
+        it "answers 403 for a caller without the create keys" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = call_api_as(
+              ::HTTP::Request.new("GET", "/Api/core/Package/catalog"),
+              pkg_viewer_auth)
+            response.status_code.should eq(403)
+          end
+        end
+      end
+
+      describe "job execution" do
+        it "installs the package, records the InstalledPackage row, and reports the counters" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_package_install(pkg_http_body, "roles=sales")
+            job_id = body_json(response)["job_id"].as_s
+            run_claimed_package_job(db, job_id)
+
+            outcome = Facet::Jobs::Queries.find_outcome(db, job_id).not_nil!
+            outcome.status.should eq("succeeded")
+            result = outcome.result.not_nil!
+            result["name"].as_s.should eq("spec-pkg")
+            result["domains"].as_a[0]["target"].as_s.should eq("pkgspec")
+            result["role_templates_created"].as_i.should eq(1)
+            result["roles_created"].as_i.should eq(1)
+            result["seed_documents_created"].as_i.should eq(1)
+
+            Facet::Util::Projections.exists?(db, "core", "Domain", "pkgspec").should be_true
+            record = db.query_one?(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.spec-pkg' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record.should_not be_nil
+            record.not_nil!["package_version"].as_s.should eq("1.0.0")
+            record.not_nil!["installed_by"].as_s.should eq("system")
+
+            # The status route surfaces the report (no `expected` marker).
+            status_body = body_json(get_package_status(job_id))
+            status_body["status"].as_s.should eq("succeeded")
+            status_body["result"]["name"].as_s.should eq("spec-pkg")
+            status_body["details"].raw.should be_nil
+          end
+        end
+
+        it "surfaces a failed execution's refusal and drops the expected marker" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            # A stored package whose verify fails at execution time: the
+            # facet range names a version no build satisfies.
+            bytes = begin
+              root = File.join(Dir.tempdir, "facet-pkg-spec-#{Random::Secure.hex(8)}")
+              Dir.mkdir_p(root)
+              begin
+                pkg_http_write_source(root)
+                manifest = File.join(root, "package.yml")
+                content = File.read(manifest).sub("facet: \">=0.0.0\"", "facet: \">=99.0.0\"")
+                File.write(manifest, content)
+                pkg_http_zip(root)
+              ensure
+                FileUtils.rm_r(root)
+              end
+            end
+            artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(bytes),
+              "spec-pkg-1.0.0.facet-pkg", "application/zip", Facet::RBAC::AuthContext.system)
+
+            payload = {
+              "package_artifact_id" => JSON::Any.new(artifact.artifact_id),
+              "package_name"        => JSON::Any.new("spec-pkg"),
+              "package_version"     => JSON::Any.new("1.0.0"),
+              "into"                => JSON.parse(%({})),
+              "roles"               => JSON.parse(%([])),
+              "account_id"          => JSON::Any.new("system"),
+            } of String => JSON::Any
+            id = Facet::Util::ScriptHelpers.ulid
+            Facet::Jobs::Queries.insert(db, id, Facet::Package::InstallJob::KIND, JSON.parse(payload.to_json),
+              max_attempts: 1, backoff: [] of Int32, lease_ttl_s: 600)
+
+            run_claimed_package_job(db, id)
+
+            outcome = Facet::Jobs::Queries.find_outcome(db, id).not_nil!
+            outcome.status.should eq("failed")
+            outcome.error.not_nil!.should contain("Facet")
+
+            # Nothing landed.
+            Facet::Util::Projections.exists?(db, "core", "Domain", "pkgspec").should be_false
+
+            status_body = body_json(get_package_status(id))
+            status_body["status"].as_s.should eq("failed")
+            status_body["result"].raw.should be_nil
+            status_body["error"].as_s.should contain("Facet")
+          end
+        end
+      end
+
+      describe "status route" do
+        it "reports pending with a null result" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_package_install(pkg_http_body)
+            job_id = body_json(response)["job_id"].as_s
+
+            body = body_json(get_package_status(job_id))
+            body["id"].as_s.should eq(job_id)
+            body["status"].as_s.should eq("pending")
+            body["result"].raw.should be_nil
+          end
+        end
+
+        it "answers 404 for an unknown job, another account's job, and a foreign kind" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            get_package_status("01J00000000000000000000000").status_code.should eq(404)
+
+            response = post_package_install(pkg_http_body)
+            job_id = body_json(response)["job_id"].as_s
+            foreign = ::HTTP::Request.new("GET", "/Api/core/Package/install/#{job_id}")
+            call_api_as(foreign, pkg_viewer_auth("iam.Account.otherbody")).status_code.should eq(404)
+
+            # A domain-import job id does not answer here either.
+            payload = {
+              "bundle_artifact_id" => JSON::Any.new("01J00000000000000000000000"),
+              "source_domain"      => JSON::Any.new("core"),
+              "into"               => JSON::Any.new(nil),
+              "merge"              => JSON::Any.new(false),
+              "account_id"         => JSON::Any.new("system"),
+            } of String => JSON::Any
+            import_id = Facet::Util::ScriptHelpers.ulid
+            Facet::Jobs::Queries.insert(db, import_id, Facet::Domain::Portable::ImportJob::KIND,
+              JSON.parse(payload.to_json), max_attempts: 1, backoff: [] of Int32, lease_ttl_s: 600)
+            get_package_status(import_id).status_code.should eq(404)
+          end
+        end
+      end
+
+      describe "upgrade route" do
+        it "answers 200 with the plan on dry_run and 202 with a staged job without it" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            v2 = pkg_http_body(version: "2.0.0")
+
+            dry = post_package_upgrade("spec-pkg", v2, "dry_run=true")
+            dry.status_code.should eq(200)
+            plan = body_json(dry)
+            plan["installed_version"].as_s.should eq("1.0.0")
+            plan["target_version"].as_s.should eq("2.0.0")
+            plan["drift"].as_a.should be_empty
+
+            # The same bytes re-signed for the second upload — each body
+            # travels with the signature of its exact bytes.
+            response = post_package_upgrade("spec-pkg", pkg_http_body(version: "2.0.0"))
+            response.status_code.should eq(202)
+            body = body_json(response)
+            job_id = body["job_id"].as_s
+            body["package"].as_s.should eq("spec-pkg")
+            body["version"].as_s.should eq("2.0.0")
+
+            row = Facet::Jobs::Queries.find(db, job_id).not_nil!
+            row.kind.should eq("package_upgrade")
+            row.payload["package_name"].as_s.should eq("spec-pkg")
+            row.payload["allow_partial"].as_bool.should be_false
+
+            # The status route serves the upgrade job too.
+            status = body_json(get_package_status(job_id))
+            status["status"].as_s.should eq("pending")
+          end
+        end
+
+        it "answers 409 on a drifted surface without allow_partial, and 202 with it" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            view_id = pkg_http_view_id(db)
+            Facet::Document::Delete.call(db, "core", "DocumentView", view_id,
+              Facet::RBAC::AuthContext.system, actioner_id: "system:test")
+
+            response = post_package_upgrade("spec-pkg", pkg_http_body(version: "2.0.0"))
+            response.status_code.should eq(409)
+            body_json(response)["error"].as_s.should contain("customized")
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs WHERE kind = 'package_upgrade'", as: Int64).should eq(0) }
+
+            partial = post_package_upgrade("spec-pkg", pkg_http_body(version: "2.0.0"), "allow_partial=true")
+            partial.status_code.should eq(202)
+          end
+        end
+
+        it "answers 422 when the archive does not match the route's package name" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            response = post_package_upgrade("other-pkg", pkg_http_body(version: "2.0.0"))
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("other-pkg")
+          end
+        end
+
+        it "executes the upgrade job: the record lands 2.0.0" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            response = post_package_upgrade("spec-pkg", pkg_http_body(version: "2.0.0"))
+            job_id = body_json(response)["job_id"].as_s
+            run_claimed_package_job(db, job_id)
+
+            outcome = Facet::Jobs::Queries.find_outcome(db, job_id).not_nil!
+            outcome.status.should eq("succeeded")
+            result = outcome.result.not_nil!
+            result["status"].as_s.should eq("installed")
+
+            record = with_db do |conn|
+              conn.query_one(
+                "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+                "AND id = 'core.InstalledPackage.spec-pkg' AND deleted_at IS NULL",
+                as: JSON::Any)
+            end
+            record["package_version"].as_s.should eq("2.0.0")
+            record["status"].as_s.should eq("installed")
+
+            status = body_json(get_package_status(job_id))
+            status["status"].as_s.should eq("succeeded")
+            status["result"]["status"].as_s.should eq("installed")
+          end
+        end
+
+        it "executes the partial upgrade job: the record lands partially_upgraded" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            view_id = pkg_http_view_id(db)
+            Facet::Document::Delete.call(db, "core", "DocumentView", view_id,
+              Facet::RBAC::AuthContext.system, actioner_id: "system:test")
+
+            response = post_package_upgrade("spec-pkg", pkg_http_body(version: "2.0.0"), "allow_partial=true")
+            job_id = body_json(response)["job_id"].as_s
+            run_claimed_package_job(db, job_id)
+
+            outcome = Facet::Jobs::Queries.find_outcome(db, job_id).not_nil!
+            outcome.status.should eq("succeeded")
+            result = outcome.result.not_nil!
+            result["status"].as_s.should eq("partially_upgraded")
+            result["skipped_surfaces"].as_i.should eq(1)
+          end
+        end
+      end
+
+      describe "uninstall route" do
+        it "answers 202, stages the job, and the job tears the package down" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            response = post_package_uninstall("spec-pkg")
+            response.status_code.should eq(202)
+            body = body_json(response)
+            job_id = body["job_id"].as_s
+            body["package"].as_s.should eq("spec-pkg")
+
+            row = Facet::Jobs::Queries.find(db, job_id).not_nil!
+            row.kind.should eq("package_uninstall")
+            row.payload["package_name"].as_s.should eq("spec-pkg")
+
+            run_claimed_package_job(db, job_id)
+            outcome = Facet::Jobs::Queries.find_outcome(db, job_id).not_nil!
+            outcome.status.should eq("succeeded")
+            result = outcome.result.not_nil!
+            result["domains_dropped"].as_i.should eq(1)
+
+            record = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.spec-pkg' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record["status"].as_s.should eq("uninstalled")
+
+            status = body_json(get_package_status(job_id))
+            status["status"].as_s.should eq("succeeded")
+          end
+        end
+
+        it "answers 404 for an unknown package" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            post_package_uninstall("nosuch").status_code.should eq(404)
+          end
+        end
+
+        it "answers 409 for an already-uninstalled package" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            first = post_package_uninstall("spec-pkg")
+            run_claimed_package_job(db, body_json(first)["job_id"].as_s)
+
+            post_package_uninstall("spec-pkg").status_code.should eq(409)
+          end
+        end
+      end
+    end
+  end
+end

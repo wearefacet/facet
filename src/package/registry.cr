@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright (c) 2026 Amplitude Solutions Ltd
+
+require "json"
+require "log"
+require "http/client"
+require "base64"
+require "openssl"
+require "../config"
+require "./signature"
+
+module Facet
+  module Package
+    # The static, signed registry index (plan §4.5). The registry is a CDN
+    # serving `index.json` and its detached Ed25519 signature
+    # (`index.json.sig`), plus the package archives and their own
+    # signatures. The instance fetches on demand — the admin UI's catalog
+    # request and the `{name, version}` install source are the two
+    # callers — and never caches: one fetch, verify, use, drop.
+    #
+    # Trust chain: the index signature verifies under a trusted key
+    # (`Signature.trusted_keys`); each entry carries the package's sha256
+    # and download URL; the fetched bytes are verified against both the
+    # entry's sha256 and the package's own detached signature. An empty
+    # `packages.registry_url` disables the remote surface entirely.
+    module Registry
+      Log = ::Log.for("facet.package.registry")
+
+      TIMEOUT_S = 10.seconds
+
+      class Error < Exception
+        getter status : Int32
+
+        def initialize(@status : Int32, message : String)
+          super(message)
+        end
+      end
+
+      record VersionEntry,
+        version : String,
+        facet : String,
+        sha256 : String,
+        download_url : String
+
+      record Entry,
+        name : String,
+        title : String,
+        summary : String,
+        publisher : String,
+        readme_url : String,
+        versions : Array(VersionEntry)
+
+      record Index,
+        generated_at : String,
+        packages : Array(Entry)
+
+      # ── Index ──────────────────────────────────────────────────────────
+
+      # Fetches and verifies the registry index. Raises `Error` on a
+      # disabled registry (422), a transport failure (502), a missing or
+      # unverifiable signature (502), and a malformed index (502) — the
+      # registry is upstream infrastructure, and every failure names what
+      # broke without echoing index content.
+      def self.fetch_index : Index
+        base = Config.instance.packages.registry_url
+        raise Error.new(422, "No registry is configured (packages.registry_url is empty)") if base.strip.empty?
+
+        body = http_get(File.join(base, "index.json"))
+        signature = http_get(File.join(base, "index.json.sig"))
+
+        spool(body) do |path|
+          verified = Signature.verify?(path, signature)
+          unless verified
+            raise Error.new(502, "The registry index signature did not verify — refusing the index")
+          end
+        end
+        parse_index(body)
+      end
+
+      # The catalog projection of the index: the entries the admin UI
+      # renders, one line per package with every version.
+      def self.catalog : Array(Entry)
+        fetch_index.packages
+      end
+
+      # Resolves one `{name, version}` install request against a freshly
+      # fetched index and downloads the archive. The bytes are verified
+      # against the entry's sha256 and the archive's own detached
+      # signature, then spooled to a temp file the caller deletes. Raises
+      # `Error` when the name/version is not in the index (404) or any
+      # verification fails (502).
+      def self.fetch_package(name : String, version : String) : String
+        index = fetch_index
+
+        entry = index.packages.find { |p| p.name == name }
+        raise Error.new(404, "Package '#{name}' is not in the registry index") unless entry
+
+        version_entry = entry.versions.find { |v| v.version == version }
+        raise Error.new(404, "Package '#{name}' version '#{version}' is not in the registry index") unless version_entry
+
+        body = http_get(version_entry.download_url)
+
+        digest = OpenSSL::Digest.new("SHA256")
+        digest.update(body)
+        actual = digest.hexfinal
+        unless actual == version_entry.sha256
+          raise Error.new(502,
+            "The downloaded package does not match the index sha256 (expected #{version_entry.sha256[0, 12]}…, got #{actual[0, 12]}…)")
+        end
+
+        signature = http_get("#{version_entry.download_url}.sig")
+
+        path = File.tempname("facet-package-registry", ".facet-pkg")
+        File.write(path, body)
+        unless Signature.verify?(path, signature)
+          File.delete?(path)
+          raise Error.new(502, "The downloaded package signature did not verify — refusing the archive")
+        end
+
+        path
+      end
+
+      # ── Parsing ────────────────────────────────────────────────────────
+
+      # Strict index parse: unknown top-level keys are refused, every
+      # entry field is required, and the version strings must be strict
+      # semver — the registry is first-party and curated, so a shape the
+      # parser does not recognize is a defect, never a compatibility
+      # surface.
+      private def self.parse_index(body : String) : Index
+        begin
+          root = JSON.parse(body).as_h?
+        rescue JSON::ParseException
+          raise Error.new(502, "The registry index is not valid JSON")
+        end
+        raise Error.new(502, "The registry index is not a JSON object") unless root
+
+        unknown = root.keys - ["generated_at", "packages"]
+        unless unknown.empty?
+          raise Error.new(502, "The registry index carries unknown keys: #{unknown.join(", ")}")
+        end
+
+        generated_at = root["generated_at"]?.try(&.as_s?) || ""
+        raw_packages = root["packages"]?
+        raw_packages = raw_packages.try(&.as_a?)
+        raise Error.new(502, "The registry index packages field must be an array") unless raw_packages
+        packages = [] of Entry
+        raw_packages.each do |raw|
+          h = raw.as_h?
+          raise Error.new(502, "The registry index holds a non-object package entry") unless h
+          packages << parse_entry(h)
+        end
+        Index.new(generated_at: generated_at, packages: packages)
+      end
+
+      private def self.parse_entry(h : Hash(String, JSON::Any)) : Entry
+        required = %w[name title summary publisher versions]
+        missing = required.reject { |k| h.has_key?(k) }
+        unless missing.empty?
+          raise Error.new(502, "The registry index entry is missing #{missing.join(", ")}")
+        end
+
+        raw_versions = h["versions"].as_a?
+        raise Error.new(502, "The registry index versions field must be an array") unless raw_versions
+        versions = raw_versions.map do |v|
+          vh = v.as_h?
+          raise Error.new(502, "The registry index holds a malformed version entry") unless vh
+          %w[version facet sha256 download_url].each do |k|
+            unless vh.has_key?(k)
+              raise Error.new(502, "The registry index version entry is missing #{k}")
+            end
+          end
+          VersionEntry.new(
+            version: vh["version"].as_s,
+            facet: vh["facet"].as_s,
+            sha256: vh["sha256"].as_s,
+            download_url: vh["download_url"].as_s,
+          )
+        end
+
+        Entry.new(
+          name: h["name"].as_s,
+          title: h["title"].as_s,
+          summary: h["summary"].as_s,
+          publisher: h["publisher"].as_s,
+          readme_url: h["readme_url"]?.try(&.as_s?) || "",
+          versions: versions,
+        )
+      rescue TypeCastError
+        raise Error.new(502, "The registry index holds a malformed field")
+      end
+
+      # ── Transport ──────────────────────────────────────────────────────
+
+      private def self.http_get(url : String) : String
+        uri = URI.parse(url)
+        unless uri.scheme == "https" || uri.scheme == "http"
+          raise Error.new(502, "The registry URL must be http(s)")
+        end
+        client = ::HTTP::Client.new(uri)
+        client.read_timeout = TIMEOUT_S
+        client.connect_timeout = TIMEOUT_S
+        response = client.get(uri.request_target)
+        unless response.status_code == 200
+          raise Error.new(502, "The registry answered #{response.status_code} for #{uri.path}")
+        end
+        response.body
+      rescue ex : Error
+        raise ex
+      rescue ex : Socket::Error | IO::TimeoutError | OpenSSL::SSL::Error
+        raise Error.new(502, "The registry is unreachable: #{ex.class}")
+      end
+
+      private def self.spool(body : String, &) : Nil
+        path = File.tempname("facet-registry-index")
+        begin
+          File.write(path, body)
+          yield path
+        ensure
+          File.delete?(path)
+        end
+      end
+    end
+  end
+end

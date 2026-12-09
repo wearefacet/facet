@@ -29,6 +29,7 @@ export type ConfigureSectionId =
 	| 'apps'
 	| 'access'
 	| 'currencies'
+	| 'packages'
 	| 'audit'
 	| 'platform';
 
@@ -39,6 +40,7 @@ export type ConfigureLanding =
 	| '/Configure/apps'
 	| '/Configure/access/roles'
 	| '/Configure/currencies'
+	| '/Configure/packages'
 	| '/Configure/audit'
 	| '/Configure/platform/settings';
 
@@ -74,6 +76,12 @@ export const CONFIGURE_SECTIONS: readonly ConfigureSection[] = [
 	{ id: 'domains', doctype: 'core.DocType', action: 'update', landing: '/Configure/domains' },
 	{ id: 'apps', doctype: 'app.App', action: 'update', landing: '/Configure/apps' },
 	{ id: 'access', doctype: 'iam.Roles', action: 'update', landing: '/Configure/access/roles' },
+	{
+		id: 'packages',
+		doctype: 'core.Domain',
+		action: 'create',
+		landing: '/Configure/packages'
+	},
 	{
 		id: 'currencies',
 		doctype: 'core.Currency',

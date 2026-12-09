@@ -99,7 +99,11 @@ module Facet
           role_templates_updated : Int32 = 0,
           role_templates_unchanged : Int32 = 0,
           roles_remerged : Int32 = 0,
-          grant_tickets : Array(Grants::PublishTickets::Ticket) = [] of Grants::PublishTickets::Ticket
+          grant_tickets : Array(Grants::PublishTickets::Ticket) = [] of Grants::PublishTickets::Ticket,
+          # Package mode only (plan §4.4, F4): whether the merge
+          # reconciled the target's `core.Domain` document (hooks /
+          # context sets) from the bundle. Always false elsewhere.
+          domain_document_updated : Bool = false
 
         # The package identity a caller can pin on the import — the
         # lineage the bundle's role templates are stamped and gated
@@ -152,6 +156,14 @@ module Facet
         #   self-check (`422 template_modified`) is overridden — the dev
         #   watcher's sync passes it, because in the dev loop the folder
         #   is the authority. The CLI and HTTP paths keep it strict.
+        # - `package_mode`: the package-upgrade shape (plan §4.4). Two
+        #   relaxations apply on the merge branch, both mandated by the
+        #   plan and both off elsewhere: the version gate accepts
+        #   `schema_version > live + 1` when every intermediate migration
+        #   exists (the editor and publish doors keep the strict +1 rule),
+        #   and the `core.Domain` document reconciles hooks and
+        #   `context_sets` from the bundle (F4 — the plain merge leaves
+        #   the target's domain document untouched).
         def self.call(
           db : DB::Connection,
           bundle : Archive::Bundle,
@@ -160,6 +172,7 @@ module Facet
           into : String? = nil,
           identity : PackageIdentity? = nil,
           override_drift : Bool = false,
+          package_mode : Bool = false,
         ) : Result | Facet::ServiceError
           target_domain = into || bundle.source_domain
 
@@ -213,7 +226,7 @@ module Facet
           begin
             Database.with_transaction(db, ignore_if_set: true) do |txn|
               if target_exists
-                apply_merge(txn, bundle, target_domain, stats, identity, override_drift)
+                apply_merge(txn, bundle, target_domain, stats, identity, override_drift, package_mode)
               else
                 apply_fresh(txn, bundle, target_domain, stats, identity, override_drift)
               end
@@ -254,6 +267,7 @@ module Facet
             role_templates_unchanged: stats.role_templates_unchanged,
             roles_remerged: stats.roles_remerged,
             grant_tickets: stats.grant_tickets,
+            domain_document_updated: stats.domain_document_updated?,
           )
         end
 
@@ -357,6 +371,7 @@ module Facet
           property role_templates_unchanged : Int32 = 0
           property roles_remerged : Int32 = 0
           property grant_tickets : Array(Grants::PublishTickets::Ticket) = [] of Grants::PublishTickets::Ticket
+          property? domain_document_updated : Bool = false
         end
 
         # ── Fresh-import branch ─────────────────────────────────────────
@@ -417,12 +432,20 @@ module Facet
           stats : Stats,
           identity : PackageIdentity?,
           override_drift : Bool,
+          package_mode : Bool,
         ) : Nil
           # Reconcile doctypes: bundled, plus target-only ones become
           # orphan detection (we do NOT delete target-only doctypes —
           # they may carry live data the bundle does not know about; the
           # operator must delete them explicitly).
-          definitions = apply_doctypes(txn, bundle, target_domain, stats, fresh: false)
+          definitions = apply_doctypes(txn, bundle, target_domain, stats, fresh: false, package_mode: package_mode)
+
+          # Package mode only (plan §4.4, F4): bring the target's
+          # `core.Domain` document hooks and context sets in line with the
+          # bundle. The plain merge keeps the target's document as it is.
+          if package_mode
+            stats.domain_document_updated = true if reconcile_domain_document(txn, bundle, target_domain)
+          end
 
           # File the grant tickets for the merged definitions' outbound
           # cross-domain edges (B-10). The scan is idempotent: an edge the
@@ -454,6 +477,7 @@ module Facet
           stats : Stats,
           *,
           fresh : Bool,
+          package_mode : Bool = false,
         ) : Array(Doctype::DoctypeDefinition)
           landed = [] of Doctype::DoctypeDefinition
 
@@ -484,7 +508,7 @@ module Facet
               create_doctype(txn, target_qualified, rewritten, target_domain)
               stats.doctypes_created += 1
             else
-              upsert_doctype_merge(txn, target_qualified, rewritten, target_domain, stats, force: force)
+              upsert_doctype_merge(txn, target_qualified, rewritten, target_domain, stats, force: force, package_mode: package_mode)
             end
             landed << definition
 
@@ -831,6 +855,7 @@ module Facet
           stats : Stats,
           *,
           force : Bool = false,
+          package_mode : Bool = false,
         ) : Nil
           existing = fetch_existing_doctype(txn, qualified)
 
@@ -853,7 +878,7 @@ module Facet
           # Validate version gate before writing. Raises a service error
           # surfaced as a `ServiceError` via the caller's `case ... in`
           # dispatch.
-          validate_version_gate!(txn, current_content, new_content, qualified, target_domain, force: force)
+          validate_version_gate!(txn, current_content, new_content, qualified, target_domain, force: force, package_mode: package_mode)
 
           diff = Mutation::JsonDiff.diff(current_content, new_content)
           if diff.empty?
@@ -1170,6 +1195,49 @@ module Facet
           )
         end
 
+        # Package mode only (plan §4.4, F4): brings the target's
+        # `core.Domain` document hooks and `context_sets` in line with the
+        # bundle. The plain merge branch deliberately leaves the target's
+        # domain document alone; an upgrade that changes domain hooks or
+        # context sets would otherwise be lost silently. Description,
+        # color, grants, and every other field stay the target's — the
+        # reconcile is limited to the two definition surfaces the package
+        # owns. When both already match, no mutation is written.
+        private def self.reconcile_domain_document(
+          txn : DB::Connection,
+          bundle : Archive::Bundle,
+          target_domain : String,
+        ) : Bool
+          live = txn.query_one?("SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 AND deleted_at IS NULL", target_domain, as: JSON::Any)
+          return false unless live
+
+          bundled = rewrite_domain(bundle.domain.content, target_domain)
+          validate_domain_authoring!(target_domain, bundled)
+
+          patch = {} of String => JSON::Any
+          {"hooks" => "hooks", "context_sets" => "context_sets"}.each do |key, field|
+            bundled_value = bundled.as_h?.try(&.[field]?)
+            next if bundled_value.nil?
+            next if live.as_h?.try(&.[field]?) == bundled_value
+            patch[key] = bundled_value
+          end
+          return false if patch.empty?
+
+          merged_h = live.as_h.dup
+          patch.each { |key, value| merged_h[key] = value }
+          merged = JSON.parse(merged_h.to_json)
+          diff = Mutation::JsonDiff.diff(live, merged)
+          return false if diff.empty?
+
+          Document::ProjectionGucs.clear_all(txn)
+          Mutation::Client.update(
+            txn, "core", "Domain", target_domain,
+            diff_json: diff.to_json,
+            actioner_id: ACTIONER_ID,
+          )
+          true
+        end
+
         # Creates a `core.DocType` row from rewritten bundle content.
         # Delegates to `Domain::Copy.upsert_doctype_definition` — its create
         # branch, since both callers guarantee the row is absent — so import
@@ -1310,6 +1378,7 @@ module Facet
           target_domain : String,
           *,
           force : Bool = false,
+          package_mode : Bool = false,
         ) : Nil
           current_def = parse_definition(current_content, "#{qualified} (stored)", DefinitionSource::Stored)
           new_def = parse_definition(new_content, qualified, DefinitionSource::Bundle)
@@ -1336,7 +1405,21 @@ module Facet
           # Same rules as `Doctype::Update#validate_version`, wording shared
           # via `Doctype::DefinitionGate`; the qualified id prefixes each
           # message.
-          Doctype::DefinitionGate.version_violations(current_version, new_version).each do |violation|
+          violations = Doctype::DefinitionGate.version_violations(current_version, new_version)
+
+          # Package mode only (plan §4.4): a multi-gap bump
+          # (`schema_version > live + 1`) is legal when every intermediate
+          # migration exists — `validate_migrations` walks the whole range
+          # from the live version, and the lazy migration then walks the
+          # full chain on read. The editor and publish doors keep the
+          # strict +1 rule.
+          if package_mode && violations.size == 1 && new_version > current_version + 1
+            gap_errors = [] of Facet::ValidationError
+            Doctype::Validation.validate_migrations(new_def, gap_errors, current_version)
+            violations.clear if gap_errors.empty?
+          end
+
+          violations.each do |violation|
             raise ImportError.new(422, "#{qualified}: #{violation}")
           end
 

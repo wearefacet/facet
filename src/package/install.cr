@@ -61,6 +61,7 @@ module Facet
 
       record Plan,
         domains : Array({provided: String, target: String}),
+        doctypes : Array(String),
         role_templates : Array(String),
         roles : Array(String),
         apps : Array(String),
@@ -103,6 +104,7 @@ module Facet
         map = resolve_map(envelope, into)
         Plan.new(
           domains: envelope.domains.sort_by(&.name).map { |entry| {provided: entry.name, target: map[entry.name]} },
+          doctypes: envelope.domains.flat_map { |entry| entry.bundle.doctypes.map(&.[:doctype]) }.sort!,
           role_templates: envelope.role_templates.map(&.name).sort!,
           roles: roles.sort,
           apps: envelope.apps.map(&.slug).sort!,
@@ -182,8 +184,9 @@ module Facet
       # ── Private ─────────────────────────────────────────────────────────
 
       # The checks that read no database: the archive's cross-reference
-      # validation and the `facet` range against this build.
-      private def self.verify_static(envelope : Archive::Envelope) : Facet::ServiceError?
+      # validation and the `facet` range against this build. Shared by the
+      # install and the upgrade pre-flight.
+      def self.verify_static(envelope : Archive::Envelope) : Facet::ServiceError?
         problems = Archive.validate(envelope)
         unless problems.empty?
           return Facet::ServiceError.new(422, "Package is not self-consistent: #{problems.first}")
@@ -389,7 +392,10 @@ module Facet
       end
 
       # Uploads `dist/` and creates the activated `app.Deployment`.
-      private def self.create_deployment(
+      # Shared with `Package::Upgrade`, which re-deploys a packaged app
+      # from the new release's `dist/` (the install path's two-step —
+      # next revision, then activate — is the same move).
+      def self.create_deployment(
         txn : DB::Connection,
         app : Archive::App,
         manifest : Manifest,
@@ -492,7 +498,11 @@ module Facet
       # stamp (the stamp carries the version, not the governed rights);
       # apps fingerprint their grant set (the part the package owns —
       # instance fields such as `host` change legitimately).
-      private def self.surface_entries(txn : DB::Connection, envelope : Archive::Envelope, map : Hash(String, String)) : Array(JSON::Any)
+      #
+      # Shared with `Package::Upgrade`: the upgrade recomputes the same
+      # list after its merge, so skipped (drifted) surfaces keep their
+      # live fingerprints and upgraded ones refresh.
+      def self.surface_entries(txn : DB::Connection, envelope : Archive::Envelope, map : Hash(String, String)) : Array(JSON::Any)
         surfaces = [] of JSON::Any
 
         envelope.domains.each do |entry|

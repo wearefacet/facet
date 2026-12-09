@@ -21,6 +21,7 @@
 		Paperclip,
 		Settings2,
 		Wrench,
+		Package,
 		ArrowLeft
 	} from '@lucide/svelte';
 	import { Tooltip } from 'bits-ui';
@@ -100,6 +101,7 @@
 		| '/Configure/access/assignments'
 		| '/Configure/access/accounts'
 		| '/Configure/currencies'
+		| '/Configure/packages'
 		| '/Configure/audit'
 		| '/Configure/platform/indexes'
 		| '/Configure/platform/maintenance'
@@ -154,6 +156,17 @@
 				id: 'apps',
 				label: m.configure_section_apps(),
 				items: [{ label: m.configure_apps_title(), route: '/Configure/apps', icon: AppWindow }]
+			},
+			{
+				id: 'packages',
+				label: m.configure_section_packages(),
+				items: [
+					{
+						label: m.configure_packages_nav(),
+						route: '/Configure/packages',
+						icon: Package
+					}
+				]
 			},
 			{
 				id: 'access',
@@ -297,6 +310,14 @@
 				label: m.configure_apps_title(),
 				route: '/Configure/apps',
 				icon: 'app-window'
+			});
+		}
+		if (allowedSectionIds.has('packages')) {
+			routes.push({
+				id: 'packages',
+				label: m.configure_packages_nav(),
+				route: '/Configure/packages',
+				icon: 'package'
 			});
 		}
 		if (allowedSectionIds.has('access')) {

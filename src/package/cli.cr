@@ -12,6 +12,9 @@ require "../rbac"
 require "./archive"
 require "./checksums"
 require "./install"
+require "./signature"
+require "./upgrade"
+require "./uninstall"
 require "../domain/portable/service_error_format"
 
 module Facet
@@ -24,16 +27,32 @@ module Facet
     #   package tree, writes `CHECKSUMS`, and produces the
     #   `{name}-{version}.facet-pkg` zip.
     #
-    # - `facet package:install <path> [--into a=b,...] [--roles x,y]` —
-    #   verifies and installs a package archive (or directory) into the
-    #   database `DATABASE_URL` points at. The plan screen prints first;
-    #   the install then runs in one transaction.
+    # - `facet package:install <path> [--into a=b,...] [--roles x,y]
+    #   [--allow-unsigned]` — verifies and installs a package archive (or
+    #   directory) into the database `DATABASE_URL` points at. The plan
+    #   screen prints first; the install then runs in one transaction.
+    #   The detached-signature check applies by default (`<path>.sig`
+    #   beside the archive, verified against the trusted keys);
+    #   `--allow-unsigned` skips it — dev and private packages only.
+    #
+    # - `facet package:sign <archive> --key <pem-path>` — writes the
+    #   detached Ed25519 signature beside the archive (`<archive>.sig`).
+    #
+    # - `facet package:upgrade <path> [--allow-unsigned]
+    #   [--allow-partial]` — the version-bump loop: same signature rule,
+    #   plan screen with drift and removed doctypes, then the
+    #   one-transaction upgrade. `--allow-partial` skips drifted surfaces
+    #   instead of refusing.
+    #
+    # - `facet package:uninstall <name>` — prints the teardown plan, then
+    #   drops the domains, detaches and deletes the templates, disables
+    #   the apps, and marks the record.
     #
     # The build command never writes into the source directory: the
     # staged tree is a temp copy, so the authoring folder stays pristine.
-    # The plan's test-instance gate (the build runs the full install plan
-    # against an empty test database) joins when the plan service exists
-    # — see `doc/plans/marketplace-v1.md` §4.8.
+    # The build validates structure and consistency only — the plan's
+    # test-instance gate (§4.8 in `doc/plans/marketplace-v1.md`) is
+    # deferred.
     module CLI
       # Parsed `package:build` arguments.
       record BuildOptions,
@@ -44,7 +63,19 @@ module Facet
       record InstallOptions,
         path : String,
         into : Hash(String, String),
-        roles : Array(String)
+        roles : Array(String),
+        allow_unsigned : Bool
+
+      # Parsed `package:sign` arguments.
+      record SignOptions,
+        archive : String,
+        key : String
+
+      # Parsed `package:upgrade` arguments.
+      record UpgradeOptions,
+        path : String,
+        allow_unsigned : Bool,
+        allow_partial : Bool
 
       # `facet package:build <dir> [--output PATH]`.
       #
@@ -108,6 +139,7 @@ module Facet
       # `Migrate.seed_core` pins it in.
       def self.run_install(args : Array(String)) : Int32
         options = parse_install_args(args)
+        verify_cli_signature(options.path, options.allow_unsigned)
 
         envelope = begin
           Archive.read(options.path)
@@ -148,14 +180,18 @@ module Facet
       private def self.parse_install_args(args : Array(String)) : InstallOptions
         into_raw : String? = nil
         roles_raw : String? = nil
+        allow_unsigned = false
 
         parser = OptionParser.new do |opts|
-          opts.banner = "Usage: facet package:install <path> [--into provided=target,...] [--roles name,...]"
+          opts.banner = "Usage: facet package:install <path> [--into provided=target,...] [--roles name,...] [--allow-unsigned]"
           opts.on("--into MAP", "Rename provided domains: comma-separated provided=target pairs (e.g. crm=crm2)") do |value|
             into_raw = value
           end
           opts.on("--roles NAMES", "Create these suggested roles: comma-separated role names") do |value|
             roles_raw = value
+          end
+          opts.on("--allow-unsigned", "Skip the detached-signature check (dev and private packages)") do
+            allow_unsigned = true
           end
           opts.on("-h", "--help", "Show this help") do
             puts opts
@@ -169,7 +205,7 @@ module Facet
 
         positional = args.reject(&.starts_with?("--"))
         if positional.empty?
-          abort "Usage: facet package:install <path> [--into provided=target,...] [--roles name,...]\nError: a package path is required"
+          abort "Usage: facet package:install <path> [--into provided=target,...] [--roles name,...] [--allow-unsigned]\nError: a package path is required"
         end
         if positional.size > 1
           abort "Error: package:install takes one package path (got: #{positional.join(", ")})"
@@ -192,7 +228,278 @@ module Facet
         else
           roles = [] of String
         end
-        InstallOptions.new(positional.first, into, roles)
+        InstallOptions.new(positional.first, into, roles, allow_unsigned)
+      end
+
+      # The CLI-side signature gate (plan §4.5): the detached-signature
+      # check applies by default — a `<path>.sig` file must sit beside the
+      # archive and verify against the trusted keys. `--allow-unsigned`
+      # skips it; a directory package cannot carry a detached signature,
+      # so it always needs the flag.
+      private def self.verify_cli_signature(path : String, allow_unsigned : Bool) : Nil
+        return if allow_unsigned
+
+        sig_path = "#{path}.sig"
+        unless File.file?(sig_path)
+          abort "Error: no signature file at '#{sig_path}' — sign with `facet package:sign`, or pass --allow-unsigned"
+        end
+
+        signature = File.read(sig_path).strip
+        unless Signature.verify?(path, signature)
+          abort "Error: package signature does not verify against any trusted key (#{sig_path})"
+        end
+      end
+
+      # `facet package:sign <archive> --key <pem-path>`.
+      #
+      # Writes the detached Ed25519 signature beside the archive —
+      # `<archive>.sig`, one line of standard base64 over the archive's
+      # exact bytes. The key file holds an Ed25519 private key PEM
+      # (`openssl genpkey -algorithm ed25519`).
+      def self.run_sign(args : Array(String)) : Int32
+        options = parse_sign_args(args)
+        archive = options.archive
+
+        unless File.file?(archive)
+          abort "Error: package archive does not exist: #{archive}"
+        end
+        unless File.file?(options.key)
+          abort "Error: signing key file does not exist: #{options.key}"
+        end
+
+        signature = begin
+          Signature.sign(archive, File.read(options.key))
+        rescue ex : Signature::Error
+          abort "Error signing '#{archive}': #{ex.message}"
+        end
+
+        sig_path = "#{archive}.sig"
+        File.write(sig_path, "#{signature}\n")
+        puts "Signed #{archive}"
+        puts "  signature: #{sig_path}"
+        0
+      end
+
+      # Parses `package:sign` arguments. `--key` is required — the
+      # Ed25519 private key PEM file.
+      private def self.parse_sign_args(args : Array(String)) : SignOptions
+        key : String? = nil
+
+        parser = OptionParser.new do |opts|
+          opts.banner = "Usage: facet package:sign <archive> --key <pem-path>"
+          opts.on("--key PATH", "Ed25519 private key PEM file (openssl genpkey -algorithm ed25519)") do |value|
+            key = value
+          end
+          opts.on("-h", "--help", "Show this help") do
+            puts opts
+            exit 0
+          end
+          opts.invalid_option do |flag|
+            abort "Error: unknown option for package:sign: #{flag}"
+          end
+        end
+        parser.parse(args)
+
+        positional = args.reject(&.starts_with?("--"))
+        if positional.empty?
+          abort "Usage: facet package:sign <archive> --key <pem-path>\nError: a package archive is required"
+        end
+        if positional.size > 1
+          abort "Error: package:sign takes one archive path (got: #{positional.join(", ")})"
+        end
+        # `key` is closure-assigned (the OptionParser block), so type
+        # narrowing needs a fresh local.
+        key_value = key
+        if key_value.nil?
+          abort "Usage: facet package:sign <archive> --key <pem-path>\nError: --key is required"
+        end
+
+        SignOptions.new(positional.first, key_value)
+      end
+
+      # `facet package:upgrade <path> [--allow-unsigned] [--allow-partial]`.
+      #
+      # The version-bump loop for an already-installed package: verify,
+      # print the upgrade plan (drift and removed doctypes included),
+      # then run the one-transaction upgrade. `--allow-partial` skips
+      # drifted surfaces instead of refusing; the record then lands
+      # `partially_upgraded`.
+      def self.run_upgrade(args : Array(String)) : Int32
+        options = parse_upgrade_args(args)
+        verify_cli_signature(options.path, options.allow_unsigned)
+
+        envelope = begin
+          Archive.read(options.path)
+        rescue ex : Error
+          abort "Error reading '#{options.path}': #{ex.message}"
+        end
+
+        Facet::Event::Publisher.manager = Event::InProcessManager.new
+        Facet::Index::Manager.synchronous = true
+        Facet::Database.init
+        Facet::Database.with_db do |db|
+          plan = Upgrade.plan(db, envelope)
+          if plan.is_a?(Facet::ServiceError)
+            abort Domain::Portable::ServiceErrorFormat.format("Error planning upgrade '#{options.path}'", plan)
+          end
+          print_upgrade_plan(plan)
+
+          result = Upgrade.call(db, envelope, allow_partial: options.allow_partial)
+          case result
+          in Upgrade::Result
+            print_upgrade_summary(result)
+          in Facet::ServiceError
+            abort Domain::Portable::ServiceErrorFormat.format("Error upgrading '#{options.path}'", result)
+          end
+          Facet::Event::Publisher.flush
+        end
+        drain_index_ddl_and_close
+        0
+      end
+
+      # Parses `package:upgrade` arguments.
+      private def self.parse_upgrade_args(args : Array(String)) : UpgradeOptions
+        allow_unsigned = false
+        allow_partial = false
+
+        parser = OptionParser.new do |opts|
+          opts.banner = "Usage: facet package:upgrade <path> [--allow-unsigned] [--allow-partial]"
+          opts.on("--allow-unsigned", "Skip the detached-signature check (dev and private packages)") do
+            allow_unsigned = true
+          end
+          opts.on("--allow-partial", "Skip drifted surfaces instead of refusing; the record lands 'partially_upgraded'") do
+            allow_partial = true
+          end
+          opts.on("-h", "--help", "Show this help") do
+            puts opts
+            exit 0
+          end
+          opts.invalid_option do |flag|
+            abort "Error: unknown option for package:upgrade: #{flag}"
+          end
+        end
+        parser.parse(args)
+
+        positional = args.reject(&.starts_with?("--"))
+        if positional.empty?
+          abort "Usage: facet package:upgrade <path> [--allow-unsigned] [--allow-partial]\nError: a package path is required"
+        end
+        if positional.size > 1
+          abort "Error: package:upgrade takes one package path (got: #{positional.join(", ")})"
+        end
+
+        UpgradeOptions.new(positional.first, allow_unsigned, allow_partial)
+      end
+
+      # The upgrade review screen — versions, surfaces, and the drift
+      # list the admin must decide about before anything is written.
+      private def self.print_upgrade_plan(plan : Upgrade::Plan) : Nil
+        puts "Upgrading package: #{plan.installed_version} -> #{plan.target_version}"
+        plan.domains.each do |pair|
+          arrow = pair[:target] == pair[:provided] ? "" : "  (renamed)"
+          puts "  domain:   #{pair[:provided]} -> #{pair[:target]}#{arrow}"
+        end
+        puts "  doctypes: #{plan.doctypes.size}" unless plan.doctypes.empty?
+        puts "  templates: #{plan.role_templates.join(", ")}" unless plan.role_templates.empty?
+        puts "  apps:     #{plan.apps.join(", ")}" unless plan.apps.empty?
+        puts "  seed rows: #{plan.seed_documents}" unless plan.seed_documents.zero?
+        puts "  template changes: #{plan.template_impact.size}" unless plan.template_impact.empty?
+        unless plan.removed_doctypes.empty?
+          puts "  removed from the package (staying live): #{plan.removed_doctypes.join(", ")}"
+        end
+        unless plan.drift.empty?
+          puts "  drift:    #{plan.drift.size} customized surface(s) — the upgrade refuses without --allow-partial:"
+          plan.drift.each do |drift|
+            puts "    - #{drift.kind} #{drift.id} (#{drift.state})"
+          end
+        end
+      end
+
+      # One screen: what the upgrade changed and the status it landed.
+      private def self.print_upgrade_summary(result : Upgrade::Result) : Nil
+        puts "  doctypes:  #{result.doctypes_created} created, #{result.doctypes_updated} updated, #{result.doctypes_unchanged} unchanged"
+        templates = result.role_templates_created + result.role_templates_updated + result.role_templates_unchanged
+        puts "  role templates: #{templates} (#{result.role_templates_created} created, #{result.role_templates_updated} updated, #{result.role_templates_unchanged} unchanged)" unless templates.zero?
+        puts "  apps:     #{result.apps_updated} updated, #{result.deployments_created} deployed" unless result.apps_updated.zero? && result.deployments_created.zero?
+        puts "  seed rows: #{result.seed_documents_created}" unless result.seed_documents_created.zero?
+        puts "  domain documents reconciled: #{result.domain_documents_updated}" unless result.domain_documents_updated.zero?
+        puts "  skipped surfaces: #{result.skipped_surfaces}" unless result.skipped_surfaces.zero?
+        result.warnings.each { |warning| puts "  warning: #{warning}" }
+        puts "  status:   #{result.status} (#{result.surfaces} surfaces fingerprinted)"
+      end
+
+      # `facet package:uninstall <name>`.
+      #
+      # Prints what the teardown removes, then drops the domains,
+      # detaches and deletes the templates, disables the apps, and marks
+      # the record `uninstalled` — in one transaction.
+      def self.run_uninstall(args : Array(String)) : Int32
+        name = parse_uninstall_args(args)
+
+        Facet::Event::Publisher.manager = Event::InProcessManager.new
+        Facet::Index::Manager.synchronous = true
+        Facet::Database.init
+        Facet::Database.with_db do |db|
+          plan = Uninstall.plan(db, name)
+          if plan.is_a?(Facet::ServiceError)
+            abort Domain::Portable::ServiceErrorFormat.format("Error planning uninstall '#{name}'", plan)
+          end
+          print_uninstall_plan(plan)
+
+          result = Uninstall.call(db, name)
+          case result
+          in Uninstall::Result
+            print_uninstall_summary(result)
+          in Facet::ServiceError
+            abort Domain::Portable::ServiceErrorFormat.format("Error uninstalling '#{name}'", result)
+          end
+          Facet::Event::Publisher.flush
+        end
+        drain_index_ddl_and_close
+        0
+      end
+
+      # Parses `package:uninstall` arguments — one positional package
+      # name, no options.
+      private def self.parse_uninstall_args(args : Array(String)) : String
+        parser = OptionParser.new do |opts|
+          opts.banner = "Usage: facet package:uninstall <name>"
+          opts.on("-h", "--help", "Show this help") do
+            puts opts
+            exit 0
+          end
+          opts.invalid_option do |flag|
+            abort "Error: unknown option for package:uninstall: #{flag}"
+          end
+        end
+        parser.parse(args)
+
+        positional = args.reject(&.starts_with?("--"))
+        if positional.empty?
+          abort "Usage: facet package:uninstall <name>\nError: a package name is required"
+        end
+        if positional.size > 1
+          abort "Error: package:uninstall takes one package name (got: #{positional.join(", ")})"
+        end
+        positional.first
+      end
+
+      # The uninstall review screen — what the teardown removes.
+      private def self.print_uninstall_plan(plan : Uninstall::Plan) : Nil
+        puts "Uninstalling package: #{plan.name}"
+        puts "  domains dropped:   #{plan.domains.join(", ")}" unless plan.domains.empty?
+        puts "  templates deleted: #{plan.role_templates.join(", ")}" unless plan.role_templates.empty?
+        puts "  apps disabled:     #{plan.apps.join(", ")}" unless plan.apps.empty?
+      end
+
+      # One screen: what the teardown removed, plus the tolerated
+      # already-gone warnings.
+      private def self.print_uninstall_summary(result : Uninstall::Result) : Nil
+        puts "  domains dropped:   #{result.domains_dropped}"
+        puts "  roles detached:    #{result.roles_detached}" unless result.roles_detached.zero?
+        puts "  templates deleted: #{result.role_templates_deleted}" unless result.role_templates_deleted.zero?
+        puts "  apps disabled:     #{result.apps_disabled}" unless result.apps_disabled.zero?
+        result.warnings.each { |warning| puts "  warning: #{warning}" }
       end
 
       # The review screen — what the package will land and under which
@@ -203,6 +510,7 @@ module Facet
           arrow = pair[:target] == pair[:provided] ? "" : "  (renamed)"
           puts "  domain:   #{pair[:provided]} -> #{pair[:target]}#{arrow}"
         end
+        puts "  doctypes: #{plan.doctypes.size}" unless plan.doctypes.empty?
         puts "  templates: #{plan.role_templates.join(", ")}" unless plan.role_templates.empty?
         puts "  roles:    #{plan.roles.join(", ")}" unless plan.roles.empty?
         puts "  apps:     #{plan.apps.join(", ")}" unless plan.apps.empty?

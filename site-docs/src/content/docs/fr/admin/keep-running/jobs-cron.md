@@ -4,7 +4,7 @@ description: "Exécutez la file de tâches de fond et les neuf tâches cron, et 
 type: how-to
 audience: [operator]
 features: [AUT-04, AUT-05, AUT-10]
-verified_at: eee55a2
+verified_at: db0f4d45
 sidebar:
   order: 2
 ---
@@ -77,6 +77,9 @@ Le serveur enregistre un handler par type :
 | `document_import` | Importe des documents. Tourne une fois, bail long. |
 | `domain_export` | Exporte un bundle de domaine portable. Tourne une fois, bail long. |
 | `domain_import` | Importe un bundle de domaine portable. Tourne une fois, bail long. |
+| `package_install` | Installe un package marketplace. Tourne une fois, bail long. |
+| `package_upgrade` | Met à jour un package marketplace installé vers une nouvelle version. Tourne une fois, bail long. |
+| `package_uninstall` | Supprime un package marketplace installé. Tourne une fois, bail long. |
 | `doctype_reproject` | Reprojette chaque document en direct d’un doctype. Tourne une fois, bail long. |
 | `doctype_migrate_ahead` | Exécute une migration de doctype en avance sur le chemin de migration paresseux. Tourne une fois, bail long. |
 

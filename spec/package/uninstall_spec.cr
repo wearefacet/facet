@@ -1,0 +1,289 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright (c) 2026 Amplitude Solutions Ltd
+
+require "../spec_helper"
+require "json"
+
+require "../../src/package"
+require "../../src/domain/draft"
+require "../../src/doctype/seed"
+
+# Specs for `Package::Uninstall` — the teardown service (plan §4.4):
+# drop the domains, detach and delete the templates, disable the apps,
+# keep the record with `status: uninstalled`. Each example installs the
+# fixture package first, exactly the way the install spec does.
+#
+# The uninstall tolerates already-gone surfaces as warnings (a partial
+# teardown by design — a package whose surfaces an admin deleted by hand
+# still uninstalls), and refuses while a draft branched from one of the
+# package's domains is open (the same gate `Domain::Drop` enforces).
+
+def pkg_un_reseed(db)
+  restore_seeded_baseline(db)
+  Facet::Doctype::Seed.ensure_doctype_definition(db, "core", "InstalledPackage")
+  Facet::Doctype::DefinitionStore.cache.clear
+end
+
+# The uninstall fixture: package `pkgone 1.0.0` providing `pkgsrc`
+# (one Widget doctype + view), the `sales` template, the `sales` role,
+# and the `portal` app. Mirrors `install_spec.cr`'s `pkg_envelope_full`.
+def pkg_un_envelope : Facet::Package::Archive::Envelope
+  yaml = String.build do |io|
+    io << "format: 1\n"
+    io << "name: pkgone\n"
+    io << "version: 1.0.0\n"
+    io << "title: pkgone title\n"
+    io << "summary: pkgone summary\n"
+    io << "publisher: amplitude\n"
+    io << "license: Apache-2.0\n"
+    io << "facet: \">=0.0.0\"\n"
+    io << "provides:\n"
+    io << "  domains: [pkgsrc]\n"
+    io << "  role_templates: [sales]\n"
+    io << "  apps: [portal]\n"
+    io << "requires:\n  domains: [iam]\n"
+  end
+  manifest = Facet::Package::Manifest.parse(yaml)
+
+  domain_entry = Facet::Domain::Portable::Archive::Entry.new(
+    JSON.parse(%({"description": "package bundle pkgsrc"})),
+    JSON.parse(%({})),
+  )
+  widget_content = JSON.parse(%({
+    "doctype": "Widget",
+    "domain": "pkgsrc",
+    "schema_version": 1,
+    "search": "{{ name }}",
+    "fields": {"name": {"type": "string"}}
+  }))
+  widget_entry = Facet::Domain::Portable::Archive::Entry.new(widget_content, JSON.parse(%({"parent_id": "pkgsrc"})))
+  view_content = JSON.parse(%({
+    "parent_doctype": "pkgsrc.Widget",
+    "kind": "view",
+    "template": {"layout": "single"}
+  }))
+  bundle = Facet::Domain::Portable::Archive::Bundle.new(
+    source_domain: "pkgsrc",
+    exported_at: "2026-01-01T00:00:00Z",
+    facet_version: "test",
+    domain: domain_entry,
+    doctypes: [{doctype: "pkgsrc.Widget", entry: widget_entry}],
+    document_views: {"pkgsrc.Widget" => [{kind: "view", entry: Facet::Domain::Portable::Archive::Entry.new(
+      view_content, JSON.parse(%({"parent_id": "pkgsrc.Widget"})))}]},
+    collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
+    role_templates: [] of Facet::Domain::Portable::Archive::RoleTemplateEntry,
+  )
+
+  template_content = JSON.parse(%({
+    "name": "sales",
+    "label": "Sales Template",
+    "description": "template sales",
+    "permissions": [{"action": "read", "on": "pkgsrc.Widget"}],
+    "visible_tags": {"*.*": ["default"]}
+  }))
+  templates = [Facet::Domain::Portable::Archive::RoleTemplateEntry.new(
+    "sales", Facet::Domain::Portable::Archive::Entry.new(template_content, JSON.parse(%({}))),
+  )]
+
+  roles = [Facet::Package::Archive::Role.new("sales", JSON.parse(%({
+    "label": "Sales role",
+    "level": 20,
+    "template_refs": ["sales"]
+  })))]
+
+  apps = [Facet::Package::Archive::App.new("portal", JSON.parse(%({
+    "name": "Portal",
+    "description": "The portal app",
+    "grants": [{"target": "pkgsrc.Widget", "actions": [{"name": "read", "required": true}]}]
+  })), {"index.html" => "<html>portal</html>".to_slice})]
+
+  Facet::Package::Archive::Envelope.new(manifest, [Facet::Package::Archive::DomainEntry.new("pkgsrc", bundle)],
+    templates, roles, apps, {} of String => Array(Facet::Domain::Portable::Archive::DocumentEntry), nil)
+end
+
+def pkg_un_install(db) : Nil
+  result = Facet::Package::Install.call(db, pkg_un_envelope, roles: ["sales"])
+  result.should be_a(Facet::Package::Install::Result)
+end
+
+module Facet
+  module Package
+    describe Uninstall do
+      describe "plan" do
+        it "lists the domains, templates, and apps the teardown removes" do
+          with_db do |db|
+            pkg_un_reseed(db)
+            pkg_un_install(db)
+
+            plan = Uninstall.plan(db, "pkgone")
+            ok = plan.should be_a(Uninstall::Plan)
+            ok.name.should eq("pkgone")
+            ok.domains.should eq(["pkgsrc"])
+            ok.role_templates.should eq(["sales"])
+            ok.apps.should eq(["portal"])
+          end
+        end
+
+        it "answers 404 for a package that is not installed" do
+          with_db do |db|
+            pkg_un_reseed(db)
+
+            plan = Uninstall.plan(db, "nosuch")
+            err = plan.should be_a(Facet::ServiceError)
+            err.status.should eq(404)
+          end
+        end
+
+        it "answers 409 for an already-uninstalled record" do
+          with_db do |db|
+            pkg_un_reseed(db)
+            pkg_un_install(db)
+            Uninstall.call(db, "pkgone").should be_a(Uninstall::Result)
+
+            plan = Uninstall.plan(db, "pkgone")
+            err = plan.should be_a(Facet::ServiceError)
+            err.status.should eq(409)
+            err.message.should contain("already uninstalled")
+          end
+        end
+      end
+
+      describe "call" do
+        it "drops the domains, deletes the templates, detaches the roles, and disables the apps" do
+          with_db do |db|
+            pkg_un_reseed(db)
+            pkg_un_install(db)
+
+            result = Uninstall.call(db, "pkgone")
+            res = result.should be_a(Uninstall::Result)
+            res.domains_dropped.should eq(1)
+            res.roles_detached.should eq(1)
+            res.role_templates_deleted.should eq(1)
+            res.apps_disabled.should eq(1)
+            res.warnings.should be_empty
+
+            # The domain and its doctype are gone.
+            Util::Projections.exists?(db, "core", "Domain", "pkgsrc").should be_false
+            Util::Projections.exists?(db, "core", "DocType", "pkgsrc.Widget").should be_false
+            Util::Projections.exists?(db, "pkgsrc", "Widget", "pkgsrc.Widget.seedrow").should be_false
+
+            # The template is gone; the role keeps its materialized
+            # rights but no longer references the template.
+            Util::Projections.exists?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales").should be_false
+            role = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'Roles' " \
+              "AND id = 'iam.Roles.sales' AND deleted_at IS NULL",
+              as: JSON::Any)
+            role["template_refs"].as_a.should be_empty
+            role["permissions"][0]["on"].as_s.should eq("pkgsrc.Widget")
+
+            # The app is disabled, not deleted; the deployment stays.
+            app = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'app' AND doc_type = 'App' " \
+              "AND id = 'portal' AND deleted_at IS NULL",
+              as: JSON::Any)
+            app["status"].as_s.should eq("disabled")
+
+            # The record stays, marked.
+            record = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.pkgone' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record["status"].as_s.should eq("uninstalled")
+            record["surfaces"].as_a.size.should be > 0
+          end
+        end
+
+        it "answers 409 on the second uninstall and writes nothing" do
+          with_db do |db|
+            pkg_un_reseed(db)
+            pkg_un_install(db)
+            Uninstall.call(db, "pkgone").should be_a(Uninstall::Result)
+
+            result = Uninstall.call(db, "pkgone")
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(409)
+          end
+        end
+
+        it "answers 404 for a package that is not installed" do
+          with_db do |db|
+            pkg_un_reseed(db)
+
+            result = Uninstall.call(db, "nosuch")
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(404)
+          end
+        end
+
+        it "tolerates an already-dropped domain as a warning" do
+          with_db do |db|
+            pkg_un_reseed(db)
+            pkg_un_install(db)
+
+            # The admin dropped the domain by hand; the uninstall
+            # finishes the rest and reports the gap.
+            Domain::Drop.call(db, "pkgsrc", "system:test").should be_a(Domain::Drop::Result)
+
+            result = Uninstall.call(db, "pkgone")
+            res = result.should be_a(Uninstall::Result)
+            res.domains_dropped.should eq(0)
+            res.warnings.any?(&.includes?("pkgsrc")).should be_true
+            res.role_templates_deleted.should eq(1)
+
+            record = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.pkgone' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record["status"].as_s.should eq("uninstalled")
+          end
+        end
+
+        it "tolerates an already-deleted app as a warning" do
+          with_db do |db|
+            pkg_un_reseed(db)
+            pkg_un_install(db)
+
+            Facet::Document::Delete.call(db, "app", "App", "portal",
+              Facet::RBAC::AuthContext.system, actioner_id: "system:test").should be_a(Facet::Document::Delete::Result)
+
+            result = Uninstall.call(db, "pkgone")
+            res = result.should be_a(Uninstall::Result)
+            res.apps_disabled.should eq(0)
+            res.warnings.any?(&.includes?("portal")).should be_true
+            res.domains_dropped.should eq(1)
+          end
+        end
+
+        it "refuses while a draft branched from a package domain is open, and writes nothing" do
+          with_db do |db|
+            pkg_un_reseed(db)
+            pkg_un_install(db)
+
+            draft = Domain::Draft.create_from(db, "pkgsrc", "system:test")
+            draft.should be_a(Domain::Draft::Result)
+
+            result = Uninstall.call(db, "pkgone")
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(409)
+            err.message.should contain("draft")
+
+            # Nothing moved: the template, app, and record survive.
+            Util::Projections.exists?(db, "core", "Domain", "pkgsrc").should be_true
+            Util::Projections.exists?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales").should be_true
+            app = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'app' AND doc_type = 'App' " \
+              "AND id = 'portal' AND deleted_at IS NULL",
+              as: JSON::Any)
+            app["status"].as_s.should eq("active")
+            record = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.pkgone' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record["status"].as_s.should eq("installed")
+          end
+        end
+      end
+    end
+  end
+end

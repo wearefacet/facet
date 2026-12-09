@@ -50,11 +50,12 @@ const WORKSPACE_USER = {
 describe('Configure sections', () => {
 	afterEach(() => setPermissions(null));
 
-	it('lists the six sections in sidebar order', () => {
+	it('lists the seven sections in sidebar order', () => {
 		expect(CONFIGURE_SECTIONS.map((s) => s.id)).toEqual([
 			'domains',
 			'apps',
 			'access',
+			'packages',
 			'currencies',
 			'audit',
 			'platform'
@@ -90,9 +91,11 @@ describe('Configure sections', () => {
 		expect(landingRoute()).toBe('/Configure/access/roles');
 	});
 
-	it('gives a schema admin the schema and currency sections, not access', () => {
+	it('gives a schema admin the schema, packages, and currency sections, not access', () => {
 		setPermissions(SCHEMA_ADMIN);
-		expect(availableSections().map((s) => s.id)).toEqual(['domains', 'currencies']);
+		// The packages section gates on `create core.Domain` — the same key
+		// the schema admin already holds for the domain surfaces.
+		expect(availableSections().map((s) => s.id)).toEqual(['domains', 'packages', 'currencies']);
 		expect(landingRoute()).toBe('/Configure/domains');
 	});
 

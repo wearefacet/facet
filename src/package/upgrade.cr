@@ -1,0 +1,571 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright (c) 2026 Amplitude Solutions Ltd
+
+require "json"
+
+require "./constraint"
+require "./manifest"
+require "./archive"
+require "./rewrite"
+require "./records"
+require "./install"
+require "../database"
+require "../error"
+require "../rbac"
+require "../util/projections"
+require "../util/script_helpers"
+require "../document/create"
+require "../document/update"
+require "../domain/portable"
+
+module Facet
+  module Package
+    # The upgrade service (plan §4.4) — one job, one outer transaction,
+    # the same shape as the install. The new release's envelope merges
+    # onto the installed domains: doctypes through the version gate (in
+    # package mode — a multi-gap bump is legal when every intermediate
+    # migration exists), the domain document's hooks and context sets
+    # reconciled from the bundle, role templates updated in place (the
+    # composed roles re-merge), apps re-deployed from `dist/` with
+    # refreshed grants, seed rows created when missing.
+    #
+    # Drift decides what may change. Every surface's fingerprint is
+    # recomputed from the live projections before anything writes; a
+    # fingerprint that no longer matches the stored one means the surface
+    # was customized by hand. Without confirmation the whole upgrade
+    # refuses with the drift list. With confirmation (`allow_partial`)
+    # the drifted surfaces keep their current state — a drifted doctype
+    # definition and its views are substituted out of the merge, a
+    # drifted template and app are skipped — and the record lands
+    # `partially_upgraded`. Merging a customized surface stays a service.
+    #
+    # Doctypes the new release drops are never deleted; they surface as
+    # warnings on the plan and the result (plan §4.4).
+    module Upgrade
+      Log = ::Log.for("facet.package.upgrade")
+
+      # One customized surface: the kind and projection id whose stored
+      # fingerprint no longer matches the live row. `state` distinguishes
+      # a modified row from a deleted one.
+      record Drift, kind : String, id : String, state : String
+
+      record Plan,
+        installed_version : String,
+        target_version : String,
+        domains : Array({provided: String, target: String}),
+        doctypes : Array(String),
+        role_templates : Array(String),
+        apps : Array(String),
+        seed_documents : Int32,
+        drift : Array(Drift),
+        template_impact : Array(JSON::Any),
+        removed_doctypes : Array(String)
+
+      record Result,
+        doctypes_created : Int32,
+        doctypes_updated : Int32,
+        doctypes_unchanged : Int32,
+        role_templates_created : Int32,
+        role_templates_updated : Int32,
+        role_templates_unchanged : Int32,
+        apps_updated : Int32,
+        deployments_created : Int32,
+        seed_documents_created : Int32,
+        domain_documents_updated : Int32,
+        skipped_surfaces : Int32,
+        surfaces : Int32,
+        warnings : Array(String),
+        status : String
+
+      # ── Plan ─────────────────────────────────────────────────────────────
+
+      # The pre-flight checks `call` runs, without writing: the record
+      # must exist and carry the same package name, the release must be
+      # strictly newer and reachable through `migrates_from`, the facet
+      # range and cross-reference checks must hold, and the drift and
+      # template-impact lists are computed against the live instance.
+      def self.plan(db : DB::Connection, envelope : Archive::Envelope) : Plan | Facet::ServiceError
+        installed = check_record(db, envelope)
+        return installed if installed.is_a?(Facet::ServiceError)
+
+        if err = Install.verify_static(envelope)
+          return err
+        end
+
+        manifest = envelope.manifest
+        map = resolve_map(db, envelope, installed)
+        return map if map.is_a?(Facet::ServiceError)
+
+        drift = compute_drift(db, envelope, map, installed)
+        impact = template_impact(db, envelope, map, drift)
+        removed = removed_doctypes(db, envelope, map)
+
+        Plan.new(
+          installed_version: installed.version,
+          target_version: manifest.version,
+          domains: envelope.domains.sort_by(&.name).map { |entry| {provided: entry.name, target: map[entry.name]} },
+          doctypes: envelope.domains.flat_map { |entry| entry.bundle.doctypes.map(&.[:doctype]) }.sort!,
+          role_templates: envelope.role_templates.map(&.name).sort!,
+          apps: envelope.apps.map(&.slug).sort!,
+          seed_documents: envelope.seed.values.sum(&.size),
+          drift: drift,
+          template_impact: impact,
+          removed_doctypes: removed,
+        )
+      end
+
+      # Upgrades the installed package to `envelope`'s release in one
+      # outer transaction. A drift refusal lists every customized surface
+      # (409); `allow_partial` turns it into a partial upgrade that skips
+      # them and lands the record `partially_upgraded`.
+      def self.call(db : DB::Connection, envelope : Archive::Envelope, actor_id : String = "system", allow_partial : Bool = false) : Result | Facet::ServiceError
+        plan = plan(db, envelope)
+        return plan if plan.is_a?(Facet::ServiceError)
+
+        if !plan.drift.empty? && !allow_partial
+          names = plan.drift.map { |d| "#{d.kind} #{d.id}" }.join(", ")
+          return Facet::ServiceError.new(409,
+            "Package surfaces were customized since the install (#{names}) — " \
+            "an upgrade would overwrite them; confirm a partial upgrade to keep the edits and upgrade the rest")
+        end
+
+        drift_ids = plan.drift.map { |d| {d.kind, d.id} }.to_set
+        map = {} of String => String
+        plan.domains.each { |pair| map[pair[:provided]] = pair[:target] }
+        manifest = envelope.manifest
+        identity = Domain::Portable::Import::PackageIdentity.new(manifest.name, manifest.version)
+        actor = RBAC::AuthContext.system(Install::ACTIONER_ID)
+        counters = Counters.new
+        warnings = [] of String
+
+        begin
+          Database.with_transaction(db, ignore_if_set: true) do |txn|
+            # 1-3. Domains, templates, apps. A phase error comes back as
+            #    the block's value — `with_transaction` rolls back on it.
+            if err = upgrade_domains(txn, envelope, map, identity, drift_ids, counters)
+              next err
+            end
+            if err = upgrade_templates(txn, envelope, map, manifest, identity, drift_ids, counters)
+              next err
+            end
+            if err = upgrade_apps(txn, envelope, map, manifest, actor, actor_id, drift_ids, counters)
+              next err
+            end
+
+            # 4. Seed — create-missing only, the install's idempotent rule.
+            seeds_created = Domain::Portable::Import.import_documents(txn, envelope.seed, map,
+              Domain::Portable::Import::ACTIONER_ID, source_section: "seed")
+
+            # 5. The record — recomputed surfaces (skipped surfaces read
+            #    their drifted fingerprints back), the new version, and
+            #    the status that reflects whether anything stayed behind.
+            surfaces = Install.surface_entries(txn, envelope, map)
+            status = plan.drift.empty? ? "installed" : "partially_upgraded"
+            record = {
+              "package_version" => JSON::Any.new(manifest.version),
+              "upgraded_at"     => JSON::Any.new(Time.utc.to_rfc3339),
+              "surfaces"        => JSON.parse(surfaces.to_json),
+              "status"          => JSON::Any.new(status),
+            }
+            record_result = Document::Update.call(txn, "core", "InstalledPackage",
+              "core.InstalledPackage.#{manifest.name}", record.to_json, actor,
+              actioner_id: actor_id, skip_authorization: true)
+            if record_result.is_a?(Facet::ServiceError)
+              next record_result
+            end
+
+            plan.removed_doctypes.each do |name|
+              warnings << "doctype '#{name}' is not part of package #{manifest.name} #{manifest.version} and was left in place"
+            end
+
+            Result.new(
+              doctypes_created: counters.doctypes_created,
+              doctypes_updated: counters.doctypes_updated,
+              doctypes_unchanged: counters.doctypes_unchanged,
+              role_templates_created: counters.templates_created,
+              role_templates_updated: counters.templates_updated,
+              role_templates_unchanged: counters.templates_unchanged,
+              apps_updated: counters.apps_updated,
+              deployments_created: counters.deployments_created,
+              seed_documents_created: seeds_created,
+              domain_documents_updated: counters.domain_docs_updated,
+              skipped_surfaces: plan.drift.size,
+              surfaces: surfaces.size,
+              warnings: warnings,
+              status: status,
+            )
+          end
+        rescue ex : Domain::Portable::Import::ImportError
+          ex.to_service_error
+        end
+      end
+
+      # Mutable counters one upgrade fills in — lives only for the
+      # duration of one `call`.
+      private class Counters
+        property doctypes_created : Int32 = 0
+        property doctypes_updated : Int32 = 0
+        property doctypes_unchanged : Int32 = 0
+        property templates_created : Int32 = 0
+        property templates_updated : Int32 = 0
+        property templates_unchanged : Int32 = 0
+        property apps_updated : Int32 = 0
+        property deployments_created : Int32 = 0
+        property domain_docs_updated : Int32 = 0
+      end
+
+      # Phase 1 — domains. The merge for every installed target, fresh
+      # for a domain the release adds; the drift substitution keeps
+      # customized definitions and views out of the merge.
+      private def self.upgrade_domains(
+        txn : DB::Connection,
+        envelope : Archive::Envelope,
+        map : Hash(String, String),
+        identity : Domain::Portable::Import::PackageIdentity,
+        drift_ids : Set({String, String}),
+        counters : Counters,
+      ) : Facet::ServiceError?
+        envelope.domains.sort_by(&.name).each do |entry|
+          target = map[entry.name]
+          result = if Util::Projections.exists?(txn, "core", "Domain", target)
+                     bundle = substituted_bundle(txn, entry.bundle, target, drift_ids)
+                     Domain::Portable::Import.call(txn, bundle, merge: true, into: target,
+                       identity: identity, package_mode: true)
+                   else
+                     Domain::Portable::Import.call(txn, entry.bundle, into: target,
+                       identity: identity, package_mode: true)
+                   end
+          case result
+          in Domain::Portable::Import::Result
+            counters.doctypes_created += result.doctypes_created
+            counters.doctypes_updated += result.doctypes_updated
+            counters.doctypes_unchanged += result.doctypes_unchanged
+            counters.domain_docs_updated += result.domain_document_updated ? 1 : 0
+          in Facet::ServiceError
+            return result
+          end
+        end
+        nil
+      end
+
+      # Phase 2 — role templates, updated in place; drifted ones skipped
+      # (their composed roles keep the customized rights).
+      private def self.upgrade_templates(
+        txn : DB::Connection,
+        envelope : Archive::Envelope,
+        map : Hash(String, String),
+        manifest : Manifest,
+        identity : Domain::Portable::Import::PackageIdentity,
+        drift_ids : Set({String, String}),
+        counters : Counters,
+      ) : Nil
+        envelope.role_templates.sort_by(&.name).each do |rt|
+          surface_id = "iam.RoleTemplate.#{rt.name}"
+          next if drift_ids.includes?({"role_template", surface_id})
+          bare = Domain::Portable::Import.strip_source(rt.entry.content)
+          bare = Domain::Portable::Rewrite.template_content(bare, map)
+          outcome = Domain::Portable::Import.apply_stamped_role_template(
+            txn, rt.name, bare, rt.entry.meta, identity, manifest.name,
+            false, "Package document '#{surface_id}' (#{manifest.name} #{manifest.version})",
+            "packages/#{manifest.name}/role_templates/#{rt.name}.yml",
+          )
+          case outcome.kind
+          when .created?   then counters.templates_created += 1
+          when .updated?   then counters.templates_updated += 1
+          when .unchanged? then counters.templates_unchanged += 1
+          end
+        end
+      end
+
+      # Phase 3 — apps: grants refreshed and one new activated deployment
+      # from the release's `dist/`; drifted apps skipped.
+      private def self.upgrade_apps(
+        txn : DB::Connection,
+        envelope : Archive::Envelope,
+        map : Hash(String, String),
+        manifest : Manifest,
+        actor : RBAC::AuthContext,
+        actor_id : String,
+        drift_ids : Set({String, String}),
+        counters : Counters,
+      ) : Facet::ServiceError?
+        envelope.apps.sort_by(&.slug).each do |app|
+          next if drift_ids.includes?({"app", "app.App.#{app.slug}"})
+          if err = upgrade_app(txn, app, map, manifest, actor, actor_id)
+            return err
+          end
+          counters.apps_updated += 1
+          counters.deployments_created += 1
+        end
+        nil
+      end
+
+      # ── Verify ─────────────────────────────────────────────────────────
+
+      # The record must exist, carry the same package name, and stand
+      # strictly below the release's version within `migrates_from`.
+      private def self.check_record(db : DB::Connection, envelope : Archive::Envelope) : Records::Installed | Facet::ServiceError
+        manifest = envelope.manifest
+        installed = Records.find(db, manifest.name)
+        return Facet::ServiceError.new(404,
+          "Package '#{manifest.name}' is not installed — install it before upgrading") unless installed
+
+        unless Constraint.satisfied?(">#{installed.version}", manifest.version)
+          return Facet::ServiceError.new(422,
+            "The archive holds version #{manifest.version}, not a strictly newer release than #{installed.version}")
+        end
+
+        if (migrates_from = manifest.migrates_from) && !Constraint.satisfied?(migrates_from, installed.version)
+          return Facet::ServiceError.new(422,
+            "The installed version #{installed.version} is older than the release's " \
+            "migrates_from range (#{migrates_from}) — upgrade step by step")
+        end
+
+        installed
+      end
+
+      # The upgrade's name map: the installed renames are fixed (an
+      # upgrade cannot move a live domain), and a domain the release adds
+      # lands under its default name.
+      private def self.resolve_map(db : DB::Connection, envelope : Archive::Envelope, installed : Records::Installed) : Hash(String, String) | Facet::ServiceError
+        map = {} of String => String
+        envelope.manifest.provides_domains.each do |provided|
+          map[provided] = installed.domain_map[provided]? || provided
+        end
+
+        map.each do |_, target|
+          # An added domain must not collide with a live domain — the
+          # fresh-branch import refuses anyway; the refusal here names
+          # the escape (a renamed install of the whole package).
+          next if installed.domain_map.values.includes?(target)
+          if Util::Projections.exists?(db, "core", "Domain", target) &&
+             !installed.domain_map.has_value?(target)
+            return Facet::ServiceError.new(409,
+              "Domain '#{target}' already exists — the release adds it, and it cannot install over a live domain")
+          end
+        end
+
+        map
+      end
+
+      # ── Drift ────────────────────────────────────────────────────────────
+
+      # Recomputes every stored surface's fingerprint from the live
+      # projections. A missing row counts as customized too — the admin
+      # deleted it, and an upgrade would silently re-create it.
+      private def self.compute_drift(db : DB::Connection, envelope : Archive::Envelope, map : Hash(String, String), installed : Records::Installed) : Array(Drift)
+        drift = [] of Drift
+        installed.surfaces.each do |surface|
+          h = surface.as_h?
+          next unless h
+          kind = h["kind"]?.try(&.as_s?) || next
+          id = h["id"]?.try(&.as_s?) || next
+          stored = h["fingerprint"]?.try(&.as_s?) || next
+
+          current = current_fingerprint(db, kind, id)
+          if current.nil?
+            drift << Drift.new(kind: kind, id: id, state: "deleted")
+          elsif current != stored
+            drift << Drift.new(kind: kind, id: id, state: "modified")
+          end
+        end
+        drift
+      end
+
+      # The live fingerprint of one surface row, with the same conventions
+      # the installer fingerprinted under (templates without the `source`
+      # stamp, apps by grant set). `nil` when the row is gone.
+      private def self.current_fingerprint(db : DB::Connection, kind : String, id : String) : String?
+        case kind
+        when "doctype"
+          content = projection_content(db, "core", "DocType", id)
+          content ? Domain::Portable::Import.fingerprint(content) : nil
+        when "document_view"
+          content = projection_content(db, "core", "DocumentView", id)
+          content ? Domain::Portable::Import.fingerprint(content) : nil
+        when "collection_view"
+          content = projection_content(db, "core", "CollectionView", id)
+          content ? Domain::Portable::Import.fingerprint(content) : nil
+        when "role_template"
+          content = projection_content(db, "iam", "RoleTemplate", id)
+          content ? Domain::Portable::Import.fingerprint(Domain::Portable::Import.strip_source(content)) : nil
+        when "app"
+          content = projection_content(db, "app", "App", id.lchop("app.App."))
+          content ? Domain::Portable::Import.fingerprint(content.as_h?.try(&.["grants"]?) || JSON.parse("[]")) : nil
+        else
+          nil
+        end
+      end
+
+      private def self.projection_content(db : DB::Connection, domain : String, doc_type : String, id : String) : JSON::Any?
+        db.query_one?("SELECT content FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL",
+          domain, doc_type, id, as: JSON::Any)
+      end
+
+      # The row's content regardless of tombstone state — the deleted-view
+      # drift mapping reads it (`view_doctype`).
+      private def self.raw_content(db : DB::Connection, domain : String, doc_type : String, id : String) : JSON::Any?
+        db.query_one?("SELECT content FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3",
+          domain, doc_type, id, as: JSON::Any)
+      end
+
+      # ── Template impact preview ─────────────────────────────────────────
+
+      # For every packaged template whose (rewritten) content differs from
+      # the live row: the per-role effect a save would produce — lines
+      # added and removed, tags, member counts, and whether a role widens.
+      # Rendered by the upgrade dialog before the admin confirms.
+      private def self.template_impact(db : DB::Connection, envelope : Archive::Envelope, map : Hash(String, String), drift : Array(Drift)) : Array(JSON::Any)
+        impact = [] of JSON::Any
+        drift_ids = drift.map { |d| {d.kind, d.id} }.to_set
+        envelope.role_templates.sort_by(&.name).each do |rt|
+          next if drift_ids.includes?({"role_template", "iam.RoleTemplate.#{rt.name}"})
+          bare = Domain::Portable::Import.strip_source(rt.entry.content)
+          bare = Domain::Portable::Rewrite.template_content(bare, map)
+
+          live = projection_content(db, "iam", "RoleTemplate", "iam.RoleTemplate.#{rt.name}")
+          next unless live
+          live_bare = Domain::Portable::Import.strip_source(live)
+          next if Domain::Portable::Import.content_identical?(live_bare, bare)
+
+          proposed_permissions = bare.as_h?.try(&.["permissions"]?.try(&.as_a?)) || [] of JSON::Any
+          proposed_tags = bare.as_h?.try(&.["visible_tags"]?)
+          impact << RBAC::RoleTemplateImpact.call(db, rt.name, proposed_permissions, proposed_tags)
+        end
+        impact
+      end
+
+      # Doctypes the live instance holds under the installed domains that
+      # the new release's bundles no longer carry — reported, never
+      # deleted (plan §4.4).
+      private def self.removed_doctypes(db : DB::Connection, envelope : Archive::Envelope, map : Hash(String, String)) : Array(String)
+        bundled = Set(String).new
+        envelope.domains.each do |entry|
+          target = map[entry.name]
+          entry.bundle.doctypes.each do |row|
+            name = row[:doctype].lchop("#{entry.bundle.source_domain}.")
+            bundled << "#{target}.#{name}"
+          end
+        end
+
+        removed = [] of String
+        map.values.uniq!.sort!.each do |target|
+          db.query_all(
+            "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND deleted_at IS NULL AND id LIKE $1 || '.%'",
+            target, as: String).each do |id|
+            removed << id unless bundled.includes?(id)
+          end
+        end
+        removed.sort
+      end
+
+      # ── Drift substitution ───────────────────────────────────────────────
+
+      # Rewrites a bundle so the merge leaves customized surfaces alone:
+      # a drifted doctype's bundled definition is replaced with the live
+      # content (the merge then sees an identical row and skips it), and
+      # any doctype holding a drifted view loses its bundled views (the
+      # reconciler leaves a doctype's live views untouched when the
+      # bundle carries none). The source bundle is never mutated.
+      private def self.substituted_bundle(
+        txn : DB::Connection,
+        source : Domain::Portable::Archive::Bundle,
+        target : String,
+        drift_ids : Set({String, String}),
+      ) : Domain::Portable::Archive::Bundle
+        prefix = "#{target}."
+
+        doctypes = source.doctypes.map do |row|
+          source_qualified = row[:doctype]
+          name = source_qualified.lchop("#{source.source_domain}.")
+          target_qualified = "#{prefix}#{name}"
+          if drift_ids.includes?({"doctype", target_qualified}) &&
+             (live = projection_content(txn, "core", "DocType", target_qualified))
+            {doctype: source_qualified, entry: Domain::Portable::Archive::Entry.new(live, row[:entry].meta)}
+          else
+            row
+          end
+        end
+
+        # Views: group the drifted view ids by their target doctype, then
+        # drop those doctypes' view sections from the bundle.
+        drifted_view_doctypes = Set(String).new
+        drift_ids.each do |(kind, id)|
+          next unless kind == "document_view" || kind == "collection_view"
+          doctype_id = view_doctype(kind, id, txn)
+          drifted_view_doctypes << doctype_id if doctype_id
+        end
+
+        document_views = source.document_views.dup
+        collection_views = source.collection_views.dup
+        unless drifted_view_doctypes.empty?
+          source.document_views.each_key do |source_qualified|
+            name = source_qualified.lchop("#{source.source_domain}.")
+            if drifted_view_doctypes.includes?("#{prefix}#{name}")
+              document_views.delete(source_qualified)
+            end
+          end
+          source.collection_views.each_key do |source_qualified|
+            name = source_qualified.lchop("#{source.source_domain}.")
+            if drifted_view_doctypes.includes?("#{prefix}#{name}")
+              collection_views.delete(source_qualified)
+            end
+          end
+        end
+
+        Domain::Portable::Archive::Bundle.new(
+          source.source_domain, source.exported_at, source.facet_version,
+          source.domain, doctypes, document_views, collection_views,
+          source.documents, source.role_templates,
+        )
+      end
+
+      # The target doctype a drifted view row belongs to: document views
+      # carry it in `content.parent_doctype`, collection views in
+      # `meta.parent_id`. Reads tombstones too — a deleted view's drift
+      # state must still map to its doctype, or the bundle would
+      # re-create the row the admin removed (tombstones keep content).
+      private def self.view_doctype(kind : String, id : String, txn : DB::Connection) : String?
+        case kind
+        when "document_view"
+          raw_content(txn, "core", "DocumentView", id).try do |content|
+            content.as_h?.try(&.["parent_doctype"]?.try(&.as_s?))
+          end
+        when "collection_view"
+          row = txn.query_one?("SELECT content, meta FROM projections WHERE domain = 'core' AND doc_type = 'CollectionView' AND id = $1",
+            id, as: {content: JSON::Any, meta: JSON::Any})
+          row.try { |r| r[:meta].as_h?.try(&.["parent_id"]?.try(&.as_s?)) }
+        else
+          nil
+        end
+      end
+
+      # ── Apps ────────────────────────────────────────────────────────────
+
+      # Re-deploys one packaged app: the author's grant set (rewritten)
+      # patches the live row, and the release's `dist/` lands as the next
+      # activated deployment — the same two-step the install runs.
+      private def self.upgrade_app(
+        txn : DB::Connection,
+        app : Archive::App,
+        map : Hash(String, String),
+        manifest : Manifest,
+        actor : RBAC::AuthContext,
+        actor_id : String,
+      ) : Facet::ServiceError?
+        author = app.content.as_h? || {} of String => JSON::Any
+        patch = {} of String => JSON::Any
+        if grants = author["grants"]?
+          patch["grants"] = Rewrite.app_grants(grants, map)
+        end
+        unless patch.empty?
+          updated = Document::Update.call(txn, "app", "App", app.slug, patch.to_json,
+            actor, actioner_id: actor_id, skip_authorization: true)
+          return updated if updated.is_a?(Facet::ServiceError)
+        end
+
+        Install.create_deployment(txn, app, manifest, actor, actor_id)
+      end
+    end
+  end
+end

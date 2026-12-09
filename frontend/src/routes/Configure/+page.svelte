@@ -29,6 +29,7 @@
 		| '/Configure/apps'
 		| '/Configure/access/roles'
 		| '/Configure/currencies'
+		| '/Configure/packages'
 		| '/Configure/audit'
 		| '/Configure/platform/settings'
 		| '/' {

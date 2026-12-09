@@ -60,6 +60,7 @@ require "../oauth"
 require "../mcp"
 require "../agent_tools"
 require "../domain/portable"
+require "../package"
 require "../import_export/routes"
 
 module Facet
@@ -207,6 +208,13 @@ module Facet
         # URLs belong to the domain concern, never to the document
         # concern's flat routes for the `core.Domain` doctype.
         Facet::Domain::Portable::Routes.register
+
+        # ── Marketplace packages (plan / install enqueue / status) ──────
+        # Registered BEFORE the REST catch-all: the `/Api/core/Package/*`
+        # URLs belong to the package concern, never to the document
+        # concern's flat routes for a (non-existent) `core.Package`
+        # doctype.
+        Facet::Package::Routes.register
 
         # ── Webhook (delivery log / replay) ────────────────────────────
         Facet::Webhook::Routes.register
