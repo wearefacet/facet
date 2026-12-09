@@ -183,7 +183,7 @@ The seed pass is create-missing only (the install's idempotent rule), and the re
 
 ## Uninstall service (`Package::Uninstall`)
 
-`Uninstall.plan(db, name)` answers what the teardown removes; `Uninstall.call(db, name, actor_id)` runs it in one outer transaction:
+`Uninstall.plan(db, name)` answers what the teardown removes; `Uninstall.call(db, name, actor_id)` runs it in one outer transaction. The transaction opener holds the DDL gate (`Index::Manager.with_ddl_gate_session`, acquired before the transaction opens) — the domain drops run inline `DROP INDEX` inside it, and a background `CREATE INDEX CONCURRENTLY` fiber mid-build on `projections` would otherwise deadlock every unit (see [`workflow.md`](workflow.md) → Index management quirks):
 
 1. **Domains** — `Domain::Drop` per target domain, the full-scope teardown (it refuses while a draft branched from the domain is open).
 2. **Role templates** — detached and deleted through the existing template-delete flow; referencing composed roles become custom and keep their rights.

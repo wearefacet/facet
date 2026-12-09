@@ -68,36 +68,43 @@ module Facet
         warnings = [] of String
 
         begin
-          Database.with_transaction(db, ignore_if_set: true) do |txn|
-            # 1-3. Domains, templates, apps. A phase error comes back as
-            #    the block's value — `with_transaction` rolls back on it.
-            if err = drop_domains(txn, installed, actor_id, counters, warnings)
-              next err
-            end
-            if err = detach_and_delete_templates(txn, installed, actor, actor_id, counters, warnings)
-              next err
-            end
-            if err = disable_apps(txn, installed, actor, actor_id, counters, warnings)
-              next err
-            end
+          # The uninstall drops domains (`Domain::Drop.call` → `Scratch.dispose!`
+          # → inline `DROP INDEX`) inside this transaction, so the whole
+          # transaction holds the DDL gate, acquired before it opens — see
+          # `Index::Manager.with_ddl_gate_session`. Callers pass a
+          # transaction-free connection (the job handler, the CLI).
+          Index::Manager.with_ddl_gate_session(db) do
+            Database.with_transaction(db, ignore_if_set: true) do |txn|
+              # 1-3. Domains, templates, apps. A phase error comes back as
+              #    the block's value — `with_transaction` rolls back on it.
+              if err = drop_domains(txn, installed, actor_id, counters, warnings)
+                next err
+              end
+              if err = detach_and_delete_templates(txn, installed, actor, actor_id, counters, warnings)
+                next err
+              end
+              if err = disable_apps(txn, installed, actor, actor_id, counters, warnings)
+                next err
+              end
 
-            # 4. The record — kept, marked `uninstalled`. The surfaces
-            #    list stays: the audit of what the package once held.
-            marked = Document::Update.call(txn, "core", "InstalledPackage",
-              "core.InstalledPackage.#{installed.name}",
-              {"status" => "uninstalled"}.to_json, actor,
-              actioner_id: actor_id, skip_authorization: true)
-            if marked.is_a?(Facet::ServiceError)
-              next marked
-            end
+              # 4. The record — kept, marked `uninstalled`. The surfaces
+              #    list stays: the audit of what the package once held.
+              marked = Document::Update.call(txn, "core", "InstalledPackage",
+                "core.InstalledPackage.#{installed.name}",
+                {"status" => "uninstalled"}.to_json, actor,
+                actioner_id: actor_id, skip_authorization: true)
+              if marked.is_a?(Facet::ServiceError)
+                next marked
+              end
 
-            Result.new(
-              domains_dropped: counters.domains_dropped,
-              roles_detached: counters.roles_detached,
-              role_templates_deleted: counters.templates_deleted,
-              apps_disabled: counters.apps_disabled,
-              warnings: warnings,
-            )
+              Result.new(
+                domains_dropped: counters.domains_dropped,
+                roles_detached: counters.roles_detached,
+                role_templates_deleted: counters.templates_deleted,
+                apps_disabled: counters.apps_disabled,
+                warnings: warnings,
+              )
+            end
           end
         rescue ex : Domain::Portable::Import::ImportError
           ex.to_service_error

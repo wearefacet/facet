@@ -25,7 +25,10 @@ module Facet
     #    Every DDL unit runs under the DDL gate (`with_ddl_gate`), which
     #    serialises managed index DDL across fibers and processes. Two
     #    concurrent CONCURRENTLY statements on one table deadlock against
-    #    each other, so they must not overlap.
+    #    each other, so they must not overlap. Inline DDL that runs inside
+    #    a caller's transaction (the domain-disposal paths) holds the same
+    #    gate across the whole transaction via `with_ddl_gate_session`,
+    #    acquired before the transaction opens.
     #
     # Failed index creations leave the row in `error` status with the error
     # message stored — the doctype mutation is never rolled back. PG deadlock
@@ -185,22 +188,7 @@ module Facet
       # unaffected: only the granted holder runs its DDL unit.
       def self.with_ddl_gate(db : DB::Connection, *, concurrent : Bool = true, & : -> T) : T forall T
         return yield unless concurrent
-
-        acquire_ddl_gate(db)
-        begin
-          yield
-        ensure
-          begin
-            db.exec("SELECT pg_advisory_unlock($1)", DDL_LOCK_KEY)
-          rescue e : DB::Error
-            # A dead connection releases its session locks by itself, and
-            # the pool discards it. Never mask the protected work's
-            # result with an unlock failure.
-            Log.warn(exception: e) do
-              "Index DDL gate unlock failed: #{e.class}: #{e.message}"
-            end
-          end
-        end
+        with_ddl_gate_session(db) { yield }
       end
 
       # Polls `pg_try_advisory_lock` until the gate is granted. The try
@@ -238,6 +226,62 @@ module Facet
           backoff = GATE_POLL_MIN * (2 ** Math.min(attempt - 1, 5))
           backoff = GATE_POLL_MAX if backoff > GATE_POLL_MAX
           sleep backoff
+        end
+      end
+
+      # Unlocks the DDL gate once. Best-effort: a dead connection releases
+      # its session locks by itself and the pool discards it, so the failure
+      # is logged, never raised — it must not mask the protected work's
+      # result (the same contract `with_ddl_gate` held before the split).
+      private def self.release_ddl_gate(db : DB::Connection) : Nil
+        begin
+          db.exec("SELECT pg_advisory_unlock($1)", DDL_LOCK_KEY)
+        rescue e : DB::Error
+          Log.warn(exception: e) do
+            "Index DDL gate unlock failed: #{e.class}: #{e.message}"
+          end
+        end
+      end
+
+      # Holds the DDL gate (the session-level advisory lock, see
+      # `with_ddl_gate`) for the duration of the block — the caller-scoped
+      # counterpart of the per-DDL-unit `with_ddl_gate`.
+      #
+      # ## Who needs this
+      #
+      # Code that runs managed DDL **inline inside its own transaction** —
+      # `Domain::Scratch.dispose_definitions!` drops indexes with plain
+      # `DROP INDEX` (AccessExclusive on the shared `projections` table)
+      # inside the caller's transaction — must hold the gate across that
+      # whole transaction. A background `CREATE INDEX CONCURRENTLY` fiber
+      # holds ShareUpdateExclusive on the same table while it builds, and
+      # its final phase waits for every transaction whose snapshot predates
+      # the build: once the caller's transaction is open, an inline DROP
+      # waiting for the CIC's lock while the CIC waits for the caller's
+      # transaction is a deadlock cycle (40P01) PostgreSQL resolves by
+      # killing the DROP. The dev domain watcher lived exactly this storm:
+      # every teardown unit deadlocked three times, the cycle rolled back,
+      # and the next save repeated it.
+      #
+      # ## The gate must come before the transaction
+      #
+      # Acquire the gate **before** opening the transaction. While the gate
+      # is held, no background DDL fiber can start (its units poll-wait
+      # app-side and never wait inside PostgreSQL), and in-flight fibers
+      # finish before the gate is granted — their units hold the gate until
+      # completion. An acquisition attempted mid-transaction would instead
+      # poll the gate while the CIC holder waits for this transaction's
+      # snapshot: an application-level cycle PostgreSQL cannot detect.
+      # Callers that already hold the gate on the same connection (a nested
+      # transaction opener under an outer wrapper) re-acquire it cheaply —
+      # session-level advisory locks stack, and each acquisition is matched
+      # by one unlock here.
+      def self.with_ddl_gate_session(db : DB::Connection, & : -> T) : T forall T
+        acquire_ddl_gate(db)
+        begin
+          yield
+        ensure
+          release_ddl_gate(db)
         end
       end
 
@@ -313,6 +357,16 @@ module Facet
       # inside a transaction: a failure rolls back to the savepoint and the
       # remaining units still run. Outside a transaction, the statement is
       # its own unit and the failure leaves the connection usable.
+      #
+      # The caller's transaction opener must hold the DDL gate across the
+      # whole transaction (`Index::Manager.with_ddl_gate_session`, acquired
+      # before the transaction opens): the plain `DROP INDEX` here takes
+      # AccessExclusive on the shared `projections` table, and a background
+      # `CREATE INDEX CONCURRENTLY` fiber mid-build holds
+      # ShareUpdateExclusive while waiting for transactions whose snapshot
+      # predates its build — the overlap is a 40P01 cycle PostgreSQL
+      # resolves by killing the DROP. The dev domain watcher, the publish
+      # and drop routes, and `Package::Uninstall.call` hold it.
       def self.dispose_domain_indexes(
         db : DB::Connection,
         domain : String,

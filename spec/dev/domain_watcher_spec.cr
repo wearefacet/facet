@@ -89,6 +89,21 @@ def watcher_create_doc(db, domain, doctype, doc_id, content)
   )
 end
 
+# Counts granted advisory locks that make up the DDL gate's single-bigint
+# key, database-wide. `pg_locks` stores the key split into `classid` (high
+# 32 bits) and `objid` (low 32 bits, `objsubid` 1) — the full key does not
+# fit `objid`'s oid type.
+def ddl_gate_lock_count(db, session : Bool = true)
+  key = Facet::Index::Manager::DDL_LOCK_KEY
+  db.query_one(
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted " \
+    "AND classid = $1::oid AND objid = $2::oid AND objsubid = 1 " \
+    "AND (NOT $3 OR pid = pg_backend_pid())",
+    (key >> 32) & 0xFFFFFFFF, key & 0xFFFFFFFF, session,
+    as: Int64,
+  )
+end
+
 # Exports the live domain `domain` as a bundle directory under `root` and
 # returns the bundle path.
 def watcher_write_bundle(db, domain, root) : String
@@ -251,6 +266,67 @@ module Facet
 
             watcher_live?(db, "core", "Domain", "aorders").should be_false
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("watch root '#{root}' is gone")) }.should be_true
+          end
+        end
+      end
+
+      # The sync cycle runs the teardown's inline `DROP INDEX` inside its
+      # transaction. Without the DDL gate held across that transaction, a
+      # background CREATE INDEX CONCURRENTLY fiber mid-build on `projections`
+      # turns every teardown unit into a 40P01 deadlock (the dev-loop storm:
+      # each unit retried three times, the cycle rolled back, the next save
+      # repeated it). Two observable invariants guard the fix: the cycle's
+      # connection holds the gate's session advisory lock while the cycle
+      # runs, and the gate is fully released once the cycle returns — a
+      # leaked session lock would stall every later DDL unit for that
+      # pooled connection's lifetime.
+      it "holds the DDL gate while a cycle runs and releases it after" do
+        with_watch_root do |root|
+          Facet::Database.with_db do |db|
+            watcher_reseed_core(db)
+            watcher_seed_domain(db, "aorders")
+            watcher_write_bundle(db, "aorders", root)
+            Facet::Domain::Scratch.dispose!(db, "aorders")
+
+            probe = db_open
+            probe_conn = probe.checkout
+            begin
+              watcher = watcher_build(root)
+
+              # The probe polls `pg_locks` from a standalone connection while
+              # the cycle runs on this fiber. The gate window spans the whole
+              # cycle (acquired before the sync transaction, released after
+              # the post-commit steps), and the probe samples every
+              # millisecond while this fiber blocks on the cycle's own
+              # database statements — the window cannot be missed.
+              held_seen = Channel(Bool).new(1)
+              spawn do
+                seen = false
+                500.times do
+                  if ddl_gate_lock_count(probe_conn, session: false) > 0
+                    seen = true
+                    break
+                  end
+                  sleep 1.millisecond
+                end
+                held_seen.send(seen)
+              end
+
+              # Two ticks: the first observes the fingerprint (the debounce),
+              # the second cycles the child and runs the gated sync
+              # transaction.
+              watcher.sync_now
+              watcher.sync_now
+
+              held_seen.receive.should be_true
+
+              # No grant of the gate key remains anywhere — the session
+              # wrap released on every connection, including the cycle's.
+              ddl_gate_lock_count(probe_conn, session: false).should eq(0)
+            ensure
+              probe_conn.close
+              probe.close
+            end
           end
         end
       end
