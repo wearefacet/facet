@@ -21,6 +21,7 @@ require "./rest_routes"
 require "./secrets_routes"
 require "./openapi"
 require "./json_error_handler"
+require "./precondition_handler"
 require "./domain_gate"
 require "./healthcheck"
 require "../telemetry"
@@ -89,6 +90,10 @@ module Facet
         # app lookup (see `App::Hosting` for the fixed dispatch order).
         Kemal.config.add_handler Facet::App::Hosting::Handler.new
         Kemal.config.add_handler JsonErrorHandler.new
+        # Refuse `If-Match` before any route runs — no route evaluates the
+        # precondition, and a silent ignore would fake optimistic concurrency
+        # on the write routes (see `PreconditionHandler`).
+        Kemal.config.add_handler PreconditionHandler.new
         Kemal.config.add_handler DomainGate.new
         Kemal.config.add_handler Facet::OAuth::Cors.new
         # Global CSRF gate. Pure request inspection (method, cookie presence,

@@ -710,6 +710,12 @@ If-None-Match: "system:system:9d9adb31646a4256:2026-07-19T17:47:39.000123Z"
 
 The server only emits strong validators. `Cache-Control: no-cache` is set on `304` responses so browsers and intermediaries revalidate every subsequent request (the validator is the cache, not a freshness lifetime).
 
+#### `If-Match` is refused
+
+The server does not implement `If-Match` — no route evaluates a request precondition, on writes or on reads. Write responses still carry the fresh `ETag`, which invites a client to echo it back as an optimistic-concurrency precondition; a silent ignore would leave that client convinced its writes are protected. `PreconditionHandler` (`src/http/precondition_handler.cr`, in the chain before `DomainGate`) therefore refuses every request that carries the header with `400 If-Match is not supported by this server`, before authentication and routing. The status is `400`, not `412`: `412` reports a precondition that was evaluated and failed, which would send an automated client into a refetch-and-retry loop that never converges.
+
+A client that needs optimistic concurrency reads first, then writes, and handles the concurrent-write answer — a lost race maps SQLSTATE `23505` to `409` (see *Concurrent write conflict (409)* above). First-party clients send no conditional write headers.
+
 #### Scope
 
 ETag covers the document read routes:

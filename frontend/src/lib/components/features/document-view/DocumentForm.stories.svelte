@@ -28,6 +28,10 @@
 	// Widget creates, so it must not share state with the other stories.
 	const structuredDriver = createMockDriver();
 
+	// Dedicated driver for the color-field gate story (F02-N1) — its play
+	// counts Widget creates, so it must not share state with the others.
+	const colorGateDriver = createMockDriver();
+
 	// Dedicated driver for the dirty-on-open story — its play writes a Widget
 	// that omits the boolean, so it must not share state with the others.
 	const dirtyOpenDriver = createMockDriver();
@@ -731,6 +735,53 @@ the wire. -->
 				def={structuredDef}
 				view={{ kind: 'form', template: null }}
 				driver={structuredDriver}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!-- F02-N1: color text that does not parse must not save. The values bag
+	still holds the last valid color, so a save would silently send stale
+	content — the field error stays visible and the banner names the field.
+	A valid text saves and stores the committed hex. -->
+<Story
+	name="ColorInvalidBlocksSave"
+	play={async ({ canvasElement }) => {
+		await sleep(50);
+		const canvas = within(canvasElement);
+		const input = canvas.getByPlaceholderText('#RRGGBB') as HTMLInputElement;
+		const before = await colorGateDriver.domain('crm').doctype('Widget').list({ items: 500 });
+
+		// Invalid text: the field error shows (the popover closes first so
+		// the alert renders at the trigger level) and Create saves nothing.
+		await userEvent.click(input);
+		await userEvent.type(input, 'zzz');
+		await userEvent.keyboard('{Escape}');
+		await waitFor(() => expect(canvas.getByRole('alert')).toHaveTextContent(/hex color/i));
+		await userEvent.click(canvas.getByRole('button', { name: 'Create' }));
+		await expect(canvas.getByText(m.doc_form_color_invalid({ fields: 'Tint' }))).toBeVisible();
+		const afterInvalid = await colorGateDriver.domain('crm').doctype('Widget').list({ items: 500 });
+		expect(afterInvalid.data.length).toBe(before.data.length);
+
+		// A valid text saves and stores the committed hex; the banner
+		// clears at the start of the save.
+		await userEvent.clear(input);
+		await userEvent.type(input, '#3366CC');
+		await userEvent.click(canvas.getByRole('button', { name: 'Create' }));
+		await waitFor(async () => {
+			const after = await colorGateDriver.domain('crm').doctype('Widget').list({ items: 500 });
+			expect(after.data.length).toBe(before.data.length + 1);
+			expect(after.data.at(-1)?.data.tint).toBe('#3366CC');
+		});
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;">
+			<DocumentForm
+				mode="create"
+				def={colorFieldDef}
+				view={{ kind: 'form', template: null }}
+				driver={colorGateDriver}
 			/>
 		</div>
 	{/snippet}

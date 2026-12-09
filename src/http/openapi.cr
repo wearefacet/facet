@@ -545,7 +545,7 @@ module Facet
               json.object do
                 json.field("title", "Envelope API")
                 json.field("version", "1.0.0")
-                json.field("description", "Declarative OpenAPI slice: document CRUD, audit history/rollback/restore, the IAM account routes, secret staging, document import/export, and the platform operator surfaces (managed indexes, artifact administration, system settings). Roles are iam.Roles documents served by the document CRUD routes. Response shapes are described in doc/backend/*.md; the path/method set here is validated against the live Kemal route table. Three surfaces stay out by decision: MCP (/Api/_mcp/...) is the agent data plane, not an API surface; OAuth (/OAuth/...) and the assistant (/Api/assistant/...) are outside the declarative slice.")
+                json.field("description", "Declarative OpenAPI slice: document CRUD, audit history/rollback/restore, the IAM account routes, secret staging, document import/export, and the platform operator surfaces (managed indexes, artifact administration, system settings). Roles are iam.Roles documents served by the document CRUD routes. Response shapes are described in doc/backend/*.md; the path/method set here is validated against the live Kemal route table. Requests carrying an `If-Match` header are refused with `400` — the precondition is not implemented. Three surfaces stay out by decision: MCP (/Api/_mcp/...) is the agent data plane, not an API surface; OAuth (/OAuth/...) and the assistant (/Api/assistant/...) are outside the declarative slice.")
               end
             end
             json.field("paths") do

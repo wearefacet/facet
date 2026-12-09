@@ -357,6 +357,18 @@
 		else structuredInvalid[key] = true;
 	}
 
+	// Parse validity of the form's color fields, reported by each ColorInput
+	// (F02-N1, the B-118 pattern). A key present here marks typed text the
+	// widget cannot parse — the bag still holds the last valid color, so a
+	// save would silently send stale content; handleSave gates on this map
+	// like the structured one.
+	let colorInvalid = $state<Record<string, boolean>>({});
+
+	function setColorValidity(key: string, ok: boolean): void {
+		if (ok) delete colorInvalid[key];
+		else colorInvalid[key] = true;
+	}
+
 	// ── Unsaved-changes gate (QB-2026-11-30-06, Option A) ─────────────────
 	//
 	// The form writes only on an explicit save. Until then every edit lives in
@@ -591,6 +603,15 @@
 		// block for a field the header button may have scrolled away.
 		if (Object.keys(structuredInvalid).length > 0) {
 			errorMsg = m.doc_form_structured_invalid();
+			return;
+		}
+		// Same gate for the color fields (F02-N1): the banner names the
+		// offending fields; each widget keeps its field error visible.
+		if (Object.keys(colorInvalid).length > 0) {
+			const names = Object.keys(colorInvalid).map(
+				(key) => def.fields.find((f) => f.key === key)?.title ?? humanize(key)
+			);
+			errorMsg = m.doc_form_color_invalid({ fields: names.join(', ') });
 			return;
 		}
 		saving = true;
@@ -1017,6 +1038,7 @@
 					{def}
 					{fieldErrors}
 					{registerFieldStage}
+					onfieldvalidity={setColorValidity}
 					{driver}
 				/>
 			{:else}
@@ -1114,6 +1136,7 @@
 								placeholder="#RRGGBB"
 								value={(values[field.key] as string) ?? ''}
 								onchange={(next) => (values[field.key] = next)}
+								onvaliditychange={(ok) => setColorValidity(field.key, ok)}
 							/>
 						{:else if field.type === 'reference' && field.collection}
 							<!-- Collection reference — stores a JSON array of qualified ids,

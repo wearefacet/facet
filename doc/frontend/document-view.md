@@ -98,6 +98,8 @@ No value leaks on either surface — the mask strips the value server-side; the 
 
 When the resolved `kind: form` view carries no template, `DocumentForm.svelte` renders the fallback form: one input per declared field that is editable. Four filters build the list — the form skips computed fields (`type: 'data'`), `read_only` fields, `replicate` fields, and tag-invisible fields (B-176: the RBAC `visible_tags` mask). The rule has no per-field opt-out; a `kind: form` view with a template is the way to control the list.
 
+The fallback renders the fields in **alphabetical key order**. `parseFieldEntries` (`lib/doctype/types.ts`) sorts the definition's `fields` map by key before any consumer reads it, and the fallback loop renders in that array order. The declaration order is not recoverable from the payload: the definition is stored as `jsonb`, which does not preserve object key order (see `doc/backend/doctype-system.md` → Seeding, the `fields` map note). A `kind: form` template is the only way to control field order — the template renders its inputs in node order.
+
 ## Editing reference arrays and structured values
 
 A container-shaped field needs a control that binds its declared shape. Two control families do that, and they exist on different surfaces:
@@ -113,6 +115,8 @@ A container-shaped field needs a control that binds its declared shape. Two cont
 **No template node edits a free-form structured value.** The auto `input` node never binds `object` / `dictionary` / `array` / `data`: `resolveAutoInput` returns a `not-editable` verdict and `DvtInput` renders a diagnostic naming the wrapper. An `object` wrapper narrows the scope to the object's declared `properties` and edits its sub-fields with scalar `input` nodes; an `array` wrapper does the same per element. A `dictionary` field, and an `object` field that declares no `properties`, therefore has no template editor — the fallback form's `StructuredInput` is the only structured-value editor, so a doctype that must edit one of those fields from a form template needs a fallback form (no `kind: form` template) instead.
 
 **Invalid structured input blocks the save.** While the text does not parse or does not match the schema, the last valid structure stays bound and a field-level error names the offending path. The widget reports each validity flip through `onvaliditychange`, and `handleSave` returns before the mutation until every structured text parses or is blank (B-118). The backend 422 stays the final guard.
+
+**Invalid color text blocks the save too (F02-N1).** `ColorInput` commits only text that parses to the hex grammar the backend serves; invalid text stays in the box with a field-level error, and the widget reports each validity flip through `onvaliditychange` — the fallback form and the template path (`input-color` nodes) both feed the same gate map as the structured fields, and the banner names the offending fields. A blurred empty box restores the last committed color: the color field has no clear path, so an emptied box is an abandoned edit, never a cleared field.
 
 **Two field types stay read-only in every form surface.** A computed (`data`) field is never editable — its value comes from Lua. A field whose declared type is not known (no type definition) binds no control, because no editor can produce a value the backend validates.
 

@@ -2335,6 +2335,7 @@
 	"doc_ref_no_matches_id": "No {type} id matches “{query}”.",
 	"doc_form_children_failed": "Some child rows could not be saved. Review and retry.",
 	"doc_form_structured_invalid": "Some fields hold invalid JSON. Fix them before you save.",
+	"doc_form_color_invalid": "Some fields hold an invalid color: {fields}. Fix them before you save.",
 	"doc_form_parent_label": "Parent {doctype}",
 	"doc_form_parent_helper": "This record is owned by a {doctype}; pick the one it belongs to.",
 	"doc_form_parent_required": "Select a parent {doctype}.",

@@ -196,6 +196,7 @@ Crystal-specific notes for tracepoints:
 - The list surfaces also serve `QUERY` (RFC 10008): a safe, cacheable GET whose parameters ride a JSON body. QUERY rejects query-string parameters with `422`; GET keeps the body + query-string merge. See [`doc/backend/http-layer.md`](http-layer.md) → QUERY method.
 - All CRUD routes are implemented and wired: create, read, update, delete, list, nested resources, and action execution. See [`doc/backend/http-layer.md`](http-layer.md) for the full route table.
 - The `GET /Api/:domain/:doctype/:doctype_id` response includes an `X-Document-Migrated` header set to `true` if lazy schema migration was applied during the read.
+- A request that carries an `If-Match` header is refused with `400` before any route runs — the precondition is not implemented, and silently ignoring it would fake optimistic concurrency. See [`doc/backend/http-layer.md`](http-layer.md) → HTTP caching (ETag) → `If-Match` is refused.
 - `PUT /Api/core/DocType/:doctype_id` accepts an optional `$force: true` at the root of the JSON body to bypass same-version guards (every non-additive data-shape change — see [doctype-system.md](doctype-system.md) → Version gate).
 
 ### JSON::Any quirks

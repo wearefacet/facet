@@ -175,6 +175,22 @@ describe "HTTP ETag — write responses" do
     after.headers["ETag"].should eq(etag)
   end
 
+  it "refuses a PATCH carrying If-Match — the precondition is not implemented" do
+    doc_id = create_doc_id_http("identity", "EtagOrder", %({"name": "OrderIfMatch"}))
+
+    # The handler refuses the header before any route runs (F02-N2): the
+    # stale precondition never silently passes, and the write never lands.
+    resp = patch_document_http("identity", "EtagOrder", doc_id,
+      %({"name": "OrderIfMatchPatched"}),
+      HTTP::Headers{"If-Match" => "\"00000000000000000000000000\""})
+    assert_http_status(resp, 400)
+    JSON.parse(resp.body)["error"].as_s.should eq("If-Match is not supported by this server")
+
+    after = get_document_http("identity", "EtagOrder", doc_id)
+    assert_http_status(after, 200)
+    JSON.parse(after.body)["data"]["name"].as_s.should eq("OrderIfMatch")
+  end
+
   it "carries an ETag on an action response, equal to meta.mid and the next GET's validator" do
     doc_id = create_doc_id_http("identity", "EtagOrder", %({"name": "Order4"}))
 

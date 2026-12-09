@@ -2335,6 +2335,7 @@
 	"doc_ref_no_matches_id": "Aucun identifiant de {type} ne correspond à « {query} ».",
 	"doc_form_children_failed": "Certaines lignes enfants n'ont pas pu être enregistrées. Vérifiez et réessayez.",
 	"doc_form_structured_invalid": "Certains champs contiennent du JSON invalide. Corrigez-les avant d'enregistrer.",
+	"doc_form_color_invalid": "Certains champs contiennent une couleur non valide\u00a0: {fields}. Corrigez-les avant d'enregistrer.",
 	"doc_form_parent_label": "Parent {doctype}",
 	"doc_form_parent_helper": "Cet enregistrement appartient à un {doctype} ; choisissez celui auquel il est rattaché.",
 	"doc_form_parent_required": "Sélectionnez un {doctype} parent.",
