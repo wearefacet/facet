@@ -52,6 +52,21 @@ artifact_base_url: "https://facet.localhost:3443"
 # `ARTIFACT_GRANT_SECRET_PREVIOUS` env var) enables two-key rotation.
 artifact_grant_secret: "dev-grant-secret-do-not-use-in-production"
 
+# Marketplace packages (doc/backend/packages.md). Dev trusts the repository
+# test keypair (private half in tmp/pkgkeys/, gitignored) so a locally built
+# and signed package installs through the admin UI. The built-in release key
+# is empty outside release builds; without a trusted key every upload is
+# refused.
+packages:
+  # Optional: point the catalog at a local static registry (see
+  # tmp/pkgsrc/README.md). While empty the catalog shows its disabled state.
+  registry_url: "http://127.0.0.1:8787"
+  trusted_keys:
+    - |
+      -----BEGIN PUBLIC KEY-----
+      MCowBQYDK2VwAyEAdcom5GnE22qoJ09X6vXsKuFU/Ovht/gr7E7XCAMqQq4=
+      -----END PUBLIC KEY-----
+
 # Tunable knobs for the artifact subsystem. The section is required —
 # `artifact.storage` fails loud at config load when absent or malformed.
 # Optional knobs keep safe defaults. Documented in `doc/backend/artifact.md`.
