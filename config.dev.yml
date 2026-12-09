@@ -58,9 +58,10 @@ artifact_grant_secret: "dev-grant-secret-do-not-use-in-production"
 # is empty outside release builds; without a trusted key every upload is
 # refused.
 packages:
-  # Optional: point the catalog at a local static registry (see
-  # tmp/pkgsrc/README.md). While empty the catalog shows its disabled state.
-  registry_url: "http://127.0.0.1:8787"
+  # The dev mock registry Caddy serves (scripts/dev → marketplace.localhost);
+  # its files come from tmp/registry (tmp/pkgsrc/scripts/build_registry.sh).
+  # Comment it out to see the catalog's disabled state.
+  registry_url: "http://marketplace.localhost:8787"
   trusted_keys:
     - |
       -----BEGIN PUBLIC KEY-----

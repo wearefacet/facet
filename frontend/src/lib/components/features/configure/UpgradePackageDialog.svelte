@@ -93,6 +93,13 @@
 			// running server-side and its notification reports the outcome.
 			if (phase.step !== 'planning') reset();
 		}
+		// Bits UI's internal close paths (the X / Escape / overlay click) go
+		// through here, and in bits-ui 2.22 the write back into a `$bindable`
+		// prop fires the host binding only when the prop value differs from
+		// its last pushed value — without this explicit write the closed
+		// state never reaches the host, and the host's next `open = true` is
+		// a no-op (the dialog never remounts).
+		open = v;
 	}
 
 	function handleFileChange(event: Event) {

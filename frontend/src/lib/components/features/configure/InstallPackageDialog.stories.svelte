@@ -78,6 +78,10 @@
 
 <script lang="ts">
 	import { expect, within, userEvent, waitFor } from 'storybook/test';
+
+	// Host-side open state for the reopen play — the two-way binding a real
+	// host (the packages page) holds. The play flips it directly.
+	let reopenOpen = $state(false);
 </script>
 
 <!--
@@ -85,8 +89,41 @@
 	query `within(document.body)`. The file input is driven with
 	`userEvent.upload` — a programmatic `value` set would not fire `change`.
 	Every play closes the dialog at the end so later stories start with a
-	clean portal.
+	clean portal. The reopen play drives a host-side `open` state (the same
+	pattern PublishDialog's stories use) — that is exactly the host binding
+	the reopen regression lives in.
 -->
+
+<Story
+	name="ReopensAfterClose"
+	play={async () => {
+		const body = within(document.body);
+
+		// Open through the host binding, close through the X (Dialog.Close —
+		// the bits-ui internal close path, unlike the Cancel buttons)…
+		reopenOpen = true;
+		await waitFor(() => expect(body.getByText('Install package')).toBeVisible());
+		await userEvent.click(body.getByTitle('Close'));
+		await waitFor(() => expect(body.queryByText('Install package')).toBeNull());
+
+		// …and reopen through the host: the second open must remount the
+		// dialog (the regression the user hit: after one close the button
+		// did nothing, with no error).
+		reopenOpen = true;
+		await waitFor(() => expect(body.getByText('Install package')).toBeVisible());
+		await expect(body.getByText('Check plan')).toBeDisabled();
+
+		await userEvent.click(body.getByTitle('Close'));
+		await waitFor(() => expect(body.queryByText('Install package')).toBeNull());
+		reopenOpen = false;
+	}}
+>
+	{#snippet template()}
+		<div style="position: relative; width: 100%; min-height: 560px;">
+			<InstallPackageDialog bind:open={reopenOpen} />
+		</div>
+	{/snippet}
+</Story>
 
 <Story
 	name="InstallDisabledUntilAPackageIsPicked"

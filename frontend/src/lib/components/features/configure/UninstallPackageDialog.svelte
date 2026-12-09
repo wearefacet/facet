@@ -73,6 +73,10 @@
 			// running server-side and its notification reports the outcome.
 			if (phase.step !== 'installing') reset();
 		}
+		// Same bits-ui 2.22 write-back as the install dialog: without it the
+		// X / Escape close never reaches the host binding and the next open
+		// is a no-op.
+		open = v;
 	}
 
 	/** The live domain names the uninstall drops — the record's domain map
