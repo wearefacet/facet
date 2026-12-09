@@ -4,7 +4,7 @@ description: Run the background job queue and the nine cron tasks, and tune retr
 type: how-to
 audience: [operator]
 features: [AUT-04, AUT-05, AUT-10]
-verified_at: db0f4d45
+verified_at: a49bd82
 sidebar:
   order: 2
 ---

@@ -4,7 +4,7 @@ description: "Exécutez la file de tâches de fond et les neuf tâches cron, et 
 type: how-to
 audience: [operator]
 features: [AUT-04, AUT-05, AUT-10]
-verified_at: db0f4d45
+verified_at: a49bd82
 sidebar:
   order: 2
 ---

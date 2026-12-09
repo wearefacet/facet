@@ -6,7 +6,7 @@ audience: [developer, operator]
 features: [AUT-03]
 sidebar:
   order: 7
-verified_at: db0f4d45
+verified_at: a49bd82
 ---
 
 Utilisez cette page pour lire un corps de webhook et vérifier sa signature
