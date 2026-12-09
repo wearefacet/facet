@@ -519,20 +519,34 @@ module Facet
 
       # Normalizes a single `datetime` field filter value to UTC RFC‑3339.
       # Handles both scalar string values (for `eq`/`ne`/`gt`/`gte`/`lt`/`lte`/
-      # `match`) and two‑element array values (for `between`). Non‑string and
-      # unparseable values are returned as‑is — `FilterSet` and the validator
-      # surface the resulting mismatch as a no‑match rather than a 500.
+      # `match`) and two‑element array values (for `between`). A string bound
+      # that resolves to nothing raises `FilterGrammarError` (reason
+      # `unparseable_filter_value`) — invalid input must answer 422, never
+      # read as "nothing matches". A bare calendar date (`2026-12-31`) is the
+      # one exception: it is not a datetime here and keeps the deliberate
+      # no-match degradation. Non-string values pass through unchanged (the
+      # clause builders degrade them to `FALSE`).
       private def self.normalize_datetime_filter_value(value : JSON::Any, key : String, op_suffix : String) : JSON::Any
         case raw = value.raw
         when String
           normalized = resolve_relative_datetime(raw, op_suffix)
-          normalized ? JSON::Any.new(normalized) : value
+          if normalized
+            JSON::Any.new(normalized)
+          else
+            raise_unless_date_only(key, raw)
+            value
+          end
         when Array(JSON::Any)
           new_arr = raw.map do |item|
             case sub = item.raw
             when String
               sub_normalized = Util::TimeHelper.resolve_bound(sub)
-              sub_normalized ? JSON::Any.new(sub_normalized) : item
+              if sub_normalized
+                JSON::Any.new(sub_normalized)
+              else
+                raise_unless_date_only(key, sub)
+                item
+              end
             else
               item
             end
@@ -543,10 +557,28 @@ module Facet
         end
       end
 
+      # Raises the 422 for a datetime bound that resolves to nothing, unless
+      # the value is a bare calendar date — that shape keeps the deliberate
+      # no-match degradation (a date-only bound on a datetime surface matches
+      # nothing by design; `Util::TimeHelper.resolve_bound_with_date` is the
+      # audit-only midnight reader). The message names the key, the accepted
+      # shapes, and the offending value, mirroring the audit surface's
+      # `emitted_at` refusal. Returns normally when the bound is a calendar
+      # date, so the caller keeps the value unchanged.
+      private def self.raise_unless_date_only(key : String, raw : String) : Nil
+        return if Util::TimeHelper.date_only?(raw)
+
+        raise Util::FilterClauses::FilterGrammarError.new(key, "unparseable_filter_value",
+          "Filter '#{key}' expects an ISO-8601 datetime with an explicit offset (e.g. 2026-01-31T00:00:00Z) or a relative date (e.g. -7d), got '#{raw}'"
+        )
+      end
+
       # Resolves one scalar `datetime` bound. A relative value is shifted to
       # the calendar edge its operator implies (`lte` → end of day, `gt` →
       # start of day); an absolute ISO value resolves as itself. Returns
-      # `nil` when the value is neither a relative date nor an ISO datetime.
+      # `nil` when the value is neither a relative date nor an ISO datetime —
+      # the caller refuses the value with a 422 unless it is a bare calendar
+      # date, which keeps the no-match degradation.
       private def self.resolve_relative_datetime(raw : String, op_suffix : String) : String?
         resolved = Util::TimeHelper.resolve_bound(raw)
         return nil if resolved.nil?
@@ -929,9 +961,13 @@ module Facet
 
       # Builds a single-value comparison clause against a timestamp system
       # column. The bound value is cast to `::timestamp`; the columns are
-      # tz-naive UTC. Degrades to `FALSE` when the operator is unsupported
-      # or the value is not a parseable timestamp string, so a bad filter
-      # never 500s the request (same contract as `FilterSet`).
+      # tz-naive UTC. Degrades to `FALSE` when the operator is unsupported,
+      # the value is not a string, or the string is a bare calendar date —
+      # the deliberate no-match for a date-only bound. An ISO-shaped but
+      # unparseable value never reaches here: the datetime normalizer
+      # upstream refuses it with a 422 (`unparseable_filter_value`). The
+      # `FALSE` fallback keeps the builder safe for direct callers, so a bad
+      # filter never 500s the request.
       private def self.build_timestamp_comparison_clause(
         field : String,
         op : String,
@@ -1004,7 +1040,11 @@ module Facet
       end
 
       # Builds a `BETWEEN` clause for a tz-naive UTC timestamp column. Both
-      # array elements are normalized to UTC RFC-3339 before binding.
+      # array elements are normalized to UTC RFC-3339 before binding. The
+      # `FALSE` degradation serves the same shapes as the single-value
+      # builder (non-string elements, bare calendar dates, wrong arity); an
+      # unparseable ISO-shaped element was already refused upstream by the
+      # datetime normalizer with a 422 (`unparseable_filter_value`).
       private def self.build_timestamp_between_clause(
         field : String,
         value : JSON::Any,
