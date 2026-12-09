@@ -68,6 +68,7 @@
 	import { cellCopyText, parseTSV, serializeTSV } from './clipboard.js';
 	import { createWriteQueue } from './writeQueue.js';
 	import { valueEquals, coercePaste } from './coerce.js';
+	import { encodeLosslessIntFields } from '$lib/datasource/losslessJson.js';
 	import { WRITABLE_FIELD_TYPES } from './fieldTypes.js';
 	import {
 		missingRequired,
@@ -797,12 +798,28 @@
 	let lockedRows = $state<Set<string>>(new Set());
 
 	/** One PATCH per row, at most 4 rows in flight, undo entries recorded
-	 *  from the `before` diffs the callers pass. */
-	const writeQueue = createWriteQueue((rowId, diff) => datasource.doc(rowId).update(diff));
+	 *  from the `before` diffs the callers pass. Integer-family values the
+	 *  lossless parse holds as exact strings (an int64 past 2^53) ride the
+	 *  PATCH as raw JSON numbers — the backend refuses them quoted. */
+	const writeQueue = createWriteQueue((rowId, diff) =>
+		datasource.doc(rowId).update(encodeLosslessIntFields(diff, exactIntKeys()))
+	);
 
 	/** The user-gesture counter — one gesture (a cell commit, a flip, a
 	 *  whole pasted block) shares one action id, the undo unit's identity. */
 	let actionSeq = 0;
+
+	/** The field keys whose stored value is an exact integer count — an
+	 *  `integer` field, or `duration`'s seconds. Their model form for a
+	 *  big value is the lossless parse's decimal string, and only the wire
+	 *  form must go back to a number. */
+	function exactIntKeys(): Set<string> {
+		const keys = new Set<string>();
+		for (const field of doctype?.fields ?? []) {
+			if (field.type === 'integer' || field.type === 'duration') keys.add(field.key);
+		}
+		return keys;
+	}
 
 	// ── The create affordance (`allow_create`) ──────────────────────
 
@@ -1212,14 +1229,16 @@
 	 * `action` marks a user gesture: the resolved write records an undo
 	 * entry under it. Undo and redo writes omit it — they never record.
 	 * An edit never reorders: the buffer merges the result by id (R4).
+	 * Resolves `true` when the write landed or was a no-op, `false` when
+	 * the PATCH failed — the undo and redo presses count the failures.
 	 */
 	async function commitDiff(
 		rowId: string,
 		changes: Record<string, unknown>,
 		action?: number
-	): Promise<void> {
+	): Promise<boolean> {
 		const item = rows[rowIndex.get(rowId) ?? -1] as Record<string, unknown> | undefined;
-		if (!item) return;
+		if (!item) return false;
 		const effective: Record<string, unknown> = {};
 		const before: Record<string, unknown> = {};
 		for (const [key, value] of Object.entries(changes)) {
@@ -1228,7 +1247,7 @@
 			effective[key] = value;
 			before[key] = current;
 		}
-		if (Object.keys(effective).length === 0) return;
+		if (Object.keys(effective).length === 0) return true;
 		for (const key of Object.keys(effective)) {
 			applyCell(rowId, key, effective[key]);
 			setPending(rowId, key, { status: 'saving', value: effective[key] });
@@ -1253,6 +1272,7 @@
 					}
 				}
 			}
+			return true;
 		} catch (err) {
 			if (err instanceof DataSourceError && err.status === 403) {
 				for (const key of Object.keys(effective)) {
@@ -1288,6 +1308,7 @@
 					});
 				}
 			}
+			return false;
 		}
 	}
 
@@ -1315,14 +1336,19 @@
 	}
 
 	/** ⌘Z — invert the newest action, one gesture per press: a cell commit,
-	 *  a flip, or a whole pasted block. Cells the row no longer carries
-	 *  (changed since) skip; the rest reverts through the queue, unrecorded.
-	 *  The popped group moves to the redo stack — ⌘⇧Z re-applies it. */
+	 *  a flip, or a whole pasted block. The press first waits for the writes
+	 *  already queued, so a paste whose rows are still in flight pops as one
+	 *  unit. Cells the row no longer carries (changed since) skip; the rest
+	 *  reverts through the queue, unrecorded. The popped group moves to the
+	 *  redo stack — ⌘⇧Z re-applies it. A revert the backend refuses is loud:
+	 *  one toast counts the failed rows; the cells keep their error frames. */
 	async function undo(): Promise<void> {
+		await writeQueue.settle();
 		const group = writeQueue.popUndoAction();
 		if (!group) return;
 		writeQueue.pushRedo(group);
 		let skipped = false;
+		const reverts: Promise<boolean>[] = [];
 		for (const entry of group) {
 			const row = rows[rowIndex.get(entry.rowId) ?? -1] as Record<string, unknown> | undefined;
 			if (!row) {
@@ -1334,21 +1360,35 @@
 				if (!valueEquals(row[key], after)) skipped = true;
 				else revert[key] = entry.before[key];
 			}
-			if (Object.keys(revert).length > 0) void commitDiff(entry.rowId, revert);
+			if (Object.keys(revert).length > 0) reverts.push(commitDiff(entry.rowId, revert));
+		}
+		const failed = (await Promise.all(reverts)).filter((ok) => !ok).length;
+		if (failed > 0) {
+			toast({
+				message:
+					failed === 1
+						? m.grid_undo_failed({ count: failed })
+						: m.grid_undo_failed_plural({ count: failed }),
+				variant: 'error'
+			});
 		}
 		if (skipped) {
 			toast({ message: m.grid_undo_skipped(), variant: 'error' });
 		}
 	}
 
-	/** ⌘⇧Z — re-apply the newest undone action. Cells the row no longer
-	 *  carries (changed since the undo) skip. The group returns to the undo
-	 *  stack, so ⌘Z inverts it again. */
+	/** ⌘⇧Z — re-apply the newest undone action. The press waits for the
+	 *  writes already queued, so a redo never races the undo it inverts.
+	 *  Cells the row no longer carries (changed since the undo) skip. The
+	 *  group returns to the undo stack, so ⌘Z inverts it again. A failed
+	 *  re-apply is loud, the undo press's contract. */
 	async function redo(): Promise<void> {
+		await writeQueue.settle();
 		const group = writeQueue.popRedo();
 		if (!group) return;
 		writeQueue.restoreUndo(group);
 		let skipped = false;
+		const applies: Promise<boolean>[] = [];
 		for (const entry of group) {
 			const row = rows[rowIndex.get(entry.rowId) ?? -1] as Record<string, unknown> | undefined;
 			if (!row) {
@@ -1360,7 +1400,17 @@
 				if (!valueEquals(row[key], before)) skipped = true;
 				else apply[key] = entry.after[key];
 			}
-			if (Object.keys(apply).length > 0) void commitDiff(entry.rowId, apply);
+			if (Object.keys(apply).length > 0) applies.push(commitDiff(entry.rowId, apply));
+		}
+		const failed = (await Promise.all(applies)).filter((ok) => !ok).length;
+		if (failed > 0) {
+			toast({
+				message:
+					failed === 1
+						? m.grid_redo_failed({ count: failed })
+						: m.grid_redo_failed_plural({ count: failed }),
+				variant: 'error'
+			});
 		}
 		if (skipped) {
 			toast({ message: m.grid_redo_skipped(), variant: 'error' });
@@ -1586,7 +1636,8 @@
 	 * The block never leaves the loaded rows: rows and columns past it are
 	 * skipped, as are read-only cells (counted, one toast). A cell whose text
 	 * does not coerce keeps its value and takes the error frame (counted).
-	 * Each touched row sends one PATCH; ⌘Z then reverts a row per press.
+	 * Each touched row sends one PATCH; the block is one undo unit — ⌘Z
+	 * reverts it in one press.
 	 */
 	function pasteBlock(text: string): void {
 		const block = parseTSV(text);

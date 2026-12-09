@@ -15,7 +15,7 @@ import {
 } from './types.js';
 import type { DataSource, DocumentRef } from './interface.js';
 import { serializeFilterValue } from './filterParams.js';
-import { parseLosslessJson } from './losslessJson.js';
+import { parseLosslessJson, stringifyLosslessJson } from './losslessJson.js';
 import { apiFetch } from '../session.svelte';
 import { documentShowCache } from './clientCache.js';
 
@@ -139,7 +139,7 @@ class ConcreteDocumentRef<T = Record<string, unknown>> implements DocumentRef<T>
 		documentShowCache.invalidate(this.showUrl);
 		return request<DocumentResponse<T>>(
 			this.showUrl,
-			{ method: 'PATCH', body: JSON.stringify(diff) },
+			{ method: 'PATCH', body: stringifyLosslessJson(diff) },
 			this.fetchFn
 		);
 	}
@@ -155,7 +155,7 @@ class ConcreteDocumentRef<T = Record<string, unknown>> implements DocumentRef<T>
 		documentShowCache.invalidate(this.showUrl);
 		return request<DocumentResponse<T>>(
 			`${this.showUrl}/${actionName}`,
-			{ method: 'POST', body: JSON.stringify(args ?? {}) },
+			{ method: 'POST', body: stringifyLosslessJson(args ?? {}) },
 			this.fetchFn
 		);
 	}
@@ -191,7 +191,7 @@ class ConcreteDocumentRef<T = Record<string, unknown>> implements DocumentRef<T>
 		documentShowCache.invalidate(this.showUrl);
 		return request<RollbackResponse>(
 			`${this.showUrl}/rollback`,
-			{ method: 'POST', body: JSON.stringify({ mutation_id: mutationId }) },
+			{ method: 'POST', body: stringifyLosslessJson({ mutation_id: mutationId }) },
 			this.fetchFn
 		);
 	}
@@ -202,7 +202,7 @@ class ConcreteDocumentRef<T = Record<string, unknown>> implements DocumentRef<T>
 		documentShowCache.invalidate(this.showUrl);
 		return request<RollbackResponse>(
 			`${this.showUrl}/restore`,
-			{ method: 'POST', body: JSON.stringify({}) },
+			{ method: 'POST', body: stringifyLosslessJson({}) },
 			this.fetchFn
 		);
 	}
@@ -254,7 +254,7 @@ class ChildScopedDataSource<T = Record<string, unknown>> implements DataSource<T
 	create(content: T): Promise<DocumentResponse<T>> {
 		return request<DocumentResponse<T>>(
 			this.basePath,
-			{ method: 'POST', body: JSON.stringify(content) },
+			{ method: 'POST', body: stringifyLosslessJson(content) },
 			this.fetchFn
 		);
 	}
@@ -331,7 +331,7 @@ export class DocumentDataSource<T = Record<string, unknown>> implements DataSour
 	create(content: T): Promise<DocumentResponse<T>> {
 		return request<DocumentResponse<T>>(
 			this.basePath,
-			{ method: 'POST', body: JSON.stringify(content) },
+			{ method: 'POST', body: stringifyLosslessJson(content) },
 			this.fetchFn
 		);
 	}

@@ -20,7 +20,10 @@
  * record themselves. An undone group moves to the redo stack
  * (`pushRedo`); a redo pops it and `restoreUndo` puts it back on the undo
  * stack. A new action push clears the redo stack — the standard editor
- * rule.
+ * rule. Because the entries record at PATCH resolution, an undo press
+ * awaits {@link settle} first: every write queued before the press settles
+ * (success or failure), so the pop never splits an action whose rows are
+ * still in flight.
  *
  * No DOM, no Svelte state — the Vitest `server` project covers the
  * scheduling and the history directly.
@@ -66,6 +69,8 @@ interface RowJob {
 	resolvers: ((value: WriteResponse) => void)[];
 	rejecters: ((reason: unknown) => void)[];
 	running: boolean;
+	/** Settles the job's done-promise — success or failure. */
+	settled: () => void;
 }
 
 export function createWriteQueue(update: RowUpdate, concurrency = 4) {
@@ -75,6 +80,9 @@ export function createWriteQueue(update: RowUpdate, concurrency = 4) {
 	const undoStack: UndoEntry[] = [];
 	/** LIFO stack of undone groups, newest last. */
 	const redoStack: UndoEntry[][] = [];
+	/** Every job pushed and not yet settled — the undo press waits on them
+	 *  so a pop never splits an action whose rows are still in flight. */
+	const pending = new Set<Promise<void>>();
 	let running = 0;
 
 	function pump(): void {
@@ -103,6 +111,7 @@ export function createWriteQueue(update: RowUpdate, concurrency = 4) {
 				.finally(() => {
 					running--;
 					dropJob(job);
+					job.settled();
 					pump();
 				});
 		}
@@ -122,6 +131,26 @@ export function createWriteQueue(update: RowUpdate, concurrency = 4) {
 		const idx = queue.indexOf(job);
 		if (idx >= 0) queue.splice(idx, 1);
 		if (queue.length === 0) jobs.delete(job.rowId);
+	}
+
+	/** Track a job from push time — a queued-behind-the-cap job must hold
+	 *  `settle()` just like a running one. The done-promise leaves `pending`
+	 *  once it settles. */
+	function trackJob(job: RowJob): void {
+		let settled = false;
+		let release!: () => void;
+		const done = new Promise<void>((resolve) => {
+			release = () => {
+				if (settled) return;
+				settled = true;
+				resolve();
+			};
+		});
+		job.settled = release;
+		const tracked = done.finally(() => {
+			pending.delete(tracked);
+		});
+		pending.add(tracked);
 	}
 
 	/**
@@ -156,8 +185,10 @@ export function createWriteQueue(update: RowUpdate, concurrency = 4) {
 			perOp: [{ diff, before: options?.before, action: options?.action }],
 			resolvers: [],
 			rejecters: [],
-			running: false
+			running: false,
+			settled: () => {}
 		};
+		trackJob(job);
 		queue.push(job);
 		const promise = new Promise<WriteResponse>((resolve, reject) => {
 			job.resolvers.push(resolve);
@@ -215,14 +246,29 @@ export function createWriteQueue(update: RowUpdate, concurrency = 4) {
 		for (const entry of group) undoStack.push(entry);
 	}
 
+	/**
+	 * Resolves when every write pushed before the call has settled — each
+	 * PATCH succeeded or failed. The undo and redo presses await it, so a
+	 * pop always sees a fully recorded history: a multi-row paste whose
+	 * PATCHes are still in flight undoes as one unit, not row by row.
+	 */
+	function settle(): Promise<void> {
+		const waiting = [...pending];
+		if (waiting.length === 0) return Promise.resolve();
+		return Promise.all(waiting).then(() => undefined);
+	}
+
 	/** Drop every waiting job and clear the history — a teardown helper. */
 	function clear(): void {
+		for (const queue of jobs.values()) {
+			for (const job of queue) job.settled();
+		}
 		jobs.clear();
 		undoStack.length = 0;
 		redoStack.length = 0;
 	}
 
-	return { push, canUndo, popUndoAction, pushRedo, popRedo, canRedo, restoreUndo, clear };
+	return { push, canUndo, popUndoAction, pushRedo, popRedo, canRedo, restoreUndo, settle, clear };
 }
 
 export type WriteQueue = ReturnType<typeof createWriteQueue>;

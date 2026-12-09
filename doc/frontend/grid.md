@@ -214,7 +214,11 @@ toolbar pattern (search, filter chips). On top of that it adds:
   mode. Writes go through `writeQueue.ts` — one PATCH per row, concurrency cap 4, with a
   stacked session history (⌘Z undo, ⌘⇧Z / ⌘Y redo). One user gesture is one undo unit:
   a cell commit, a boolean flip, or a whole pasted block — and an undo write never
-  records itself, so ⌘Z walks the stack instead of toggling the last state. The gutter
+  records itself, so ⌘Z walks the stack instead of toggling the last state. Integer-family
+  values the lossless parse holds as exact strings (an int64 past 2^53) ride every PATCH as
+  raw JSON numbers (`encodeLosslessIntFields` keyed to the doctype's `integer`/`duration`
+  fields — see [`workflow.md`](workflow.md) → Lossless integer round-trip), so an undo or
+  redo of such a cell is accepted, never a quoted-string 422. The gutter
   cell is the row's commit status: the line number yields to a spinner while the row has
   a write in flight (a pasted block spins every touched row), and it takes the danger
   tint with the first failure's tooltip when a write fails — the number stays, so the
@@ -291,8 +295,12 @@ operators, and `grid.sort` entries that exist and are sortable. The frontend
   and fill is the fill handle in a later phase.
 - Undo and redo skip keys a row no longer carries (another actor or a later action
   changed them) with one error toast per press — `grid_undo_skipped` / `grid_redo_skipped`.
-- Undo of an action whose PATCH is still in flight is safe: the queue serializes per row,
-  and the straggler op's entry lands after the press — the next ⌘Z picks it up.
+- An undo or redo press first waits (`writeQueue.settle()`) for every write queued before
+  it, so the entries of a paste still in flight are all recorded when the pop runs — one
+  press pops the complete action, never a resolved-only subset. A revert or re-apply the
+  backend refuses is loud: one error toast counts the failed rows (`grid_undo_failed` /
+  `grid_redo_failed`) while the per-cell error frames keep the reason, and the group sits
+  on the redo stack, so ⌘⇧Z re-attempts it.
 - Fill down is a later phase. The always-present ghost create row and its draft ship
   (`allow_create` + the viewer's `create` grant); paste-overflow into the draft row — the
   design's paste preview — is the next phase of it.
