@@ -78,7 +78,7 @@ A custom role that came from templates shows a provenance strip: the source temp
 - an **All doctypes** baseline row for the `*.*` entry;
 - a **Visible fields** chip row per doctype card for concrete entries (an empty array removes the entry).
 
-When the role-template list cannot load, the page stays usable. The editor runs with an empty template set, and a warn banner names the cause: a missing `read iam.RoleTemplate` grant, or a transient load error. In this state `RbacEditor` gets `templatesUnavailable` and hides the rights counts, the add-template picker, the build-from strip, and the Rebuild action. A missing grant also hides the Templates link in the page header. A composed role cannot show its merged rights — its grants render without origin dots.
+When the role-template list cannot load, the page stays usable. The editor runs with an empty template set, and a warn banner names the cause: a missing `read iam.RoleTemplate` grant, or a transient load error. In this state `RbacEditor` gets `templatesUnavailable` and hides the rights counts, the add-template picker, the build-from strip, and the Rebuild action. A missing grant also hides the Templates link in the page header and the Role templates row in the ACCESS sidebar group. A composed role cannot show its merged rights — its grants render without origin dots.
 
 ## Grants matrix
 
@@ -90,7 +90,7 @@ The grants prop is named `grants`, not `state` — a prop named `state` shadows 
 
 `TemplateEditor` is the same matrix in template mode: no level, connectivity, budget, or members. The host owns `label` and the required `description` (the concern and its justification); the matrix edits `permissions` and `visible_tags`. `onsave` returns `false` when the host defers the write (the impact flow) — the editor stays dirty and does not resync.
 
-The templates page lists the templates in a nav column (label, source, rights count, used-by roles and members) and hosts the editor plus three flows:
+The templates page lists the templates in a nav column (label, source, rights count, used-by roles and members) and hosts the editor plus three flows. The page is reachable two ways: the Role templates row in the ACCESS sidebar group (the row and its command-palette twin render only when the active role holds `read iam.RoleTemplate`), and the Templates button in the roles page header.
 
 - **Impact** — a save on a template that composed roles follow calls `fetchTemplateImpact` with the proposed content and opens `TemplateImpactDialog`: per role, the lines added and removed, the tags added and removed, the member count, and a widens marker. Confirm issues the template write; the server re-merges every referencing role in the same transaction.
 - **Delete** — deleting a referenced template opens `TemplateDeleteDialog` with two resolutions: **detach** every referencing role (each keeps its current rights, `template_refs: []`), or **remove** the template from them (each re-merges without it). The host writes each role, then deletes the template.

@@ -14,9 +14,17 @@ end
 -- Recreate the template under the new name instead.
 function export.update(ctx)
   if ctx.patch and ctx.patch.name ~= nil then
-    ctx.error("'name' is immutable after creation — the template id is iam.RoleTemplate." ..
-      tostring(ctx.root and ctx.root.name or "<unknown>") ..
-      "; recreate the template under the new name")
+    -- `ctx.root` is the merged content, so `ctx.root.name` is the submitted
+    -- (new) name and names a template that does not exist. `ctx.doc_id` is
+    -- the stored id the PATCH targeted; the fallback keeps the message
+    -- honest when the id is somehow absent.
+    if ctx.doc_id then
+      ctx.error("'name' is immutable after creation — the template id is " ..
+        tostring(ctx.doc_id) ..
+        "; recreate the template under the new name")
+    else
+      ctx.error("'name' is immutable after creation; recreate the template under the new name")
+    end
   end
 end
 

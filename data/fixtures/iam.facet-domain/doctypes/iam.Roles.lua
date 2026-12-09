@@ -48,9 +48,17 @@ end
 -- slug. Recreate the role under the new name instead.
 function export.update(ctx)
   if ctx.patch and ctx.patch.name ~= nil then
-    ctx.error("'name' is immutable after creation — the role id is iam.Roles." ..
-      tostring(ctx.root and ctx.root.name or "<unknown>") ..
-      "; recreate the role under the new name")
+    -- `ctx.root` is the merged content, so `ctx.root.name` is the submitted
+    -- (new) name and names a role that does not exist. `ctx.doc_id` is the
+    -- stored id the PATCH targeted; the fallback keeps the message honest
+    -- when the id is somehow absent.
+    if ctx.doc_id then
+      ctx.error("'name' is immutable after creation — the role id is " ..
+        tostring(ctx.doc_id) ..
+        "; recreate the role under the new name")
+    else
+      ctx.error("'name' is immutable after creation; recreate the role under the new name")
+    end
   end
   validate_connectivity(ctx, ctx.patch and ctx.patch.connectivity or nil)
 end
