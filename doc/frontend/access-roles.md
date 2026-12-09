@@ -78,6 +78,8 @@ A custom role that came from templates shows a provenance strip: the source temp
 - an **All doctypes** baseline row for the `*.*` entry;
 - a **Visible fields** chip row per doctype card for concrete entries (an empty array removes the entry).
 
+When the role-template list cannot load, the page stays usable. The editor runs with an empty template set, and a warn banner names the cause: a missing `read iam.RoleTemplate` grant, or a transient load error. In this state `RbacEditor` gets `templatesUnavailable` and hides the rights counts, the add-template picker, the build-from strip, and the Rebuild action. A missing grant also hides the Templates link in the page header. A composed role cannot show its merged rights — its grants render without origin dots.
+
 ## Grants matrix
 
 `RbacMatrix` is the shared per-doctype surface used by both editors. It owns the search box, the Expand/Collapse and **Show granted only** toolbar, the domain accordion, and the tag rows. The host owns the state: `grants` (the per-doctype scope selections), `visibleTags` (the map), and the write callbacks (`onSet`, `onSetBaselineTags`, `onSetDoctypeTags`). Passing `origins` / `tagOrigins` (from `mergeTemplates`) switches the matrix into composed mode: origin dots render and `onInterceptEdit` fires instead of a mutation. `resetKey` re-derives the accordion defaults when the host switches role or template.

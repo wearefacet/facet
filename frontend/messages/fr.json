@@ -1016,6 +1016,8 @@
 	"configure_roles_subtitle": "Rôles globaux de l'application. Sélectionnez un rôle pour modifier ses permissions par doctype.",
 	"configure_roles_loading": "Chargement des rôles et du registre des doctypes…",
 	"configure_roles_no_registry": "Aucun registre de doctypes disponible.",
+	"configure_roles_templates_denied": "Modèles de rôles indisponibles\u00a0: le rôle actif n'a pas la permission de lecture sur iam.RoleTemplate. Les rôles composés ne peuvent pas afficher leurs droits fusionnés ni leur bande d'origine tant que la permission n'est pas accordée.",
+	"configure_roles_templates_unavailable": "Impossible de charger les modèles de rôles. Les rôles composés ne peuvent pas afficher leurs droits fusionnés ni leur bande d'origine tant que le chargement n'a pas réussi.",
 	"configure_roles_save_missing": "Rôle « {name} » introuvable — enregistrement impossible.",
 	"configure_roles_delete_missing": "Rôle « {name} » introuvable — suppression impossible.",
 	"configure_role_page_title": "Rôle {name} · Configuration · Facet",

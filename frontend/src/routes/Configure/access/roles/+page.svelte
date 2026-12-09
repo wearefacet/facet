@@ -20,6 +20,7 @@
 	import { humanizeRoleName } from '$lib/authorization/roleMembership.js';
 	import type { AccountContent, RoleTemplateContent } from '$lib/iam/content.js';
 	import { onPermissionRefresh } from '$lib/authorization/permissionRefresh.svelte.js';
+	import { can } from '$lib/permissions.svelte.js';
 	import { SvelteMap } from 'svelte/reactivity';
 	import * as m from '$lib/paraglide/messages';
 
@@ -60,6 +61,18 @@
 	let loadError = $state<string | undefined>(undefined);
 	let loaded = $state(false);
 
+	// True when the `iam.RoleTemplate` list could not be loaded — a missing
+	// `read iam.RoleTemplate` grant (403) or a transient failure. The page
+	// stays usable: the editor renders with an empty template set and the
+	// banner below names the gap (F04-N1 — the template list must not lock
+	// the whole page out).
+	let templatesDegraded = $state(false);
+
+	// The UI hint for the template read grant. `can()` names the missing
+	// grant in the degraded banner and hides the Templates nav link; the
+	// fetch result stays the ground truth.
+	const templatesReadable = $derived(can('iam.RoleTemplate', 'read'));
+
 	// role `name` → document `meta.id`, so save/create/delete can target the
 	// right `iam.Roles` document. Rebuilt on every load.
 	let roleIdByName = $state<Map<string, string>>(new Map());
@@ -95,12 +108,20 @@
 
 	async function loadAll() {
 		try {
-			const [reg, rolesRes, templatesRes, domainsRes, accountsRes] = await Promise.all([
+			// The template list degrades: its failure must not reject the shared
+			// Promise.all and lock the page out (F04-N1). The fetch runs
+			// concurrently; a rejection resolves to `null` instead of throwing.
+			const templatesAttempt = driver
+				.domain('iam')
+				.doctype('RoleTemplate')
+				.list({ items: 500 })
+				.catch(() => null);
+			const [reg, rolesRes, domainsRes, accountsRes, templatesRes] = await Promise.all([
 				DoctypeRegistry.cached(driver),
 				driver.domain('iam').doctype('Roles').list({ items: 500 }),
-				driver.domain('iam').doctype('RoleTemplate').list({ items: 500 }),
 				driver.domain('core').doctype('Domain').list({ items: 500 }),
-				driver.domain('iam').doctype('Account').list({ items: 10000 })
+				driver.domain('iam').doctype('Account').list({ items: 10000 }),
+				templatesAttempt
 			]);
 
 			// Exclude draft domains — their doctype shapes are not authoritative
@@ -117,12 +138,23 @@
 
 			registry = filteredRegistry;
 			roles = rolesRes.data as unknown as RoleListItem[];
-			templates = templatesRes.data as unknown as TemplateListItem[];
+			if (templatesRes) {
+				templates = templatesRes.data as unknown as TemplateListItem[];
+				templateMidByName = new Map(
+					templatesRes.data.map((item) => [String(item.data.name ?? ''), item.meta.mid])
+				);
+				templatesDegraded = false;
+			} else {
+				// Degraded: an empty template set is safe — the editor only
+				// iterates the array, and the new-role dialog hides the
+				// composed start when the list is empty. The banner names the
+				// missing grant so the state is never mistaken for real data.
+				templates = [];
+				templateMidByName = new Map();
+				templatesDegraded = true;
+			}
 			roleIdByName = new Map(
 				rolesRes.data.map((item) => [String(item.data.name ?? ''), item.meta.id])
-			);
-			templateMidByName = new Map(
-				templatesRes.data.map((item) => [String(item.data.name ?? ''), item.meta.mid])
 			);
 			domains = publishedDomains.map((item) => ({ id: item.meta.id, data: item.data }));
 
@@ -308,14 +340,25 @@
 <div class="page">
 	<PageHeader title={m.configure_roles_title()} subtitle={m.configure_roles_subtitle()}>
 		{#snippet actions()}
-			<Button variant="ghost" size="sm" href={resolve('/Configure/access/templates')}>
-				{m.configure_templates_nav_link()}
-			</Button>
+			{#if templatesReadable}
+				<Button variant="ghost" size="sm" href={resolve('/Configure/access/templates')}>
+					{m.configure_templates_nav_link()}
+				</Button>
+			{/if}
 		{/snippet}
 	</PageHeader>
 
 	{#if loadError}
 		<AlertBanner message={loadError} dismissable onDismiss={() => (loadError = undefined)} />
+	{/if}
+
+	{#if loaded && templatesDegraded}
+		<AlertBanner
+			variant="warn"
+			message={templatesReadable
+				? m.configure_roles_templates_unavailable()
+				: m.configure_roles_templates_denied()}
+		/>
 	{/if}
 
 	{#if !loaded}
@@ -328,6 +371,7 @@
 			{templates}
 			{templateMidByName}
 			{accountNames}
+			templatesUnavailable={templatesDegraded}
 			bind:selectedRoleId
 			onsave={saveRole}
 			onnew={() => (newRoleOpen = true)}

@@ -1016,6 +1016,8 @@
 	"configure_roles_subtitle": "Application-global roles. Pick a role to edit its per-doctype permissions.",
 	"configure_roles_loading": "Loading roles and doctype registry…",
 	"configure_roles_no_registry": "No doctype registry available.",
+	"configure_roles_templates_denied": "Role templates are unavailable: the active role lacks the read permission on iam.RoleTemplate. Composed roles cannot show their merged rights or built-from strip until the grant is added.",
+	"configure_roles_templates_unavailable": "Role templates could not be loaded. Composed roles cannot show their merged rights or built-from strip until the load succeeds.",
 	"configure_roles_save_missing": "Role “{name}” not found — cannot save.",
 	"configure_roles_delete_missing": "Role “{name}” not found — cannot delete.",
 	"configure_role_page_title": "Role {name} · Configure · Facet",

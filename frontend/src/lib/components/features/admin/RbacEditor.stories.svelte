@@ -666,6 +666,55 @@
 	{/snippet}
 </Story>
 
+<!-- The degraded mode (F04-N1): the host could not load the iam.RoleTemplate
+		list (a missing read grant or a failed fetch). The page stays usable —
+		the strip keeps the ref chips (labelled by their raw template names, the
+		only data the role document itself carries) but the per-template rights
+		counts and the add control hide, so the missing documents never read as
+		"0 rights". The host renders the explanatory banner. -->
+<Story
+	name="TemplatesUnavailable"
+	args={{ selectedRoleId: 'field_sales' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+
+		// The composed mode and the strip still render — the role document
+		// names its templates regardless of the template list.
+		await canvas.findByText(m.rbac_mode_composed());
+		await expect(canvas.getByText(m.rbac_built_from())).toBeVisible();
+		await expect(canvas.getByText('sales_rep')).toBeVisible();
+		await expect(canvas.getByText('employee_basics')).toBeVisible();
+
+		// The rights counts hide — the merge is not in hand, so "0 rights"
+		// would be wrong data. Nothing else renders the chip-rights text.
+		expect(canvas.queryByText(m.rbac_chip_rights({ count: 0 }))).not.toBeInTheDocument();
+
+		// The add control hides — the picker would list nothing.
+		await expect(
+			canvas.queryByRole('button', { name: m.rbac_add_template() })
+		).not.toBeInTheDocument();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={[composedRole]}
+					{domains}
+					templates={[]}
+					templateMidByName={new Map()}
+					accountNames={new Map()}
+					templatesUnavailable
+					selectedRoleId={args.selectedRoleId}
+				/>
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
 <!-- A custom role that came from templates carries its provenance strip:
 		what it was derived from, when and by whom it detached, and a stale
 		warning when a source template changed since. Rebuild re-follows the

@@ -97,7 +97,8 @@
 		ondelete,
 		onsavetemplate,
 		memberCountByRoleName = new Map<string, number>(),
-		assignmentsRoute = '/Configure/access/assignments'
+		assignmentsRoute = '/Configure/access/assignments',
+		templatesUnavailable = false
 	}: {
 		/** Map of `{domain}.{Doctype}` → doctype definition record. */
 		registry: Map<string, Record<string, unknown>>;
@@ -154,6 +155,13 @@
 		/** Route to the role-to-account assignment page. Surfaced as a "Manage"
 		 * link beside the member count so users can act on the count. */
 		assignmentsRoute?: string;
+		/** True when the host could not load the `iam.RoleTemplate` list (a
+		 * missing read grant or a failed fetch). The built-from strip keeps the
+		 * ref chips — the role document itself names them — but hides the
+		 * per-template rights counts and the add control, and the build-from /
+		 * rebuild actions hide too: the template documents they merge are not
+		 * in hand. The host page renders the explanatory banner. */
+		templatesUnavailable?: boolean;
 	} = $props();
 
 	// ── Tree build ─────────────────────────────────────────────────────────
@@ -763,8 +771,11 @@
 							aria-hidden="true"
 						></span>
 						<span class="rbac-chip-label">{templateLabels[ref] ?? ref}</span>
-						<span class="rbac-chip-rights">{m.rbac_chip_rights({ count: rightsCountOf(ref) })}</span
-						>
+						{#if !templatesUnavailable}
+							<span class="rbac-chip-rights"
+								>{m.rbac_chip_rights({ count: rightsCountOf(ref) })}</span
+							>
+						{/if}
 						<button
 							type="button"
 							class="rbac-chip-remove"
@@ -773,9 +784,11 @@
 						>
 					</span>
 				{/each}
-				<button type="button" class="rbac-chip-add" onclick={() => (pickerOpen = true)}>
-					{m.rbac_add_template()}
-				</button>
+				{#if !templatesUnavailable}
+					<button type="button" class="rbac-chip-add" onclick={() => (pickerOpen = true)}>
+						{m.rbac_add_template()}
+					</button>
+				{/if}
 				<span class="rbac-strip-hint">{m.rbac_built_from_hint()}</span>
 				<button type="button" class="rbac-detach-btn" onclick={handleDetach} disabled={saving}>
 					{m.rbac_detach()}
@@ -805,7 +818,7 @@
 						{m.rbac_compare()}
 					</button>
 				{/if}
-				{#if derivedRefs.length > 0}
+				{#if derivedRefs.length > 0 && !templatesUnavailable}
 					<button
 						type="button"
 						class="rbac-strip-action"
@@ -820,7 +833,7 @@
 		{/if}
 
 		<!-- Build-from link (custom, no history) -->
-		{#if loadedRole && !composed && (derivedFrom?.refs?.length ?? 0) === 0}
+		{#if loadedRole && !composed && (derivedFrom?.refs?.length ?? 0) === 0 && !templatesUnavailable}
 			<section class="rbac-strip rbac-strip-custom" aria-label={m.rbac_custom_aria()}>
 				<span class="rbac-strip-label rbac-strip-label-dark">{m.rbac_custom_strip()}</span>
 				<button type="button" class="rbac-build-link" onclick={() => (pickerOpen = true)}>
