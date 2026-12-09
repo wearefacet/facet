@@ -117,7 +117,7 @@ explicitly bypassed like `/Api/Audit` and `/Api/iam/`).
 
 | Method | Route | Description |
 |---|---|---|
-| `POST` | `/Api/assistant/conversations` | Create a conversation. Body: `{context?, enabled_tools?, language?}`. The backend owns the connection (endpoint, key, model), the system prompt, session_id, and cache_key; the prompt is captured from the effective settings at create, plus the `## Language` directive when the body carries a `language` tag. This generic route registers **no tools** — a conversation created here streams a plain chat. The workspace and app routes are the tool-bearing doors |
+| `POST` | `/Api/assistant/conversations` | Create a conversation. Body: `{context?, language?}`. The backend owns the connection (endpoint, key, model), the system prompt, session_id, cache_key, and the tool set: the prompt is captured from the effective settings at create, plus the `## Language` directive when the body carries a `language` tag, and the generic kind mounts the shared catalogue tools (`Assistant::Catalogue`) under the caller's auth context at stream time. A body that names `enabled_tools` answers `422` — the tool set is server-owned |
 | `GET` / `QUERY` | `/Api/assistant/conversations` | List conversations, filtered + sorted + paginated via `ListRequest`. Default sort is `-updated_at`. Each row carries a derived `active` flag — true while the conversation has a `running` turn (`Turn.running_conversation_ids`, one batch read). Supports `filters[context.<key>__eq]=...` for jsonb context filtering, plus standard column filters on `id`/`session_id`/`cache_key`/`model`/`created_at`/`updated_at`. A real principal's list is scoped to rows it owns: a reserved-kind filter is forced to the caller's owner id, and a list that names no kind is scoped the same way; non-reserved kinds stay shared |
 | `GET` | `/Api/assistant/conversations/:id` | Fetch a single conversation (404 if not found). The payload carries the derived `active` flag (`Turn.running?`) |
 | `PATCH` | `/Api/assistant/conversations/:id` | Archive or unarchive. Body: `{archived: true \| false}` (missing or non-boolean → 422). CSRF-checked, owner-gated like every single-conversation surface; returns `{data: <conversation>}` |
@@ -142,7 +142,7 @@ beyond the current page; otherwise it reports `offset + actual_total`. The
 
 #### Validation rules
 
-- `session_id`, `cache_key` are **server-generated** on conversation create — the request body can only include `context` and `enabled_tools` (both optional, defaulting to `{}` and `[]`). The response carries no `model` or `config` — the connection resolves live per turn.
+- `session_id`, `cache_key` are **server-generated** on conversation create — the request body can only include `context` and `language` (both optional; `context` defaults to `{}`). The body must not name `enabled_tools` — the tool set is server-owned and the route answers `422` when it does. The stored `enabled_tools` is the mounted set: the generic kind stores the catalogue names at create. The response carries no `model` or `config` — the connection resolves live per turn.
 - On turn create, `request_messages`, `response_messages`, and `usage` are
   required JSON fields (missing → 422). `finish_reason` and `error` are
   optional strings; at least one is expected in practice.

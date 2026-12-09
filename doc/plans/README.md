@@ -12,7 +12,7 @@ Plans are temporary. A plan retires into the docs it produced.
 | [`documentation/`](documentation/)                                  | Documentation website — whole-doc plan split into dispatchable work packages (see [`documentation/README.md`](documentation/README.md)) |
 | [`longtext-mermaid.md`](longtext-mermaid.md)                                | Mermaid diagrams in longtext markdown (planned — the skill corpus already documents the behaviour) |
 | [`passkey-mfa-channel.md`](passkey-mfa-channel.md)                          | Passkey (WebAuthn) as an MFA channel — feasibility study, five open decisions in §8 |
-| [`qa-bugs/`](qa-bugs/)                                                     | QA bug verification — one file per finding of the 2026-12-04 F-series full re-run against `0.2.6` (see [`qa-bugs/INDEX.md`](qa-bugs/INDEX.md)) |
+| [`qa-bugs/`](qa-bugs/)                                                     | QA bug verification — one file per finding of the 2026-12-08 F-series full re-run against `0.2.7` (see [`qa-bugs/INDEX.md`](qa-bugs/INDEX.md)) |
 | [`structure-readability.md`](structure-readability.md)                      | Source structure readability refactor          |
 | [`test-baseline-restore.md`](test-baseline-restore.md)                      | Per-example test baseline restore — snapshot instead of re-seed (draft — precursors implemented, see §8) |
 

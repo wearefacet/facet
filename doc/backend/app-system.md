@@ -481,6 +481,8 @@ A conversation of the reserved `app` kind is created through `POST /Api/assistan
 
 The conversation context (`{"kind": "app", "created_by", "app_id"}`) is built server-side from the authenticated caller — never from the body. The toolset is the full shared registry minus `ping` (`App::Registrar`); every tool call inherits the caller's app token, so the app's grant ceiling bounds each write — the boundary guarantee. The prompt assembly order is the static body, `## Session context` (app name, role, UTC date, boundary line), `## Language`, `## App instructions` (the `assistant_prompt` field), `## Custom instructions`. All baked once at creation.
 
+The create surface is POST-only. A `GET` on the same path has no route, and the generic document-read route (`GET /Api/:domain/:doctype/:id`) captures the path as `domain=assistant`, `doctype=app`, `id=conversations` — so the answer follows the caller's read grants: `403 Forbidden` for a caller with no read grant on `assistant.app` (the anonymous fallback included), `404 "Document conversations not found"` for a grant holder (the row does not exist). The status is grant-dependent, not a method-dispatch answer.
+
 Host applications embed the chat through the `@facetapp/chat` package — see [`packages/chat.md`](../packages/chat.md).
 
 ---

@@ -76,7 +76,7 @@ module Facet
           ),
           Registry::Entry.new(
             name: "get_backrefs",
-            description: "Find the live documents that point at one document — the inverse of get_links. Pass the target's domain, doctype and doc_id. A target you cannot see (missing, deleted, or outside your scope) raises NotFound; no read grant on its doctype raises RbacDenied. Searches every doctype the caller can read and returns stub rows ({id, domain, doc_type, display_name}); unreadable doctypes are skipped silently and tombstoned referrers are excluded — the same non-disclosure as list. Use it before a delete to see what would break. A state-pinned URN (urn:facet:...?state=...) is a distinct reference and does not match the live document. Documents only — to find which documents embed a file artifact, use list_artifact_refs.",
+            description: "Find the live documents that point at one document — the inverse of get_links. Pass the target's domain, doctype and doc_id; doc_id must be the stored id (the meta.id a list row carries) — a short id is refused with the full id to pass. A target you cannot see (missing, deleted, or outside your scope) raises NotFound; no read grant on its doctype raises RbacDenied. Searches every doctype the caller can read and returns stub rows ({id, domain, doc_type, display_name}); unreadable doctypes are skipped silently and tombstoned referrers are excluded — the same non-disclosure as list. Use it before a delete to see what would break. A state-pinned URN (urn:facet:...?state=...) is a distinct reference and does not match the live document. Documents only — to find which documents embed a file artifact, use list_artifact_refs.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {
@@ -160,6 +160,9 @@ module Facet
             "meta" => Read.projection_meta(result.projection),
           } of String => JSON::Any)
         in Facet::ServiceError
+          # A dotted stored id passed in its short form is a caller mistake
+          # worth naming — probe before the non-disclosing NotFound.
+          AgentTools.reject_short_doc_id(ctx.db, ctx.auth_context, domain, doctype, doc_id) if result.status == 404
           raise AgentTools.service_error(result, context: "#{domain}.#{doctype}##{doc_id}")
         end
       end
@@ -195,6 +198,9 @@ module Facet
             } of String => JSON::Any),
           })
         in Facet::ServiceError
+          # A dotted stored id passed in its short form is a caller mistake
+          # worth naming — probe before the non-disclosing NotFound.
+          AgentTools.reject_short_doc_id(ctx.db, ctx.auth_context, domain, doctype, doc_id) if result.status == 404
           raise AgentTools.service_error(result, context: "#{domain}.#{doctype}##{doc_id}")
         end
       end

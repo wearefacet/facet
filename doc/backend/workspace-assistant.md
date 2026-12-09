@@ -91,9 +91,10 @@ conversation's context resolves to the `workspace` kind; the app gate runs only
 for the `app` kind. Both helpers return `true` untouched when their context is
 nil, so no other kind hits them. The kind-less generic surface
 (`POST /Api/assistant/conversations` with no `kind`) is ungated by design: on
-its stream only the usage-limit seam runs. No tools mount for it either —
-`build_tool_registrar` installs an empty registrar when no builder, workspace,
-or app context is present.
+its stream only the usage-limit seam runs. It still mounts tools — the shared
+catalogue (`Assistant::Catalogue`) under the caller's own auth context, the
+same delegation the workspace document tools use — but takes no workspace
+skills and no UI tools, and none of the workspace gates.
 
 ## Access service
 

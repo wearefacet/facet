@@ -30,6 +30,7 @@ describe Facet::Assistant::Workspace::Registrar do
       expected = Facet::AgentTools::Registry.entries
         .reject { |e| e.name == "ping" }
         .map(&.name)
+        .sort!
       Facet::Assistant::Workspace::Registrar.document_tool_names.should eq(expected)
     end
 

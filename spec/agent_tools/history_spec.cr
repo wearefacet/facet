@@ -250,6 +250,33 @@ describe "AgentTools::History" do
         end
       end
     end
+
+    it "refuses a short id with the full stored id when the row is stored dotted" do
+      with_db do |db|
+        domain, team_dt, _project_dt, _task_dt = build_backref_fixture(db)
+        dotted_id = "#{domain}.#{team_dt}.1"
+        Facet::Document::Create.call(db, domain, team_dt, %({"name": "Dotted"}),
+          Facet::RBAC::AuthContext.system, doc_id: dotted_id).as(Facet::Document::Create::Result)
+        ctx = build_context(db, "iam.Roles.viewer")
+
+        ex = expect_raises(Facet::AgentTools::InvalidParams, /full stored id/) do
+          call_tool(ctx, "get_backrefs", %({"domain": "#{domain}", "doctype": "#{team_dt}", "doc_id": "1"}))
+        end
+        (ex.message || "").should contain("'#{dotted_id}'")
+        ex.data.not_nil!.as_h["argument"].as_s.should eq("doc_id")
+      end
+    end
+
+    it "keeps the non-disclosing NotFound when the short id matches nothing visible" do
+      with_db do |db|
+        domain, team_dt, _project_dt, _task_dt = build_backref_fixture(db)
+        ctx = build_context(db, "iam.Roles.viewer")
+
+        expect_raises(Facet::AgentTools::NotFound) do
+          call_tool(ctx, "get_backrefs", %({"domain": "#{domain}", "doctype": "#{team_dt}", "doc_id": "99"}))
+        end
+      end
+    end
   end
 
   # ── global list_mutations (Step 12) ──────────────────────────

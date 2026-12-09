@@ -6,10 +6,9 @@ require "agent-cr"
 
 require "../../agent_tools"
 require "../../database"
-require "../../mutation/provenance"
 require "../../rbac/read_enforcer"
+require "../catalogue"
 require "../tools"
-require "../refusal_guard"
 require "./context"
 require "./skills"
 
@@ -19,22 +18,18 @@ module Facet
       # Registers the workspace tool set onto an `Agent`.
       #
       # Document tools are **delegated, not re-implemented**: the registrar
-      # mounts every `AgentTools::Registry` entry except `ping` (a session
-      # probe with no assistant use). Delegation keeps the two toolsets
-      # identical — same handlers, same RBAC, same caps, same error
-      # mapping — and new registry entries land here automatically. Tool
-      # schemas flow through `Assistant::Tools.schema_parameters`, so a
-      # schema is defined once, in the registry.
+      # mounts the shared catalogue (`Assistant::Catalogue` — every
+      # `AgentTools::Registry` entry except `ping`), then layers the skill
+      # loader (`read_skill`) and the two UI tools (`navigate`,
+      # `show_documents`) on top. Delegation keeps the toolsets identical —
+      # same handlers, same RBAC, same caps, same error mapping — and new
+      # registry entries land here automatically.
       #
       # Every delegated call runs with the caller's own `RBAC::AuthContext`,
       # so `ReadEnforcer` / `WriteEnforcer` apply exactly as on REST.
       #
-      # On top of the document tools the registrar mounts the skill loader
-      # (`read_skill`) and the two UI tools (`navigate`, `show_documents`)
-      # whose real effect happens in the chat UI; their callbacks only
-      # validate and acknowledge. UI tools register after the document
-      # tools. A UI tool's raw arguments reach the frontend because the
-      # streaming route lists them in `argument_tools` (see
+      # A UI tool's raw arguments reach the frontend because the streaming
+      # route lists them in `argument_tools` (see
       # `Stream::ToolTraceHandler#argument_tools`).
       #
       # All callbacks return a JSON string in the shared
@@ -45,16 +40,12 @@ module Facet
         # `tool_call` chunk. The chat UI renders or navigates from them.
         UI_TOOL_NAMES = ["navigate", "show_documents"] of String
 
-        # The registry entry the registrar deliberately excludes (an MCP
-        # session probe; see the toolset rule in the design doc).
-        private PING = "ping"
-
         # The name of the skill-loader tool.
         private SKILL_TOOL = "read_skill"
 
         # The full list of tool names registered by this registrar:
-        # every registry entry except `ping`, plus `read_skill` and the
-        # UI tools. Persisted onto `agent_conversations.enabled_tools` at
+        # the catalogue's names, plus `read_skill` and the UI tools.
+        # Persisted onto `agent_conversations.enabled_tools` at
         # conversation-creation time so `Agent#load` can re-enable them on
         # resume. Skill names themselves are not tools — the model reaches
         # them through `read_skill`.
@@ -68,11 +59,11 @@ module Facet
           (document_tool_names + [SKILL_TOOL] + UI_TOOL_NAMES).sort!
         end
 
-        # The registry-backed document tool names: every registry entry
+        # The catalogue-backed document tool names: every registry entry
         # except `ping`. The registrar spec pins toolset parity against
         # this list.
         def self.document_tool_names : Array(String)
-          AgentTools::Registry.entries.reject { |e| e.name == PING }.map(&.name)
+          Catalogue.tool_names
         end
 
         # Registers the full workspace tool set onto `agent`.
@@ -100,42 +91,7 @@ module Facet
         # ── Document tools (registry delegation) ────────────────────────
 
         private def self.register_document_tools(agent : Agent, auth_context : RBAC::AuthContext) : Nil
-          cause = Mutation::Cause.root(Mutation::CauseKind::Assistant)
-          # One guard per turn: the registrar runs once per streaming turn,
-          # so the refusal counts never outlive the turn. Tool callbacks run
-          # sequentially in the agent fiber, so no lock is needed.
-          guard = RefusalGuard.new
-
-          AgentTools::Registry.entries.each do |entry|
-            next if entry.name == PING
-
-            agent.register_tool(
-              entry.name,
-              entry.description,
-              parameters: Assistant::Tools.schema_parameters(entry.input_schema),
-            ) do |args|
-              begin
-                result = AgentTools::Registry.execute(auth_context, entry.name, JSON::Any.new(args), cause)
-                Assistant::Tools.ok(result)
-              rescue e : AgentTools::ToolError
-                guard.result(entry.name, args, tool_error_envelope(e))
-              end
-            end
-          end
-        end
-
-        # Renders a failed registry call as the tool error envelope. The
-        # registry's message is already non-disclosing where REST is
-        # (a class-level denial surfaces as a bare refusal, an invisible
-        # document as not-found). The structured payload rides as `details`
-        # so the model keeps the per-field diagnostics of validation failures.
-        private def self.tool_error_envelope(e : AgentTools::ToolError) : String
-          message = e.message || "Tool failed"
-          if data = e.data
-            {ok: false, error: message, details: data}.to_json
-          else
-            Assistant::Tools.error(message)
-          end
+          Catalogue.register(agent, auth_context)
         end
 
         # ── Skill loader ─────────────────────────────────────────────────

@@ -264,7 +264,7 @@ Virtual namespace (`/Api/assistant/...`), carven out of `DomainGate` like `/Api/
 
 | Method | Route | Status | Description |
 |---|---|---|---|
-| `POST` | `/Api/assistant/conversations` | **Implemented** | Create a conversation. Body: `{session_id, cache_key, model, system_prompt?, config?, context?, enabled_tools?}`. `api_key` in `config` is hard-rejected (422) |
+| `POST` | `/Api/assistant/conversations` | **Implemented** | Create a conversation. Body: `{context?, language?}`. The tool set is server-owned — a body that names `enabled_tools` answers 422; the generic kind mounts the shared catalogue tools |
 | `GET` | `/Api/assistant/conversations` | **Implemented** | List conversations, filtered + sorted + paginated via `ListRequest`. Default sort `-updated_at`. Supports `filters[context.<key>__eq]=...` for jsonb context filtering |
 | `GET` | `/Api/assistant/conversations/:id` | **Implemented** | Fetch a single conversation (404 if not found) |
 | `PATCH` | `/Api/assistant/conversations/:id` | **Implemented** | Archive or unarchive a conversation. Body: `{archived: true \| false}` (missing or non-boolean → 422). Owner-gated for reserved kinds. See [`doc/backend/agent-conversations.md`](agent-conversations.md) → Archiving |

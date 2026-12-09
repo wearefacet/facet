@@ -7,6 +7,7 @@ The AI Assistant system wraps the `agent-cr` shard to provide an LLM-powered con
 - `src/assistant.cr` — Namespace root.
 - `src/assistant/config.cr` — `Facet::Assistant::Config` struct.
 - `src/assistant/tools.cr` — `Facet::Assistant::Tools` shared tool envelope (`ok` / `error`), the `tool_mutation` write wrapper, and the registry-schema adapter.
+- `src/assistant/catalogue.cr` — `Facet::Assistant::Catalogue` the shared delegated document-tool set (every registry entry minus `ping`); serves the app registrar and the generic conversation kind.
 - `src/skill_files.cr` — `Facet::SkillFiles` generic loader for skill `.md` corpora.
 - `src/assistant/access.cr` — `Facet::Assistant::Access` workspace availability gate.
 - `src/assistant/custom_prompt.cr` — `Facet::Assistant::CustomPrompt` the operator's custom-instructions block.
@@ -33,12 +34,14 @@ See [`agent-conversations.md`](agent-conversations.md) for the conversation pers
 
 | Kind | Creation route | Runs as | Documented in |
 |---|---|---|---|
-| *(no kind — generic)* | `POST /Api/assistant/conversations` | The caller's auth context, no document tools | This file (persistence in [`agent-conversations.md`](agent-conversations.md)) |
+| *(no kind — generic)* | `POST /Api/assistant/conversations` | The caller's auth context, full catalogue tools | This file (persistence in [`agent-conversations.md`](agent-conversations.md)) |
 | `domain-builder` | `POST /Api/assistant/domain-builder/conversations` | System-tier principal, draft-domain tools | This file, below |
 | `workspace` | `POST /Api/assistant/workspace/conversations` | The caller's auth context, shared catalogue tools | [`workspace-assistant.md`](workspace-assistant.md) |
 | `app` | `POST /Api/assistant/app/conversations` | The calling app's auth context (grant-ceilinged), full catalogue tools | [`app-system.md`](app-system.md) → Per-app assistant, and [`packages/chat.md`](../packages/chat.md) for the embedding package |
 
 The two named kinds own a dedicated creation route and an owner in `context.created_by`; the generic create route rejects them so a forged context cannot slip past the dedicated route's gate, and the read surfaces (get / stream / list / turns) scope them to the owner.
+
+The tool set is server-owned on every kind. The create body carries no `enabled_tools` — the generic route answers `422` when the body names the field — and the kind decides what mounts at stream time: the generic kind mounts the shared catalogue (`Assistant::Catalogue`) under the caller's auth context, the named kinds mount their registrar's set.
 
 ## Custom instructions
 
