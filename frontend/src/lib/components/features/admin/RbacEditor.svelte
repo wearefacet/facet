@@ -932,6 +932,7 @@
 		bind:open={saveTemplateOpen}
 		allowFollow
 		fromRoleLabel={humanizeRoleName(selectedRoleId)}
+		existingNames={[...templateByName.keys()]}
 		oncreate={async (name, label, description, follow) => {
 			const err = await handleSaveTemplate(
 				{ name, label, description, follow },

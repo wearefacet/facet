@@ -358,6 +358,11 @@
 	// ── Create ────────────────────────────────────────────────────────────
 	let newOpen = $state(false);
 
+	// Known template names, for the create dialog's inline duplicate hint.
+	const templateNames = $derived(
+		templates.map((t) => String(t.data.name ?? '')).filter((n) => n.length > 0)
+	);
+
 	async function createTemplate(
 		name: string,
 		label: string,
@@ -463,7 +468,7 @@
 	{/if}
 </div>
 
-<NewTemplateDialog bind:open={newOpen} oncreate={createTemplate} />
+<NewTemplateDialog bind:open={newOpen} existingNames={templateNames} oncreate={createTemplate} />
 
 <TemplateImpactDialog
 	bind:open={impactOpen}

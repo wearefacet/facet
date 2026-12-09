@@ -18,14 +18,17 @@
 	 *   `template_refs` on the role, which turns it composed (§8.6).
 	 *
 	 * `name` follows the doctype identifier grammar
-	 * (`^[a-z][a-z0-9_]*$`); it is unique and immutable. The backend
-	 * re-validates and its structured details surface below the form.
+	 * (`^[a-z][a-z0-9_]*$`); it is unique and immutable. The host passes
+	 * the template names it already knows (`existingNames`), so a
+	 * duplicate warns inline; the backend re-validates and its structured
+	 * details surface below the form.
 	 */
 
 	let {
 		open = $bindable(false),
 		allowFollow = false,
 		fromRoleLabel = '',
+		existingNames = [],
 		oncreate
 	}: {
 		open?: boolean;
@@ -33,6 +36,12 @@
 		allowFollow?: boolean;
 		/** The role label the rights come from (roles-editor entry). */
 		fromRoleLabel?: string;
+		/**
+		 * Template names the host already knows, for the inline duplicate
+		 * hint. Advisory only: the host list can lag the server, so Create
+		 * stays armed and the backend refusal stays the authority.
+		 */
+		existingNames?: string[];
 		/**
 		 * Called on confirm. Returns `null` on success (the dialog closes),
 		 * a single error string, or a `{ message, details }` object so the
@@ -73,6 +82,13 @@
 	// iam.RoleTemplate.name pattern — same grammar as the role name.
 	const PATTERN = /^[a-z][a-z0-9_]*$/;
 	const valid = $derived(PATTERN.test(name.trim()) && label.trim().length > 0);
+
+	// The pattern error wins: a name that fails the grammar cannot match a
+	// known template (every stored name follows the grammar).
+	const namePatternError = $derived(name.trim().length > 0 && !PATTERN.test(name.trim()));
+	const nameDuplicate = $derived(
+		!namePatternError && name.trim().length > 0 && existingNames.includes(name.trim())
+	);
 
 	async function handleSubmit() {
 		const trimmedName = name.trim();
@@ -121,13 +137,15 @@
 					<input
 						id="new-tpl-name"
 						class="text-input"
-						class:invalid={name.trim().length > 0 && !PATTERN.test(name.trim())}
+						class:invalid={namePatternError || nameDuplicate}
 						bind:value={name}
 						placeholder={m.rbac_new_template_name_placeholder()}
 						autocomplete="off"
 					/>
-					{#if name.trim().length > 0 && !PATTERN.test(name.trim())}
+					{#if namePatternError}
 						<p class="hint">{m.rbac_new_template_name_error()}</p>
+					{:else if nameDuplicate}
+						<p class="hint">{m.rbac_new_template_name_duplicate()}</p>
 					{:else}
 						<p class="hint">{m.rbac_new_template_name_helper()}</p>
 					{/if}

@@ -2487,6 +2487,7 @@
 	"rbac_new_template_name_placeholder": "sales_rep",
 	"rbac_new_template_name_helper": "Lettres minuscules, chiffres et tirets bas ; commence par une lettre. Unique et immuable.",
 	"rbac_new_template_name_error": "Lettres minuscules, chiffres et tirets bas ; doit commencer par une lettre.",
+	"rbac_new_template_name_duplicate": "Ce nom est déjà utilisé.",
 	"rbac_new_template_label_placeholder": "Représentant",
 	"rbac_new_template_desc_required": "obligatoire",
 	"rbac_new_template_desc_placeholder": "Le besoin métier auquel répond ce modèle, et pourquoi.",

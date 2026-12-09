@@ -109,3 +109,50 @@
 		</div>
 	{/snippet}
 </Story>
+
+<Story
+	name="Warns when the name is already in use"
+	args={{ open: true, existingNames: ['field_auditor', 'sales_rep'] }}
+	play={async (_ctx) => {
+		const body = within(document.body);
+		await waitFor(() => expect(body.getByText(m.rbac_new_template())).toBeVisible());
+
+		// A name the host already knows warns inline under the field.
+		const nameInput = body.getByPlaceholderText('sales_rep');
+		await userEvent.type(nameInput, 'field_auditor');
+		await expect(body.getByText(m.rbac_new_template_name_duplicate())).toBeVisible();
+
+		// The grammar error wins: a pattern-invalid name cannot match a
+		// known template.
+		await userEvent.clear(nameInput);
+		await userEvent.type(nameInput, 'Field_Auditor');
+		await expect(body.getByText(m.rbac_new_template_name_error())).toBeVisible();
+		await expect(body.queryByText(m.rbac_new_template_name_duplicate())).toBeNull();
+
+		// A duplicate keeps Create armed: the host list can lag the
+		// server, so the backend refusal stays the authority.
+		await userEvent.clear(nameInput);
+		await userEvent.type(nameInput, 'field_auditor');
+		await userEvent.type(
+			body.getByLabelText(m.rbac_template_label(), { exact: false }),
+			'Field auditor'
+		);
+		await userEvent.type(
+			body.getByLabelText(m.common_description(), { exact: false }),
+			'Field audit rights'
+		);
+		await expect(body.getByRole('button', { name: m.rbac_create_template_button() })).toBeEnabled();
+
+		// A fresh name clears the warning.
+		await userEvent.clear(nameInput);
+		await userEvent.type(nameInput, 'field_auditor_2');
+		await expect(body.queryByText(m.rbac_new_template_name_duplicate())).toBeNull();
+		await expect(body.getByText(m.rbac_new_template_name_helper())).toBeVisible();
+	}}
+>
+	{#snippet template(args)}
+		<div style="position: relative; width: 100%; min-height: 400px;">
+			<NewTemplateDialog open={args.open} existingNames={args.existingNames} oncreate={createSpy} />
+		</div>
+	{/snippet}
+</Story>

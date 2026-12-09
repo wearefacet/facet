@@ -94,7 +94,7 @@ The templates page lists the templates in a nav column (label, source, rights co
 
 - **Impact** — a save on a template that composed roles follow calls `fetchTemplateImpact` with the proposed content and opens `TemplateImpactDialog`: per role, the lines added and removed, the tags added and removed, the member count, and a widens marker. Confirm issues the template write; the server re-merges every referencing role in the same transaction.
 - **Delete** — deleting a referenced template opens `TemplateDeleteDialog` with two resolutions: **detach** every referencing role (each keeps its current rights, `template_refs: []`), or **remove** the template from them (each re-merges without it). The host writes each role, then deletes the template.
-- **Create** — `NewTemplateDialog`: name (`^[a-z][a-z0-9_]*$`, unique, immutable), label, description. On the roles editor it gains the *and make this role follow it* option (`allowFollow`), which composes the role from the new template.
+- **Create** — `NewTemplateDialog`: name (`^[a-z][a-z0-9_]*$`, unique, immutable), label, description. The host passes the template names it already knows (`existingNames`); a name the list already has shows an inline error under the field, and the backend unique check stays the authority. On the roles editor it gains the *and make this role follow it* option (`allowFollow`), which composes the role from the new template.
 
 ## Template helpers
 
