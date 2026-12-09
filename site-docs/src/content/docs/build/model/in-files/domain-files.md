@@ -135,7 +135,8 @@ parent page), `card`. The template tree binds input nodes to field names.
 
 ### `views/{domain}.{Doctype}/collection_views/{slug}.yml`
 
-One file per shared list view: a table, kanban, or calendar configuration.
+One file per shared list view: a table, kanban, calendar, or grid
+configuration.
 The file name is opaque to the import — an export writes a generated slug,
 and a hand-written name works the same.
 

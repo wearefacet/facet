@@ -322,7 +322,7 @@ Field edits are local until the header **Save**. The flash message
   every category the report can name.
 - [Field types](/build/model/data/field-types/) — the type system in full.
 - [Collection views](/build/model/views/lists-boards-calendars/) — table,
-  kanban, and calendar views beyond the starter.
+  kanban, calendar, and grid views beyond the starter.
 - [How drafts work](/build/model/in-app/how-drafts-work/)
 - [Field types](/reference/field-types/)
 ## Next

@@ -82,9 +82,9 @@ Thirteen core doctypes are defined under `data/seeds/` and seeded automatically 
 | `app.App` | `data/seeds/app.App/` | A registered external application that uses Facet as its data and identity source. Phase 1 registration schema only (grants, client_id, status). See [`app-system.md`](app-system.md) |
 | `core.DocumentView` | `data/seeds/core.DocumentView/` | Child of `core.DocType` — per-**document** presentation templates (`view`/`form`/`inline`/`card`/`quickView`). Uses a `parent_doctype` content field |
 | `core.DomainEditor` | `data/seeds/core.DomainEditor/` | One row per (account, domain) pair — who may edit a domain's definition. Admin-only list (the editor role carves it out with `except`); a Lua guard hook rejects system or unknown domain targets. Drives the `editor_domains` context set and the `$domain_editor` scopes — see [`domain-editors.md`](domain-editors.md) |
-| `core.CollectionView` | `data/seeds/core.CollectionView/` | Child of `core.DocType` — saved **listing** surfaces (table/calendar) shown as tabs on a doctype listing page. General vs personal via `owner_id`; RBAC `$mine`+`$general` OR-joined read. See [`collection-view.md`](collection-view.md) |
+| `core.CollectionView` | `data/seeds/core.CollectionView/` | Child of `core.DocType` — saved **listing** surfaces (table/calendar/kanban/grid) shown as tabs on a doctype listing page. General vs personal via `owner_id`; RBAC `$mine`+`$general` OR-joined read. See [`collection-view.md`](collection-view.md) |
 
-> `core.DocumentView` and `core.CollectionView` are easy to confuse. **DocumentView** = how a single document renders (`kind: view\|form\|inline\|card\|quickView`). **CollectionView** = how a doctype *listing* renders as tabs (`surface: table\|calendar`). Do not overload one for the other.
+> `core.DocumentView` and `core.CollectionView` are easy to confuse. **DocumentView** = how a single document renders (`kind: view\|form\|inline\|card\|quickView`). **CollectionView** = how a doctype *listing* renders as tabs (`surface: table\|calendar\|kanban\|grid`). Do not overload one for the other.
 
 ### `core.DocType` fields
 
