@@ -456,13 +456,20 @@ There is no parallel key subsystem: no new table, no new token format, no second
 | `GET /Api/app/:id/api-key` | `ApiKeys.active_key` | `{active: true, id, display_prefix, role_id, created_at, last_used_at}` or `{active: false}`. Never secret material. |
 | `DELETE /Api/app/:id/api-key` | `ApiKeys.revoke` | Soft-revokes the active key. Idempotent (`{revoked: bool}`). |
 
+After the connectivity gate, issuance runs two grant ∩ role gates, both answering `422` with the remedy named — the operator learns the problem at issuance, not at the first bare 401 (the request path fails closed):
+
+- **Empty intersection** — the app declares grants but no role permission line reaches any grant target, so the key would resolve no effective scope and fail closed at every request. The message names the qualifying line forms (a domain-wide line, or the concrete target repeated on the role).
+- **Missing required actions** — the intersection is non-empty but the role does not cover every required grant action (grant `write` expands to `create` + `update`; a role line `create` alone does not satisfy the pair). The message names the missing actions (`update on fin.Note`) — the same gap `GrantResolver.missing_required_actions` reports at runtime. Optional actions never refuse.
+
+Both gates run only when both sides exist — an app with no grants, or a role with no permission lines, has no intersection to check.
+
 All three routes are **operator-session only**: a real principal that authenticated through neither the API-key nor the app-token channel (`403` otherwise — a key can never mint or revoke itself), CSRF-checked, and gated by the standard model (`update` on `app.App` for the mutations, `read` for the status). The routes are registered in `src/app/routes.cr` before the REST catch-all.
 
 ### Diagnosis: every route 401s with a valid key
 
 An app-owned key fails closed with the generic `401` when the pinned service role no longer covers every **required** grant action — grant `write` means role lines `create` **and** `update` (or one `*` line); a role line `create` alone does not satisfy the pair (`GrantResolver.role_usable?` runs before every request's scope resolution). The response body names nothing — anti-enumeration: a leaked key must learn nothing about role state.
 
-The server-side signal replaces the body's silence: the auth handler logs one WARN line naming the role id, the app id, the key id, and the missing actions (`GrantResolver.missing_required_actions`, e.g. `update on fin.Invoice`), and tags the span with `auth.refused = role_unusable`. An operator who sees "every route 401s" reads the log line, then either widens the service role's permission lines or narrows the app's grants. The same WARN fires for the defense-in-depth branch (usable role, empty resolved scope) with `auth.refused = empty_scope`.
+Issuance refuses this pairing up front (see the gates above), so a live 401 loop means the pairing drifted after the key was issued — the app's grants widened, or the service role's permission lines were narrowed — or the key predates the issuance gate. The server-side signal replaces the body's silence: the auth handler logs one WARN line naming the role id, the app id, the key id, and the missing actions (`GrantResolver.missing_required_actions`, e.g. `update on fin.Invoice`), and tags the span with `auth.refused = role_unusable`. An operator who sees "every route 401s" reads the log line, then either widens the service role's permission lines or narrows the app's grants (re-issuing the key is unnecessary — the resolver re-reads the live documents per request). The same WARN fires for the defense-in-depth branch (usable role, empty resolved scope) with `auth.refused = empty_scope`.
 
 ---
 
