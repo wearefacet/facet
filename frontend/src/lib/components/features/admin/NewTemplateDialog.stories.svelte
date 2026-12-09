@@ -51,16 +51,35 @@
 			body.getByRole('button', { name: m.rbac_create_template_button() })
 		).toBeDisabled();
 
-		// A valid name plus the required label arms Create.
+		// A valid name and label still hold Create back: the description
+		// gates too, and both gated fields carry the marker.
 		await userEvent.clear(nameInput);
 		await userEvent.type(nameInput, 'field_auditor');
-		await userEvent.type(body.getByLabelText(m.rbac_template_label()), 'Field auditor');
+		await userEvent.type(
+			body.getByLabelText(m.rbac_template_label(), { exact: false }),
+			'Field auditor'
+		);
+		await expect(body.getAllByText(m.rbac_new_template_required())).toHaveLength(2);
+		await expect(
+			body.getByRole('button', { name: m.rbac_create_template_button() })
+		).toBeDisabled();
+
+		// The description completes the form and arms Create.
+		await userEvent.type(
+			body.getByLabelText(m.common_description(), { exact: false }),
+			'Field audit rights'
+		);
 		const create = body.getByRole('button', { name: m.rbac_create_template_button() });
 		await expect(create).toBeEnabled();
 
 		// Confirm hands the trimmed payload to the host and closes.
 		await userEvent.click(create);
-		await expect(createSpy).toHaveBeenCalledWith('field_auditor', 'Field auditor', '', false);
+		await expect(createSpy).toHaveBeenCalledWith(
+			'field_auditor',
+			'Field auditor',
+			'Field audit rights',
+			false
+		);
 		await waitFor(() => {
 			expect(body.queryByText(m.rbac_new_template())).toBeNull();
 		});
@@ -85,7 +104,14 @@
 		await expect(follow.checked).toBe(false);
 
 		await userEvent.type(body.getByPlaceholderText('sales_rep'), 'field_sales_tpl');
-		await userEvent.type(body.getByLabelText(m.rbac_template_label()), 'Field sales template');
+		await userEvent.type(
+			body.getByLabelText(m.rbac_template_label(), { exact: false }),
+			'Field sales template'
+		);
+		await userEvent.type(
+			body.getByLabelText(m.common_description(), { exact: false }),
+			'Field sales rights'
+		);
 		await userEvent.click(follow);
 		await userEvent.click(body.getByRole('button', { name: m.rbac_create_template_button() }));
 
@@ -93,7 +119,7 @@
 		await expect(createSpy).toHaveBeenCalledWith(
 			'field_sales_tpl',
 			'Field sales template',
-			'',
+			'Field sales rights',
 			true
 		);
 	}}

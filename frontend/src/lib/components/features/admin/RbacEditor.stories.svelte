@@ -813,10 +813,17 @@
 		await canvas.findByText(m.rbac_mode_custom());
 		await userEvent.click(canvas.getByRole('button', { name: m.rbac_save_as_template() }));
 
-		// Fill the dialog: name, label, tick follow, confirm.
+		// Fill the dialog: name, label, description, tick follow, confirm.
 		await waitFor(() => expect(body.getByText(m.rbac_new_template())).toBeVisible());
 		await userEvent.type(body.getByPlaceholderText('sales_rep'), 'pipeline_viewer_tpl');
-		await userEvent.type(body.getByLabelText(m.rbac_template_label()), 'Pipeline viewer');
+		await userEvent.type(
+			body.getByLabelText(m.rbac_template_label(), { exact: false }),
+			'Pipeline viewer'
+		);
+		await userEvent.type(
+			body.getByPlaceholderText(m.rbac_new_template_desc_placeholder()),
+			'Pipeline viewer rights'
+		);
 		await userEvent.click(body.getByRole('checkbox'));
 		await userEvent.click(body.getByRole('button', { name: m.rbac_create_template_button() }));
 

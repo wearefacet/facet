@@ -80,8 +80,12 @@
 	});
 
 	// iam.RoleTemplate.name pattern — same grammar as the role name.
+	// Label and description gate Create; the editor refuses an empty
+	// description too, and the docs name it required.
 	const PATTERN = /^[a-z][a-z0-9_]*$/;
-	const valid = $derived(PATTERN.test(name.trim()) && label.trim().length > 0);
+	const valid = $derived(
+		PATTERN.test(name.trim()) && label.trim().length > 0 && description.trim().length > 0
+	);
 
 	// The pattern error wins: a name that fails the grammar cannot match a
 	// known template (every stored name follows the grammar).
@@ -152,7 +156,10 @@
 				</div>
 
 				<div class="field">
-					<label class="field-label" for="new-tpl-label">{m.rbac_template_label()}</label>
+					<label class="field-label" for="new-tpl-label">
+						{m.rbac_template_label()}
+						<span class="field-optional">{m.rbac_new_template_required()}</span>
+					</label>
 					<input
 						id="new-tpl-label"
 						class="text-input"
@@ -165,7 +172,7 @@
 				<div class="field">
 					<label class="field-label" for="new-tpl-desc">
 						{m.common_description()}
-						<span class="field-optional">{m.rbac_new_template_desc_required()}</span>
+						<span class="field-optional">{m.rbac_new_template_required()}</span>
 					</label>
 					<textarea
 						id="new-tpl-desc"

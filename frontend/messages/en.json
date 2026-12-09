@@ -2489,7 +2489,7 @@
 	"rbac_new_template_name_error": "Lowercase letters, digits and underscores; must start with a letter.",
 	"rbac_new_template_name_duplicate": "This name is already in use.",
 	"rbac_new_template_label_placeholder": "Sales rep",
-	"rbac_new_template_desc_required": "required",
+	"rbac_new_template_required": "required",
 	"rbac_new_template_desc_placeholder": "The concern this template grants, and why.",
 	"rbac_new_template_follow": "And make “{role}” follow it",
 	"rbac_create_template_button": "Create template",

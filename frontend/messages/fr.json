@@ -2489,7 +2489,7 @@
 	"rbac_new_template_name_error": "Lettres minuscules, chiffres et tirets bas ; doit commencer par une lettre.",
 	"rbac_new_template_name_duplicate": "Ce nom est déjà utilisé.",
 	"rbac_new_template_label_placeholder": "Représentant",
-	"rbac_new_template_desc_required": "obligatoire",
+	"rbac_new_template_required": "obligatoire",
 	"rbac_new_template_desc_placeholder": "Le besoin métier auquel répond ce modèle, et pourquoi.",
 	"rbac_new_template_follow": "Et faire suivre ce modèle par « {role} »",
 	"rbac_create_template_button": "Créer le modèle",
