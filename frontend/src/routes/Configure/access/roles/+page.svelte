@@ -12,7 +12,11 @@
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import RbacEditor from '$lib/components/features/admin/RbacEditor.svelte';
 	import NewRoleDialog from '$lib/components/features/admin/NewRoleDialog.svelte';
-	import type { RoleContent, PermissionRaw } from '$lib/components/features/admin/rbacModel.js';
+	import {
+		roleOptions,
+		type RoleContent,
+		type PermissionRaw
+	} from '$lib/components/features/admin/rbacModel.js';
 	import type { VisibleTagsMap } from '$lib/iam/roleTags.js';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
 	import { DoctypeRegistry } from '$lib/datasource/DoctypeRegistry.js';
@@ -384,6 +388,8 @@
 		<p class="status">{m.configure_roles_no_registry()}</p>
 	{/if}
 
+	<!-- The copy start reuses the editor picker's rows (roleOptions:
+		humanized labels, nameless entries dropped, sorted). -->
 	<NewRoleDialog
 		bind:open={newRoleOpen}
 		oncreate={createRole}
@@ -395,6 +401,7 @@
 			rightsCount: Array.isArray(t.data.permissions) ? t.data.permissions.length : 0,
 			content: t.data
 		}))}
+		roles={roleOptions(roles).map((o) => ({ name: o.value, label: o.label }))}
 	/>
 </div>
 
