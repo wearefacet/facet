@@ -281,6 +281,9 @@
 		doctypeDef?.fields.find((f) => f === selectedFieldRef)
 	);
 
+	// The mounted field editor, so `addField` can hand focus to its Key input.
+	let fieldEditor: { focusKey: () => Promise<void> } | undefined = $state(undefined);
+
 	// Sync selection from the `?field=` query param when it changes (e.g. on
 	// initial deep-link load or browser navigation). The query param stores the
 	// field key; we resolve it to the object reference for reactive tracking.
@@ -352,6 +355,12 @@
 		// Read back through the proxy so the stored proxy identity matches
 		// the reference held in selectedFieldRef (avoids state_proxy_equality_mismatch).
 		selectedFieldRef = doctypeDef.fields.find((f) => f.key === key);
+		// Land on the new field's configuration page: the URL carries the field
+		// key exactly as a row click does, and the Key input takes focus with
+		// its text selected (the sort can place the row away from the pointer,
+		// so the highlight alone is not a reliable cue).
+		setSearchParams({ field: key });
+		void fieldEditor?.focusKey();
 	}
 
 	function deleteField() {
@@ -646,6 +655,7 @@
 							onadd={addField}
 						/>
 						<DoctypeFieldEditor
+							bind:this={fieldEditor}
 							field={selectedField}
 							allFields={doctypeDef?.fields ?? []}
 							tagSuggestions={domainTagSuggestions}

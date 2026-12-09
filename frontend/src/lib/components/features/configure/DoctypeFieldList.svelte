@@ -18,9 +18,18 @@
 		onselect?: (field: FieldDef) => void;
 		onadd?: () => void;
 	} = $props();
+
+	// Keep the selected row visible. A freshly added field lands at its sorted
+	// (A-Z) position, which can sit outside the scrolled view; `nearest` makes
+	// the call a no-op while the row is already on screen.
+	let rootEl = $state<HTMLElement | undefined>(undefined);
+	$effect(() => {
+		if (!selectedField) return;
+		rootEl?.querySelector<HTMLElement>('.frow.sel')?.scrollIntoView({ block: 'nearest' });
+	});
 </script>
 
-<div class="flist">
+<div class="flist" bind:this={rootEl}>
 	<div class="lh">
 		{m.configure_doctypes_tab_fields()} <span class="sp"></span>
 	</div>

@@ -156,6 +156,10 @@
 		// Adding a field selects it immediately in the editor.
 		await userEvent.click(canvas.getByRole('button', { name: 'Add field' }));
 		await expect(canvas.getByLabelText('Key')).toHaveValue('new_field');
+		// The add lands on the new field's configuration: the Key input takes
+		// focus with its text selected, so typing renames the field without an
+		// extra click.
+		await expect(canvas.getByLabelText('Key')).toHaveFocus();
 		// Rename the selected field's key. Selection is tracked by object
 		// reference, so the editor must stay on the renamed field.
 		const keyInput = canvas.getByLabelText('Key');
