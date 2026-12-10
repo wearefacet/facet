@@ -12,7 +12,7 @@
  * gets no landing at all.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { setPermissions } from '../permissions.svelte';
 import {
 	CONFIGURE_SECTIONS,
@@ -48,7 +48,15 @@ const WORKSPACE_USER = {
 };
 
 describe('Configure sections', () => {
-	afterEach(() => setPermissions(null));
+	// The permission store is browser-only (SSR module state is shared across
+	// users), so these tests stub a minimal `window` to exercise the browser
+	// branch the Configure shell actually runs in.
+	beforeEach(() => vi.stubGlobal('window', {}));
+	afterEach(() => {
+		// Clear while the stub is live — after the unstub the setter no-ops.
+		setPermissions(null);
+		vi.unstubAllGlobals();
+	});
 
 	it('lists the seven sections in sidebar order', () => {
 		expect(CONFIGURE_SECTIONS.map((s) => s.id)).toEqual([

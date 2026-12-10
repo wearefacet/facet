@@ -667,13 +667,15 @@ The role store (`role.svelte.ts`) holds the active role id and the available-rol
 
 #### Permission matching (`can` / `canScope` / nav)
 
-The matcher for the permission manifest lives in `permissions.svelte.ts`: `canInManifest(manifest, doctype, action)` is the pure core, `can()` / `canScope()` wrap it with the store and the preview overlay. Grant order:
+The matcher for the permission manifest lives in `permissions.svelte.ts`: `canInManifest(manifest, doctype, action)` is the pure core, `can()` / `canScope()` wrap it with the store and the preview overlay (`canScopeInManifest` is the pure scope matcher behind `canScope`). Grant order:
 
 1. **Admin short-circuit** — `"*.*" → ["*"]` grants every check (`canScope` returns `'unrestricted'`).
 2. **Exact key** — `manifest[doctype]` grants when it holds the action or `"*"`. An explicit key grant always stands; the wildcard carve-outs never subtract it.
 3. **Wildcard fallback** — when the exact key is absent or lacks the action, the `"*.*"` action list grants the doctype unless the reserved `"*.*.except.<action>"` key for that action subtracts it: an entry matches when it equals the doctype or is a path prefix of it (`core.DocType` also excludes `core.DocType.Comment`). This is what makes a wildcard-with-except role (the seeded `editor`) render its affordances; the backend folds the wildcard lines' `except` carve-outs per action under those reserved keys (see [`iam.md`](../backend/iam.md) → Permission manifest).
 
 `canScope` resolves the scope from `scopes[doctype]` for an exact-key grant and from `scopes["*.*"]` for a fallback grant; an absent entry reads as `'unrestricted'`. The nav uses the same matcher: `buildNavModel` builds a per-doctype visibility predicate (`read` grant through exact key or fallback) instead of iterating manifest keys — the reserved `"*.*.except.<action>"` permissions keys and the `"*.*"` scopes key never name a doctype, and no consumer may iterate either map's keys to render one. Matching semantics are unit-tested in `permissions.spec.ts` and `navModel.spec.ts` (Vitest `server` project).
+
+Like `role.svelte.ts`, the manifest / scopes / visible-tags stores are gated on the browser: module `$state` on the server is shared across concurrent SSR requests, so the setters no-op there and SSR renders fail-closed (no manifest → denied). The universal layout load re-runs in the browser during hydration and hydrates the stores from the request's own data before page loads read them; a Node (Vitest `server`) test drives the browser branch by stubbing a minimal `window` (`sections.spec.ts`, `navState.spec.ts`).
 
 #### Client-side TTL cache (`clientCache.ts`)
 

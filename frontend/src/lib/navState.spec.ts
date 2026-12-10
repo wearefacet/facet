@@ -53,6 +53,10 @@ function buildNavModelAssertingCacheDrop(model: NavDomain): void {
 
 beforeEach(() => {
 	mockBuildNavModel.mockReset();
+	// The permission store is browser-only (SSR module state is shared across
+	// users), so the tests stub a minimal `window` to drive the browser
+	// branch the rebuild helpers run in.
+	vi.stubGlobal('window', {});
 	setPermissions(null);
 	// Baseline model so "keeps the current model" assertions have something
 	// to compare against.
@@ -62,6 +66,9 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	// Clear while the stub is live — after the unstub the setter no-ops.
+	setPermissions(null);
+	vi.unstubAllGlobals();
 	// Back to the empty module state so tests stay order-independent.
 	setLiveNav([]);
 	setDraftNav([]);

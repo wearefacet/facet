@@ -15,18 +15,31 @@
  * union key hid the editor's Webhook create grant).
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
 	canInManifest,
 	can,
 	canScope,
+	canScopeInManifest,
 	fieldVisible,
 	fieldVisibleInTags,
+	getPermissions,
+	getVisibleTagsMap,
 	setPermissions,
-	setScopes,
 	setVisibleTags
 } from './permissions.svelte';
-import { setPreviewSession, clearPreviewSession } from './previewSession.svelte';
+
+/**
+ * The preview overlay in `permissions.svelte` reads `isPreviewActive()` from
+ * the preview-session store — whose `$state` write is browser-only (a
+ * server-side write poisons shared module state), so the Node tests drive
+ * the preview state through this mock instead of `setPreviewSession`.
+ */
+const previewState = vi.hoisted(() => ({ active: false }));
+vi.mock('./previewSession.svelte', async (importActual) => {
+	const actual = await importActual<typeof import('./previewSession.svelte')>();
+	return { ...actual, isPreviewActive: () => previewState.active };
+});
 
 /**
  * The seeded-editor shape: four wildcard lines whose carve-outs differ per
@@ -262,140 +275,162 @@ describe('canInManifest', () => {
 	});
 });
 
-describe('can (store-backed)', () => {
+describe('can (store glue)', () => {
 	afterEach(() => {
-		setPermissions(null);
-		clearPreviewSession();
+		previewState.active = false;
 	});
 
-	it('delegates to canInManifest with the store manifest', () => {
+	it('is a no-op on the server (state stays fail-closed)', () => {
+		// SSR safety, mirroring `role.svelte.ts`: the manifest store is
+		// browser-only — a server-side write would leak one user's manifest
+		// into another user's SSR render. In Node the setter no-ops and every
+		// check fails closed.
 		setPermissions(EDITOR_MANIFEST);
-		expect(can('crm.Deal', 'read')).toBe(true);
-		expect(can('core.SystemSettings', 'read')).toBe(false);
+		expect(getPermissions()).toBeNull();
+		expect(can('crm.Deal', 'read')).toBe(false);
 	});
 
 	it('returns false with no manifest', () => {
-		setPermissions(null);
 		expect(can('crm.Deal', 'read')).toBe(false);
 	});
 
 	it('returns true for every check while a preview session is active', () => {
-		setPermissions(null);
-		setPreviewSession({
-			draftId: '_abc',
-			token: 'test-token',
-			expiresAt: Math.floor(Date.now() / 1000) + 60
-		});
+		previewState.active = true;
 		expect(can('crm.Deal', 'read')).toBe(true);
 		expect(can('core.SystemSettings', 'delete')).toBe(true);
 	});
 });
 
-describe('canScope (store-backed)', () => {
-	afterEach(() => {
-		setPermissions(null);
-		setScopes(null);
-	});
-
+describe('canScopeInManifest', () => {
 	it("returns 'denied' without a manifest", () => {
-		setPermissions(null);
-		expect(canScope('core.CollectionView', 'create')).toBe('denied');
+		expect(canScopeInManifest(null, null, 'core.CollectionView', 'create')).toBe('denied');
 	});
 
 	it("returns 'unrestricted' on the admin wildcard", () => {
-		setPermissions({ '*.*': ['*'] });
-		setScopes({ '*.*': { create: ['mine'] } });
-		expect(canScope('core.CollectionView', 'create')).toBe('unrestricted');
+		expect(
+			canScopeInManifest({ '*.*': ['*'] }, { '*.*': { create: ['mine'] } }, 'core.CollectionView', 'create')
+		).toBe('unrestricted');
 	});
 
 	it("returns 'unrestricted' when no scope map is loaded", () => {
-		setPermissions({ 'core.CollectionView': ['create'] });
-		setScopes(null);
-		expect(canScope('core.CollectionView', 'create')).toBe('unrestricted');
+		expect(
+			canScopeInManifest({ 'core.CollectionView': ['create'] }, null, 'core.CollectionView', 'create')
+		).toBe('unrestricted');
 	});
 
 	it("returns 'unrestricted' when the scope entry is absent", () => {
-		setPermissions({ 'core.CollectionView': ['create'] });
-		setScopes({ 'core.CollectionView': { update: ['mine'] } });
-		expect(canScope('core.CollectionView', 'create')).toBe('unrestricted');
+		expect(
+			canScopeInManifest(
+				{ 'core.CollectionView': ['create'] },
+				{ 'core.CollectionView': { update: ['mine'] } },
+				'core.CollectionView',
+				'create'
+			)
+		).toBe('unrestricted');
 	});
 
 	it('returns the alias list of an exact-key grant', () => {
-		setPermissions({ 'core.CollectionView': ['create'] });
-		setScopes({ 'core.CollectionView': { create: ['mine'] } });
-		expect(canScope('core.CollectionView', 'create')).toEqual(['mine']);
+		expect(
+			canScopeInManifest(
+				{ 'core.CollectionView': ['create'] },
+				{ 'core.CollectionView': { create: ['mine'] } },
+				'core.CollectionView',
+				'create'
+			)
+		).toEqual(['mine']);
 	});
 
 	it('resolves the wildcard-fallback scope from scopes["*.*"]', () => {
-		setPermissions({ '*.*': ['create'] });
-		setScopes({ '*.*': { create: ['mine'] } });
-		expect(canScope('crm.Deal', 'create')).toEqual(['mine']);
+		expect(
+			canScopeInManifest({ '*.*': ['create'] }, { '*.*': { create: ['mine'] } }, 'crm.Deal', 'create')
+		).toEqual(['mine']);
 	});
 
 	it('resolves the domain-wildcard scope from scopes["hr.*"]', () => {
-		setPermissions({ 'hr.*': ['create'] });
-		setScopes({ 'hr.*': { create: ['mine'] } });
-		expect(canScope('hr.Request', 'create')).toEqual(['mine']);
+		expect(
+			canScopeInManifest({ 'hr.*': ['create'] }, { 'hr.*': { create: ['mine'] } }, 'hr.Request', 'create')
+		).toEqual(['mine']);
 	});
 
 	it("returns 'unrestricted' when the domain-wildcard grant has no scope entry", () => {
-		setPermissions({ 'hr.*': ['create'] });
-		setScopes({ 'crm.Deal': { create: ['mine'] } });
-		expect(canScope('hr.Request', 'create')).toBe('unrestricted');
+		expect(
+			canScopeInManifest(
+				{ 'hr.*': ['create'] },
+				{ 'crm.Deal': { create: ['mine'] } },
+				'hr.Request',
+				'create'
+			)
+		).toBe('unrestricted');
 	});
 
 	it("returns 'denied' when no exact, domain-wildcard, or *.* key grants", () => {
-		setPermissions({ 'hr.*': ['read'], '*.*': ['update'] });
-		setScopes({});
-		expect(canScope('hr.Request', 'create')).toBe('denied');
+		expect(
+			canScopeInManifest({ 'hr.*': ['read'], '*.*': ['update'] }, {}, 'hr.Request', 'create')
+		).toBe('denied');
 	});
 
 	it("returns 'unrestricted' when the wildcard fallback has no scope entry", () => {
-		setPermissions({ '*.*': ['create'] });
-		setScopes({ 'crm.Deal': { create: ['mine'] } });
-		expect(canScope('crm.Deal', 'create')).toBe('unrestricted');
+		expect(
+			canScopeInManifest(
+				{ '*.*': ['create'] },
+				{ 'crm.Deal': { create: ['mine'] } },
+				'crm.Deal',
+				'create'
+			)
+		).toBe('unrestricted');
 	});
 
 	it("returns 'denied' when the wildcard fallback is suppressed by an except", () => {
-		setPermissions({ '*.*': ['create'], '*.*.except.create': ['core.SystemSettings'] });
-		setScopes({ '*.*': { create: ['mine'] } });
-		expect(canScope('core.SystemSettings', 'create')).toBe('denied');
-		expect(canScope('crm.Deal', 'create')).toEqual(['mine']);
+		const manifest = { '*.*': ['create'], '*.*.except.create': ['core.SystemSettings'] };
+		const scopes = { '*.*': { create: ['mine'] } };
+		expect(canScopeInManifest(manifest, scopes, 'core.SystemSettings', 'create')).toBe('denied');
+		expect(canScopeInManifest(manifest, scopes, 'crm.Deal', 'create')).toEqual(['mine']);
 	});
 
 	it("returns 'denied' when an exact key lacks the action and the doctype is excepted", () => {
-		setPermissions({
+		const manifest = {
 			'*.*': ['read', 'update'],
 			'core.Domain': ['update'],
 			'*.*.except.read': ['core.Domain']
-		});
-		setScopes({ '*.*': { read: [], update: [] } });
-		expect(canScope('core.Domain', 'read')).toBe('denied');
-		expect(canScope('core.Domain', 'update')).toBe('unrestricted');
+		};
+		const scopes = { '*.*': { read: [], update: [] } };
+		expect(canScopeInManifest(manifest, scopes, 'core.Domain', 'read')).toBe('denied');
+		expect(canScopeInManifest(manifest, scopes, 'core.Domain', 'update')).toBe('unrestricted');
 	});
 
 	it('resolves the editor webhook create as unrestricted through the fallback (B-85)', () => {
 		// The exact $mine key lacks create; the wildcard fallback grants it
 		// and reads the scope from scopes["*.*"] (unrestricted — the create
 		// line holds no scope).
-		setPermissions(EDITOR_MANIFEST);
-		setScopes({
+		const scopes = {
 			'*.*': { create: [], update: [], delete: [], read: [] },
 			'core.Webhook': { read: ['mine'], update: ['mine'], delete: ['mine'] }
-		});
+		};
 		// An empty alias list reads as unrestricted (the wildcard create line
 		// holds no scope).
-		expect(canScope('core.Webhook', 'create')).toEqual([]);
-		expect(canScope('core.Webhook', 'update')).toEqual(['mine']);
+		expect(canScopeInManifest(EDITOR_MANIFEST, scopes, 'core.Webhook', 'create')).toEqual([]);
+		expect(canScopeInManifest(EDITOR_MANIFEST, scopes, 'core.Webhook', 'update')).toEqual(['mine']);
+	});
+});
+
+describe('canScope (store glue)', () => {
+	afterEach(() => {
+		previewState.active = false;
+	});
+
+	it("returns 'unrestricted' for every check while a preview session is active", () => {
+		previewState.active = true;
+		expect(canScope('core.CollectionView', 'create')).toBe('unrestricted');
+	});
+
+	it('reads the browser-only stores (no-op on the server)', () => {
+		// In Node the stores stay null, so the glue fails closed exactly like
+		// SSR does; the manifest logic itself is covered by the pure matcher.
+		expect(canScope('core.CollectionView', 'create')).toBe('denied');
 	});
 });
 
 describe('fieldVisibleInTags', () => {
-	afterEach(() => {
-		setVisibleTags(null);
-		clearPreviewSession();
-	});
-
 	// Mirrors `RBAC::FieldVisibility.field_visible?`: untagged fields need
 	// only the `default` tag, multi-tag fields need every tag, `*` sees all.
 
@@ -427,30 +462,26 @@ describe('fieldVisibleInTags', () => {
 	});
 });
 
-describe('fieldVisible (store-backed)', () => {
+describe('fieldVisible (store glue)', () => {
 	afterEach(() => {
-		setVisibleTags(null);
-		clearPreviewSession();
+		previewState.active = false;
 	});
 
-	it('reads the hydrated visible_tags store', () => {
+	it('is a no-op on the server (no filter without a hydrated store)', () => {
+		// SSR safety: the store is browser-only, so Node stays unhydrated and
+		// the filter fail-opens — the read mask already omitted hidden data
+		// server-side.
 		setVisibleTags(['default']);
-		expect(fieldVisible({ tags: ['pay'] })).toBe(false);
-		expect(fieldVisible({})).toBe(true);
+		expect(getVisibleTagsMap()).toBeNull();
+		expect(fieldVisible({ tags: ['pay'] })).toBe(true);
 	});
 
 	it('applies no filter without a hydrated store', () => {
-		setVisibleTags(null);
 		expect(fieldVisible({ tags: ['pay'] })).toBe(true);
 	});
 
 	it('grants every check while a preview session is active', () => {
-		setVisibleTags(['default']);
-		setPreviewSession({
-			draftId: '_abc',
-			token: 'test-token',
-			expiresAt: Math.floor(Date.now() / 1000) + 60
-		});
+		previewState.active = true;
 		expect(fieldVisible({ tags: ['pay'] })).toBe(true);
 	});
 });
