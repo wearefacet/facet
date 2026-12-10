@@ -678,6 +678,7 @@ See `config.dev.yml` and `config.test.yml` for defaults. Key settings:
 | Key | Default | Description |
 |---|---|---|
 | `iam.jwt.access_token_ttl` | 900 | JWT access token lifetime (seconds) |
+| `iam.jwt.preview_token_ttl` | 3600 | Preview capability token lifetime (seconds, `POST /Api/core/Domain/:id/preview-session`). Far above the access token so a review session does not die under the user; the frontend re-issues the token 120 seconds before expiry. See [`draft-domains.md`](draft-domains.md) → Preview mode |
 | `iam.jwt.refresh_token_ttl` | 1209600 | Redis session TTL (seconds, default 14 days) |
 | `iam.jwt.refresh_grace_window` | 10 | Grace period for parallel refresh (seconds) |
 | `iam.mfa.totp.enabled` | `true` | Whether TOTP MFA is available. The login gates and `MFA.setup` read the **effective policy** instead: `iam.mfa.type` on `core.SystemSettings` (this file boolean translates to the type — true → `totp`, false → `none`) through `IAM::Policy` |

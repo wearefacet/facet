@@ -110,6 +110,7 @@
 	"builder_preview_banner": "Aperçu du brouillon {id}",
 	"builder_preview_hint": "— les modifications de schéma ne sont pas disponibles ici, revenez dans le Builder pour modifier le modèle",
 	"builder_preview_exit": "Quitter l'aperçu",
+	"builder_preview_ended": "Aperçu terminé. Revenez dans le Builder pour le relancer.",
 	"doc_peek_back_aria": "Retour au document précédent",
 	"doc_peek_edit_aria": "Modifier le document",
 	"doc_peek_open_aria": "Ouvrir en pleine page",

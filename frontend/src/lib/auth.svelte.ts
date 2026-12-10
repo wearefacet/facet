@@ -20,6 +20,7 @@
  */
 
 import { apiFetch, setExpiresAt, getExpiresAt } from './session.svelte';
+import { clearPreviewSession } from './previewSession.svelte';
 import * as m from '$lib/paraglide/messages';
 import { setRole } from './role.svelte';
 import { setPermissions, setScopes, setVisibleTags } from './permissions.svelte';
@@ -374,6 +375,9 @@ export async function logout(): Promise<void> {
 	);
 	setExpiresAt(null);
 	setRole(null, null);
+	// End any active preview: the token is bound to the logging-out account,
+	// and a stale overlay would 401 the next account's first requests.
+	clearPreviewSession();
 	// Drop any cached API data so a subsequent login (possibly as a different
 	// user) never sees the previous user's doctype definitions or documents.
 	invalidateAllClientCaches();

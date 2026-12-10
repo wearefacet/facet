@@ -65,6 +65,10 @@ iam:
   # re-enables it through `Facet::Config` so other invite specs can send
   # twice in a row.
   invite_cooldown_seconds: 0
+  jwt:
+    # Preview capability tokens; the preview-session spec asserts `expires_at`
+    # against this value, not a literal.
+    preview_token_ttl: 3600
 
 # Lua sandbox limits for doctype scripts. These deliberately sit above the
 # code defaults (`Config::LuaConfig`: 1M / 32 MB / 0.5 s) so specs that do

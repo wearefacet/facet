@@ -57,8 +57,8 @@ declare global {
 			 * Preview-session mirror read from the `facet.preview-session` cookie.
 			 * Present on a full reload of a live URL during preview; null when no
 			 * preview is active. Forwarded by `+layout.server.ts` to the universal
-			 * `+layout.ts`, which re-injects it into `previewSession.svelte` so SSR
-			 * `apiFetch` calls overlay the Bearer token.
+			 * `+layout.ts` (SSR nav preview mirror) and consumed by `handleFetch`,
+			 * which overlays the Bearer token on document-API fetches.
 			 */
 			previewSession: PreviewSessionCookie | null;
 		}

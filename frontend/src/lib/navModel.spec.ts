@@ -5,7 +5,6 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { buildNavModel, domainProjectionToNavDomain, navDoctypesForDomain } from './navModel';
 import { MockDataDriver } from './datasource/MockDriver';
 import type { ListParams } from './datasource/types';
-import { setPreviewSession, clearPreviewSession } from './previewSession.svelte';
 
 function makeDriver(): MockDataDriver {
 	const driver = new MockDataDriver();
@@ -466,15 +465,15 @@ describe('buildNavModel', () => {
 	});
 
 	describe('preview carve-out', () => {
-		beforeEach(() => clearPreviewSession());
-		afterEach(() => clearPreviewSession());
-
 		it('includes the bound draft in the live nav model when preview is active', async () => {
 			// Without preview, the live nav model filters drafts out — the
 			// `routes/[domain=notApi]/+page.ts` `domains.find` lookup would then
-			// miss `_abc` and the live dashboard would 404 even though `apiFetch`
-			// carries the Bearer token authorising the read. The preview carve-out
-			// in `buildNavModel` exists to keep the bound draft visible.
+			// miss `_abc` and the live dashboard would 404 even though the
+			// Bearer token authorises the read. The preview carve-out in
+			// `buildNavModel` exists to keep the bound draft visible. The SSR
+			// layout load passes the session through `options.previewSession`
+			// (the store is browser-only); the client passes nothing and relies
+			// on the store.
 			const driver = new MockDataDriver();
 			driver.domain('core').doctype('Domain', [
 				{ id: 'hr', color: '#FF0000' },
@@ -494,14 +493,10 @@ describe('buildNavModel', () => {
 				aggregate_root: true
 			});
 
-			setPreviewSession({
-				draftId: '_abc',
-				token: 'test-token',
-				expiresAt: Math.floor(Date.now() / 1000) + 60
-			});
-
 			// `drafts` not set → defaults to `false` (the live path).
-			const model = await buildNavModel(driver);
+			const model = await buildNavModel(driver, undefined, {
+				previewSession: { draftId: '_abc' }
+			});
 
 			const ids = model.map((d) => d.id).sort();
 			// The bound draft `_abc` is included; the unbound draft `_xyz` is not.

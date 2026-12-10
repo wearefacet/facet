@@ -110,6 +110,7 @@
 	"builder_preview_banner": "Previewing draft {id}",
 	"builder_preview_hint": "— schema edits are not available here, return to the Builder to change the model",
 	"builder_preview_exit": "Exit preview",
+	"builder_preview_ended": "Preview ended. Return to the Builder to start it again.",
 	"doc_peek_back_aria": "Back to previous document",
 	"doc_peek_edit_aria": "Edit document",
 	"doc_peek_open_aria": "Open full page",

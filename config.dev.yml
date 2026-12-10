@@ -169,6 +169,10 @@ memory:
 iam:
   jwt:
     access_token_ttl: 900
+    # Preview capability tokens (`POST /Api/core/Domain/:id/preview-session`).
+    # Longer than the access token so a review session survives past an hour;
+    # the frontend re-issues the token two minutes before expiry.
+    preview_token_ttl: 3600
     refresh_token_ttl: 1209600
     refresh_grace_window: 10
   mfa:

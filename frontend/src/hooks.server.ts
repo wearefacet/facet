@@ -8,6 +8,7 @@ import { getTextDirection } from '$lib/paraglide/runtime';
 import { paraglideMiddleware } from '$lib/paraglide/server';
 import * as m from '$lib/paraglide/messages';
 import { apiFetch } from '$lib/session.svelte';
+import { previewAppliesToPath, withPreviewBearer } from '$lib/previewSession.svelte';
 import { applySetCookies } from '$lib/ssrCookies';
 import { CSP_NONCE_PLACEHOLDER, contentSecurityPolicy, mintNonce } from '$lib/csp';
 import { buildLoginRedirect } from '$lib/loginRedirect';
@@ -28,7 +29,22 @@ const handleFetch: HandleFetch = async ({ event, request, fetch }) => {
 	const backend = privateEnv.BACKEND_URL;
 	const rewritten = backend ? await rewriteToBackend(event, request, backend) : request;
 
-	const response = await fetch(rewritten);
+	// Preview overlay (SSR): on a full page load during an active preview, the
+	// in-memory store is empty on the server, so document-API fetches issued by
+	// load functions would otherwise ride the plain cookie session and miss
+	// the draft-scoped data the preview authorises. Inject the Bearer from the
+	// request-scoped cookie mirror, scoped by the same predicate the client's
+	// `apiFetch` applies — identity/settings/notification endpoints and the
+	// issuance route always speak with the real cookie session. `handleAuth`'s
+	// me-call runs BEFORE `locals.previewSession` is set, so it is never
+	// overlaid here.
+	const preview = event.locals.previewSession;
+	const outbound =
+		preview && previewAppliesToPath(new URL(request.url).pathname)
+			? await withPreviewBearer(rewritten, preview.token)
+			: rewritten;
+
+	const response = await fetch(outbound);
 
 	// The rewrite makes the URL cross-origin, and SvelteKit propagates
 	// Set-Cookie back to the browser only for same-origin event.fetch — backend
