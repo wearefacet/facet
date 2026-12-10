@@ -280,7 +280,7 @@ The watcher calls the same `Import.call` with `override_drift: true` — in the 
 
 ### Schema validation on bundled documents
 
-A bundled document lands through `Mutation::Client.create`, so the import runs the write door's structural pass itself (F09-01): `Document::ApplyDefaults`, `Document::Normalize`, then `Document::Validation` — required fields, unknown and server-owned keys, and every field type check (enum membership included). The reference-existence check is skipped: a domain may be imported in several parts, so a row may name a target that lands in a later bundle (see Cross-domain references). A row that fails the structural pass aborts the import with a `422` naming the row and the bundle file; nothing lands.
+A bundled document lands through `Mutation::Client.create`, so the import runs the write door's structural pass itself (F09-01): `Document::ApplyDefaults`, `Document::Normalize`, then `Document::Validation` — required fields, unknown and server-owned keys, and every field type check (enum membership included). The import runs the pass as a system write (`allow_system_writes: true`), so a snapshot may carry the server-owned values the stored content holds: read-only, replicated, and computed (`data`) fields land verbatim (the Lua compute pass re-runs on the next normal mutation). A caller write through the REST door keeps every refusal. The reference-existence check is skipped: a domain may be imported in several parts, so a row may name a target that lands in a later bundle (see Cross-domain references). A row that fails the structural pass aborts the import with a `422` naming the row and the bundle file; nothing lands.
 
 ### Unique constraints on bundled documents
 

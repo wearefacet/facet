@@ -430,6 +430,18 @@ module Facet::Document
       errors.should be_empty
     end
 
+    # A system write (the portable import, the replication handler) carries
+    # the stored computed value — the refusal is a caller-write gate, the
+    # same family as read_only/replicated. A caller write keeps the refusal.
+    it "accepts a computed (data) value on a system write" do
+      defn = Facet::Doctype.make_definition(fields: {
+        "progress" => %({"type": "data", "compute": "wo_progress"}),
+      })
+      doc = JSON.parse(%({"progress": "some_value"}))
+      errors = Validation.validate(doc, defn, allow_system_writes: true)
+      errors.should be_empty
+    end
+
     # ── Multiple errors ──────────────────────────────────────────────
 
     it "returns multiple errors for multiple field violations" do
