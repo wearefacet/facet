@@ -73,6 +73,10 @@ module Facet
           handle_catalog(env)
         end
 
+        get "/Api/core/Package/catalog/:name/readme" do |env|
+          handle_catalog_readme(env)
+        end
+
         post "/Api/core/Package/plan" do |env|
           handle_plan(env)
         end
@@ -127,12 +131,21 @@ module Facet
         packages = index.packages.map do |entry|
           state = installed[entry.name]?
           JSON.parse({
-            name:              entry.name,
-            title:             entry.title,
-            summary:           entry.summary,
-            publisher:         entry.publisher,
-            readme_url:        entry.readme_url,
-            versions:          entry.versions.map(&.version),
+            name:       entry.name,
+            title:      entry.title,
+            summary:    entry.summary,
+            publisher:  entry.publisher,
+            readme_url: entry.readme_url,
+            versions:   entry.versions.map(&.version),
+            releases:   entry.versions.map do |v|
+              {version: v.version, date: v.date, notes: v.notes}
+            end,
+            tags:              entry.tags,
+            license:           entry.license,
+            repository:        entry.repository,
+            verified:          entry.verified,
+            site:              entry.site,
+            content:           content_body(entry.content),
             installed_version: state.try(&.[:version]),
             installed_status:  state.try(&.[:status]),
           }.to_json)
@@ -143,6 +156,44 @@ module Facet
           fetched_at: Time.utc.to_rfc3339,
           packages:   packages,
         }.to_json)
+      end
+
+      # The optional content counts in the catalog answer — `null` when
+      # the index entry does not carry them.
+      private def self.content_body(content : Registry::Content?) : JSON::Any
+        return JSON::Any.new(nil) unless content
+        JSON.parse({
+          domains:        content.domains,
+          role_templates: content.role_templates,
+          apps:           content.apps,
+        }.to_json)
+      end
+
+      # `GET /Api/core/Package/catalog/:name/readme` — the package's
+      # README, fetched from the registry server-side (the browser never
+      # talks to the registry). `text/markdown; charset=utf-8`. A package
+      # missing from the index, or one whose entry carries no readme_url,
+      # answers `404`; an upstream failure is a `502` — the registry
+      # being infrastructure.
+      private def self.handle_catalog_readme(env)
+        auth = HTTP::Helpers.auth_context(env)
+
+        if gate_error = static_pre_gate_denied?(env, auth)
+          return error(env, gate_error.status, gate_error.message)
+        end
+
+        name = env.params.url["name"]
+
+        begin
+          body = Registry.fetch_readme(name)
+        rescue ex : Registry::Error
+          return error(env, ex.status, ex.message || "The registry request failed")
+        end
+
+        env.response.status_code = 200
+        env.response.content_type = "text/markdown; charset=utf-8"
+        env.response.print(body)
+        ""
       end
 
       # ── Plan (dry run) ──────────────────────────────────────────────
@@ -234,37 +285,16 @@ module Facet
 
       # ── Upgrade ─────────────────────────────────────────────────────
 
-      # `POST /Api/core/Package/:name/upgrade` — the new release's
-      # archive uploads exactly like an install (`signature` query
-      # parameter required). `dry_run=true` answers the upgrade plan
-      # synchronously: the drift list, the template impact preview, and
-      # the doctypes the release drops. Without it the route pre-verifies
-      # (a drift refusal without `allow_partial=true` answers `409`
-      # before any job row exists), stages the artifact, and enqueues the
-      # `package_upgrade` job. An upgrade cannot rename — the installed
-      # domain map is fixed.
-      # Reads the upgrade's spooled archive: signature, zip check, parse,
-      # and the route's package-name match. The first failure answers.
-      private def self.read_upgrade_envelope(
-        env,
-        path : String,
-        name : String,
-      ) : Archive::Envelope | ServiceError
-        if gate_error = verify_signature(env, path)
-          return gate_error
-        end
-        unless Archive.zip?(path)
-          return ServiceError.new(422, "Package must be a .facet-pkg (zip) archive")
-        end
-        envelope = read_envelope(path)
-        return envelope if envelope.is_a?(ServiceError)
-        unless envelope.manifest.name == name
-          return ServiceError.new(422,
-            "The archive holds package '#{envelope.manifest.name}', not '#{name}'")
-        end
-        envelope
-      end
-
+      # `POST /Api/core/Package/:name/upgrade` — the new release arrives
+      # exactly like an install: either the archive uploads (`signature`
+      # query parameter required) or a JSON `{name, version}` body
+      # resolves through the registry. `dry_run=true` answers the upgrade
+      # plan synchronously: the drift list, the template impact preview,
+      # and the doctypes the release drops. Without it the route
+      # pre-verifies (a drift refusal without `allow_partial=true`
+      # answers `409` before any job row exists), stages the artifact,
+      # and enqueues the `package_upgrade` job. An upgrade cannot rename
+      # — the installed domain map is fixed.
       private def self.handle_upgrade(env)
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
@@ -275,12 +305,11 @@ module Facet
           return error(env, gate_error.status, gate_error.message)
         end
 
-        spooled = spool_upload(env)
-        return error(env, spooled.status, spooled.message) if spooled.is_a?(ServiceError)
+        prepared = prepare_upgrade_archive(env, env.params.url["name"])
+        return error(env, prepared.status, prepared.message) if prepared.is_a?(ServiceError)
 
         begin
-          envelope = read_upgrade_envelope(env, spooled.path, env.params.url["name"])
-          return error(env, envelope.status, envelope.message) if envelope.is_a?(ServiceError)
+          envelope = prepared.envelope
 
           if gate_error = Database.with_db(:read_only) { |db| app_gate_denied?(db, auth, envelope) }
             return error(env, gate_error.status, gate_error.message)
@@ -305,7 +334,7 @@ module Facet
 
           manifest = envelope.manifest
           artifact = Database.with_db do |db|
-            ImportExport::Artifacts.put(db, File.open(spooled.path, "rb"),
+            ImportExport::Artifacts.put(db, File.open(prepared.path, "rb"),
               "#{manifest.name}-#{manifest.version}.facet-pkg", "application/zip", auth)
           end
 
@@ -317,7 +346,7 @@ module Facet
             status_url: "/Api/core/Package/install/#{job_id}",
           })
         ensure
-          File.delete?(spooled.path)
+          File.delete?(prepared.path)
         end
       end
 
@@ -615,6 +644,73 @@ module Facet
         end
       end
 
+      # The upgrade's archive: the body is either a JSON `{name,
+      # version}` (registry source — fetch, verify sha256 and signature;
+      # the body's `name` must match the route's) or the archive itself
+      # (spool, verify the `signature` parameter). Both land on the zip
+      # check, the parse, the package-name match against the route, and
+      # the temp path the caller deletes. The registry download runs no
+      # detached-signature gate of its own — the fetch already verified
+      # the archive's sha256 and signature server-side.
+      private def self.prepare_upgrade_archive(env, name : String) : UpgradePrepared | ServiceError
+        if env.request.headers["Content-Type"]?.try(&.starts_with?("application/json"))
+          fetched = fetch_registry_upgrade(env, name)
+          return fetched if fetched.is_a?(ServiceError)
+          path = fetched
+        else
+          spooled = spool_upload(env)
+          return spooled if spooled.is_a?(ServiceError)
+          path = spooled.path
+
+          if gate_error = verify_signature(env, path)
+            File.delete?(path)
+            return gate_error
+          end
+        end
+
+        begin
+          unless Archive.zip?(path)
+            File.delete?(path)
+            return ServiceError.new(422, "Package must be a .facet-pkg (zip) archive")
+          end
+          envelope = read_envelope(path)
+          if envelope.is_a?(ServiceError)
+            File.delete?(path)
+            return envelope
+          end
+          unless envelope.manifest.name == name
+            File.delete?(path)
+            return ServiceError.new(422,
+              "The archive holds package '#{envelope.manifest.name}', not '#{name}'")
+          end
+          UpgradePrepared.new(path: path, envelope: envelope)
+        rescue ex
+          File.delete?(path)
+          raise ex
+        end
+      end
+
+      # The upgrade's registry JSON source: parses `{name, version}` and
+      # refuses a body naming another package, then downloads the release
+      # to a temp file (sha256 + detached signature verified in the
+      # fetch). Raises nothing — every refusal is a `ServiceError`.
+      private def self.fetch_registry_upgrade(env, name : String) : String | ServiceError
+        params = registry_params(env)
+        return params if params.is_a?(ServiceError)
+
+        source = params.registry_source
+        return ServiceError.new(422, "The JSON body must carry a name and a version") unless source
+        if source[:name] != name
+          return ServiceError.new(422, "The JSON body names package '#{source[:name]}', not '#{name}'")
+        end
+
+        begin
+          Registry.fetch_package(source[:name], source[:version])
+        rescue ex : Registry::Error
+          ServiceError.new(ex.status, ex.message || "The registry request failed")
+        end
+      end
+
       # Spools the request body to a temp file. `413` when the upload
       # exceeds `packages.max_bytes` — the package concern's own cap, so
       # a registry of large packages never lifts the artifact cap.
@@ -672,13 +768,16 @@ module Facet
         path : String,
         envelope : Archive::Envelope,
         params : RequestParams
+      private record UpgradePrepared, path : String, envelope : Archive::Envelope
 
       # ── Response and payload shapes ─────────────────────────────────
 
       # The plan response: the manifest identity (the dialog header), the
       # domain pairs with their default targets, the doctypes, the
       # templates, the offered suggested roles (the caller ticks a
-      # subset), the apps, and the seed row count.
+      # subset), the apps, and the seed row count. The `facet` range and
+      # the required domains ride along — the marketplace detail view
+      # renders them as the package's requirements.
       private def self.plan_body(envelope : Archive::Envelope, plan : Install::Plan) : JSON::Any
         manifest = envelope.manifest
         JSON.parse({
@@ -688,12 +787,14 @@ module Facet
             title:     manifest.title,
             publisher: manifest.publisher,
           },
-          domains:        plan.domains,
-          doctypes:       plan.doctypes,
-          role_templates: plan.role_templates,
-          offered_roles:  envelope.roles.map(&.name).sort!,
-          apps:           plan.apps,
-          seed_documents: plan.seed_documents,
+          domains:          plan.domains,
+          doctypes:         plan.doctypes,
+          role_templates:   plan.role_templates,
+          offered_roles:    envelope.roles.map(&.name).sort!,
+          apps:             plan.apps,
+          seed_documents:   plan.seed_documents,
+          facet:            manifest.facet,
+          requires_domains: manifest.requires_domains,
         }.to_json)
       end
 

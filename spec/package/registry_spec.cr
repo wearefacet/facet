@@ -309,4 +309,153 @@ describe Facet::Package::Registry do
       end
     end
   end
+
+  describe "index entry metadata" do
+    it "parses the optional catalogue fields and per-version date/notes" do
+      archive = "fake archive bytes".to_slice
+      digest = OpenSSL::Digest.new("SHA256")
+      digest.update(archive)
+      index_body = {
+        "generated_at" => "2026-12-01T00:00:00Z",
+        "packages"     => [
+          {
+            "name"       => "crm",
+            "title"      => "CRM for B2B",
+            "summary"    => "Companies, contacts, deals.",
+            "publisher"  => "amplitude",
+            "readme_url" => "http://127.0.0.1:1/readme.md",
+            "tags"       => ["crm", "sales"],
+            "license"    => "Apache-2.0",
+            "repository" => "https://github.com/wearefacet/pkg-crm",
+            "verified"   => true,
+            "site"       => "amplitude.solutions",
+            "content"    => {"domains" => 1, "role_templates" => 3, "apps" => 2},
+            "versions"   => [
+              {
+                "version"      => "1.2.0",
+                "facet"        => ">=0.0.0",
+                "sha256"       => digest.hexfinal,
+                "download_url" => "http://127.0.0.1:1/crm-1.2.0.facet-pkg",
+                "date"         => "2026-12-02",
+                "notes"        => "Deal forecasting fields.",
+              },
+            ],
+          },
+        ],
+      }.to_json
+      sig = pkg_reg_sign_bytes(index_body.to_slice)
+      port = start_pkg_registry({
+        "/index.json"     => index_body.to_slice,
+        "/index.json.sig" => sig.to_slice,
+      })
+
+      with_pkg_registry("http://127.0.0.1:#{port}") do
+        entry = Facet::Package::Registry.fetch_index.packages.first
+        entry.tags.should eq(["crm", "sales"])
+        entry.license.should eq("Apache-2.0")
+        entry.repository.should eq("https://github.com/wearefacet/pkg-crm")
+        entry.verified.should be_true
+        entry.site.should eq("amplitude.solutions")
+        content = entry.content.not_nil!
+        content.domains.should eq(1)
+        content.role_templates.should eq(3)
+        content.apps.should eq(2)
+        entry.versions.first.date.should eq("2026-12-02")
+        entry.versions.first.notes.should eq("Deal forecasting fields.")
+      end
+    end
+
+    it "defaults the optional fields when the index does not carry them" do
+      archive = "fake archive bytes".to_slice
+      index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
+      sig = pkg_reg_sign_bytes(index_body.to_slice)
+      port = start_pkg_registry({
+        "/index.json"     => index_body.to_slice,
+        "/index.json.sig" => sig.to_slice,
+      })
+
+      with_pkg_registry("http://127.0.0.1:#{port}") do
+        entry = Facet::Package::Registry.fetch_index.packages.first
+        entry.tags.should be_empty
+        entry.license.should be_empty
+        entry.repository.should be_empty
+        entry.verified.should be_false
+        entry.site.should be_empty
+        entry.content.should be_nil
+        entry.versions.first.date.should be_empty
+        entry.versions.first.notes.should be_empty
+      end
+    end
+
+    it "drops a malformed content object instead of refusing the index" do
+      archive = "fake archive bytes".to_slice
+      index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
+      # Splice a partial content object into the entry JSON: a shape the
+      # reader cannot complete is a hidden field, not a broken index.
+      head = index_body.sub("\"versions\"", "\"content\": {\"domains\": 1}, \"versions\"")
+      sig = pkg_reg_sign_bytes(head.to_slice)
+      port = start_pkg_registry({
+        "/index.json"     => head.to_slice,
+        "/index.json.sig" => sig.to_slice,
+      })
+
+      with_pkg_registry("http://127.0.0.1:#{port}") do
+        entry = Facet::Package::Registry.fetch_index.packages.first
+        entry.content.should be_nil
+      end
+    end
+  end
+
+  describe "fetch_readme" do
+    it "fetches the entry's readme server-side" do
+      archive = "fake archive bytes".to_slice
+      url_path = "/packages/crm-1.2.0.facet-pkg"
+      routes = {} of String => Bytes
+      port = start_pkg_registry(routes)
+
+      index_body = pkg_reg_index(archive, "http://127.0.0.1:#{port}#{url_path}")
+      routes["/index.json"] = index_body.to_slice
+      routes["/index.json.sig"] = pkg_reg_sign_bytes(index_body.to_slice).to_slice
+      routes["#{url_path}/readme.md"] = "# CRM for B2B\n\nCompanies, contacts, deals.".to_slice
+
+      with_pkg_registry("http://127.0.0.1:#{port}") do
+        # pkg_reg_index points readme_url at "#{download_url}/readme.md".
+        Facet::Package::Registry.fetch_readme("crm").should contain("# CRM for B2B")
+      end
+    end
+
+    it "answers 404 for an unknown package" do
+      archive = "fake archive bytes".to_slice
+      index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
+      index_sig = pkg_reg_sign_bytes(index_body.to_slice)
+      port = start_pkg_registry({
+        "/index.json"     => index_body.to_slice,
+        "/index.json.sig" => index_sig.to_slice,
+      })
+
+      with_pkg_registry("http://127.0.0.1:#{port}") do
+        ex = expect_raises(Facet::Package::Registry::Error) do
+          Facet::Package::Registry.fetch_readme("nosuch")
+        end
+        ex.status.should eq(404)
+      end
+    end
+
+    it "answers 502 when the readme fetch fails upstream" do
+      archive = "fake archive bytes".to_slice
+      index_body = pkg_reg_index(archive, "http://127.0.0.1:1/crm-1.2.0.facet-pkg")
+      index_sig = pkg_reg_sign_bytes(index_body.to_slice)
+      port = start_pkg_registry({
+        "/index.json"     => index_body.to_slice,
+        "/index.json.sig" => index_sig.to_slice,
+      })
+
+      with_pkg_registry("http://127.0.0.1:#{port}") do
+        ex = expect_raises(Facet::Package::Registry::Error) do
+          Facet::Package::Registry.fetch_readme("crm")
+        end
+        ex.status.should eq(502)
+      end
+    end
+  end
 end

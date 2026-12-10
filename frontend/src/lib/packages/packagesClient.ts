@@ -4,6 +4,7 @@
 /**
  * Marketplace-package API client — the thin wrapper over the package
  * concern's routes (`GET /Api/core/Package/catalog`,
+ * `GET /Api/core/Package/catalog/:name/readme`,
  * `POST /Api/core/Package/plan`, `POST /Api/core/Package/install`,
  * `POST /Api/core/Package/:name/upgrade`,
  * `POST /Api/core/Package/:name/uninstall`,
@@ -15,12 +16,12 @@
  * state. Components pass `apiFetch` (which carries token refresh / 401
  * recovery).
  *
- * Two install sources: an upload (the `.facet-pkg` archive bytes in the
- * request body, the publisher's base64 signature in the `signature` query
- * parameter) and the registry (a JSON `{name, version}` body — the backend
- * fetches the archive and verifies sha256 + signature itself). The rename
- * and role choices ride the query string for uploads and the JSON body for
- * the registry path.
+ * Two install sources — and, for the upgrade, the same pair: an upload
+ * (the `.facet-pkg` archive bytes in the request body, the publisher's
+ * base64 signature in the `signature` query parameter) and the registry (a
+ * JSON `{name, version}` body — the backend fetches the archive and
+ * verifies sha256 + signature itself). The rename and role choices ride
+ * the query string for uploads and the JSON body for the registry path.
  */
 
 import * as m from '$lib/paraglide/messages';
@@ -46,6 +47,10 @@ export interface PackagePlan {
 	apps: string[];
 	/** The seed reference rows the package creates. */
 	seed_documents: number;
+	/** The required Facet range from the manifest (absent → empty). */
+	facet: string;
+	/** The domains the manifest requires on the instance (absent → empty). */
+	requires_domains: string[];
 }
 
 /** The `202` enqueue-mode body, normalised. */
@@ -95,10 +100,30 @@ export interface PackageInstallReport {
 
 // ── Catalog ────────────────────────────────────────────────────────────
 
+/** One release in the enriched catalog answer: the version string plus the
+ *  optional display metadata the index carries (release date YYYY-MM-DD,
+ *  one-line note — empty when absent). */
+export interface CatalogRelease {
+	version: string;
+	date: string;
+	notes: string;
+}
+
+/** The optional per-package content counts the registry build derives from
+ *  the manifest — the card's meta line. `null` when the index does not
+ *  carry them. */
+export interface CatalogContent {
+	domains: number;
+	role_templates: number;
+	apps: number;
+}
+
 /** One catalog entry — a registry index package marked with the install
  *  state. `versions` are the registry's version strings; the download
  *  URLs and checksums stay server-side (the browser never fetches
- *  archives directly). */
+ *  archives directly). The catalogue metadata (tags, license, repository,
+ *  vendor marker, content counts) is optional — an index that does not
+ *  carry it normalises to empty, and the UI hides the pieces it powers. */
 export interface CatalogEntry {
 	name: string;
 	title: string;
@@ -106,6 +131,16 @@ export interface CatalogEntry {
 	publisher: string;
 	readme_url: string;
 	versions: string[];
+	/** The versions with their optional date/notes, in index order. */
+	releases: CatalogRelease[];
+	tags: string[];
+	license: string;
+	repository: string;
+	/** The registry's review marker: `true` — reviewed vendor,
+	 *  `false` — community, `null` — the index does not say. */
+	verified: boolean | null;
+	site: string;
+	content: CatalogContent | null;
 	installed_version: string | null;
 	installed_status: string | null;
 }
@@ -333,7 +368,9 @@ function normalisePlan(parsed: Record<string, unknown>): PackagePlan {
 		role_templates: asStringList(parsed.role_templates),
 		offered_roles: asStringList(parsed.offered_roles),
 		apps: asStringList(parsed.apps),
-		seed_documents: typeof parsed.seed_documents === 'number' ? parsed.seed_documents : 0
+		seed_documents: typeof parsed.seed_documents === 'number' ? parsed.seed_documents : 0,
+		facet: typeof parsed.facet === 'string' ? parsed.facet : '',
+		requires_domains: asStringList(parsed.requires_domains)
 	};
 }
 
@@ -472,6 +509,57 @@ export async function enqueuePackageUpgrade(
 	return normaliseEnqueue(await response.json());
 }
 
+/** Plans a registry-sourced upgrade: the JSON body names the release, the
+ *  backend fetches the archive from the registry and answers the same
+ *  upgrade plan the upload path returns. */
+export async function planRegistryUpgrade(
+	fetchImpl: FetchImpl,
+	name: string,
+	source: RegistrySource
+): Promise<UpgradePlan> {
+	const response = await fetchImpl(
+		`/Api/core/Package/${encodeURIComponent(name)}/upgrade${packageActionQuery(undefined, {
+			dry_run: 'true'
+		})}`,
+		{
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				'X-Requested-With': 'XMLHttpRequest'
+			},
+			body: JSON.stringify(registryBody(source))
+		}
+	);
+	if (!response.ok) throw await parseError(response);
+	return normaliseUpgradePlan(await response.json());
+}
+
+/** Enqueues a registry-sourced upgrade. `allowPartial` keeps customized
+ *  surfaces (status `partially_upgraded`); without it the route answers
+ *  `409` on drift. */
+export async function enqueueRegistryUpgrade(
+	fetchImpl: FetchImpl,
+	name: string,
+	source: RegistrySource,
+	opts?: { allowPartial?: boolean }
+): Promise<EnqueueResult> {
+	const flags: Record<string, string> = {};
+	if (opts?.allowPartial) flags.allow_partial = 'true';
+	const response = await fetchImpl(
+		`/Api/core/Package/${encodeURIComponent(name)}/upgrade${packageActionQuery(undefined, flags)}`,
+		{
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				'X-Requested-With': 'XMLHttpRequest'
+			},
+			body: JSON.stringify(registryBody(source))
+		}
+	);
+	if (!response.ok) throw await parseError(response);
+	return normaliseEnqueue(await response.json());
+}
+
 function normaliseUpgradePlan(parsed: Record<string, unknown>): UpgradePlan {
 	return {
 		installed_version: String(parsed.installed_version ?? ''),
@@ -563,16 +651,63 @@ export async function fetchCatalog(fetchImpl: FetchImpl): Promise<CatalogRespons
 }
 
 function normaliseCatalogEntry(entry: Record<string, unknown>): CatalogEntry {
+	const versions = asStringList(entry.versions);
+	const releases = Array.isArray(entry.releases)
+		? (
+				entry.releases.filter(
+					(r): r is Record<string, unknown> => !!r && typeof r === 'object'
+				) as Record<string, unknown>[]
+			).map((r) => ({
+				version: String(r.version ?? ''),
+				date: typeof r.date === 'string' ? r.date : '',
+				notes: typeof r.notes === 'string' ? r.notes : ''
+			}))
+		: [];
+	const content =
+		entry.content && typeof entry.content === 'object'
+			? (() => {
+					const c = entry.content as Record<string, unknown>;
+					if (
+						typeof c.domains !== 'number' ||
+						typeof c.role_templates !== 'number' ||
+						typeof c.apps !== 'number'
+					)
+						return null;
+					return { domains: c.domains, role_templates: c.role_templates, apps: c.apps };
+				})()
+			: null;
 	return {
 		name: String(entry.name ?? ''),
 		title: String(entry.title ?? entry.name ?? ''),
 		summary: String(entry.summary ?? ''),
 		publisher: String(entry.publisher ?? ''),
 		readme_url: String(entry.readme_url ?? ''),
-		versions: asStringList(entry.versions),
+		versions,
+		releases,
+		tags: asStringList(entry.tags),
+		license: typeof entry.license === 'string' ? entry.license : '',
+		repository: typeof entry.repository === 'string' ? entry.repository : '',
+		verified: typeof entry.verified === 'boolean' ? entry.verified : null,
+		site: typeof entry.site === 'string' ? entry.site : '',
+		content,
 		installed_version: typeof entry.installed_version === 'string' ? entry.installed_version : null,
 		installed_status: typeof entry.installed_status === 'string' ? entry.installed_status : null
 	};
+}
+
+/** Fetches one package's README through the backend's server-side proxy —
+ *  the browser never talks to the registry. Rejects with the backend's
+ *  message (404 when the package is unknown or carries no readme). */
+export async function fetchReadme(fetchImpl: FetchImpl, name: string): Promise<string> {
+	const response = await fetchImpl(`/Api/core/Package/catalog/${encodeURIComponent(name)}/readme`);
+	if (!response.ok) throw await parseError(response);
+	return await response.text();
+}
+
+/** Strict semver comparison: true when `a` is newer than `b` — the
+ *  Updates tab and the version card's move-forward rule. */
+export function versionNewerThan(a: string, b: string): boolean {
+	return compareVersions(a, b) > 0;
 }
 
 /** The catalog's latest version: strict semver ordering — numeric

@@ -251,6 +251,8 @@ The application uses four disjoint route subtrees — capitalized to avoid colli
 | Configure — assignments matrix                                       | `/Configure/access/assignments`                    |
 | Configure — accounts (admin)                                         | `/Configure/access/accounts`                       |
 | Configure — currencies (admin)                                       | `/Configure/currencies`                            |
+| Configure — package marketplace (admin)                              | `/Configure/packages`                              |
+| Configure — package detail (admin)                                   | `/Configure/packages/[name]`                       |
 | Configure — audit log                                                | `/Configure/audit`                                 |
 | Configure — index status (admin)                                     | `/Configure/platform/indexes`                      |
 | Configure — artifacts (admin)                                        | `/Configure/platform/artifacts`                    |

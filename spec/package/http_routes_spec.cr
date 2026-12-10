@@ -130,6 +130,14 @@ PKG_HTTP_PRIVATE_KEY = <<-PEM
   -----END PRIVATE KEY-----
   PEM
 
+# The public half of the fixed test keypair (matches `config.test.yml`
+# → `packages.trusted_keys`; the private half above).
+PKG_HTTP_PUBLIC_KEY = <<-PEM
+  -----BEGIN PUBLIC KEY-----
+  MCowBQYDK2VwAyEAdcom5GnE22qoJ09X6vXsKuFU/Ovht/gr7E7XCAMqQq4=
+  -----END PUBLIC KEY-----
+  PEM
+
 # The base64 detached signature of the given bytes — the value the
 # routes' `signature` query parameter expects.
 private def pkg_sign(bytes : Bytes) : String
@@ -185,6 +193,14 @@ private def post_json_package_install(json : String) : HTTP::Client::Response
   call_api_raw(HTTP::Request.new("POST", "/Api/core/Package/install", headers, body: json))
 end
 
+# The upgrade's registry JSON source: `{name, version}` resolves through
+# the registry, so no archive upload (and no signature parameter).
+private def post_json_package_upgrade(name : String, json : String, query : String = "") : HTTP::Client::Response
+  headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
+  suffix = query.empty? ? "" : "?#{query}"
+  call_api_raw(HTTP::Request.new("POST", "/Api/core/Package/#{name}/upgrade#{suffix}", headers, body: json))
+end
+
 private def post_package_upgrade(name : String, bytes : Bytes, query : String = "") : HTTP::Client::Response
   call_api_raw(pkg_signed_request("POST", "/Api/core/Package/#{name}/upgrade", bytes, query))
 end
@@ -196,6 +212,103 @@ end
 
 private def get_package_catalog : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", "/Api/core/Package/catalog"))
+end
+
+private def get_package_readme(name : String) : HTTP::Client::Response
+  call_api(HTTP::Request.new("GET", "/Api/core/Package/catalog/#{name}/readme"))
+end
+
+# ── Fake registry ─────────────────────────────────────────────────────
+
+# The routes that hit the registry (the catalog's enriched answer, the
+# readme proxy, the upgrade's JSON source) spin this in-spec HTTP server
+# and point `packages.registry_url` at it. One served path → bytes; a
+# path outside the map answers 404.
+alias PkgHttpRegistryRoute = Tuple(Int32, Bytes)
+
+private def start_pkg_http_registry(routes : Hash(String, Bytes)) : Int32
+  ready = Channel(Int32).new
+  server = HTTP::Server.new do |context|
+    body = routes[context.request.path]?
+    if body
+      context.response.status_code = 200
+      context.response.content_type = "application/octet-stream"
+      context.response.write(body)
+    else
+      context.response.status_code = 404
+      context.response.print("not found")
+    end
+  end
+  spawn(name: "pkg-http-registry-spec") do
+    address = server.bind_tcp("127.0.0.1", 0)
+    ready.send(address.port)
+    server.listen
+  end
+  ready.receive
+end
+
+# Publishes one built archive to the fake registry: the archive + its
+# signature under `url_path`, and a signed index.json naming it with the
+# enriched catalogue metadata the routes pass through.
+private def pkg_http_publish(
+  routes : Hash(String, Bytes),
+  port : Int32,
+  archive : Bytes,
+  url_path : String,
+  name : String = "spec-pkg",
+  version : String = "1.0.0",
+) : Nil
+  digest = OpenSSL::Digest.new("SHA256")
+  digest.update(archive)
+  index_body = {
+    "generated_at" => "2026-12-01T00:00:00Z",
+    "packages"     => [
+      {
+        "name"       => name,
+        "title"      => "Spec package",
+        "summary"    => "#{name} summary",
+        "publisher"  => "amplitude",
+        "readme_url" => "http://127.0.0.1:#{port}#{url_path}/readme.md",
+        "tags"       => ["spec", "widgets"],
+        "license"    => "Apache-2.0",
+        "repository" => "https://github.com/wearefacet/pkg-spec",
+        "verified"   => true,
+        "site"       => "amplitude.solutions",
+        "content"    => {"domains" => 1, "role_templates" => 1, "apps" => 0},
+        "versions"   => [
+          {
+            "version"      => version,
+            "facet"        => ">=0.0.0",
+            "sha256"       => digest.hexfinal,
+            "download_url" => "http://127.0.0.1:#{port}#{url_path}",
+            "date"         => "2026-12-02",
+            "notes"        => "First release.",
+          },
+        ],
+      },
+    ],
+  }.to_json
+  routes["/index.json"] = index_body.to_slice
+  routes["/index.json.sig"] = pkg_sign(index_body.to_slice).to_slice
+  routes[url_path] = archive
+  routes["#{url_path}.sig"] = pkg_sign(archive).to_slice
+  routes["#{url_path}/readme.md"] = "# Spec package\n\nCompanies, contacts, deals.".to_slice
+end
+
+# Swaps the config singleton for one pointed at the fake registry with
+# the spec keypair trusted, and restores the original after.
+private def with_pkg_http_registry(registry_url : String, &)
+  original = Facet::Config.instance
+  Facet::Config.instance = Facet::Config.new(
+    artifact_grant_secret: "test-secret",
+    packages: Facet::Config::PackagesConfig.new(
+      registry_url: registry_url,
+      trusted_keys: [PKG_HTTP_PUBLIC_KEY],
+    ),
+  )
+  yield
+ensure
+  Facet::Config.instance = original if original
 end
 
 private def get_package_status(job_id : String) : HTTP::Client::Response
@@ -318,6 +431,8 @@ module Facet
             plan["offered_roles"].as_a.should eq(["sales"])
             plan["apps"].as_a.should be_empty
             plan["seed_documents"].as_i.should eq(1)
+            plan["facet"].as_s.should eq(">=0.0.0")
+            plan["requires_domains"].as_a.should eq(["iam"])
           end
         end
 
@@ -586,6 +701,87 @@ module Facet
             response.status_code.should eq(403)
           end
         end
+
+        it "passes the enriched catalogue fields and the installed state through" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            routes = {} of String => Bytes
+            port = start_pkg_http_registry(routes)
+            pkg_http_publish(routes, port, pkg_http_body, "/spec-pkg-1.0.0.facet-pkg")
+
+            # Install first: the catalog marks the entry with the record's
+            # version and status.
+            response = post_package_install(pkg_http_body, "roles=sales")
+            run_claimed_package_job(db, body_json(response)["job_id"].as_s)
+
+            with_pkg_http_registry("http://127.0.0.1:#{port}") do
+              catalog = body_json(get_package_catalog)
+              catalog["enabled"].as_bool.should be_true
+              entry = catalog["packages"][0]
+              entry["name"].as_s.should eq("spec-pkg")
+              entry["tags"].as_a.map(&.as_s).should eq(["spec", "widgets"])
+              entry["license"].as_s.should eq("Apache-2.0")
+              entry["repository"].as_s.should eq("https://github.com/wearefacet/pkg-spec")
+              entry["verified"].as_bool.should be_true
+              entry["site"].as_s.should eq("amplitude.solutions")
+              entry["content"]["domains"].as_i.should eq(1)
+              entry["content"]["role_templates"].as_i.should eq(1)
+              entry["content"]["apps"].as_i.should eq(0)
+              entry["versions"].as_a[0].as_s.should eq("1.0.0")
+              release = entry["releases"][0]
+              release["version"].as_s.should eq("1.0.0")
+              release["date"].as_s.should eq("2026-12-02")
+              release["notes"].as_s.should eq("First release.")
+              entry["installed_version"].as_s.should eq("1.0.0")
+              entry["installed_status"].as_s.should eq("installed")
+            end
+          end
+        end
+      end
+
+      describe "catalog readme route" do
+        it "proxies the registry's readme as markdown" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            routes = {} of String => Bytes
+            port = start_pkg_http_registry(routes)
+            pkg_http_publish(routes, port, pkg_http_body, "/spec-pkg-1.0.0.facet-pkg")
+
+            with_pkg_http_registry("http://127.0.0.1:#{port}") do
+              response = get_package_readme("spec-pkg")
+              response.status_code.should eq(200)
+              response.headers["Content-Type"].should contain("text/markdown")
+              response.body.should contain("# Spec package")
+            end
+          end
+        end
+
+        it "answers 404 for a package outside the index" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            routes = {} of String => Bytes
+            port = start_pkg_http_registry(routes)
+            pkg_http_publish(routes, port, pkg_http_body, "/spec-pkg-1.0.0.facet-pkg")
+
+            with_pkg_http_registry("http://127.0.0.1:#{port}") do
+              get_package_readme("nosuch").status_code.should eq(404)
+            end
+          end
+        end
+
+        it "answers 422 while no registry is configured" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = get_package_readme("spec-pkg")
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("registry")
+          end
+        end
       end
 
       describe "job execution" do
@@ -785,6 +981,56 @@ module Facet
             response = post_package_upgrade("other-pkg", pkg_http_body(version: "2.0.0"))
             response.status_code.should eq(422)
             body_json(response)["error"].as_s.should contain("other-pkg")
+          end
+        end
+
+        it "resolves the JSON registry source: 202 on dry_run and enqueue" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            routes = {} of String => Bytes
+            port = start_pkg_http_registry(routes)
+            pkg_http_publish(routes, port, pkg_http_body(version: "2.0.0"),
+              "/spec-pkg-2.0.0.facet-pkg", version: "2.0.0")
+
+            with_pkg_http_registry("http://127.0.0.1:#{port}") do
+              dry = post_json_package_upgrade("spec-pkg", %({"name": "spec-pkg", "version": "2.0.0"}), "dry_run=true")
+              dry.status_code.should eq(200)
+              plan = body_json(dry)
+              plan["installed_version"].as_s.should eq("1.0.0")
+              plan["target_version"].as_s.should eq("2.0.0")
+
+              response = post_json_package_upgrade("spec-pkg", %({"name": "spec-pkg", "version": "2.0.0"}))
+              response.status_code.should eq(202)
+              body = body_json(response)
+              body["package"].as_s.should eq("spec-pkg")
+              body["version"].as_s.should eq("2.0.0")
+
+              row = Facet::Jobs::Queries.find(db, body["job_id"].as_s).not_nil!
+              row.kind.should eq("package_upgrade")
+              row.payload["package_version"].as_s.should eq("2.0.0")
+            end
+          end
+        end
+
+        it "refuses a JSON body naming another package" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            routes = {} of String => Bytes
+            port = start_pkg_http_registry(routes)
+            pkg_http_publish(routes, port, pkg_http_body(version: "2.0.0"),
+              "/spec-pkg-2.0.0.facet-pkg", version: "2.0.0")
+
+            with_pkg_http_registry("http://127.0.0.1:#{port}") do
+              response = post_json_package_upgrade("spec-pkg", %({"name": "other-pkg", "version": "2.0.0"}))
+              response.status_code.should eq(422)
+              body_json(response)["error"].as_s.should contain("other-pkg")
+            end
           end
         end
 

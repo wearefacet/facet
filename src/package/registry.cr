@@ -40,7 +40,16 @@ module Facet
         version : String,
         facet : String,
         sha256 : String,
-        download_url : String
+        download_url : String,
+        # Optional catalogue metadata (release date YYYY-MM-DD, one-line
+        # note). Empty strings when the index does not carry them.
+        date : String,
+        notes : String
+
+      # The optional per-package content counts the registry build derives
+      # from the manifest — the catalogue card's meta line. `nil` when the
+      # index does not carry them.
+      record Content, domains : Int32, role_templates : Int32, apps : Int32
 
       record Entry,
         name : String,
@@ -48,6 +57,17 @@ module Facet
         summary : String,
         publisher : String,
         readme_url : String,
+        # Optional catalogue metadata: tags (#hashtag filters), the
+        # license id, the source repository URL, the vendor's site, and
+        # the review marker (`true` — reviewed vendor, `false` — community).
+        # Absent fields carry their zero value; the catalogue renders only
+        # what the index names.
+        tags : Array(String),
+        license : String,
+        repository : String,
+        verified : Bool,
+        site : String,
+        content : Content?,
         versions : Array(VersionEntry)
 
       record Index,
@@ -120,6 +140,18 @@ module Facet
         path
       end
 
+      # Fetches one package's README from the registry (the entry's
+      # `readme_url`), server-side — the browser never talks to the
+      # registry. Raises `Error` when the name is not in the index or the
+      # entry carries no readme (404), or on any transport failure (502).
+      def self.fetch_readme(name : String) : String
+        entry = fetch_index.packages.find { |p| p.name == name }
+        raise Error.new(404, "Package '#{name}' is not in the registry index") unless entry
+        raise Error.new(404, "Package '#{name}' carries no readme") if entry.readme_url.strip.empty?
+
+        http_get(entry.readme_url)
+      end
+
       # ── Parsing ────────────────────────────────────────────────────────
 
       # Strict index parse: unknown top-level keys are refused, every
@@ -160,9 +192,30 @@ module Facet
           raise Error.new(502, "The registry index entry is missing #{missing.join(", ")}")
         end
 
-        raw_versions = h["versions"].as_a?
+        Entry.new(
+          name: h["name"].as_s,
+          title: h["title"].as_s,
+          summary: h["summary"].as_s,
+          publisher: h["publisher"].as_s,
+          readme_url: h["readme_url"]?.try(&.as_s?) || "",
+          tags: h["tags"]?.try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String,
+          license: h["license"]?.try(&.as_s?) || "",
+          repository: h["repository"]?.try(&.as_s?) || "",
+          verified: h["verified"]?.try(&.as_bool?) || false,
+          site: h["site"]?.try(&.as_s?) || "",
+          content: parse_content(h["content"]?),
+          versions: parse_versions(h["versions"]),
+        )
+      rescue TypeCastError
+        raise Error.new(502, "The registry index holds a malformed field")
+      end
+
+      # The version list — every entry carries the four required keys; the
+      # release date and note are optional and default to empty.
+      private def self.parse_versions(raw : JSON::Any) : Array(VersionEntry)
+        raw_versions = raw.as_a?
         raise Error.new(502, "The registry index versions field must be an array") unless raw_versions
-        versions = raw_versions.map do |v|
+        raw_versions.map do |v|
           vh = v.as_h?
           raise Error.new(502, "The registry index holds a malformed version entry") unless vh
           %w[version facet sha256 download_url].each do |k|
@@ -175,19 +228,22 @@ module Facet
             facet: vh["facet"].as_s,
             sha256: vh["sha256"].as_s,
             download_url: vh["download_url"].as_s,
+            date: vh["date"]?.try(&.as_s?) || "",
+            notes: vh["notes"]?.try(&.as_s?) || "",
           )
         end
+      end
 
-        Entry.new(
-          name: h["name"].as_s,
-          title: h["title"].as_s,
-          summary: h["summary"].as_s,
-          publisher: h["publisher"].as_s,
-          readme_url: h["readme_url"]?.try(&.as_s?) || "",
-          versions: versions,
-        )
-      rescue TypeCastError
-        raise Error.new(502, "The registry index holds a malformed field")
+      # The optional `content` counts — `{domains, role_templates, apps}`.
+      # Absent or malformed-shaped → `nil` (the catalogue hides the line).
+      private def self.parse_content(raw : JSON::Any?) : Content?
+        h = raw.try(&.as_h?)
+        return nil unless h
+        domains = h["domains"]?.try(&.as_i?)
+        templates = h["role_templates"]?.try(&.as_i?)
+        apps = h["apps"]?.try(&.as_i?)
+        return nil unless domains && templates && apps
+        Content.new(domains: domains, role_templates: templates, apps: apps)
       end
 
       # ── Transport ──────────────────────────────────────────────────────

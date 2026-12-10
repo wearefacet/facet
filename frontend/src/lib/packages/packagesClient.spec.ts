@@ -8,8 +8,10 @@ import {
 	enqueuePackageUninstall,
 	enqueuePackageUpgrade,
 	enqueueRegistryInstall,
+	enqueueRegistryUpgrade,
 	fetchCatalog,
 	fetchPackageJobStatus,
+	fetchReadme,
 	installReportOf,
 	isPackageFile,
 	latestVersion,
@@ -17,10 +19,12 @@ import {
 	planPackage,
 	planPackageUpgrade,
 	planRegistryPackage,
+	planRegistryUpgrade,
 	pollPackageJob,
 	readSignatureFile,
 	uninstallReportOf,
-	upgradeReportOf
+	upgradeReportOf,
+	versionNewerThan
 } from './packagesClient.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -359,12 +363,193 @@ describe('fetchCatalog', () => {
 	});
 });
 
+describe('registry upgrade', () => {
+	const UPGRADE_PLAN = {
+		installed_version: '1.2.0',
+		target_version: '2.0.0',
+		domains: [{ provided: 'crm', target: 'crm' }],
+		doctypes: ['crm.Company'],
+		role_templates: ['crm_sales'],
+		apps: [],
+		seed_documents: 0,
+		drift: [],
+		template_impact: [],
+		removed_doctypes: []
+	};
+
+	it('planRegistryUpgrade POSTs the JSON body with dry_run=true', async () => {
+		const fetchImpl = makeFetch((url, init) => {
+			expect(url).toBe('/Api/core/Package/crm-b2b/upgrade?dry_run=true');
+			expect(init?.method).toBe('POST');
+			expect((init?.headers as Record<string, string>)['Content-Type']).toBe('application/json');
+			expect(JSON.parse(String(init?.body))).toEqual({ name: 'crm-b2b', version: '2.0.0' });
+			return jsonResponse(UPGRADE_PLAN, 200);
+		});
+
+		const plan = await planRegistryUpgrade(fetchImpl, 'crm-b2b', {
+			name: 'crm-b2b',
+			version: '2.0.0'
+		});
+		expect(plan.installed_version).toBe('1.2.0');
+		expect(plan.target_version).toBe('2.0.0');
+	});
+
+	it('enqueueRegistryUpgrade carries allow_partial only when asked', async () => {
+		const fetchImpl = makeFetch((url) => {
+			expect(url).toBe('/Api/core/Package/crm-b2b/upgrade?allow_partial=true');
+			return jsonResponse(
+				{ job_id: 'j5', package: 'crm-b2b', version: '2.0.0', status_url: '/s5' },
+				202
+			);
+		});
+		const result = await enqueueRegistryUpgrade(
+			fetchImpl,
+			'crm-b2b',
+			{ name: 'crm-b2b', version: '2.0.0' },
+			{ allowPartial: true }
+		);
+		expect(result.version).toBe('2.0.0');
+	});
+
+	it('surfaces the backend refusal message', async () => {
+		const fetchImpl = makeFetch(() => jsonResponse({ error: 'no such release' }, 404));
+		await expect(
+			planRegistryUpgrade(fetchImpl, 'crm-b2b', { name: 'crm-b2b', version: '9.9.9' })
+		).rejects.toThrow('no such release');
+	});
+});
+
+describe('fetchReadme', () => {
+	it('returns the raw markdown text from the proxy route', async () => {
+		const fetchImpl = makeFetch((url) => {
+			expect(url).toBe('/Api/core/Package/catalog/hr-core/readme');
+			return new Response('# HR Core\nHello', {
+				status: 200,
+				headers: { 'Content-Type': 'text/markdown' }
+			});
+		});
+		await expect(fetchReadme(fetchImpl, 'hr-core')).resolves.toBe('# HR Core\nHello');
+	});
+
+	it('surfaces the backend refusal (unknown package, no readme)', async () => {
+		const fetchImpl = makeFetch(() => jsonResponse({ error: 'no readme' }, 404));
+		await expect(fetchReadme(fetchImpl, 'hr-core')).rejects.toThrow('no readme');
+	});
+});
+
 describe('latestVersion', () => {
 	it('picks the highest semver, pre-release below release', () => {
 		expect(latestVersion(['1.2.0', '1.10.0', '1.9.0'])).toBe('1.10.0');
 		expect(latestVersion(['2.0.0-beta.1', '1.9.9'])).toBe('2.0.0-beta.1');
 		expect(latestVersion(['2.0.0-beta.1', '2.0.0'])).toBe('2.0.0');
 		expect(latestVersion([])).toBeNull();
+	});
+});
+
+describe('catalog metadata normalisation', () => {
+	it('keeps the enriched fields and defaults the absent ones', async () => {
+		const fetchImpl = makeFetch(() =>
+			jsonResponse(
+				{
+					enabled: true,
+					packages: [
+						{
+							name: 'hr-core',
+							title: 'HR Core',
+							summary: 'People, positions, contracts.',
+							publisher: 'amplitude',
+							readme_url: 'https://reg/readme',
+							versions: ['0.8.0', '0.9.0'],
+							releases: [
+								{ version: '0.9.0', date: '2026-12-02', notes: 'Contract reminders.' },
+								{ version: '0.8.0' }
+							],
+							tags: ['hr', 'people'],
+							license: 'Apache-2.0',
+							repository: 'https://github.com/x/pkg-hr',
+							verified: true,
+							site: 'amplitude.solutions',
+							content: { domains: 1, role_templates: 4, apps: 2 },
+							installed_version: '0.8.0',
+							installed_status: 'installed'
+						}
+					]
+				},
+				200
+			)
+		);
+		const catalog = await fetchCatalog(fetchImpl);
+		const entry = catalog.packages[0];
+		expect(entry.tags).toEqual(['hr', 'people']);
+		expect(entry.license).toBe('Apache-2.0');
+		expect(entry.repository).toBe('https://github.com/x/pkg-hr');
+		expect(entry.verified).toBe(true);
+		expect(entry.site).toBe('amplitude.solutions');
+		expect(entry.content).toEqual({ domains: 1, role_templates: 4, apps: 2 });
+		expect(entry.releases).toEqual([
+			{ version: '0.9.0', date: '2026-12-02', notes: 'Contract reminders.' },
+			{ version: '0.8.0', date: '', notes: '' }
+		]);
+	});
+
+	it('normalises a bare index entry — verified null, content null, lists empty', async () => {
+		const fetchImpl = makeFetch(() =>
+			jsonResponse({ enabled: true, packages: [{ name: 'x', versions: ['1.0.0'] }] }, 200)
+		);
+		const catalog = await fetchCatalog(fetchImpl);
+		const entry = catalog.packages[0];
+		expect(entry.verified).toBeNull();
+		expect(entry.content).toBeNull();
+		expect(entry.releases).toEqual([]);
+		expect(entry.tags).toEqual([]);
+		expect(entry.license).toBe('');
+		expect(entry.repository).toBe('');
+		expect(entry.site).toBe('');
+		expect(entry.installed_version).toBeNull();
+		expect(entry.installed_status).toBeNull();
+	});
+
+	it('keeps verified false (the community marker)', async () => {
+		const fetchImpl = makeFetch(() =>
+			jsonResponse({ enabled: true, packages: [{ name: 'x', verified: false }] }, 200)
+		);
+		const catalog = await fetchCatalog(fetchImpl);
+		expect(catalog.packages[0].verified).toBe(false);
+	});
+
+	it('drops a malformed content object', async () => {
+		const fetchImpl = makeFetch(() =>
+			jsonResponse({ enabled: true, packages: [{ name: 'x', content: { domains: 'many' } }] }, 200)
+		);
+		const catalog = await fetchCatalog(fetchImpl);
+		expect(catalog.packages[0].content).toBeNull();
+	});
+});
+
+describe('plan facet requirements', () => {
+	it('reads facet and requires_domains, defaulting to empty', async () => {
+		const fetchImpl = makeFetch(() =>
+			jsonResponse({ ...PLAN_BODY, facet: '>= 0.2.6', requires_domains: ['directory'] }, 200)
+		);
+		const plan = await planRegistryPackage(fetchImpl, { name: 'hr-core', version: '0.9.0' });
+		expect(plan.facet).toBe('>= 0.2.6');
+		expect(plan.requires_domains).toEqual(['directory']);
+
+		const bare = await planRegistryPackage(
+			makeFetch(() => jsonResponse(PLAN_BODY, 200)),
+			{ name: 'x', version: '1.0.0' }
+		);
+		expect(bare.facet).toBe('');
+		expect(bare.requires_domains).toEqual([]);
+	});
+});
+
+describe('versionNewerThan', () => {
+	it('compares semver strictly, pre-release below release', () => {
+		expect(versionNewerThan('2.0.0', '1.9.9')).toBe(true);
+		expect(versionNewerThan('1.2.0', '1.2.0')).toBe(false);
+		expect(versionNewerThan('1.2.0-beta.1', '1.2.0')).toBe(false);
+		expect(versionNewerThan('1.10.0', '1.9.0')).toBe(true);
 	});
 });
 

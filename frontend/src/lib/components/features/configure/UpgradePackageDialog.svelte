@@ -16,6 +16,8 @@
 	import {
 		planPackageUpgrade,
 		enqueuePackageUpgrade,
+		planRegistryUpgrade,
+		enqueueRegistryUpgrade,
 		pollPackageJob,
 		isPackageFile,
 		readSignatureFile,
@@ -24,7 +26,8 @@
 		type FetchImpl,
 		type UpgradePlan,
 		type UpgradeReport,
-		type ValidationDetail
+		type ValidationDetail,
+		type RegistrySource
 	} from '$lib/packages/packagesClient.js';
 
 	/**
@@ -37,12 +40,21 @@
 	 * A drift list demands the explicit partial-upgrade confirmation
 	 * (`allow_partial=true`): the customized surfaces keep their content
 	 * and the record lands `partially_upgraded`.
+	 *
+	 * With a registry `source` the dialog skips the pick step and plans the
+	 * named release straight away — the backend fetches the archive from
+	 * the registry (sha256 + signature verified), so there is no upload and
+	 * no signature. A plan failure lands on the failed step, never back on
+	 * the pick step: the entry effect would re-plan in a loop.
 	 */
 	let {
 		/** Two-way bindable open state. */
 		open = $bindable(false),
 		/** The installed package's name — the upgrade route's target. */
 		packageName,
+		/** Registry upgrade source — when set, the dialog plans the named
+		 *  release straight away (no upload step). */
+		source = null as RegistrySource | null,
 		/** Called after an upgrade job lands (success or skip-partial) — hosts refresh their lists. */
 		onchanged,
 		/** Injectable fetch — defaults to `apiFetch` (token refresh + 401 recovery). Stories stub it. */
@@ -50,6 +62,7 @@
 	}: {
 		open?: boolean;
 		packageName: string;
+		source?: RegistrySource | null;
 		onchanged?: () => void;
 		fetchImpl?: FetchImpl;
 	} = $props();
@@ -147,18 +160,52 @@
 		}
 	}
 
+	/** The registry mode's entry point: opened with a source, the dialog
+	 *  plans the named release straight away — no pick step. The guard
+	 *  keeps the effect from re-firing once the phase has moved on, and a
+	 *  plan failure lands on the failed step (back to pick would re-plan in
+	 *  a loop); the failed step's reset re-enters through the effect. */
+	async function startRegistryPlan() {
+		if (phase.step !== 'pick' || !source) return;
+		phase = { step: 'planning' };
+		try {
+			const plan = await planRegistryUpgrade(fetchImpl, packageName, source);
+			allowPartial = false;
+			errorMessage = undefined;
+			phase = { step: 'review', plan };
+		} catch (e) {
+			phase = {
+				step: 'failed',
+				message: e instanceof PackageClientError ? e.message : m.packages_check_failed(),
+				details: []
+			};
+		}
+	}
+
+	$effect(() => {
+		if (open && source && phase.step === 'pick') {
+			void startRegistryPlan();
+		}
+	});
+
 	async function handleUpgrade() {
-		if (!file || phase.step !== 'review' || !partialConfirmed) return;
+		if (phase.step !== 'review' || !partialConfirmed) return;
+		if (!source && !file) return;
 		const plan = phase.step === 'review' ? phase.plan : null;
 		if (!plan) return;
 		phase = { step: 'installing' };
 
 		try {
 			const signature = sigFile ? await readSignatureFile(sigFile) : undefined;
-			const enqueued = await enqueuePackageUpgrade(fetchImpl, packageName, file, {
-				signature,
-				allowPartial: plan.drift.length > 0 ? allowPartial : false
-			});
+			const allowPartialNow = plan.drift.length > 0 ? allowPartial : false;
+			const enqueued = source
+				? await enqueueRegistryUpgrade(fetchImpl, packageName, source, {
+						allowPartial: allowPartialNow
+					})
+				: await enqueuePackageUpgrade(fetchImpl, packageName, file as File, {
+						signature,
+						allowPartial: allowPartialNow
+					});
 			const outcome = await pollPackageJob(fetchImpl, enqueued.jobId, deadline);
 
 			if (outcome.mode === 'timeout') {
@@ -186,8 +233,10 @@
 			};
 		} catch (e) {
 			// The enqueue itself failed — including the `409` when drift
-			// appeared between the plan and the execute: back to the review
-			// with the backend's message; the admin re-plans.
+			// appeared between the plan and the execute: back to the pick
+			// state with the backend's message. In registry mode the entry
+			// effect re-plans straight away; in upload mode the admin picks
+			// the archive again.
 			phase = { step: 'pick' };
 			errorMessage =
 				e instanceof PackageClientError ? e.message : m.packages_request_failed({ status: 0 });
@@ -215,7 +264,7 @@
 				>{m.packages_upgrade_title({ name: packageName })}</Dialog.Title
 			>
 			<Dialog.Description class="upkg-desc">
-				{m.packages_upgrade_desc()}
+				{source ? m.packages_upgrade_desc_registry() : m.packages_upgrade_desc()}
 			</Dialog.Description>
 
 			{#if phase.step === 'pick'}
