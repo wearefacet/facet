@@ -384,7 +384,7 @@ X-Accel-Buffering: no
 | `chunk` | `{"kind":"content"\|"reasoning","text":"..."}` | Per `Response#stream` content/reasoning chunk |
 | `chunk` | `{"kind":"tool_call","name":"...","status":"running","detail":"..."}` | When a registered tool callback is about to execute (before invocation) |
 | `chunk` | `{"kind":"tool_call","name":"...","status":"ok","result":"..."}` | On successful tool callback return |
-| `chunk` | `{"kind":"tool_call","name":"...","status":"error","result":"..."}` | On callback exception (agent-cr wraps the message as `"Error executing tool '...'"`) |
+| `chunk` | `{"kind":"tool_call","name":"...","status":"error","result":"..."}` | On a failed call — a callback exception (`"Error executing tool '...'"`), a schema/JSON argument rejection, or a skipped call (agent-cr flags the result `is_error`) |
 | `done` | `{"turn_id":"...","finish_reason":"stop"\|"length"}` | On `Response#finish` |
 | `error` | `{"message":"..."}` | On `Response#finish_with_error`, the tool-loop cap, or an unexpected exception |
 | `cancelled` | `{}` | On cancel detected, before close |

@@ -245,10 +245,13 @@ never reported on are marked `estimated` on the ledger row (the turn row
 keeps the reported zeros).
 
 The estimate is one character-count heuristic applied on every delivering
-exit path, not a cancelled-turn special case: OpenAI-style providers
-report usage only in the final chunk, so a cancelled turn finishes with
-zeroed metadata, and a provider without `stream_options` never reports at
-all. The Session then bills ~4 chars/token
+exit path, not a cancelled-turn special case: the provider request asks
+for a usage report (`assistant.include_usage`, the
+`stream_options.include_usage` field), but OpenAI-style providers deliver
+it only in the final chunk — so a cancelled turn finishes with zeroed
+metadata, and a provider that ignores the field (or an operator who
+turned the key off) never reports at all. The Session then bills ~4
+chars/token
 (`Stream::Session::CHARS_PER_TOKEN` — the only heuristic in the feature):
 streamed content + reasoning characters as output, the serialized prompt
 (full history, user message included) as input.

@@ -473,7 +473,7 @@ A typical integration:
 - Part order mirrors the stream: a stored assistant message's `reasoning` field leads, then text, then tool calls in order.
 - `preview_view` and `show_documents` rebuild from the persisted `tool_calls[].arguments`; the ack result narrows a `show_documents` part to the ids the backend accepted.
 - `list_documents` and `aggregate_documents` keep no persisted arguments (only UI tools carry them) — the `rows` / `stats` parts rebuild from the persisted tool-result envelope instead.
-- Failed calls (the `Error executing tool …` prefix, or an `{"ok":false…}` envelope) and unparseable results fall back to the plain `tool_call` bar.
+- Failed calls (a persisted result flagged `is_error`, the legacy `Error executing tool …` prefix, or an `{"ok":false…}` envelope) and unparseable results fall back to the plain `tool_call` bar.
 - A cancelled turn renders its partial content above a `> Cancelled.` marker, matching the live-stream notice. The flag comes from the row's `status === 'cancelled'` (the backend's turn lifecycle column), not from the legacy `error` value.
 - A terminal `error` turn renders the user bubble plus a plain `> Error: …` segment.
 - A `capped` turn (the backend hit the tool-loop iteration limit) renders like `error`: the trace rebuilds from the row's `response_messages`, with the raw cap message as the error line. The turn itself replays server-side — the next ask continues from the committed work.

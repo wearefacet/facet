@@ -1,8 +1,9 @@
+# NOTICE: This lockfile contains some overrides from shard.override.yml
 version: 2.0
 shards:
   agent-cr:
     git: https://github.com/anykeyh/agent.cr.git
-    version: 0.2.0+git.commit.03c9cd5ac31856c3a5a035315a2ecf1613b0339f
+    version: 0.3.0+git.commit.b684f0430b9f7102f681cfa597119c1c118beb9a
 
   ameba:
     git: https://github.com/crystal-ameba/ameba.git
@@ -84,7 +85,7 @@ shards:
     git: https://github.com/luckyframework/lucky_template.git
     version: 0.2.0
 
-  mpsc:
+  mpsc: # Overridden
     git: https://github.com/anykeyh/mpsc.git
     version: 0.1.0+git.commit.f156f9ac5d96512cf8794593f006d7d3b02a52b3
 

@@ -119,6 +119,8 @@ export interface AgentMessage {
 	name?: string;
 	/** Assistant messages may carry model reasoning content (the "thought" block). */
 	reasoning?: string;
+	/** Tool messages: agent-cr flags a failed result (raised callback, argument rejection, skipped call). */
+	is_error?: boolean;
 }
 
 /** `Agent::Usage` snapshot — mirrors the persisted jsonb shape. */

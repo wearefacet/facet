@@ -42,18 +42,24 @@ dependencies:
     # build without an edit here. Bump deliberately, then run make check and
     # make test.
     #
-    # 03c9cd5 — Run the handler chain around tool-argument parse and
-    # validation failures (B-83): both error paths in
-    # `execute_registered_tools` now dispatch a `ToolCallContext`, so
-    # handlers (the tool-trace middleware) observe schema/JSON rejections
-    # instead of the turn dying silently at the iteration limit.
-    #
-    # 593bbdd — StreamParser: route tool-call delta fragments by id, then
-    # index, then most-recent (name-mismatch guard). Some OpenRouter
-    # upstreams omit `index`, which used to merge distinct parallel tool
-    # calls into one (arguments concatenated into invalid JSON).
+    # b684f04 — v0.3.0. Breaking changes this codebase absorbs (see
+    # `src/assistant/stream/session.cr`):
+    # - A stream that fails after the 200 (hard mid-stream drop, no finish
+    #   reason or [DONE]) is `Agent::StreamError`, not `ConnectionError` or
+    #   a clean finish. The session's drop classifier matches StreamError.
+    # - A failed turn rolls the history back only when no assistant reply
+    #   was committed; a completed iteration's pair survives. The truncated
+    #   slice anchors on the pre-ask boundary in both shapes.
+    # - Retries are on by default (max_retries: 2, transient failures,
+    #   never after output streamed).
+    # - `stream_options.include_usage` is sent by default; the assistant
+    #   exposes it as the `assistant.include_usage` key (default true,
+    #   set `false` for a provider that rejects the field).
+    # - Tool-argument failures run the handler chain (B-83, from 03c9cd5),
+    #   failed results carry `Message#is_error`, and calls to unavailable
+    #   tools get an error result instead of ending the loop.
     github: anykeyh/agent.cr
-    commit: 03c9cd5ac31856c3a5a035315a2ecf1613b0339f
+    commit: b684f0430b9f7102f681cfa597119c1c118beb9a
   carbon:
     github: luckyframework/carbon
   carbon_smtp_adapter:

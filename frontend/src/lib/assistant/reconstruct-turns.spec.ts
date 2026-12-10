@@ -247,6 +247,37 @@ describe('reconstructTurns — workspace tool replay', () => {
 		]);
 	});
 
+	it('classifies a failed call through the persisted is_error flag', () => {
+		const response: AgentMessage[] = [
+			{
+				role: 'assistant',
+				content: '',
+				tool_calls: [{ id: 'tc1', name: 'list_documents', arguments: '' }]
+			},
+			{
+				role: 'tool',
+				tool_call_id: 'tc1',
+				name: 'list_documents',
+				content: 'Error: tool \'list_documents\' is not available',
+				is_error: true
+			}
+		];
+		const out = reconstructTurns([{ role: 'user', content: 'list' }], response);
+		const seg = out[1];
+		if (seg.kind !== 'agent') throw new Error('expected agent');
+		expect(seg.parts).toEqual([
+			{
+				type: 'tool_call',
+				toolCall: {
+					name: 'list_documents',
+					detail: undefined,
+					result: 'Error: tool \'list_documents\' is not available',
+					status: 'error'
+				}
+			}
+		]);
+	});
+
 	it('replays a navigate call as a plain tool-call bar — never re-navigates', () => {
 		const response: AgentMessage[] = [
 			{

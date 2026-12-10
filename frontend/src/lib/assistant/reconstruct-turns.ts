@@ -98,7 +98,7 @@ export function reconstructTurns(
 		}
 		for (const tc of msg.tool_calls ?? []) {
 			const resultMsg = toolResults.get(tc.id);
-			const failed = isFailedToolResult(resultMsg?.content);
+			const failed = resultMsg ? isFailedToolResult(resultMsg) : false;
 			if (tc.name === 'preview_view') {
 				// UI tool — rebuild the preview card from the persisted arguments
 				// so historical sessions keep showing the preview.
@@ -176,11 +176,14 @@ function workspaceResultPart(name: string, resultJson: string | undefined): Agen
 }
 
 /**
- * A failed tool result reaches the transcript in two shapes: the backend
- * error prefix, or a JSON envelope that starts with `{"ok":false` — the
- * registry and UI tools report failure through that envelope.
+ * A failed tool result reaches the transcript in three shapes: the persisted
+ * `is_error` flag (agent-cr marks every failure it produces), the legacy
+ * backend error prefix, or a JSON envelope that starts with `{"ok":false` —
+ * the registry and UI tools report failure through that envelope.
  */
-function isFailedToolResult(content: string | undefined): boolean {
+function isFailedToolResult(msg: AgentMessage): boolean {
+	if (msg.is_error === true) return true;
+	const content = msg.content;
 	if (!content) return false;
 	return content.startsWith('Error executing tool') || content.startsWith('{"ok":false');
 }
@@ -192,7 +195,7 @@ function toolCallEntryFromRef(ref: ToolCallRef, resultMsg?: AgentMessage): ToolC
 
 	if (resultMsg) {
 		const content = resultMsg.content ?? '';
-		if (isFailedToolResult(content)) {
+		if (isFailedToolResult(resultMsg)) {
 			status = 'error';
 		}
 		result = content;

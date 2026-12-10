@@ -15,10 +15,13 @@ module Facet
       # which fires right before a tool callback runs. We don't short-circuit;
       # we emit a `chunk` event with `status:"running"` before invoking
       # `next_proc`, then emit `status:"ok"` or `status:"error"` based on the
-      # returned tool-result message. agent-cr marks failed tool-result
-      # messages with stable error prefixes (see `ERROR_PREFIXES`), and the
-      # registrars render a refused call as the error envelope (see
-      # `REGISTRAR_ERROR_ENVELOPE`, B-368); we use both as error sentinels.
+      # returned tool-result message. agent-cr flags every failed tool result
+      # with `Message#is_error` — a raised callback, schema validation,
+      # invalid-argument JSON, and calls skipped before the callback
+      # (cancelled, closed, tool unavailable) — so the flag is the error
+      # signal; the registrars render a refused call as the error envelope
+      # (see `REGISTRAR_ERROR_ENVELOPE`, B-368) as a normal result, which the
+      # envelope sentinel classifies.
       #
       # `ToolCallName` / `ToolCallArgs` streamed chunks (the model drafting the
       # call name and argument deltas) are filtered out by `drain_stream` —
@@ -26,33 +29,25 @@ module Facet
       # cycle per tool from this handler, which is what `ToolCallBar` expects.
       #
       # Tool calls whose arguments fail to parse as JSON or fail schema
-      # validation flow through the handler chain too: agent-cr returns the
-      # pre-built error message from the chain leaf, so this handler emits a
-      # `tool_call` chunk with status `error` for them, like it does for a
-      # callback failure. The plain fallback bar in the chat UI then shows
-      # the raw trace, as `doc/packages/chat.md` promises.
+      # validation flow through the handler chain too, and agent-cr marks
+      # their results with `is_error`, so this handler emits a `tool_call`
+      # chunk with status `error` for them, like it does for a callback
+      # failure. The plain fallback bar in the chat UI then shows the raw
+      # trace, as `doc/packages/chat.md` promises.
       #
       # The handler is constructed with a write callback because it shares an
       # `IO` with `Session#drain_stream`. Both `Session#run` and this handler
       # run on the same main fiber (agent-cr executes the handler chain
       # inline within the request loop), so no locking is needed.
       class ToolTraceHandler < Agent::Handler
-        # Prefixes agent-cr writes at the start of a failed tool-result
-        # message: a callback that raised, schema validation, or JSON parsing
-        # of the arguments — see `agent.cr`'s tool execution path. Stable
-        # across versions; treated as sentinels, not parsed.
-        private ERROR_PREFIXES = [
-          "Error executing tool",
-          "Error validating arguments for tool",
-          "Error parsing arguments for tool",
-        ]
-
         # B-368: a refused tool call returns the registrar error envelope {"ok":false,...} — the model-facing contract; sentinel, not parsed.
         private REGISTRAR_ERROR_ENVELOPE = %({"ok":false)
 
         # The result of `next_proc.call` is the tool-result `Message`; its
-        # `content` is the callback's return value (or agent-cr's error
-        # string when the callback raised).
+        # `content` is the callback's return value, or agent-cr's error
+        # string for a failed or skipped call. `Message#is_error` marks
+        # every failure agent-cr produces; the registrar envelope is a
+        # normal result the sentinel catches.
         def handle(ctx : Agent::ToolCallContext, next_proc) : Agent::Message
           name = ctx.tool_call.name
           args = ctx.tool_call.arguments
@@ -63,8 +58,7 @@ module Facet
           result_msg = next_proc.call(ctx)
 
           content = result_msg.content || ""
-          if ERROR_PREFIXES.any? { |prefix| content.starts_with?(prefix) } ||
-             content.lstrip.starts_with?(REGISTRAR_ERROR_ENVELOPE)
+          if result_msg.error? || content.lstrip.starts_with?(REGISTRAR_ERROR_ENVELOPE)
             emit(name, status: "error", result: content, arguments: forward_args)
           else
             emit(name, status: "ok", result: content, arguments: forward_args)

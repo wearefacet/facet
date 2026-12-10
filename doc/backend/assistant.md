@@ -82,6 +82,7 @@ Configuration struct that maps to `Agent::Config`. Holds the API endpoint, model
 | `max_tokens` | `Int32?` | `nil` | Max completion tokens |
 | `temperature` | `Float64?` | `nil` | Sampling temperature (0.0–2.0) |
 | `auto_execute_tools` | `Bool` | `true` | Auto-resolve registered tool calls |
+| `include_usage` | `Bool` | `true` | Ask the provider for a usage report (`stream_options.include_usage`). Set `false` for a provider that rejects the field — billing falls back to the anti-siphon estimate |
 | `cancel_ttl_seconds` | `Int32` | `15` | TTL (seconds) for Redis cancel keys emitted by the streaming cancel bus |
 
 #### `.to_agent_config`
@@ -157,14 +158,25 @@ cancel the in-flight turn. Every terminal path completes the `agent_turns`
 row opened at turn start; see [`agent-conversations.md`](agent-conversations.md)
 for the row schema and the status table.
 
+**Transient retries.** agent-cr retries a model call that fails
+transiently before any output streamed — a connect failure, a
+408/409/429/5xx, a stream error of that shape — up to 2 attempts with
+jittered backoff, honouring `Retry-After`. The session stays unaware of
+the attempts: a retried call just delays the first chunk. Once output
+streamed, nothing is retried, so the truncation and error classes below
+keep their meaning.
+
 **Usage metering.** The ledger bills every turn that delivered output. One
 rule covers every delivering exit path (success, cancel, cap, truncation):
 a turn whose provider reported positive token counts bills them
 unestimated; a turn with no report (or an all-zero report — a real report
 always carries positive counts) bills a character-count estimate, marked
-`estimated`. The estimate covers both the common streaming case (the
-provider request does not ask for usage reports) and the cancelled turn
-whose final-chunk report an abort never delivered. This keeps the role
+`estimated`. The provider request asks for a usage report by default
+(`assistant.include_usage`, the `stream_options.include_usage` field), so
+a provider that honours it bills real counts. The estimate covers the
+turns that never receive a report: a provider that ignores the field, an
+operator who turned the key off, and the cancelled turn whose final-chunk
+report an abort never delivered. This keeps the role
 token budget effective against providers that report nothing on streamed
 responses. Terminal failures that delivered nothing still bill reported
 counts only — estimating would overcharge a turn that failed before the
@@ -173,11 +185,11 @@ returns `estimated_total` alongside `total`, so the UI can mark a budget
 percentage that is mostly a guess.
 
 **Truncated streams.** A provider stream that closes before any chunk
-carries a `finish_reason` is a truncation, not a success. Two wire shapes
-land on the truncation exit path: a clean close (the drain loop ends, the
-final state carries a nil `finish_reason` with no error and no cancel),
-and a hard mid-stream drop (a socket close mid-body — agent-cr surfaces
-it as a `ConnectionError` carrying the raw IO message). A drop takes the
+carries a `finish_reason` is a truncation, not a success. agent-cr
+surfaces every failure after the provider accepted the request — a hard
+mid-stream drop (a socket close mid-body), a stream that ends without a
+`finish_reason` or `[DONE]`, a 200 whose body is a JSON error — as an
+`Agent::StreamError`. A drop takes the
 truncation exit when streamed content reached the client, and also when
 the turn committed tool-call history (`agent.history` past the turn
 boundary) with no text chunk — a tool-call-only drop is still a partial
@@ -233,20 +245,27 @@ not on a pre-ask index. agent-cr's `trim_history!` (a finite
 finishes and drops a prefix of the history, so a pre-ask index goes stale:
 the slice would lose the turn's leading messages, or raise `IndexError`
 when the trim dropped more messages than the turn appended. Where the
-request messages stay in history, the anchor is the turn's user message
+request messages stay in history (the done, cancelled, and capped exits),
+the anchor is the turn's user message
 (the last user-role message — when the trim consumed it, every older
-message went with it). Where agent-cr rolled the request messages back
-(a hard provider drop, and the checkpoint that can race one), the anchor
-is the pre-ask history size, clamped to the array — the drop path never
-trims, and an older turn's user message must never become the anchor.
+message went with it). On the error paths, the anchor is the pre-ask
+history size, clamped to the array — the error path never trims, and an
+older turn's user message must never become the anchor. agent-cr rolls
+the history back when a failure produced no reply (the slice is empty and
+the truncated rebuild carries the drained text); a failure after an
+iteration committed keeps that iteration's complete pair, which the same
+boundary slice carries as-is.
 
 **Tool-call trace.** Every executed tool call emits `tool_call` chunks
 (`status: "running"`, then `"ok"` or `"error"`) so the client renders the
 live trace bar. Calls rejected before the callback runs — invalid JSON
-arguments or schema-validation failures — flow through agent-cr's handler
-chain too, so they emit the same `running` → `error` pair. The error
-result string (`Error parsing arguments for tool '…'`, `Error validating
-arguments for tool '…'`, `Error executing tool '…'`) is both the
+arguments, schema-validation failures, or a call skipped because the
+turn was cancelled, the agent closed, or the tool is unavailable — flow
+through agent-cr's handler chain too, so they emit the same
+`running` → `error` pair. agent-cr flags every failed result with
+`Message#is_error`; the error string (`Error parsing arguments for tool
+'…'`, `Error validating arguments for tool '…'`, `Error executing tool
+'…'`, `Error: tool '…' is not available`) is both the
 model-visible tool result and the chunk's `result` field. A model
 retrying a schema-rejected call is user-visible as repeated error rows in
 the trace instead of a silent loop to the iteration limit.
