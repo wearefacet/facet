@@ -132,9 +132,7 @@ export async function withPreviewBearer(request: Request, token: string): Promis
 	const headers = new Headers(request.headers);
 	headers.set('Authorization', `Bearer ${token}`);
 	const body =
-		request.method === 'GET' || request.method === 'HEAD'
-			? undefined
-			: await request.arrayBuffer();
+		request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
 	return new Request(request.url, {
 		method: request.method,
 		headers,

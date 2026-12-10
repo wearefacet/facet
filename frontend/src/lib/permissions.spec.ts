@@ -308,13 +308,23 @@ describe('canScopeInManifest', () => {
 
 	it("returns 'unrestricted' on the admin wildcard", () => {
 		expect(
-			canScopeInManifest({ '*.*': ['*'] }, { '*.*': { create: ['mine'] } }, 'core.CollectionView', 'create')
+			canScopeInManifest(
+				{ '*.*': ['*'] },
+				{ '*.*': { create: ['mine'] } },
+				'core.CollectionView',
+				'create'
+			)
 		).toBe('unrestricted');
 	});
 
 	it("returns 'unrestricted' when no scope map is loaded", () => {
 		expect(
-			canScopeInManifest({ 'core.CollectionView': ['create'] }, null, 'core.CollectionView', 'create')
+			canScopeInManifest(
+				{ 'core.CollectionView': ['create'] },
+				null,
+				'core.CollectionView',
+				'create'
+			)
 		).toBe('unrestricted');
 	});
 
@@ -342,13 +352,23 @@ describe('canScopeInManifest', () => {
 
 	it('resolves the wildcard-fallback scope from scopes["*.*"]', () => {
 		expect(
-			canScopeInManifest({ '*.*': ['create'] }, { '*.*': { create: ['mine'] } }, 'crm.Deal', 'create')
+			canScopeInManifest(
+				{ '*.*': ['create'] },
+				{ '*.*': { create: ['mine'] } },
+				'crm.Deal',
+				'create'
+			)
 		).toEqual(['mine']);
 	});
 
 	it('resolves the domain-wildcard scope from scopes["hr.*"]', () => {
 		expect(
-			canScopeInManifest({ 'hr.*': ['create'] }, { 'hr.*': { create: ['mine'] } }, 'hr.Request', 'create')
+			canScopeInManifest(
+				{ 'hr.*': ['create'] },
+				{ 'hr.*': { create: ['mine'] } },
+				'hr.Request',
+				'create'
+			)
 		).toEqual(['mine']);
 	});
 

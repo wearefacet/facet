@@ -258,7 +258,7 @@ describe('reconstructTurns — workspace tool replay', () => {
 				role: 'tool',
 				tool_call_id: 'tc1',
 				name: 'list_documents',
-				content: 'Error: tool \'list_documents\' is not available',
+				content: "Error: tool 'list_documents' is not available",
 				is_error: true
 			}
 		];
@@ -271,7 +271,7 @@ describe('reconstructTurns — workspace tool replay', () => {
 				toolCall: {
 					name: 'list_documents',
 					detail: undefined,
-					result: 'Error: tool \'list_documents\' is not available',
+					result: "Error: tool 'list_documents' is not available",
 					status: 'error'
 				}
 			}
