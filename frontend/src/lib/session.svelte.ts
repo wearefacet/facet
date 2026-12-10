@@ -59,7 +59,11 @@
  * the request's own `fetchFn` cookies) is the server-side fallback.
  */
 
-import { getPreviewSession, clearPreviewSession, expirePreviewSession, previewAppliesToPath } from './previewSession.svelte.js';
+import {
+	getPreviewSession,
+	expirePreviewSession,
+	previewAppliesToPath
+} from './previewSession.svelte.js';
 import { PERMISSIONS_UPDATE_EVENT } from '$lib/authorization/permissionRefresh.svelte.js';
 import { buildLoginRedirect } from './loginRedirect.js';
 import { currentMinLsn, observeLsn } from './lsn.js';
@@ -311,12 +315,21 @@ function observeResponseLsn(res: Response): void {
  * Redirects the browser to `/Login`, carrying the current path + query as the
  * post-login return target. No-op during SSR.
  *
+ * Also a no-op when the browser is already on `/Login` (LDR-02): rebuilding
+ * the login URL from the login path itself always drops the target —
+ * `buildLoginRedirect` refuses a `/Login` destination — so the navigation
+ * would land on `/Login?redirectTo=/`, discarding the pending app target and
+ * any in-progress flow (typed credentials, MFA step) with a full reload. A
+ * 401 from a post-login call on the login page is the caller's business (the
+ * auth pages opt out of this bounce with `redirectOnFailure: false`).
+ *
  * Shared by the HTTP 401 path (`authFailure`) and the WebSocket client, which
  * stops reconnecting and calls this when the upgrade is refused for a dead
  * session.
  */
 export function redirectToLogin(): void {
 	if (typeof window === 'undefined') return;
+	if (window.location.pathname === '/Login') return;
 	// Carry the current path + query so the login page can return the user
 	// here after sign-in — the same URL shape the SSR hook builds (see
 	// `loginRedirect.ts`).

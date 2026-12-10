@@ -11,7 +11,7 @@ import { apiFetch } from '$lib/session.svelte';
 import { previewAppliesToPath, withPreviewBearer } from '$lib/previewSession.svelte';
 import { applySetCookies } from '$lib/ssrCookies';
 import { CSP_NONCE_PLACEHOLDER, contentSecurityPolicy, mintNonce } from '$lib/csp';
-import { buildLoginRedirect } from '$lib/loginRedirect';
+import { buildLoginRedirect, safeRedirectTarget } from '$lib/loginRedirect';
 import { DataSourceError } from '$lib/datasource/types';
 import type { PermissionManifest, ScopeManifest } from '$lib/navModel';
 
@@ -280,7 +280,13 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 		throw new Error(m.errors_session_load({ status: res.status }));
 	} else {
 		const data: MeResponse = await res.json();
-		if (isLoginRoute) throw redirect(303, '/');
+		// A live session re-entering `/Login` honours the embedded `redirectTo`
+		// target — the pending `/OAuth/authorize` URL the backend embedded on the
+		// bounce (LDR-01). Dropping it to `/` here silently discarded the app the
+		// visitor was signing in to on every re-entry: back button, Safari
+		// session-restore, a refresh, or the client bounce of a failed post-login
+		// call. `safeRedirectTarget` applies the same guard as `finish()`.
+		if (isLoginRoute) throw redirect(303, safeRedirectTarget(event.url.searchParams));
 		event.locals = {
 			account: { id: data.account.id, display_name: data.account.display_name ?? 'Administrator' },
 			activeRole: data.active_role,

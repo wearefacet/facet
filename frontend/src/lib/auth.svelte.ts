@@ -296,9 +296,16 @@ export async function confirmPasswordReset(
 	return { kind: 'ok' };
 }
 
-/** Fetches the signed-in user's MFA state from `/Api/iam/me`. */
+/** Fetches the signed-in user's MFA state from `/Api/iam/me`.
+ *
+ * `redirectOnFailure: false` — this runs post-login on the auth pages, where
+ * the page owns its own flow (LDR-02): a single 401 here (the session cookie
+ * not yet attached on the first authed request — the Safari ITP pattern) must
+ * not fire the generic `authFailure` bounce, which rebuilt the login URL from
+ * the login path itself and dropped the pending `redirectTo` target. The
+ * caller catches the failure and proceeds. */
 export async function getMfaState(): Promise<MeMfaState> {
-	const res = await apiFetch('/Api/iam/me');
+	const res = await apiFetch('/Api/iam/me', {}, { redirectOnFailure: false });
 	const body = await expectOk(res, m.auth_session_lookup_failed());
 	const account = body.account as Record<string, unknown> | undefined;
 	if (!account) throw new Error(m.auth_session_lookup_failed());
@@ -316,13 +323,19 @@ export async function getMfaState(): Promise<MeMfaState> {
 /** Starts TOTP enrollment for the signed-in user (session-authenticated
  * `preferred`-mode prompt): stores a provisional secret and returns it with
  * the `otpauth://` URI for the QR code. Safe to re-run — each call replaces
- * the provisional secret; `mfa_enabled` only flips on verify. */
+ * the provisional secret; `mfa_enabled` only flips on verify.
+ * `redirectOnFailure: false`: post-login call on the auth pages — the page
+ * owns its flow, the generic bounce must not fire (see `getMfaState`). */
 export async function mfaSetup(account?: string): Promise<{ secret: string; otpauthUri: string }> {
-	const res = await apiFetch('/Api/iam/mfa/totp/setup', {
-		method: 'POST',
-		headers: JSON_HEADERS,
-		body: JSON.stringify(account ? { account } : {})
-	});
+	const res = await apiFetch(
+		'/Api/iam/mfa/totp/setup',
+		{
+			method: 'POST',
+			headers: JSON_HEADERS,
+			body: JSON.stringify(account ? { account } : {})
+		},
+		{ redirectOnFailure: false }
+	);
 	const body = await expectOk(res, m.auth_mfa_setup_failed());
 	if (typeof body.secret !== 'string' || typeof body.otpauth_uri !== 'string') {
 		throw new Error(m.auth_mfa_setup_unexpected());
@@ -332,13 +345,19 @@ export async function mfaSetup(account?: string): Promise<{ secret: string; otpa
 
 /** Verifies the first TOTP code for the signed-in user and enables MFA.
  * Returns the account's single-use backup codes — the server mints them at
- * enrollment and they are shown exactly once. */
+ * enrollment and they are shown exactly once.
+ * `redirectOnFailure: false`: post-login call on the auth pages — the page
+ * owns its flow, the generic bounce must not fire (see `getMfaState`). */
 export async function verifyMfa(code: string): Promise<string[]> {
-	const res = await apiFetch('/Api/iam/mfa/totp/verify', {
-		method: 'POST',
-		headers: JSON_HEADERS,
-		body: JSON.stringify({ code })
-	});
+	const res = await apiFetch(
+		'/Api/iam/mfa/totp/verify',
+		{
+			method: 'POST',
+			headers: JSON_HEADERS,
+			body: JSON.stringify({ code })
+		},
+		{ redirectOnFailure: false }
+	);
 	const body = await expectOk(res, m.auth_verify_failed());
 	return extractBackupCodes(body);
 }
