@@ -89,6 +89,15 @@ export const load: LayoutLoad = async ({ data, fetch }) => {
 		assistantAccess: data.assistantAccess,
 		assistantConfigured: data.assistantConfigured ?? false,
 		assistantName: data.assistantName ?? 'Assistant',
+		// The active role's permission manifest, forwarded from the server load.
+		// SvelteKit builds `parent()` data from the ancestor **universal** loads'
+		// returns only — a server load's data reaches descendants solely when the
+		// universal load in the same layout forwards it. The Configure shell gate
+		// and the per-section guards read the manifest from here
+		// (`data.permissions`) because the permission store is browser-only
+		// (F01-N1). Universal-load returns are never serialized — the client
+		// re-runs them — so this forwarding costs no payload bytes.
+		permissions: data.permissions,
 		// The active role's connectivity channels (`me.connectivity`) — the
 		// per-role programmatic-channel list the affordance gates read.
 		connectivity: data.connectivity ?? []

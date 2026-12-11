@@ -67,7 +67,10 @@ let visibleTags: VisibleTagsMap | null = $state(null);
 // maps) into another user's rendered HTML. During SSR the components render
 // fail-closed (no manifest → denied) and the universal layout load re-runs
 // in the browser during hydration, which hydrates the stores from the
-// request's own data before any page load reads them.
+// request's own data before components render. Route loads never read the
+// store — the Configure shell gate and section guards check the manifest
+// forwarded through `parent()` data (`data.permissions`); a store-based
+// load check would fail closed on every full-page load (F01-N1).
 export function setPermissions(manifest: PermissionManifest | null | undefined): void {
 	if (typeof window === 'undefined') return;
 	permissions = manifest ?? null;

@@ -3,7 +3,7 @@
 
 import { redirect } from '@sveltejs/kit';
 import type { LayoutLoad } from './$types';
-import { availableSections, landingRoute } from '$lib/configure/sections.js';
+import { availableSectionsInManifest, landingRouteInManifest } from '$lib/configure/sections.js';
 
 /**
  * Configure shell access gate.
@@ -15,18 +15,29 @@ import { availableSections, landingRoute } from '$lib/configure/sections.js';
  * at all; a role with one section (for example an access steward holding
  * `iam.Roles update`) reaches the shell, and every other section is hidden.
  *
- * The load awaits `parent()`, so the root layout load fills the permission
- * store first; the check is therefore correct on the server and in the
- * browser. A typed URL under a section the role lacks is refused by that
- * section's own guard (`$lib/configure/sectionGuards.ts`).
+ * The check reads the manifest from `parent()` data (`data.permissions`) —
+ * never from the permission store. The manifest travels: root
+ * `+layout.server.ts` (server load) → root `+layout.ts` (forwarded in its
+ * return) → `parent()`. SvelteKit builds `parent()` data from the ancestor
+ * **universal** loads' returns only, so the forwarding line is what carries
+ * the server-side manifest here. The store path is not an option: module-level
+ * `$state` on the server is shared by concurrent SSR requests, so it reads as
+ * null there, and a store-based gate would redirect every full-page load of
+ * `/Configure/*` to `/` (F01-N1); a server-side write would leak one
+ * account's manifest into another account's HTML. The `data` read keeps the
+ * check correct on the server and in the browser, and `invalidateAll()`
+ * (role switch, `facet:permissions-update`) re-runs the loads so the
+ * snapshot stays fresh. A typed URL under a section the role lacks is
+ * refused by that section's own guard (`$lib/configure/sectionGuards.ts`).
  *
- * `first` is the landing route for a bare `/Configure` visit — the first
- * available section in sidebar order.
+ * `configureLanding` is the landing route for a bare `/Configure` visit — the
+ * first available section in sidebar order.
  */
 export const load: LayoutLoad = async ({ parent }) => {
-	await parent();
-	const sections = availableSections();
-	const first = landingRoute();
+	const data = await parent();
+	const manifest = data.permissions;
+	const sections = availableSectionsInManifest(manifest);
+	const first = landingRouteInManifest(manifest);
 	if (!first) throw redirect(307, '/');
 	return {
 		configureSections: sections.map((section) => section.id),

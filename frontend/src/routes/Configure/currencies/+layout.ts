@@ -9,9 +9,11 @@ import { requireSection } from '$lib/configure/sectionGuards.js';
  *
  * The shell load only redirects when no section is available, so a typed URL
  * under this section must be refused here when the role lacks its key (see
- * $lib/configure/sections.ts). The parent load fills the permission store.
+ * $lib/configure/sections.ts). The guard reads the manifest from the parent
+ * load's data (`data.permissions`) — the permission store is browser-only,
+ * so a store check would refuse every full-page load (F01-N1).
  */
 export const load: LayoutLoad = async ({ parent }) => {
-	await parent();
-	requireSection('currencies');
+	const data = await parent();
+	requireSection('currencies', data.permissions);
 };

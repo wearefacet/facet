@@ -17,11 +17,26 @@
  * (`requireSection` in `sectionGuards.ts`). This is the F04-01 fix: "manage
  * access" no longer implies "change every doctype schema".
  *
+ * Two entry forms share one section table:
+ *
+ * - The store forms (`sectionAvailable`, `availableSections`,
+ *   `landingRoute`) read the live permission store through `can()`. Browser
+ *   components use them — the Configure sidebar, the command palette, and
+ *   the live app's nav panel. They carry the preview overlay, and a role
+ *   switch re-filters them without a reload.
+ * - The manifest forms (`sectionAvailableInManifest`,
+ *   `availableSectionsInManifest`, `landingRouteInManifest`) check an
+ *   explicit manifest — the pure, store-free core. The route loads use them
+ *   with the manifest forwarded through `parent()` data
+ *   (`data.permissions`): the store is browser-only, so a store-based load
+ *   check would refuse every full-page load on the server (F01-N1).
+ *
  * The keys are UI hints, not a security boundary — every backend route
  * re-checks its own grant. See `permissions.svelte.ts` for the matcher.
  */
 
-import { can } from '$lib/permissions.svelte.js';
+import type { PermissionManifest } from '$lib/navModel';
+import { can, canInManifest } from '$lib/permissions.svelte.js';
 
 /** The stable section ids — each is also the first URL segment under `/Configure`. */
 export type ConfigureSectionId =
@@ -125,4 +140,38 @@ export function availableSections(): ConfigureSection[] {
  */
 export function landingRoute(): ConfigureLanding | null {
 	return availableSections()[0]?.landing ?? null;
+}
+
+// ── Manifest forms — the route loads' entry points ──────────────────────
+// The permission store is browser-only: module-level `$state` on the server
+// is shared by concurrent SSR requests, so it reads as null there (and a
+// server-side write would leak one account's manifest into another
+// account's HTML). The load functions therefore pass the request's own
+// manifest — `data.permissions` from `parent()` — to the pure forms below.
+// Fail-closed: a null manifest (unauthenticated, or a payload without one)
+// opens nothing.
+
+/** True when the section's key is held by the given manifest. */
+export function sectionAvailableInManifest(
+	manifest: PermissionManifest | null | undefined,
+	section: ConfigureSection
+): boolean {
+	return canInManifest(manifest, section.doctype, section.action);
+}
+
+/** The sections the manifest's role may open, in sidebar order. */
+export function availableSectionsInManifest(
+	manifest: PermissionManifest | null | undefined
+): ConfigureSection[] {
+	return CONFIGURE_SECTIONS.filter((section) => sectionAvailableInManifest(manifest, section));
+}
+
+/**
+ * The route the Configure shell lands on for the manifest's role: the first
+ * available section's landing, or `null` when it holds no section at all.
+ */
+export function landingRouteInManifest(
+	manifest: PermissionManifest | null | undefined
+): ConfigureLanding | null {
+	return availableSectionsInManifest(manifest)[0]?.landing ?? null;
 }
