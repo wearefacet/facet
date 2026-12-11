@@ -92,7 +92,10 @@ export type TemplateRemovalWrite =
 	| { permissions: PermissionRaw[]; visible_tags: VisibleTagsMap };
 
 /** Builds the remove-resolution write for one role from its current refs. */
-export function templateRemovalWrite(currentRefs: string[], removedName: string): TemplateRemovalWrite {
+export function templateRemovalWrite(
+	currentRefs: string[],
+	removedName: string
+): TemplateRemovalWrite {
 	const remaining = currentRefs.filter((ref) => ref !== removedName);
 	if (remaining.length > 0) return { template_refs: remaining };
 	const emptyMerge = mergeTemplates([], []);

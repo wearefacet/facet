@@ -97,12 +97,10 @@
 	// Seeded mock driver — the dispatched reference picker searches through it
 	// and the reference chips hydrate their labels from it.
 	const refDriver = new MockDataDriver();
-	refDriver
-		.domain('iam')
-		.doctype('Account', [
-			{ id: 'iam.Account.owner-1', name: 'Kim Patel', email: 'kim@acme.com' },
-			{ id: 'iam.Account.owner-2', name: 'Ana Reyes', email: 'ana@acme.com' }
-		]);
+	refDriver.domain('iam').doctype('Account', [
+		{ id: 'iam.Account.owner-1', name: 'Kim Patel', email: 'kim@acme.com' },
+		{ id: 'iam.Account.owner-2', name: 'Ana Reyes', email: 'ana@acme.com' }
+	]);
 	refDriver.registerDoctype('iam', 'Account', {
 		domain: 'iam',
 		doctype: 'Account',

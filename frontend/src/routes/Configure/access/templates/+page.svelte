@@ -16,7 +16,10 @@
 	import NewTemplateDialog from '$lib/components/features/admin/NewTemplateDialog.svelte';
 	import TemplateImpactDialog from '$lib/components/features/admin/TemplateImpactDialog.svelte';
 	import TemplateDeleteDialog from '$lib/components/features/admin/TemplateDeleteDialog.svelte';
-	import { templateDotColor, templateRemovalWrite } from '$lib/components/features/admin/roleTemplates.js';
+	import {
+		templateDotColor,
+		templateRemovalWrite
+	} from '$lib/components/features/admin/roleTemplates.js';
 	import type { RoleTemplateContent, RoleContent, AccountContent } from '$lib/iam/content.js';
 	import { fetchTemplateImpact, type TemplateImpact } from '$lib/iam/roleTemplateApi.js';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
