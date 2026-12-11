@@ -61,7 +61,7 @@ The guard runs `timeout --foreground`, so the wrapped command stays in the shell
 | `stack/config.e2e.yml.tmpl` | The `APP_ENV=e2e` config the backend entrypoint renders (fixed key literals — see below) |
 | `stack/node-runtime-shims.cjs` | Stack-scoped Node fixes (see below) |
 | `docker/*.Dockerfile` | Backend (multi-stage Crystal), frontend (`vite preview`), runner (`mcr…/playwright`) images |
-| `docker/backend-entrypoint.sh` | Renders `config.e2e.yml`, runs the baseline chain, execs the server |
+| `docker/backend-entrypoint.sh` | Renders `config.e2e.yml`, runs the baseline chain (skipped with `E2E_KEEP=1`), execs the server |
 | `stack/runner-entrypoint.sh` | Waits for Caddy's root CA, then execs Playwright/CLI |
 | `artifacts/` | Traces, videos, HTML report — per scenario (git-ignored) |
 | `.auth/` | storageState inside the runner (git-ignored) |
@@ -77,7 +77,7 @@ A new scenario file **must** be listed in `scenarios.txt` — the config guard f
 - **No secret env plumbing.** The grant secret and the secrets master key are fixed literals in `stack/config.e2e.yml.tmpl` — the stacks carry throwaway data, so (like the dev literals in `config.dev.yml`) the keys ship checked in with do-not-use-in-production comments. They differ from the dev values so an e2e key never unlocks dev data.
 - **Traces, videos and the HTML report** always land in `artifacts/<scenario>/` — the suite runs rarely, so capture everything; upload from CI on failure.
 - **`docker compose run` with a different `-f` set recreates the stack.** The recreation runs without the override's published port. The host loses `:3443` until the next `up`.
-- **Restarting the backend container wipes the scenario.** The entrypoint runs `db_reset seed:dev` + the CRM, production and iam imports on **every** start — `docker compose restart backend` resets the database to the baseline and any mid-scenario state is gone. Rebuild the stack instead (`run-suite.sh`), or scope manual restarts to scenarios that tolerate a reset.
+- **Restarting the backend container wipes the scenario — unless `E2E_KEEP=1`.** By default the entrypoint runs `db_reset seed:dev` + the CRM, production and iam imports on **every** start — `docker compose restart backend` resets the database to the baseline and any mid-scenario state is gone. Set `E2E_KEEP=1` in the host environment to skip the baseline chain on the next start: the server then starts against the database as it stands. Keep mode assumes a still-running, already-seeded postgres — a fresh database booted in keep mode stays empty (no seed, no imports). Rebuild the stack instead (`run-suite.sh`), or scope manual restarts to scenarios that tolerate a reset.
 - **The login page hydrates slowly.** A naive Playwright submit can silently reload `/Login`. Wait for hydration before you submit.
 
 ## OIDC mock issuer recipe

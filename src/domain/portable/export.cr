@@ -47,7 +47,8 @@ module Facet
           doctype_count : Int32,
           document_view_count : Int32,
           collection_view_count : Int32,
-          document_count : Int32
+          document_count : Int32,
+          role_template_count : Int32 = 0
 
         # Builds a bundle from the domain named `source_domain`. Refuses
         # draft domains (defense-in-depth — scratch data must not be
@@ -88,6 +89,7 @@ module Facet
           document_views = {} of String => Array({kind: String, entry: Archive::Entry})
           collection_views = {} of String => Array(Archive::CollectionView)
           documents = {} of String => Array(Archive::DocumentEntry)
+          role_templates = fetch_role_templates(db, source_domain)
 
           doctypes.each do |entry|
             qualified = entry[:doctype]
@@ -117,6 +119,7 @@ module Facet
             document_views: document_views,
             collection_views: collection_views,
             documents: documents,
+            role_templates: role_templates,
           )
 
           Result.new(
@@ -125,6 +128,7 @@ module Facet
             document_view_count: document_views.values.sum(&.size),
             collection_view_count: collection_views.values.sum(&.size),
             document_count: documents.values.sum(&.size),
+            role_template_count: role_templates.size,
           )
         end
 
@@ -258,7 +262,11 @@ module Facet
         # captured here — definition doctypes (`core.Domain`,
         # `core.DocType`, `core.DocumentView`, `core.CollectionView`)
         # are already carried as definition entries and would otherwise
-        # be double-shipped. The caller passes the qualified doctype id
+        # be double-shipped. `iam.RoleTemplate` is never captured here
+        # either — the dedicated `role_templates/` section carries the
+        # governing templates, the same double-ship rule (a
+        # `domain:export iam --with-documents` would otherwise ship each
+        # template row twice). The caller passes the qualified doctype id
         # (`{domain}.{doctype}`), so we split off the leading `domain.`
         # and refuse to fetch when the leading segment is `core`.
         private def self.fetch_documents(
@@ -267,6 +275,7 @@ module Facet
         ) : Array(Archive::DocumentEntry)
           domain_segment, _, doctype_segment = qualified_doctype.partition('.')
           return [] of Archive::DocumentEntry if domain_segment == "core"
+          return [] of Archive::DocumentEntry if qualified_doctype == "iam.RoleTemplate"
 
           rows = db.query_all(
             <<-SQL,
@@ -283,6 +292,67 @@ module Facet
           rows.map do |id, content, meta|
             Archive::DocumentEntry.new(id, Archive::Entry.new(content, meta))
           end
+        end
+
+        # Fetches every `iam.RoleTemplate` whose permission lines govern
+        # the source domain: at least one `permissions[].on` path names
+        # the domain — a leading-segment match, the same path grammar
+        # `Domain::Check.check_template_paths` walks (`crm.Deal`,
+        # `crm.Deal.Child`, `crm.*`). A template whose only lines are
+        # `*.*` does not qualify: an `*.*` line is instance-level (an
+        # admin template), not a right that governs one domain, so an
+        # `*.*`-only template does not travel.
+        #
+        # Rows come back ordered by id for a stable bundle and keep
+        # their stored `content` verbatim — including any existing
+        # `source` stamp (the importer on the far side decides what to
+        # do with it). `meta` is carried but `parent_id` is dropped:
+        # aggregate roots have none.
+        private def self.fetch_role_templates(
+          db : DB::Connection,
+          source_domain : String,
+        ) : Array(Archive::RoleTemplateEntry)
+          rows = db.query_all(
+            <<-SQL
+              SELECT id, content, meta FROM projections
+              WHERE domain = 'iam' AND doc_type = 'RoleTemplate'
+                AND deleted_at IS NULL
+              ORDER BY id ASC
+            SQL
+          ) do |rs|
+            {rs.read(String), rs.read(JSON::Any), rs.read(JSON::Any)}
+          end
+
+          rows.compact_map do |id, content, meta|
+            name = id.lchop("iam.RoleTemplate.")
+            next if name.empty?
+            next unless governs_domain?(content, source_domain)
+            Archive::RoleTemplateEntry.new(name, Archive::Entry.new(content, drop_template_parent_id(meta)))
+          end
+        end
+
+        # True when at least one `permissions[].on` path names
+        # `source_domain` — the leading segment of the path equals the
+        # domain. A missing or malformed `permissions` array never
+        # qualifies.
+        private def self.governs_domain?(content : JSON::Any, source_domain : String) : Bool
+          perms = content.as_h?.try(&.dig?("permissions"))
+          lines = perms.try(&.as_a?) || return false
+          lines.any? do |line|
+            on_path = line.as_h?.try(&.["on"]?).try(&.as_s?)
+            next false unless on_path
+            on_path.partition('.')[0] == source_domain
+          end
+        end
+
+        # Returns `meta` with `parent_id` removed — `iam.RoleTemplate` is
+        # an aggregate root, so the parent link is at best stale.
+        private def self.drop_template_parent_id(meta : JSON::Any) : JSON::Any
+          h = meta.as_h?
+          return meta unless h && h.has_key?("parent_id")
+          stripped = h.dup
+          stripped.delete("parent_id")
+          JSON::Any.new(stripped)
         end
       end
     end

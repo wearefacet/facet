@@ -70,6 +70,7 @@
 		isPreviewActive,
 		getPreviewSession,
 		clearPreviewSession,
+		consumeLastPreviewEnd,
 		builderPreviewActive,
 		previewExpired
 	} from '$lib/previewSession.svelte';
@@ -602,10 +603,20 @@
 	// Preview overlay lifecycle: clear when the user navigates outside the
 	// bound draft domain — a stale token would 401 every request. The URL
 	// matching lives in `previewExpired`; the user can re-enter preview from
-	// the Builder.
+	// the Builder. Deliberate navigation records no death notice.
 	$effect(() => {
 		const active = getPreviewSession();
 		if (active && previewExpired(active, page.url.pathname)) clearPreviewSession();
+	});
+
+	// Preview death notice: when the capability token dies under the user (TTL
+	// elapsed, draft published or dropped), `apiFetch`'s 401 path records the
+	// death. Say so and return to the Builder instead of failing silently.
+	$effect(() => {
+		const ended = consumeLastPreviewEnd();
+		if (!ended) return;
+		toast({ message: m.builder_preview_ended(), variant: 'error' });
+		void goto(resolve('/Builder/[draftDomain]/(editor)/overview', { draftDomain: ended.draftId }));
 	});
 
 	// ── WebSocket: refresh the draft model when something mutates it ──────────

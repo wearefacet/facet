@@ -142,6 +142,80 @@ def portable_seed_doc_shaped_domain(db, name : String)
   )
 end
 
+# Creates an `iam.RoleTemplate` row through a raw mutation write (the
+# same path the import itself uses). `source` is raw JSON for the
+# optional `source` stamp; `meta` lets an example plant a stale
+# aggregate-root parent link to prove the export drops it.
+def portable_seed_role_template(db, name : String, permissions : String, source : String? = nil, meta : String = "{}")
+  content = JSON.parse(%({
+    "name": #{name.to_json},
+    "label": #{name.to_json},
+    "description": "template #{name}",
+    "permissions": #{permissions},
+    "visible_tags": {"*.*": ["default"]}
+  })).as_h
+  content["source"] = JSON.parse(source) if source
+  Facet::Mutation::Client.create(
+    db, "iam", "RoleTemplate",
+    doc_id: "iam.RoleTemplate.#{name}",
+    content: JSON::Any.new(content).to_json,
+    meta: meta,
+    actioner_id: "system:test",
+  )
+end
+
+# One `role_templates/` entry: a template named `name` whose only
+# permission line is `read on #{on_path}`.
+def portable_template_entry(name : String, on_path : String, action : String = "read") : Facet::Domain::Portable::Archive::RoleTemplateEntry
+  content = JSON.parse(%({
+    "name": #{name.to_json},
+    "label": #{name.to_json},
+    "description": "template #{name}",
+    "permissions": [{"action": #{action.to_json}, "on": #{on_path.to_json}}],
+    "visible_tags": {"*.*": ["default"]}
+  }))
+  entry = Facet::Domain::Portable::Archive::Entry.new(content, JSON.parse(%({})))
+  Facet::Domain::Portable::Archive::RoleTemplateEntry.new(name, entry)
+end
+
+# A hand-built bundle for the role-template import matrix: the domain
+# `domain` with one `Widget` doctype (so the rewritten permission lines
+# target a registered doctype) and the given templates.
+def portable_template_bundle(domain : String, role_templates : Array(Facet::Domain::Portable::Archive::RoleTemplateEntry)) : Facet::Domain::Portable::Archive::Bundle
+  domain_entry = Facet::Domain::Portable::Archive::Entry.new(
+    JSON.parse(%({"description": "template bundle #{domain}"})),
+    JSON.parse(%({})),
+  )
+  widget_content = JSON.parse(%({
+    "doctype": "Widget",
+    "domain": "#{domain}",
+    "schema_version": 1,
+    "search": "{{ name }}",
+    "fields": {"name": {"type": "string"}}
+  }))
+  widget_entry = Facet::Domain::Portable::Archive::Entry.new(widget_content, JSON.parse(%({"parent_id": "#{domain}"})))
+  Facet::Domain::Portable::Archive::Bundle.new(
+    source_domain: domain,
+    exported_at: "2026-01-01T00:00:00Z",
+    facet_version: "test",
+    domain: domain_entry,
+    doctypes: [{doctype: "#{domain}.Widget", entry: widget_entry}],
+    document_views: {} of String => Array({kind: String, entry: Facet::Domain::Portable::Archive::Entry}),
+    collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
+    role_templates: role_templates,
+  )
+end
+
+# The live stored content of `iam.RoleTemplate.<name>`, or `nil`.
+def portable_template_row(db, name : String) : JSON::Any?
+  db.query_one?("SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND id = $1 AND deleted_at IS NULL", "iam.RoleTemplate.#{name}", as: JSON::Any)
+end
+
+# Number of mutations written for the template row.
+def portable_template_mutation_count(db, name : String) : Int64
+  db.query_one("SELECT count(*) FROM mutations WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND doc_id = $1", "iam.RoleTemplate.#{name}", as: Int64)
+end
+
 describe "Domain::Portable end-to-end" do
   # ── Export ──────────────────────────────────────────────────────────
 
@@ -937,6 +1011,332 @@ describe "Domain::Portable end-to-end" do
           end
         ensure
           FileUtils.rm_r(out_dir) if Dir.exists?(out_dir)
+        end
+      end
+    end
+  end
+
+  # ── Role templates ────────────────────────────────────────────────
+
+  describe "role templates in bundles" do
+    describe "Export selection" do
+      it "captures the templates whose permission lines govern the source domain" do
+        with_db do |db|
+          portable_reseed_core(db)
+          portable_seed_crm_shaped_domain(db, "crmexport")
+          portable_seed_role_template(db, "governs_crm", "[{\"action\": \"read\", \"on\": \"crmexport.Widget\"}]")
+          portable_seed_role_template(db, "governs_iam", "[{\"action\": \"read\", \"on\": \"iam.Account\"}]")
+          portable_seed_role_template(db, "wildcard_only", "[{\"action\": \"read\", \"on\": \"*.*\"}]")
+          # A template with no permissions at all never qualifies.
+          portable_seed_role_template(db, "no_lines", "[]")
+
+          result = Facet::Domain::Portable::Export.call(db, "crmexport")
+          result.should be_a(Facet::Domain::Portable::Export::Result)
+          res = result.as(Facet::Domain::Portable::Export::Result)
+          res.role_template_count.should eq(1)
+          res.bundle.role_templates.map(&.name).should eq(["governs_crm"])
+          res.bundle.role_templates[0].entry.content["permissions"][0]["on"].as_s.should eq("crmexport.Widget")
+        end
+      end
+
+      it "drops a stale meta.parent_id — aggregate roots have none" do
+        with_db do |db|
+          portable_reseed_core(db)
+          portable_seed_crm_shaped_domain(db, "crmexport")
+          portable_seed_role_template(db, "governs_crm", "[{\"action\": \"read\", \"on\": \"crmexport.Widget\"}]",
+            meta: %({"parent_id": "crmexport"}))
+
+          res = Facet::Domain::Portable::Export.call(db, "crmexport").as(Facet::Domain::Portable::Export::Result)
+          res.bundle.role_templates[0].entry.meta.as_h.has_key?("parent_id").should be_false
+        end
+      end
+
+      it "never double-ships iam.RoleTemplate rows into documents/ when exporting iam" do
+        with_db do |db|
+          portable_reseed_core(db)
+          portable_seed_role_template(db, "iam_governing", "[{\"action\": \"read\", \"on\": \"iam.Account\"}]")
+          portable_seed_role_template(db, "foreign_governing", "[{\"action\": \"read\", \"on\": \"somewhere.Thing\"}]")
+
+          res = Facet::Domain::Portable::Export.call(db, "iam", with_documents: true).as(Facet::Domain::Portable::Export::Result)
+          res.bundle.documents.keys.should_not contain("iam.RoleTemplate")
+          res.bundle.role_templates.map(&.name).should eq(["iam_governing"])
+        end
+      end
+    end
+
+    describe "Import — the package-lineage gate" do
+      it "creates an absent template with the source stamp" do
+        with_db do |db|
+          portable_reseed_core(db)
+          bundle = portable_template_bundle("rtcreate", [portable_template_entry("sales_rep", "rtcreate.Widget")])
+
+          result = Facet::Domain::Portable::Import.call(db, bundle, into: "rtcreate")
+          result.should be_a(Facet::Domain::Portable::Import::Result)
+          res = result.as(Facet::Domain::Portable::Import::Result)
+          res.role_templates_created.should eq(1)
+          res.role_templates_updated.should eq(0)
+          res.roles_remerged.should eq(0)
+
+          row = portable_template_row(db, "sales_rep").should_not be_nil
+          row["source"]["package"].as_s.should eq("rtcreate")
+          row["source"]["version"].as_s.should match(/\A[0-9a-f]{12}\z/)
+          row["permissions"][0]["on"].as_s.should eq("rtcreate.Widget")
+        end
+      end
+
+      it "re-importing an identical bundle is a no-op — no mutation, no event" do
+        with_db do |db|
+          portable_reseed_core(db)
+          bundle = portable_template_bundle("rtnoop", [portable_template_entry("sales_rep", "rtnoop.Widget")])
+          Facet::Domain::Portable::Import.call(db, bundle, into: "rtnoop")
+
+          before = portable_template_mutation_count(db, "sales_rep")
+          result = Facet::Domain::Portable::Import.call(db, bundle, into: "rtnoop", merge: true)
+          res = result.as(Facet::Domain::Portable::Import::Result)
+          res.role_templates_unchanged.should eq(1)
+          res.role_templates_updated.should eq(0)
+          portable_template_mutation_count(db, "sales_rep").should eq(before)
+        end
+      end
+
+      it "merges a changed template under the same package and refreshes the version" do
+        with_db do |db|
+          portable_reseed_core(db)
+          bundle = portable_template_bundle("rtmerge", [portable_template_entry("sales_rep", "rtmerge.Widget")])
+          Facet::Domain::Portable::Import.call(db, bundle, into: "rtmerge")
+          old_version = portable_template_row(db, "sales_rep").not_nil!["source"]["version"].as_s
+
+          changed = portable_template_entry("sales_rep", "rtmerge.Widget", action: "update")
+          result = Facet::Domain::Portable::Import.call(db, portable_template_bundle("rtmerge", [changed]), into: "rtmerge", merge: true)
+          res = result.as(Facet::Domain::Portable::Import::Result)
+          res.role_templates_updated.should eq(1)
+          res.roles_remerged.should eq(0)
+
+          row = portable_template_row(db, "sales_rep").not_nil!
+          row["permissions"][0]["action"].as_s.should eq("update")
+          row["source"]["package"].as_s.should eq("rtmerge")
+          row["source"]["version"].as_s.should_not eq(old_version)
+        end
+      end
+
+      it "refuses a name held by a hand-authored template (no source lineage)" do
+        with_db do |db|
+          portable_reseed_core(db)
+          portable_seed_role_template(db, "hand_made", "[{\"action\": \"read\", \"on\": \"rtauth.Widget\"}]")
+
+          bundle = portable_template_bundle("rtauth", [portable_template_entry("hand_made", "rtauth.Widget")])
+          result = Facet::Domain::Portable::Import.call(db, bundle, into: "rtauth", merge: true)
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(422)
+          err.message.should contain("iam.RoleTemplate.hand_made")
+          err.message.should contain("role_templates/hand_made.yml")
+          err.message.should contain("hand-authored")
+        end
+      end
+
+      it "refuses a name held by another package's lineage" do
+        with_db do |db|
+          portable_reseed_core(db)
+          portable_seed_role_template(db, "forked", "[{\"action\": \"read\", \"on\": \"rtfork.Widget\"}]",
+            source: %({"package": "elsewhere", "version": "1.0.0"}))
+
+          bundle = portable_template_bundle("rtfork", [portable_template_entry("forked", "rtfork.Widget")])
+          result = Facet::Domain::Portable::Import.call(db, bundle, into: "rtfork", merge: true)
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(422)
+          err.message.should contain("elsewhere")
+        end
+      end
+
+      it "refuses a template hand-edited after the last import (422 template_modified)" do
+        with_db do |db|
+          portable_reseed_core(db)
+          bundle = portable_template_bundle("rtdrift", [portable_template_entry("sales_rep", "rtdrift.Widget")])
+          Facet::Domain::Portable::Import.call(db, bundle, into: "rtdrift")
+
+          # Hand-edit in the app: a raw write changes the content but
+          # leaves the stored version at the last import's hash.
+          stored = portable_template_row(db, "sales_rep").not_nil!
+          edited = stored.as_h.dup
+          edited["description"] = JSON::Any.new("hand edit")
+          diff = Facet::Mutation::JsonDiff.diff(stored, JSON::Any.new(edited))
+          Facet::Mutation::Client.update(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep",
+            diff_json: diff.to_json, actioner_id: "system:test")
+
+          result = Facet::Domain::Portable::Import.call(db, bundle, into: "rtdrift", merge: true)
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(422)
+          err.message.should contain("template_modified")
+          err.message.should contain("iam.RoleTemplate.sales_rep")
+        end
+      end
+
+      it "overrides the drift refusal when the caller owns the content (the dev-watcher consent line)" do
+        with_db do |db|
+          portable_reseed_core(db)
+          bundle = portable_template_bundle("rtforce", [portable_template_entry("sales_rep", "rtforce.Widget")])
+          Facet::Domain::Portable::Import.call(db, bundle, into: "rtforce")
+
+          stored = portable_template_row(db, "sales_rep").not_nil!
+          edited = stored.as_h.dup
+          edited["description"] = JSON::Any.new("hand edit")
+          diff = Facet::Mutation::JsonDiff.diff(stored, JSON::Any.new(edited))
+          Facet::Mutation::Client.update(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep",
+            diff_json: diff.to_json, actioner_id: "system:test")
+
+          result = Facet::Domain::Portable::Import.call(db, bundle, into: "rtforce", merge: true, override_drift: true)
+          result.should be_a(Facet::Domain::Portable::Import::Result)
+          res = result.as(Facet::Domain::Portable::Import::Result)
+          res.role_templates_updated.should eq(1)
+
+          row = portable_template_row(db, "sales_rep").not_nil!
+          row["description"].as_s.should eq("template sales_rep")
+        end
+      end
+
+      it "rewrites permission paths, except entries, and visible_tags keys under --into" do
+        with_db do |db|
+          portable_reseed_core(db)
+
+          content = JSON.parse(%({
+            "name": "sales_rep",
+            "label": "Sales rep",
+            "description": "template sales_rep",
+            "permissions": [{
+              "action": "read",
+              "on": "rtsrc.Widget",
+              "except": ["rtsrc.WidgetNote"]
+            }],
+            "visible_tags": {"rtsrc.*": ["default"], "*.*": ["*"]}
+          }))
+          rt = Facet::Domain::Portable::Archive::RoleTemplateEntry.new(
+            "sales_rep",
+            Facet::Domain::Portable::Archive::Entry.new(content, JSON.parse(%({}))),
+          )
+          bundle = portable_template_bundle("rtsrc", [rt])
+
+          result = Facet::Domain::Portable::Import.call(db, bundle, into: "rtdst")
+          result.should be_a(Facet::Domain::Portable::Import::Result)
+
+          row = portable_template_row(db, "sales_rep").not_nil!
+          row["permissions"][0]["on"].as_s.should eq("rtdst.Widget")
+          row["permissions"][0]["except"][0].as_s.should eq("rtdst.WidgetNote")
+          tags = row["visible_tags"].as_h
+          tags.has_key?("rtdst.*").should be_true
+          tags.has_key?("*.*").should be_true
+          tags.has_key?("rtsrc.*").should be_false
+        end
+      end
+
+      it "never deletes a template that leaves the bundle" do
+        with_db do |db|
+          portable_reseed_core(db)
+          with_template = portable_template_bundle("rtdel", [portable_template_entry("sales_rep", "rtdel.Widget")])
+          Facet::Domain::Portable::Import.call(db, with_template, into: "rtdel")
+
+          without_template = portable_template_bundle("rtdel", [] of Facet::Domain::Portable::Archive::RoleTemplateEntry)
+          Facet::Domain::Portable::Import.call(db, without_template, into: "rtdel", merge: true)
+            .should be_a(Facet::Domain::Portable::Import::Result)
+
+          portable_template_row(db, "sales_rep").should_not be_nil
+        end
+      end
+
+      it "re-merges every composed role on a merge and binds the cause chain" do
+        with_db do |db|
+          portable_reseed_core(db)
+
+          # The composed role exists before the template lands — the
+          # propagation on merge is what re-derives its rights.
+          Facet::Mutation::Client.create(
+            db, "iam", "Roles",
+            doc_id: "iam.Roles.closer",
+            content: %({"name": "closer", "level": 20, "template_refs": ["sales_rep"], "permissions": []}),
+            actioner_id: "system:test",
+          )
+
+          first = portable_template_bundle("rtprop", [portable_template_entry("sales_rep", "rtprop.Widget")])
+          Facet::Domain::Portable::Import.call(db, first, into: "rtprop")
+            .should be_a(Facet::Domain::Portable::Import::Result)
+
+          second = portable_template_bundle("rtprop", [portable_template_entry("sales_rep", "rtprop.Widget", action: "update")])
+          result = Facet::Domain::Portable::Import.call(db, second, into: "rtprop", merge: true)
+          result.should be_a(Facet::Domain::Portable::Import::Result)
+          res = result.as(Facet::Domain::Portable::Import::Result)
+          res.role_templates_updated.should eq(1)
+          res.roles_remerged.should eq(1)
+
+          # The role's rights were re-derived from the updated template.
+          role = Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.closer")
+          role["permissions"][0]["action"].as_s.should eq("update")
+          role["permissions"][0]["on"].as_s.should eq("rtprop.Widget")
+
+          # The cause chain: role → the template mutation → the import.
+          role_cause = db.query_one("SELECT cause_name FROM mutations WHERE domain = 'iam' AND doc_type = 'Roles' AND doc_id = 'iam.Roles.closer' ORDER BY idx DESC LIMIT 1", as: String)
+          role_cause.should eq("role_template_propagation")
+          template_cause = db.query_one("SELECT cause_name FROM mutations WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND doc_id = 'iam.RoleTemplate.sales_rep' ORDER BY idx DESC LIMIT 1", as: String)
+          template_cause.should eq("role_template_import")
+        end
+      end
+
+      it "ignores a source stamp carried inside the bundle — the landing bundle decides the lineage" do
+        with_db do |db|
+          portable_reseed_core(db)
+
+          content = JSON.parse(%({
+            "name": "forged",
+            "label": "Forged",
+            "description": "template forged",
+            "permissions": [{"action": "read", "on": "rtforge.Widget"}],
+            "visible_tags": {"*.*": ["default"]},
+            "source": {"package": "some_other_package", "version": "deadbeefcafe"}
+          }))
+          rt = Facet::Domain::Portable::Archive::RoleTemplateEntry.new(
+            "forged",
+            Facet::Domain::Portable::Archive::Entry.new(content, JSON.parse(%({}))),
+          )
+          bundle = portable_template_bundle("rtforge", [rt])
+
+          result = Facet::Domain::Portable::Import.call(db, bundle, into: "rtforge")
+          result.should be_a(Facet::Domain::Portable::Import::Result)
+
+          row = portable_template_row(db, "forged").not_nil!
+          row["source"]["package"].as_s.should eq("rtforge")
+          row["source"]["version"].as_s.should match(/\A[0-9a-f]{12}\z/)
+        end
+      end
+
+      it "refuses a bundled row whose target doctype is not registered" do
+        # The seed definition is the live gate: a bundle exported from an
+        # instance whose iam.RoleTemplate definition carries a field this
+        # instance does not know cannot land silently. The schema pass
+        # validates against the live definition and refuses the row.
+        with_db do |db|
+          portable_reseed_core(db)
+
+          content = JSON.parse(%({
+            "name": "odd",
+            "label": "Odd",
+            "description": "template odd",
+            "permissions": [{"action": "read", "on": "rtodd.Widget"}],
+            "visible_tags": {"*.*": ["default"]},
+            "level": 50
+          }))
+          rt = Facet::Domain::Portable::Archive::RoleTemplateEntry.new(
+            "odd",
+            Facet::Domain::Portable::Archive::Entry.new(content, JSON.parse(%({}))),
+          )
+          bundle = portable_template_bundle("rtodd", [rt])
+
+          result = Facet::Domain::Portable::Import.call(db, bundle, into: "rtodd")
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(422)
+          err.message.should contain("iam.RoleTemplate.odd")
+          err.message.should contain("role_templates/odd.yml")
         end
       end
     end

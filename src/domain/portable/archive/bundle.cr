@@ -25,6 +25,13 @@ module Facet
       #     └── { slug }.yml
       # ```
       #
+      # A bundle may also carry a `role_templates/` section — every
+      # `iam.RoleTemplate` whose permission lines govern the source
+      # domain (`role_templates/{name}.yml`, one `{content, meta}`
+      # entry per template). The writer emits the directory only when
+      # the export captured any; the reader treats its absence as an
+      # empty set, so older bundles read unchanged.
+      #
       # The `.tar.gz` form is a gzip of that directory tree; the `.zip`
       # form carries the same tree as flat zip entries (pure stdlib — no
       # external binary). The reader and writer auto-detect the input
@@ -83,6 +90,15 @@ module Facet
           slug : String,
           entry : Entry
 
+        # One `iam.RoleTemplate` row captured by the export. `name` is
+        # the template's bare name — the on-disk file basename and the
+        # last segment of the projection id (`iam.RoleTemplate.<name>`).
+        # Templates are instance-global: the import lands them in the
+        # target's `iam` domain regardless of `--into`.
+        record RoleTemplateEntry,
+          name : String,
+          entry : Entry
+
         # One live document of a user doctype in the source domain. The
         # export only carries documents when `with_documents: true` was
         # passed; definition doctypes (`core.Domain`, `core.DocType`,
@@ -115,6 +131,11 @@ module Facet
           # qualified key (and every matching document id / reference
           # token inside the content) when `--into` renames the target.
           getter documents : Hash(String, Array(DocumentEntry))
+          # Every `iam.RoleTemplate` whose permission lines govern the
+          # source domain, in export (id) order. Empty unless the export
+          # captured any — a bundle without the `role_templates/`
+          # directory reads as an empty set.
+          getter role_templates : Array(RoleTemplateEntry)
 
           def initialize(
             @source_domain : String,
@@ -125,6 +146,7 @@ module Facet
             @document_views : Hash(String, Array({kind: String, entry: Entry})),
             @collection_views : Hash(String, Array(CollectionView)),
             @documents : Hash(String, Array(DocumentEntry)) = {} of String => Array(DocumentEntry),
+            @role_templates : Array(RoleTemplateEntry) = [] of RoleTemplateEntry,
           )
           end
         end

@@ -1,0 +1,9 @@
+{
+  "name": "empty",
+  "description": "No templates merge to no lines and the fail-closed default tags.",
+  "templates": [],
+  "expected": {
+    "permissions": [],
+    "visible_tags": { "*.*": ["default"] }
+  }
+}

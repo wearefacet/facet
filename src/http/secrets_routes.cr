@@ -93,7 +93,7 @@ module Facet
           end
 
           # Gate 4: view-tag coverage, mirroring `Artifact::Access`.
-          return Helpers.error_response(env, 404, "Not found") unless view_tags_cover?(auth, leaf)
+          return Helpers.error_response(env, 404, "Not found") unless view_tags_cover?(auth, request.domain, request.doctype, leaf)
 
           mode = leaf.mode
           return Helpers.error_response(env, 404, "Not found") if mode.nil?
@@ -181,12 +181,14 @@ module Facet
       # wildcard covers everything. Mirrors `Artifact::Access.tags_cover?`.
       private def self.view_tags_cover?(
         auth : RBAC::AuthContext,
+        domain : String,
+        doctype : String,
         leaf : Doctype::FieldDefinition,
       ) : Bool
         principal = auth.principal
         visible_tags = case principal
                        when RBAC::Principal::Real
-                         principal.active_role.visible_tags
+                         principal.active_role.tags_for(domain, [doctype])
                        else
                          RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS
                        end

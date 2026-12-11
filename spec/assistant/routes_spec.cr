@@ -11,12 +11,11 @@ HTTPTest.init
 
 # Builds a JSON body for creating a conversation.
 # The backend owns the connection (model/endpoint/key), the system prompt,
-# session_id, and cache_key — the frontend can only supply context,
-# enabled_tools, and language (all optional).
+# session_id, cache_key, and the tool set — the frontend can only supply
+# context and language (both optional).
 private def conversation_body
   %({
-    "context": {"kind":"general-assistance"},
-    "enabled_tools": ["search", "list_documents"]
+    "context": {"kind":"general-assistance"}
   })
 end
 
@@ -66,7 +65,9 @@ describe "Assistant Conversation Routes" do
       # The response can never carry a secret — with the snapshot gone there
       # is no surface for one; the api_key key must not exist at all.
       data["context"]["kind"].as_s.should eq("general-assistance")
-      data["enabled_tools"].as_a.map(&.as_s).should eq(["search", "list_documents"])
+      # The tool set is server-owned: the generic kind stores the shared
+      # catalogue names it mounts at stream time.
+      data["enabled_tools"].as_a.map(&.as_s).should eq(Facet::Assistant::Catalogue.tool_names)
     end
 
     it "ignores a request-side config field (the snapshot contract is gone)" do
@@ -83,7 +84,7 @@ describe "Assistant Conversation Routes" do
     end
 
     it "bakes the language directive into the prompt when the body carries a language" do
-      body = %({"language": "fr", "context": {"kind":"general-assistance"}, "enabled_tools": ["search"]})
+      body = %({"language": "fr", "context": {"kind":"general-assistance"}})
       response = post_json("/Api/assistant/conversations", body)
 
       assert_http_status(response, 201)
@@ -101,20 +102,28 @@ describe "Assistant Conversation Routes" do
       (data["system_prompt"].as_s? || "").should_not contain("## Language")
     end
 
-    it "defaults context and enabled_tools when omitted" do
+    it "defaults context and stores the catalogue tool set when the body is empty" do
       body = %({})
       response = post_json("/Api/assistant/conversations", body)
 
       assert_http_status(response, 201)
       data = JSON.parse(response.body)["data"].as_h
       data["context"].as_h.should be_empty
-      data["enabled_tools"].as_a.should be_empty
+      data["enabled_tools"].as_a.map(&.as_s).should eq(Facet::Assistant::Catalogue.tool_names)
+    end
+
+    it "rejects enabled_tools in the body (the tool set is server-owned)" do
+      body = %({"enabled_tools": ["search"]})
+      response = post_json("/Api/assistant/conversations", body)
+
+      assert_http_status(response, 422)
+      JSON.parse(response.body)["error"].as_s.should contain("enabled_tools")
+      JSON.parse(response.body)["error"].as_s.should contain("server-owned")
     end
 
     it "rejects context.kind='domain-builder' (must use the dedicated route)" do
       body = %({
-        "context": {"kind":"domain-builder", "draft_domain":"hr"},
-        "enabled_tools": ["create_doctype"]
+        "context": {"kind":"domain-builder", "draft_domain":"hr"}
       })
       response = post_json("/Api/assistant/conversations", body)
 

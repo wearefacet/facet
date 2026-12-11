@@ -112,6 +112,21 @@ module Facet
         command("domain:import", "Import a domain definition from a directory or .tar.gz (run standalone to pass options)", true) do |trailing|
           Facet::Domain::Portable::CLI.run_import(trailing)
         end,
+        command("package:build", "Assemble a .facet-pkg package from a package source directory (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_build(trailing)
+        end,
+        command("package:install", "Install a .facet-pkg package (or its directory) into the database (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_install(trailing)
+        end,
+        command("package:sign", "Sign a .facet-pkg with an Ed25519 key — writes <archive>.sig (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_sign(trailing)
+        end,
+        command("package:upgrade", "Upgrade an installed package from a .facet-pkg (or its directory) (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_upgrade(trailing)
+        end,
+        command("package:uninstall", "Uninstall a package by name (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_uninstall(trailing)
+        end,
         command("doctype:reproject", "Re-project a doctype's search/links/display_name columns for every live document", true) do |trailing|
           Facet::Doctype::ReprojectCLI.run(trailing)
         end,

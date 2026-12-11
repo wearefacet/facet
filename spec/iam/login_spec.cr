@@ -464,7 +464,7 @@ describe Facet::IAM::Login do
       end
       role_result = Facet::Document::Create.call(
         db, "iam", "Roles",
-        %({"name": "field_tech", "level": 20, "description": "Field technicians", "visible_tags": ["default"], "permissions": [{"action": "read", "on": "*.*"}]}),
+        %({"name": "field_tech", "level": 20, "description": "Field technicians", "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "read", "on": "*.*"}]}),
         Facet::RBAC::AuthContext.system,
       )
       role_result.should be_a(Facet::Document::Create::Result)

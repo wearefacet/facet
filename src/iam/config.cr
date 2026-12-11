@@ -72,6 +72,11 @@ module Facet
 
     record JWTConfig,
       access_token_ttl : Int32 = 900,
+      # Preview capability tokens (`POST /Api/core/Domain/:id/preview-session`)
+      # outlive the short access token: a preview session must not die under
+      # the user mid-review. The client re-issues the token before expiry, so
+      # this value only sets the re-issue cadence ceiling.
+      preview_token_ttl : Int32 = 3_600,
       refresh_token_ttl : Int32 = 1_209_600,
       refresh_grace_window : Int32 = 10,
       dpop_iat_future_tolerance : Int32 = 10,
@@ -199,6 +204,7 @@ module Facet
 
       JWTConfig.new(
         access_token_ttl: jwt_raw["access_token_ttl"]?.try(&.as_i) || 900,
+        preview_token_ttl: jwt_raw["preview_token_ttl"]?.try(&.as_i) || 3_600,
         refresh_token_ttl: jwt_raw["refresh_token_ttl"]?.try(&.as_i) || 1_209_600,
         refresh_grace_window: jwt_raw["refresh_grace_window"]?.try(&.as_i) || 10,
         dpop_iat_future_tolerance: jwt_raw["dpop_iat_future_tolerance"]?.try(&.as_i) || 10,

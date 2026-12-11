@@ -40,60 +40,6 @@ module Facet
           rewrite_leading_segment(source_qualified, source_domain, target_domain)
         end
 
-        # Rewrites a document id's leading `{source_domain}.` segment to
-        # `{target_domain}.` when the bundle is being imported under a
-        # different domain name. Mirrors `target_qualified_name`: only the
-        # leading *segment* is rewritten. Free-form ids (`exp_a1`,
-        # `cand_01HZX9Q2`) that do not start with `{source}.` are left
-        # untouched — they are doctype-local ids, not qualified.
-        private def self.rewrite_document_id(
-          doc_id : String,
-          source_domain : String,
-          target_domain : String,
-        ) : String
-          rewrite_leading_segment(doc_id, source_domain, target_domain)
-        end
-
-        # Rewrites every string leaf inside a document's content that
-        # starts with `{source_domain}.` so the leading segment becomes
-        # `{target_domain}.` — document `content` and `meta` both flow
-        # through this walk. This catches cross-doctype `reference`
-        # tokens (e.g. `owner_id: "iam.Account.account_recruiter_kim"` on an
-        # `hr` bundle imported `--into hr2`) and composition parent ids
-        # stored inside `content` (uncommon — `meta.parent_id` is the
-        # canonical parent link, but a doctype may also embed it).
-        #
-        # References to doctypes outside the bundle (e.g. an `iam.*`
-        # reference inside an `hr` bundle) are left untouched — Facet
-        # documents may reference objects that do not yet exist, and the
-        # cross-domain reference integrity is never enforced (see
-        # `doc/backend/portable-domains.md` → Cross-domain references).
-        #
-        # When the domains are equal the walk is a no-op —
-        # `rewrite_leading_segment` rewrites nothing and non-string leaves
-        # pass through. Recursively walks a `JSON::Any` tree and rewrites
-        # the leading `{source}.` segment of every matching string scalar.
-        private def self.rewrite_any_strings(
-          value : JSON::Any,
-          source_domain : String,
-          target_domain : String,
-        ) : JSON::Any
-          case raw = value.raw
-          when Hash(String, JSON::Any)
-            h = {} of String => JSON::Any
-            raw.each { |k, v| h[k] = rewrite_any_strings(v, source_domain, target_domain) }
-            JSON::Any.new(h)
-          when Array(JSON::Any)
-            a = [] of JSON::Any
-            raw.each { |v| a << rewrite_any_strings(v, source_domain, target_domain) }
-            JSON::Any.new(a)
-          when String
-            JSON::Any.new(rewrite_leading_segment(raw, source_domain, target_domain))
-          else
-            value
-          end
-        end
-
         # Rewrites `value` if it starts with `{source}.`, splitting on the
         # first `.` exactly as `target_qualified_name` does.
         private def self.rewrite_leading_segment(
@@ -101,9 +47,7 @@ module Facet
           source_domain : String,
           target_domain : String,
         ) : String
-          prefix = "#{source_domain}."
-          return target_domain + value[source_domain.size..] if value.starts_with?(prefix)
-          value
+          Portable::Rewrite.leading_segment(value, {source_domain => target_domain})
         end
 
         # Removes the `$force` key from a content root. The flag is
@@ -151,6 +95,29 @@ module Facet
             h["template"] = Facet::Domain::PublishGate.relink_document_view_template(template, source_domain, target_domain)
           end
           JSON::Any.new(h)
+        end
+
+        # Rewrites a bundled `iam.RoleTemplate` content under `--into`:
+        # every `permissions[].on` path, every `permissions[].except[]`
+        # path, and every `visible_tags` map key whose leading segment is
+        # `{source}.` becomes `{target}.`. `except[]` carries doctype
+        # paths exactly like `on` does — a missed `except` entry would
+        # leave the renamed line excluding a target that no longer
+        # exists. Without the rewrite the imported templates govern a
+        # domain name that no longer exists and every line goes dangling
+        # (`Domain::Check` would warn `dangling_template_path`).
+        #
+        # No-op when the domains are equal. A line or key without the
+        # leading `{source}.` segment (a cross-domain path, a `*.*`
+        # wildcard, a bare non-matching domain) is left untouched.
+        # Delegates to the shared map-based `Portable::Rewrite` primitives.
+        private def self.rewrite_template_content(
+          content : JSON::Any,
+          source_domain : String,
+          target_domain : String,
+        ) : JSON::Any
+          return content if source_domain == target_domain
+          Portable::Rewrite.template_content(content, {source_domain => target_domain})
         end
 
         # Returns `meta` with `parent_id` removed (top-level documents

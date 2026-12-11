@@ -8,7 +8,7 @@ import { setPermissions, setScopes, setVisibleTags } from '$lib/permissions.svel
 import { setExpiresAt } from '$lib/session.svelte';
 import { setRole } from '$lib/role.svelte';
 import { DocumentDataDriver } from '$lib/datasource/DocumentDriver';
-import { isPreviewActive, setPreviewSession } from '$lib/previewSession.svelte';
+import { isPreviewActive } from '$lib/previewSession.svelte';
 
 /**
  * Universal root layout load.
@@ -27,24 +27,29 @@ import { isPreviewActive, setPreviewSession } from '$lib/previewSession.svelte';
  * Builder Preview toggle), the regular permission manifest from `data` is
  * suppressed — preview's `Principal::Preview` authorises every read on the
  * bound draft's doctypes, so manifest filtering would hide them incorrectly.
+ * The store is browser-only (`setPreviewSession` is a no-op on the server):
+ * the client hydrates it from `sessionStorage`/cookie at module init, and SSR
+ * reads the hook's request-scoped `data.previewSession` instead. Never
+ * re-inject the cookie value into the store from here — a server-side write
+ * would poison the shared module state across concurrent SSR requests, and a
+ * client-side write from stale serialized `data` could resurrect an ended
+ * preview.
  */
 export const load: LayoutLoad = async ({ data, fetch }) => {
 	setExpiresAt(data.expiresAt);
 	setRole(data.activeRole, data.availableRoles);
 
-	// SSR preview hydration: on a full reload of `/_abc` during preview, the
-	// in-memory `previewSession` store is null (sessionStorage is not yet
-	// hydrated when this load runs on the server). The hook mirrored the
-	// cookie-set preview state to `data.previewSession`; re-inject it here so
-	// the `apiFetch` overlay below (and the nav-model build following) see
-	// the preview principal. On the client, the store is already hydrated
-	// from `sessionStorage` before this load runs — the `isPreviewActive`
-	// guard below prevents clobbering an active session with a stale or
-	// absent server-side value.
-	if (!isPreviewActive() && data.previewSession) {
-		setPreviewSession(data.previewSession);
-	}
-	const preview = isPreviewActive();
+	// Server-side preview mirror: the store is always null on the server, so a
+	// full page load during preview derives the state from the hook's fresh
+	// cookie-read session instead. Client-side, the store hydrated at module
+	// init is the source of truth. Serialized `data` can outlive the token, so
+	// freshness is re-checked before trusting it.
+	const ssrPreview =
+		typeof window === 'undefined' &&
+		data.previewSession !== null &&
+		data.previewSession !== undefined &&
+		data.previewSession.expiresAt > Math.floor(Date.now() / 1000);
+	const preview = isPreviewActive() || ssrPreview;
 	const effectivePermissions = preview ? undefined : (data.permissions ?? undefined);
 	if (!preview) setPermissions(data.permissions);
 	setScopes(data.scopes);
@@ -62,7 +67,11 @@ export const load: LayoutLoad = async ({ data, fetch }) => {
 		// SSR-safe driver: pass SvelteKit's `event.fetch` so relative URLs resolve
 		// during server-side rendering (full page load).
 		const ssrDriver = new DocumentDataDriver('', fetch);
-		domains = await buildNavModel(ssrDriver, effectivePermissions);
+		// SSR-only preview mirror: the store is null on the server, so the SSR
+		// nav build would hide the bound draft. Forward the hook's cookie-read
+		// session (freshness already checked in `ssrPreview` above).
+		const navOptions = ssrPreview ? { previewSession: data.previewSession } : undefined;
+		domains = await buildNavModel(ssrDriver, effectivePermissions, navOptions);
 	}
 
 	return {
@@ -80,6 +89,15 @@ export const load: LayoutLoad = async ({ data, fetch }) => {
 		assistantAccess: data.assistantAccess,
 		assistantConfigured: data.assistantConfigured ?? false,
 		assistantName: data.assistantName ?? 'Assistant',
+		// The active role's permission manifest, forwarded from the server load.
+		// SvelteKit builds `parent()` data from the ancestor **universal** loads'
+		// returns only — a server load's data reaches descendants solely when the
+		// universal load in the same layout forwards it. The Configure shell gate
+		// and the per-section guards read the manifest from here
+		// (`data.permissions`) because the permission store is browser-only
+		// (F01-N1). Universal-load returns are never serialized — the client
+		// re-runs them — so this forwarding costs no payload bytes.
+		permissions: data.permissions,
 		// The active role's connectivity channels (`me.connectivity`) — the
 		// per-role programmatic-channel list the affordance gates read.
 		connectivity: data.connectivity ?? []

@@ -90,7 +90,9 @@
 	const hiddenField = $derived.by<boolean>(() => {
 		if (!/^\$[A-Za-z_][A-Za-z0-9_]*$/.test(template.value)) return false;
 		const boundDef = fieldDefFor(def, template.value);
-		return boundDef !== null && !fieldVisible(boundDef);
+		return (
+			boundDef !== null && !fieldVisible(boundDef, def ? `${def.domain}.${def.doctype}` : undefined)
+		);
 	});
 </script>
 

@@ -21,7 +21,9 @@
 	import * as m from '$lib/paraglide/messages';
 	import type { ListItem } from '$lib/datasource/types.js';
 	import RbacEditorInner from './RbacEditor.svelte';
-	import type { PermissionRaw } from './rbacModel.js';
+	import ConfirmDialog from '../../primitives/surfaces/ConfirmDialog.svelte';
+	import type { PermissionRaw, TemplateListItem } from './rbacModel.js';
+	import type { RoleTemplateContent, RoleDerivedFrom } from '$lib/iam/content.js';
 
 	// A fresh driver per story mount — keeps stories isolated and avoids
 	// importing the singleton from `.storybook/preview.ts` (which lives
@@ -145,6 +147,119 @@
 			}
 		}
 	];
+
+	// ── Role-template harness ──────────────────────────────────────────
+	// Synthetic templates mounted through the `templates` prop (the mock
+	// driver has no RoleTemplate seed, and adding one would deploy it). The
+	// composed role follows two of them; the derived role carries the
+	// `derived_from` provenance the detach flow writes.
+	const salesRepPermissions: PermissionRaw[] = [
+		{ action: 'read', on: 'crm.Deal', scope: ['$mine'] },
+		{ action: 'create', on: 'crm.Deal', scope: ['$mine'] },
+		{ action: 'update', on: 'crm.Deal', scope: ['$mine'] },
+		{ action: 'read', on: 'crm.Contact' }
+	];
+	const employeeBasicsPermissions: PermissionRaw[] = [
+		{ action: 'read', on: 'iam.Account', scope: ['$self'] },
+		{ action: 'update', on: 'iam.Account', scope: ['$self'] }
+	];
+	const salesManagerPermissions: PermissionRaw[] = [
+		{ action: 'read', on: 'crm.Deal' },
+		{ action: 'update', on: 'crm.Deal' },
+		{ action: 'delete', on: 'crm.Deal', scope: ['$mine'] }
+	];
+
+	function templateItem(
+		name: string,
+		label: string,
+		description: string,
+		permissions: PermissionRaw[],
+		mid: string
+	): TemplateListItem {
+		const data: RoleTemplateContent = { name, label, description, permissions, visible_tags: {} };
+		return { data, meta: { id: `iam.RoleTemplate.${name}`, mid } };
+	}
+
+	const harnessTemplates: TemplateListItem[] = [
+		templateItem(
+			'sales_rep',
+			'Sales rep',
+			'Works own deals and reads every contact.',
+			salesRepPermissions,
+			'mid-sales-rep-v1'
+		),
+		templateItem(
+			'employee_basics',
+			'Employee basics',
+			'Sees and edits the own account card.',
+			employeeBasicsPermissions,
+			'mid-employee-v1'
+		),
+		templateItem(
+			'sales_manager',
+			'Sales manager',
+			'Full reach on the pipeline the team works.',
+			salesManagerPermissions,
+			'mid-manager-v2'
+		)
+	];
+	const harnessTemplateMidByName = new Map(
+		harnessTemplates.map((t) => [t.data.name as string, t.meta.mid as string])
+	);
+
+	type HarnessRoleData = {
+		name?: string;
+		description?: string;
+		visible_tags?: unknown;
+		permissions?: PermissionRaw[];
+		template_refs?: string[];
+		derived_from?: RoleDerivedFrom | null;
+	};
+	function harnessRole(id: string, data: HarnessRoleData) {
+		return { id, data };
+	}
+
+	const composedRole = harnessRole('iam.Roles.field_sales', {
+		name: 'field_sales',
+		description: 'Composed from the sales templates.',
+		template_refs: ['sales_rep', 'employee_basics']
+	});
+
+	const derivedRole = harnessRole('iam.Roles.ex_sales', {
+		name: 'ex_sales',
+		description: 'Was composed from templates, then made custom.',
+		permissions: [
+			{ action: 'read', on: 'crm.Deal', scope: ['$mine'] },
+			{ action: 'create', on: 'crm.Deal', scope: ['$mine'] },
+			{ action: 'read', on: 'crm.Contact' },
+			{ action: 'read', on: 'iam.Account', scope: ['$self'] }
+		],
+		visible_tags: { '*.*': ['default'] },
+		derived_from: {
+			refs: ['sales_rep', 'employee_basics'],
+			revisions: { sales_rep: 'mid-sales-rep-OLD', employee_basics: 'mid-employee-v1' },
+			detached_at: '2026-12-03T10:00:00Z',
+			detached_by: 'acc_yacine'
+		} as unknown as RoleDerivedFrom
+	});
+
+	// ── Save-as-template follow harness ─────────────────────────
+	// Mutable copies the follow story's mock host handler writes into:
+	// it appends the created template and PATCHes the role's
+	// `template_refs` — the same effect the real host's create + PATCH
+	// + list refresh has. The editor must re-baseline from the
+	// refreshed props (F11-06): the stale workingRefs would hold a
+	// false dirty flag, and a Save click would detach the fresh
+	// follow. The play resets both, so a retry starts clean.
+	const followRoles = $state([
+		harnessRole('iam.Roles.pipeline_viewer', {
+			name: 'pipeline_viewer',
+			description: 'Custom role that will follow the template created from it.',
+			permissions: salesRepPermissions,
+			visible_tags: { '*.*': ['default'] }
+		})
+	]);
+	const followTemplates: TemplateListItem[] = $state([...harnessTemplates]);
 
 	$effect(() => {
 		(async () => {
@@ -280,6 +395,8 @@
 		const trigger = cell.querySelector('.scope-select button');
 		if (!trigger) throw new Error('provision_credentials picker trigger not found');
 		await userEvent.click(trigger);
+		// Bits UI opens the dropdown on a later tick than the click returns.
+		await expect(trigger).toHaveAttribute('data-state', 'open');
 		await userEvent.click(await within(document.body).findByRole('option', { name: 'All' }));
 
 		// Save and assert the wire payload carries the named-action line —
@@ -301,8 +418,8 @@
 					{roles}
 					{domains}
 					selectedRoleId={args.selectedRoleId}
-					onsave={async (_roleId, perms) => {
-						savedPermissions = perms;
+					onsave={async (_roleId, payload) => {
+						savedPermissions = payload.permissions ?? [];
 					}}
 				/>
 			</div>
@@ -410,6 +527,8 @@
 		const trigger = cell.querySelector('.scope-select button');
 		if (!trigger) throw new Error('provision_credentials picker trigger not found');
 		await userEvent.click(trigger);
+		// Bits UI opens the dropdown on a later tick than the click returns.
+		await expect(trigger).toHaveAttribute('data-state', 'open');
 		await userEvent.click(await within(document.body).findByRole('option', { name: 'All' }));
 
 		// Save: the payload must still carry every wildcard carve-out line.
@@ -471,8 +590,285 @@
 					roles={carveOutRoles}
 					{domains}
 					selectedRoleId={args.selectedRoleId}
-					onsave={async (_roleId, perms) => {
-						savedPermissions = perms;
+					onsave={async (_roleId, payload) => {
+						savedPermissions = payload.permissions ?? [];
+					}}
+				/>
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
+<!-- A composed role renders the live merge of its templates: the gold
+		"Built from" strip with one chip per template, origin dots on every
+		touched cell, and read-only tag editors. Touching any control opens the
+		amber detach bar; confirming turns the editor into a dirty custom role
+		whose save writes the rights (the backend detaches server-side). -->
+<Story
+	name="ComposedRole"
+	args={{ selectedRoleId: 'field_sales' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const body = within(document.body);
+
+		// The mode badge reads Composed.
+		await canvas.findByText(m.rbac_mode_composed());
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+
+		// The Built-from strip carries one chip per template, with its label,
+		// its rights count, and a remove control.
+		await expect(canvas.getByText(m.rbac_built_from())).toBeVisible();
+		await expect(canvas.getByText('Sales rep')).toBeVisible();
+		await expect(canvas.getByText('Employee basics')).toBeVisible();
+		await expect(canvas.getByText(m.rbac_chip_rights({ count: 4 }))).toBeVisible();
+		await expect(canvas.getByText(m.rbac_chip_rights({ count: 2 }))).toBeVisible();
+
+		// The merged grant renders with origin dots on the touched rows.
+		await userEvent.click(canvas.getByRole('button', { name: 'Expand all' }));
+		const dealName = await canvas.findByText('Deal', { selector: '.node-name' });
+		const dealRow = within(dealName.closest('.node-row') as HTMLElement);
+		// Origin dots are colour spans, not text — count them.
+		expect(
+			(dealName.closest('.node-row') as HTMLElement).querySelectorAll('.scope-dot').length
+		).toBeGreaterThan(0);
+
+		// A rights touch opens the amber detach bar instead of editing.
+		const readLabel = dealRow.getByText('Read', { exact: true });
+		const readCell = readLabel.closest('.node-action') as HTMLElement;
+		const trigger = readCell.querySelector('.scope-select-trigger');
+		if (!trigger) throw new Error('scope trigger not found');
+		await userEvent.click(trigger);
+		await expect(canvas.getByRole('alert')).toBeVisible();
+		await expect(canvas.getByText(m.rbac_bar_title({ count: 2 }))).toBeVisible();
+
+		// Cancel keeps the composed role.
+		await userEvent.click(canvas.getByRole('button', { name: m.common_cancel() }));
+		await expect(canvas.queryByRole('alert')).not.toBeInTheDocument();
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+
+		// Confirming the bar makes it a dirty custom role.
+		await userEvent.click(trigger);
+		await userEvent.click(canvas.getByRole('button', { name: m.rbac_make_custom() }));
+		const badge = canvas.getByText(m.rbac_mode_custom_unsaved());
+		await expect(badge).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.rbac_save_as_custom() })).toBeVisible();
+
+		// Discard returns to the composed role.
+		await userEvent.click(canvas.getByRole('button', { name: m.admin_discard_button() }));
+		const confirmDialog = await body.findByRole('dialog');
+		await userEvent.click(
+			within(confirmDialog).getByRole('button', { name: m.admin_discard_button() })
+		);
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={[composedRole]}
+					{domains}
+					templates={harnessTemplates}
+					templateMidByName={harnessTemplateMidByName}
+					accountNames={new Map([['acc_yacine', 'Yacine']])}
+					selectedRoleId={args.selectedRoleId}
+				/>
+				<ConfirmDialog />
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
+<!-- The degraded mode (F04-N1): the host could not load the iam.RoleTemplate
+		list (a missing read grant or a failed fetch). The page stays usable —
+		the strip keeps the ref chips (labelled by their raw template names, the
+		only data the role document itself carries) but the per-template rights
+		counts and the add control hide, so the missing documents never read as
+		"0 rights". The host renders the explanatory banner. -->
+<Story
+	name="TemplatesUnavailable"
+	args={{ selectedRoleId: 'field_sales' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+
+		// The composed mode and the strip still render — the role document
+		// names its templates regardless of the template list.
+		await canvas.findByText(m.rbac_mode_composed());
+		await expect(canvas.getByText(m.rbac_built_from())).toBeVisible();
+		await expect(canvas.getByText('sales_rep')).toBeVisible();
+		await expect(canvas.getByText('employee_basics')).toBeVisible();
+
+		// The rights counts hide — the merge is not in hand, so "0 rights"
+		// would be wrong data. Nothing else renders the chip-rights text.
+		expect(canvas.queryByText(m.rbac_chip_rights({ count: 0 }))).not.toBeInTheDocument();
+
+		// The add control hides — the picker would list nothing.
+		await expect(
+			canvas.queryByRole('button', { name: m.rbac_add_template() })
+		).not.toBeInTheDocument();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={[composedRole]}
+					{domains}
+					templates={[]}
+					templateMidByName={new Map()}
+					accountNames={new Map()}
+					templatesUnavailable
+					selectedRoleId={args.selectedRoleId}
+				/>
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
+<!-- A custom role that came from templates carries its provenance strip:
+		what it was derived from, when and by whom it detached, and a stale
+		warning when a source template changed since. Rebuild re-follows the
+		templates (pendingCompose) without a server round trip. -->
+<Story
+	name="CustomDerivedRole"
+	args={{ selectedRoleId: 'ex_sales' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+
+		// The provenance strip: label, derivation text, stale warning, actions.
+		await expect(canvas.getByText(m.rbac_custom_strip())).toBeVisible();
+		await expect(
+			canvas.getByText(
+				m.rbac_derived_from({ names: 'Sales rep + Employee basics' }) +
+					m.rbac_detached_when({ when: 'Dec 3, 2026' }) +
+					m.rbac_detached_by({ by: 'Yacine' }),
+				{ exact: false }
+			)
+		).toBeVisible();
+		await expect(canvas.getByText(m.rbac_stale_warning({ names: 'Sales rep' }))).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.rbac_compare() })).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.rbac_rebuild() })).toBeVisible();
+
+		// The mode badge reads Custom (not composed, not unsaved yet).
+		await expect(canvas.getByText(m.rbac_mode_custom())).toBeVisible();
+
+		// Rebuild re-follows the templates: the strip flips to the composed
+		// Built-from form and the editor turns into a dirty composed role.
+		await userEvent.click(canvas.getByRole('button', { name: m.rbac_rebuild() }));
+		await expect(canvas.getByText(m.rbac_built_from())).toBeVisible();
+		// Rebuild queues the composition (pendingCompose): the badge reads
+		// Composed again and Save is armed to persist the new template_refs.
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.common_save() })).toBeEnabled();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={[derivedRole]}
+					{domains}
+					templates={harnessTemplates}
+					templateMidByName={harnessTemplateMidByName}
+					accountNames={new Map([['acc_yacine', 'Yacine']])}
+					selectedRoleId={args.selectedRoleId}
+				/>
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
+<!-- F11-06: save-as-template with "make this role follow it" moves the
+		server refs under the same selected role id, so the role-switch
+		effect does not re-run. The editor must re-baseline from the
+		refreshed role: the mode flips to Composed with no unsaved edits.
+		Before the fix the stale workingRefs armed a false dirty state — the
+		leave dialog fired with zero editor keystrokes, and a Save click
+		sent `template_refs: []` and detached the fresh follow. -->
+<Story
+	name="SaveAsTemplateFollowRebaselines"
+	args={{ selectedRoleId: 'pipeline_viewer' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const body = within(document.body);
+
+		// A retry re-runs against the previous attempt's side effects —
+		// start from the pristine custom role and template list.
+		followRoles[0].data.template_refs = [];
+		followTemplates.length = 0;
+		followTemplates.push(...harnessTemplates);
+
+		// The custom role renders; Save as template is available.
+		await canvas.findByText(m.rbac_mode_custom());
+		await userEvent.click(canvas.getByRole('button', { name: m.rbac_save_as_template() }));
+
+		// Fill the dialog: name, label, description, tick follow, confirm.
+		await waitFor(() => expect(body.getByText(m.rbac_new_template())).toBeVisible());
+		await userEvent.type(body.getByPlaceholderText('sales_rep'), 'pipeline_viewer_tpl');
+		await userEvent.type(
+			body.getByLabelText(m.rbac_template_label(), { exact: false }),
+			'Pipeline viewer'
+		);
+		await userEvent.type(
+			body.getByPlaceholderText(m.rbac_new_template_desc_placeholder()),
+			'Pipeline viewer rights'
+		);
+		await userEvent.click(body.getByRole('checkbox'));
+		await userEvent.click(body.getByRole('button', { name: m.rbac_create_template_button() }));
+
+		// The dialog closes on success.
+		await waitFor(() => {
+			expect(body.queryByText(m.rbac_new_template())).toBeNull();
+		});
+
+		// The editor re-baselined from the refreshed role: composed, with
+		// no unsaved edits. Save and Discard sit disabled — a Save click
+		// here would detach the role from the template it just started to
+		// follow.
+		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
+		await expect(canvas.getByText(m.rbac_built_from())).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.common_save() })).toBeDisabled();
+		await expect(canvas.getByRole('button', { name: m.admin_discard_button() })).toBeDisabled();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={followRoles}
+					{domains}
+					templates={followTemplates}
+					templateMidByName={harnessTemplateMidByName}
+					accountNames={new Map()}
+					selectedRoleId={args.selectedRoleId}
+					onsavetemplate={async (payload, rights) => {
+						// Replays the host's saveAsTemplate: create the template,
+						// PATCH the role on follow, refresh the lists — here the
+						// mock store is the props themselves. The editor reads
+						// the refreshed serverRefs when this resolves.
+						followTemplates.push(
+							templateItem(
+								payload.name,
+								payload.label,
+								payload.description,
+								rights.permissions,
+								'mid-pipeline-viewer-v1'
+							)
+						);
+						if (payload.follow) followRoles[0].data.template_refs = [payload.name];
+						return null;
 					}}
 				/>
 			</div>

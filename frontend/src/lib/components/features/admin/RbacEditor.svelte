@@ -4,45 +4,101 @@
 <script lang="ts">
 	import Button from '../../primitives/actions/Button.svelte';
 	import Select from '../../primitives/forms/Select.svelte';
-	import HoverHint from '../../primitives/content/HoverHint.svelte';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
-	import { Trash2, Plus, ExternalLink } from '@lucide/svelte';
-	import { untrack } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
-
-	import RbacDoctypeTree from './RbacDoctypeTree.svelte';
+	import { Trash2, Plus, ExternalLink, TriangleAlert } from '@lucide/svelte';
+	import RbacMatrix from './RbacMatrix.svelte';
+	import TemplatePickerDrawer from './TemplatePickerDrawer.svelte';
+	import TemplateCompareDialog from './TemplateCompareDialog.svelte';
+	import NewTemplateDialog from './NewTemplateDialog.svelte';
 	import {
 		buildTree,
 		loadState,
 		serializeState,
 		roleOptions,
-		filterTree,
-		deriveExpandedKeys,
-		descendantCount,
 		emptyRow,
-		type DoctypeNode,
 		type EditorState,
 		type ScopeValue,
 		type RoleContent,
-		type PermissionRaw
+		type PermissionRaw,
+		type TemplateListItem
 	} from './rbacModel.js';
+	import {
+		mergeTemplates,
+		diffPermissionLines,
+		templateDotColor,
+		type LineOrigins,
+		type TagOrigins,
+		type TemplateContentLike
+	} from './roleTemplates.js';
 	import { humanizeRoleName } from '$lib/authorization/roleMembership.js';
-	import { CONNECTIVITY_CHANNELS } from '$lib/iam/content.js';
+	import { CONNECTIVITY_CHANNELS, type RoleDerivedFrom } from '$lib/iam/content.js';
+	import { normalizeVisibleTags, tagMapsEqual, type VisibleTagsMap } from '$lib/iam/roleTags.js';
 	import { resolve } from '$app/paths';
 	import { confirm } from '$lib/confirm.svelte';
 	import { setUnsavedEditsGate, clearUnsavedEditsGate } from '$lib/unsavedEdits.js';
 	import * as m from '$lib/paraglide/messages';
+
+	/**
+	 * Deep clone of plain JSON editor content. `structuredClone` throws a
+	 * DataCloneError when the value holds a Svelte 5 `$state` proxy;
+	 * `$state.snapshot` unwraps proxies and copies the plain data
+	 * underneath, which is all the editor content is.
+	 */
+	function deepClone<T>(value: T): T {
+		return $state.snapshot(value) as T;
+	}
+
+	/**
+	 * The roles editor — pick a role, then edit what it grants.
+	 *
+	 * A role is in one of two modes (`doc/frontend/access-roles.md` →
+	 * Role modes):
+	 *
+	 * - **Composed** — the role follows role templates; its rights are the
+	 *   live merge of those templates (`mergeTemplates`), rendered with
+	 *   origin dots. Editing a *right* (a picker or a tag) turns it into a
+	 *   custom role — the first touch opens the amber detach bar and the
+	 *   confirmed save writes `permissions` + `visible_tags`, which the
+	 *   backend converts (fills `derived_from`, empties `template_refs`).
+	 *   Changing the *composition* (template chips) never detaches: it saves
+	 *   `template_refs` alone and the server re-merges.
+	 * - **Custom** — hand-authored rights, editable in place. A custom role
+	 *   that came from templates shows its provenance strip (with a stale
+	 *   warning when a template changed since the detach) and can rebuild
+	 *   from its old templates, which saves `template_refs` again.
+	 *
+	 * The host owns persistence: `onsave` receives a partial payload
+	 * (`template_refs` for a composed save, `permissions` + `visible_tags`
+	 * for a custom save), and the host issues the document update.
+	 */
+
+	/** The partial write payload `onsave` receives. */
+	export interface RoleSavePayload {
+		/** Composed save: the ordered template names (server re-merges). */
+		template_refs?: string[];
+		/** Custom save: the hand-authored rights. */
+		permissions?: PermissionRaw[];
+		visible_tags?: VisibleTagsMap;
+	}
+
+	/** A list item of the `iam.RoleTemplate` collection. */
+	type TemplateItem = TemplateListItem;
 
 	let {
 		registry,
 		domains = [],
 		roles = [],
 		selectedRoleId = $bindable(''),
+		templates = [],
+		templateMidByName = new Map<string, string>(),
+		accountNames = new Map<string, string>(),
 		onsave,
 		onnew,
 		ondelete,
+		onsavetemplate,
 		memberCountByRoleName = new Map<string, number>(),
-		assignmentsRoute = '/Configure/access/assignments'
+		assignmentsRoute = '/Configure/access/assignments',
+		templatesUnavailable = false
 	}: {
 		/** Map of `{domain}.{Doctype}` → doctype definition record. */
 		registry: Map<string, Record<string, unknown>>;
@@ -56,17 +112,25 @@
 				description?: string;
 				connectivity?: string[];
 				assistant_token_budget?: number | null;
+				template_refs?: string[];
 			};
 		}[];
 		/** Selected role id (name). Bindable so a host page can drive it
 		 * (e.g. deep-link via `?role=` and stay in sync with the URL).
 		 * When changed, state is reloaded. */
 		selectedRoleId?: string;
-		/** Persist the role's permissions. The host resolves the role document
-		 * (iam.Roles, keyed by `name`) and issues a document `update` replacing
-		 * the `permissions` field with the serialized array. Resolving allows the
-		 * editor to clear its dirty flag. Reject to surface a save error. */
-		onsave?: (roleName: string, permissions: PermissionRaw[]) => Promise<void>;
+		/** Role templates (`iam.RoleTemplate` list items) — the documents the
+		 * merge and the built-from strip read. */
+		templates?: TemplateItem[];
+		/** Template name → current `meta.mid`, for the stale-detach check. */
+		templateMidByName?: Map<string, string>;
+		/** Account id → display name, for the "detached by" provenance. */
+		accountNames?: Map<string, string>;
+		/** Persist a role write. `payload.template_refs` = composed save (the
+		 * server re-merges the templates); `permissions` + `visible_tags` =
+		 * custom save (a composed role detaches). Resolving allows the editor
+		 * to clear its dirty flag. Reject to surface a save error. */
+		onsave?: (roleName: string, payload: RoleSavePayload) => Promise<void>;
 		/** Open the host's new-role dialog. No payload — the host owns the
 		 * creation flow and refreshes `roles` + `selectedRoleId` on success. */
 		onnew?: () => void;
@@ -75,6 +139,14 @@
 		 * Rejects to surface an error (e.g. the backend Lua guard refusing the
 		 * delete because accounts still hold the role). */
 		ondelete?: (roleName: string) => Promise<void>;
+		/** Save the current custom role's rights as a new template. The host
+		 * creates the `iam.RoleTemplate` document; `follow` asks the host to
+		 * additionally make this role follow the new template. Returns the
+		 * same error shape the dialogs render (`null` on success). */
+		onsavetemplate?: (
+			payload: { name: string; label: string; description: string; follow: boolean },
+			rights: { permissions: PermissionRaw[]; visible_tags: VisibleTagsMap }
+		) => Promise<string | { message: string; details: string[] } | null>;
 		/** Member counts per role `name`, derived from `iam.Account.roles`
 		 * membership by the host. Drives the inline badge and the delete guard
 		 * (a role with members cannot be deleted — the backend Lua hook enforces
@@ -83,11 +155,16 @@
 		/** Route to the role-to-account assignment page. Surfaced as a "Manage"
 		 * link beside the member count so users can act on the count. */
 		assignmentsRoute?: string;
+		/** True when the host could not load the `iam.RoleTemplate` list (a
+		 * missing read grant or a failed fetch). The built-from strip keeps the
+		 * ref chips — the role document itself names them — but hides the
+		 * per-template rights counts and the add control, and the build-from /
+		 * rebuild actions hide too: the template documents they merge are not
+		 * in hand. The host page renders the explanatory banner. */
+		templatesUnavailable?: boolean;
 	} = $props();
 
 	// ── Tree build ─────────────────────────────────────────────────────────
-	// Build once per registry + domains change; this is a derived value, never
-	// mutated in place by the editor.
 	const tree = $derived.by(() => {
 		const built = buildTree(registry);
 		if (domains.length === 0) return built;
@@ -102,19 +179,7 @@
 		});
 	});
 
-	// ── Search ───────────────────────────────────────────────────────────────
-	// Filtering affects only what is rendered — `editorState` and `expanded`
-	// are untouched, so clearing the search restores the original view. See
-	// `filterTree` for the inclusion rules (match → keep subtree; nested
-	// ancestor kept as scaffolding when a descendant matches).
-	let search = $state('');
-
-	const filteredTree = $derived(filterTree(tree, search));
-
-	// ── Editor state ────────────────────────────────────────────────────────
-	const emptyState: EditorState = {};
-
-	// Loaded role content — driven by selectedRoleId + roles prop.
+	// ── Loaded role ────────────────────────────────────────────────────────
 	const loadedRole = $derived.by<RoleContent | null>(() => {
 		if (!selectedRoleId) return null;
 		const role = roles.find((r) => (r.data.name ?? '') === selectedRoleId);
@@ -122,121 +187,147 @@
 		return role.data as unknown as RoleContent;
 	});
 
-	// When the selected role changes, reload editorState from its permissions.
-	const loadedState = $derived.by<EditorState>(() => {
-		if (!loadedRole) return structuredClone(emptyState);
-		return loadState(loadedRole);
+	const serverRefs = $derived(loadedRole?.template_refs ?? []);
+	const serverComposed = $derived(serverRefs.length > 0);
+	const derivedFrom = $derived<RoleDerivedFrom | null>(loadedRole?.derived_from ?? null);
+
+	// ── Template documents for the merge ───────────────────────────────────
+	const templateByName = $derived.by(() => {
+		const map = new Map<string, TemplateContentLike>();
+		for (const t of templates) {
+			const name = t.data.name ?? '';
+			if (name) map.set(name, t.data);
+		}
+		return map;
 	});
 
-	// ── Accordion state ────────────────────────────────────────────────────
-	// On reload, only the smallest subtree exposing every doctype the role
-	// touches is expanded — so with 500+ definitions the user isn't drowned.
-	// Domain keys are stored with a `domain:` prefix so they don't collide with
-	// doctype qualified keys (`production.Project` etc.).
-	const DOMAIN_KEY_PREFIX = 'domain:';
-	function domainKey(name: string): string {
-		return `${DOMAIN_KEY_PREFIX}${name}`;
+	const templateLabels = $derived.by<Record<string, string>>(() => {
+		const out: Record<string, string> = {};
+		for (const t of templates) {
+			const name = t.data.name ?? '';
+			if (name) out[name] = t.data.label?.trim() || name;
+		}
+		return out;
+	});
+
+	function templatesFor(refs: string[]): TemplateContentLike[] {
+		return refs.map((ref) => templateByName.get(ref) ?? { permissions: [], visible_tags: {} });
 	}
 
-	const defaultExpanded = $derived(deriveExpandedKeys(tree, loadedState));
-	let expanded = $state<Set<string>>(new Set());
-	let userToggled = $state(false);
-	let editorState = $state<EditorState>(structuredClone(emptyState));
+	// ── Local composition state ────────────────────────────────────────────
+	// workingRefs: the composition the user is building (chip edits in
+	// composed mode, or the pending rebuild of a custom role).
+	// localCustom: the user confirmed "Make custom & edit" on a composed
+	// role this session — the editor now edits hand-authored rights whose
+	// committed baseline is the merged state captured at confirm time.
+	// pendingCompose: a custom role queued a rebuild / build-from-templates;
+	// the editor renders composed from `workingRefs` and the save sends them.
+	let workingRefs = $state<string[]>([]);
+	let localCustom = $state(false);
+	let pendingCompose = $state(false);
 
-	// The role whose permissions currently live in `editorState`. The reload
-	// effect below keys on this, NOT on `loadedState` directly, so an unrelated
-	// refresh of the same role's data (e.g. host invalidation) does not silently
-	// discard the user's in-progress edits — only an explicit role switch does.
+	const composed = $derived((serverComposed && !localCustom) || pendingCompose);
+
+	// ── Composed rendering: the live merge ────────────────────────────────
+	const merged = $derived.by(() => {
+		if (!composed) return null;
+		return mergeTemplates(templatesFor(workingRefs), workingRefs);
+	});
+	const mergedState = $derived.by<EditorState>(() => {
+		if (!merged) return {};
+		return loadState({ permissions: merged.permissions });
+	});
+
+	// ── Custom rendering: hand-authored state ─────────────────────────────
+	// `editorState` / `workingTags` hold the working copy; `committedState` /
+	// `committedTags` the baseline `dirty` compares against.
+	let editorState = $state<EditorState>({});
+	let workingTags = $state<VisibleTagsMap>(normalizeVisibleTags(null));
+	let committedState = $state<EditorState>({});
+	let committedTags = $state<VisibleTagsMap>(normalizeVisibleTags(null));
+
+	const mergedTags = $derived(merged ? merged.visible_tags : normalizeVisibleTags(null));
+
+	// ── Display surfaces ───────────────────────────────────────────────────
+	const displayState = $derived(composed ? mergedState : editorState);
+	const displayTags = $derived(composed ? mergedTags : workingTags);
+	const displayOrigins = $derived<LineOrigins | null>(
+		composed ? (merged?.lineOrigins ?? null) : null
+	);
+	const displayTagOrigins = $derived<TagOrigins | null>(
+		composed ? (merged?.tagOrigins ?? null) : null
+	);
+	const templateLabelsForMatrix = $derived(composed ? templateLabels : null);
+
+	// ── Dirty ──────────────────────────────────────────────────────────────
+	const refsDirty = $derived(JSON.stringify(workingRefs) !== JSON.stringify(serverRefs));
+	const serialized = $derived(serializeState(editorState));
+	const committedSerialized = $derived(serializeState(committedState));
+	const stateDirty = $derived(JSON.stringify(serialized) !== JSON.stringify(committedSerialized));
+	const tagsDirty = $derived(!tagMapsEqual(workingTags, committedTags));
+	// A session detach (localCustom) is itself an unsaved change: the save
+	// must materialize the captured rights on the now-custom role.
+	const dirty = $derived(composed ? refsDirty : localCustom || stateDirty || tagsDirty);
+
+	const isWildcard = $derived(
+		(composed ? (merged?.permissions ?? []) : (loadedRole?.permissions ?? [])).some(
+			(p) => p.action === '*' && p.on === '*.*'
+		)
+	);
+
+	// ── Role switch + reload baseline ─────────────────────────────────────
+	// The role whose content lives in the local state. The reload effect keys
+	// on this plus the server refs, so an unrelated refresh of the same
+	// role's data does not discard in-progress edits.
 	let committedRoleId = $state<string>('');
 
-	// Reset to defaults whenever the committed role changes — but only until
-	// the user manually toggles something (then leave them alone).
 	$effect(() => {
 		if (committedRoleId !== selectedRoleId) {
 			committedRoleId = selectedRoleId;
-			editorState = structuredClone(loadedState);
-			userToggled = false;
+			workingRefs = [...serverRefs];
+			localCustom = false;
+			pendingCompose = false;
+			barOpen = false;
+			if (serverComposed) {
+				// The composed baseline comes from the merge; the custom editors
+				// start from it if the user detaches this session.
+				const base = mergeTemplates(templatesFor(serverRefs), serverRefs);
+				committedState = deepClone(loadState({ permissions: base.permissions }));
+				committedTags = deepClone(base.visible_tags);
+			} else {
+				committedState = deepClone(loadedState);
+				committedTags = deepClone(normalizeVisibleTags(loadedRole?.visible_tags));
+			}
+			editorState = deepClone(committedState);
+			workingTags = deepClone(committedTags);
 		}
-		const next = untrack(() => new SvelteSet(defaultExpanded));
-		// Auto-expand whichever domain contains a touched doctype, so the
-		// accordion's top-level shape matches the role's footprint.
-		for (const k of defaultExpanded) {
-			const segs = k.split('.');
-			if (segs.length >= 2) untrack(() => next.add(domainKey(segs[0])));
-		}
-		if (!userToggled) expanded = next;
 	});
 
-	function toggleExpand(qualified: string) {
-		userToggled = true;
-		// untrack: the scratch set is written and read in one handler — a tracked
-		// read + the add/delete write would self-dirty it.
-		const next = untrack(() => {
-			const set = new SvelteSet(expanded);
-			if (set.has(qualified)) set.delete(qualified);
-			else set.add(qualified);
-			return set;
-		});
-		expanded = next;
-	}
+	const loadedState = $derived.by<EditorState>(() => {
+		if (!loadedRole) return {};
+		return loadState(loadedRole);
+	});
 
-	function toggleDomain(name: string) {
-		toggleExpand(domainKey(name));
-	}
-
-	function isDomainExpanded(name: string): boolean {
-		return expanded.has(domainKey(name));
-	}
-
-	function expandAll() {
-		userToggled = true;
-		// untrack: see toggleExpand.
-		const next = untrack(() => {
-			const set = new SvelteSet(expanded);
-			for (const domain of filteredTree) {
-				set.add(domainKey(domain.domain));
-				for (const root of domain.roots) addSubtreeKeys(root, set);
-			}
-			return set;
-		});
-		expanded = next;
-	}
-
-	function collapseAll() {
-		userToggled = true;
-		expanded = new Set();
-	}
-
-	function addSubtreeKeys(node: DoctypeNode, acc: Set<string>) {
-		acc.add(node.qualified);
-		for (const child of node.children) addSubtreeKeys(child, acc);
-	}
-
-	// ── Domain counts ──────────────────────────────────────────────────────
-	// Total + touched doctype counts per domain, shown in the header so the
-	// user can scan the role's footprint per domain at a glance.
-	function countDoctypes(roots: DoctypeNode[]): number {
-		let n = 0;
-		for (const root of roots) n += 1 + descendantCount(root);
-		return n;
-	}
-
-	function countTouched(roots: DoctypeNode[], state: EditorState): number {
-		let n = 0;
-		function walk(node: DoctypeNode) {
-			const v = state[node.qualified];
-			if (v) {
-				// Any action (custom or canonical) with a non-empty scope set counts.
-				const any = Object.entries(v).some(([, val]) => Array.isArray(val) && val.length > 0);
-				if (any) n += 1;
-			}
-			for (const child of node.children) walk(child);
+	/** Re-baseline the local state from the (just refreshed) server role —
+	 * called after a successful save so `dirty` clears. */
+	function resyncCommitted() {
+		workingRefs = [...serverRefs];
+		localCustom = false;
+		pendingCompose = false;
+		barOpen = false;
+		if (serverComposed) {
+			const base = mergeTemplates(templatesFor(serverRefs), serverRefs);
+			committedState = deepClone(loadState({ permissions: base.permissions }));
+			committedTags = deepClone(base.visible_tags);
+		} else {
+			committedState = deepClone(loadedState);
+			committedTags = deepClone(normalizeVisibleTags(loadedRole?.visible_tags));
 		}
-		for (const root of roots) walk(root);
-		return n;
+		editorState = deepClone(committedState);
+		workingTags = deepClone(committedTags);
 	}
 
-	// ── Mutation handler ─────────────────────────────────────────────────────
+	// ── Matrix write handlers ─────────────────────────────────────────────
 	function setScope(qualified: string, action: string, value: ScopeValue[]) {
 		const current = editorState[qualified] ?? emptyRow();
 		editorState = {
@@ -245,35 +336,126 @@
 		};
 	}
 
-	// ── Derived outputs ─────────────────────────────────────────────────────
-	const serialized = $derived(serializeState(editorState));
-	// The saved snapshot for the committed role — used to derive `dirty`. Held
-	// as a serialized string so deep-equality is cheap and stable (object key
-	// order is normalised by `serializeState`).
-	const savedSerialized = $derived(JSON.stringify(serializeState(loadedState)));
-	const dirty = $derived(JSON.stringify(serialized) !== savedSerialized);
+	function setBaselineTags(tags: string[]) {
+		const next: VisibleTagsMap = { ...workingTags };
+		if (tags.length === 0) delete next['*.*'];
+		else next['*.*'] = [...tags];
+		workingTags = next;
+	}
 
-	const roleOpts = $derived(roleOptions(roles));
-	const visibleTags = $derived(loadedRole?.visible_tags ?? []);
-	const isWildcard = $derived(
-		(loadedRole?.permissions ?? []).some((p) => p.action === '*' && p.on === '*.*')
+	function setDoctypeTags(qualified: string, tags: string[]) {
+		const next: VisibleTagsMap = { ...workingTags };
+		if (tags.length === 0) delete next[qualified];
+		else next[qualified] = [...tags];
+		workingTags = next;
+	}
+
+	// ── The detach bar ─────────────────────────────────────────────────────
+	// A rights touch on a composed role opens it; nothing mutates until the
+	// user confirms. Confirm snapshots the merged content as the custom
+	// baseline: the subsequent save stores exactly what the user sees.
+	let barOpen = $state(false);
+
+	function interceptEdit() {
+		if (composed && !barOpen) barOpen = true;
+	}
+
+	function confirmDetachBar() {
+		if (!merged) return;
+		committedState = deepClone(mergedState);
+		committedTags = deepClone(mergedTags);
+		editorState = deepClone(mergedState);
+		workingTags = deepClone(mergedTags);
+		localCustom = true;
+		barOpen = false;
+	}
+
+	function cancelDetachBar() {
+		barOpen = false;
+	}
+
+	// ── Template chips (composed mode) ────────────────────────────────────
+	let pickerOpen = $state(false);
+
+	function removeTemplateRef(name: string) {
+		workingRefs = workingRefs.filter((r) => r !== name);
+	}
+
+	async function handleDetach() {
+		if (!selectedRoleId || !onsave) return;
+		const refsText =
+			serverRefs.map((r) => templateLabels[r] ?? r).join(' + ') || serverRefs.join(' + ');
+		if (
+			!(await confirm({
+				title: m.rbac_detach_confirm_title(),
+				message: m.rbac_detach_confirm_message({ templates: refsText }),
+				confirmLabel: m.rbac_detach_confirm_button(),
+				variant: 'danger'
+			}))
+		)
+			return;
+		saving = true;
+		saveError = undefined;
+		try {
+			await onsave(selectedRoleId, { template_refs: [] });
+			resyncCommitted();
+		} catch (err) {
+			saveError = errorMessage(err);
+		} finally {
+			saving = false;
+		}
+	}
+
+	// ── Custom-role provenance strip ──────────────────────────────────────
+	// A custom role that came from templates: `derived_from` carries the refs
+	// it followed and each template's mutation id at detach time. A template
+	// whose current `meta.mid` differs has changed since.
+	const derivedRefs = $derived((derivedFrom?.refs ?? []).filter((r) => templateByName.has(r)));
+
+	const staleRefs = $derived.by<string[]>(() => {
+		const revisions = derivedFrom?.revisions ?? {};
+		return derivedRefs.filter((r) => {
+			const rev = revisions[r];
+			const mid = templateMidByName.get(r);
+			return rev !== undefined && mid !== undefined && rev !== mid;
+		});
+	});
+
+	const detachedWhen = $derived.by<string | null>(() => {
+		const at = derivedFrom?.detached_at;
+		if (!at) return null;
+		const d = new Date(at);
+		return Number.isNaN(d.getTime())
+			? null
+			: d.toLocaleDateString(undefined, { dateStyle: 'medium' });
+	});
+
+	const detachedBy = $derived.by<string | null>(() => {
+		const by = derivedFrom?.detached_by;
+		if (!by) return null;
+		return accountNames.get(by) ?? by;
+	});
+
+	function rebuildFromTemplates() {
+		if (derivedRefs.length === 0) return;
+		workingRefs = [...derivedRefs];
+		pendingCompose = true;
+		localCustom = false;
+	}
+
+	let compareOpen = $state(false);
+
+	// ── Save as template ──────────────────────────────────────────────
+	let saveTemplateOpen = $state(false);
+
+	// ── Role switching + persistence ───────────────────────────────────────
+	const roleOpts = $derived(
+		roleOptions(roles).map((o) => {
+			const r = roles.find((role) => (role.data.name ?? '') === o.value);
+			return r && (r.data.template_refs?.length ?? 0) > 0 ? { ...o, label: `${o.label} ◆` } : o;
+		})
 	);
 
-	// ── Role powers strip ───────────────────────────────────────────────────
-	// Read-only mirror of the role's programmatic powers (connectivity channels
-	// + assistant token cap). The Details tab owns the write surface; this strip
-	// only shows state, so a grants author sees what the role may open. A
-	// missing or empty list reads as all-off — the same fail-closed default the
-	// backend enforces.
-	const connectivity = $derived(loadedRole?.connectivity ?? []);
-	const assistantEnabled = $derived(connectivity.includes('assistant'));
-	const budget = $derived(loadedRole?.assistant_token_budget ?? null);
-
-	// ── Role switching + persistence ─────────────────────────────────────────
-	// The picker writes to `pendingRoleId` first, never directly to the bound
-	// `selectedRoleId`. If the working copy is dirty, switching is gated behind
-	// a confirm so unsaved edits are never lost silently. On cancel, the picker
-	// snaps back to the committed role.
 	let pendingRoleId = $state('');
 	$effect(() => {
 		// Keep the picker in sync with external changes (URL deep-link, save →
@@ -306,14 +488,22 @@
 	let saving = $state(false);
 	let saveError = $state<string | undefined>(undefined);
 
+	const saveLabel = $derived(localCustom ? m.rbac_save_as_custom() : m.common_save());
+
 	async function save() {
 		if (!selectedRoleId || saving || !onsave) return;
 		saving = true;
 		saveError = undefined;
 		try {
-			await onsave(selectedRoleId, serialized);
-			// The host refreshes the `roles` prop on success; when it lands,
-			// `loadedState` recomputes to match `editorState` and `dirty` clears.
+			if (composed) {
+				await onsave(selectedRoleId, { template_refs: workingRefs });
+			} else {
+				await onsave(selectedRoleId, {
+					permissions: serialized,
+					visible_tags: workingTags
+				});
+			}
+			resyncCommitted();
 		} catch (err) {
 			saveError = errorMessage(err);
 		} finally {
@@ -332,15 +522,21 @@
 			}))
 		)
 			return;
-		editorState = structuredClone(loadedState);
+		if (composed) {
+			workingRefs = [...serverRefs];
+			pendingCompose = false;
+		} else {
+			editorState = deepClone(committedState);
+			workingTags = deepClone(committedTags);
+			if (localCustom) {
+				// Discarding the detach returns to the composed role.
+				localCustom = false;
+			}
+		}
 		saveError = undefined;
 	}
 
 	// ── Unsaved-edits gate ──────────────────────────────────────────────────
-	// The role-detail layout asks the gate before a tab navigation; the
-	// shared beforeunload handler arms the browser's leave dialog for close
-	// and refresh (both host pages benefit). The editor's internal flows —
-	// the picker switch and delete — keep their own confirms.
 	const unsavedGate = () => dirty;
 	$effect(() => {
 		setUnsavedEditsGate(unsavedGate);
@@ -348,9 +544,6 @@
 	});
 
 	// ── Membership + deletion ──────────────────────────────────────────────
-	// Member count for the selected role — drives the badge and the delete
-	// guard. Keyed by role `name` (the picker value), mirroring the host's
-	// `memberCountByRoleName` map. 0 when nothing is selected.
 	const memberCount = $derived(memberCountByRoleName?.get(selectedRoleId) ?? 0);
 	const canDelete = $derived(
 		Boolean(loadedRole) && memberCount === 0 && !saving && Boolean(ondelete)
@@ -392,6 +585,57 @@
 			saveError = errorMessage(err);
 		}
 	}
+
+	// ── Powers strip ───────────────────────────────────────────────────────
+	const connectivity = $derived(loadedRole?.connectivity ?? []);
+	const assistantEnabled = $derived(connectivity.includes('assistant'));
+	const budget = $derived(loadedRole?.assistant_token_budget ?? null);
+
+	// ── Built-from chip removal diff (what narrows) ───────────────────────
+	async function removeChip(name: string) {
+		const label = templateLabels[name] ?? name;
+		const remaining = workingRefs.filter((r) => r !== name);
+		const currentMerged = mergeTemplates(templatesFor(workingRefs), workingRefs);
+		const nextMerged = mergeTemplates(templatesFor(remaining), remaining);
+		const diff = diffPermissionLines(nextMerged.permissions, currentMerged.permissions);
+		const removedCount = diff.removed.length;
+		if (
+			!(await confirm({
+				title: m.rbac_remove_chip_title({ name: label }),
+				message:
+					removedCount > 0
+						? m.rbac_remove_chip_narrow_message({ count: removedCount })
+						: m.rbac_remove_chip_message({ name: label }),
+				confirmLabel: m.rbac_remove_chip_button(),
+				variant: 'danger'
+			}))
+		)
+			return;
+		removeTemplateRef(name);
+	}
+
+	// Chip rights count for the strip.
+	function rightsCountOf(name: string): number {
+		return templateByName.get(name)?.permissions?.length ?? 0;
+	}
+
+	// ── Save-as-template handler ──────────────────────────────────────
+	async function handleSaveTemplate(
+		payload: { name: string; label: string; description: string; follow: boolean },
+		right: { permissions: PermissionRaw[]; visible_tags: VisibleTagsMap }
+	) {
+		if (!onsavetemplate) return null;
+		const err = await onsavetemplate(payload, right);
+		// A follow write changes the server refs of the still-selected role,
+		// so the switch effect does not run. Re-baseline from the refreshed
+		// role (same pattern as save()), or the stale workingRefs hold a
+		// false dirty flag and Save would send `template_refs: []` — it would
+		// detach the role from the template it just started to follow. With
+		// follow false the role did not change, and a reset would drop real
+		// edits in progress.
+		if (err === null && payload.follow) resyncCommitted();
+		return err;
+	}
 </script>
 
 <div class="rbac">
@@ -408,6 +652,24 @@
 						disabled={saving}
 					/>
 				</div>
+				{#if loadedRole}
+					<span
+						class="rbac-mode-badge"
+						class:rbac-mode-composed={composed}
+						class:rbac-mode-unsaved={!composed && (localCustom || pendingCompose)}
+						title={composed
+							? m.rbac_mode_composed_hint()
+							: localCustom || pendingCompose
+								? m.rbac_mode_unsaved_hint()
+								: m.rbac_mode_custom_hint()}
+					>
+						{composed
+							? m.rbac_mode_composed()
+							: localCustom || pendingCompose
+								? m.rbac_mode_custom_unsaved()
+								: m.rbac_mode_custom()}
+					</span>
+				{/if}
 				{#if loadedRole?.description}
 					<span class="rbac-role-hint" title={loadedRole.description}>
 						{loadedRole.description}
@@ -446,11 +708,22 @@
 						disabled={!dirty || saving}
 						loading={saving}
 					>
-						{m.common_save()}
+						{saving ? m.common_saving() : saveLabel}
 					</Button>
 					<Button variant="ghost" size="sm" onclick={discard} disabled={!dirty || saving}>
 						{m.admin_discard_button()}
 					</Button>
+					{#if !serverComposed && onsavetemplate}
+						<Button
+							variant="ghost"
+							size="sm"
+							onclick={() => (saveTemplateOpen = true)}
+							disabled={saving}
+							title={m.rbac_save_as_template_hint()}
+						>
+							{m.rbac_save_as_template()}
+						</Button>
+					{/if}
 					<Button
 						variant="danger"
 						size="sm"
@@ -471,18 +744,9 @@
 
 		{#if loadedRole}
 			<div class="rbac-tags">
-				<span class="rbac-tags-label">visible_tags</span>
-				{#if visibleTags.length === 0}
-					<span class="rbac-tag-empty">{m.admin_tags_empty()}</span>
-				{:else}
-					{#each visibleTags as t (t)}
-						<span class="rbac-tag" class:rbac-tag-wild={t === '*'}>{t}</span>
-					{/each}
-				{/if}
-			</div>
-
-			<div class="rbac-tags">
-				<span class="rbac-tags-label" title={m.admin_connectivity_hint()}>connectivity</span>
+				<span class="rbac-tags-label" title={m.admin_connectivity_hint()}>
+					{m.rbac_connectivity_label()}
+				</span>
 				{#each CONNECTIVITY_CHANNELS as channel (channel)}
 					<span
 						class="rbac-channel"
@@ -504,33 +768,103 @@
 			</div>
 		{/if}
 
-		{#if loadedRole && tree.length > 0}
-			<div class="rbac-toolbar">
-				<div class="rbac-search">
-					<input
-						type="search"
-						class="rbac-search-input"
-						placeholder={m.admin_search_placeholder()}
-						bind:value={search}
-						aria-label={m.admin_search_aria()}
-					/>
-					{#if search}
+		<!-- Built-from strip (composed) -->
+		{#if loadedRole && composed}
+			<section class="rbac-strip" aria-label={m.rbac_built_from_aria()}>
+				<span class="rbac-strip-label">{m.rbac_built_from()}</span>
+				{#each workingRefs as ref (ref)}
+					<span class="rbac-chip">
+						<span
+							class="rbac-chip-dot"
+							style="background: {templateDotColor(ref)}"
+							aria-hidden="true"
+						></span>
+						<span class="rbac-chip-label">{templateLabels[ref] ?? ref}</span>
+						{#if !templatesUnavailable}
+							<span class="rbac-chip-rights"
+								>{m.rbac_chip_rights({ count: rightsCountOf(ref) })}</span
+							>
+						{/if}
 						<button
 							type="button"
-							class="rbac-search-clear"
-							aria-label={m.admin_search_clear_aria()}
-							onclick={() => (search = '')}>×</button
+							class="rbac-chip-remove"
+							aria-label={m.rbac_chip_remove_aria({ name: templateLabels[ref] ?? ref })}
+							onclick={() => removeChip(ref)}>×</button
 						>
-					{/if}
-				</div>
-				<div class="rbac-toolbar-actions">
-					<button type="button" class="rbac-tool-btn" onclick={expandAll}
-						>{m.admin_expand_all()}</button
+					</span>
+				{/each}
+				{#if !templatesUnavailable}
+					<button type="button" class="rbac-chip-add" onclick={() => (pickerOpen = true)}>
+						{m.rbac_add_template()}
+					</button>
+				{/if}
+				<span class="rbac-strip-hint">{m.rbac_built_from_hint()}</span>
+				<button type="button" class="rbac-detach-btn" onclick={handleDetach} disabled={saving}>
+					{m.rbac_detach()}
+				</button>
+			</section>
+		{/if}
+
+		<!-- Provenance strip (custom, came from templates) -->
+		{#if loadedRole && !composed && serverComposed === false && (derivedRefs.length > 0 || (derivedFrom?.refs?.length ?? 0) > 0)}
+			<section class="rbac-strip rbac-strip-custom" aria-label={m.rbac_custom_aria()}>
+				<span class="rbac-strip-label rbac-strip-label-dark">{m.rbac_custom_strip()}</span>
+				<span class="rbac-strip-text">
+					{m.rbac_derived_from({
+						names: (derivedFrom?.refs ?? []).map((r) => templateLabels[r] ?? r).join(' + ')
+					})}{detachedWhen ? m.rbac_detached_when({ when: detachedWhen }) : ''}{detachedBy
+						? m.rbac_detached_by({ by: detachedBy })
+						: ''}
+				</span>
+				{#if staleRefs.length > 0}
+					<span class="rbac-stale">
+						<TriangleAlert size={13} strokeWidth={2} aria-hidden="true" />
+						{m.rbac_stale_warning({
+							names: staleRefs.map((r) => templateLabels[r] ?? r).join(', ')
+						})}
+					</span>
+					<button type="button" class="rbac-strip-action" onclick={() => (compareOpen = true)}>
+						{m.rbac_compare()}
+					</button>
+				{/if}
+				{#if derivedRefs.length > 0 && !templatesUnavailable}
+					<button
+						type="button"
+						class="rbac-strip-action"
+						onclick={rebuildFromTemplates}
+						disabled={saving}
+						title={m.rbac_rebuild_hint()}
 					>
-					<button type="button" class="rbac-tool-btn" onclick={collapseAll}
-						>{m.admin_collapse_all()}</button
-					>
-				</div>
+						{m.rbac_rebuild()}
+					</button>
+				{/if}
+			</section>
+		{/if}
+
+		<!-- Build-from link (custom, no history) -->
+		{#if loadedRole && !composed && (derivedFrom?.refs?.length ?? 0) === 0 && !templatesUnavailable}
+			<section class="rbac-strip rbac-strip-custom" aria-label={m.rbac_custom_aria()}>
+				<span class="rbac-strip-label rbac-strip-label-dark">{m.rbac_custom_strip()}</span>
+				<button type="button" class="rbac-build-link" onclick={() => (pickerOpen = true)}>
+					{m.rbac_build_from_templates()}
+				</button>
+			</section>
+		{/if}
+
+		<!-- The detach bar (composed, rights touch) -->
+		{#if barOpen}
+			<div class="rbac-bar" role="alert">
+				<span class="rbac-bar-diamond" aria-hidden="true">◆</span>
+				<p class="rbac-bar-text">
+					<strong>{m.rbac_bar_title({ count: workingRefs.length })}</strong>
+					{m.rbac_bar_body()}
+				</p>
+				<button type="button" class="rbac-bar-cancel" onclick={cancelDetachBar}>
+					{m.common_cancel()}
+				</button>
+				<button type="button" class="rbac-bar-confirm" onclick={confirmDetachBar}>
+					{m.rbac_make_custom()}
+				</button>
 			</div>
 		{/if}
 	</header>
@@ -543,143 +877,152 @@
 		</div>
 	{:else if tree.length === 0}
 		<p class="rbac-empty">{m.admin_no_doctypes()}</p>
-	{:else if filteredTree.length === 0}
-		<p class="rbac-empty">{m.admin_no_match({ query: search })}</p>
 	{:else}
-		<div class="rbac-domains" role="tree" aria-label={m.admin_tree_aria()}>
-			{#each filteredTree as domain (domain.domain)}
-				<section
-					role="treeitem"
-					aria-selected="false"
-					aria-expanded={isDomainExpanded(domain.domain)}
-					class="rbac-domain"
-					class:rbac-domain-collapsed={!isDomainExpanded(domain.domain)}
-					style="--domain-color: {domain.color ?? 'var(--text-3)'}"
-				>
-					<header class="rbac-domain-head">
-						<button
-							type="button"
-							class="rbac-domain-caret"
-							class:caret-open={isDomainExpanded(domain.domain)}
-							onclick={() => toggleDomain(domain.domain)}
-							aria-expanded={isDomainExpanded(domain.domain)}
-							aria-label={isDomainExpanded(domain.domain)
-								? m.admin_collapse_domain_aria()
-								: m.admin_expand_domain_aria()}
-						></button>
-						<span class="rbac-domain-pill">{domain.domain}</span>
-						{#if domain.description}
-							<HoverHint
-								text={domain.description}
-								label={m.admin_domain_hint_aria({ name: domain.domain })}
-							/>
-						{/if}
-						<span class="rbac-domain-spacer"></span>
-						<span
-							class="rbac-domain-count"
-							class:rbac-domain-count-active={countTouched(domain.roots, editorState) > 0}
-							title={m.admin_doctypes_count_title({
-								touched: countTouched(domain.roots, editorState),
-								total: countDoctypes(domain.roots)
-							})}
-						>
-							<span class="rbac-domain-count-active">{countTouched(domain.roots, editorState)}</span
-							>
-							<span class="rbac-domain-count-sep">/</span>
-							<span class="rbac-domain-count-total">{countDoctypes(domain.roots)}</span>
-						</span>
-						<button
-							type="button"
-							class="rbac-domain-toggle"
-							onclick={() => toggleDomain(domain.domain)}
-						>
-							{isDomainExpanded(domain.domain)
-								? m.admin_collapse_button()
-								: m.admin_expand_button()}
-						</button>
-					</header>
-
-					{#if isDomainExpanded(domain.domain)}
-						<div class="rbac-domain-tree" role="group">
-							{#each domain.roots as root (root.qualified)}
-								<RbacDoctypeTree
-									node={root}
-									state={editorState}
-									{expanded}
-									onSet={setScope}
-									onToggleExpand={toggleExpand}
-								/>
-							{/each}
-						</div>
-					{/if}
-				</section>
-			{/each}
-		</div>
+		<RbacMatrix
+			{tree}
+			grants={displayState}
+			origins={displayOrigins}
+			tagOrigins={displayTagOrigins}
+			visibleTags={displayTags}
+			tagsEditable={!composed}
+			showOrigins={composed}
+			templateLabels={templateLabelsForMatrix}
+			onSet={setScope}
+			onSetBaselineTags={setBaselineTags}
+			onSetDoctypeTags={setDoctypeTags}
+			onInterceptEdit={composed ? interceptEdit : undefined}
+			resetKey={selectedRoleId}
+		/>
 	{/if}
 </div>
+
+<TemplatePickerDrawer
+	bind:open={pickerOpen}
+	templates={[...templateByName.entries()].map(([name, content]) => ({
+		name,
+		label: templateLabels[name] ?? name,
+		description: templates.find((t) => (t.data.name ?? '') === name)?.data.description ?? '',
+		source: templates.find((t) => (t.data.name ?? '') === name)?.data.source ?? null,
+		rightsCount: content.permissions?.length ?? 0,
+		usedBy: roles.filter((r) => (r.data.template_refs ?? []).includes(name)).length,
+		content
+	}))}
+	selected={workingRefs}
+	currentPermissions={composed ? (merged?.permissions ?? []) : (loadedRole?.permissions ?? [])}
+	onapply={(refs) => {
+		if (composed) {
+			workingRefs = refs;
+		} else {
+			workingRefs = refs;
+			pendingCompose = refs.length > 0;
+		}
+	}}
+/>
+
+<TemplateCompareDialog
+	bind:open={compareOpen}
+	roleName={humanizeRoleName(selectedRoleId)}
+	templates={templatesFor(derivedRefs)}
+	refs={derivedRefs}
+	rolePermissions={loadedRole?.permissions ?? []}
+/>
+
+{#if onsavetemplate}
+	<NewTemplateDialog
+		bind:open={saveTemplateOpen}
+		allowFollow
+		fromRoleLabel={humanizeRoleName(selectedRoleId)}
+		existingNames={[...templateByName.keys()]}
+		oncreate={async (name, label, description, follow) => {
+			const err = await handleSaveTemplate(
+				{ name, label, description, follow },
+				{ permissions: serialized, visible_tags: workingTags }
+			);
+			return err;
+		}}
+	/>
+{/if}
 
 <style>
 	.rbac {
 		display: flex;
 		flex-direction: column;
-		gap: 16px;
 	}
-
 	.rbac-head {
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
+		gap: 14px;
+		margin-bottom: 16px;
 	}
-
-	/* Role bar: labelled picker on the left, Save/Discard actions on the right. */
 	.rbac-role-bar {
 		display: flex;
-		align-items: flex-start;
-		gap: 16px;
 		flex-wrap: wrap;
+		align-items: center;
+		gap: 12px;
 	}
 	.rbac-role-field {
 		display: flex;
-		flex-direction: column;
-		gap: 5px;
-		min-width: 240px;
-		flex: 1 1 280px;
+		align-items: center;
+		gap: 10px;
+		min-width: 0;
+		flex: 1 1 340px;
 	}
 	.rbac-role-picker {
-		min-width: 240px;
+		width: min(300px, 100%);
 	}
 	.rbac-role-hint {
+		font-size: 12.5px;
+		color: var(--text-3);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		max-width: 260px;
+	}
+	.rbac-mode-badge {
+		flex: none;
 		font-size: 12px;
+		font-weight: 600;
+		border-radius: var(--r-pill, 999px);
+		padding: 3px 10px;
+		white-space: nowrap;
+	}
+	.rbac-mode-composed {
+		color: var(--accent-ink);
+		background: var(--accent-weak);
+		border: 1px solid color-mix(in srgb, var(--accent-ink) 30%, transparent);
+	}
+	.rbac-mode-badge:not(.rbac-mode-composed) {
 		color: var(--text-2);
-		max-width: 72ch;
+		background: var(--surface-2);
+		border: 1px solid var(--border);
+	}
+	.rbac-mode-unsaved {
+		font-style: italic;
 	}
 	.rbac-role-actions {
-		display: inline-flex;
+		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 6px;
-		padding-top: 18px; /* visually align with the picker (label sits above) */
+		gap: 8px;
+		margin-left: auto;
 	}
-
 	.rbac-members {
 		display: inline-flex;
 		align-items: baseline;
 		gap: 4px;
-		font-size: 12px;
+		font-size: 12.5px;
 		color: var(--text-2);
-		padding: 0 4px;
+		white-space: nowrap;
 	}
 	.rbac-members-count {
-		font-weight: 600;
+		font-weight: 700;
 		color: var(--text);
 	}
-	.rbac-members-label {
-		color: var(--text-3);
-	}
 	.rbac-members-link {
-		color: var(--accent);
+		color: var(--accent-ink);
+		font-weight: 600;
 		text-decoration: none;
-		font-weight: 500;
-		margin-left: 4px;
+		margin-left: 2px;
 	}
 	.rbac-members-link:hover {
 		text-decoration: underline;
@@ -688,281 +1031,239 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		margin-left: 10px;
-		padding: 2px 8px;
-		border-radius: var(--r-sm);
-		border: 1px solid var(--border);
-		background: var(--surface);
+		font-size: 12.5px;
 		color: var(--text-2);
-		font-size: 11.5px;
-		font-weight: 500;
 		text-decoration: none;
+		white-space: nowrap;
 	}
 	.rbac-role-open:hover {
-		background: var(--sunken);
 		color: var(--text);
-		border-color: var(--border-strong, var(--border));
 	}
-
 	.rbac-save-error {
 		margin: 0;
-		font-size: 12.5px;
-		color: var(--danger, #dc2626);
-		background: color-mix(in srgb, var(--danger, #dc2626) 12%, transparent);
-		border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 35%, transparent);
-		border-radius: var(--r-sm);
-		padding: 6px 10px;
+		font-size: 13px;
+		color: var(--danger);
 	}
 
+	/* Powers strip (connectivity) */
 	.rbac-tags {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 6px;
-		flex-wrap: wrap;
+		font-family: var(--font-mono);
+		font-size: 12.5px;
+		color: var(--text-3);
 	}
 	.rbac-tags-label {
-		font-family: var(--font-mono);
-		font-size: 11.5px;
-		color: var(--text-3);
-	}
-	.rbac-tag {
-		font-family: var(--font-mono);
-		font-size: 11.5px;
-		padding: 1px 7px;
-		border-radius: var(--r-sm);
-		border: 1px solid color-mix(in srgb, var(--text-3) 40%, transparent);
-		background: var(--surface-2);
-		color: var(--text-2);
-	}
-	.rbac-tag-wild {
-		border-color: color-mix(in srgb, var(--accent-ink) 40%, transparent);
-		background: var(--accent-weak);
-		color: var(--accent-ink);
-	}
-	.rbac-tag-empty {
-		font-size: 11.5px;
-		color: var(--text-3);
+		margin-right: 6px;
 	}
 	.rbac-channel {
-		font-family: var(--font-mono);
-		font-size: 11.5px;
-		padding: 1px 7px;
-		border-radius: var(--r-sm);
-		border: 1px solid color-mix(in srgb, var(--accent-ink) 40%, transparent);
 		background: var(--accent-weak);
 		color: var(--accent-ink);
+		border-radius: var(--r-sm, 6px);
+		padding: 3px 8px;
 	}
 	.rbac-channel-off {
-		border-color: color-mix(in srgb, var(--text-3) 40%, transparent);
 		background: var(--surface-2);
 		color: var(--text-3);
 		text-decoration: line-through;
-		opacity: 0.7;
 	}
 	.rbac-budget {
-		font-size: 11.5px;
-		color: var(--text-2);
-		padding-left: 8px;
-	}
-
-	.rbac-toolbar {
-		display: flex;
-		align-items: center;
-		gap: 16px;
-		flex-wrap: wrap;
-	}
-
-	.rbac-search {
-		position: relative;
-		flex: 1 1 auto;
-		max-width: 480px;
-		min-width: 220px;
-	}
-	.rbac-search-input {
-		width: 100%;
 		font-family: var(--font-sans);
-		font-size: 13px;
-		padding: 8px 30px 8px 11px;
-		color: var(--text);
+		margin-left: 10px;
+	}
+
+	/* Built-from / provenance strips */
+	.rbac-strip {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 10px;
 		background: var(--surface);
 		border: 1px solid var(--border);
-		border-radius: var(--r);
-		transition:
-			border-color 0.12s,
-			box-shadow 0.12s;
+		border-radius: var(--r-lg);
+		padding: 12px 16px;
 	}
-	.rbac-search-input::placeholder {
+	.rbac-strip-label {
+		font-size: 11.5px;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--accent-ink);
+		white-space: nowrap;
+	}
+	.rbac-strip-label-dark {
+		color: var(--text);
+	}
+	.rbac-strip-custom .rbac-strip-text {
+		font-size: 13px;
+		color: var(--text-2);
+	}
+	.rbac-strip-hint {
+		flex: 1 1 240px;
+		color: var(--text-3);
+		font-size: 12.5px;
+		text-align: right;
+	}
+	.rbac-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		border: 1px solid var(--border);
+		background: var(--surface-2);
+		border-radius: var(--r-pill, 999px);
+		padding: 5px 8px 5px 12px;
+		font-weight: 500;
+		font-size: 13px;
+		color: var(--text);
+	}
+	.rbac-chip-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		flex: none;
+	}
+	.rbac-chip-rights {
+		font-family: var(--font-mono);
+		font-size: 11px;
 		color: var(--text-3);
 	}
-	.rbac-search-input:focus-visible {
-		outline: none;
-		border-color: var(--accent);
-		box-shadow: 0 0 0 3px var(--accent-weak);
-	}
-	.rbac-search-clear {
-		position: absolute;
-		right: 6px;
-		top: 50%;
-		transform: translateY(-50%);
+	.rbac-chip-remove {
 		border: none;
 		background: none;
 		color: var(--text-3);
-		font-size: 18px;
+		padding: 0 4px;
+		font-size: 15px;
 		line-height: 1;
 		cursor: pointer;
-		padding: 2px 6px;
-		border-radius: var(--r-sm);
+		border-radius: 50%;
 	}
-	.rbac-search-clear:hover {
-		color: var(--text);
+	.rbac-chip-remove:hover {
+		color: var(--danger);
+	}
+	.rbac-chip-add {
+		border: 1px dashed var(--border-strong, var(--border));
+		background: none;
+		border-radius: var(--r-pill, 999px);
+		padding: 5px 14px;
+		font-weight: 600;
+		font-size: 12.5px;
+		color: var(--text-2);
+		cursor: pointer;
+	}
+	.rbac-chip-add:hover {
+		border-color: var(--accent);
+		color: var(--accent-ink);
+	}
+	.rbac-detach-btn {
+		border: 1px solid var(--border);
+		background: var(--surface);
+		border-radius: var(--r);
+		padding: 6px 12px;
+		font-size: 12.5px;
+		color: var(--text-2);
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.rbac-detach-btn:hover {
 		background: var(--surface-2);
+		color: var(--text);
+	}
+	.rbac-detach-btn:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+	.rbac-stale {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--accent-ink);
+	}
+	.rbac-strip-action {
+		border: 1px solid var(--border);
+		background: var(--surface);
+		border-radius: var(--r);
+		padding: 5px 11px;
+		font-size: 12.5px;
+		color: var(--text-2);
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.rbac-strip-action:hover {
+		background: var(--surface-2);
+		color: var(--text);
+	}
+	.rbac-build-link {
+		border: none;
+		background: none;
+		color: var(--accent-ink);
+		font-weight: 600;
+		font-size: 13px;
+		cursor: pointer;
+		padding: 2px 4px;
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 
-	.rbac-toolbar-actions {
-		display: inline-flex;
-		gap: 6px;
+	/* The detach bar */
+	.rbac-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 14px;
+		background: color-mix(in srgb, var(--accent-weak) 55%, var(--surface));
+		border: 1px solid var(--accent);
+		border-radius: var(--r-lg);
+		padding: 12px 16px;
 	}
-	.rbac-tool-btn {
-		font-family: var(--font-sans);
-		font-size: 11.5px;
-		color: var(--text-2);
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--r-sm);
-		padding: 5px 9px;
-		cursor: pointer;
-		transition:
-			background 0.12s,
-			color 0.12s;
+	.rbac-bar-diamond {
+		color: var(--accent-ink);
+		font-size: 17px;
 	}
-	.rbac-tool-btn:hover {
-		background: var(--surface-2);
+	.rbac-bar-text {
+		margin: 0;
+		flex: 1 1 420px;
+		line-height: 1.5;
+		font-size: 13px;
 		color: var(--text);
+	}
+	.rbac-bar-cancel {
+		border: 1px solid var(--border-strong, var(--border));
+		background: var(--surface);
+		border-radius: var(--r);
+		padding: 8px 14px;
+		font-size: 12.5px;
+		font-weight: 500;
+		color: var(--text-2);
+		cursor: pointer;
+	}
+	.rbac-bar-cancel:hover {
+		background: var(--surface-2);
+	}
+	.rbac-bar-confirm {
+		border: none;
+		background: var(--accent);
+		color: var(--on-accent);
+		border-radius: var(--r);
+		padding: 8px 16px;
+		font-size: 12.5px;
+		font-weight: 600;
+		cursor: pointer;
 	}
 
 	.rbac-wildcard {
-		padding: 12px 14px;
-		font-size: 13px;
-		color: var(--accent-ink);
 		background: var(--accent-weak);
-		border: 1px solid color-mix(in srgb, var(--accent-ink) 30%, transparent);
+		color: var(--accent-ink);
 		border-radius: var(--r);
+		padding: 12px 16px;
+		font-size: 13px;
 	}
 	.rbac-empty {
 		font-size: 13px;
 		color: var(--text-3);
-	}
-
-	.rbac-domains {
-		display: flex;
-		flex-direction: column;
-		gap: 18px;
-	}
-
-	.rbac-domain {
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-left: 3px solid var(--domain-color, var(--text-3));
-		border-radius: var(--r-lg);
-		box-shadow: var(--sh-1);
-	}
-	.rbac-domain-collapsed .rbac-domain-head {
-		border-bottom: none;
-	}
-
-	.rbac-domain-head {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		padding: 10px 14px;
-		background: var(--surface-2);
-		border-bottom: 1px solid var(--border);
-		flex-wrap: wrap;
-		border-top-left-radius: var(--r-lg);
-		border-top-right-radius: var(--r-lg);
-	}
-
-	.rbac-domain-caret {
-		width: 16px;
-		height: 16px;
-		flex-shrink: 0;
-		background: none;
-		border: none;
-		padding: 0;
-		cursor: pointer;
-		color: var(--text-2);
-		font-size: 9px;
-		line-height: 1;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-	}
-	.rbac-domain-caret::before {
-		content: '▶';
-		transition: transform 0.12s;
-	}
-	.rbac-domain-caret.caret-open::before {
-		transform: rotate(90deg);
-	}
-
-	.rbac-domain-spacer {
-		flex: 1 1 auto;
-	}
-
-	/* Touched/total count: a neutral pill readable in both light and dark
-	   themes. The active count is signalled by bold + accent text, NOT an
-	   accent background fill (which was low-contrast on dark themes). */
-	.rbac-domain-count {
-		font-family: var(--font-mono);
-		font-size: 12px;
-		padding: 2px 8px;
-		border-radius: var(--r-pill);
-		background: var(--surface);
-		border: 1px solid var(--border);
-		color: var(--text-3);
-		white-space: nowrap;
-	}
-	.rbac-domain-count-active {
-		color: var(--accent-ink);
-		font-weight: 700;
-	}
-	.rbac-domain-count-sep {
-		margin: 0 1px;
-		opacity: 0.6;
-	}
-	.rbac-domain-count-total {
-		color: var(--text-2);
-	}
-
-	.rbac-domain-toggle {
-		font-family: var(--font-sans);
-		font-size: 11px;
-		color: var(--text-2);
-		background: transparent;
-		border: 1px solid var(--border);
-		border-radius: var(--r-sm);
-		padding: 3px 8px;
-		cursor: pointer;
-	}
-	.rbac-domain-toggle:hover {
-		background: var(--surface);
-		color: var(--text);
-	}
-
-	.rbac-domain-pill {
-		font-family: var(--font-mono);
-		font-size: 12px;
-		font-weight: 700;
-		letter-spacing: 0.04em;
-		color: var(--domain-color, var(--text));
-		text-transform: uppercase;
-	}
-
-	.rbac-domain-tree {
-		display: flex;
-		flex-direction: column;
-		border-bottom-left-radius: var(--r-lg);
-		border-bottom-right-radius: var(--r-lg);
-		overflow: hidden;
+		padding: 12px 0;
 	}
 </style>

@@ -150,6 +150,15 @@ export interface BuildNavModelOptions {
 	 * omit them from the main Doctypes list.
 	 */
 	pinnedDoctypes?: Iterable<string>;
+	/**
+	 * Server-side preview mirror: on a full page load the in-memory preview
+	 * store is null on the server (`setPreviewSession` is browser-only), so the
+	 * SSR nav build cannot see the active preview through
+	 * `getPreviewSession()`. The universal layout load forwards the hook's
+	 * fresh cookie-read session here instead. Client-side builds pass nothing
+	 * and rely on the store.
+	 */
+	previewSession?: { draftId: string } | null;
 }
 
 /**
@@ -188,7 +197,7 @@ export async function buildNavModel(
 	// though `apiFetch` carries the Bearer token authorising the read. We
 	// surface the bound draft id here as a per-loop carve-out so the regular
 	// `drafts: false` filter still hides everyone else's drafts.
-	const previewDraftId = getPreviewSession()?.draftId ?? null;
+	const previewDraftId = options?.previewSession?.draftId ?? getPreviewSession()?.draftId ?? null;
 
 	// Domain colors live as documents on core.Domain. Browser-side 60s TTL
 	// cache so the layout load, the Builder landing load, and the per-route

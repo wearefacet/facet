@@ -128,6 +128,8 @@ facet accounts:create <email> [--name <display name>] [--role <role>]
 
 Creates a normal (non-admin) `iam.Account` and prints a generated one-time password — the CLI counterpart of the HTTP onboarding surface (account create plus `POST /Api/iam/accounts/:id/temporary-password`). The account document goes through the standard document pipeline, so field validation and the unique-email constraint apply exactly as over HTTP, the document id is the lowercased email (the same rule HTTP create applies, so `/iam/Account/<email>` resolves), and the create hook sets the invited-account bootstrap status `pending` — the first full login flips it to `active`. `--name` defaults to the email (the same fallback the OIDC JIT provisioning uses). `--role` resolves by id (`iam.Roles.editor`) or bare name (`editor`) and becomes the account's `default_role` — the same first-role rule `roles:add` applies.
 
+The email is the only positional argument — the role rides `--role`. Extra positionals are refused with a usage error: the chain dispatcher hands the command every following token without checking, and a bare trailing role (`facet accounts:create aud@x.tld iam.Roles.viewer`) would otherwise be swallowed while the account lands with no roles — the first login then falls to `iam.Roles.anonymous`.
+
 The credential step reuses the temporary-password bootstrap (`Invite.generate_temporary_password`): a 16-character one-time password (4 dashed groups of 4 over the 30-symbol alphabet — the same generator the invite flow and `seed:admin` use) is stored as a bcrypt hash on the `password` slot, `must_change_pw` is set so the first login short-circuits into the password-change bootstrap, and a `temp_password_generated` login event lands in the audit trail. The plaintext password prints exactly once — it is never stored in plaintext and never logged. Exits non-zero when a live account with the email already exists or the role does not resolve. Bypasses RBAC (system-tier).
 
 ### `roles:list`
@@ -160,7 +162,7 @@ Pins the authentication mode on the `core.SystemSettings` document. The command 
 facet domain:export <domain> [--output <path>]
 ```
 
-Builds a portable-domain bundle from a live domain and writes it to `--output` (default `./{domain}.facet-domain`). `--output` may be a directory tree or a `.tar.gz` / `.tgz` tarball — the form is auto-detected by the path extension. The bundle is definition-only: `core.Domain`, every `core.DocType` in the domain, every owned `core.DocumentView`, and every **general** `core.CollectionView`. Personal collection views and document data are not exported. Refuses a `draft = true` domain with a non-zero exit code — publish the draft first. See [`doc/backend/portable-domains.md`](portable-domains.md).
+Builds a portable-domain bundle from a live domain and writes it to `--output` (default `./{domain}.facet-domain`). `--output` may be a directory tree or a `.tar.gz` / `.tgz` tarball — the form is auto-detected by the path extension. The bundle is definition-only: `core.Domain`, every `core.DocType` in the domain, every owned `core.DocumentView`, every **general** `core.CollectionView`, and every `iam.RoleTemplate` whose permission lines govern the domain (see [`portable-domains.md`](portable-domains.md) → Role templates). Personal collection views and document data are not exported. Refuses a `draft = true` domain with a non-zero exit code — publish the draft first. See [`doc/backend/portable-domains.md`](portable-domains.md).
 
 ### `domain:import`
 

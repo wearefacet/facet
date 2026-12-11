@@ -202,6 +202,36 @@
 />
 
 <Story
+	name="BlankInputSendsExplicitNull"
+	play={async ({ canvasElement, args }) => {
+		const canvas = within(canvasElement);
+		// Select-all + delete on the pinned Model row — a blank input is the
+		// clear gesture, the same "follow the file" intent as the reset
+		// button. The write gate refuses a blank string, so the patch
+		// carries the explicit null, never "".
+		const model = canvas.getByLabelText('Model');
+		await userEvent.clear(model);
+		await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+
+		await waitFor(() => expect(saveMock(args).mock.calls.length).toBe(1));
+		await expect(saveMock(args).mock.calls[0][0]).toEqual({ assistant: { model: null } });
+
+		// A whitespace-only input is blank too.
+		await userEvent.type(model, '   ');
+		await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+
+		await waitFor(() => expect(saveMock(args).mock.calls.length).toBe(2));
+		await expect(saveMock(args).mock.calls[1][0]).toEqual({ assistant: { model: null } });
+	}}
+	args={{
+		data: baseData(),
+		saving: false,
+		onSave: fn(async (_patch: Record<string, unknown>) => {}),
+		onStageSecret: fn(async (_path: string, _value: string) => 'sh_unused')
+	}}
+/>
+
+<Story
 	name="SaveStagesThenPatches"
 	play={async ({ canvasElement, args }) => {
 		const canvas = within(canvasElement);

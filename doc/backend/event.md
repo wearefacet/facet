@@ -62,11 +62,11 @@ Destruction converges by the delivery contract: the subscriber whose channel set
 
 `Cron::EventLagCheck` (cadence `event.lag_check_cron`, default every 10 minutes) is the trim row's fix — visibility, not a bigger buffer:
 
-- A group loses entries to trim by exceeding either bound: the **count** cap (`lag > event.lag_warn_entries`, default 100,000 — 10% of the default `maxlen`) or the **time** window (its `last-delivered-id` older than 80% of `event.retention_seconds`). The age check matches the time bound; the count check keeps the burst cap covered. `Cron::EventTrim` logs its own warn when a group pins a stream past the window (see Stream retention above).
-- The pass discovers stream keys with `KEYS FACET:RESOURCE:*`, reads `XINFO STREAM` once per key for the newest entry id, and `XINFO GROUPS` per key (Redis 7.0+) for each group's `lag` and `last-delivered-id`.
+- A group loses entries to trim by exceeding either bound: the **count** cap (`lag > event.lag_warn_entries`, default 100,000 — 10% of the default `maxlen`) or the **time** window (its `last-delivered-id` older than 80% of `event.retention_seconds`). Both bounds ask for pending work: a caught-up group (`lag == 0`) has nothing at trim risk, so it never warns, even when the stream has been quiet longer than the window. The age check matches the time bound; the count check keeps the burst cap covered. `Cron::EventTrim` logs its own warn when a group pins a stream past the window (see Stream retention above).
+- The pass discovers stream keys with `KEYS FACET:RESOURCE:*` and reads `XINFO GROUPS` per key (Redis 7.0+) for each group's `lag` and `last-delivered-id`.
 - A group over either threshold logs a structured warn with stream, group, lag, maxlen, age, retention, and the reason (`age` or `count`). Warn means "trim loss is approaching", not "loss happened" — a client-side `XADD` cannot observe trims.
 - The pass's max lag is kept as a gauge, exposed on `/Healthcheck` as `event_lag.max_lag` next to `event_loss`.
-- The pass is read-only (`KEYS`, `XINFO STREAM`, `XINFO GROUPS`) and adds no write on the publish path.
+- The pass is read-only (`KEYS`, `XINFO GROUPS`) and adds no write on the publish path.
 
 **Sizing rule.** Steady-state memory is `rate × retention × ~560 B` per stream (16 shards × the entry size), bounded by time rather than count — a quiet deployment no longer pays for a full `maxlen` window. `maxlen` is the burst ceiling on top. Size `retention_seconds` against the out-of-band catch-up depth: a replication group created after boot replays the retained stream (`group_start_id = "0"`), and a shard stolen from a dead instance reads from its group's `last-delivered-id`, so the retention window is the deepest backlog either path can recover. `stream.max_messages_count` is the catch-up speed knob — messages per read turn while draining a backlog.
 

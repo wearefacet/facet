@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, it, expect } from 'vitest';
-import { buildLoginRedirect } from './loginRedirect.js';
+import { buildLoginRedirect, isSafeReturnTarget, safeRedirectTarget } from './loginRedirect.js';
 
 describe('buildLoginRedirect', () => {
 	it('keeps an app path as the return target', () => {
@@ -30,5 +30,53 @@ describe('buildLoginRedirect', () => {
 	it('falls back to / when the target is the login page itself', () => {
 		expect(buildLoginRedirect('/Login')).toBe('/Login?redirectTo=%2F');
 		expect(buildLoginRedirect('/Login?redirectTo=/x')).toBe('/Login?redirectTo=%2F');
+	});
+});
+
+describe('isSafeReturnTarget', () => {
+	it('accepts a root-relative path with a query string', () => {
+		expect(isSafeReturnTarget('/OAuth/authorize?response_type=code&client_id=abc')).toBe(true);
+	});
+
+	it('accepts the workspace root', () => {
+		expect(isSafeReturnTarget('/')).toBe(true);
+	});
+
+	it('refuses a path that is not root-relative', () => {
+		expect(isSafeReturnTarget('https://evil.example')).toBe(false);
+		expect(isSafeReturnTarget('')).toBe(false);
+	});
+
+	it('refuses a protocol-relative target', () => {
+		expect(isSafeReturnTarget('//evil.example')).toBe(false);
+	});
+
+	it('refuses the login page itself', () => {
+		expect(isSafeReturnTarget('/Login')).toBe(false);
+		expect(isSafeReturnTarget('/Login?redirectTo=/x')).toBe(false);
+	});
+});
+
+describe('safeRedirectTarget', () => {
+	it('answers the embedded target for a safe redirect', () => {
+		// The shape the backend's login bounce builds (`/OAuth/authorize?…`).
+		const params = new URLSearchParams(
+			`redirectTo=${encodeURIComponent('/OAuth/authorize?response_type=code&client_id=abc')}`
+		);
+		expect(safeRedirectTarget(params)).toBe('/OAuth/authorize?response_type=code&client_id=abc');
+	});
+
+	it('answers / when the param is absent', () => {
+		expect(safeRedirectTarget(new URLSearchParams())).toBe('/');
+	});
+
+	it('answers / when the param is empty', () => {
+		expect(safeRedirectTarget(new URLSearchParams('redirectTo='))).toBe('/');
+	});
+
+	it('answers / for a target that fails the safety guard', () => {
+		expect(safeRedirectTarget(new URLSearchParams('redirectTo=//evil.example'))).toBe('/');
+		expect(safeRedirectTarget(new URLSearchParams('redirectTo=https://evil.example'))).toBe('/');
+		expect(safeRedirectTarget(new URLSearchParams('redirectTo=%2FLogin'))).toBe('/');
 	});
 });

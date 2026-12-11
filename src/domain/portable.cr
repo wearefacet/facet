@@ -13,6 +13,7 @@
 # See `doc/backend/portable-domains.md`.
 
 require "./portable/archive"
+require "./portable/rewrite"
 require "./portable/secret_stripper"
 require "./portable/export"
 require "./portable/import"

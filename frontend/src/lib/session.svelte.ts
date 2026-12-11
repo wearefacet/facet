@@ -59,7 +59,11 @@
  * the request's own `fetchFn` cookies) is the server-side fallback.
  */
 
-import { getPreviewSession, clearPreviewSession } from './previewSession.svelte.js';
+import {
+	getPreviewSession,
+	expirePreviewSession,
+	previewAppliesToPath
+} from './previewSession.svelte.js';
 import { PERMISSIONS_UPDATE_EVENT } from '$lib/authorization/permissionRefresh.svelte.js';
 import { buildLoginRedirect } from './loginRedirect.js';
 import { currentMinLsn, observeLsn } from './lsn.js';
@@ -211,27 +215,32 @@ export async function apiFetch(
 	const headers = withMinLsn(withCsrfHeader(init?.headers, method));
 
 	// Preview-session overlay: when a preview capability token is active, it
-	// replaces the cookie as the auth source for every request. The regular
-	// pre-emptive refresh + 401-recovery flow is skipped — the preview token
-	// has no refresh-token companion, so its 401 means the draft was published/
-	// dropped or the TTL elapsed, and the user must restart the preview.
+	// replaces the cookie as the auth source — but only for document-API paths
+	// (`previewAppliesToPath`). Identity/settings/notification endpoints and
+	// the issuance route keep riding the real cookie session: the backend
+	// refuses preview principals there by design, so overlaying them would
+	// turn a routine `/Api/iam/me` or notifications poll into a preview
+	// killer. The regular pre-emptive refresh + 401-recovery flow is skipped
+	// inside the branch — the preview token has no refresh-token companion, so
+	// its 401 means the draft was published/dropped or the TTL elapsed, and
+	// the user must restart the preview.
 	const preview = getPreviewSession();
-	if (preview) {
+	if (preview && previewAppliesToPath(input)) {
 		const previewHeaders = new Headers(headers);
 		previewHeaders.set('Authorization', `Bearer ${preview.token}`);
 		// An expiring preview token is *not* auto-renewed by `/Api/iam/refresh`:
-		// refresh is bound to the cookie-session. We let the request fly with
-		// the token as-is; if the backend rejects with 401 we clear the
-		// preview session and surface the response.
+		// refresh is bound to the cookie-session, and re-issue is driven by the
+		// renewal timer in `previewSession.svelte`. We let the request fly with
+		// the token as-is; if the backend rejects with 401 we expire the
+		// preview session (recording the death notice) and surface the response.
 		const res = await fetchFn(input, { ...init, headers: previewHeaders, credentials: 'include' });
 		observeResponseLsn(res);
 		if (res.status === 401) {
 			// The preview token is dead. Drop the overlay so subsequent calls
 			// (e.g. invalidation/the redirect back to Builder) use the cookie
-			// session again. The caller decides how to surface this; a layout-
-			// level redirect-to-Builder handler reads `isPreviewActive()` on
-			// navigation to detect the dropped session.
-			clearPreviewSession();
+			// session again. The death notice drives the root layout's toast +
+			// return to the Builder.
+			expirePreviewSession(preview.draftId);
 		}
 		return res;
 	}
@@ -306,12 +315,21 @@ function observeResponseLsn(res: Response): void {
  * Redirects the browser to `/Login`, carrying the current path + query as the
  * post-login return target. No-op during SSR.
  *
+ * Also a no-op when the browser is already on `/Login` (LDR-02): rebuilding
+ * the login URL from the login path itself always drops the target —
+ * `buildLoginRedirect` refuses a `/Login` destination — so the navigation
+ * would land on `/Login?redirectTo=/`, discarding the pending app target and
+ * any in-progress flow (typed credentials, MFA step) with a full reload. A
+ * 401 from a post-login call on the login page is the caller's business (the
+ * auth pages opt out of this bounce with `redirectOnFailure: false`).
+ *
  * Shared by the HTTP 401 path (`authFailure`) and the WebSocket client, which
  * stops reconnecting and calls this when the upgrade is refused for a dead
  * session.
  */
 export function redirectToLogin(): void {
 	if (typeof window === 'undefined') return;
+	if (window.location.pathname === '/Login') return;
 	// Carry the current path + query so the login page can return the user
 	// here after sign-in — the same URL shape the SSR hook builds (see
 	// `loginRedirect.ts`).

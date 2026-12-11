@@ -321,7 +321,14 @@ describe Facet::Jobs::Worker do
         WorkerSpecState.next_result = Facet::Jobs::Handler::Result.new(status: Facet::Jobs::Handler::Kind::Failed, error: "boom")
         worker.start
 
-        wait_until { attempts_of(db, id) == 1 }.should be_true
+        # attempts increments at claim, while the row is still running.
+        # The wait reads one row snapshot: pending plus one attempt can
+        # exist only after the failure is recorded, so a mid-flight
+        # claim cannot satisfy it.
+        wait_until do
+          row = job_row(db, id)
+          !row.nil? && row[:status] == "pending" && row[:attempts] == 1
+        end.should be_true
         row = job_row(db, id).not_nil!
         row[:status].should eq "pending"
         row[:last_error].should eq "boom"

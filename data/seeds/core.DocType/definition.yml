@@ -410,7 +410,7 @@ fields:
   search:
     type: string
     title: "Search Template"
-    description: "Optional Jinja2 template rendered at write time into the 'search' column on the projection — the row's search corpus (e.g. '{{ first_name }} {{ last_name }}'). The template is the searchability flag: a doctype with no template is not searchable. Only this system seed may declare the field; the authoring gate reserves the name on user schemas."
+    description: "Optional Jinja2 template rendered at write time into the 'search' column on the projection — the row's search corpus (e.g. '{{ first_name }} {{ last_name }}'). A doctype with no template searches through its folded display label. Only this system seed may declare the field; the authoring gate reserves the name on user schemas."
   actions:
     type: dictionary
     title: "Named Actions"

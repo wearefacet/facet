@@ -306,7 +306,12 @@ module Facet
         ensure
           stop_heartbeat
           @cancel_handle.try(&.close)
-          @agent.try(&.close)
+          # Force: a request still waiting for its first byte would
+          # otherwise linger until the read timeout. The turn is over —
+          # agent-cr 0.3's `close(force: true)` shuts the in-flight socket
+          # down so the request stops at once; for a finished turn it is a
+          # no-op.
+          @agent.try(&.close(force: true))
         end
 
         # Cancels the in-flight request, persists the terminal turn row,
@@ -382,12 +387,13 @@ module Facet
         #
         # A stream that ends without a finish reason is a truncation, not a
         # success: the provider closed the connection before the model
-        # finished. It dispatches to `handle_truncated`, never to
-        # `handle_success`. A hard mid-stream drop (socket close — the
-        # parser raises instead of seeing a clean EOF) arrives as an
-        # `Agent::ConnectionError`; when content already reached the client
-        # it is the same failure and routes to `handle_truncated` too (see
-        # the dispatch below).
+        # finished. agent-cr surfaces that shape — like a hard mid-stream
+        # drop (socket close mid-body) — as an `Agent::StreamError` raised
+        # after the provider accepted the request. When streamed content
+        # reached the client (or tool-call history committed), the failure
+        # routes to `handle_truncated` (see the dispatch below); with
+        # nothing delivered and nothing committed it stays a provider error
+        # in `handle_error`.
         private def drain_stream(
           io : IO,
           agent : Agent,
@@ -437,20 +443,21 @@ module Facet
         # True when a hard provider drop must land in the truncated class:
         # either streamed output already reached the client, or the drop
         # committed tool-call history with no text chunk. A drop is
-        # agent-cr's `ConnectionError` carrying the raw IO message ("End
-        # of file reached"). The size test reads the pre-ask history size:
-        # the drop path never trims (the trim only fires on the done/cancel
-        # exits), so the pre-ask size stays a valid index into the history
-        # the rollback produces.
+        # agent-cr's `StreamError` — the class every failure after the 200
+        # carries (a hard mid-stream drop, a stream that ended without a
+        # finish reason, a 200 whose body is a JSON error). The size test
+        # reads the pre-ask history size: the error path never trims (the
+        # trim only fires on the done/cancel exits), so the pre-ask size
+        # stays a valid index into the history the rollback produces.
         private def dropped?(resp : Agent::Response, streamed_chars : Int32, agent : Agent, pre_ask_size : Int32) : Bool
-          return false unless resp.error.is_a?(Agent::ConnectionError)
+          return false unless resp.error.is_a?(Agent::StreamError)
           streamed_chars > 0 || agent.history.size > pre_ask_size
         end
 
-        # The truncated-class exit of a hard provider drop. The drop makes
-        # agent-cr roll the history back when output was streamed, so the
-        # rebuild carries the drained text when the slice is empty — see
-        # `handle_truncated`.
+        # The truncated-class exit of a hard provider drop. agent-cr rolls
+        # the history back when no assistant reply was committed yet, so
+        # the rebuild carries the drained text when the slice is empty —
+        # see `handle_truncated`.
         private def handle_truncated_drop(
           io : IO,
           agent : Agent,
@@ -475,10 +482,11 @@ module Facet
             error: nil,
           )
           # Billed like a cancel: the provider's report wins when it carries
-          # counts; when it reports nothing — the common streaming case, a
-          # provider that never receives `stream_options` — the anti-siphon
-          # estimate keeps the turn on the ledger and the token budget
-          # effective. See `write_billed_usage`.
+          # counts (the request asks for a usage report by default —
+          # `assistant.include_usage`); when it reports nothing — a provider
+          # that ignores the field, or the key off — the anti-siphon estimate
+          # keeps the turn on the ledger and the token budget effective. See
+          # `write_billed_usage`.
           write_billed_usage(turn_id, agent, resp.metadata, streamed_chars)
           write_event(io, "done",
             {turn_id: turn_id, finish_reason: resp.finish_reason || "stop"}.to_json)
@@ -642,19 +650,20 @@ module Facet
         # the `error` SSE event so the client shows the failure and
         # re-enables the composer.
         #
-        # B-373: agent-cr's request loop rolls the history back when a
-        # provider stream fails — it pops the request messages from the tail
-        # and appends nothing — so after a hard mid-stream drop that rolled
-        # back a turn with no committed exchange, the slice is empty even
-        # though output already streamed to the client. Rebuild the
-        # assistant partial from the drained chunks in that shape. A drop
-        # that hit after earlier iterations committed keeps the partial in
-        # history (minus the one message the rollback pops from the tail),
-        # and a rebuild never duplicates messages: it only fires on the
-        # empty slice. The rebuild carries streamed text and reasoning only — no
-        # tool-call entries, because a partial `tool_calls` array without
-        # following tool results is not a valid provider request and would
-        # break the very resume this path exists for.
+        # B-373: agent-cr rolls the history back when a provider stream
+        # fails before the turn produced a reply — the request messages are
+        # popped and nothing is appended — so after a hard mid-stream drop
+        # in the first provider call, the slice is empty even though output
+        # already streamed to the client. Rebuild the assistant partial
+        # from the drained chunks in that shape. A drop that hit after an
+        # iteration committed keeps that iteration's complete
+        # assistant + tool-results pair in history — a valid provider
+        # prefix the boundary slice carries as-is — and a rebuild never
+        # duplicates messages: it only fires on the empty slice. The
+        # rebuild carries streamed text and reasoning only — no tool-call
+        # entries, because a partial `tool_calls` array without following
+        # tool results is not a valid provider request and would break the
+        # very resume this path exists for.
         private def handle_truncated(
           io : IO,
           agent : Agent,
@@ -664,16 +673,15 @@ module Facet
           streamed_content : String,
           streamed_reasoning : String,
         ) : Result
-          # A hard provider drop (`ConnectionError`) is the path agent-cr
-          # rolls the history back on — anchor on the pre-ask size. A clean
-          # close with no finish reason took the done-style exit inside
-          # agent-cr (partial message appended, trim fired) — anchor on the
-          # turn's own messages, which survives the trim.
-          response_messages = if resp.error.is_a?(Agent::ConnectionError)
-                                turn_messages_from_boundary(agent, pre_ask_size)
-                              else
-                                response_messages_after_request(agent)
-                              end
+          # agent-cr rolls the history back on a failure that produced no
+          # reply (history back to the pre-ask size, slice empty — the
+          # B-373 rebuild below carries the drained text) and keeps every
+          # committed iteration's pair when the failure hit later (the
+          # boundary slice carries it as-is). Both shapes anchor on the
+          # pre-ask size, clamped to the array — the error path never
+          # trims, and an older turn's user message must never become the
+          # anchor.
+          response_messages = turn_messages_from_boundary(agent, pre_ask_size)
           if response_messages.empty? && (!streamed_content.empty? || !streamed_reasoning.empty?)
             response_messages = [Agent::Message.assistant(
               content: streamed_content.empty? ? nil : streamed_content,

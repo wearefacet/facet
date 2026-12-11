@@ -1,0 +1,22 @@
+{
+  "name": "tags_union",
+  "description": "visible_tags union per key; distinct keys coexist.",
+  "templates": [
+    {
+      "permissions": [],
+      "visible_tags": { "*.*": ["default"], "hr.Employee": ["salary"] }
+    },
+    {
+      "permissions": [],
+      "visible_tags": { "hr.Employee": ["personal"], "crm.*": ["finance"] }
+    }
+  ],
+  "expected": {
+    "permissions": [],
+    "visible_tags": {
+      "*.*": ["default"],
+      "crm.*": ["finance"],
+      "hr.Employee": ["personal", "salary"]
+    }
+  }
+}

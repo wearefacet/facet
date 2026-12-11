@@ -26,6 +26,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The seed-upgrade spec reads the previous release's corpus from the
+          # latest `v*` tag — a shallow checkout carries no tags.
+          fetch-depth: 0
       - name: Refresh apt package lists
         # install-crystal apt-installs Crystal's system libraries. The runner
         # image's cached lists can 404 after a point release supersedes them.
@@ -134,6 +138,10 @@ jobs:
           --health-retries 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The seed-upgrade spec reads the previous release's corpus from the
+          # latest `v*` tag — a shallow checkout carries no tags.
+          fetch-depth: 0
       - name: Refresh apt package lists
         # install-crystal apt-installs Crystal's system libraries. The runner
         # image's cached lists can 404 after a point release supersedes them.

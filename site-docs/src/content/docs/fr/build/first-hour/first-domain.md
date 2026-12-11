@@ -217,13 +217,13 @@ liste « Remarques » en dessous rassemble les valeurs par défaut
 informatives — un modèle de recherche manquant, les types de vue standard.
 Aucune ne demande d’action.
 
-Une erreur revient souvent sur un domaine neuf : un doctype sans modèle de
-libellé ni modèle de recherche. Le rapport dit « No display_name and no search
-template: the cross-doctype search endpoint skips the doctype… ». S’il en
-nomme un des vôtres, ouvrez l’onglet « Général » de ce doctype, réglez le
-« Modèle de libellé », enregistrez, puis cliquez sur « Actualiser » dans
-l’onglet « Vérification ». Quand il ne reste rien, la boîte de publication
-confirme : « Aucun problème détecté. Prêt à publier. »
+Une erreur revient souvent sur un domaine neuf : un doctype sans modèle de
+libellé ni modèle de recherche. Le rapport dit « No display_name and no search
+template: the doctype has no search corpus and no label… ». S’il en nomme un
+des vôtres, ouvrez l’onglet « Général » de ce doctype, réglez le « Modèle de
+libellé », enregistrez, puis cliquez sur « Actualiser » dans l’onglet
+« Vérification ». Quand il ne reste rien, la boîte de publication confirme :
+« Aucun problème détecté. Prêt à publier. »
 
 ## 7. Publiez
 

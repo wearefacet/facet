@@ -19,13 +19,17 @@ Access control system for Facet documents. Uses a single active role per request
 | `RBAC::EnforcerSupport` | `src/rbac/enforcer_support.cr` | Internal support shared by both enforcers: the permission gate dispatch, the scope-input loader, and the single-row gate (`row_authorized?`) that compiles a row's scope predicates to SQL and answers the row against them |
 | `RBAC::ContextSet` | `src/rbac/context_set.cr` | Named, domain-owned query that resolves a set of values |
 | `RBAC::ActiveRole` | `src/rbac/active_role.cr` | The one active role for a single request |
+| `RBAC::VisibleTags` | `src/rbac/visible_tags.cr` | A role's per-doctype field-tag visibility map; `tags_for(domain, path)` resolves the effective set for a doctype |
 | `RBAC::AuthContext` | `src/rbac/auth_context.cr` | Bundles a `Principal` (System \| Real \| Preview) — the identity + role token threaded through every document operation |
 | `RBAC::Principal` | `src/rbac/principal.cr` | Abstract struct: `System` (full bypass), `Real` (an authenticated caller with an `ActiveRole`), or `Preview` (a capability principal scoped to one draft domain — see [`draft-domains.md`](draft-domains.md#preview-mode)) |
 | `RBAC::ContextResolver` | `src/rbac/context_resolver.cr` | Resolves context sets at request time with per-request memoization |
 | `RBAC::AccountLoader` | `src/rbac/account_loader.cr` | Loads account role IDs from projections (trusted bypass) |
 | `RBAC::ReadEnforcer` | `src/rbac/read_enforcer.cr` | Enforces RBAC on read operations (single, list, and nested-child parent gate); read masking delegates to the shared field-visibility walker |
 | `RBAC::WriteEnforcer` | `src/rbac/write_enforcer.cr` | Enforces RBAC on write operations (create, update, delete, action) and owns the invisible-field write/change guards (`authorize_field_writes`, `authorize_field_changes`). `authorize_restore` is the tombstone-tolerant `update` variant the restore preflight uses |
-| `RBAC::RoleAuthority` | `src/rbac/role_authority.cr` | Caller-authority boundary for the IAM doctypes (`iam.Account`, `iam.Roles`): caller level, target protection, assignment and role-power rules |
+| `RBAC::RoleAuthority` | `src/rbac/role_authority.cr` | Caller-authority boundary for the IAM doctypes (`iam.Account`, `iam.Roles`, `iam.RoleTemplate`): caller level, target protection, assignment and role-power rules |
+| `RBAC::TemplateMerge` | `src/rbac/template_merge.cr` | Pure merge of role templates into a composed role's materialized `permissions` + `visible_tags` |
+| `RBAC::RoleComposition` | `src/rbac/role_composition.cr` | Write-time normalization that keeps a composed role's rights derived from its templates (compose / detach) |
+| `RBAC::RoleTemplateImpact` | `src/rbac/role_template_impact.cr` | Dry-run impact of a proposed template content on every composed role that references it |
 | `RBAC::FieldVisibility` | `src/rbac/field_visibility.cr` | The one recursive schema walker: read masking, submitted-write violations, changed-path violations, field visibility |
 | `RBAC::Validator` | `src/rbac/validator.cr` | Authoring-time validator for permission definitions, context sets, and named scopes |
 | `Doctype::NamedScope` | `src/doctype/named_scope.cr` | A named, server-defined predicate over a doctype's own fields |
@@ -189,8 +193,8 @@ Every document service accepts an `AuthContext` as its last parameter:
 |---|---|
 | `Document::Create.call(…, auth_context, meta_overrides:)` | positional, defaults to `AuthContext.system` |
 | `Document::Read.call(…, auth_context)` | positional, **required** (no default) |
-| `Document::Update.call(…, auth_context, reason:)` | positional, defaults to `AuthContext.system` |
-| `Document::Delete.call(…, auth_context, reason:)` | positional, defaults to `AuthContext.system` |
+| `Document::Update.call(…, auth_context)` | positional, defaults to `AuthContext.system` |
+| `Document::Delete.call(…, auth_context)` | positional, defaults to `AuthContext.system` |
 | `Document::List.call(…, auth_context:)` | keyword arg, defaults to `AuthContext.system` |
 | `Document::Action.call(…, auth_context)` | positional, defaults to `AuthContext.system` |
 | `Doctype::Create.call(…, auth_context)` | positional, defaults to `AuthContext.system` |
@@ -299,7 +303,20 @@ A **row-level denial** means the caller holds a grant (allowed or scoped) but ca
 
 ### Field-level visibility
 
-Fields carry free-form sensitivity `tags` (defined on `FieldDefinition`). The active role declares `visible_tags` — only fields whose tags are all present in `visible_tags` are visible. Default is `["default"]` (fail-closed: untagged fields are visible, tagged fields require explicit inclusion). The wildcard tag `["*"]` emits all fields.
+Fields carry free-form sensitivity `tags` (defined on `FieldDefinition`). The active role declares `visible_tags` — a **map keyed by doctype path** (`*.*`, `domain.*`, `domain.Doctype`, `domain.Doctype.Child`). The effective tag set for a doctype is the union of every entry whose key matches it (prefix-match, like a permission `on`); entries only add **within the map**. A field is visible when all of its tags sit in that doctype's effective set. Untagged fields carry the implicit `default` tag (`field_def.tags || ["default"]`), so they need `default` in the effective set like any other tag.
+
+**The map replaces the default; it never merges with it.** A role with no `visible_tags` (absent, empty, or malformed) reads as `default: {"*.*": ["default"]}` — but a role that declares a map uses it verbatim. A natural-looking partial grant such as `{"hr.Employee": ["pay"]}` therefore hides every untagged field on **every other doctype**: their effective set is empty, `default` is not in it, and reads answer `200` with empty content (`data:{}` — no error, no hint; the fail-closed direction hides, it never leaks). Keep the wildcard entry alongside specific ones:
+
+```yaml
+visible_tags:
+  "*.*":          [default]          # keeps untagged fields visible everywhere
+  "hr.Employee":  [salary, personal] # adds the tagged fields on top
+  "crm.*":        [finance]
+```
+
+Dropping the `"*.*": [default]` entry (or writing the map without it) reverts to the bare-map behaviour above; re-adding it restores visibility. The admin wildcard is `{"*.*": ["*"]}`.
+
+The legacy array form (`[default]`) is still accepted on read and normalises to `{"*.*": [default]}` — the migration rewrites stored roles to the map form, and the tolerant reader keeps a rollback replay of a pre-migration mutation from failing. `RBAC::VisibleTags` owns the parse and the per-doctype union; `RBAC::FieldVisibility.field_visible?` takes the target doctype and resolves the effective set.
 
 A field aggregate runs the tag check only for a caller that holds a read grant on the doctype. On a non-metadata doctype, a caller with no read grant at all answers 403 before any field check runs (`ReadEnforcer.list_denied?` — see Class-level vs row-level denial above). The structural metadata doctypes keep the empty-set aggregate for every field name — their lists never answer 403 (B-86), and `ReadEnforcer.read_denied?` reports the gate state (pure permission arithmetic, no database access); `Document::List` serves `Aggregate.empty_field_result` for it.
 
@@ -325,9 +342,10 @@ Rules and edges:
 - **The metadata gate is a union with the generic gate, so it is monotonic — more permissions never remove visibility (B-123).** A row is readable when the generic gate allows it OR the metadata gate reaches it. On a **`Denied`** gate the metadata gate alone decides (the total-absence case). On an **`Allowed`** gate the generic path already serves every row. On a **`Scoped`** gate the scope clause and the metadata clause are OR-ed, so a scoped `read core.DocType` line (e.g. `$domain_editor`) can no longer hide a definition the caller's document grants reach — the definition list keeps the granted doctype and its pages resolve.
 - Single reads (`authorized?`, `parent_authorized?`) and lists (`list_where_clauses`) share the rule, so counts and rows stay consistent; `read_denied?` mirrors it, so field aggregates over the structural doctypes answer the same gate state their lists do.
 - The definition-child rule reaches lists and single reads through the same three entry points: `list_denied?`, `read_denied?`, and `authorized?` each take an optional `authorize_root_id` — the `core.DocType` row id the nested route descends from. `RestRoutes` passes the aggregate root on every nested GET, so `GET /Api/core/DocType/:id/collection_view` and `.../document_view` answer `200` for a role holding only `read {domain}.{Doctype}`.
-- Preview principals never reach the gate (the `PreviewEnforcer` owns draft domains). The same holds for `ReadEnforcer.readable_doctypes` — it branches on `preview?` before the permission walk (`can?` raises on a preview principal) and returns only the bound draft's doctypes (B-99). The Layer-1 app-grant ceiling applies on the metadata path itself — an app identity reads structural metadata only when its grant permits `read` on `core.DocType` / `core.Domain`. For non-metadata doctypes, `readable_doctypes` applies the full gate — the app-grant ceiling included — so the cross-doctype read surfaces (`Document::Backrefs`, the MCP `search_documents` tool) skip a ceiling-denied doctype instead of failing on it.
+- Preview principals never reach the gate (the `PreviewEnforcer` owns draft domains). The same holds for `ReadEnforcer.readable_doctypes` — it branches on `preview?` before the permission walk (`can?` raises on a preview principal) and returns only the bound draft's doctypes (B-99). For non-metadata doctypes, `readable_doctypes` applies the full gate — the app-grant ceiling included — so the cross-doctype read surfaces (`Document::Backrefs`, the MCP `search_documents` tool) skip a ceiling-denied doctype instead of failing on it.
+- **An app-scoped caller (app token, app-owned API key) answers from its effective scope alone.** Each `EffectiveScope::Entry` becomes a role-shaped line — one per reserved action, the matching role lines' `except` lists folded to their intersection per action (the same fold `IAM::Helpers.build_effective_manifest` and `App::Discovery` apply) — and the user's role lines are not consulted on the metadata plane. The Layer-1 `read core.DocType` ceiling does not apply to app callers: the synthetic lines already fail closed when the scope resolves to nothing. So a grant on a doctype implies read on the definition it describes (B-86 applied to grants), a wildcard grant entry behaves as a domain-wide line with its carve-outs, a grant on the structural doctypes themselves unlocks nothing (definition-plane), and no `read core.DocType` grant entry is ever needed.
 - The non-disclosing posture is unchanged: a caller with no grant on a doctype gets no row for it — the definition is absent, not a 403.
-- Definition content (Lua `script`, named scopes, migrations) rides the row. This matches the exposure every wildcard-`read` role already has; it is a documented decision, not an oversight.
+- Definition content (Lua `script`, named scopes, migrations) rides the row. This matches the exposure every wildcard-`read` role already has; it is a documented decision, not an oversight. The rows are **unfiltered by the role's `visible_tags`** — the gate is permission arithmetic on the row id, not a field mask. The discovery endpoint is the pre-masked view: `App::Discovery` cuts the fields the role cannot see and the named actions it does not grant, so agents and SDK clients read schemas from `GET /Api/iam/apps/:slug/discovery`, not from this registry. **For app credentials, the registry is a strict subset of discovery.** Discovery is the authoritative source for an app's schema, and the registry never shows more than it: discovery walks the composition children of a reached doctype into its `doctypes` map under the same per-level chain rule the document enforcer applies (`EnforcerSupport.chain_reaches?`, the chain gate's own deny-branch arithmetic), while the gate applies strict line arithmetic on the row id and does not walk the tree.
 
 The frontend consumes this unchanged: `DoctypeRegistry` lists `core.DocType` and `buildNavModel` lists `core.Domain` — both now resolve for scoped roles, so granted doctypes render their pages and appear in the nav.
 
@@ -411,7 +429,7 @@ result = Facet::Document::Update.call(db, domain, doctype, doc_id, patch, ctx)
 
 ## Role authority (IAM writes)
 
-Every caller-controlled write on `iam.Account` and `iam.Roles` — document create, update, and delete, named actions, and rollback transitions — passes through one transition API: `RBAC::RoleAuthority.authorize_transition(db, operation, domain, doc_type, previous, resulting, auth_context)`. It returns a `403` `ServiceError` with structured details, or `nil` when the transition is allowed. The guard runs after normalization and structural validation, is independent of route-level `skip_authorization`, and only the System principal bypasses it (System is the repair path; Preview keeps its existing draft-domain bypass).
+Every caller-controlled write on `iam.Account`, `iam.Roles`, and `iam.RoleTemplate` — document create, update, and delete, named actions, and rollback transitions — passes through one transition API: `RBAC::RoleAuthority.authorize_transition(db, operation, domain, doc_type, previous, resulting, auth_context)`. It returns a `403` `ServiceError` with structured details, or `nil` when the transition is allowed. The guard runs after normalization and structural validation, is independent of route-level `skip_authorization`, and only the System principal bypasses it (System is the repair path; Preview keeps its existing draft-domain bypass).
 
 Rules (fail closed — a missing or malformed value denies the Real write):
 
@@ -419,7 +437,8 @@ Rules (fail closed — a missing or malformed value denies the Real write):
 - **Caller level** — read from the elected role's `level` (0–100, required on the role definition). `nil` level → deny.
 - **Account assignment** — every role in the final `roles` array must exist, be live, and have `level ≤ caller level`; `default_role`, when present, must be a member of `roles`. **Same-level lateral assignment is allowed by decision**: a caller may assign an existing role at or below its level even when that role holds permissions the caller does not.
 - **Target protection** — a caller cannot update, delete, or action an account whose current ceiling (highest assigned role level) is above its level, nor a role whose current level is above it. A narrowing-only PATCH is still a write; this blocks the `admin.level 100 → 30` lowering attack before any assignment check.
-- **Role authoring** — the resulting level must not exceed the caller level; every resulting permission line must be implied by a line from the previous role or the caller's role (`Permission#implied_by?`); new visible tags must sit inside the union of previous and caller tags; the assistant power pair (assistant channel + budget) must be implied by ONE baseline, never a merge of two (no channels is the narrowest state; unlimited budget is broader than every numeric budget — the assistant channel rides the `connectivity` list, so the same containment covers a widening from `[]` to a channel-carrying list); and any unrecognized role-power field the write adds or changes is denied. `name` and `description` are safe metadata. The known power fields are `name description level permissions visible_tags connectivity assistant_token_budget` (`KNOWN_ROLE_FIELDS`).
+- **Role authoring** — the resulting level must not exceed the caller level; every resulting permission line must be implied by a line from the previous role or the caller's role (`Permission#implied_by?`); new visible tags must sit inside the union of previous and caller tags **per entry** (a resulting `(key, tag)` is covered when a baseline entry whose key matches the resulting key — prefix-match, like `on` — carries the tag, or the wildcard tag); the assistant power pair (assistant channel + budget) must be implied by ONE baseline, never a merge of two (no channels is the narrowest state; unlimited budget is broader than every numeric budget — the assistant channel rides the `connectivity` list, so the same containment covers a widening from `[]` to a channel-carrying list); and any unrecognized role-power field the write adds or changes is denied. `name` and `description` are safe metadata. The known power fields are `name description level permissions visible_tags connectivity assistant_token_budget template_refs derived_from` (`KNOWN_ROLE_FIELDS`).
+- **Role-template authoring** — a template write is allowed iff the caller could have made each resulting role write by hand: every template line must be implied by a caller line, the template's tags must be contained by the caller's, and the template's ceiling (the highest level among the composed roles that reference it) must not exceed the caller level. See Role templates and composition above.
 - **Assistant budget lock recovery** — the guard's baselines are the caller's elected role and the previous role content. When a caller writes its **own** active role, both baselines are that same role: a lowered `assistant_token_budget` becomes its own ceiling and no raise or clear can pass. The guard drops the target row from the budget baselines for a self-edit, so the budget is bounded by the caller's **other** roles (read from the account projection) instead. The bound is the widest other enabling role — `nil` (unlimited) when any of them is unlimited, otherwise their maximum budget, the same value `Assistant::Access.effective_budget` already enforces account-wide, so the restore cannot raise what the account may spend. A caller holding **no other role** (the sole-admin case) is unbounded: the raise and the clear both land, so the one-way ratchet has an API recovery path (F08-02). The self-edit exclusion covers the budget only — enabling the assistant channel on the caller's own role is still a widening and stays refused. The `iam.Roles` write permission, the caller level, and target protection still apply; the exclusion never extends to a role the caller does not elect. A caller whose other roles bound the budget below what it needs still has System as the repair path, or direct SQL repair of `assistant_token_budget` — but the SQL fix alone does not take effect: the process role cache serves the old budget until eviction, and eviction happens only on `fanout:iam.Roles:*` events (`IAM::RoleStore`, `Event::Subscriber::RoleCache`) — a denied write emits no event. Land one successful content-changing PATCH on the role (any field, for example `description`) to evict the cache. Reads past `cache.staleness_ttl_s` (default 300 s) reload the row anyway; `0` disables that bound.
 
 `Permission#implied_by?(holder)` is pure conservative arithmetic (in `src/rbac/permission.cr`): holder action `*` or exact equality; the new `on` reach contained by the holder reach (wildcard and prefix semantics); every holder `except` entry intersecting the new reach also excluded by the new line; scope containment (unrestricted holder implies any scope; otherwise the new alias set is non-empty and contained). Unsupported or uncertain shapes return `false`.
@@ -438,9 +457,88 @@ Visibility semantics (identical on every surface): System and Preview see every 
 
 The `level` field is required on create (integer 0–100, no default). Write responses present role content through the shared presenter (`Document::Presenter`), so a masked caller never receives invisible fields back from a create/update/action/rollback response — the same shape a masked GET returns.
 
+**`template_refs` and `derived_from`.** `template_refs` (array of string, default `[]`) names the role templates the role follows — non-empty means the role is composed (see Role templates and composition below). `derived_from` (object, server-written only) records the refs a now-custom role came from, each template's revision at detach time, and the detach actor/time. Both are known role-power fields (`KNOWN_ROLE_FIELDS`); neither is safe metadata.
+
 **The `name` grammar is `^[a-z][a-z0-9_]*$`.** The seed definition's field pattern (`data/seeds/iam.Roles/definition.yml`) enforces it at write time: one lowercase letter first, then lowercase letters, digits, and underscores. No hyphens. A role name is an identifier, not a URL segment — the account's `roles` array stores `iam.Roles.<name>`, and login resolves it with an exact id match. The identifier family uses underscores everywhere: role names, RBAC context-set names (`^[a-z_][a-z0-9_]*$`), and child relationship names (`Doctype::Validation`). URL-facing names are the split: `core.Domain.name` (`^[a-z][a-z0-9\-]*$`) and `app.App.slug` (`^[a-z0-9][a-z0-9-]*$`) allow hyphens because they appear in paths. The split is deliberate.
 
 **Permissions and connectivity are two layers.** Permissions decide what a role may reach inside the application — the doctypes, actions, and scopes enforcement consults on every call. The `connectivity` field (array of string, closed vocabulary `mcp` / `webhook` / `api` / `assistant`, default `[]`) decides which **programmatic doors** the role may open at all: MCP agents (consent + refresh), outbound webhook authoring and delivery, API-key issuance and verification, and the workspace + per-app assistant. An empty list is a browser-only role — the core application and hosted apps; browser sessions and delegated OAuth app tokens are never gated by the field. Every channel gate reads the live role content (fail closed on a missing or malformed list) and the system bypass stays unrestricted. Enforcement is per channel: API keys die on their next request, MCP sessions at the next refresh, webhook deliveries at the next event, the assistant per request — derive, never mark.
+
+## Role templates and composition
+
+**Files:** `src/rbac/role_composition.cr`, `src/rbac/template_merge.cr`, `src/rbac/role_template_impact.cr`, `src/document/role_template_propagation.cr`, `data/seeds/iam.RoleTemplate/`.
+
+A role is in one of two modes:
+
+- **Composed** — `template_refs` is non-empty. The role follows one or more **role templates** (`iam.RoleTemplate`); its `permissions` and `visible_tags` are the server's merge of the templates'.
+- **Custom** — `template_refs` is empty. The role holds hand-authored rights, as every role did before templates.
+
+Enforcement never sees a template. Rights stay materialized on the role document; the request path, the role cache, and the one-active-role rule are unchanged. What changes is **who writes `permissions`**: on a composed role, the server does.
+
+### `iam.RoleTemplate`
+
+Aggregate root `iam.RoleTemplate.<name>` (the `name` field's `^[a-z][a-z0-9_]*$` pattern; the `update` hook refuses a PATCH that carries `name`). Fields: `name`, `label`, `description`, `permissions` (same line shape as a role's), `visible_tags` (same map shape as a role's), and an optional `source` object (`{package, version}`) written by the portable-domain import when the template lands from a bundle (see Package lineage below). A template carries no `level`, `connectivity`, or `assistant_token_budget` — those are role powers. A template is never assigned to an account and references no other template.
+
+### Write semantics (`RBAC::RoleComposition.normalize`)
+
+Runs on every `iam.Roles` create/update **before** `RoleAuthority`, so authority judges the content that will land, and every surface (UI, API, MCP, assistant) gets the same rule.
+
+| Incoming write on the role | Result |
+|---|---|
+| `template_refs` non-empty | Composed. The server merges the templates into `permissions` + `visible_tags`; clears `derived_from`. If the role was custom, its lines are replaced |
+| `permissions` and/or `visible_tags` on a **composed** role | **Becomes custom.** Stores the submitted content; sets `template_refs: []`; fills `derived_from` from the previous refs |
+| `template_refs: []` on a composed role | Explicit detach: becomes custom, keeps the current materialized rights, fills `derived_from` |
+| Both `template_refs` and rights in one write | `422 ambiguous_composition` |
+| `name`, `description`, `level`, `connectivity`, `assistant_token_budget` | Mode unchanged |
+| Unknown ref | `422 unknown_template` |
+
+`derived_from` is server-written only (`{refs, revisions, detached_at, detached_by}`); a client value is ignored. A PATCH that mentions `derived_from` — a whole-document echo, or an explicit `null` — keeps the stored provenance, and a mention-only PATCH stays a no-op. On create the client value is dropped. `KNOWN_ROLE_FIELDS` carries `template_refs` and `derived_from`; neither joins `SAFE_ROLE_FIELDS`.
+
+### Merge (`RBAC::TemplateMerge.merge`)
+
+Pure function of the template contents, in `template_refs` order:
+
+- **permissions** — concatenate the lines, then fold. Lines with the same `action` / `on` / `except` fold their scopes into one line (OR semantics — the enforcer ORs every matching line of the active role). An unrestricted line (`$all` / absent scope) collapses the folded line to unrestricted. Exact duplicates collapse to one line.
+- **visible_tags** — per-key set union.
+
+The frontend ports the same function to `rbacModel.ts` (`mergeTemplates()`); both are specced against the shared fixture set in `spec/fixtures/rbac/template_merge/`.
+
+### Propagation
+
+A template update runs in one transaction: the `iam.RoleTemplate` mutation is written, then every live role whose `template_refs` contains the template is re-merged and written as an `iam.Roles` mutation with `cause_parent` bound to the template mutation (shared `cause_trace`). The normal `fanout:iam.Roles:*` eviction then runs per role, so active sessions and app tokens pick up the change like any role edit. Fan-out is synchronous. The re-merge is a normal `iam.Roles` write of the same `template_refs`; `normalize` re-derives the rights from the (already-updated) template content.
+
+### Authority for template writes
+
+`RoleAuthority.authorize_transition` covers `iam.RoleTemplate`. A template write is allowed iff the caller could have made each resulting role write by hand: every template line must be `implied_by?` a caller line, and the template's tags must be contained by the caller's. The template's **ceiling** — the highest `level` among the composed roles that reference it — gates the write too: a caller below the ceiling cannot edit the template, because the edit would widen a role above the caller.
+
+### Deletion
+
+Deleting a referenced template answers `409 template_in_use` with the role list. The client resolves the conflict with normal role writes, then deletes the template:
+
+- **Detach and delete** — every referencing role gets a `{template_refs: []}` write. Each role becomes custom and keeps its materialized rights.
+- **Remove from roles and delete** — each role drops the deleted template's name from its refs. A role with refs left sends the remaining refs as its `template_refs` write; the compose path re-merges its rights from the remaining templates. A role with no ref left sends the empty merge as an explicit rights write (`permissions: []`, `visible_tags` at the fail-closed default); it becomes custom with no rights, and `derived_from` records where its rights came from.
+
+The API has no resolution flag. A plain `template_refs` write keeps one meaning everywhere (compose when non-empty, detach when empty); the remove resolution is the refs write or the rights write, chosen by what remains.
+
+### Impact preview
+
+`POST /Api/iam/RoleTemplate/:name/impact` with the proposed content (dry run, no write) answers, per affected role: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. The editor calls it before save. The save's ceiling gates the preview too (`RBAC::RoleAuthority.impact_denial`): a template whose ceiling exceeds the caller level answers `403` with the same refusal the save produces, so the dry run never discloses the composed roles' content to a caller who could not save the template.
+
+### Dangling paths
+
+A template line can outlive its doctype (a domain uninstalled). The line stays inert. `Domain::Check` emits a `:rbac` warning `dangling_template_path` listing it.
+
+### Package lineage (`source`)
+
+The `source` stamp records the lineage of a template that landed from a portable-domain bundle (see [`portable-domains.md`](portable-domains.md) → Role templates):
+
+- `package` names the lineage — the bundle's `source_domain`, read before any `--into` renaming (the lineage is the bundle, not the landing name).
+- `version` is the content hash of the template content — the first 12 hex chars of the SHA-256 of the canonical JSON. Same content gives the same version.
+
+A template authored in the app has no `source`. The import gate refuses a bundled template whose name is held by a foreign lineage or by a hand-authored template, and refuses a merge whose stored hash version no longer matches the current content (`422 template_modified` — the template was hand-edited since the last import; the dev watcher's sync overrides the refusal, because the folder is the authority there). On a merge the import refreshes `version` and keeps `package`. A `source` value carried inside a bundle is always ignored — lineage is decided by the bundle that lands the row, never by a value riding in it.
+
+Propagation driven by an import runs under `RBAC::AuthContext.system` — the bypass tier the CLI operates under — so an import-driven re-merge never fails because the operator's own level sits below the template ceiling. Every propagated role write binds `cause_parent` to the template mutation, whose root cause names the import (`role_template_import`), so the audit chain reads "this role changed because the bundle landed".
+
+The package install's suggested roles ride the same bypass tier (the write runs as `system:package`), but a real caller cannot mint a role above their own reach: the install verifies every ticked role's declared level against the caller's level before anything writes, and refuses `403` in the standard `RoleAuthority` message shape (see [`packages.md`](packages.md) → Install service).
 
 ## Key design decisions
 
@@ -451,6 +549,7 @@ The `level` field is required on create (integer 0–100, no default). Write res
 - **Context set scope resolution is lazy and memoized** per request per domain, so repeated references within a single request see a consistent snapshot.
 - **Named scope alias expansion happens at enforcement time, never persisted.** `Permission#to_h` preserves the alias verbatim. Redefining a named scope's `where` propagates to all roles that reference it on the next enforcement.
 - **Roles cannot author custom query predicates.** A permission's `scope` is either `$all` or references a named scope declared on the doctype. This is the Rails named-scope discipline: the doctype author declares the predicates once; role authors pick from a catalogue.
-- **Field tag visibility is tag-intersection-based**: a field is visible when all of its tags are in the role's `visible_tags`. Tags are free strings; `["*"]` is the admin escape hatch.
+- **Field tag visibility is per-doctype and tag-intersection-based**: a field is visible when all of its tags are in the role's effective `visible_tags` set for the field's doctype (the union of every map entry whose key matches; untagged fields carry the implicit `default` tag). A declared map **replaces** the fail-closed default `{"*.*": ["default"]}` — it never merges with it. Tags are free strings; `{"*.*": ["*"]}` is the admin escape hatch.
+- **A role is composed or custom, never both.** `template_refs` non-empty means composed (the server writes `permissions`/`visible_tags`); empty means custom. Editing a composed role's rights turns it custom and records provenance in `derived_from`. Enforcement never sees a template — rights stay materialized on the role document.
 - **A role's `name` is immutable after creation.** The `iam.Roles` document id is `iam.Roles.<name>` (`aggregate_root: true`) — the dotted form the account's `roles` reference array stores and login resolves with an exact id match (`IAM::Helpers`). A rename would desync the id from the name, so the `update` hook (`data/seeds/iam.Roles/script.lua`) refuses any PATCH that carries `name`; re-create the role under the new name instead. The same rule applies to `app.App`'s `slug`. The name grammar is the underscore-identifier set — see Role documents above.
 - **Scope validation at authoring time is a hard error** — unknown context set references, unknown named-scope aliases, and out-of-domain references are rejected at doctype creation/update time, never a silent empty set.

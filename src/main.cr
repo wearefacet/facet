@@ -37,6 +37,7 @@ require "./webhook"
 require "./notifications"
 require "./jobs"
 require "./domain/portable"
+require "./package"
 require "./cron"
 require "./cron/sidecar_reconcile"
 require "./cron/tombstone_content_prune"
@@ -588,6 +589,9 @@ module Facet
         JobsHandlerEntry.new(Facet::Document::ImportJob::KIND, Facet::Document::ImportJob),
         JobsHandlerEntry.new(Facet::Domain::Portable::ExportJob::KIND, Facet::Domain::Portable::ExportJob),
         JobsHandlerEntry.new(Facet::Domain::Portable::ImportJob::KIND, Facet::Domain::Portable::ImportJob),
+        JobsHandlerEntry.new(Facet::Package::InstallJob::KIND, Facet::Package::InstallJob),
+        JobsHandlerEntry.new(Facet::Package::UpgradeJob::KIND, Facet::Package::UpgradeJob),
+        JobsHandlerEntry.new(Facet::Package::UninstallJob::KIND, Facet::Package::UninstallJob),
         JobsHandlerEntry.new(Facet::Doctype::ReprojectJob::KIND, Facet::Doctype::ReprojectJob),
         JobsHandlerEntry.new(Facet::Doctype::AheadMigrationJob::KIND, Facet::Doctype::AheadMigrationJob),
         JobsHandlerEntry.new(Facet::Replication::BackfillJob::KIND, Facet::Replication::BackfillJob),

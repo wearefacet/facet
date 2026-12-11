@@ -303,7 +303,12 @@
 			// without edits produces an empty diff (the backend treats an
 			// empty update as a no-op).
 			const original = data.values[path] == null ? '' : String(data.values[path]);
-			if (state.text !== original) setPath(path, state.text);
+			if (state.text === original) continue;
+			// A blank input is the clear gesture — the same "follow the file"
+			// intent as the reset-to-file flow. The write gate refuses a blank
+			// string (the file tier reads blank as unset too), so the patch
+			// carries the explicit null the sparse merge reads as clear.
+			setPath(path, state.text.trim() === '' ? null : state.text);
 		}
 		// The provisioning-roles list: an explicit null (reset to file) or
 		// the new array — same sparse contract as the primitive rows.

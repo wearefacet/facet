@@ -16,6 +16,11 @@
 #        against live app.App documents, so a new app goes live with no
 #        Caddy change and no restart)
 #
+#   http://marketplace.localhost:8787 ─ static files from tmp/registry
+#       (the dev mock package registry — plain HTTP on its own port; the
+#        backend's registry client fetches it server-side, the browser
+#        never talks to it. See scripts/dev → Mock marketplace registry.)
+#
 #   https://localhost:3443         ─── 421 (stale pre-vhost origin)
 #
 # One TLS port, one origin per surface: the Facet product on facet.localhost,
@@ -144,6 +149,17 @@ https://facet.localhost:{$HTTPS_PORT:3443} {
 # (with the SPA fallback), never the main router.
 https://*.apps.localhost:{$HTTPS_PORT:3443} {
 	reverse_proxy {$BACKEND_URL:http://127.0.0.1:3000}
+}
+
+# Mock marketplace registry (dev only). Serves `tmp/registry` — the signed
+# index and package archives `tmp/pkgsrc/scripts/build_registry.sh`
+# produces — as a static site. Plain HTTP on its own port: the backend's
+# `Package::Registry` client fetches `packages.registry_url` server-side
+# (no browser, no TLS certificates needed), and an HTTP upstream keeps the
+# Caddy internal CA out of the path. Unprivileged port, like 3443.
+http://marketplace.localhost:8787 {
+	root * tmp/registry
+	file_server
 }
 
 # Stale or unknown hosts. The pre-vhost single origin

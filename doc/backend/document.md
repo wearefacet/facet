@@ -263,14 +263,28 @@ Crystal-backed Lua functions for inter-document operations within the same domai
 | Lua function | Crystal backend | Returns |
 |---|---|---|
 | `document.create(doc_type, content_json)` | `Document::Create.create_from_parsed` | projection table \| error. A doctype that declares `member_of` is refused — children are created through the parent's nested route, never from a script |
-| `document.get(doc_type, doc_id)` | `Mutation::Client.fetch_projection` | projection table \| error |
-| `document.update(doc_type, doc_id, content_json)` | `Document::Update.call` | projection table \| error |
+| `document.get(doc_type, doc_id)` | `Mutation::Client.fetch_projection` | projection table \| error. `content` and `meta` ride as **JSON strings** — decode with `util.json_decode` before field access |
+| `document.update(doc_type, doc_id, content_json)` | `Document::Update.call` | projection table \| error. `content` and `meta` ride as JSON strings, like `document.get` |
 | `document.delete(doc_type, doc_id)` | `Document::Delete.call` | `true` \| error |
-| `document.list(doc_type, [filters], [sort], [page], [per_page])` | `Document::List.call` | `{items={...}, total=N}` \| error |
+| `document.list(doc_type, [filters], [sort], [page], [per_page])` | `Document::List.call` | `{items={...}, total=N}` \| error. Each item is a projection table whose `content`/`meta` ride as JSON strings |
 
 All `document.*` functions raise Lua errors on failure — use `pcall` to handle failures gracefully. The create binding shares the flat-create guards of `Document::Create`: a `member_of` child without parent linkage is refused with the same message the REST route raises, and a body `id` key (not a declared field) is refused as a reserved key.
 
 A refusal carries its native HTTP status through the script boundary: when a helper returns a `Facet::ServiceError` and the script does not recover through `pcall`, the driving service (named action, create/update/delete hook) answers with that status — the flat-create guard answers 422 with its guard text, an unknown list filter 422, a missing update target 404. A script bug with no recorded refusal (a typo, a call to an undefined function) still unwinds as a runtime error and surfaces as 500.
+
+**Read the projection table through `util.json_decode`.** The `content` (and `meta`) fields of every projection table are JSON **strings**, not tables. Lua indexes a string field to `nil` without an error, so a guard written against the table shape looks correct and silently never fires (F03-N1):
+
+```lua
+-- Wrong: cur.content is a JSON string, so cur.content.status is nil —
+-- the guard never fires and the write passes.
+local cur = document.get("ord.Order", id)
+if cur.content.status == "closed" then error("closed") end
+
+-- Right: decode first.
+local cur = document.get("ord.Order", id)
+local content = util.json_decode(cur.content)
+if content.status == "closed" then error("closed") end
+```
 
 ---
 
@@ -446,7 +460,6 @@ Facet::Document::Delete.call(
   doc_type : String,
   doc_id : String,
   auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
-  reason : String? = nil,
 ) : Result | Error
 ```
 

@@ -1151,7 +1151,7 @@ The schema expresses the structural contract the validator enforces: the discrim
 
 ## Input node and field type affinity
 
-Each specialized input node accepts one set of field types. A binding outside the set draws a warning: the control shows, but the value may fail validation on save. The auto `input` node renders the preferred control for the bound field type.
+Each specialized input node accepts one set of field types. A binding outside the set draws a warning: the control shows, but the value may fail validation on save. The auto `input` node renders the preferred control for the bound field type, and it is also the one input that binds an `array` whose items are references — it renders the same reference chip list a collection reference gets.
 
 | Input node | Accepted field types |
 | --- | --- |
@@ -1179,7 +1179,7 @@ Each specialized input node accepts one set of field types. A binding outside th
 | Required property shapes | children, tabs, and options must be arrays. source must be an object. Every other required property must be a non-empty string. |
 | Dotted input bindings | An input or input-* node bound to a dotted path is an error. Wrap the top-level field in an object node and bind the bare sub-field name. |
 | Unknown binding target | An input bound to a field that does not exist at the current scope is an error. |
-| Container and computed bindings | A scalar input cannot bind an array, object, dictionary, or data field, or a field with no type definition. input-list is the one array editor. |
+| Container and computed bindings | A scalar input cannot bind an array, object, dictionary, or data field, or a field with no type definition. input-list is the one array editor among the specialized nodes; the auto input node is the one input that may bind an array whose items are references. |
 | read_only bindings | An input bound to a read_only field draws a warning: the value can never be saved. |
 | input-list item types | input-list warns when its items are not color, phone, string, url. A target that is not an array field warns too. |
 | File tokens in URLs | A link, email, or image node that interpolates a $token resolving to a file field draws a warning: show files with a field row and pictures with image-artifact. |

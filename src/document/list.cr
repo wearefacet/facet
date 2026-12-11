@@ -661,7 +661,7 @@ module Facet
               return sort_error("unknown_sort_field", col, "Unknown sort field '#{col}'")
             end
 
-            unless skip_authorization || RBAC::ReadEnforcer.field_visible?(auth_context, field_def)
+            unless skip_authorization || RBAC::ReadEnforcer.field_visible?(auth_context, definition, field_def)
               return Facet::ServiceError.new(403, "field '#{col}' is not visible to the active role")
             end
 

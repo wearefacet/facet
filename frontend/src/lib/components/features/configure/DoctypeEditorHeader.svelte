@@ -3,6 +3,7 @@
 
 <script lang="ts">
 	import DoctypeIcon from '../../primitives/data/DoctypeIcon.svelte';
+	import AlertBanner from '../../primitives/content/AlertBanner.svelte';
 	import { getDomainLabel } from '$lib/navState.svelte';
 	import { resolve } from '$app/paths';
 	import type { SaveFlashStatus } from '$lib/utils/saveFlash.svelte.js';
@@ -44,8 +45,8 @@
 		 *  to the published note, and renders the draft button as a secondary
 		 *  action (the save is the primary affordance here). */
 		metadataEdit?: boolean;
-		/** Save-flash state from the parent's `createSaveFlash()` (status + message). */
-		flash: { status: SaveFlashStatus; message?: string };
+		/** Save-flash state from the parent's `createSaveFlash()` (status + message + details). */
+		flash: { status: SaveFlashStatus; message?: string; details?: string[] };
 		/** Set while the create-draft request is in flight. */
 		draftCreating?: boolean;
 		onsave: () => void;
@@ -115,6 +116,14 @@
 		</div>
 	{/if}
 </div>
+
+<!-- The server's structured 422 details (field + exact repair) render
+		under the header while the save sits in the error state — the button
+		flash alone carries only the laconic headline. The next save attempt
+		clears it (the flash moves to `saving`). -->
+{#if flash.status === 'error' && flash.details && flash.details.length > 0}
+	<AlertBanner message={flash.message ?? m.configure_save_failed()} details={flash.details} />
+{/if}
 
 <style>
 	.crumb {

@@ -29,7 +29,7 @@
 	import { apiFetch } from '$lib/session.svelte';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
 	import { createSaveFlash } from '$lib/utils/saveFlash.svelte.js';
-	import { errorMessage } from '$lib/datasource/bannerError.js';
+	import { bannerDetails, errorMessage } from '$lib/datasource/bannerError.js';
 	import { tagsInUse } from './domainGrants.js';
 	import { VIEW_KINDS, type ViewKind } from '$lib/doctype/previewDocument.js';
 	import type { TemplateNode } from '$lib/template-types.js';
@@ -199,14 +199,15 @@
 	let displayNameTemplate = $state('');
 	let searchTemplate = $state('');
 
-	// ── Check notices (General tab) ──────────────────────────
+	// ── Check notices (General tab) ──────────────────────
 	// `GET /Api/core/DocType/:id/check` is the authoring diagnostics
 	// endpoint (backend `Doctype::Check`). Its informational defaults
 	// notices tell the author what a missing template costs at runtime —
-	// a doctype with no `search` template stays out of the cross-doctype
-	// search endpoint. They render next to the template inputs they
-	// describe. The call is diagnostic: any failure (403 on a published
-	// doctype without update rights, 404, network) shows nothing.
+	// a doctype with no `search` template searches through its folded
+	// display label (the staged fallback corpus). They render next to the
+	// template inputs they describe. The call is diagnostic: any failure
+	// (403 on a published doctype without update rights, 404, network)
+	// shows nothing.
 	interface DoctypeCheckIssue {
 		severity: 'info' | 'warning' | 'error';
 		category: string;
@@ -281,6 +282,9 @@
 		doctypeDef?.fields.find((f) => f === selectedFieldRef)
 	);
 
+	// The mounted field editor, so `addField` can hand focus to its Key input.
+	let fieldEditor: { focusKey: () => Promise<void> } | undefined = $state(undefined);
+
 	// Sync selection from the `?field=` query param when it changes (e.g. on
 	// initial deep-link load or browser navigation). The query param stores the
 	// field key; we resolve it to the object reference for reactive tracking.
@@ -352,6 +356,12 @@
 		// Read back through the proxy so the stored proxy identity matches
 		// the reference held in selectedFieldRef (avoids state_proxy_equality_mismatch).
 		selectedFieldRef = doctypeDef.fields.find((f) => f.key === key);
+		// Land on the new field's configuration page: the URL carries the field
+		// key exactly as a row click does, and the Key input takes focus with
+		// its text selected (the sort can place the row away from the pointer,
+		// so the highlight alone is not a reliable cue).
+		setSearchParams({ field: key });
+		void fieldEditor?.focusKey();
 	}
 
 	function deleteField() {
@@ -561,7 +571,10 @@
 			if (!res.ok) {
 				const errBody = await res.json().catch(() => ({}));
 				const message = errBody.error ?? m.builder_draft_failed_status({ status: res.status });
-				flash.failed(message);
+				// The server's 422 `details[]` (field + exact repair) rides the
+				// flash so the header banner can render it — the button flash
+				// alone carries only the laconic headline.
+				flash.failed(message, bannerDetails(errBody.details));
 				return;
 			}
 			// A no-op save is a success: the backend answers 200 with the
@@ -646,6 +659,7 @@
 							onadd={addField}
 						/>
 						<DoctypeFieldEditor
+							bind:this={fieldEditor}
 							field={selectedField}
 							allFields={doctypeDef?.fields ?? []}
 							tagSuggestions={domainTagSuggestions}

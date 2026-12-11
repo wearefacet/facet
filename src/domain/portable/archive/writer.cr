@@ -70,6 +70,16 @@ module Facet
               write_entry(File.join(doc_dir, "#{document_slug(doc.id)}.yml"), doc.entry)
             end
           end
+
+          # Only when the export captured any — a bundle without the
+          # directory reads as an empty set on import.
+          unless bundle.role_templates.empty?
+            role_templates_dir = File.join(path, "role_templates")
+            Dir.mkdir_p(role_templates_dir)
+            bundle.role_templates.each do |rt|
+              write_entry(File.join(role_templates_dir, "#{rt.name}.yml"), rt.entry)
+            end
+          end
         end
 
         # Writes the bundle to a temp directory, then invokes the system

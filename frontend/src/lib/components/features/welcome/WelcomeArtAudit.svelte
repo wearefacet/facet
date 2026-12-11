@@ -154,8 +154,13 @@
 			<line class="ico-meridian" x1="-3.2" y1="0" x2="3.2" y2="0" />
 		</g>
 		<rect class="line" x="262" y="153.5" width="18" height="3" rx="1.5" />
-		<path class="undo-arc" d="M303 147 a5 5 0 1 1 1.2 6" />
-		<path class="undo-tip" d="M300.5 144.5 L303 147.6 L306.3 145.3" />
+		<!-- Rollback marker: the lucide `rotate-ccw` glyph, scaled 0.5 about
+		     (304.5 150.5) so the arrowhead stays attached to the arc. -->
+		<path
+			class="undo-arc"
+			d="M300 150.5 a4.5 4.5 0 1 0 4.5 -4.5 a4.88 4.88 0 0 0 -3.37 1.37 L300 148.5"
+		/>
+		<path class="undo-tip" d="M300 146 v2.5 h2.5" />
 		<rect class="value-box" x="322" y="145" width="48" height="10" rx="2.5" />
 		<rect class="muted" x="326" y="148" width="20" height="4" rx="2" />
 	</g>

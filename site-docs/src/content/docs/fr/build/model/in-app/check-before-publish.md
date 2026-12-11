@@ -55,13 +55,14 @@ Le rapport se répartit en deux sortes d’entrées :
 | Anomalie (avertissement ou erreur) | Un vrai défaut. La confirmation de publication les compte. |
 | Remarque (info) | Un repli voulu, pas une faute. Par exemple, un type de vue manquant, ou l’absence de modèle `display_name`. |
 
-Un défaut bloque aussi les écritures, et pas seulement le rapport : un
+Un défaut bloque aussi les écritures, et pas seulement le rapport : un
 champ référence déclaré avec un nom non qualifié tel que `Client` (sans
 préfixe `domain.`) rejette toute valeur de ce champ. La vérification le
-marque comme une erreur. Un autre cas d’erreur : un doctype racine
+marque comme une erreur. Un autre cas d’erreur : un doctype racine
 d’agrégat — un doctype qui se tient seul — sans modèle `display_name` ni
-modèle `search` reste invisible pour toutes les surfaces de recherche ; la
-vérification le remonte donc aussi comme une erreur.
+modèle `search` n’a ni texte de recherche ni libellé ; la recherche ne peut
+atteindre ses lignes que par identifiant de document, et la vérification le
+remonte donc aussi comme une erreur.
 
 ### 3. Corriger et relancer
 

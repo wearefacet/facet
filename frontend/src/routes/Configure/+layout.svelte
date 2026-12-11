@@ -16,11 +16,13 @@
 		Users,
 		UserCog,
 		KeyRound,
+		LayoutTemplate,
 		AppWindow,
 		ListTree,
 		Paperclip,
 		Settings2,
 		Wrench,
+		Package,
 		ArrowLeft
 	} from '@lucide/svelte';
 	import { Tooltip } from 'bits-ui';
@@ -99,7 +101,9 @@
 		| '/Configure/access/roles'
 		| '/Configure/access/assignments'
 		| '/Configure/access/accounts'
+		| '/Configure/access/templates'
 		| '/Configure/currencies'
+		| '/Configure/packages'
 		| '/Configure/audit'
 		| '/Configure/platform/indexes'
 		| '/Configure/platform/maintenance'
@@ -156,6 +160,17 @@
 				items: [{ label: m.configure_apps_title(), route: '/Configure/apps', icon: AppWindow }]
 			},
 			{
+				id: 'packages',
+				label: m.configure_section_packages(),
+				items: [
+					{
+						label: m.configure_packages_nav(),
+						route: '/Configure/packages',
+						icon: Package
+					}
+				]
+			},
+			{
 				id: 'access',
 				label: m.configure_section_access(),
 				items: [
@@ -169,7 +184,22 @@
 						label: m.configure_accounts_title(),
 						route: '/Configure/access/accounts',
 						icon: UserCog
-					}
+					},
+					// Role templates are readable on their own grant, not on the
+					// section's `update iam.Roles` key: the roles page gates its
+					// Templates header link on exactly this read (its degraded banner
+					// names it), and the backend list re-checks the grant. An ungated
+					// row would render the page's error banner for a steward role the
+					// section key lets in without the template read.
+					...(can('iam.RoleTemplate', 'read')
+						? [
+								{
+									label: m.configure_templates_title(),
+									route: '/Configure/access/templates' as const,
+									icon: LayoutTemplate
+								}
+							]
+						: [])
 				]
 			},
 			{
@@ -299,6 +329,14 @@
 				icon: 'app-window'
 			});
 		}
+		if (allowedSectionIds.has('packages')) {
+			routes.push({
+				id: 'packages',
+				label: m.configure_packages_nav(),
+				route: '/Configure/packages',
+				icon: 'package'
+			});
+		}
 		if (allowedSectionIds.has('access')) {
 			routes.push(
 				{
@@ -320,6 +358,16 @@
 					icon: 'user-cog'
 				}
 			);
+			// The templates twin keeps the sidebar row's own gate (see the
+			// access section above): the template read, not the section key.
+			if (can('iam.RoleTemplate', 'read')) {
+				routes.push({
+					id: 'templates',
+					label: m.configure_templates_title(),
+					route: '/Configure/access/templates',
+					icon: 'layout-template'
+				});
+			}
 		}
 		if (allowedSectionIds.has('audit')) {
 			routes.push({

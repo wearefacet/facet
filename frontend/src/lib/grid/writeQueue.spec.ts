@@ -241,3 +241,61 @@ describe('createWriteQueue — failure path', () => {
 		expect(queue.canUndo()).toBe(false);
 	});
 });
+
+describe('createWriteQueue — settle', () => {
+	it('resolves only after the in-flight PATCH settles', async () => {
+		const stub = deferredUpdate();
+		const queue = createWriteQueue(stub.update);
+		void queue.push('row.1', { a: 2 });
+		let settled = false;
+		void queue.settle().then(() => (settled = true));
+		await flush();
+		expect(settled).toBe(false);
+		stub.resolveAll();
+		await queue.settle();
+		expect(settled).toBe(true);
+	});
+
+	it('waits for ops queued behind the concurrency cap', async () => {
+		const stub = deferredUpdate();
+		const queue = createWriteQueue(stub.update, 1);
+		void queue.push('row.1', { a: 2 });
+		void queue.push('row.2', { b: 2 });
+		const settled = queue.settle();
+		// One PATCH runs; the second waits for the cap.
+		expect(stub.outstanding()).toBe(1);
+		stub.resolveOne(0);
+		await flush();
+		expect(stub.outstanding()).toBe(1);
+		stub.resolveOne(1);
+		await expect(settled).resolves.toBeUndefined();
+	});
+
+	it('resolves after a failure too — the undo press never hangs', async () => {
+		const stub = deferredUpdate();
+		const queue = createWriteQueue(stub.update);
+		const promise = queue.push('row.1', { a: 2 }, { before: { a: 1 }, action: 1 });
+		const settled = queue.settle();
+		stub.rejectAll(new Error('422'));
+		await expect(promise).rejects.toThrow('422');
+		await expect(settled).resolves.toBeUndefined();
+	});
+
+	it('resolves immediately when nothing is outstanding', async () => {
+		const queue = createWriteQueue(deferredUpdate().update);
+		await expect(queue.settle()).resolves.toBeUndefined();
+	});
+
+	it('ignores an op pushed after the wait began — the snapshot rule', async () => {
+		const stub = deferredUpdate();
+		const queue = createWriteQueue(stub.update);
+		void queue.push('row.1', { a: 2 });
+		const settled = queue.settle();
+		stub.resolveAll();
+		await settled;
+		// A later push must not be held against the earlier wait.
+		void queue.push('row.2', { b: 2 });
+		stub.resolveAll();
+		await expect(queue.settle()).resolves.toBeUndefined();
+	});
+});

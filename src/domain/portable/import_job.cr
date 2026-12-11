@@ -243,6 +243,10 @@ module Facet
             "collection_views_created" => outcome.collection_views_created,
             "collection_views_updated" => outcome.collection_views_updated,
             "documents_created"        => outcome.documents_created,
+            "role_templates_created"   => outcome.role_templates_created,
+            "role_templates_updated"   => outcome.role_templates_updated,
+            "role_templates_unchanged" => outcome.role_templates_unchanged,
+            "roles_remerged"           => outcome.roles_remerged,
           }.to_json)
         end
 

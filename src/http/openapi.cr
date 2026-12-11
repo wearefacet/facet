@@ -21,14 +21,14 @@ module Facet
     # the served route sees after boot.
     #
     # The v1 scope covers the document CRUD routes, the audit
-    # history/rollback/restore routes, four IAM account routes, secret
-    # staging, document import/export, and the platform operator surfaces
-    # (managed indexes, artifact administration, system settings). Roles are
-    # `iam.Roles` documents — they ride the document CRUD routes, not
-    # dedicated IAM paths. Everything else (nested-children catch-all,
-    # actions, search, settings, notifications, webhooks, apps, the
-    # assistant, OAuth, MCP, ...) is out of scope and is ignored by the
-    # check.
+    # history/rollback/restore routes, the IAM account and app routes (the
+    # launcher list and app discovery), secret staging, document
+    # import/export, and the platform operator surfaces (managed indexes,
+    # artifact administration, system settings). Roles are `iam.Roles`
+    # documents — they ride the document CRUD routes, not dedicated IAM
+    # paths. Everything else (nested-children catch-all, actions, search,
+    # settings, notifications, webhooks, the assistant, OAuth, MCP, ...) is
+    # out of scope and is ignored by the check.
     #
     # Three surfaces stay out by decision, not by omission:
     # - MCP (`/Api/_mcp/...`) is not an API surface — it is the agent data
@@ -264,6 +264,16 @@ module Facet
             ),
           ],
         ),
+        PathSpec.new(
+          "/Api/iam/RoleTemplate/:name/impact", "IAM",
+          [
+            Op.new("POST", "Preview a role template's impact",
+              [200, 401, 403, 422],
+              description: "Dry-run impact of a proposed template content on every composed role that references it: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. No write. The caller needs `update iam.RoleTemplate`, and the save's ceiling applies: a template referenced by a composed role above the caller's level answers `403`.",
+              body: "`{ \"permissions\": [...], \"visible_tags\": { ... } }` — the proposed template content.",
+            ),
+          ],
+        ),
 
         # ── Secrets ─────────────────────────────────────────────────────
         PathSpec.new(
@@ -392,6 +402,33 @@ module Facet
           ],
         ),
         PathSpec.new(
+          "/Api/iam/apps", "IAM",
+          [
+            Op.new("GET", "List the launcher apps for the active role",
+              [200, 401],
+              description: "Every active `app.App` registration the dashboard may show, each flagged `usable` — whether the active role covers every required grant action. Client type does not filter; a `no_launcher` headless registration is absent. The list is public material (registration data, not secrets); no `read` right on `app.App` is consulted.",
+            ),
+          ],
+        ),
+        PathSpec.new(
+          "/Api/iam/apps/:slug/discovery", "IAM",
+          [
+            Op.new("GET", "Fetch the app's data cross-section",
+              [200, 304, 401, 404, 422],
+              description: "One call returns everything an app builder needs: the effective manifest (grant ∩ role), the declared grants with per-role activity, and the doctype definitions the effective scope reaches, field-masked to the role's visible tags. The gate is the launcher predicate — a caller that can open the app can discover it; no `read` right on `app.App` is needed. `404` — non-disclosing: unknown slug, app not active, the role cannot open the app, an empty effective scope, or an app-scoped caller asking for another app. `422` — `?role=` on an app credential (the role is pinned), or `?role=` not assigned to the account. `304` — the `If-None-Match` ETag matched; the gate runs before the comparison, so a role that lost access gets `404`, never `304`.",
+            ),
+          ],
+        ),
+        PathSpec.new(
+          "/Api/iam/apps/:app_id/sessions", "IAM",
+          [
+            Op.new("DELETE", "Revoke every app session of the caller for one app",
+              [200, 401],
+              description: "Ends every browser session the caller opened for the named app (`IAM::RedisSession.delete_app_sessions`). The identity comes from the request's own credential; no `app.App` read is consulted. The response lists nothing — the revocation is silent by design.",
+            ),
+          ],
+        ),
+        PathSpec.new(
           "/Api/SystemSettings", "Platform",
           [
             Op.new("GET", "Read the effective system settings",
@@ -508,7 +545,7 @@ module Facet
               json.object do
                 json.field("title", "Envelope API")
                 json.field("version", "1.0.0")
-                json.field("description", "Declarative OpenAPI slice: document CRUD, audit history/rollback/restore, the IAM account routes, secret staging, document import/export, and the platform operator surfaces (managed indexes, artifact administration, system settings). Roles are iam.Roles documents served by the document CRUD routes. Response shapes are described in doc/backend/*.md; the path/method set here is validated against the live Kemal route table. Three surfaces stay out by decision: MCP (/Api/_mcp/...) is the agent data plane, not an API surface; OAuth (/OAuth/...) and the assistant (/Api/assistant/...) are outside the declarative slice.")
+                json.field("description", "Declarative OpenAPI slice: document CRUD, audit history/rollback/restore, the IAM account routes, secret staging, document import/export, and the platform operator surfaces (managed indexes, artifact administration, system settings). Roles are iam.Roles documents served by the document CRUD routes. Response shapes are described in doc/backend/*.md; the path/method set here is validated against the live Kemal route table. Requests carrying an `If-Match` header are refused with `400` — the precondition is not implemented. Three surfaces stay out by decision: MCP (/Api/_mcp/...) is the agent data plane, not an API surface; OAuth (/OAuth/...) and the assistant (/Api/assistant/...) are outside the declarative slice.")
               end
             end
             json.field("paths") do
@@ -569,6 +606,8 @@ module Facet
       def self.in_scope?(path : String) : Bool
         return true if path.starts_with?("/Api/Audit")
         return true if path.starts_with?("/Api/iam/accounts")
+        return true if path.starts_with?("/Api/iam/apps")
+        return true if path.starts_with?("/Api/iam/RoleTemplate")
         return true if path.starts_with?("/Api/secrets")
         return true if path.starts_with?("/Api/Artifacts")
         return true if path == "/Api/iam/me"

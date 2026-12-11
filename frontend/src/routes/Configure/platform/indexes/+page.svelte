@@ -6,8 +6,10 @@
 	import IndexesTable from '$lib/components/features/platform/IndexesTable.svelte';
 	import {
 		listIndexes,
+		retryIndex,
 		IndexesError,
-		type IndexListResponse
+		type IndexListResponse,
+		type IndexRow
 	} from '$lib/components/features/platform/IndexesSource.js';
 	import { errorMessage as toMessage } from '$lib/datasource/bannerError.js';
 	import * as m from '$lib/paraglide/messages';
@@ -29,6 +31,10 @@
 	let refreshing: boolean = $state(false);
 	let errorMessage: string | undefined = $state(undefined);
 	let errorStatus: number | undefined = $state(undefined);
+	// Retry action state — one in-flight enqueue at a time; a failure shows
+	// in its own banner so it cannot be confused with a load error.
+	let retryingId: string | null = $state(null);
+	let actionError: string | undefined = $state(undefined);
 
 	// Request sequence — a slow response must never overwrite a newer one
 	// (per-keystroke text filters can interleave fetches).
@@ -72,6 +78,28 @@
 			refreshing = false;
 		}
 	}
+
+	/**
+	 * Enqueue a rebuild for one failed row. The backend claims the row
+	 * synchronously, so the reload after a success shows it `Pending` while
+	 * the background fiber runs the DDL.
+	 */
+	async function retryRow(row: IndexRow) {
+		if (retryingId) return;
+		retryingId = row.id;
+		actionError = undefined;
+		try {
+			await retryIndex(row.id);
+			await load();
+		} catch (e) {
+			actionError =
+				e instanceof IndexesError && e.status === 403
+					? m.platform_indexes_forbidden()
+					: toMessage(e, m.platform_indexes_retry_failed());
+		} finally {
+			retryingId = null;
+		}
+	}
 </script>
 
 <svelte:head>
@@ -94,6 +122,11 @@
 			<button class="retry-btn" type="button" onclick={load}>{m.common_retry()}</button>
 		</div>
 	{:else}
+		{#if actionError}
+			<div class="state state-error action-error" role="alert">
+				<p>{actionError}</p>
+			</div>
+		{/if}
 		<IndexesTable
 			items={data?.data ?? []}
 			{loading}
@@ -103,12 +136,14 @@
 			pageSize={PAGE_SIZE}
 			{filters}
 			{refreshing}
+			{retryingId}
 			onFilterChange={(next) => {
 				filters = next;
 				page = 1;
 			}}
 			onPageChange={(p) => (page = p)}
 			onRefresh={refresh}
+			onRetry={retryRow}
 		/>
 	{/if}
 </div>
@@ -135,6 +170,10 @@
 
 	.state-error p {
 		color: var(--danger);
+	}
+
+	.action-error {
+		margin-bottom: 12px;
 	}
 
 	.retry-btn {

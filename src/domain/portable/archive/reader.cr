@@ -61,7 +61,16 @@ module Facet
             traverse_documents(documents_root, documents, format_version)
           end
 
-          Bundle.new(source_domain, exported_at, facet_version, domain, doctypes, document_views, collection_views, documents)
+          role_templates = [] of RoleTemplateEntry
+          role_templates_root = File.join(path, "role_templates")
+          if Dir.exists?(role_templates_root)
+            Dir.glob(File.join(role_templates_root, "*#{entry_ext}")).sort!.each do |f|
+              name = File.basename(f, entry_ext)
+              role_templates << RoleTemplateEntry.new(name, read_entry(f, format_version))
+            end
+          end
+
+          Bundle.new(source_domain, exported_at, facet_version, domain, doctypes, document_views, collection_views, documents, role_templates)
         end
 
         # Reads a bundle from a `.tar.gz` by extracting it into a temp

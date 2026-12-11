@@ -244,6 +244,27 @@ describe Facet::Document::List do
     end
   end
 
+  it "answers 422 for an unparseable created_at bound (B-20)" do
+    with_temp_doctype("listdtbound") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
+      result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
+      expect_create_success(result)
+
+      # An ISO-shaped but out-of-range bound must surface as a 422 naming
+      # the key — an empty 200 cannot be told apart from "no rows match".
+      list_result = Facet::Document::List.call(db, domain, doctype, filters: {"created_at__gte" => JSON::Any.new("2026-13-45T99:99:99Z")}, auth_context: Facet::RBAC::AuthContext.system)
+      list_result.should be_a(Facet::ServiceError)
+      error = list_result.as(Facet::ServiceError)
+      error.status.should eq(422)
+      error.message.should contain("created_at__gte")
+      detail = error.details.try(&.first?)
+      detail.should_not be_nil
+      detail.try(&.code).should eq("unparseable_filter_value")
+      detail.try(&.field).should eq("created_at__gte")
+    end
+  end
+
   it "supports pagination" do
     with_temp_doctype("listpagination") do |db, domain, doctype|
       ensure_domain(db, domain)

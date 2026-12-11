@@ -119,7 +119,7 @@ module Facet
             removed << [key]
             next
           end
-          kept_child, child_removed = redact_set_value(value, field_def, [key], auth_context)
+          kept_child, child_removed = redact_set_value(value, field_def, [key], auth_context, definition)
           removed.concat(child_removed)
           kept[key] = kept_child unless kept_child.nil?
         end
@@ -168,7 +168,7 @@ module Facet
             next
           end
 
-          kept_value, nested_removed = redact_set_value(value, field_def, path, auth_context)
+          kept_value, nested_removed = redact_set_value(value, field_def, path, auth_context, definition)
           if nested_removed.empty?
             new_set << entry
           else
@@ -199,15 +199,16 @@ module Facet
         field_def : Doctype::FieldDefinition,
         path : Array(String),
         auth_context : RBAC::AuthContext,
+        definition : Doctype::DoctypeDefinition,
       ) : {JSON::Any?, Array(Array(String))}
-        return {nil, [path]} unless RBAC::FieldVisibility.field_visible?(auth_context, field_def)
+        return {nil, [path]} unless RBAC::FieldVisibility.field_visible?(auth_context, definition, field_def)
 
         if props = field_def.properties
-          redact_object_value(value, props, path, auth_context)
+          redact_object_value(value, props, path, auth_context, definition)
         elsif items = field_def.items
-          redact_array_value(value, items, path, auth_context)
+          redact_array_value(value, items, path, auth_context, definition)
         elsif dict_value = field_def.dictionary_value
-          redact_dictionary_value(value, dict_value, path, auth_context)
+          redact_dictionary_value(value, dict_value, path, auth_context, definition)
         else
           {value, [] of Array(String)}
         end
@@ -219,6 +220,7 @@ module Facet
         props : Hash(String, Doctype::FieldDefinition),
         path : Array(String),
         auth_context : RBAC::AuthContext,
+        definition : Doctype::DoctypeDefinition,
       ) : {JSON::Any?, Array(Array(String))}
         removed = [] of Array(String)
         value_h = value.as_h?
@@ -232,7 +234,7 @@ module Facet
             removed << path + [key]
             next
           end
-          kept_child, child_removed = redact_set_value(child_value, child_def, path + [key], auth_context)
+          kept_child, child_removed = redact_set_value(child_value, child_def, path + [key], auth_context, definition)
           removed.concat(child_removed)
           kept[key] = kept_child unless kept_child.nil?
         end
@@ -248,6 +250,7 @@ module Facet
         items : Doctype::FieldDefinition,
         path : Array(String),
         auth_context : RBAC::AuthContext,
+        definition : Doctype::DoctypeDefinition,
       ) : {JSON::Any?, Array(Array(String))}
         removed = [] of Array(String)
         value_arr = value.as_a?
@@ -255,12 +258,12 @@ module Facet
 
         kept_items = [] of JSON::Any
         value_arr.each do |item|
-          unless RBAC::FieldVisibility.field_visible?(auth_context, items)
+          unless RBAC::FieldVisibility.field_visible?(auth_context, definition, items)
             # Tagged array elements: the whole element is invisible.
             next
           end
           if (item_props = items.properties) && item.as_h?
-            kept_item, item_removed = redact_object_value(item, item_props, path, auth_context)
+            kept_item, item_removed = redact_object_value(item, item_props, path, auth_context, definition)
             removed.concat(item_removed)
             kept_items << kept_item unless kept_item.nil?
           else
@@ -276,6 +279,7 @@ module Facet
         dict_value : Doctype::FieldDefinition,
         path : Array(String),
         auth_context : RBAC::AuthContext,
+        definition : Doctype::DoctypeDefinition,
       ) : {JSON::Any?, Array(Array(String))}
         removed = [] of Array(String)
         value_h = value.as_h?
@@ -283,7 +287,7 @@ module Facet
 
         kept = {} of String => JSON::Any
         value_h.each do |key, child_value|
-          kept_child, child_removed = redact_set_value(child_value, dict_value, path + [key], auth_context)
+          kept_child, child_removed = redact_set_value(child_value, dict_value, path + [key], auth_context, definition)
           removed.concat(child_removed)
           kept[key] = kept_child unless kept_child.nil?
         end
@@ -305,7 +309,7 @@ module Facet
         levels = Doctype::FieldPath.levels(definition, path)
         return nil if levels.nil?
         levels.each do |level|
-          return nil unless RBAC::FieldVisibility.field_visible?(auth_context, level)
+          return nil unless RBAC::FieldVisibility.field_visible?(auth_context, definition, level)
         end
         levels.last
       end

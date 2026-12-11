@@ -10,6 +10,7 @@
 smoke
 user-lifecycle
 rbac-scoped-grants
+role-templates
 containment
 draft-publish
 platform-use

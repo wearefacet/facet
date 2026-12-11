@@ -1151,7 +1151,7 @@ Le schéma exprime le contrat structurel que le validateur applique : le discri
 
 ## Affinité entre nœuds d’entrée et types de champs
 
-Chaque nœud d’entrée spécialisé accepte un ensemble de types de champs. Une liaison hors de cet ensemble produit un avertissement : le contrôle s’affiche, mais la valeur peut échouer à la validation à l’enregistrement. Le nœud `input` automatique rend le contrôle préféré pour le type du champ lié.
+Chaque nœud d’entrée spécialisé accepte un ensemble de types de champs. Une liaison hors de cet ensemble produit un avertissement : le contrôle s’affiche, mais la valeur peut échouer à la validation à l’enregistrement. Le nœud `input` automatique rend le contrôle préféré pour le type du champ lié, et il est aussi le seul nœud d’entrée qui peut lier un `array` dont les éléments sont des références — il rend la même liste de puces de références qu’une référence de collection.
 
 | Nœud d’entrée | Types de champs acceptés |
 | --- | --- |
@@ -1179,7 +1179,7 @@ Chaque nœud d’entrée spécialisé accepte un ensemble de types de champs. Un
 | Required property shapes | children, tabs, and options must be arrays. source must be an object. Every other required property must be a non-empty string. |
 | Dotted input bindings | An input or input-* node bound to a dotted path is an error. Wrap the top-level field in an object node and bind the bare sub-field name. |
 | Unknown binding target | An input bound to a field that does not exist at the current scope is an error. |
-| Container and computed bindings | A scalar input cannot bind an array, object, dictionary, or data field, or a field with no type definition. input-list is the one array editor. |
+| Container and computed bindings | A scalar input cannot bind an array, object, dictionary, or data field, or a field with no type definition. input-list is the one array editor among the specialized nodes; the auto input node is the one input that may bind an array whose items are references. |
 | read_only bindings | An input bound to a read_only field draws a warning: the value can never be saved. |
 | input-list item types | input-list warns when its items are not color, phone, string, url. A target that is not an array field warns too. |
 | File tokens in URLs | A link, email, or image node that interpolates a $token resolving to a file field draws a warning: show files with a field row and pictures with image-artifact. |

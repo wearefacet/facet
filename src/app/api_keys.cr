@@ -50,8 +50,9 @@ module Facet
       #
       # Rejected when the app is missing (404), is not a backend app
       # (422), carries no `service_role_id` (422), the service role's
-      # connectivity excludes the `api` channel (422), or the app's grants
-      # do not intersect the role's permission lines (422) — the role is part
+      # connectivity excludes the `api` channel (422), the app's grants
+      # do not intersect the role's permission lines (422), or the role
+      # misses a required grant action (422) — the role is part
       # of the app document, set from the wizard's permissions step or the
       # app's Settings tab.
       def self.issue(db : DB::Connection, app_id : String) : Issued | Facet::ServiceError
@@ -196,13 +197,20 @@ module Facet
           "The service role's connectivity excludes the 'api' channel — enable it on the role first")
       end
 
-      # The issuance-time grant ∩ role gate. A key whose grant intersection
-      # with the role is empty verifies but refuses every request with a
-      # bare 401 (the request path fails closed on `EffectiveScope.empty?`),
-      # so the operator learns about it only at runtime. Refuse the issuance
-      # instead, and name the remedy. Runs only when both sides exist — an
-      # app with no grants, or a role with no permission lines, has no
-      # intersection to check.
+      # The issuance-time grant ∩ role gate. Two refusals, both naming the
+      # remedy, so the operator learns the problem at issuance instead of at
+      # the first bare 401 (the request path fails closed):
+      #
+      # - an EMPTY grant ∩ role intersection — the key verifies but resolves
+      #   no effective scope, so every request answers 401;
+      # - a role that misses a required grant action — the intersection may
+      #   be non-empty (the role covers other declared actions), but
+      #   `GrantResolver.role_usable?` fails at every request (`write`
+      #   expands to `create` + `update`; a role line `create` alone does
+      #   not satisfy the pair).
+      #
+      # Runs only when both sides exist — an app with no grants, or a role
+      # with no permission lines, has no intersection to check.
       private def self.grant_intersection_gate(
         content : Hash(String, JSON::Any),
         role_id : String,
@@ -214,11 +222,34 @@ module Facet
         active_role = RBAC::ActiveRole.from_projection_content(role_content)
         return nil if active_role.permissions.empty?
 
-        return nil unless RBAC::GrantResolver.resolve(app_scope, active_role).empty?
+        if RBAC::GrantResolver.resolve(app_scope, active_role).empty?
+          return Facet::ServiceError.new(422, grant_intersection_message(app_scope, role_id))
+        end
 
-        Facet::ServiceError.new(422, grant_intersection_message(app_scope, role_id))
+        required_actions_gate(app_scope, role_id, active_role)
       rescue ArgumentError
         nil
+      end
+
+      # The required-action half of the issuance gate: nil when the role
+      # covers every required grant action (after the `write` expansion),
+      # else the 422 naming the missing actions — the same gap the runtime
+      # WARN reports (`GrantResolver.missing_required_actions`). The runtime
+      # path stays as the backstop for keys issued before this gate existed
+      # and for drift after issuance (grants widened, role narrowed).
+      private def self.required_actions_gate(
+        app_scope : RBAC::AppScope,
+        role_id : String,
+        active_role : RBAC::ActiveRole,
+      ) : Facet::ServiceError?
+        missing = RBAC::GrantResolver.missing_required_actions(app_scope, active_role)
+        return nil if missing.empty?
+
+        Facet::ServiceError.new(422,
+          "The service role #{role_id} does not cover the app's required grant actions " \
+          "(missing: #{missing.join(", ")}) — the key would be refused at every request. " \
+          "Add the missing actions to the role's permission lines, or drop them from the grant."
+        )
       end
 
       # Names the problem and the remedy: a role permission line whose reach

@@ -42,7 +42,7 @@
   name: Reply-language directive
   area: AI
 
-# area: APP (registered apps, OAuth, hosting, SDKs) — 12 features
+# area: APP (registered apps, OAuth, hosting, SDKs) — 13 features
 - id: APP-01
   name: App registry
   area: APP
@@ -78,6 +78,9 @@
   area: APP
 - id: APP-12
   name: Dashboard app launcher
+  area: APP
+- id: APP-13
+  name: App discovery endpoint
   area: APP
 
 # area: AUD (mutation log, audit, rollback) — 9 features

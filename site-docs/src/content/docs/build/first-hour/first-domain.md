@@ -206,11 +206,10 @@ standard view kinds. None of them needs action.
 
 One error a fresh domain often carries: a doctype with no label template
 and no search template. The report says *"No display_name and no search
-template: the cross-doctype search endpoint skips the doctype…"*. If it
-names one of yours, open that doctype's **General** tab, set the **Label
-template**, save, and click **Refresh** on the Check tab. When nothing is
-left, the publish dialog confirms: "No problems detected. Ready to
-publish."
+template: the doctype has no search corpus and no label…"*. If it names one
+of yours, open that doctype's **General** tab, set the **Label template**,
+save, and click **Refresh** on the Check tab. When nothing is left, the
+publish dialog confirms: "No problems detected. Ready to publish."
 
 ## 7. Publish
 
@@ -322,7 +321,7 @@ Field edits are local until the header **Save**. The flash message
   every category the report can name.
 - [Field types](/build/model/data/field-types/) — the type system in full.
 - [Collection views](/build/model/views/lists-boards-calendars/) — table,
-  kanban, and calendar views beyond the starter.
+  kanban, calendar, and grid views beyond the starter.
 - [How drafts work](/build/model/in-app/how-drafts-work/)
 - [Field types](/reference/field-types/)
 ## Next

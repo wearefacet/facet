@@ -89,6 +89,13 @@ module Facet
         # 4. Teardown. Wrapped with `ignore_if_set: true` so the
         #    transaction-local GUCs survive when the caller already holds a
         #    transaction (the HTTP route wraps every handler).
+        #    The teardown's inline `DROP INDEX` runs inside whatever
+        #    transaction opens here or above, so the transaction opener
+        #    must hold the DDL gate across it, acquired before the
+        #    transaction opens (`Index::Manager.with_ddl_gate_session`) —
+        #    the drop route and `Package::Uninstall.call` do; without the
+        #    gate, a background CREATE INDEX CONCURRENTLY fiber mid-build
+        #    on `projections` turns every unit into a 40P01 deadlock.
         mut_id = Database.with_transaction(db, ignore_if_set: true) do |txn|
           # `core.Domain` has no doctype definition here — stage empty
           # links/search/display-name GUCs (see `ProjectionGucs.clear_all`).

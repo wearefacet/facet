@@ -63,14 +63,14 @@ describe "AgentTools" do
       result.as_h["role"].as_s.should eq("viewer")
       perms = result.as_h["permissions"].as_h
       perms["*.*"].as_a.map(&.as_s).should contain("read")
-      result.as_h["visible_tags"].as_a.map(&.as_s).should eq(["default"])
+      result.as_h["visible_tags"].as_h["*.*"].as_a.map(&.as_s).should eq(["default"])
 
       # admin: wildcard permissions, the all-seeing tag.
       admin = build_context(db, "iam.Roles.admin")
       result = Facet::AgentTools.call(admin, "whoami", JSON.parse("{}"))
       result.as_h["role"].as_s.should eq("admin")
       result.as_h["permissions"].as_h["*.*"].as_a.map(&.as_s).should contain("*")
-      result.as_h["visible_tags"].as_a.map(&.as_s).should eq(["*"])
+      result.as_h["visible_tags"].as_h["*.*"].as_a.map(&.as_s).should eq(["*"])
     end
   end
 

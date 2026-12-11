@@ -6,8 +6,8 @@ require "../config"
 module Facet
   module Util
     # Staleness bound shared by the invalidate-only process caches: doctype
-    # definitions, OAuth origins, app hosts, the replication / hooks /
-    # webhook registries, and the currency registry.
+    # definitions, OAuth origins, app hosts, the app discovery cross-sections,
+    # the replication / hooks / webhook registries, and the currency registry.
     #
     # These caches follow one contract: a Redis Pub/Sub fanout marks them
     # stale, and the next read rebuilds from PostgreSQL. The fanout is the

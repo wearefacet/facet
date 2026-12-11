@@ -8,9 +8,10 @@ import { getTextDirection } from '$lib/paraglide/runtime';
 import { paraglideMiddleware } from '$lib/paraglide/server';
 import * as m from '$lib/paraglide/messages';
 import { apiFetch } from '$lib/session.svelte';
+import { previewAppliesToPath, withPreviewBearer } from '$lib/previewSession.svelte';
 import { applySetCookies } from '$lib/ssrCookies';
 import { CSP_NONCE_PLACEHOLDER, contentSecurityPolicy, mintNonce } from '$lib/csp';
-import { buildLoginRedirect } from '$lib/loginRedirect';
+import { buildLoginRedirect, safeRedirectTarget } from '$lib/loginRedirect';
 import { DataSourceError } from '$lib/datasource/types';
 import type { PermissionManifest, ScopeManifest } from '$lib/navModel';
 
@@ -28,7 +29,22 @@ const handleFetch: HandleFetch = async ({ event, request, fetch }) => {
 	const backend = privateEnv.BACKEND_URL;
 	const rewritten = backend ? await rewriteToBackend(event, request, backend) : request;
 
-	const response = await fetch(rewritten);
+	// Preview overlay (SSR): on a full page load during an active preview, the
+	// in-memory store is empty on the server, so document-API fetches issued by
+	// load functions would otherwise ride the plain cookie session and miss
+	// the draft-scoped data the preview authorises. Inject the Bearer from the
+	// request-scoped cookie mirror, scoped by the same predicate the client's
+	// `apiFetch` applies — identity/settings/notification endpoints and the
+	// issuance route always speak with the real cookie session. `handleAuth`'s
+	// me-call runs BEFORE `locals.previewSession` is set, so it is never
+	// overlaid here.
+	const preview = event.locals.previewSession;
+	const outbound =
+		preview && previewAppliesToPath(new URL(request.url).pathname)
+			? await withPreviewBearer(rewritten, preview.token)
+			: rewritten;
+
+	const response = await fetch(outbound);
 
 	// The rewrite makes the URL cross-origin, and SvelteKit propagates
 	// Set-Cookie back to the browser only for same-origin event.fetch — backend
@@ -173,10 +189,11 @@ interface MeResponse {
 	expires_at: number;
 	permissions?: PermissionManifest;
 	scopes?: ScopeManifest;
-	/** The active role's `visible_tags` — the field-tag visibility set the
-	 * backend read mask applies (B-176). Absent on older payloads or when
-	 * the role projection is missing; the store then applies no filter. */
-	visible_tags?: string[];
+	/** The active role's `visible_tags` — the per-doctype field-tag visibility
+	 * map the backend read mask applies (B-176, map form: doctype path →
+	 * tags). Absent on older payloads or when the role projection is
+	 * missing; the store then applies no filter. */
+	visible_tags?: Record<string, string[]>;
 	/** Workspace-assistant availability of the request's ACTIVE role
 	 * (`Assistant::Access` — exactly one role is active per request);
 	 * `token_budget` stays the MAX over the account's held roles. `configured`
@@ -263,7 +280,13 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 		throw new Error(m.errors_session_load({ status: res.status }));
 	} else {
 		const data: MeResponse = await res.json();
-		if (isLoginRoute) throw redirect(303, '/');
+		// A live session re-entering `/Login` honours the embedded `redirectTo`
+		// target — the pending `/OAuth/authorize` URL the backend embedded on the
+		// bounce (LDR-01). Dropping it to `/` here silently discarded the app the
+		// visitor was signing in to on every re-entry: back button, Safari
+		// session-restore, a refresh, or the client bounce of a failed post-login
+		// call. `safeRedirectTarget` applies the same guard as `finish()`.
+		if (isLoginRoute) throw redirect(303, safeRedirectTarget(event.url.searchParams));
 		event.locals = {
 			account: { id: data.account.id, display_name: data.account.display_name ?? 'Administrator' },
 			activeRole: data.active_role,

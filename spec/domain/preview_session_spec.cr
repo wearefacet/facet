@@ -81,6 +81,12 @@ describe "POST /Api/core/Domain/:id/preview-session" do
     body["data"]["preview_domain"].as_s.should eq(draft)
     body["data"]["expires_at"].as_i.should be > 0
 
+    # Preview tokens follow `iam.jwt.preview_token_ttl` (3600 by default),
+    # not the short access-token TTL — a review session must survive past
+    # the 15-minute access token.
+    expected_exp = Time.utc.to_unix + Facet::Config.instance.iam.jwt.preview_token_ttl
+    body["data"]["expires_at"].as_i.should be_close(expected_exp, 5)
+
     token = body["data"]["token"].as_s
     token.should_not be_empty
 

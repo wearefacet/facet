@@ -17,6 +17,7 @@ import { runHost } from './commands/host.js';
 import { runLogin } from './commands/login.js';
 import { runLogout } from './commands/logout.js';
 import { runWhoami } from './commands/whoami.js';
+import { runDiscover, type DiscoverOptions } from './commands/discover.js';
 import { runDeploy } from './commands/deploy.js';
 import { runReleases } from './commands/releases.js';
 import { runRollback } from './commands/rollback.js';
@@ -192,6 +193,18 @@ export function createProgram(): Command {
 		.description('Show the stored account, role, instance, and active revision.')
 		.option('--target <name>', 'Named target from facet.config.json to ask.')
 		.action(action((opts: TargetOptions) => runWhoami(process.cwd(), opts.target)));
+
+	program
+		.command('discover')
+		.description('Fetch the app discovery payload: permissions, grants, doctype schemas.')
+		.option('--target <name>', 'Named target from facet.config.json to ask.')
+		.option('--app <slug>', 'App slug to ask for (default: "app" from facet.config.json).')
+		.option('--role <id>', 'Role to build the answer for (default: your active role).')
+		.option(
+			'--out <file>',
+			'Write the payload to a file; later runs revalidate it with the stored ETag.'
+		)
+		.action(action((opts: DiscoverOptions) => runDiscover(process.cwd(), opts)));
 
 	program
 		.command('deploy')

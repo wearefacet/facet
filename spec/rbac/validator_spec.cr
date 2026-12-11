@@ -621,19 +621,19 @@ module Facet::RBAC
 
       it "passes for known tags" do
         warnings = [] of String
-        Validator.validate_tags(["default", "confidential"], Set{"default", "confidential"}, warnings)
+        Validator.validate_tags(VisibleTags.from_set(Set{"default", "confidential"}), Set{"default", "confidential"}, warnings)
         warnings.should be_empty
       end
 
       it "skips '*' and 'default' tags" do
         warnings = [] of String
-        Validator.validate_tags(["*", "default"], Set{"confidential"}, warnings)
+        Validator.validate_tags(VisibleTags.from_set(Set{"*", "default"}), Set{"confidential"}, warnings)
         warnings.should be_empty
       end
 
       it "warns for unknown tags" do
         warnings = [] of String
-        Validator.validate_tags(["unknown_tag"], Set{"default"}, warnings)
+        Validator.validate_tags(VisibleTags.from_set(Set{"unknown_tag"}), Set{"default"}, warnings)
         warnings.any?(&.includes?("unknown_tag")).should be_true
       end
     end

@@ -3,10 +3,12 @@
 
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
+	import type { Snippet } from 'svelte';
 
 	/**
 	 * AssistantWelcome — the empty state of the assistant chat: an
-	 * illustration, a one-line pitch, and a short list of example prompts.
+	 * illustration, a one-line pitch, a short list of example prompts, and
+	 * an optional recent-conversations section.
 	 *
 	 * `ChatPanel` renders it when no conversation is selected and the
 	 * installation has an AI provider. The copy is surface-specific: the
@@ -17,6 +19,10 @@
 	 * When `onpick` is set, each example is a button that hands its text to
 	 * the composer; without it the examples render as plain text.
 	 *
+	 * The optional `recent` snippet renders under the examples — the
+	 * surface's last conversations, one click away (see
+	 * `WelcomeRecentChats.svelte`).
+	 *
 	 * The illustration uses the design tokens only, so it re-themes with the
 	 * window surface.
 	 */
@@ -24,7 +30,8 @@
 	let {
 		subtitle,
 		examples,
-		onpick = undefined
+		onpick = undefined,
+		recent = undefined
 	}: {
 		/** One-line description of what this surface's assistant can do. */
 		subtitle: string;
@@ -32,6 +39,8 @@
 		examples: string[];
 		/** Called with an example's text when the user picks it. */
 		onpick?: (text: string) => void;
+		/** Optional recent-conversations section, rendered under the examples. */
+		recent?: Snippet;
 	} = $props();
 </script>
 
@@ -92,6 +101,10 @@
 			{/each}
 		</ul>
 	</div>
+
+	{#if recent}
+		{@render recent()}
+	{/if}
 </div>
 
 <style>

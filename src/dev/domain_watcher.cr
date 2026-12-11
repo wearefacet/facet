@@ -371,36 +371,57 @@ module Facet
         return unless bundle
 
         Database.with_db(:read_write) do |db|
-          pre = capture_pre_state(db, domain)
+          # The teardown drops the domain's indexes with plain `DROP INDEX`
+          # (AccessExclusive on the shared `projections` table) inside the
+          # sync transaction, and the import this cycle runs afterwards
+          # spawns background CREATE INDEX CONCURRENTLY fibers. A CIC fiber
+          # left mid-build by a previous cycle holds ShareUpdateExclusive on
+          # the same table while waiting for transactions whose snapshot
+          # predates its build — once this transaction is open, a DROP/CIC
+          # overlap is a 40P01 cycle PostgreSQL resolves by killing the
+          # DROP, every teardown unit fails in turn, and the cycle rolls
+          # back. The DDL gate therefore spans the whole cycle and is taken
+          # BEFORE the transaction opens: in-flight DDL fibers finish before
+          # the gate is granted, and fibers this cycle's import spawns
+          # poll-wait app-side until the commit releases the gate (see
+          # `Index::Manager.with_ddl_gate_session`).
+          Index::Manager.with_ddl_gate_session(db) do
+            pre = capture_pre_state(db, domain)
 
-          # Teardown and import share ONE transaction: a failed import (a
-          # returned error or a raise) rolls the drop back with it, so the
-          # domain keeps its previous state. `Portable::Import` joins the
-          # caller's transaction (its `ignore_if_set` wrapper), and the
-          # events it enqueued are discarded with the rollback.
-          result = Database.with_transaction(db) do |txn|
-            drop_managed_domain(txn, domain, pre, bundle)
-            @managed_domains.add(domain)
-            Domain::Portable::Import.call(txn, bundle)
-          end
+            # Teardown and import share ONE transaction: a failed import (a
+            # returned error or a raise) rolls the drop back with it, so the
+            # domain keeps its previous state. `Portable::Import` joins the
+            # caller's transaction (its `ignore_if_set` wrapper), and the
+            # events it enqueued are discarded with the rollback.
+            result = Database.with_transaction(db) do |txn|
+              drop_managed_domain(txn, domain, pre, bundle)
+              @managed_domains.add(domain)
+              # `override_drift` — in the dev loop the folder is the
+              # authority, the same consent line that lets every cycle
+              # replace definitions. A template hand-edited in the app is
+              # overwritten by the folder content and re-merged; the
+              # refusal stays strict on the CLI/HTTP path.
+              Domain::Portable::Import.call(txn, bundle, override_drift: true)
+            end
 
-          case result
-          in ServiceError
-            # The details block names the failing field — the same printout
-            # the portable CLI gives the operator (B-365). The marker makes
-            # the failed bundle visible on GET /Api/dev/check-report. The
-            # import rolled back, so both are diagnostics: the domain keeps
-            # its previous state and no check runs for it.
-            Log.error { "[dev-sync] import for '#{domain}' (#{child_path}) failed: #{result.status} #{result.message} — keeping previous state#{Domain::Portable::ServiceErrorFormat.details_block(result)}" }
-            Dev::CheckReport.record_import_failure(domain, result, import_failure_doctypes(domain, result))
-            discard_pending_events
-          in Domain::Portable::Import::Result
-            discard_removed_doctype_data(db, domain, pre, bundle)
-            changed = warn_structure_changes(db, pre) if config.documents.preserve?
-            Event::Publisher.flush
-            log_check_summary(db, domain)
-            reproject_changed(db, changed) if changed
-            Log.info { "[dev-sync] synced '#{domain}' from '#{child_path}': #{result.doctypes_created} doctype(s) created, #{result.doctypes_updated} updated, #{result.doctypes_unchanged} unchanged, #{result.documents_created} document(s) replayed" }
+            case result
+            in ServiceError
+              # The details block names the failing field — the same printout
+              # the portable CLI gives the operator (B-365). The marker makes
+              # the failed bundle visible on GET /Api/dev/check-report. The
+              # import rolled back, so both are diagnostics: the domain keeps
+              # its previous state and no check runs for it.
+              Log.error { "[dev-sync] import for '#{domain}' (#{child_path}) failed: #{result.status} #{result.message} — keeping previous state#{Domain::Portable::ServiceErrorFormat.details_block(result)}" }
+              Dev::CheckReport.record_import_failure(domain, result, import_failure_doctypes(domain, result))
+              discard_pending_events
+            in Domain::Portable::Import::Result
+              discard_removed_doctype_data(db, domain, pre, bundle)
+              changed = warn_structure_changes(db, pre) if config.documents.preserve?
+              Event::Publisher.flush
+              log_check_summary(db, domain)
+              reproject_changed(db, changed) if changed
+              Log.info { "[dev-sync] synced '#{domain}' from '#{child_path}': #{result.doctypes_created} doctype(s) created, #{result.doctypes_updated} updated, #{result.doctypes_unchanged} unchanged, #{result.documents_created} document(s) replayed, #{result.role_templates_created} role template(s) created, #{result.role_templates_updated} updated, #{result.roles_remerged} role(s) re-merged" }
+            end
           end
         end
       end

@@ -21,6 +21,7 @@ require "./rest_routes"
 require "./secrets_routes"
 require "./openapi"
 require "./json_error_handler"
+require "./precondition_handler"
 require "./domain_gate"
 require "./healthcheck"
 require "../telemetry"
@@ -35,6 +36,8 @@ require "../app/routes"
 require "../app/deploy"
 require "../app/hosting"
 require "../app/host_ask"
+require "../app/discovery"
+require "../app/discovery_cache"
 require "../document"
 require "../doctype"
 require "../audit"
@@ -58,6 +61,7 @@ require "../oauth"
 require "../mcp"
 require "../agent_tools"
 require "../domain/portable"
+require "../package"
 require "../import_export/routes"
 
 module Facet
@@ -86,6 +90,10 @@ module Facet
         # app lookup (see `App::Hosting` for the fixed dispatch order).
         Kemal.config.add_handler Facet::App::Hosting::Handler.new
         Kemal.config.add_handler JsonErrorHandler.new
+        # Refuse `If-Match` before any route runs — no route evaluates the
+        # precondition, and a silent ignore would fake optimistic concurrency
+        # on the write routes (see `PreconditionHandler`).
+        Kemal.config.add_handler PreconditionHandler.new
         Kemal.config.add_handler DomainGate.new
         Kemal.config.add_handler Facet::OAuth::Cors.new
         # Global CSRF gate. Pure request inspection (method, cookie presence,
@@ -205,6 +213,13 @@ module Facet
         # URLs belong to the domain concern, never to the document
         # concern's flat routes for the `core.Domain` doctype.
         Facet::Domain::Portable::Routes.register
+
+        # ── Marketplace packages (plan / install enqueue / status) ──────
+        # Registered BEFORE the REST catch-all: the `/Api/core/Package/*`
+        # URLs belong to the package concern, never to the document
+        # concern's flat routes for a (non-existent) `core.Package`
+        # doctype.
+        Facet::Package::Routes.register
 
         # ── Webhook (delivery log / replay) ────────────────────────────
         Facet::Webhook::Routes.register

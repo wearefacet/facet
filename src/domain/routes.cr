@@ -200,15 +200,23 @@ module Facet
         documents, documents_error = Facet::Domain::Publish.parse_documents_field(parsed["documents"]?)
         return HTTP::Helpers.error_response(env, 422, documents_error.message) if documents_error
 
-        publish_result = Database.with_transaction do |db|
-          unless Facet::RBAC::WriteEnforcer.authorize_update(db, "core", "Domain", draft_id, auth_ctx)
-            next Facet::ServiceError.new(403, "Forbidden")
+        # The publish ends with the draft teardown (`Scratch.drop` → inline
+        # `DROP INDEX` inside this transaction), so the whole transaction
+        # holds the DDL gate, acquired before the transaction opens — see
+        # `Index::Manager.with_ddl_gate_session`.
+        publish_result = Database.with_db do |db|
+          Index::Manager.with_ddl_gate_session(db) do
+            Database.with_transaction(db) do |txn|
+              unless Facet::RBAC::WriteEnforcer.authorize_update(txn, "core", "Domain", draft_id, auth_ctx)
+                next Facet::ServiceError.new(403, "Forbidden")
+              end
+              Facet::Domain::Publish.call(
+                txn, draft_id, target_name,
+                actioner_id: auth_ctx.account_id, overwrite: overwrite, auth_context: auth_ctx,
+                documents: documents,
+              )
+            end
           end
-          Facet::Domain::Publish.call(
-            db, draft_id, target_name,
-            actioner_id: auth_ctx.account_id, overwrite: overwrite, auth_context: auth_ctx,
-            documents: documents,
-          )
         end
 
         Event::Publisher.flush
@@ -249,11 +257,19 @@ module Facet
         auth_ctx = HTTP::Helpers.auth_context(env)
         domain_id = env.params.url["id"]
 
-        result = Database.with_transaction do |db|
-          unless Facet::RBAC::WriteEnforcer.authorize_delete(db, "core", "Domain", domain_id, auth_ctx)
-            next Facet::ServiceError.new(403, "Forbidden")
+        # The drop runs the full-scope teardown (`Scratch.dispose!` → inline
+        # `DROP INDEX` inside this transaction), so the whole transaction
+        # holds the DDL gate, acquired before the transaction opens — see
+        # `Index::Manager.with_ddl_gate_session`.
+        result = Database.with_db do |db|
+          Index::Manager.with_ddl_gate_session(db) do
+            Database.with_transaction(db) do |txn|
+              unless Facet::RBAC::WriteEnforcer.authorize_delete(txn, "core", "Domain", domain_id, auth_ctx)
+                next Facet::ServiceError.new(403, "Forbidden")
+              end
+              Facet::Domain::Drop.call(txn, domain_id, auth_ctx.account_id)
+            end
           end
-          Facet::Domain::Drop.call(db, domain_id, auth_ctx.account_id)
         end
 
         Event::Publisher.flush

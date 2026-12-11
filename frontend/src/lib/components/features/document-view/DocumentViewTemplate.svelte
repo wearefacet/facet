@@ -150,6 +150,7 @@
 		def,
 		fieldErrors,
 		registerFieldStage,
+		onfieldvalidity,
 		onreferenceclick,
 		historyHref,
 		onactiondone
@@ -187,6 +188,12 @@
 		 * elements, so a blind pass would leak the function into an attribute.
 		 */
 		registerFieldStage?: FieldStageRegistrar;
+		/**
+		 * Parse-validity flips from `input-color` nodes (the B-118 gate
+		 * pattern): `field` names the color field, `ok` restores the save when
+		 * true. Forwarded only to `DvtInputColor`; other nodes ignore it.
+		 */
+		onfieldvalidity?: (field: string, ok: boolean) => void;
 		/**
 		 * Optional click handler for hydrated reference capsules — forwarded
 		 * down to `DvtField` (and through it to `Capsule`) so clicking a
@@ -232,6 +239,15 @@
 	// would leak the function into DOM attributes on nodes that spread props.
 	const actionDoneProps = $derived(template.type === 'action' ? { onactiondone } : {});
 
+	// The color validity channel (F02-N1) reaches only the `input-color` node;
+	// a blind pass would leak the function into DOM attributes on nodes that
+	// spread unknown props.
+	const colorValidityProps = $derived(
+		template.type === 'input-color' && onfieldvalidity
+			? { onvaliditychange: (ok: boolean) => onfieldvalidity?.(template.field, ok) }
+			: {}
+	);
+
 	// Malformed-template guard: an `input-*` node whose `field` binding
 	// cannot render — either missing entirely, or a dotted path. Every input
 	// component reads `template.field` during derived initialisation (missing
@@ -272,6 +288,7 @@
 		{fieldErrors}
 		{...stageRegistrarProps}
 		{...actionDoneProps}
+		{...colorValidityProps}
 		{onreferenceclick}
 		historyHref={historyHref as never}
 	/>

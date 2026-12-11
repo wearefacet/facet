@@ -9,6 +9,10 @@
 # :3000, everything else to Vite on :5173 — one origin, no Vite proxy).
 # Hosted apps answer at their own hosts under https://*.apps.localhost:3443;
 # the backend's App::Hosting pre-router serves them from app.App documents.
+# Caddy also serves the mock package registry as a static site on
+# http://marketplace.localhost:8787 (files from tmp/registry — build them
+# with tmp/pkgsrc/scripts/build_registry.sh; config.dev.yml's
+# packages.registry_url points there).
 #
 # Usage:
 #   ./scripts/dev               # start all (migrate + caddy + server + frontend)
@@ -212,6 +216,7 @@ echo "[dev] ──────────────────────�
 if [ "$SKIP_CADDY" -eq 0 ]; then
 	echo "[dev] Facet (via Caddy)  → https://facet.localhost:3443"
 	echo "[dev] Hosted apps        → https://*.apps.localhost:3443"
+	echo "[dev] Mock marketplace   → http://marketplace.localhost:8787 (tmp/registry)"
 else
 	echo "[dev] Backend  → http://127.0.0.1:3000"
 	echo "[dev] Frontend is dev-server-only: /Api works through Caddy only."

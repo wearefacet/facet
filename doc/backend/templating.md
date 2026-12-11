@@ -21,7 +21,7 @@ Jinja2 template rendering for derived document surfaces. One concern serves both
 Consumers:
 
 - `Document::DisplayName.compute` — renders `definition.display_name` into the projection label (truncated to 255 chars).
-- `Document::Search.compute` — renders `definition.search` into the trigram-search corpus (whitespace-normalised, truncated to 256 chars). A doctype with no template renders nothing; its corpus is the folded display_name (see [`search.md`](search.md) → The searchability flag).
+- `Document::Search.compute` — renders `definition.search` into the trigram-search corpus (whitespace-normalised, truncated to 256 chars). A doctype with no template renders nothing; its corpus is the folded display_name (see [`search.md`](search.md) → Which doctypes join search).
 - `Doctype::Validation.validate_display_name` / `validate_search` — compile the template and check every root variable against the doctype fields and the reserved variables (`content`; `display_name` in `search` templates only).
 
 ## Binding rules

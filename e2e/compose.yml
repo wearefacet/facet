@@ -61,6 +61,12 @@ services:
     environment:
       APP_ENV: e2e
       DATABASE_URL: postgres://facet:facet@postgres:5432/facet
+      # E2E_KEEP=1 keeps the database across a backend restart: the
+      # entrypoint skips db_reset and the bundle imports and starts the
+      # server against the database as it stands. Default 0 re-baselines on
+      # every start (one scenario = one database lifetime). The variable
+      # passes through from the host environment.
+      E2E_KEEP: ${E2E_KEEP:-0}
     tmpfs:
       - /data:size=1g
     depends_on:

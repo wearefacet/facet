@@ -2,7 +2,9 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "json"
+require "pg"
 require "./config"
+require "./document/read"
 require "./rbac/auth_context"
 require "./mutation/provenance"
 require "./agent_tools/errors"
@@ -71,6 +73,38 @@ module Facet
     # `cause` rides through to the write services (see `Registry::Context`).
     def self.call(auth_context : RBAC::AuthContext, name : String, arguments : JSON::Any, cause : Mutation::Cause? = nil) : JSON::Any
       Registry.execute(auth_context, name, arguments, cause)
+    end
+
+    # Raises `InvalidParams` when `doc_id` is a short id whose qualified
+    # `{domain}.{Doctype}.{doc_id}` form resolves for the caller. The
+    # single-document read tools (`get_document`, `get_links`,
+    # `get_backrefs`) match the stored `projections.id` exactly — unlike
+    # the REST routes and the list filters, they bridge no id forms — so a
+    # caller who truncates a dotted stored id (`crm.Company.1` passed as
+    # `1`) would otherwise meet a bare NotFound. Call this on the
+    # not-found path only, before raising the tool error.
+    #
+    # The probe runs under the caller's own `auth_context`: a row the
+    # caller cannot see never resolves, so the guard stays silent and the
+    # non-disclosing NotFound stands. A caller who can see the row learns
+    # the exact id to pass — nothing they could not already read.
+    def self.reject_short_doc_id(
+      db : DB::Connection,
+      auth_context : RBAC::AuthContext,
+      domain : String,
+      doctype : String,
+      doc_id : String,
+    ) : Nil
+      return if doc_id.starts_with?("#{domain}.#{doctype}.")
+
+      qualified = "#{domain}.#{doctype}.#{doc_id}"
+      result = Document::Read.call(db, domain, doctype, qualified, auth_context)
+      return unless result.is_a?(Document::Read::Result)
+
+      raise InvalidParams.new(
+        "'#{doc_id}' is a short id — the document is stored as '#{qualified}'. Pass the full stored id",
+        data: invalid_params_data("doc_id"),
+      )
     end
 
     # Maps a `Facet::ServiceError` returned by a Document or Audit service

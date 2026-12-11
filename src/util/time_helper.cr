@@ -54,8 +54,11 @@ module Facet
       # Normalizes an ISO‑8601 datetime string to its UTC RFC‑3339 form.
       #
       # Returns `nil` if `value` is not a parseable ISO‑8601 datetime.
-      # Callers should fall through to their existing error handling in
-      # that case (typically a no‑match clause rather than a 500).
+      # Callers decide what a `nil` means — the document-list datetime
+      # normalization refuses the bound with a 422 (`unparseable_filter_value`)
+      # unless it is a bare calendar date, which degrades to a no-match clause;
+      # other surfaces keep their own contract (typically no-match rather than
+      # a 500).
       #
       # Crystal's `Time.parse_iso8601` rejects tz‑naive datetime strings
       # ("2025-01-15T10:30:00" raises `Time::Format::Error`), so every
@@ -79,8 +82,9 @@ module Facet
       # (`-7d`, `+1mo6d`, `20m`). A string with a relative *prefix* but an
       # unknown unit or a broken component (`-1x`, `-1mo1`) is not a
       # relative date by this test — callers fall through to the ISO‑8601
-      # path, which answers no-match, the long-standing contract for a
-      # malformed value. Only a well-formed relative value is resolved.
+      # path, which answers `nil`; the caller then refuses the value as
+      # unparseable or degrades it to no-match, per its own contract. Only a
+      # well-formed relative value is resolved.
       def self.relative?(value : String) : Bool
         RELATIVE_RE.matches?(value)
       end

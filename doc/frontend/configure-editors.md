@@ -52,6 +52,12 @@ import flow.
   place; add/delete and cross-entry concerns stay in the parent through
   callbacks. Selection is tracked by object reference so a key rename does not
   lose it (read the pushed row back through the proxy after `sort`).
+- **Add field lands on the new field's config.** `addField` selects the fresh
+  field, writes the `?field=` deep link (the same write a row click does), and
+  calls the field editor's `focusKey()` export — the Key input takes focus with
+  its text selected, so typing renames the field without an extra click. The
+  field list keeps the selected row in view (`scrollIntoView`, `nearest`):
+  the A-Z sort can place the new row away from the pointer.
 - `color`/`icon`/`label`/`plural_label`/`script` are coerced to `''` on the
   working-copy build — `ColorInput`/`CodeEditor` declare `$bindable` fallbacks
   and Svelte 5 rejects `bind:value={undefined}` (props_invalid_value).

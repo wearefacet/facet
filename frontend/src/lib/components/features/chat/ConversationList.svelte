@@ -11,6 +11,7 @@
 		Conversation,
 		ListConversationsParams
 	} from '$lib/assistant/index.js';
+	import { conversationExcerpt } from './conversationExcerpt.js';
 
 	/**
 	 * A scrollable list of assistant conversations, scoped to a context.
@@ -150,17 +151,6 @@
 		}
 	}
 
-	function excerpt(conv: Conversation): string {
-		// The title wins: the auto-title (first user message) or a user
-		// rename. The kind label is the fallback — a title-less conversation
-		// keeps its surface label ("workspace conversation", …).
-		const title = typeof conv.title === 'string' ? conv.title.trim() : '';
-		if (title) return title;
-		const kind = typeof conv.context?.kind === 'string' ? conv.context.kind : '';
-		if (kind) return m.assistant_conversation_excerpt({ kind });
-		return m.assistant_conversation_fallback();
-	}
-
 	function kindLabel(conv: Conversation): string | null {
 		const kind = typeof conv.context?.kind === 'string' ? conv.context.kind : '';
 		return kind || null;
@@ -198,7 +188,7 @@
 			confirmLabel: m.assistant_conversations_rename_confirm(),
 			prompt: {
 				label: m.assistant_conversations_rename_label(),
-				placeholder: excerpt(conv)
+				placeholder: conversationExcerpt(conv)
 			}
 		});
 		if (!result.ok) return;
@@ -284,7 +274,7 @@
 						>
 							<div class="cl-row-main">
 								<div class="cl-row-top">
-									<span class="cl-excerpt">{excerpt(conv)}</span>
+									<span class="cl-excerpt">{conversationExcerpt(conv)}</span>
 									<div class="cl-row-side">
 										{#if isGenerating(conv)}
 											<span

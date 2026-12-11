@@ -56,7 +56,7 @@ module Facet
       # pair). A Real write that adds or changes any other field is denied.
       KNOWN_ROLE_FIELDS = %w[
         name description level permissions visible_tags
-        connectivity assistant_token_budget
+        connectivity assistant_token_budget template_refs derived_from
       ]
 
       # Role fields any caller may set freely — no authority semantics.
@@ -92,6 +92,8 @@ module Facet
         when {"iam", "Roles"}
           escapes = assistant_escapes(db, auth_context, caller, previous, resulting)
           authorize_roles(db, operation, previous, resulting, caller, caller_level, escapes)
+        when {"iam", "RoleTemplate"}
+          authorize_role_template(db, operation, previous, resulting, caller, caller_level)
         else
           nil
         end
@@ -152,6 +154,97 @@ module Facet
         string_array(content, "roles").each do |ref|
           level = role_level(db, ref)
           return denial(["assigned role '#{ref}' does not exist, is deleted, or carries no usable level"]) if level.nil?
+          ceiling = level if level > ceiling
+        end
+        ceiling
+      end
+
+      # ── iam.RoleTemplate ────────────────────────────────────────────────
+
+      # The ceiling gate for the template impact dry-run (`POST
+      # /Api/iam/RoleTemplate/:name/impact`): the same ceiling the save
+      # applies, so the preview never shows content the caller could not
+      # write and cannot end in a save the ceiling refuses. `system` and
+      # `preview` contexts skip the gate exactly as `authorize_transition`
+      # does; a principal without a usable level fails closed.
+      def self.impact_denial(db : DB::Connection, template_name : String, auth_context : AuthContext) : Facet::ServiceError?
+        return nil if auth_context.system?
+        return nil if auth_context.preview?
+        principal = auth_context.principal
+        return denial(["elected role carries no usable authority level"]) unless principal.is_a?(Principal::Real)
+        caller_level = principal.active_role.level
+        return denial(["elected role carries no usable authority level"]) if caller_level.nil?
+        template_ceiling_denial(db, template_name, caller_level)
+      end
+
+      # A template write is allowed iff the caller could have made each
+      # resulting role write by hand: every template line must be implied
+      # by a caller line, and the template's tags must be contained by the
+      # caller's. The template's ceiling — the highest level among the
+      # composed roles that reference it — gates the write too: a caller
+      # below the ceiling cannot edit the template, because the edit would
+      # widen a role above the caller.
+      private def self.authorize_role_template(
+        db : DB::Connection,
+        operation : String,
+        previous : JSON::Any?,
+        resulting : JSON::Any?,
+        caller : ActiveRole,
+        caller_level : Int32,
+      ) : Facet::ServiceError?
+        # Target protection: the template's ceiling is the highest level
+        # among the composed roles that reference it.
+        if previous && operation != "create"
+          name = previous["name"]?.try(&.as_s?)
+          return template_ceiling_denial(db, name, caller_level) if name
+        end
+
+        return nil if resulting.nil?
+        return nil if operation == "delete"
+
+        details = [] of String
+
+        baselines = [caller]
+        baselines << ActiveRole.from_projection_content(previous) if previous && operation != "create"
+
+        details.concat(permission_line_errors(resulting, baselines))
+        details.concat(tag_errors(previous, resulting, caller))
+
+        details.empty? ? nil : denial(details)
+      end
+
+      # The ceiling gate shared by the template save and its impact
+      # dry-run: denies when the template's ceiling — the highest level
+      # among the composed roles that reference it — exceeds the caller
+      # level. Returns `nil` when the caller may proceed.
+      private def self.template_ceiling_denial(db : DB::Connection, template_name : String, caller_level : Int32) : Facet::ServiceError?
+        ceiling = template_ceiling(db, template_name)
+        return ceiling if ceiling.is_a?(Facet::ServiceError)
+        if (c = ceiling.as(Int32)) > caller_level
+          return denial(["template is referenced by a role at level #{c}, above the caller level (#{caller_level})"])
+        end
+        nil
+      end
+
+      # The highest level among the live roles whose `template_refs`
+      # contains the template. Zero when no role references it. A
+      # referencing role with no usable level denies — fail closed. A ref
+      # is stored verbatim as the client sent it — the bare name (the UI
+      # and the composed-role save) or the qualified document id — and
+      # both forms match here; template names carry no dots, so the two
+      # cannot collide.
+      private def self.template_ceiling(db : DB::Connection, template_name : String) : Int32 | Facet::ServiceError
+        ref = "iam.RoleTemplate.#{template_name}"
+        rows = db.query_all(
+          "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'Roles' AND deleted_at IS NULL",
+          as: JSON::Any,
+        )
+        ceiling = 0
+        rows.each do |content|
+          refs = content["template_refs"]?.try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
+          next unless refs.includes?(template_name) || refs.includes?(ref)
+          level = content_level(content)
+          return denial(["referencing role carries no usable level"]) if level.nil?
           ceiling = level if level > ceiling
         end
         ceiling
@@ -233,14 +326,42 @@ module Facet
       end
 
       # New visible tags must be contained by the union of the previous and
-      # caller tags. The wildcard tag contains everything.
+      # caller tags, per entry. A resulting `(key, tag)` is covered when a
+      # baseline entry whose key matches the resulting key (prefix-match,
+      # like `on`) carries the tag — a caller entry on `*.*` or `crm.*`
+      # covers `crm.Deal`. The wildcard tag contains everything.
       private def self.tag_errors(previous : JSON::Any?, resulting : JSON::Any?, caller : ActiveRole) : Array(String)
-        union = caller.visible_tags.to_a
-        union += tags_of(previous) if previous
-        return [] of String if union.includes?(ActiveRole::WILDCARD_TAG)
+        resulting_tags = visible_tags_of(resulting)
+        return [] of String if resulting_tags.entries.empty?
 
-        unmet = tags_of(resulting).reject { |t| union.includes?(t) }
-        unmet.empty? ? [] of String : ["visible_tags #{unmet.map { |t| "'#{t}'" }.join(", ")} exceed the previous and caller tag union"]
+        baselines = [caller.visible_tags]
+        baselines << visible_tags_of(previous) if previous
+
+        errors = [] of String
+        resulting_tags.entries.each do |key, tags|
+          tags.each do |tag|
+            next if baseline_covers_tag?(baselines, key, tag)
+            errors << "visible_tags['#{key}'] tag '#{tag}' exceeds the previous and caller tag union"
+          end
+        end
+        errors
+      end
+
+      # True when some baseline entry carries `tag` (or the wildcard tag,
+      # which contains everything) and its key matches the resulting key
+      # (prefix-match, like `on`).
+      private def self.baseline_covers_tag?(baselines : Array(VisibleTags), key : String, tag : String) : Bool
+        parts = key.split('.')
+        return false if parts.size < 2
+        domain = parts[0]
+        path = parts[1..]
+
+        baselines.any? do |baseline|
+          baseline.entries.any? do |bkey, btags|
+            next false unless VisibleTags.key_matches?(bkey, domain, path)
+            btags.includes?(tag) || btags.includes?(VisibleTags::WILDCARD_TAG)
+          end
+        end
       end
 
       # The assistant power pair is one value: the resulting pair must be
@@ -385,7 +506,9 @@ module Facet
       # ── Shared lookups ──────────────────────────────────────────────────
 
       private def self.iam_target?(domain : String, doc_type : String) : Bool
-        {domain, doc_type} == {"iam", "Account"} || {domain, doc_type} == {"iam", "Roles"}
+        {domain, doc_type} == {"iam", "Account"} ||
+          {domain, doc_type} == {"iam", "Roles"} ||
+          {domain, doc_type} == {"iam", "RoleTemplate"}
       end
 
       # Resolves one role reference to its level through the shared role
@@ -411,9 +534,9 @@ module Facet
         raw.as_s?
       end
 
-      private def self.tags_of(content : JSON::Any?) : Array(String)
-        return [] of String if content.nil?
-        content.as_h?.try(&.["visible_tags"]?).try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
+      private def self.visible_tags_of(content : JSON::Any?) : VisibleTags
+        return VisibleTags.default if content.nil?
+        VisibleTags.from_json(content.as_h?.try(&.["visible_tags"]?))
       end
 
       private def self.denial(details : Array(String)) : Facet::ServiceError

@@ -54,6 +54,13 @@ FAIL_FAST ?= --fail-fast
 # Do not add `--debug` flag unless you want to use gdb. It creates large memory usage.
 SPEC_FLAGS ?=
 
+# Wall-clock cap for one spec run, in seconds. The suite finishes in about
+# five minutes on a dev machine; a run that outlives the cap is a hang (an
+# unresolved lock cycle), not a slow test — the cap turns it into a failed
+# target instead of a stuck terminal. Override on a slower box:
+# `make test TEST_TIMEOUT=600`.
+TEST_TIMEOUT ?= 400
+
 # Link flag that stops the ELF version-index overflow in the huge spec binary.
 # Crystal links every executable with `-rdynamic`, exporting all symbols; GNU ld
 # reads the `@` in a mangled name (`Slice(T)#[]?<Int32>:...`) as a symbol version
@@ -93,7 +100,13 @@ help: ## Show this help
 # does) leaves that footprint in place for the whole suite. Building first
 # lets the compiler exit and free everything before the examples start.
 test: license_check test_db_up $(SPEC_BIN) ## Run the Crystal spec suite (fail-fast; header check + test database first)
-	$(SPEC_BIN) $(FAIL_FAST) $(SPEC_FLAGS)
+	@status=0; timeout --kill-after=15s $(TEST_TIMEOUT)s $(SPEC_BIN) $(FAIL_FAST) $(SPEC_FLAGS) || status=$$?; \
+	if [ $$status -eq 124 ] || [ $$status -eq 137 ]; then \
+		echo "make test: spec run exceeded $(TEST_TIMEOUT)s and was killed (exit $$status)."; \
+		echo "This is a hang, not a test failure. Re-run one spec file to isolate it."; \
+		exit $$status; \
+	fi; \
+	exit $$status
 
 # Compile the spec suite into a binary (skipped when no source changed).
 # Faster iteration: build once, then re-run selections with no compile step.

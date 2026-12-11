@@ -9,17 +9,21 @@
  * all read it. These tests pin the section resolution, the availability
  * filter, and the landing route for the F04-01 cases — an access-only role
  * reaches the shell but sees no schema section, and a role holding nothing
- * gets no landing at all.
+ * gets no landing at all — plus the F01-N1 manifest forms the route loads
+ * run under SSR.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { setPermissions } from '../permissions.svelte';
 import {
 	CONFIGURE_SECTIONS,
 	availableSections,
+	availableSectionsInManifest,
 	landingRoute,
+	landingRouteInManifest,
 	sectionById,
 	sectionAvailable,
+	sectionAvailableInManifest,
 	sectionForPathname
 } from './sections';
 
@@ -48,13 +52,22 @@ const WORKSPACE_USER = {
 };
 
 describe('Configure sections', () => {
-	afterEach(() => setPermissions(null));
+	// The permission store is browser-only (SSR module state is shared across
+	// users), so these tests stub a minimal `window` to exercise the browser
+	// branch the Configure shell actually runs in.
+	beforeEach(() => vi.stubGlobal('window', {}));
+	afterEach(() => {
+		// Clear while the stub is live — after the unstub the setter no-ops.
+		setPermissions(null);
+		vi.unstubAllGlobals();
+	});
 
-	it('lists the six sections in sidebar order', () => {
+	it('lists the seven sections in sidebar order', () => {
 		expect(CONFIGURE_SECTIONS.map((s) => s.id)).toEqual([
 			'domains',
 			'apps',
 			'access',
+			'packages',
 			'currencies',
 			'audit',
 			'platform'
@@ -90,9 +103,11 @@ describe('Configure sections', () => {
 		expect(landingRoute()).toBe('/Configure/access/roles');
 	});
 
-	it('gives a schema admin the schema and currency sections, not access', () => {
+	it('gives a schema admin the schema, packages, and currency sections, not access', () => {
 		setPermissions(SCHEMA_ADMIN);
-		expect(availableSections().map((s) => s.id)).toEqual(['domains', 'currencies']);
+		// The packages section gates on `create core.Domain` — the same key
+		// the schema admin already holds for the domain surfaces.
+		expect(availableSections().map((s) => s.id)).toEqual(['domains', 'packages', 'currencies']);
 		expect(landingRoute()).toBe('/Configure/domains');
 	});
 
@@ -112,5 +127,37 @@ describe('Configure sections', () => {
 		setPermissions(null);
 		expect(availableSections()).toEqual([]);
 		expect(landingRoute()).toBeNull();
+	});
+});
+
+describe('Configure sections — manifest forms (route loads, F01-N1)', () => {
+	// No `window` stub: these forms never touch the store, which is exactly
+	// the SSR condition the route loads run under. The load passes the
+	// request's own manifest (`data.permissions` from the root server layout);
+	// the check must grant on the manifest alone while the store stays empty.
+
+	it('grants on the manifest while the store stays empty (the SSR case)', () => {
+		expect(availableSectionsInManifest(ACCESS_STEWARD).map((s) => s.id)).toEqual(['access']);
+		expect(landingRouteInManifest(ACCESS_STEWARD)).toBe('/Configure/access/roles');
+		expect(sectionAvailableInManifest(ACCESS_STEWARD, sectionById('access')!)).toBe(true);
+		expect(sectionAvailableInManifest(ACCESS_STEWARD, sectionById('domains')!)).toBe(false);
+	});
+
+	it('gives the wildcard admin every section', () => {
+		expect(availableSectionsInManifest(ADMIN).map((s) => s.id)).toEqual(
+			CONFIGURE_SECTIONS.map((s) => s.id)
+		);
+		expect(landingRouteInManifest(ADMIN)).toBe('/Configure/domains');
+	});
+
+	it('gives a workspace user no Configure section at all', () => {
+		expect(availableSectionsInManifest(WORKSPACE_USER)).toEqual([]);
+		expect(landingRouteInManifest(WORKSPACE_USER)).toBeNull();
+	});
+
+	it('fails closed on a null or missing manifest', () => {
+		expect(availableSectionsInManifest(null)).toEqual([]);
+		expect(availableSectionsInManifest(undefined)).toEqual([]);
+		expect(landingRouteInManifest(null)).toBeNull();
 	});
 });

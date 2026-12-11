@@ -4,7 +4,7 @@ description: Run the background job queue and the nine cron tasks, and tune retr
 type: how-to
 audience: [operator]
 features: [AUT-04, AUT-05, AUT-10]
-verified_at: eee55a2
+verified_at: a49bd82
 sidebar:
   order: 2
 ---
@@ -75,6 +75,9 @@ The server registers one handler per kind:
 | `document_import` | Imports documents. Runs once, long lease. |
 | `domain_export` | Exports a portable domain bundle. Runs once, long lease. |
 | `domain_import` | Imports a portable domain bundle. Runs once, long lease. |
+| `package_install` | Installs a marketplace package. Runs once, long lease. |
+| `package_upgrade` | Upgrades an installed marketplace package to a new release. Runs once, long lease. |
+| `package_uninstall` | Tears an installed marketplace package down. Runs once, long lease. |
 | `doctype_reproject` | Re-projects every live document of one doctype. Runs once, long lease. |
 | `doctype_migrate_ahead` | Runs a doctype migration ahead of the lazy path. Runs once, long lease. |
 

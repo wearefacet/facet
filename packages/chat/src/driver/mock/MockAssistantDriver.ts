@@ -109,8 +109,7 @@ export class MockAssistantDriver implements AssistantDriver {
 					draft_domain: input.draft_domain ?? '_mock_draft',
 					target_name: input.target_name,
 					description: input.description
-				},
-				enabled_tools: []
+				}
 			})
 		);
 	}
@@ -119,8 +118,7 @@ export class MockAssistantDriver implements AssistantDriver {
 		// The mock has no language concept — the scripted replies are English.
 		return Promise.resolve(
 			this.conversations.create({
-				context: { kind: 'workspace', created_by: MOCK_WORKSPACE_ACCOUNT_ID },
-				enabled_tools: []
+				context: { kind: 'workspace', created_by: MOCK_WORKSPACE_ACCOUNT_ID }
 			})
 		);
 	}
@@ -129,8 +127,7 @@ export class MockAssistantDriver implements AssistantDriver {
 		// The mock has no language concept — the scripted replies are English.
 		return Promise.resolve(
 			this.conversations.create({
-				context: { kind: 'app', app_id: MOCK_APP_ID },
-				enabled_tools: []
+				context: { kind: 'app', app_id: MOCK_APP_ID }
 			})
 		);
 	}

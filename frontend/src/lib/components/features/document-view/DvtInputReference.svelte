@@ -12,6 +12,7 @@
 	import type { InputReferenceNode, ReferenceClickHandler } from '$lib/template-types';
 	import type { DocumentResponse } from '$lib/datasource/types';
 	import type { DoctypeDef } from '$lib/doctype/types.js';
+	import { isReferenceItem } from '$lib/doctype/types.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 
 	let {
@@ -50,22 +51,33 @@
 	// (`Company`, same domain) — qualify bare names so the picker always gets
 	// the canonical `{domain}.{Doctype}` form.
 	const fieldDef = $derived(fieldDefFor(def, template.field));
+
+	// F10-N1: an `array` field whose items are references binds the same
+	// list editor as a `collection: true` reference — the item definition
+	// carries the target doctype and the filter.
+	const isReferenceArray = $derived(fieldDef?.type === 'array' && isReferenceItem(fieldDef.items));
+
+	// A `collection: true` reference and a reference-item array store a JSON
+	// array of qualified ids — the list editor mutates the array in place; the
+	// single picker binds a scalar through the shared bag.
+	const isCollection = $derived(
+		(fieldDef?.type === 'reference' && fieldDef.collection === true) || isReferenceArray
+	);
+	// The definition the reference target and filter read from: the item for
+	// a reference-item array, the field for every other shape.
+	const targetDef = $derived(isReferenceArray ? fieldDef?.items : fieldDef);
 	const targetDoctype = $derived(
 		template.doctype ??
-			(fieldDef?.doctype
-				? fieldDef.doctype.includes('.')
-					? fieldDef.doctype
-					: `${def?.domain}.${fieldDef.doctype}`
+			(targetDef?.doctype
+				? targetDef.doctype.includes('.')
+					? targetDef.doctype
+					: `${def?.domain}.${targetDef.doctype}`
 				: undefined)
 	);
 	const targetDoctypes = $derived(
 		template.doctypes ?? (targetDoctype ? [targetDoctype] : undefined)
 	);
 
-	// A `collection: true` reference stores a JSON array of qualified ids —
-	// the list editor mutates the array in place; the single picker binds a
-	// scalar through the shared bag.
-	const isCollection = $derived(fieldDef?.type === 'reference' && fieldDef.collection === true);
 	// One token per stored element for the read-only branch — a scalar wraps
 	// into a one-element list, a collection splits per element (never a
 	// comma-joined id string, which the capsule cannot resolve).
@@ -105,7 +117,7 @@
 				required={template.required}
 				doctype={targetDoctype}
 				doctypes={targetDoctypes}
-				filter={fieldDef?.filter}
+				filter={targetDef?.filter}
 				driver={driver!}
 				{error}
 				value={values[template.field] as string[]}
@@ -118,7 +130,7 @@
 				required={template.required}
 				doctype={targetDoctype}
 				doctypes={targetDoctypes}
-				filter={fieldDef?.filter}
+				filter={targetDef?.filter}
 				driver={driver!}
 				{error}
 				bind:value={values[template.field] as string}

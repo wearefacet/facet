@@ -93,7 +93,7 @@ Grants are stored verbatim. The `write` alias is **not** pre-expanded in storage
 
 Grant coverage follows the route shape. Nested child routes (`/Api/:domain/:doctype/:id/...`) check the grant ceiling against the full composition path (`domain.Parent.Child...`), prefix-matched — a grant target on the parent covers the child level. Flat routes (`/Api/:domain/:doctype`) check the bare doctype path. Sidecar routes keep the host-scoped rule: a host grant implies the sidecar operation. A grant on the bare child doctype serves flat routes only. The grant ceiling is necessary but not sufficient on a nested child route: the role must also carry a permission line at every level of the composition path — parent and child (see [`rbac.md`](rbac.md) → Enforcement rules). Member-of children have no flat create route, so a nested create needs the parent-covered grant **and** the per-level role lines; a full-path role line alone is refused.
 
-An app token cannot read `core.DocType` unless the app holds a `core.DocType` grant. Apps that render enum labels or colours from the definition must hardcode them — or the administrator grants `core.DocType` read.
+An app credential reads the definitions (and domain rows) its effective scope reaches: a grant on a doctype implies read on the definition it describes — the same B-86 rule the metadata gate applies to roles. The pinned role's breadth never widens the answer, and a `core.DocType` grant entry is unnecessary (see [`rbac.md`](rbac.md) → Definition and domain visibility). Apps that render enum labels or colours from a definition call the discovery endpoint, which carries the definitions the app may see (see [Discovery](#discovery)).
 
 ---
 
@@ -355,6 +355,85 @@ The HTTP route is `GET /Api/iam/apps` (AuthHandler-protected, session-gated). Se
 
 ---
 
+## Discovery
+
+`GET /Api/iam/apps/:slug/discovery` (AuthHandler-protected) answers one app's whole data cross-section in one payload: the effective permission manifest (grant ∩ role), the app's declared grants with their per-role activity, and every doctype definition the effective scope reaches. An agent reads it once to learn what the app serves; the app itself calls it at run time with its own slug. The definition set matches what the app credential itself resolves from `core.DocType` and `core.Domain` (see [`rbac.md`](rbac.md) → Definition and domain visibility).
+
+**Source files:** `src/app/discovery.cr` (builder), `src/app/discovery_cache.cr` (cache), `src/iam/routes.cr` (route), `src/doctype/schema_json.cr` (shared schema serializer).
+
+### Gate and status rule
+
+The caller resolves in two ways:
+
+- **User credential** (session or user API key): the role is `?role=` when present — it must be one the account holds and must resolve to a live projection, else `422 {"error": "Role not assigned"}` — otherwise the credential's active role. The app loads by slug with the launcher's active-only rule (`find_active_by_slug`): unknown slug, `draft`, or `disabled` answers `404`.
+- **App-scoped credential** (app token or app-owned API key): `?role=` is refused with `422`; the slug must name the credential's own app, else `404`; the role is the credential's pinned one.
+
+After the role resolves, the standard engine gates: `GrantResolver.role_usable?` false → `404`, an empty resolved effective scope → `404` (the same fail-closed rule `AuthHandler` applies at token time). Every refusal is the one non-disclosing `404` — the body names nothing.
+
+| Status | When |
+|---|---|
+| `401` | Missing or invalid credential (AuthHandler) |
+| `404` | Unknown slug, app not `active`, the role cannot open the app, empty effective scope, or an app-scoped caller asking for another app |
+| `422` | `?role=` on an app-scoped caller; `?role=` not assigned to the account or not resolvable |
+
+### Payload
+
+```json
+{
+  "app":  { "id": "…", "slug": "crm-mobile", "display_name": "CRM Mobile", "description": "…" },
+  "role": "iam.Roles.sales",
+  "permissions": { "crm.Contact": ["read", "update"] },
+  "scopes":     { "crm.Contact": { "read": [], "update": ["mine"] } },
+  "grants": [
+    { "target": "crm.Contact", "actions": [
+      { "name": "read",   "required": true,  "active": true },
+      { "name": "update", "required": false, "active": false }
+    ] }
+  ],
+  "doctypes": {
+    "crm.Contact": {
+      "description": "…",
+      "fields":   { "…": "MCP get_schema shape, invisible fields removed" },
+      "actions":  { "…": "granted named actions only" },
+      "children": {}, "member_of": null, "sidecars": {}, "scopes": {}
+    }
+  }
+}
+```
+
+- `permissions` / `scopes` — `IAM::Helpers.build_effective_manifest` output, byte-identical to `/Api/iam/me` for an app token of the same app and role.
+- `grants` — the app's declared grant targets and actions. `required` comes from the app content; `active` is true when the effective scope permits the action at the target point. This tells the agent which optional features are off for this role.
+- `doctypes` — keyed by the qualified `domain.Doctype` id; field and action shapes are the MCP `get_schema` shapes, cut to the role's `visible_tags` and the granted named actions. A domain-wildcard grant expands to every live definition of the domain; a nested child grant resolves to the child's own definition under the same chain rule — a nested grant over a parent-only line reaches nothing. A concrete or nested grant also reaches the composition tree: a child of a reached definition — and their children in turn — joins the map only when the role carries a line for the action at every level of the child's path, the same per-level chain rule the document enforcer applies; a carve-out subtracts at the level it names. Scope aliases stay aliases (`["mine"]`), never resolved to rows.
+
+The payload never carries `client_id`, `redirect_uris`, `allowed_origins`, or any secret. Cross-section, not installation: a doctype the effective scope does not reach does not appear.
+
+### Build-time and run-time equivalence
+
+The payload is a pure function of `(app content, role content, definitions)` — every input, including the field mask and the action filter, depends only on those three. For the same role, an agent's build-time answer (user credential) and the app's run-time answer (app credential) are byte-identical. Scope aliases stay aliases, so the answer never depends on the caller's rows.
+
+### Caching
+
+`App::DiscoveryCache` holds a process-wide map `(app_id, role_id) → Entry{body, etag, usable, generation, built_at}`. `body` is the serialized JSON — serialize once, serve the bytes. A refused caller (`usable == false`) is cached too, so a repeated `404` does not rebuild. The bound is apps × roles entries, so no LRU is needed.
+
+Invalidation follows the invalidate-only contract (`Util::CacheFreshness`):
+
+| Source | Effect |
+|---|---|
+| `Event::Subscriber::AppCache` (`fanout:app.App:*`) | Evicts that app's entries |
+| `Event::Subscriber::RoleCache` (`fanout:iam.Roles:*`) | Evicts that role's entries |
+| `Event::Subscriber::DoctypeCache` (`fanout:core.DocType:*`, `fanout:core.Domain:*`) | Bumps a global generation — a definition change or a domain publish can change any entry, and a domain-wildcard grant gains new doctypes |
+
+Reads past `cache.staleness_ttl_s` rebuild even without a fanout, which bounds the worst case when a Pub/Sub message is missed.
+
+HTTP revalidation: the `ETag` is a strong SHA-256 of the body, computed once at build time and stored in the entry. `Cache-Control: private, no-cache` (the answer depends on the credential) plus `Vary: Authorization, Cookie`; a matching `If-None-Match` answers `304` with no body. **Gate before ETag:** the full gate above runs before the comparison, so a caller whose role lost access gets `404`, never `304`.
+
+### Clients
+
+- SDK: `facet.discovery(slug, { role? })` — see [`doc/packages/sdk.md`](../packages/sdk.md).
+- CLI: `facet-cli discover [--app <slug>] [--role <id>] [--out <file>]` — see [`doc/packages/cli.md`](../packages/cli.md). `--out` writes the payload with the ETag at the top level; on `304` the file stays unchanged.
+
+---
+
 ## Backend apps — service account + API key
 
 A `confidential` app has a backend component and can also act as a machine caller. The service identity authenticates with `Authorization: Bearer fct_…`, where the key is a row in the existing `api_keys` table tagged with the app id. The key authenticates the app's **service account** — an `iam.Account` with `service_account: true`, `status: "active"`, and exactly one role (the app's `service_role_id`, pinned both in `roles` and as `default_role`). Effective reach is grant ∩ pinned role — the same `app_scoped` contract an interactive app gets, re-resolved per request.
@@ -377,13 +456,20 @@ There is no parallel key subsystem: no new table, no new token format, no second
 | `GET /Api/app/:id/api-key` | `ApiKeys.active_key` | `{active: true, id, display_prefix, role_id, created_at, last_used_at}` or `{active: false}`. Never secret material. |
 | `DELETE /Api/app/:id/api-key` | `ApiKeys.revoke` | Soft-revokes the active key. Idempotent (`{revoked: bool}`). |
 
+After the connectivity gate, issuance runs two grant ∩ role gates, both answering `422` with the remedy named — the operator learns the problem at issuance, not at the first bare 401 (the request path fails closed):
+
+- **Empty intersection** — the app declares grants but no role permission line reaches any grant target, so the key would resolve no effective scope and fail closed at every request. The message names the qualifying line forms (a domain-wide line, or the concrete target repeated on the role).
+- **Missing required actions** — the intersection is non-empty but the role does not cover every required grant action (grant `write` expands to `create` + `update`; a role line `create` alone does not satisfy the pair). The message names the missing actions (`update on fin.Note`) — the same gap `GrantResolver.missing_required_actions` reports at runtime. Optional actions never refuse.
+
+Both gates run only when both sides exist — an app with no grants, or a role with no permission lines, has no intersection to check.
+
 All three routes are **operator-session only**: a real principal that authenticated through neither the API-key nor the app-token channel (`403` otherwise — a key can never mint or revoke itself), CSRF-checked, and gated by the standard model (`update` on `app.App` for the mutations, `read` for the status). The routes are registered in `src/app/routes.cr` before the REST catch-all.
 
 ### Diagnosis: every route 401s with a valid key
 
 An app-owned key fails closed with the generic `401` when the pinned service role no longer covers every **required** grant action — grant `write` means role lines `create` **and** `update` (or one `*` line); a role line `create` alone does not satisfy the pair (`GrantResolver.role_usable?` runs before every request's scope resolution). The response body names nothing — anti-enumeration: a leaked key must learn nothing about role state.
 
-The server-side signal replaces the body's silence: the auth handler logs one WARN line naming the role id, the app id, the key id, and the missing actions (`GrantResolver.missing_required_actions`, e.g. `update on fin.Invoice`), and tags the span with `auth.refused = role_unusable`. An operator who sees "every route 401s" reads the log line, then either widens the service role's permission lines or narrows the app's grants. The same WARN fires for the defense-in-depth branch (usable role, empty resolved scope) with `auth.refused = empty_scope`.
+Issuance refuses this pairing up front (see the gates above), so a live 401 loop means the pairing drifted after the key was issued — the app's grants widened, or the service role's permission lines were narrowed — or the key predates the issuance gate. The server-side signal replaces the body's silence: the auth handler logs one WARN line naming the role id, the app id, the key id, and the missing actions (`GrantResolver.missing_required_actions`, e.g. `update on fin.Invoice`), and tags the span with `auth.refused = role_unusable`. An operator who sees "every route 401s" reads the log line, then either widens the service role's permission lines or narrows the app's grants (re-issuing the key is unnecessary — the resolver re-reads the live documents per request). The same WARN fires for the defense-in-depth branch (usable role, empty resolved scope) with `auth.refused = empty_scope`.
 
 ---
 
@@ -394,6 +480,8 @@ An app can offer its users an AI assistant scoped to the app. Two content fields
 A conversation of the reserved `app` kind is created through `POST /Api/assistant/app/conversations` (`App::Routes`, `src/assistant/app/routes.cr`). The route chain is CSRF → authentication (`401`) → `App::Gate` → create; the body carries `language` only, and every denial answers as clean JSON before any SSE headers. `App::Gate` (`src/assistant/app/gate.cr`) reads the app projection live — the same read the grant resolution runs — and refuses with `403` when the app is absent, `assistant_enabled` is off, the caller carries no `app_id` (a main-app session user), the caller's token names a different app, or the active role's connectivity excludes the `assistant` channel. The stream route re-runs the gate per message, so a channel flip or a role change applies on the next message.
 
 The conversation context (`{"kind": "app", "created_by", "app_id"}`) is built server-side from the authenticated caller — never from the body. The toolset is the full shared registry minus `ping` (`App::Registrar`); every tool call inherits the caller's app token, so the app's grant ceiling bounds each write — the boundary guarantee. The prompt assembly order is the static body, `## Session context` (app name, role, UTC date, boundary line), `## Language`, `## App instructions` (the `assistant_prompt` field), `## Custom instructions`. All baked once at creation.
+
+The create surface is POST-only. A `GET` on the same path has no route, and the generic document-read route (`GET /Api/:domain/:doctype/:id`) captures the path as `domain=assistant`, `doctype=app`, `id=conversations` — so the answer follows the caller's read grants: `403 Forbidden` for a caller with no read grant on `assistant.app` (the anonymous fallback included), `404 "Document conversations not found"` for a grant holder (the row does not exist). The status is grant-dependent, not a method-dispatch answer.
 
 Host applications embed the chat through the `@facetapp/chat` package — see [`packages/chat.md`](../packages/chat.md).
 

@@ -150,6 +150,38 @@ describe('resolveAutoInput', () => {
 		}
 	});
 
+	it('binds a reference-item array as the reference-list editor (F10-N1)', () => {
+		for (const items of [
+			{ key: '(items)', type: 'reference', doctype: 'crm.Company' },
+			// A doctype-only item parses as a reference on the backend; the
+			// bare spelling matches too.
+			{ key: '(items)', type: undefined, doctype: 'crm.Company' }
+		] as FieldDef[]) {
+			const r = resolveAutoInput(def('array', { items }), auto('f'));
+			expect(r).toEqual({
+				kind: 'node',
+				node: {
+					type: 'input-reference',
+					field: 'f',
+					label: 'F',
+					placeholder: undefined,
+					helper: undefined,
+					required: undefined
+				}
+			});
+		}
+	});
+
+	it('keeps a non-reference array not-editable', () => {
+		for (const items of [
+			{ key: '(items)', type: 'string' },
+			{ key: '(items)', type: 'object', properties: [] }
+		] as FieldDef[]) {
+			const r = resolveAutoInput(def('array', { items }), auto('f'));
+			expect(r).toEqual({ kind: 'not-editable', reason: 'array' });
+		}
+	});
+
 	it('still derives the label for a not-editable verdict (unused by callers)', () => {
 		// not-editable carries only the reason; the node shape is irrelevant.
 		const r = resolveAutoInput(def('array'), auto('tags'));

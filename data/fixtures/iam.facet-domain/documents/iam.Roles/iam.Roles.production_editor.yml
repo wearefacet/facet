@@ -28,7 +28,8 @@ content:
     - $mine
     action: delete
   visible_tags:
-  - default
+    "*.*":
+    - default
   connectivity:
   - mcp
   - webhook

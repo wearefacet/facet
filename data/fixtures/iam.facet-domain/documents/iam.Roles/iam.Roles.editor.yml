@@ -13,7 +13,8 @@ content:
   - "on": "*.*"
     action: read
   visible_tags:
-  - default
+    "*.*":
+    - default
   connectivity:
   - mcp
   - webhook

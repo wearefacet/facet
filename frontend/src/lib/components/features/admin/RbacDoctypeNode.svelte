@@ -3,9 +3,14 @@
 
 <script lang="ts">
 	import RbacScopeSelect from './RbacScopeSelect.svelte';
+	import RbacTagChips from './RbacTagChips.svelte';
 	import HoverHint from '../../primitives/content/HoverHint.svelte';
+	import { ChevronDown, ChevronRight } from '@lucide/svelte';
 	import { humanize } from '$lib/doctype/types.js';
 	import type { DoctypeNode, ScopeValue } from './rbacModel.js';
+	import type { LineOrigins, TagOrigins } from './roleTemplates.js';
+	import type { VisibleTagsMap } from '$lib/iam/roleTags.js';
+	import { TAG_WILDCARD, effectiveTagsForDoctype, tagKeyMatches } from '$lib/iam/roleTags.js';
 	import * as m from '$lib/paraglide/messages';
 	import {
 		descendantCount,
@@ -15,17 +20,26 @@
 		ALL_SCOPE,
 		scopeOptionsFor
 	} from './rbacModel.js';
+	import { UNRESTRICTED } from './roleTemplates.js';
 
 	let {
 		node,
-		state,
+		grants,
 		onSet,
 		expandable = false,
 		expanded = false,
-		onToggleExpand
+		onToggleExpand,
+		showOrigins = false,
+		origins = null,
+		tagOrigins = null,
+		visibleTags,
+		tagsEditable = true,
+		templateLabels = null,
+		onSetDoctypeTags,
+		onInterceptEdit
 	}: {
 		node: DoctypeNode;
-		state: Record<string, Partial<Record<string, ScopeValue[]>>>;
+		grants: Record<string, Partial<Record<string, ScopeValue[]>>>;
 		/** Replace the scope selection for a (qualified, action) pair. */
 		onSet: (qualified: string, action: string, value: ScopeValue[]) => void;
 		/** Whether this node has children (so the accordion caret is rendered). */
@@ -34,6 +48,23 @@
 		expanded?: boolean;
 		/** Toggle the accordion state for this node. */
 		onToggleExpand?: () => void;
+		/** Show the composed-role origin dots + tooltips. */
+		showOrigins?: boolean;
+		/** Per-line origin map from `mergeTemplates` (composed mode only). */
+		origins?: LineOrigins | null;
+		/** Per-tag origin map from `mergeTemplates` (composed mode only). */
+		tagOrigins?: TagOrigins | null;
+		/** The role's (or template's) full `visible_tags` map. */
+		visibleTags: VisibleTagsMap;
+		/** Whether per-doctype tag entries are editable (custom roles + templates). */
+		tagsEditable?: boolean;
+		/** Template name → display label, for the origin tooltips. */
+		templateLabels?: Record<string, string> | null;
+		/** Replace this doctype's concrete tag entry. */
+		onSetDoctypeTags?: (qualified: string, tags: string[]) => void;
+		/** Fired when the user touches a control while the host intercepts
+		 * edits (a composed role opens its detach bar). */
+		onInterceptEdit?: () => void;
 	} = $props();
 
 	const depthPx = $derived(node.depth * 18);
@@ -54,13 +85,13 @@
 	// ("None") when no row exists for this doctype yet, or when the action
 	// hasn't been set.
 	function scopeOf(action: string): ScopeValue[] {
-		return state[node.qualified]?.[action] ?? [];
+		return grants[node.qualified]?.[action] ?? [];
 	}
 
 	// "Active" = at least one action grants access. Drives the row's accent
 	// background + the doctype name color, so touched doctypes stand out at
 	// a glance when scrolling through hundreds of rows.
-	const rowState = $derived(state[node.qualified]);
+	const rowState = $derived(grants[node.qualified]);
 	const activeActions = $derived(
 		rowState ? actions.filter((a) => (rowState[a]?.length ?? 0) > 0) : []
 	);
@@ -72,6 +103,109 @@
 		if (v.length === 0) return 'none';
 		if (v.length === 1 && v[0] === ALL_SCOPE) return 'all';
 		return 'custom';
+	}
+
+	// ── Origin dots (composed mode) ───────────────────────────────────────
+	// The per-cell origin explanation: which template granted each scope of
+	// the current selection. Read through the merge's origin map; a cell the
+	// merge did not produce (an action no template grants) reads as "no
+	// template grants this".
+
+	function label(name: string): string {
+		return templateLabels?.[name] ?? name;
+	}
+
+	function scopeLabel(scope: string): string {
+		if (scope === ALL_SCOPE) return m.audit_filter_all_option();
+		const opt = customScopes.find((o) => o.value === scope);
+		return opt ? opt.label.replace(/^\\\$/, '$') : scope;
+	}
+
+	/** The dots for a cell: the union of contributing templates over the
+	 * selection's scopes, in first-seen order. */
+	function cellDots(action: string): string[] {
+		if (!showOrigins) return [];
+		const perAction = origins?.[node.qualified]?.[action];
+		if (!perAction) return [];
+		const out: string[] = [];
+		for (const scope of scopeOf(action)) {
+			const key = scope === ALL_SCOPE ? UNRESTRICTED : scope;
+			for (const name of perAction[key] ?? []) {
+				if (!out.includes(name)) out.push(name);
+			}
+		}
+		return out;
+	}
+
+	/** The cell's tooltip: which template contributed which scope. */
+	function cellTitle(action: string): string {
+		if (!showOrigins) return '';
+		const perAction = origins?.[node.qualified]?.[action];
+		const selection = scopeOf(action);
+		if (!perAction || selection.length === 0) return m.rbac_origin_none();
+		const parts: string[] = [];
+		const allNames = perAction[UNRESTRICTED] ?? [];
+		if (selection.includes(ALL_SCOPE) && allNames.length > 0) {
+			parts.push(m.rbac_origin_all_from({ names: allNames.map(label).join(' · ') }));
+		}
+		for (const scope of selection) {
+			if (scope === ALL_SCOPE) continue;
+			const names = perAction[scope] ?? [];
+			if (names.length === 0) continue;
+			parts.push(
+				m.rbac_origin_scope_from({ scope: scopeLabel(scope), names: names.map(label).join(' · ') })
+			);
+		}
+		return parts.length > 0 ? parts.join(' · ') : m.rbac_origin_none();
+	}
+
+	// ── Per-doctype field tags ────────────────────────────────────────────
+	// The row's chips show the *effective* tag set (every matching entry's
+	// union, like the backend read mask); the expandable editor edits this
+	// doctype's *concrete* entry only (`visible_tags[qualified]`).
+
+	const effectiveTags = $derived(effectiveTagsForDoctype(visibleTags, node.qualified));
+
+	// Effective per-tag origins: merged across every matching entry's key
+	// (`*.*` + `crm.*` + `crm.Deal` all contribute).
+	const effectiveTagOrigins = $derived.by<Record<string, string[]> | null>(() => {
+		if (!showOrigins || !tagOrigins) return null;
+		const out: Record<string, string[]> = {};
+		for (const [key, perTag] of Object.entries(tagOrigins)) {
+			if (!tagKeyMatches(key, node.domain, node.path)) continue;
+			for (const [tag, names] of Object.entries(perTag)) {
+				const acc = out[tag] ?? (out[tag] = []);
+				for (const name of names) if (!acc.includes(name)) acc.push(name);
+			}
+		}
+		return out;
+	});
+
+	/** The fields a tag unlocks on this doctype: tagged fields that are not
+	 * visible under the current effective set (without the tag itself). */
+	function fieldsUnlockedBy(tag: string): string {
+		if (effectiveTags.includes(TAG_WILDCARD)) {
+			return m.rbac_tag_unlocks_everything();
+		}
+		const eff = new Set(effectiveTags.filter((t) => t !== tag));
+		const unlocked: string[] = [];
+		for (const [fname, field] of Object.entries(node.def.fields ?? {})) {
+			const ftags = field.tags && field.tags.length > 0 ? field.tags : ['default'];
+			if (!ftags.includes(tag)) continue;
+			if (ftags.every((t) => eff.has(t))) continue;
+			unlocked.push(field.title?.trim() || humanize(fname));
+		}
+		if (unlocked.length === 0) return m.rbac_tag_unlocks_nothing({ tag });
+		return m.rbac_tag_unlocks({ fields: unlocked.slice(0, 8).join(', ') });
+	}
+
+	// The concrete entry being edited (absent = no tags yet on this key).
+	const concreteTags = $derived(visibleTags[node.qualified] ?? []);
+	const hasConcreteEntry = $derived(node.qualified in visibleTags);
+	let tagsOpen = $state(false);
+
+	function setDoctypeTags(next: string[]) {
+		onSetDoctypeTags?.(node.qualified, next);
 	}
 </script>
 
@@ -145,10 +279,49 @@
 					options={customScopes}
 					selected={scopeOf(action)}
 					onchange={(v) => onSet(node.qualified, action, v)}
+					intercept={onInterceptEdit}
+					dots={showOrigins ? cellDots(action) : null}
+					cellTitle={cellTitle(action)}
 				/>
 			</div>
 		{/each}
 	</div>
+
+	<!-- Per-doctype field visibility. -->
+	<div class="node-tags">
+		<span class="node-tags-label">{m.rbac_visible_fields_label()}</span>
+		<RbacTagChips
+			tags={effectiveTags}
+			originMap={effectiveTagOrigins}
+			{showOrigins}
+			tooltipFor={fieldsUnlockedBy}
+			{onInterceptEdit}
+		/>
+		<div class="node-tags-spacer"></div>
+		{#if tagsEditable && onSetDoctypeTags}
+			<button
+				type="button"
+				class="node-tags-toggle"
+				aria-expanded={tagsOpen}
+				onclick={() => (tagsOpen = !tagsOpen)}
+			>
+				{#if tagsOpen}<ChevronDown size={12} strokeWidth={2} aria-hidden="true" />
+				{:else}<ChevronRight size={12} strokeWidth={2} aria-hidden="true" />{/if}
+				{hasConcreteEntry ? m.rbac_tag_edit_this_doctype() : m.rbac_tag_add_this_doctype()}
+			</button>
+		{/if}
+	</div>
+	{#if tagsOpen && tagsEditable && onSetDoctypeTags}
+		<div class="node-tags-editor">
+			<span class="node-tags-key">{node.qualified}</span>
+			<RbacTagChips
+				tags={concreteTags}
+				editable
+				onchange={setDoctypeTags}
+				inputLabel={m.rbac_tag_add_for_aria({ doctype: node.qualified })}
+			/>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -327,18 +500,70 @@
 	}
 	/* Status-tint the trigger itself so the access type is legible at a
 	   glance without opening the dropdown. */
-	.node-action[data-status='all'] :global(.select-field-wrap) {
+	.node-action[data-status='all'] :global(.scope-select-trigger) {
 		background: color-mix(in srgb, var(--accent-weak) 70%, var(--surface));
 		border-color: color-mix(in srgb, var(--accent-ink) 30%, var(--border));
 	}
-	.node-action[data-status='custom'] :global(.select-field-wrap) {
+	.node-action[data-status='custom'] :global(.scope-select-trigger) {
 		background: color-mix(in srgb, var(--accent-weak) 90%, var(--surface));
 		border-color: color-mix(in srgb, var(--accent-ink) 45%, var(--border));
 		font-weight: 600;
 	}
-	.node-action :global(.select-dropdown) {
+	.node-action :global(.scope-select-dropdown) {
 		min-width: 200px;
 		max-width: 320px;
+	}
+
+	/* ── Per-doctype visible-fields row ─────────────────────────────────── */
+	.node-tags {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+		margin-top: 2px;
+		font-size: 13px;
+		color: var(--text-2);
+	}
+	.node-tags-label {
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--text-2);
+		white-space: nowrap;
+	}
+	.node-tags-spacer {
+		flex: 1 1 auto;
+	}
+	.node-tags-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		border: 1px solid var(--border);
+		background: var(--surface);
+		color: var(--text-2);
+		border-radius: var(--r-sm);
+		padding: 3px 8px;
+		font-size: 11.5px;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.node-tags-toggle:hover {
+		background: var(--surface-2);
+		color: var(--text);
+	}
+	.node-tags-editor {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 10px;
+		padding: 8px 10px;
+		border: 1px dashed var(--border);
+		border-radius: var(--r);
+		background: color-mix(in srgb, var(--surface-2) 60%, var(--surface));
+	}
+	.node-tags-key {
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		color: var(--text-3);
 	}
 
 	@media (max-width: 720px) {

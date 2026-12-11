@@ -31,7 +31,8 @@
 		placeholder = '#RRGGBB',
 		disabled = false,
 		id,
-		onchange
+		onchange,
+		onvaliditychange
 	}: {
 		value?: string;
 		label?: string;
@@ -40,6 +41,10 @@
 		id?: string;
 		/** Fires with the committed hex after a pick or a valid typed entry. */
 		onchange?: (value: string) => void;
+		/** Called on each parse-validity flip — `false` marks text the host
+		 *  form must not save (a typed color that does not parse), `true`
+		 *  restores the save. Blank text is valid (an abandoned edit). */
+		onvaliditychange?: (ok: boolean) => void;
 	} = $props();
 
 	let popoverOpen = $state(false);
@@ -51,20 +56,36 @@
 	 *  cells) must not read as outside clicks. */
 	let popoverEl: HTMLDivElement | undefined = $state();
 
-	/* ── invalid-hex feedback ────────────────────────────────
-	 * An invalid entry never commits — the field keeps the last valid
-	 * value. The blur announces the rejection (role=alert error text)
-	 * instead of reverting the text silently; refocusing clears it. */
+	/* ── invalid-hex feedback and the host save gate ──────────
+	 * An invalid entry never commits — the form bag keeps the last valid
+	 * value. The error text (role=alert) follows the box text live, and the
+	 * typed text stays until it parses or a pick replaces it: reverting it
+	 * would erase the error and silently drop the user's input (F02-N1).
+	 * Validity flips report through `onvaliditychange`, so the host form can
+	 * gate the save (the B-118 StructuredInput pattern): text that parses to
+	 * nothing saveable must block the submit. Blank text is valid — an
+	 * emptied box is an abandoned edit, not a clear (the color field has no
+	 * clear path), and the blur restores the committed form. */
 	const uid = $props.id();
 	const fieldErrId = `${uid}-err`;
 	const popoverErrId = `${uid}-popover-err`;
-	let hexError = $state<string | null>(null);
-	const hasHexError = $derived(hexError !== null);
+	const hasHexError = $derived(
+		hexInputValue.trim() !== '' && parseHexInput(hexInputValue) === null
+	);
+	const hexError = $derived(hasHexError ? m.doc_color_hex_error() : null);
 
-	function isFullHex(v: string): boolean {
-		const clean = v.startsWith('#') ? v : '#' + v;
-		return normalizeHexColor(clean) != null;
-	}
+	// Report validity flips to the host so the form can gate the save. The
+	// box text is the single source — a mount seeds valid text, and user
+	// edits land here. `reportedValid` keeps the call to one per flip, never
+	// per keystroke; the null start reports the initial validity once, so a
+	// remount heals any stale host-side state.
+	let reportedValid: boolean | null = null;
+	$effect(() => {
+		const ok = !hasHexError;
+		if (ok === reportedValid) return;
+		reportedValid = ok;
+		onvaliditychange?.(ok);
+	});
 
 	/** The canonical value a typed text carries — the normalized display
 	 *  form (`#RRGGBB`, or eight digits with a real alpha), or `null` when
@@ -101,7 +122,6 @@
 		value = cell.hex;
 		onchange?.(cell.hex);
 		hexInputValue = cell.hex;
-		hexError = null;
 		closePopover();
 		refocusTrigger();
 	}
@@ -114,7 +134,10 @@
 		hoveredHex = '';
 	}
 
-	/* ── hex fallback input ────────────────────────────── */
+	/* ── hex fallback input (trigger + popover paste field) ──
+	 * Valid text commits through `onchange` — a `value` update alone never
+	 * reaches the form bag (the field stays stale on save). Invalid text
+	 * commits nothing; the derived error and the validity report follow. */
 	function onHexInput(e: Event) {
 		const v = (e.target as HTMLInputElement).value;
 		hexInputValue = v;
@@ -122,38 +145,27 @@
 		if (parsed) {
 			value = parsed;
 			onchange?.(value);
-			hexError = null;
 		}
 	}
 
 	function onHexInputBlur() {
-		if (isFullHex(hexInputValue)) {
-			hexError = null;
-			return;
+		if (hexInputValue.trim() === '') {
+			// An emptied box is an abandoned edit, not a clear — the color
+			// field has no clear path. Restore the committed form so the box
+			// never silently diverges from the value the form saves.
+			hexInputValue = displayHexColor(value);
 		}
-		hexError = m.doc_color_hex_error();
-		// Snap the text back to the last valid value — the error text
-		// (trigger level, or inside the open popover) explains the revert.
-		hexInputValue = displayHexColor(value);
+		// Invalid text stays in the box: the derived error keeps explaining
+		// it, and the host gate holds the save until the text parses.
 	}
 
-	/* ── sync hexInputValue when value changes externally ──── */
+	/* ── sync hexInputValue when value changes externally ────
+	 * Never while the box holds invalid text: reverting it would erase the
+	 * error and re-arm a save the host is gating on us. */
 	$effect(() => {
 		const v = value;
+		if (hexError !== null) return;
 		if (!popoverOpen && hexInputValue !== v) hexInputValue = displayHexColor(v);
-	});
-
-	/* when trigger input changes, validate hex, update value and notify the
-	 * owner. The typed path must fire `onchange` like `pickColor` and the
-	 * popover hex input do — a `value` update alone never reaches the form bag
-	 * (the field stays stale on save). */
-	$effect(() => {
-		const v = hexInputValue;
-		const parsed = parseHexInput(v);
-		if (parsed && parsed !== displayHexColor(value)) {
-			value = parsed;
-			onchange?.(parsed);
-		}
 	});
 
 	const displayHex = $derived(hoveredHex || value);
@@ -161,8 +173,12 @@
 	function openPopover() {
 		if (refocusArmed) return;
 		if (disabled || !triggerRef) return;
-		hexError = null;
-		hexInputValue = displayHexColor(value);
+		// A fresh open shows the committed hex — unless the box holds invalid
+		// text the user must fix: wiping it would erase the error and drop
+		// the input before the host gate can name it.
+		if (hexError === null) {
+			hexInputValue = displayHexColor(value);
+		}
 		const r = triggerRef.getBoundingClientRect();
 		popoverStyle = `top:${r.bottom + 6}px;left:${r.left}px`;
 		popoverOpen = true;
@@ -249,6 +265,7 @@
 			{placeholder}
 			{disabled}
 			onfocus={openPopover}
+			oninput={onHexInput}
 			onblur={onHexInputBlur}
 			aria-label={label ?? m.doc_color_value_aria()}
 			aria-invalid={hasHexError || undefined}
@@ -345,7 +362,6 @@
 							maxlength={9}
 							oninput={onHexInput}
 							onblur={onHexInputBlur}
-							onfocus={() => (hexError = null)}
 							aria-label={m.doc_color_paste_aria()}
 							aria-invalid={hasHexError || undefined}
 							aria-describedby={hasHexError ? popoverErrId : undefined}

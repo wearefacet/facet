@@ -204,6 +204,22 @@ pnpx @facetapp/cli whoami [--target <name>]
 
 Prints the instance, the account behind the stored token, the active role, and the app's active revision.
 
+### discover
+
+```
+pnpx @facetapp/cli discover [--app <slug>] [--role <id>] [--out <file>] [--target <name>]
+```
+
+Fetches the app's data cross-section: the permissions the credential holds through the app, the app's declared grants with their per-role activity, and the schema of every doctype the credential can reach — fields the role cannot see removed, named actions cut to the granted ones. Default slug is `app` from `facet.config.json`; default output is the JSON payload on stdout.
+
+`--out <file>` writes the payload to a file with the response's `ETag` at the top level. Every later run sends that ETag back; the instance answers `304` when nothing changed, the command prints `unchanged`, and the file stays as it is. A coding agent can run `discover` before every build step at almost no cost:
+
+```
+pnpx @facetapp/cli discover --out facet.schema.json
+```
+
+An app-scoped credential pins its own role; `--role` is for a user session that holds more than one.
+
 ### deploy
 
 ```

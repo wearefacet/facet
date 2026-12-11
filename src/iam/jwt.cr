@@ -28,6 +28,9 @@ module Facet
       APP_TOKEN_TYP     = "app"
       PREVIEW_TOKEN_TYP = "preview"
       ACCESS_TOKEN_EXP  = -> { Facet::Config.instance.iam.jwt.access_token_ttl }
+      # Preview tokens use their own, longer TTL so a review session does not
+      # die under the user; the client re-issues before expiry.
+      PREVIEW_TOKEN_EXP = -> { Facet::Config.instance.iam.jwt.preview_token_ttl }
 
       # A parsed JWT with verified payload.
       record Decoded,
@@ -111,17 +114,19 @@ module Facet
 
       # Builds the base claims shared by every token type: subject, session
       # id, role, a fresh `jti`, the token `typ`, and the issued-at/expiry
-      # timestamps. Returns the claims hash and the `exp` timestamp separately
-      # so callers can add type-specific claims and surface `expires_at` in
-      # the response body without re-parsing the JWT.
+      # timestamps. `ttl_seconds` overrides the access-token TTL — the preview
+      # factory passes its own. Returns the claims hash and the `exp`
+      # timestamp separately so callers can add type-specific claims and
+      # surface `expires_at` in the response body without re-parsing the JWT.
       private def self.base_claims(
         account_id : String,
         sid : String,
         role : String,
         typ : String,
+        ttl_seconds : Int32? = nil,
       ) : {Hash(String, JSON::Any), Int64}
         now = Time.utc.to_unix
-        exp = now + ACCESS_TOKEN_EXP.call
+        exp = now + (ttl_seconds || ACCESS_TOKEN_EXP.call)
         claims = {
           "sub"  => JSON::Any.new(account_id),
           "sid"  => JSON::Any.new(sid),
@@ -205,7 +210,7 @@ module Facet
         role : String,
         preview_domain : String,
       ) : {Hash(String, JSON::Any), Int64}
-        payload, exp = base_claims(account_id, sid, role, PREVIEW_TOKEN_TYP)
+        payload, exp = base_claims(account_id, sid, role, PREVIEW_TOKEN_TYP, ttl_seconds: PREVIEW_TOKEN_EXP.call)
         payload["preview_domain"] = JSON::Any.new(preview_domain)
         {payload, exp}
       end

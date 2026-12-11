@@ -50,38 +50,62 @@
 import type { PermissionManifest } from './navModel';
 import type { ScopeManifest } from './navModel';
 import { isPreviewActive } from './previewSession.svelte';
+import {
+	TAG_WILDCARD_KEY,
+	effectiveTagsForDoctype,
+	normalizeVisibleTags,
+	type VisibleTagsMap
+} from './iam/roleTags.js';
 
 let permissions: PermissionManifest | null = $state(null);
 let scopes: ScopeManifest | null = $state(null);
-let visibleTags: string[] | null = $state(null);
+let visibleTags: VisibleTagsMap | null = $state(null);
 
+// Reads and writes are gated on the browser, mirroring `role.svelte.ts`.
+// Module-level state on the server is shared across concurrent users doing
+// SSR — a server-side write would leak one user's manifest (or scope/tag
+// maps) into another user's rendered HTML. During SSR the components render
+// fail-closed (no manifest → denied) and the universal layout load re-runs
+// in the browser during hydration, which hydrates the stores from the
+// request's own data before components render. Route loads never read the
+// store — the Configure shell gate and section guards check the manifest
+// forwarded through `parent()` data (`data.permissions`); a store-based
+// load check would fail closed on every full-page load (F01-N1).
 export function setPermissions(manifest: PermissionManifest | null | undefined): void {
+	if (typeof window === 'undefined') return;
 	permissions = manifest ?? null;
 }
 
 export function getPermissions(): PermissionManifest | null {
+	if (typeof window === 'undefined') return null;
 	return permissions;
 }
 
 export function setScopes(scopeManifest: ScopeManifest | null | undefined): void {
+	if (typeof window === 'undefined') return;
 	scopes = scopeManifest ?? null;
 }
 
 export function getScopes(): ScopeManifest | null {
+	if (typeof window === 'undefined') return null;
 	return scopes;
 }
 
 /**
- * The active role's `visible_tags` — the field-tag visibility set the
- * backend read mask applies. Served by `GET /Api/iam/me` and the
- * login/refresh emits. Null when not hydrated (or the role projection is
- * missing): the field-visibility filter then applies nothing.
+ * The active role's `visible_tags` — the per-doctype field-tag visibility
+ * map the backend read mask applies. Served by `GET /Api/iam/me` and the
+ * login/refresh emits as the canonical map form (doctype path → tags).
+ * The legacy array form is accepted and normalised to the `*.*` entry.
+ * Null when not hydrated (or the role projection is missing): the
+ * field-visibility filter then applies nothing.
  */
-export function setVisibleTags(tags: string[] | null | undefined): void {
-	visibleTags = tags ?? null;
+export function setVisibleTags(tags: VisibleTagsMap | string[] | null | undefined): void {
+	if (typeof window === 'undefined') return;
+	visibleTags = tags == null ? null : normalizeVisibleTags(tags);
 }
 
-export function getVisibleTags(): string[] | null {
+export function getVisibleTagsMap(): VisibleTagsMap | null {
+	if (typeof window === 'undefined') return null;
 	return visibleTags;
 }
 
@@ -109,13 +133,22 @@ export function fieldVisibleInTags(
 /**
  * Returns `true` when the active role can see the given field (B-176).
  *
+ * `target` is the qualified doctype the field sits on (e.g. `crm.Deal`) —
+ * the map's matching entries (prefix-match, like `on`) union into the
+ * effective tag set. Without a target the `*.*` baseline entry alone
+ * applies. Null store (not hydrated) applies no filter.
+ *
  * Preview overlay: when a preview capability token is active, every check
  * returns `true` — the preview principal sees the draft's fields raw, the
  * same carve-out `can()` applies.
  */
-export function fieldVisible(field: { tags?: string[] }): boolean {
+export function fieldVisible(field: { tags?: string[] }, target?: string): boolean {
 	if (isPreviewActive()) return true;
-	return fieldVisibleInTags(field.tags, visibleTags);
+	if (!visibleTags) return true;
+	const effective = target
+		? effectiveTagsForDoctype(visibleTags, target)
+		: (visibleTags[TAG_WILDCARD_KEY] ?? []);
+	return fieldVisibleInTags(field.tags, effective);
 }
 
 /**
@@ -251,8 +284,30 @@ export type ScopeResult = 'unrestricted' | 'denied' | string[];
  */
 export function canScope(doctype: string, action: string): ScopeResult {
 	if (isPreviewActive()) return 'unrestricted';
+	return canScopeInManifest(permissions, scopes, doctype, action);
+}
 
-	const manifest = permissions;
+/**
+ * The pure matcher behind `canScope` — no store access, no preview overlay.
+ * Same grant resolution as `canInManifest` (exact key, then the
+ * domain-wildcard key, then the wildcard fallback — excepted doctypes never
+ * resolve through it); the scope then reads from the manifest tier that
+ * granted: `scopes[doctype]` for the exact key, `scopes["{domain}.*"]` for
+ * the domain wildcard, `scopes["*.*"]` for the fallback — the backend merges
+ * each line's scopes under its own key.
+ *
+ * @param manifest       The manifest from the auth response, or null/undefined (fail-closed).
+ * @param scopeManifest  The scope manifest from the auth response, or null/undefined
+ *                       (grants then read as unrestricted).
+ * @param doctype        Qualified doctype key, e.g. `"core.CollectionView"`.
+ * @param action         Action name, e.g. `"create"`.
+ */
+export function canScopeInManifest(
+	manifest: PermissionManifest | null | undefined,
+	scopeManifest: ScopeManifest | null | undefined,
+	doctype: string,
+	action: string
+): ScopeResult {
 	if (!manifest) return 'denied';
 
 	const wildcard = manifest['*.*'];
@@ -278,11 +333,10 @@ export function canScope(doctype: string, action: string): ScopeResult {
 	}
 	if (!viaExact && !viaDomain && !viaWildcard) return 'denied';
 
-	const scopeMap = scopes;
-	if (!scopeMap) return 'unrestricted';
+	if (!scopeManifest) return 'unrestricted';
 
 	const scopeKey = viaExact ? doctype : viaDomain ? domainKey! : '*.*';
-	const actionScopes = scopeMap[scopeKey]?.[action];
+	const actionScopes = scopeManifest[scopeKey]?.[action];
 	if (actionScopes === undefined) return 'unrestricted';
 	return actionScopes;
 }
