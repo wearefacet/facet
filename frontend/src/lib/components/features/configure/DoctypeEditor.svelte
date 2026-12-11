@@ -29,7 +29,7 @@
 	import { apiFetch } from '$lib/session.svelte';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
 	import { createSaveFlash } from '$lib/utils/saveFlash.svelte.js';
-	import { errorMessage } from '$lib/datasource/bannerError.js';
+	import { bannerDetails, errorMessage } from '$lib/datasource/bannerError.js';
 	import { tagsInUse } from './domainGrants.js';
 	import { VIEW_KINDS, type ViewKind } from '$lib/doctype/previewDocument.js';
 	import type { TemplateNode } from '$lib/template-types.js';
@@ -571,7 +571,10 @@
 			if (!res.ok) {
 				const errBody = await res.json().catch(() => ({}));
 				const message = errBody.error ?? m.builder_draft_failed_status({ status: res.status });
-				flash.failed(message);
+				// The server's 422 `details[]` (field + exact repair) rides the
+				// flash so the header banner can render it — the button flash
+				// alone carries only the laconic headline.
+				flash.failed(message, bannerDetails(errBody.details));
 				return;
 			}
 			// A no-op save is a success: the backend answers 200 with the

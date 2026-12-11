@@ -519,6 +519,7 @@ When a backing service cannot be reached, `JsonErrorHandler` maps the connection
 | `Socket::Addrinfo::Error` (an unresolved host — a `redis://` URL whose host does not resolve) | `redis` |
 | `DB::ConnectionRefused` (the PostgreSQL pool cannot reach its server) | `postgresql` |
 | `DB::PoolRetryAttemptsExceeded` (every pooled connection the retry window tried was lost — a drain tearing connections down mid-statement) | `postgresql` |
+| `DB::ConnectionLost` (a pooled connection died mid-statement — the server restarted under the request; the driver wraps the socket `IO::Error` and carries no SQLSTATE) | `postgresql` |
 | `PQ::PQError` with a connection-closure SQLSTATE (class 08, or `57P01` — the server terminated the backend while it shuts down) | `postgresql` |
 
 ```json

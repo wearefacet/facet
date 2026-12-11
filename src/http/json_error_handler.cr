@@ -60,7 +60,9 @@ module Facet
     #   (`{"error": "Service unavailable", "dependency": "redis"}`). Every
     #   dependency-backed path benefits, so a Redis outage on `/Api/iam/login`
     #   no longer reads as an opaque 500 (F09-01). Only connection-level
-    #   exception classes match; a programming error keeps the 500.
+    #   exception classes match (`DB::ConnectionRefused`,
+    #   `DB::ConnectionLost`, `DB::PoolRetryAttemptsExceeded`, the
+    #   socket dials); a programming error keeps the 500.
     #
     # Anything else is a genuine unexpected exception → JSON 500.
     class JsonErrorHandler < Kemal::Handler

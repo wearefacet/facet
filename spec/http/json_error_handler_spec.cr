@@ -78,6 +78,25 @@ private def admin_shutdown_error : PQ::PQError
   ])
 end
 
+# A real `DB::ConnectionLost` — the class the driver raises when a pooled
+# connection dies mid-statement (the server restarted under the request).
+# It wraps the socket `IO::Error` and carries no SQLSTATE. Built on a
+# throwaway standalone connection so the singleton spec pool is untouched:
+# the constructor closes the connection it wraps, and the pool discards a
+# closed resource on release.
+private def lost_connection_error : DB::ConnectionLost
+  raised = nil
+  db = db_open
+  begin
+    db.using_connection do |conn|
+      raised = DB::ConnectionLost.new(conn, cause: IO::EOFError.new("connection lost"))
+    end
+  ensure
+    db.close
+  end
+  raised.not_nil!
+end
+
 describe Facet::HTTP::JsonErrorHandler do
   describe "mutation write conflict (23505 on idx_mutations_doc_id_idx)" do
     it "renders a 409 with the retry hint" do
@@ -173,6 +192,19 @@ describe Facet::HTTP::JsonErrorHandler do
       response = render_through_error_handler(DB::PoolRetryAttemptsExceeded.new)
       response.status_code.should eq(503)
       JSON.parse(response.body)["dependency"].as_s.should eq("postgresql")
+    end
+
+    # F09-N4: the dominant drain-window path — the pool checks out a
+    # connection that died during the PostgreSQL restart, and the driver
+    # raises `DB::ConnectionLost` with no SQLSTATE. Same dependency answer
+    # as every other connection-level failure, never the opaque 500.
+    it "maps a lost pooled connection (DB::ConnectionLost) to 503 naming postgresql" do
+      response = render_through_error_handler(lost_connection_error)
+      response.status_code.should eq(503)
+      response.headers["Cache-Control"].should eq("no-store")
+      body = JSON.parse(response.body)
+      body["error"].as_s.should eq(Facet::HTTP::JsonErrorHandler::SERVICE_UNAVAILABLE_MESSAGE)
+      body["dependency"].as_s.should eq("postgresql")
     end
 
     # A generic `Redis::Error` (a protocol/command error, not a connection

@@ -22,6 +22,25 @@ private def admin_shutdown_error : PQ::PQError
   ])
 end
 
+# A real `DB::ConnectionLost` — the class the driver raises when a pooled
+# connection dies mid-statement (the server restarted under the request).
+# It wraps the socket `IO::Error` and carries no SQLSTATE. Built on a
+# throwaway standalone connection so the singleton spec pool is untouched:
+# the constructor closes the connection it wraps, and the pool discards a
+# closed resource on release.
+private def lost_connection_error : DB::ConnectionLost
+  raised = nil
+  db = db_open
+  begin
+    db.using_connection do |conn|
+      raised = DB::ConnectionLost.new(conn, cause: IO::EOFError.new("connection lost"))
+    end
+  ensure
+    db.close
+  end
+  raised.not_nil!
+end
+
 describe Facet::HTTP::Helpers do
   describe ".json_error" do
     it "returns a JSON string with error message" do
@@ -304,6 +323,12 @@ describe Facet::HTTP::Helpers do
 
     it "maps pool retry exhaustion to postgresql" do
       Facet::HTTP::Helpers.dependency_unavailable?(DB::PoolRetryAttemptsExceeded.new).should eq("postgresql")
+    end
+
+    # F09-N4: a pooled connection that died mid-statement carries no
+    # SQLSTATE, so only the exception class names the outage.
+    it "maps a lost pooled connection (DB::ConnectionLost) to postgresql" do
+      Facet::HTTP::Helpers.dependency_unavailable?(lost_connection_error).should eq("postgresql")
     end
 
     it "maps a refused socket to redis" do

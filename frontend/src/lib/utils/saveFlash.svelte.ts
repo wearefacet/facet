@@ -16,6 +16,9 @@ export type SaveFlashStatus = 'idle' | 'saving' | 'saved' | 'error';
 export interface SaveFlashState {
 	status: SaveFlashStatus;
 	message?: string;
+	/** Banner-ready detail lines for the failure (e.g. the server's 422
+	 *  `details[]`). Absent when the failure carries no structured detail. */
+	details?: string[];
 }
 
 /** How long the "Saved" state stays on the button before returning to idle. */
@@ -32,6 +35,9 @@ export function createSaveFlash(flashMs: number = FLASH_MS) {
 		get message(): string | undefined {
 			return state.message;
 		},
+		get details(): string[] | undefined {
+			return state.details;
+		},
 		saving(): void {
 			state = { status: 'saving' };
 		},
@@ -42,8 +48,8 @@ export function createSaveFlash(flashMs: number = FLASH_MS) {
 				state = { status: 'idle' };
 			}, flashMs);
 		},
-		failed(message?: string): void {
-			state = { status: 'error', message };
+		failed(message?: string, details?: string[]): void {
+			state = { status: 'error', message, details };
 		},
 		reset(): void {
 			state = { status: 'idle' };

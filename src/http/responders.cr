@@ -159,6 +159,11 @@ module Facet
       #   tears connections down mid-statement). The client never received
       #   a server verdict, so the honest answer is the same as a refused
       #   dial (F09-N3).
+      # - `DB::ConnectionLost` — a pooled connection died mid-statement.
+      #   The driver wraps the socket `IO::Error` on the statement path
+      #   (the server restarted under the request) and carries no
+      #   SQLSTATE, so the SQLSTATE rules below never see it — the class
+      #   is the match (F09-N4).
       #
       # `Redis::Error` is deliberately NOT matched: it is the base class of
       # every Redis protocol and command error, so a malformed command would
@@ -183,6 +188,8 @@ module Facet
         when ::DB::ConnectionRefused
           DEPENDENCIES["postgresql"]
         when ::DB::PoolRetryAttemptsExceeded
+          DEPENDENCIES["postgresql"]
+        when ::DB::ConnectionLost
           DEPENDENCIES["postgresql"]
         when ::PQ::PQError
           DEPENDENCIES["postgresql"] if connection_closed_sqlstate?(Util::PgError.sqlstate(ex))

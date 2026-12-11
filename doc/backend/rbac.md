@@ -303,14 +303,18 @@ A **row-level denial** means the caller holds a grant (allowed or scoped) but ca
 
 ### Field-level visibility
 
-Fields carry free-form sensitivity `tags` (defined on `FieldDefinition`). The active role declares `visible_tags` — a **map keyed by doctype path** (`*.*`, `domain.*`, `domain.Doctype`, `domain.Doctype.Child`). The effective tag set for a doctype is the union of every entry whose key matches it (prefix-match, like a permission `on`); entries only add. A field is visible when all of its tags sit in that doctype's effective set. Default is `{"*.*": ["default"]}` (fail-closed: untagged fields are visible, tagged fields require explicit inclusion). The admin wildcard is `{"*.*": ["*"]}`.
+Fields carry free-form sensitivity `tags` (defined on `FieldDefinition`). The active role declares `visible_tags` — a **map keyed by doctype path** (`*.*`, `domain.*`, `domain.Doctype`, `domain.Doctype.Child`). The effective tag set for a doctype is the union of every entry whose key matches it (prefix-match, like a permission `on`); entries only add **within the map**. A field is visible when all of its tags sit in that doctype's effective set. Untagged fields carry the implicit `default` tag (`field_def.tags || ["default"]`), so they need `default` in the effective set like any other tag.
+
+**The map replaces the default; it never merges with it.** A role with no `visible_tags` (absent, empty, or malformed) reads as `default: {"*.*": ["default"]}` — but a role that declares a map uses it verbatim. A natural-looking partial grant such as `{"hr.Employee": ["pay"]}` therefore hides every untagged field on **every other doctype**: their effective set is empty, `default` is not in it, and reads answer `200` with empty content (`data:{}` — no error, no hint; the fail-closed direction hides, it never leaks). Keep the wildcard entry alongside specific ones:
 
 ```yaml
 visible_tags:
-  "*.*":          [default]
-  "hr.Employee":  [salary, personal]
+  "*.*":          [default]          # keeps untagged fields visible everywhere
+  "hr.Employee":  [salary, personal] # adds the tagged fields on top
   "crm.*":        [finance]
 ```
+
+Dropping the `"*.*": [default]` entry (or writing the map without it) reverts to the bare-map behaviour above; re-adding it restores visibility. The admin wildcard is `{"*.*": ["*"]}`.
 
 The legacy array form (`[default]`) is still accepted on read and normalises to `{"*.*": [default]}` — the migration rewrites stored roles to the map form, and the tolerant reader keeps a rollback replay of a pre-migration mutation from failing. `RBAC::VisibleTags` owns the parse and the per-doctype union; `RBAC::FieldVisibility.field_visible?` takes the target doctype and resolves the effective set.
 
@@ -545,7 +549,7 @@ The package install's suggested roles ride the same bypass tier (the write runs 
 - **Context set scope resolution is lazy and memoized** per request per domain, so repeated references within a single request see a consistent snapshot.
 - **Named scope alias expansion happens at enforcement time, never persisted.** `Permission#to_h` preserves the alias verbatim. Redefining a named scope's `where` propagates to all roles that reference it on the next enforcement.
 - **Roles cannot author custom query predicates.** A permission's `scope` is either `$all` or references a named scope declared on the doctype. This is the Rails named-scope discipline: the doctype author declares the predicates once; role authors pick from a catalogue.
-- **Field tag visibility is per-doctype and tag-intersection-based**: a field is visible when all of its tags are in the role's effective `visible_tags` set for the field's doctype (the union of every map entry whose key matches). Tags are free strings; `{"*.*": ["*"]}` is the admin escape hatch.
+- **Field tag visibility is per-doctype and tag-intersection-based**: a field is visible when all of its tags are in the role's effective `visible_tags` set for the field's doctype (the union of every map entry whose key matches; untagged fields carry the implicit `default` tag). A declared map **replaces** the fail-closed default `{"*.*": ["default"]}` — it never merges with it. Tags are free strings; `{"*.*": ["*"]}` is the admin escape hatch.
 - **A role is composed or custom, never both.** `template_refs` non-empty means composed (the server writes `permissions`/`visible_tags`); empty means custom. Editing a composed role's rights turns it custom and records provenance in `derived_from`. Enforcement never sees a template — rights stay materialized on the role document.
 - **A role's `name` is immutable after creation.** The `iam.Roles` document id is `iam.Roles.<name>` (`aggregate_root: true`) — the dotted form the account's `roles` reference array stores and login resolves with an exact id match (`IAM::Helpers`). A rename would desync the id from the name, so the `update` hook (`data/seeds/iam.Roles/script.lua`) refuses any PATCH that carries `name`; re-create the role under the new name instead. The same rule applies to `app.App`'s `slug`. The name grammar is the underscore-identifier set — see Role documents above.
 - **Scope validation at authoring time is a hard error** — unknown context set references, unknown named-scope aliases, and out-of-domain references are rejected at doctype creation/update time, never a silent empty set.

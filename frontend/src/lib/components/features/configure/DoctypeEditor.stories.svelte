@@ -450,6 +450,54 @@
 	}}
 />
 
+<!-- A save failure surfaces the server's structured 422 details, not just
+	the laconic headline (F01-N2): the banner under the header names the
+	field and the exact repair. The unknown code exercises the fallback to
+	the pasted backend message. -->
+<Story
+	name="Templated — save failure renders the server's validation details"
+	args={{ qualifiedName: 'crm.Templated', tab: 'general', registry: templatedDriver() }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const originalFetch = window.fetch;
+		window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (
+				typeof input === 'string' &&
+				input.includes('/Api/core/DocType/') &&
+				init?.method === 'PUT'
+			) {
+				return new Response(
+					JSON.stringify({
+						error: 'Doctype validation failed',
+						details: [
+							{
+								field: 'partner_ref',
+								message: 'references need a target doctype — set reference: lab.Partner',
+								code: 'unqualified_reference'
+							}
+						]
+					}),
+					{ status: 422, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			return originalFetch.call(window, input, init);
+		};
+		try {
+			await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+			const banner = await canvas.findByRole('alert');
+			await expect(banner).toBeVisible();
+			await expect(canvas.getByText('Doctype validation failed')).toBeVisible();
+			await expect(
+				canvas.getByText(
+					'partner_ref — references need a target doctype — set reference: lab.Partner'
+				)
+			).toBeVisible();
+		} finally {
+			window.fetch = originalFetch;
+		}
+	}}
+/>
+
 <!-- The General tab surfaces the doctype's informational defaults check
 	notices next to the template inputs. Warnings stay on the domain Check
 	tab. A save refreshes them, so a notice the save fixed disappears. -->
