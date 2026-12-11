@@ -456,7 +456,7 @@
 				</div>
 				<div class="actions">
 					<button class="cancel-btn" type="button" onclick={reset}
-						>{source ? m.packages_retry() : m.packages_pick_another()}</button
+						>{m.packages_pick_another()}</button
 					>
 					<button class="primary-btn" type="button" onclick={close}>{m.common_done()}</button>
 				</div>

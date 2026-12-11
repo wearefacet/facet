@@ -160,6 +160,58 @@ def pkg_up_view_id(db, target : String) : String?
     "#{target}.Widget", as: String)
 end
 
+# One projection row of the fixture's seed data, or nil when the row
+# did not land.
+def pkg_up_seed_row(db, domain : String, doctype : String, id : String) : JSON::Any?
+  db.query_one?(
+    "SELECT content FROM projections WHERE domain = $1 AND doc_type = $2 " \
+    "AND id = $3 AND deleted_at IS NULL",
+    domain, doctype, id, as: JSON::Any)
+end
+
+# The v2 envelope for the seed-drift specs: the Widget doctype gains
+# the `note` field, and the seed section carries one Widget row that
+# uses it (the row a kept v1 definition refuses) plus one Gadget row
+# for the doctype that does not drift.
+def pkg_up_seeded_envelope(version : String, widget_schema_version : Int32) : Facet::Package::Archive::Envelope
+  base = pkg_up_envelope(version, widget_schema_version,
+    with_gadget: true, widget_fields_extra: true)
+  seed = {
+    "pkgsrc.Widget" => [
+      Facet::Domain::Portable::Archive::DocumentEntry.new(
+        "pkgsrc.Widget.conflict",
+        Facet::Domain::Portable::Archive::Entry.new(
+          JSON.parse(%({"name": "Drifted", "note": "from v2"})),
+          JSON.parse(%({})),
+        ),
+      ),
+    ],
+    "pkgsrc.Gadget" => [
+      Facet::Domain::Portable::Archive::DocumentEntry.new(
+        "pkgsrc.Gadget.okrow",
+        Facet::Domain::Portable::Archive::Entry.new(
+          JSON.parse(%({"title": "Kept"})),
+          JSON.parse(%({})),
+        ),
+      ),
+    ],
+  }
+  Facet::Package::Archive::Envelope.new(
+    base.manifest, base.domains, base.role_templates, base.roles, base.apps,
+    seed, nil)
+end
+
+# Drifts the Widget doctype the way a hand edit does: a same-version
+# field addition through the editor door (additive edits stay legal).
+# The live row keeps the v1 field set — no `note` — and the stored
+# fingerprint no longer matches. The door also refreshes the
+# definition cache, which the plan's per-row validation reads.
+def pkg_up_drift_widget(db) : Nil
+  Facet::Document::Update.call(db, "core", "DocType", "pkgsrc.Widget",
+    %({"fields": {"name": {"type": "string"}, "hand_field": {"type": "string"}}}),
+    Facet::RBAC::AuthContext.system, actioner_id: "system:test").should be_a(Facet::Document::Update::Result)
+end
+
 module Facet
   module Package
     describe Upgrade do
@@ -348,6 +400,30 @@ module Facet
             ok.drift.first.state.should eq("modified")
           end
         end
+
+        it "lists a seed row the drifted doctype refuses as a seed conflict" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1, with_gadget: true)).should be_a(Install::Result)
+
+            # The hand edit keeps the v1 field set; the v2 seed row
+            # names the `note` field the kept definition refuses.
+            pkg_up_drift_widget(db)
+            envelope = pkg_up_seeded_envelope("2.0.0", 2)
+
+            plan = Upgrade.plan(db, envelope)
+            ok = plan.should be_a(Upgrade::Plan)
+            ok.drift.size.should eq(1)
+            ok.drift.first.kind.should eq("doctype")
+            ok.drift.first.id.should eq("pkgsrc.Widget")
+            ok.seed_conflicts.size.should eq(1)
+            ok.seed_conflicts.first.should contain(
+              "seed/pkgsrc.Widget/pkgsrc.Widget.conflict.yml")
+            ok.seed_conflicts.first.should contain(
+              "targets the drifted doctype 'pkgsrc.Widget'")
+            ok.seed_conflicts.first.should contain("note is not a defined field")
+          end
+        end
       end
 
       describe "call" do
@@ -513,6 +589,61 @@ module Facet
               as: JSON::Any)
             domain["hooks"].as_a.should be_empty
             domain["description"].as_s.should eq("package bundle pkgsrc")
+          end
+        end
+
+        it "lands every seed row when nothing drifts" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1, with_gadget: true)).should be_a(Install::Result)
+
+            # The merge brings Widget to v2 before the seed phase, so
+            # the `note` row is a plain write — the filter is a no-op.
+            result = Upgrade.call(db, pkg_up_seeded_envelope("2.0.0", 2))
+            res = result.should be_a(Upgrade::Result)
+            res.status.should eq("installed")
+            res.seed_documents_created.should eq(2)
+            res.warnings.should be_empty
+
+            row = pkg_up_seed_row(db, "pkgsrc", "Widget", "pkgsrc.Widget.conflict").not_nil!
+            row["note"].as_s.should eq("from v2")
+            pkg_up_seed_row(db, "pkgsrc", "Gadget", "pkgsrc.Gadget.okrow").should_not be_nil
+          end
+        end
+
+        it "skips a refused seed row under allow_partial and keeps the drifted definition" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1, with_gadget: true)).should be_a(Install::Result)
+
+            pkg_up_drift_widget(db)
+            envelope = pkg_up_seeded_envelope("2.0.0", 2)
+
+            result = Upgrade.call(db, envelope, allow_partial: true)
+            res = result.should be_a(Upgrade::Result)
+            res.status.should eq("partially_upgraded")
+            res.skipped_surfaces.should eq(1)
+            res.doctypes_updated.should eq(0)
+            res.seed_documents_created.should eq(1) # only the Gadget row
+            res.warnings.size.should eq(1)
+            res.warnings.first.should contain(
+              "seed row 'seed/pkgsrc.Widget/pkgsrc.Widget.conflict.yml' skipped:")
+            res.warnings.first.should contain("note is not a defined field")
+            res.warnings.first.should contain("(the drifted doctype keeps its definition)")
+
+            # The refused row is absent; the non-drifted doctype's row
+            # landed.
+            pkg_up_seed_row(db, "pkgsrc", "Widget", "pkgsrc.Widget.conflict").should be_nil
+            kept = pkg_up_seed_row(db, "pkgsrc", "Gadget", "pkgsrc.Gadget.okrow").not_nil!
+            kept["title"].as_s.should eq("Kept")
+
+            # The drifted doctype kept its live definition.
+            content = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+              "AND id = 'pkgsrc.Widget' AND deleted_at IS NULL",
+              as: JSON::Any)
+            content["schema_version"].as_i.should eq(1)
+            content["fields"].as_h.keys.sort!.should eq(["hand_field", "name"])
           end
         end
       end

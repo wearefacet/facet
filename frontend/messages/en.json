@@ -653,6 +653,7 @@
 	"packages_upgrade_drift_warning": "{count} customized surface(s) keep their current content — the upgrade touches the rest.",
 	"packages_upgrade_drift_modified": "modified",
 	"packages_upgrade_drift_deleted": "deleted",
+	"packages_upgrade_seed_conflicts": "Seed rows the kept definitions cannot take:",
 	"packages_upgrade_partial_label": "Partial upgrade — keep the customized surfaces",
 	"packages_upgrade_impact_label": "Role template impact",
 	"packages_impact_members": "{count} member(s)",

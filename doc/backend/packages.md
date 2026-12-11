@@ -99,9 +99,9 @@ An install may land a provided domain under a different name (`--into crm=crm2`)
 
 ## Install service (`Facet::Package::Install`)
 
-`Install.call(db, envelope, into:, roles:, actor_id:)` installs a package in **one outer transaction**. Every rejection happens before any write (the verify phase) or inside the transaction — a failed install leaves the instance untouched. A phase answers a refusal with a `Facet::ServiceError`; the transaction block returns it and `with_transaction` rolls back.
+`Install.call(db, envelope, into:, roles:, actor_id:, caller: nil)` installs a package in **one outer transaction**. Every rejection happens before any write (the verify phase) or inside the transaction — a failed install leaves the instance untouched. A phase answers a refusal with a `Facet::ServiceError`; the transaction block returns it and `with_transaction` rolls back. `caller` carries the driving caller's auth context when one exists (the HTTP route and the job) and gates the role-level ceiling below; `nil` (the CLI, a headless run) skips that gate.
 
-`Install.plan(db, envelope, into:, roles:)` runs the same checks without writing and returns the plan the CLI prints: the domain pairs (`provided → target`), the template, role, and app names, and the seed row count.
+`Install.plan(db, envelope, into:, roles:, caller: nil)` runs the same checks without writing and returns the plan the CLI prints: the domain pairs (`provided → target`), the template, role, and app names, and the seed row count.
 
 The verify phase:
 
@@ -109,16 +109,20 @@ The verify phase:
 - checks the manifest's `facet` range against this build (`Constraint.satisfied?`);
 - checks every `requires.domains` name exists on the instance;
 - resolves the target names — every provided domain must land under a name no live domain holds (a fresh install never merges), so a collision is a `409` that names the `--into` escape;
-- checks the ticked roles exist in the package and are composed — a descriptor with an empty `template_refs` would land as a permissionless custom role.
+- refuses when the package's own `core.InstalledPackage` record still holds a live install — `409` with the upgrade escape named, before anything writes (the record id is the package name, so one live install per package); a record marked `uninstalled` passes and starts the reinstall path below;
+- checks the ticked roles exist in the package and are composed — a descriptor with an empty `template_refs` would land as a permissionless custom role;
+- when a real caller drives, checks every ticked role's declared level against the caller's active-role level — a role above the caller's reach is a `403` in the standard `RoleAuthority` message shape, and an elected role with no usable level refuses too (fail closed). The system and preview contexts bypass exactly as `authorize_transition` does, so a scheduled or headless install never fails on an absent operator.
 
 The install order, and what each phase does:
 
-1. **Domains** — each unchanged bundle goes through `Portable::Import` under its target name, stamped with the package identity (`PackageIdentity`) so role templates carry `source: {package, version}` lineage.
+1. **Domains** — each unchanged bundle goes through `Portable::Import` under its target name, stamped with the package identity (`PackageIdentity`) so role templates carry `source: {package, version}` lineage. The installing caller becomes each domain's first editor (`Domain::Editors.grant` skips non-account actioners, so a headless install leaves no editor — the same as a system-created domain).
 2. **Role templates** — rewritten per the map, stamped with the package lineage, and gated: a name held by a hand-authored template or another package is a refusal. Re-installing the same content counts as `unchanged`.
-3. **Suggested roles** — the `--roles` ticked subset, created as composed `iam.Roles` documents (the composition derives the rights from the templates).
-4. **Apps** — each app is registered `active` with the author's fields (a whitelist — instance fields such as `host` are the operator's), grants rewritten per the map; `dist/` uploads into one `app.Deployment`, created at the next revision and activated — the same two-step the deploy route runs.
+3. **Suggested roles** — the `--roles` ticked subset, created as composed `iam.Roles` documents (the composition derives the rights from the templates). On a reinstall, a role a prior uninstall detached is re-attached through an update — level, description, and `template_refs` from the descriptor, never `name` — and the composition re-merges the rights from the freshly landed templates.
+4. **Apps** — each app is registered `active` with the author's fields (a whitelist — instance fields such as `host` are the operator's), grants rewritten per the map; `dist/` uploads into one `app.Deployment`, created at the next revision and activated — the same two-step the deploy route runs. On a reinstall, the disabled app a prior uninstall kept is reactivated instead: its grant set (rewritten per the map, so a renamed reinstall points at the new domains) is patched back and a fresh deployment lands.
 5. **Seed data** — through the same structural, unique, and secret gates a bundle row takes (the F7 seed refusal stays on the plain domain import route; the package install path is the one place seeds are allowed), rewritten per the map in one pass.
-6. **The record** — one `core.InstalledPackage` document (`core.InstalledPackage.{name}`) with one surfaces entry per installed doctype, document view, collection view, role template, and app.
+6. **The record** — one `core.InstalledPackage` document (`core.InstalledPackage.{name}`) with one surfaces entry per installed doctype, document view, collection view, role template, and app. A reinstall re-lands it through an update onto the `uninstalled` row: the audit fields refresh, and a stale `upgraded_at` clears (the package is back at its installed version).
+
+**Reinstall.** The package's own `uninstalled` record authorizes adopting the state a prior uninstall kept — the disabled apps, the detached suggested roles, the record row. The app slug does not follow an `--into` rename (the slug is the app's identity; its grants follow the domain rename), and the record id pins the package name — a second live install of one package, renamed or not, refuses `409` at the verify phase.
 
 The installer writes under the actioner id `system:package` (seed rows keep `system:import`), distinguishable in the audit log from `system:import` and `system:publish`.
 
@@ -136,7 +140,7 @@ A seeded doctype in the `core` domain (one document per installed package):
 | `package_version` | the installed release's strict semver; the plan's `version` field name is taken — `version` is a reserved `projections` column |
 | `publisher` | the manifest publisher, optional |
 | `installed_at`, `installed_by` | when, and who (`system` for a CLI install) |
-| `upgraded_at` | absent until the first upgrade |
+| `upgraded_at` | absent until the first upgrade; a reinstall clears it |
 | `domain_map` | `{crm: "crm2"}` — provided name → target name |
 | `surfaces` | list of `{kind, id, fingerprint}` |
 | `status` | `installed`, `partially_upgraded`, `uninstalled` |
@@ -178,10 +182,11 @@ The pre-flight: the `core.InstalledPackage` record must exist and carry the same
 - Without `allow_partial` the whole upgrade refuses (`409`) listing every drifted surface.
 - With `allow_partial` the drifted surfaces keep their current state: a drifted doctype definition and its views are substituted out of the merge, a drifted template or app is skipped. The record lands `partially_upgraded` and the result carries the skipped surfaces.
 - A drifted surface recorded as **deleted** (the projection row is a tombstone) is handled like any drift: without `allow_partial` it refuses; with it, the merge re-creates the definition from the release only when the tombstone is not in the drift set — a deleted view the new release still carries is reported, never silently resurrected against the admin's intent.
+- Seed rows targeting a drifted doctype are validated against the kept definition: the plan lists every refusal as a `seed_conflicts` entry, and the job skips those rows with a warning instead of failing mid-merge.
 
 The plan also previews the **template impact** — for every packaged template whose (rewritten) content differs from the live row, the per-role effect a save would produce (`RBAC::RoleTemplateImpact`: lines added and removed, tags, member counts, whether a role widens) — and lists the **removed doctypes**: doctypes the live instance holds under the installed domains that the new release's bundles no longer carry. Removed doctypes are reported as warnings, never deleted (plan §4.4). A domain the new release no longer provides is silently left alone; its absence is a warning on the result.
 
-The seed pass is create-missing only (the install's idempotent rule), and the record's surfaces list is recomputed after the merge so skipped surfaces keep their drifted fingerprints.
+The seed pass is create-missing only (the install's idempotent rule); a seed row whose target doctype is drifted is skipped with a warning when the kept definition refuses it. The record's surfaces list is recomputed after the merge so skipped surfaces keep their drifted fingerprints.
 
 ## Uninstall service (`Package::Uninstall`)
 
@@ -190,7 +195,7 @@ The seed pass is create-missing only (the install's idempotent rule), and the re
 1. **Domains** — `Domain::Drop` per target domain, the full-scope teardown (it refuses while a draft branched from the domain is open).
 2. **Role templates** — detached and deleted through the existing template-delete flow; referencing composed roles become custom and keep their rights.
 3. **Apps** — disabled; the deployments and call history stay.
-4. **The record** — kept, marked `uninstalled`: the audit trail of what was installed, when, and by whom. A re-install of the same package name starts fresh under the same doc id.
+4. **The record** — kept, marked `uninstalled`: the audit trail of what was installed, when, and by whom. A re-install of the same package name reuses the row — the disabled apps reactivate, the detached roles re-attach, and the record re-lands through an update (see the install service's reinstall path).
 
 Data is not exported automatically — the admin exports the domains first; the admin UI's confirm dialog demands that confirmation before the job enqueues.
 
@@ -216,15 +221,15 @@ All routes authenticate through the normal JWT middleware. The POSTs require the
 
 ### Access control
 
-An install always creates its domains fresh, so the plan and install routes gate on **create** `core.Domain` and **create** `iam.RoleTemplate`. The gate runs before the request body is read, so a caller without the keys never teaches the route anything about an upload. A manifest that ships apps also demands **create** `app.App` — that gate runs after the archive read and before every existence check, so a caller without the key learns nothing about target names.
+An install always creates its domains fresh, so the plan and install routes gate on **create** `core.Domain` and **create** `iam.RoleTemplate`. The gate runs before the request body is read, so a caller without the keys never teaches the route anything about an upload. A manifest that ships apps also demands **create** `app.App` — that gate runs after the archive read and before every existence check, so a caller without the key learns nothing about target names. Every gate refusal names the missing key — `Forbidden — missing create on core.Domain` — the same `action on domain.Doctype` label the grant diagnostics use, so a builder or an agent can self-correct; the label names no target, so the early order stays.
 
 The upgrade route reuses the install gates (the same create keys, the same conditional app gate). The uninstall gates are the strongest of the concern: **delete** on `core.Domain` (the teardown drops domains) and **delete** on `iam.RoleTemplate`, both class-level and checked before the package record is read; the conditional **update** `app.App` gate runs once the record names apps. Every job rebuilds the caller's authorization context at execution time (`ImportExport::CallerContext`) and re-runs the same gates — an authorization change between enqueue and execution applies.
 
 ### Upload handling and enqueue-time validation
 
-The request body is the archive; the options ride the query string. `into` entries are `provided=target` pairs (the CLI's grammar), and a target name must satisfy the live-domain grammar — lowercase alphanumeric + dashes, never a `_` prefix (the same rule the domain import route holds); `roles` is a comma-separated list of suggested-role names. Every archive upload carries the publisher's base64 signature in the `signature` query parameter — a missing or unverifiable signature answers `422` before the archive parses (`--allow-unsigned` exists on the CLI only). A body over `packages.max_bytes` answers `413` — the body is drained up to a hard ceiling before the answer, so the edge relays the status instead of reporting a `502`. A body that is not a zip answers `422`; an unreadable or inconsistent package answers `422` with the reader's message (`CHECKSUMS` verification included). The install and upgrade routes run the full plan synchronously before enqueueing, so a deterministic refusal never creates a job row.
+The request body is the archive; the options ride the query string. `into` entries are `provided=target` pairs (the CLI's grammar), and a target name must satisfy the live-domain grammar — lowercase alphanumeric + dashes, never a `_` prefix (the same rule the domain import route holds); `roles` is a comma-separated list of suggested-role names. On the registry JSON body the same options are strict when present: an `into` that is not an object (or carries a non-string value), and a `roles` that is not an array of strings, answer `422` — never a silent discard. Every archive upload carries the publisher's base64 signature in the `signature` query parameter — a missing or unverifiable signature answers `422` before the archive parses (`--allow-unsigned` exists on the CLI only). A body over `packages.max_bytes` answers `413` — the body is drained up to a hard ceiling before the answer, so the edge relays the status instead of reporting a `502`. A body that is not a zip answers `422`; an unreadable or inconsistent package answers `422` with the reader's message (`CHECKSUMS` verification included). The install and upgrade routes run the full plan synchronously before enqueueing, so a deterministic refusal never creates a job row.
 
-The plan response is the manifest identity (`{name, version, title, publisher}`), the domain pairs (`{provided, target}`), the doctypes, the role templates, the offered suggested roles (the caller ticks a subset), the apps, and the seed row count. The upgrade plan adds the version move (`installed_version`, `target_version`), the drift list (`{kind, id, state}`), the template impact preview, and the removed doctypes.
+The plan response is the manifest identity (`{name, version, title, publisher}`), the domain pairs (`{provided, target}`), the doctypes, the role templates, the offered suggested roles (the caller ticks a subset), the apps, and the seed row count. The upgrade plan adds the version move (`installed_version`, `target_version`), the drift list (`{kind, id, state}`), the template impact preview, the removed doctypes, and the seed conflicts (rows the kept definitions refuse).
 
 ### The `package_install` job
 
@@ -246,7 +251,7 @@ The install and update actions open `InstallPackageDialog` / `UpgradePackageDial
 
 `InstallPackageDialog` covers both install sources: a package pick (`.facet-pkg` / `.zip` plus the publisher's optional `.sig` file — the browser reads the file and passes its base64 content as the `signature` parameter), or a registry source (`{name, version}` — the dialog opens straight into the plan). Both land on the plan review (an editable target name per domain, the ticked suggested roles — each change re-runs the plan after a debounce), then the outcome driven by the status poll — the counters report on success, the backend's refusal message and structured details on an expected failure. A poll that outlives its 120 s window closes the dialog while the job keeps running; the notification reports the outcome.
 
-`UpgradePackageDialog` covers both sources — the new release's archive upload, or the registry release picked in the catalog — and shows the dry-run plan: the version move, the drift list with its `modified` / `deleted` states, the template impact preview (per affected role: members, lines added and removed, the widening badge), the dropped doctypes — and demands the explicit partial-upgrade confirmation when the plan lists drift (`allow_partial=true`). The report renders the landed status, the skipped surfaces, and the warnings.
+`UpgradePackageDialog` covers both sources — the new release's archive upload, or the registry release picked in the catalog — and shows the dry-run plan: the version move, the drift list with its `modified` / `deleted` states, the template impact preview (per affected role: members, lines added and removed, the widening badge), the dropped doctypes, the seed conflicts — and demands the explicit partial-upgrade confirmation when the plan lists drift (`allow_partial=true`). The report renders the landed status, the skipped surfaces, and the warnings.
 
 `UninstallPackageDialog` renders what the teardown removes from the record's own content (the domain map's targets, the template and app surface names), points at the domain export for the data the uninstall drops, and demands an explicit export confirmation before the job enqueues. The report renders the teardown counters and the warnings.
 

@@ -464,6 +464,7 @@ module Facet
               pkg_signed_request("POST", "/Api/core/Package/plan", pkg_http_body),
               pkg_viewer_auth)
             response.status_code.should eq(403)
+            body_json(response)["error"].as_s.should contain("create on core.Domain")
           end
         end
 
@@ -475,6 +476,7 @@ module Facet
               pkg_signed_request("POST", "/Api/core/Package/plan", pkg_http_body),
               pkg_domain_only_auth)
             response.status_code.should eq(403)
+            body_json(response)["error"].as_s.should contain("create on iam.RoleTemplate")
           end
         end
 
@@ -557,6 +559,75 @@ module Facet
             response = post_package_plan(pkg_http_body, "roles=nosuch")
             response.status_code.should eq(422)
             body_json(response)["error"].as_s.should contain("nosuch")
+          end
+        end
+
+        it "answers 422 for a registry roles field that is not an array" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0", "roles": "ghost"}))
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("roles must be an array")
+          end
+        end
+
+        it "answers 422 for a registry roles array with non-string entries" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0", "roles": ["sales", 7]}))
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("roles must be an array")
+          end
+        end
+
+        it "answers 422 for a registry into field that is not an object" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0", "into": "pkgspec=pkgspec2"}))
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("into must map")
+          end
+        end
+
+        it "answers 403 naming the app grant when the package ships apps and the caller cannot create them" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/install", pkg_http_body(with_app: true)),
+              pkg_writer_auth)
+            response.status_code.should eq(403)
+            body_json(response)["error"].as_s.should contain("create on app.App")
+          end
+        end
+
+        it "answers 403 naming the level gap when the caller ticks a role above their level" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            # The fixture's suggested role `sales` sits at level 20; a
+            # level-10 caller with the full gate pair may not tick it.
+            perms = [
+              rbac_perm("create", "core.Domain"),
+              rbac_perm("create", "iam.RoleTemplate"),
+            ]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_low_level",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 10,
+            )
+            auth = Facet::RBAC::AuthContext.authenticated("iam.Account.pkglow", role)
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/plan", pkg_http_body, "roles=sales"),
+              auth)
+            response.status_code.should eq(403)
+            body_json(response)["error"].as_s.should contain("above the caller level")
           end
         end
 

@@ -269,6 +269,10 @@
 			body.getByText('1 domain(s) · 1 role template(s) · 0 app(s) · 3 seed row(s)')
 		).toBeVisible();
 
+		// The success screen keeps the pick-another label — the retry label
+		// belongs to the failure path.
+		await expect(body.getByRole('button', { name: 'Install another package' })).toBeVisible();
+
 		await userEvent.click(body.getByRole('button', { name: 'Done' }));
 		await waitFor(() => expect(body.queryByText('Install package')).toBeNull());
 	}}

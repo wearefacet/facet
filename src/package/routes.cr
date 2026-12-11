@@ -222,7 +222,7 @@ module Facet
             return error(env, gate_error.status, gate_error.message)
           end
 
-          plan = Database.with_db { |db| Install.plan(db, prepared.envelope, into: prepared.params.into, roles: prepared.params.roles) }
+          plan = Database.with_db { |db| Install.plan(db, prepared.envelope, into: prepared.params.into, roles: prepared.params.roles, caller: auth) }
           if plan.is_a?(ServiceError)
             return error(env, plan.status, plan.message)
           end
@@ -258,7 +258,7 @@ module Facet
             return error(env, gate_error.status, gate_error.message)
           end
 
-          plan = Database.with_db { |db| Install.plan(db, prepared.envelope, into: prepared.params.into, roles: prepared.params.roles) }
+          plan = Database.with_db { |db| Install.plan(db, prepared.envelope, into: prepared.params.into, roles: prepared.params.roles, caller: auth) }
           if plan.is_a?(ServiceError)
             return error(env, plan.status, plan.message)
           end
@@ -439,14 +439,16 @@ module Facet
       # The pre-parse gate: the two unconditional package permissions —
       # create on `core.Domain` and `iam.RoleTemplate`. Read-only and run
       # before the body is read, so a caller without the keys never
-      # teaches the route anything about an upload.
+      # teaches the route anything about an upload. The refusal names the
+      # missing key (`action on domain.Doctype` — the same label the grant
+      # diagnostics use), so a builder or an agent can self-correct.
       private def self.static_pre_gate_denied?(env, auth : RBAC::AuthContext) : ServiceError?
-        denied = Database.with_db(:read_only) do |db|
-          next true unless RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth)
-          next true unless RBAC::WriteEnforcer.authorize_create(db, "iam", "RoleTemplate", auth)
-          false
+        missing = Database.with_db(:read_only) do |db|
+          next "create on core.Domain" unless RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth)
+          next "create on iam.RoleTemplate" unless RBAC::WriteEnforcer.authorize_create(db, "iam", "RoleTemplate", auth)
+          nil
         end
-        denied ? ServiceError.new(403, "Forbidden") : nil
+        missing ? ServiceError.new(403, "Forbidden — missing #{missing}") : nil
       end
 
       # The uninstall's pre-parse gate: delete on the two doctypes the
@@ -454,8 +456,8 @@ module Facet
       # teardown as the system actor; the row-level scopes do not apply
       # to a whole-domain drop).
       private def self.uninstall_pre_gate_denied?(db : DB::Connection, auth : RBAC::AuthContext) : ServiceError?
-        return ServiceError.new(403, "Forbidden") if RBAC::WriteEnforcer.action_denied?("delete", "core", "Domain", auth)
-        return ServiceError.new(403, "Forbidden") if RBAC::WriteEnforcer.action_denied?("delete", "iam", "RoleTemplate", auth)
+        return ServiceError.new(403, "Forbidden — missing delete on core.Domain") if RBAC::WriteEnforcer.action_denied?("delete", "core", "Domain", auth)
+        return ServiceError.new(403, "Forbidden — missing delete on iam.RoleTemplate") if RBAC::WriteEnforcer.action_denied?("delete", "iam", "RoleTemplate", auth)
         nil
       end
 
@@ -471,7 +473,7 @@ module Facet
       ) : ServiceError?
         if !envelope.manifest.provides_apps.empty? &&
            !RBAC::WriteEnforcer.authorize_create(db, "app", "App", auth)
-          return ServiceError.new(403, "Forbidden")
+          return ServiceError.new(403, "Forbidden — missing create on app.App")
         end
         nil
       end
@@ -491,7 +493,7 @@ module Facet
           surface.as_h?.try(&.["kind"]?.try(&.as_s?)) == "app"
         end
         if has_apps && RBAC::WriteEnforcer.action_denied?("update", "app", "App", auth)
-          return ServiceError.new(403, "Forbidden")
+          return ServiceError.new(403, "Forbidden — missing update on app.App")
         end
         nil
       end
@@ -540,7 +542,10 @@ module Facet
 
       # The JSON install source: `{name, version, into?, roles?}` — the
       # registry path. `into` is an object (`{"crm": "crm2"}`), `roles`
-      # an array; both optional. The same target-name grammar applies.
+      # an array; both optional. Both are strict when present: a
+      # wrong-typed value is a `422`, never a silent discard — the same
+      # grammar strictness the upload path's query parameters hold. The
+      # same target-name grammar applies.
       private def self.registry_params(env) : RequestParams | ServiceError
         body = env.request.body
         return ServiceError.new(422, "A JSON body with name and version is required") unless body
@@ -556,22 +561,51 @@ module Facet
         version = h["version"]?.try(&.as_s?)
         return ServiceError.new(422, "The JSON body must carry a name and a version") unless name && version
 
-        into = {} of String => String
-        h["into"]?.try(&.as_h?).try do |map|
-          map.each do |provided, target|
-            t = target.as_s?
-            return ServiceError.new(422, "into must map provided names to target names") unless t
-            if invalid_target_name(t)
-              return ServiceError.new(422,
-                "Target name '#{t}' is invalid — must be lowercase alphanumeric (a-z, 0-9, -), " \
-                "start with a letter, and never start with '_'")
-            end
-            into[provided] = t
-          end
-        end
+        into = registry_into(h)
+        return into if into.is_a?(ServiceError)
+        roles = registry_roles(h)
+        return roles if roles.is_a?(ServiceError)
 
-        roles = h["roles"]?.try(&.as_a?).try(&.compact_map(&.as_s?)) || [] of String
         RequestParams.new(into, roles).with_source(name, version)
+      end
+
+      # The registry body's optional `into` map: an object of provided →
+      # target names, strict when present — a wrong-typed value is a
+      # `422`, never a silent discard.
+      private def self.registry_into(h : Hash(String, JSON::Any)) : Hash(String, String) | ServiceError
+        return {} of String => String unless raw = h["into"]?
+        map = raw.as_h?
+        return ServiceError.new(422, "into must map provided names to target names") unless map
+
+        into = {} of String => String
+        map.each do |provided, target|
+          t = target.as_s?
+          return ServiceError.new(422, "into must map provided names to target names") unless t
+          if invalid_target_name(t)
+            return ServiceError.new(422,
+              "Target name '#{t}' is invalid — must be lowercase alphanumeric (a-z, 0-9, -), " \
+              "start with a letter, and never start with '_'")
+          end
+          into[provided] = t
+        end
+        into
+      end
+
+      # The registry body's optional `roles` array: strict when present —
+      # a non-array, or an array with a non-string entry, is a `422`. The
+      # upload path's query grammar refuses the same shapes.
+      private def self.registry_roles(h : Hash(String, JSON::Any)) : Array(String) | ServiceError
+        return [] of String unless raw = h["roles"]?
+        entries = raw.as_a?
+        return ServiceError.new(422, "roles must be an array of role names") unless entries
+
+        roles = [] of String
+        entries.each do |entry|
+          role = entry.as_s?
+          return ServiceError.new(422, "roles must be an array of role names") unless role
+          roles << role
+        end
+        roles
       end
 
       # The live-domain name grammar, shared with `Domain::Publish` and
@@ -799,8 +833,9 @@ module Facet
       end
 
       # The upgrade plan response: the version move, the drift list (the
-      # customized surfaces the upgrade would skip or refuse), the
-      # template impact preview, and the doctypes the release drops.
+      # customized surfaces the upgrade would skip or refuse), the seed
+      # rows the kept definitions refuse, the template impact preview, and
+      # the doctypes the release drops.
       private def self.upgrade_plan_body(plan : Upgrade::Plan) : JSON::Any
         JSON.parse({
           installed_version: plan.installed_version,
@@ -811,6 +846,7 @@ module Facet
           apps:              plan.apps,
           seed_documents:    plan.seed_documents,
           drift:             plan.drift.map { |d| {kind: d.kind, id: d.id, state: d.state} },
+          seed_conflicts:    plan.seed_conflicts,
           template_impact:   plan.template_impact,
           removed_doctypes:  plan.removed_doctypes,
         }.to_json)

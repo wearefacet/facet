@@ -18,14 +18,14 @@
 		}
 	});
 
-	/** The record content the page passes in — the uninstall summary reads
-	 *  the domain map and the surfaces off it. */
+	/** The mapped `InstalledRow` the page passes in — camelCase keys; the
+	 *  uninstall summary reads the domain map and the surfaces off it. */
 	const RECORD = {
 		name: 'crm-b2b',
-		package_version: '1.2.0',
+		version: '1.2.0',
 		publisher: 'amplitude',
 		status: 'installed',
-		domain_map: { crm: 'crm' },
+		domainMap: { crm: 'crm' },
 		surfaces: [
 			{ kind: 'doctype', id: 'crm.Company', fingerprint: 'a' },
 			{ kind: 'role_template', id: 'iam.RoleTemplate.crm_sales', fingerprint: 'b' },

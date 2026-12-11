@@ -198,6 +198,10 @@ export interface UpgradePlan {
 	/** Doctypes the live instance holds that the release drops — reported,
 	 *  never deleted. */
 	removed_doctypes: string[];
+	/** Human-readable seed rows a confirmed partial upgrade skips — each
+	 *  row's target doctype is customized and the row references fields the
+	 *  kept definition does not have. Older responses omit the field. */
+	seed_conflicts?: string[];
 }
 
 /** Upgrade success report (`result` of a succeeded upgrade job). */
@@ -571,7 +575,8 @@ function normaliseUpgradePlan(parsed: Record<string, unknown>): UpgradePlan {
 		seed_documents: typeof parsed.seed_documents === 'number' ? parsed.seed_documents : 0,
 		drift: asDriftList(parsed.drift),
 		template_impact: asImpactList(parsed.template_impact),
-		removed_doctypes: asStringList(parsed.removed_doctypes)
+		removed_doctypes: asStringList(parsed.removed_doctypes),
+		seed_conflicts: asStringList(parsed.seed_conflicts)
 	};
 }
 

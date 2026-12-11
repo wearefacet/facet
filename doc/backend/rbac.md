@@ -529,6 +529,8 @@ A template authored in the app has no `source`. The import gate refuses a bundle
 
 Propagation driven by an import runs under `RBAC::AuthContext.system` — the bypass tier the CLI operates under — so an import-driven re-merge never fails because the operator's own level sits below the template ceiling. Every propagated role write binds `cause_parent` to the template mutation, whose root cause names the import (`role_template_import`), so the audit chain reads "this role changed because the bundle landed".
 
+The package install's suggested roles ride the same bypass tier (the write runs as `system:package`), but a real caller cannot mint a role above their own reach: the install verifies every ticked role's declared level against the caller's level before anything writes, and refuses `403` in the standard `RoleAuthority` message shape (see [`packages.md`](packages.md) → Install service).
+
 ## Key design decisions
 
 - **One active role per request, roles never merge.** The effective permission set is exactly one role's permission map. Cross-role scope reconciliation has no non-surprising answer and is deliberately absent.

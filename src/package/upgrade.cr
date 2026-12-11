@@ -38,6 +38,9 @@ module Facet
     # definition and its views are substituted out of the merge, a
     # drifted template and app are skipped — and the record lands
     # `partially_upgraded`. Merging a customized surface stays a service.
+    # A seed row that a kept definition refuses is skipped with a
+    # warning, never a job failure (F12-N3); the plan lists the same
+    # rows as `seed_conflicts`.
     #
     # Doctypes the new release drops are never deleted; they surface as
     # warnings on the plan and the result (plan §4.4).
@@ -59,7 +62,8 @@ module Facet
         seed_documents : Int32,
         drift : Array(Drift),
         template_impact : Array(JSON::Any),
-        removed_doctypes : Array(String)
+        removed_doctypes : Array(String),
+        seed_conflicts : Array(String)
 
       record Result,
         doctypes_created : Int32,
@@ -84,6 +88,9 @@ module Facet
       # strictly newer and reachable through `migrates_from`, the facet
       # range and cross-reference checks must hold, and the drift and
       # template-impact lists are computed against the live instance.
+      # Seed rows whose target doctype is drifted are validated against
+      # the kept definition; every refusal lands in `seed_conflicts`
+      # (F12-N3) — the same rows the job skips.
       def self.plan(db : DB::Connection, envelope : Archive::Envelope) : Plan | Facet::ServiceError
         installed = check_record(db, envelope)
         return installed if installed.is_a?(Facet::ServiceError)
@@ -99,6 +106,7 @@ module Facet
         drift = compute_drift(db, envelope, map, installed)
         impact = template_impact(db, envelope, map, drift)
         removed = removed_doctypes(db, envelope, map)
+        conflicts = seed_conflicts(db, envelope, map, drift)
 
         Plan.new(
           installed_version: installed.version,
@@ -111,6 +119,7 @@ module Facet
           drift: drift,
           template_impact: impact,
           removed_doctypes: removed,
+          seed_conflicts: conflicts,
         )
       end
 
@@ -153,7 +162,23 @@ module Facet
             end
 
             # 4. Seed — create-missing only, the install's idempotent rule.
-            seeds_created = Domain::Portable::Import.import_documents(txn, envelope.seed, map,
+            #    A row whose target doctype is drifted validates against
+            #    the kept (live) definition — the merge substituted the
+            #    bundled one out — and a refused row is dropped with a
+            #    warning instead of failing the job (F12-N3).
+            refusals = refused_seed_rows(txn, envelope, map, drift_ids)
+            seeds = envelope.seed
+            unless refusals.empty?
+              seeds = seed_without_refused(envelope.seed, refusals)
+              refusals.each do |refusal|
+                detail = refusal.errors.first
+                field_part = detail.field ? "#{detail.field} " : ""
+                source_file = seed_source_file(refusal)
+                warnings << "seed row '#{source_file}' skipped: " \
+                            "#{field_part}#{detail.message} (the drifted doctype keeps its definition)"
+              end
+            end
+            seeds_created = Domain::Portable::Import.import_documents(txn, seeds, map,
               Domain::Portable::Import::ACTIONER_ID, source_section: "seed")
 
             # 5. The record — recomputed surfaces (skipped surfaces read
@@ -298,6 +323,103 @@ module Facet
           counters.deployments_created += 1
         end
         nil
+      end
+
+      # ── Seed drift ──────────────────────────────────────────────────────
+
+      # One seed row a drifted doctype's kept definition refuses, with
+      # the errors the schema pass returned. `source_qualified` and
+      # `doc` carry the source identity the plan's conflict strings and
+      # the job's warnings name; `target` is the doctype the row lands
+      # under.
+      record SeedRefusal,
+        source_qualified : String,
+        target : String,
+        doc : Domain::Portable::Archive::DocumentEntry,
+        errors : Array(Facet::ValidationError)
+
+      # Validates the release's seed rows against the definition each
+      # target doctype keeps. Only sections whose target doctype is
+      # drifted are checked: a clean target merges the bundled
+      # definition before the seed phase, so its rows always land. A
+      # drifted doctype whose live row is gone skips — the import
+      # writes such rows raw, with no definition to refuse them.
+      #
+      # The per-row pass mirrors the importer's schema gate
+      # (`Import.validate_document_schema!`) without writing: defaults,
+      # normalization, then `Document::Validation` with the import's
+      # `allow_system_writes` relaxation. The currency-registry
+      # hydration stays out — this is a dry read, and a cold registry
+      # is not a drift conflict. `plan` turns the refusals into
+      # conflict strings, `call` into the skip filter; one helper, so
+      # the two cannot disagree.
+      private def self.refused_seed_rows(
+        db : DB::Connection,
+        envelope : Archive::Envelope,
+        map : Hash(String, String),
+        drift_ids : Set({String, String}),
+      ) : Array(SeedRefusal)
+        refused = [] of SeedRefusal
+        envelope.seed.each do |source_qualified, docs|
+          target = Domain::Portable::Rewrite.leading_segment(source_qualified, map)
+          next unless drift_ids.includes?({"doctype", target})
+          defn = Doctype::DefinitionStore.fetch(db, target)
+          next unless defn
+          docs.each do |doc|
+            content = Domain::Portable::Rewrite.any_strings(doc.entry.content, map)
+            document = Document::ApplyDefaults.call(content, defn)
+            document = Document::Normalize.call(document, defn)
+            errors = Document::Validation.validate(document, defn, allow_system_writes: true)
+            refused << SeedRefusal.new(source_qualified, target, doc, errors) unless errors.empty?
+          end
+        end
+        refused
+      end
+
+      # The plan's `seed_conflicts`: one entry per validation error, in
+      # the row-refusal shape the import uses ("Bundle document ... :
+      # Schema validation failed: ..."), so an operator can match a
+      # conflict against the failure the unguarded job produced.
+      private def self.seed_conflicts(
+        db : DB::Connection,
+        envelope : Archive::Envelope,
+        map : Hash(String, String),
+        drift : Array(Drift),
+      ) : Array(String)
+        drift_ids = drift.map { |d| {d.kind, d.id} }.to_set
+        refused_seed_rows(db, envelope, map, drift_ids).flat_map do |refusal|
+          refusal.errors.map do |error|
+            field_part = error.field ? "#{error.field} " : ""
+            "#{seed_source_file(refusal)} targets the drifted doctype " \
+            "'#{refusal.target}' — the kept definition refuses it " \
+            "(#{field_part}#{error.message})"
+          end
+        end
+      end
+
+      # The section-relative file name the import stamps on a row
+      # (`seed/<source-qualified>/<doc id>.yml`) — the form both the
+      # conflict strings and the skip warnings carry.
+      private def self.seed_source_file(refusal : SeedRefusal) : String
+        "seed/#{refusal.source_qualified}/#{refusal.doc.id}.yml"
+      end
+
+      # The seed hash with every refused row removed — the copy `call`
+      # imports when a drifted doctype refuses bundled rows. Keys keep
+      # their (possibly empty) arrays; the import skips an empty
+      # section.
+      private def self.seed_without_refused(
+        seed : Hash(String, Array(Domain::Portable::Archive::DocumentEntry)),
+        refusals : Array(SeedRefusal),
+      ) : Hash(String, Array(Domain::Portable::Archive::DocumentEntry))
+        dropped = refusals.map { |r| {r.source_qualified, r.doc.id} }.to_set
+        filtered = {} of String => Array(Domain::Portable::Archive::DocumentEntry)
+        seed.each do |source_qualified, docs|
+          filtered[source_qualified] = docs.reject do |doc|
+            dropped.includes?({source_qualified, doc.id})
+          end
+        end
+        filtered
       end
 
       # ── Verify ─────────────────────────────────────────────────────────

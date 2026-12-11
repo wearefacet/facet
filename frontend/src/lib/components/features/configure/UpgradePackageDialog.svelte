@@ -345,6 +345,14 @@
 									</li>
 								{/each}
 							</ul>
+							{#if (plan.seed_conflicts?.length ?? 0) > 0}
+								<p class="seed-conflicts-label">{m.packages_upgrade_seed_conflicts()}</p>
+								<ul class="seed-conflicts">
+									{#each plan.seed_conflicts as conflict (conflict)}
+										<li>{conflict}</li>
+									{/each}
+								</ul>
+							{/if}
 							<label class="partial">
 								<input type="checkbox" bind:checked={allowPartial} />
 								<span>{m.packages_upgrade_partial_label()}</span>
@@ -683,6 +691,19 @@
 	}
 
 	.drift-state {
+		color: var(--text-3);
+	}
+
+	.seed-conflicts-label {
+		font-size: 12px;
+		color: var(--text-2);
+	}
+
+	.seed-conflicts {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		font-size: 11px;
 		color: var(--text-3);
 	}
 

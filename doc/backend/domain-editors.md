@@ -124,6 +124,7 @@ inside the creation transaction:
 |---|---|
 | `Domain::Draft.create` / `.create_from` | `Editors.grant(txn, draft_id, actioner_id, actioner_id)` |
 | `Document::Create.create_domain_instance` (generic `POST /Api/core/Domain`) | same |
+| `Package::Install.install_domains` | `Editors.grant(txn, target, actor_id, actor_id)` — the installing caller becomes each package domain's first editor. The caller proved `create core.Domain` at the route gate. A headless install (CLI, scheduled job) acts as `system:package`, holds no `iam.Account` row, and the grant self-skips — the domain lands with no editor, exactly like a system-created domain. Without the grant no human, not even an admin wildcard, could draft from the package domain. |
 
 The generic domain-create path also runs
 `WriteEnforcer.authorize_create(db, "core", "Domain", auth_context)` — it

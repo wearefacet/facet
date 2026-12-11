@@ -653,6 +653,7 @@
 	"packages_upgrade_drift_warning": "{count} surface(s) personnalisée(s) conservent leur contenu actuel — la mise à jour touche le reste.",
 	"packages_upgrade_drift_modified": "modifiée",
 	"packages_upgrade_drift_deleted": "supprimée",
+	"packages_upgrade_seed_conflicts": "Lignes de référence que les définitions conservées ne peuvent pas recevoir\u00A0:",
 	"packages_upgrade_partial_label": "Mise à jour partielle — conserver les surfaces personnalisées",
 	"packages_upgrade_impact_label": "Impact sur les modèles de rôle",
 	"packages_impact_members": "{count} membre(s)",

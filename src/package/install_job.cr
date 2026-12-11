@@ -146,7 +146,9 @@ module Facet
       # The write gate re-runs at execution time — the same decision the
       # enqueue route holds: create on `core.Domain` (an install always
       # creates its domains fresh) and `iam.RoleTemplate`, plus create on
-      # `app.App` when the manifest ships apps.
+      # `app.App` when the manifest ships apps. The suggested roles'
+      # level ceiling re-runs inside `Install.call` with the rebuilt
+      # caller context.
       private def denied_message(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
@@ -184,7 +186,7 @@ module Facet
         end
 
         result = Install.call(db, envelope, into: payload.into, roles: payload.roles,
-          actor_id: payload.account_id)
+          actor_id: payload.account_id, caller: auth_context)
         case result
         in Facet::ServiceError
           ExpectedFailure.new(result.message, result.details)

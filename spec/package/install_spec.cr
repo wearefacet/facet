@@ -157,6 +157,18 @@ def pkg_row(db, domain : String, doc_type : String, id : String) : JSON::Any?
     domain, doc_type, id, as: JSON::Any)
 end
 
+# A real caller whose elected role carries the given authority level —
+# the shape the level-ceiling gate judges (`verify_role_levels`).
+def pkg_caller_at_level(level : Int32) : Facet::RBAC::AuthContext
+  role = Facet::RBAC::ActiveRole.new(
+    role_id: "pkg_caller",
+    visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+    permissions: [] of Facet::RBAC::Permission,
+    level: level,
+  )
+  Facet::RBAC::AuthContext.authenticated("iam.Account.pkgcaller", role)
+end
+
 module Facet
   module Package
     describe Install do
@@ -373,7 +385,174 @@ module Facet
             second = Install.call(db, envelope)
             err = second.should be_a(Facet::ServiceError)
             err.status.should eq(409)
-            err.message.should contain("pkgsrc")
+            err.message.should contain("already installed")
+          end
+        end
+
+        it "refuses an already-installed package before the rename dodge can reach the job" do
+          with_db do |db|
+            pkg_reseed(db)
+            envelope = pkg_envelope_full
+            Install.call(db, envelope).should be_a(Install::Result)
+
+            # The rename used to sidestep the domain-collision check and
+            # let the job die mid-way on the app slug / record name; the
+            # verify phase now refuses on the package's own record.
+            plan = Install.plan(db, envelope, into: {"pkgsrc" => "pkgdst"})
+            err = plan.should be_a(Facet::ServiceError)
+            err.status.should eq(409)
+            err.message.should contain("already installed")
+            err.message.should contain("pkgone")
+          end
+        end
+
+        it "refuses a suggested role above the caller's level when a real caller drives the plan" do
+          with_db do |db|
+            pkg_reseed(db)
+            manifest = pkg_manifest("pkgelev", "1.0.0", ["pkgsrc"], templates: ["sales"])
+            domains = [Facet::Package::Archive::DomainEntry.new("pkgsrc", pkg_bundle("pkgsrc"))]
+            roles = [Facet::Package::Archive::Role.new("elevated", JSON.parse(%({
+              "label": "Elevated role",
+              "level": 90,
+              "template_refs": ["sales"]
+            })))]
+            envelope = pkg_envelope(manifest, domains, [pkg_template_entry("sales", "pkgsrc.Widget")], roles)
+
+            # The headless path (no caller) keeps the system-context
+            # bypass — the level gate is a caller-driven rule.
+            Install.plan(db, envelope, roles: ["elevated"]).should be_a(Install::Plan)
+
+            caller = pkg_caller_at_level(40)
+            plan = Install.plan(db, envelope, roles: ["elevated"], caller: caller)
+            err = plan.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.message.should contain("elevated")
+            err.message.should contain("(level 90)")
+            err.message.should contain("(40)")
+
+            # A caller at the role's level may tick it.
+            Install.plan(db, envelope, roles: ["elevated"], caller: pkg_caller_at_level(90))
+              .should be_a(Install::Plan)
+          end
+        end
+
+        it "fails closed when the caller's elected role carries no usable level" do
+          with_db do |db|
+            pkg_reseed(db)
+            envelope = pkg_envelope_full
+            levelless = Facet::RBAC::AuthContext.authenticated(
+              "iam.Account.pkgcaller",
+              rbac_role([] of Facet::RBAC::Permission, "levelless"),
+            )
+            plan = Install.plan(db, envelope, roles: ["sales"], caller: levelless)
+            err = plan.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.message.should contain("no usable authority level")
+
+            # Nothing ticked — nothing to mint, no gate.
+            Install.plan(db, envelope, caller: levelless).should be_a(Install::Plan)
+          end
+        end
+
+        it "reinstalls over an uninstalled package: roles re-attach, apps reactivate, the record re-lands" do
+          with_db do |db|
+            pkg_reseed(db)
+            envelope = pkg_envelope_full
+            Install.call(db, envelope, roles: ["sales"]).should be_a(Install::Result)
+            Facet::Package::Uninstall.call(db, "pkgone").should be_a(Facet::Package::Uninstall::Result)
+
+            # The state a prior uninstall kept: the detached role, the
+            # disabled app, the uninstalled record; the domains dropped.
+            detached = pkg_row(db, "iam", "Roles", "iam.Roles.sales").not_nil!
+            detached["template_refs"].as_a.should be_empty
+            pkg_row(db, "app", "App", "portal").not_nil!["status"].as_s.should eq("disabled")
+            pkg_row(db, "core", "InstalledPackage", "core.InstalledPackage.pkgone")
+              .not_nil!["status"].as_s.should eq("uninstalled")
+            pkg_domain_exists?(db, "pkgsrc").should be_false
+
+            result = Install.call(db, envelope, roles: ["sales"], actor_id: "op@test.facet")
+            res = result.should be_a(Install::Result)
+            res.roles_created.should eq(1)
+            res.apps_created.should eq(1)
+            res.deployments_created.should eq(1)
+
+            # The role re-attached: the composition re-derived the rights
+            # from the freshly landed template.
+            role = pkg_row(db, "iam", "Roles", "iam.Roles.sales").not_nil!
+            role["template_refs"][0].as_s.should eq("sales")
+            role["permissions"][0]["on"].as_s.should eq("pkgsrc.Widget")
+
+            # The app reactivated on the same row, with a new deployment
+            # revision on top of the kept call log.
+            app = pkg_row(db, "app", "App", "portal").not_nil!
+            app["status"].as_s.should eq("active")
+            app["client_id"].as_s.should_not be_empty
+            deployment_id = app["active_deployment"].as_s.lchop("app.Deployment.")
+            pkg_row(db, "app", "Deployment", deployment_id).not_nil!["revision"].as_i.should eq(2)
+
+            # The record re-landed on the same doc id, attributed to the
+            # reinstalling caller.
+            record = pkg_row(db, "core", "InstalledPackage", "core.InstalledPackage.pkgone").not_nil!
+            record["status"].as_s.should eq("installed")
+            record["installed_by"].as_s.should eq("op@test.facet")
+            record["domain_map"].as_h["pkgsrc"].as_s.should eq("pkgsrc")
+          end
+        end
+
+        it "reinstalls with a rename: the reactivated app's grants follow the new domains" do
+          with_db do |db|
+            pkg_reseed(db)
+            envelope = pkg_envelope_full
+            Install.call(db, envelope, roles: ["sales"]).should be_a(Install::Result)
+            Facet::Package::Uninstall.call(db, "pkgone").should be_a(Facet::Package::Uninstall::Result)
+
+            result = Install.call(db, envelope, into: {"pkgsrc" => "pkgdst"}, roles: ["sales"])
+            result.should be_a(Install::Result)
+
+            pkg_domain_exists?(db, "pkgdst").should be_true
+            pkg_domain_exists?(db, "pkgsrc").should be_false
+
+            # The app kept its slug but points at the renamed domain.
+            app = pkg_row(db, "app", "App", "portal").not_nil!
+            app["status"].as_s.should eq("active")
+            app["grants"][0]["target"].as_s.should eq("pkgdst.Widget")
+
+            # The role's recomposed rights follow the rename too.
+            role = pkg_row(db, "iam", "Roles", "iam.Roles.sales").not_nil!
+            role["permissions"][0]["on"].as_s.should eq("pkgdst.Widget")
+
+            record = pkg_row(db, "core", "InstalledPackage", "core.InstalledPackage.pkgone").not_nil!
+            record["status"].as_s.should eq("installed")
+            record["domain_map"].as_h["pkgsrc"].as_s.should eq("pkgdst")
+          end
+        end
+
+        it "grants the installing caller editorship on the package domains (F12-N8)" do
+          with_db do |db|
+            pkg_reseed(db)
+            Facet::Document::Create.call(db, "iam", "Account", %({
+              "email": "op@test.facet",
+              "name": "Package Operator"
+            }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+
+            envelope = pkg_envelope_full
+            # A headless install (the system actioner) grants nothing —
+            # Editors.grant skips non-account actioners.
+            Install.call(db, envelope).should be_a(Install::Result)
+            editors = db.query_all(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DomainEditor' " \
+              "AND deleted_at IS NULL AND content->>'domain' = 'pkgsrc'", as: JSON::Any)
+            editors.size.should eq(0)
+
+            # Drop and re-install as a real account: the caller becomes
+            # the domain's first editor.
+            Facet::Package::Uninstall.call(db, "pkgone").should be_a(Facet::Package::Uninstall::Result)
+            Install.call(db, envelope, actor_id: "op@test.facet").should be_a(Install::Result)
+            editors = db.query_all(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DomainEditor' " \
+              "AND deleted_at IS NULL AND content->>'domain' = 'pkgsrc'", as: JSON::Any)
+            editors.size.should eq(1)
+            editors[0]["account"].as_s.should eq("iam.Account.op@test.facet")
           end
         end
       end

@@ -7,6 +7,7 @@ require "./constraint"
 require "./manifest"
 require "./archive"
 require "./rewrite"
+require "./records"
 require "../database"
 require "../error"
 require "../rbac"
@@ -15,6 +16,7 @@ require "../util/script_helpers"
 require "../document/create"
 require "../document/update"
 require "../artifact/uploader"
+require "../domain/editors"
 require "../domain/portable"
 
 module Facet
@@ -37,6 +39,16 @@ module Facet
     # the raise has already unwound the block. The background
     # `CREATE INDEX CONCURRENTLY` caveat the publish flow accepts applies
     # here too — index DDL is not rolled back by a transaction.
+    #
+    # A package whose record already stands (`installed` or
+    # `partially_upgraded`) refuses at the verify phase — the record id
+    # is the package name, so a second live install could never land its
+    # record. An `uninstalled` record is the reinstall's starting point:
+    # the install re-attaches the roles the uninstall detached,
+    # reactivates the apps it disabled, and re-lands the record (F12-N2).
+    # The installing caller becomes each package domain's first editor
+    # (F12-N8), and a real caller cannot tick a suggested role above
+    # their own level (F12-N7).
     #
     # P1 scope (plan §5): CLI-driven fresh installs only. Signature
     # verification, the registry, the HTTP surface, and the upgrade /
@@ -79,7 +91,9 @@ module Facet
         surfaces : Int32
 
       # Mutable counters the install phases fill in — lives only for the
-      # duration of one `call`.
+      # duration of one `call`. `roles_created` and `apps_created` count
+      # the surfaces the install lands, however they landed: created
+      # fresh, or re-attached / reactivated by a reinstall.
       private class Counters
         property templates_created : Int32 = 0
         property templates_updated : Int32 = 0
@@ -94,12 +108,16 @@ module Facet
 
       # The pre-flight checks `call` runs, without writing: the archive's
       # cross-reference validation, the `facet` range against this build,
+      # the package's own record (an already-installed package refuses),
       # the `requires.domains` presence, the target-name resolution with
-      # collision refusal, and the ticked-roles check.
-      def self.plan(db : DB::Connection, envelope : Archive::Envelope, into : Hash(String, String) = {} of String => String, roles : Array(String) = [] of String) : Plan | Facet::ServiceError
+      # collision refusal, the ticked-roles check, and — when a real
+      # caller drives the plan — the suggested roles' level ceiling.
+      def self.plan(db : DB::Connection, envelope : Archive::Envelope, into : Hash(String, String) = {} of String => String, roles : Array(String) = [] of String, caller : RBAC::AuthContext? = nil) : Plan | Facet::ServiceError
         verify_static(envelope).try { |err| return err }
+        verify_record(db, envelope).try { |err| return err }
         verify_targets(db, envelope, into).try { |err| return err }
         verify_roles(envelope, roles).try { |err| return err }
+        verify_role_levels(envelope, roles, caller).try { |err| return err }
 
         map = resolve_map(envelope, into)
         Plan.new(
@@ -113,11 +131,17 @@ module Facet
       end
 
       # Installs `envelope` in one outer transaction. Returns `Result` on
-      # success or a `Facet::ServiceError` describing the refusal.
-      def self.call(db : DB::Connection, envelope : Archive::Envelope, into : Hash(String, String) = {} of String => String, roles : Array(String) = [] of String, actor_id : String = "system") : Result | Facet::ServiceError
+      # success or a `Facet::ServiceError` describing the refusal. `caller`
+      # is the real caller's context when one drives the install (the
+      # HTTP enqueue route's plan pass, the job's rebuilt context) — it
+      # gates the suggested roles' level ceiling; `nil` (the CLI, a
+      # headless run) skips that gate.
+      def self.call(db : DB::Connection, envelope : Archive::Envelope, into : Hash(String, String) = {} of String => String, roles : Array(String) = [] of String, actor_id : String = "system", caller : RBAC::AuthContext? = nil) : Result | Facet::ServiceError
         verify_static(envelope).try { |err| return err }
+        verify_record(db, envelope).try { |err| return err }
         verify_targets(db, envelope, into).try { |err| return err }
         verify_roles(envelope, roles).try { |err| return err }
+        verify_role_levels(envelope, roles, caller).try { |err| return err }
 
         map = resolve_map(envelope, into)
         manifest = envelope.manifest
@@ -128,16 +152,24 @@ module Facet
 
         begin
           Database.with_transaction(db, ignore_if_set: true) do |txn|
-            if err = install_domains(txn, envelope, map, identity, domains_result)
+            # The reinstall context: the package's own `uninstalled`
+            # record authorizes adopting the state a prior uninstall
+            # kept — the detached suggested roles, the disabled apps, the
+            # record itself. Any other prior state is impossible here
+            # (`verify_record` refused it).
+            prior = Records.find(txn, manifest.name)
+            reinstall = !prior.nil? && prior.status == "uninstalled"
+
+            if err = install_domains(txn, envelope, map, identity, actor_id, domains_result)
               next err
             end
             if err = install_role_templates(txn, envelope, map, identity, manifest, counters)
               next err
             end
-            if err = install_roles(txn, envelope, roles, actor, counters)
+            if err = install_roles(txn, envelope, roles, actor, reinstall, counters)
               next err
             end
-            if err = install_apps(txn, envelope, map, manifest, actor, actor_id, counters)
+            if err = install_apps(txn, envelope, map, manifest, actor, actor_id, reinstall, counters)
               next err
             end
             if err = install_seed(txn, envelope, map, counters)
@@ -147,6 +179,9 @@ module Facet
             # The record — the surfaces list fingerprints what actually
             # landed (read back from the projections, so the upgrade
             # service recomputes the same hashes from the same source).
+            # A reinstall re-lands it through an update: the uninstalled
+            # record still holds the id, and the audit trail (installed_at,
+            # installed_by, the surfaces) refreshes onto the same row.
             surfaces = surface_entries(txn, envelope, map)
             record = {
               name:            manifest.name,
@@ -158,8 +193,19 @@ module Facet
               surfaces:        surfaces,
               status:          "installed",
             }
-            record_result = Document::Create.call(txn, "core", "InstalledPackage",
-              record.to_json, actor, doc_id: "core.InstalledPackage.#{manifest.name}")
+            record_result = if reinstall
+                              # The reinstall resets the upgrade trail: the package is at
+                              # its installed version again, so a stale `upgraded_at` from
+                              # an earlier upgrade cycle clears with the re-land.
+                              patch = JSON.parse(record.to_json).as_h
+                              patch["upgraded_at"] = JSON::Any.new(nil)
+                              Document::Update.call(txn, "core", "InstalledPackage",
+                                "core.InstalledPackage.#{manifest.name}", patch.to_json, actor,
+                                actioner_id: actor_id, skip_authorization: true)
+                            else
+                              Document::Create.call(txn, "core", "InstalledPackage",
+                                record.to_json, actor, doc_id: "core.InstalledPackage.#{manifest.name}")
+                            end
             if record_result.is_a?(Facet::ServiceError)
               next record_result
             end
@@ -200,6 +246,20 @@ module Facet
         nil
       end
 
+      # The package's own record must not hold a live install. The record
+      # id is the package name (`core.InstalledPackage.{name}`), so a
+      # second install of the same package could never land its record —
+      # refuse at the gate with the escape named, instead of dying
+      # mid-job on a unique collision (F12-N2a). An `uninstalled` record
+      # is the reinstall's starting point and passes.
+      private def self.verify_record(db : DB::Connection, envelope : Archive::Envelope) : Facet::ServiceError?
+        prior = Records.find(db, envelope.manifest.name)
+        return nil if prior.nil? || prior.status == "uninstalled"
+        Facet::ServiceError.new(409,
+          "Package '#{prior.name}' is already installed (version #{prior.version}) — " \
+          "uninstall it before installing again, or upgrade it with facet package:upgrade")
+      end
+
       # The database-dependent checks: `requires.domains` presence and
       # the target-name resolution — every provided domain lands under a
       # name no live domain holds (a fresh install never merges).
@@ -225,6 +285,39 @@ module Facet
           end
         end
 
+        nil
+      end
+
+      # The suggested roles stay inside the installing caller's authority
+      # (F12-N7): a real caller cannot tick a role whose declared level
+      # sits above their own — the same ceiling a hand-written
+      # `iam.Roles` create answers to (`RoleAuthority.authorize_roles`).
+      # `caller` is nil on the headless paths (the CLI), and the system
+      # and preview contexts bypass exactly as `authorize_transition`
+      # does. The package write itself still runs under the system
+      # context — the check is pre-flight, not a rewrite of the write
+      # path.
+      private def self.verify_role_levels(envelope : Archive::Envelope, roles : Array(String), caller : RBAC::AuthContext?) : Facet::ServiceError?
+        return nil if caller.nil? || roles.empty?
+        return nil if caller.system? || caller.preview?
+        principal = caller.principal
+        return nil unless principal.is_a?(RBAC::Principal::Real)
+
+        caller_level = principal.active_role.level
+        if caller_level.nil?
+          return Facet::ServiceError.new(403,
+            "Role authority refused this write: the elected role carries no usable authority level")
+        end
+
+        envelope.roles.sort_by(&.name).each do |role|
+          next unless roles.includes?(role.name)
+          level = role.content.as_h?.try(&.["level"]?).try(&.as_i?)
+          next if level.nil?
+          next unless level > caller_level
+          return Facet::ServiceError.new(403,
+            "Role authority refused this write: package role '#{role.name}' " \
+            "(level #{level}) is above the caller level (#{caller_level})")
+        end
         nil
       end
 
@@ -262,12 +355,18 @@ module Facet
 
       # Phase 1 — the unchanged domain bundles, under the resolved target
       # names, stamped with the package identity. `Import.call` answers
-      # a rejection with a `ServiceError`.
+      # a rejection with a `ServiceError`. The installing caller becomes
+      # each domain's first editor (F12-N8): `Editors.grant` skips
+      # non-account actioners, so a headless install — no real caller —
+      # leaves no editor row, exactly like a system-created domain.
+      # Without the grant the package domain would have no editor at all,
+      # and no human, not even an admin wildcard, could draft from it.
       private def self.install_domains(
         txn : DB::Connection,
         envelope : Archive::Envelope,
         map : Hash(String, String),
         identity : Domain::Portable::Import::PackageIdentity,
+        actor_id : String,
         domains_result : Array({provided: String, target: String, created: Bool}),
       ) : Facet::ServiceError?
         envelope.domains.sort_by(&.name).each do |entry|
@@ -276,6 +375,7 @@ module Facet
           case result
           in Domain::Portable::Import::Result
             domains_result << {provided: entry.name, target: target, created: result.created}
+            Domain::Editors.grant(txn, target, actor_id, actor_id)
           in Facet::ServiceError
             return result
           end
@@ -315,20 +415,31 @@ module Facet
       # Phase 3 — the suggested roles the admin ticked, always composed
       # (`RoleComposition` derives the rights from the templates during
       # the create). The System context is the bypass tier: an install
-      # must not fail on the absent operator's level.
+      # must not fail on the absent operator's level — the caller's
+      # ceiling applies at the verify phase (`verify_role_levels`), not
+      # here. On a reinstall the roles a prior uninstall detached are
+      # re-attached through an update: the composition re-merges the
+      # rights from the freshly landed templates.
       private def self.install_roles(
         txn : DB::Connection,
         envelope : Archive::Envelope,
         roles : Array(String),
         actor : RBAC::AuthContext,
+        reinstall : Bool,
         counters : Counters,
       ) : Facet::ServiceError?
         envelope.roles.sort_by(&.name).each do |role|
           next unless roles.includes?(role.name)
           # The role document id is the qualified form the seeds use
           # (`iam.Roles.<name>`); account documents reference that id.
-          result = Document::Create.call(txn, "iam", "Roles", role_body(role).to_json,
-            actor, doc_id: "iam.Roles.#{role.name}")
+          id = "iam.Roles.#{role.name}"
+          result = if reinstall && Util::Projections.exists?(txn, "iam", "Roles", id)
+                     Document::Update.call(txn, "iam", "Roles", id, role_patch(role).to_json,
+                       actor, skip_authorization: true)
+                   else
+                     Document::Create.call(txn, "iam", "Roles", role_body(role).to_json,
+                       actor, doc_id: id)
+                   end
           if result.is_a?(Facet::ServiceError)
             return result
           end
@@ -348,10 +459,11 @@ module Facet
         manifest : Manifest,
         actor : RBAC::AuthContext,
         actor_id : String,
+        reinstall : Bool,
         counters : Counters,
       ) : Facet::ServiceError?
         envelope.apps.sort_by(&.slug).each do |app|
-          if err = install_app(txn, app, map, manifest, actor, actor_id)
+          if err = install_app(txn, app, map, manifest, actor, actor_id, reinstall)
             return err
           end
           counters.apps_created += 1
@@ -360,10 +472,15 @@ module Facet
         nil
       end
 
-      # Creates one packaged app and its activated deployment. The create
-      # hook stamps `client_id`; the deployment lands as the next
-      # revision and `active_deployment` points at it — the same
-      # two-step the deploy route runs.
+      # Creates one packaged app and its activated deployment — or, on a
+      # reinstall, reactivates the app a prior uninstall disabled (the
+      # row was kept with its deployments and call log for the audit).
+      # The create path stamps `client_id`; the deployment lands as the
+      # next revision and `active_deployment` points at it — the same
+      # two-step the deploy route runs. The reactivate path patches the
+      # author's grant set (rewritten per the map — a renamed reinstall
+      # points at the new domains) and lands a fresh deployment the same
+      # way the upgrade's app pass runs.
       private def self.install_app(
         txn : DB::Connection,
         app : Archive::App,
@@ -371,8 +488,22 @@ module Facet
         manifest : Manifest,
         actor : RBAC::AuthContext,
         actor_id : String,
+        reinstall : Bool,
       ) : Facet::ServiceError?
         author = app.content.as_h? || {} of String => JSON::Any
+
+        if reinstall && Util::Projections.exists?(txn, "app", "App", app.slug)
+          patch = {} of String => JSON::Any
+          patch["status"] = JSON::Any.new("active")
+          if grants = author["grants"]?
+            patch["grants"] = Rewrite.app_grants(grants, map)
+          end
+          updated = Document::Update.call(txn, "app", "App", app.slug, patch.to_json,
+            actor, actioner_id: actor_id, skip_authorization: true)
+          return updated if updated.is_a?(Facet::ServiceError)
+          return create_deployment(txn, app, manifest, actor, actor_id)
+        end
+
         body = {} of String => JSON::Any
         APP_CONTENT_FIELDS.each do |field|
           value = author[field]?
@@ -477,9 +608,19 @@ module Facet
       # descriptor's `label` maps onto the role's `description` (the
       # doctype has no label field; the display name is the role name).
       private def self.role_body(role : Archive::Role) : JSON::Any
-        content = role.content.as_h? || {} of String => JSON::Any
         body = {} of String => JSON::Any
         body["name"] = JSON::Any.new(role.name)
+        role_patch(role).as_h.each { |key, value| body[key] = value }
+        JSON::Any.new(body)
+      end
+
+      # The `iam.Roles` update body a reinstall's re-attach carries — the
+      # descriptor's power fields without `name` (the identity is fixed;
+      # the doc id already pins it). The composition re-merges the
+      # rights from `template_refs` on the write.
+      private def self.role_patch(role : Archive::Role) : JSON::Any
+        content = role.content.as_h? || {} of String => JSON::Any
+        body = {} of String => JSON::Any
         if level = content["level"]?
           body["level"] = level
         end

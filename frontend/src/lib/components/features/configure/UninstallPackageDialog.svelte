@@ -30,8 +30,9 @@
 		open = $bindable(false),
 		/** The installed package's name — the uninstall route's target. */
 		packageName,
-		/** The record's content (`core.InstalledPackage`) — renders the domain
-		 *  map and the surface counts. */
+		/** The page's mapped `InstalledRow` (camelCase keys) — not the raw
+		 *  `core.InstalledPackage` document. Renders the domain map and the
+		 *  surface counts. */
 		record = null,
 		/** Called after the uninstall job lands — hosts refresh their lists. */
 		onchanged,
@@ -83,7 +84,7 @@
 	 *  targets (the provided names are the package's, the targets are what
 	 *  actually landed). */
 	const targetDomains = $derived.by(() => {
-		const map = record?.['domain_map'];
+		const map = record?.domainMap;
 		if (!map || typeof map !== 'object') return [] as string[];
 		return Object.values(map as Record<string, unknown>).filter(
 			(v): v is string => typeof v === 'string'

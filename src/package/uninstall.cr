@@ -25,9 +25,10 @@ module Facet
     #
     # The `core.InstalledPackage` record stays, marked `uninstalled` —
     # the audit trail of what was installed, when, and by whom. A
-    # re-install of the same package name starts fresh (a new record
-    # replaces the tombstoned id's content through the normal create
-    # path — the installer writes the same doc id).
+    # re-install of the same package name is the recovery path: the
+    # install re-attaches the detached roles, reactivates the disabled
+    # apps, and re-lands the record on the same doc id through an update
+    # (see `Install`).
     module Uninstall
       Log = ::Log.for("facet.package.uninstall")
 
