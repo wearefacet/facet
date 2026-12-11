@@ -11,6 +11,7 @@ import {
 	effectiveScopeOf,
 	formatPermissionLine,
 	templateDotColor,
+	templateRemovalWrite,
 	UNRESTRICTED,
 	type TemplateContentLike
 } from './roleTemplates.js';
@@ -281,5 +282,32 @@ describe('templateDotColor', () => {
 	it('assigns a stable palette colour per name', () => {
 		expect(templateDotColor('sales_rep')).toBe(templateDotColor('sales_rep'));
 		expect(templateDotColor('a')).not.toBe(templateDotColor('b'));
+	});
+});
+
+// ── The delete resolution's remove write ─────────────────────────────────
+
+describe('templateRemovalWrite', () => {
+	it('keeps the remaining refs — the server re-merges from them', () => {
+		expect(templateRemovalWrite(['sales_rep', 'sales_manager'], 'sales_rep')).toEqual({
+			template_refs: ['sales_manager']
+		});
+	});
+
+	it('drops only the removed name', () => {
+		expect(templateRemovalWrite(['a', 'b', 'c'], 'b')).toEqual({ template_refs: ['a', 'c'] });
+	});
+
+	it('sends the empty merge as rights when the removed template was the only ref', () => {
+		// The same shape the backend merge of zero templates lands
+		// (`TemplateMerge.merge([])` — the fail-closed default tags).
+		expect(templateRemovalWrite(['sales_rep'], 'sales_rep')).toEqual({
+			permissions: [],
+			visible_tags: { '*.*': ['default'] }
+		});
+		expect(templateRemovalWrite([], 'sales_rep')).toEqual({
+			permissions: [],
+			visible_tags: { '*.*': ['default'] }
+		});
 	});
 });

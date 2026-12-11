@@ -32,7 +32,7 @@ module Facet
     # - `Kemal::Exceptions::InvalidQueryRequest` — a QUERY body without a
     #   `Content-Type` header → JSON 400 (RFC 10008).
     #
-    # - `PQ::PQError` — an unexpected database failure. Two cases are
+    # - `PQ::PQError` — an unexpected database failure. Three cases are
     #   expected and actionable:
     #
     #   - the concurrent-write race on the mutation log (SQLSTATE 23505 on
@@ -45,6 +45,12 @@ module Facet
     #     (`Document::UniqueConstraint`) answers the common case; this maps
     #     the race window where a competing write committed between the
     #     check and the insert.
+    #   - a connection-closure SQLSTATE (class 08, or 57P01 while the
+    #     database shuts down; detected by
+    #     `Helpers.dependency_unavailable?`) → 503 with `postgresql` named
+    #     — the honest class for a request that outlives its database
+    #     (F09-N3). The write-conflict rule excludes these SQLSTATEs, so a
+    #     read can never answer the 409 on a dying connection.
     #
     #   Every other database error keeps the generic JSON 500.
     #
@@ -117,10 +123,12 @@ module Facet
           Helpers::HTTP_LOG.warn { "#{env.request.method} #{env.request.path} → 422 unique field constraint" }
           write_unique_conflict(env, ex)
         elsif dependency = Helpers.dependency_unavailable?(ex)
-          # The PostgreSQL pool cannot reach its server — a dependency
-          # outage, not a request error. `DB::ConnectionRefused` is not a
-          # `PQ::PQError`, but this branch keeps the classification in one
-          # place; the generic branch below also reaches it.
+          # A connection-level failure of a backing service: the PostgreSQL
+          # pool cannot reach its server, or the server reported the
+          # connection gone (class 08 / 57P01 — the database is going
+          # away). `DB::ConnectionRefused` is not a `PQ::PQError`, but this
+          # branch keeps the classification in one place; the generic
+          # branch below also reaches it.
           write_dependency_unavailable(env, dependency)
         else
           # An unexpected database failure never names its SQL or constraint

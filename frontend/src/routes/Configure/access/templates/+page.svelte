@@ -16,7 +16,7 @@
 	import NewTemplateDialog from '$lib/components/features/admin/NewTemplateDialog.svelte';
 	import TemplateImpactDialog from '$lib/components/features/admin/TemplateImpactDialog.svelte';
 	import TemplateDeleteDialog from '$lib/components/features/admin/TemplateDeleteDialog.svelte';
-	import { templateDotColor } from '$lib/components/features/admin/roleTemplates.js';
+	import { templateDotColor, templateRemovalWrite } from '$lib/components/features/admin/roleTemplates.js';
 	import type { RoleTemplateContent, RoleContent, AccountContent } from '$lib/iam/content.js';
 	import { fetchTemplateImpact, type TemplateImpact } from '$lib/iam/roleTemplateApi.js';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
@@ -38,9 +38,11 @@
 	 * propagation re-merges every referencing role in one transaction.
 	 *
 	 * Deleting a referenced template requires a resolution — detach every
-	 * referencing role (they keep their current rights) or remove the
-	 * template from them (they re-merge without it) — both plain role
-	 * writes issued before the delete.
+	 * referencing role (they keep their current rights, `template_refs: []`)
+	 * or remove the template from them: refs that remain go out as the
+	 * `template_refs` write (the server re-merges from them), and a role
+	 * with no ref left gets the empty merge as an explicit rights write.
+	 * All plain role writes, issued before the delete.
 	 */
 
 	type TemplateItem = { data: RoleTemplateContent; meta: { id: string; mid?: string } };
@@ -328,11 +330,10 @@
 				const roleName = roleDocIdToName(entry.name);
 				const role = roles.find((r) => (r.data.name ?? '') === roleName);
 				if (!role) continue;
-				const currentRefs = role.data.template_refs ?? [];
 				const payload =
 					mode === 'detach'
 						? { template_refs: [] }
-						: { template_refs: currentRefs.filter((r) => r !== name) };
+						: templateRemovalWrite(role.data.template_refs ?? [], name);
 				await driver.domain('iam').doctype('Roles').doc(entry.name).update(payload);
 			}
 			await deleteTemplate(name);

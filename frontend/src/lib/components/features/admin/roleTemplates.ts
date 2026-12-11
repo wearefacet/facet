@@ -74,6 +74,32 @@ export interface MergedTemplates {
 const SEP = String.fromCharCode(0);
 
 /**
+ * The role write the delete resolution's remove branch sends for one
+ * referencing role (`doc/backend/rbac.md` → Deletion):
+ *
+ * - Refs that remain go out as the `template_refs` write — the compose
+ *   path re-merges the role's rights from them, and the role stays
+ *   composed on the templates it still follows.
+ * - No ref remains: the empty merge goes out as an explicit rights write
+ *   (`permissions: []`, `visible_tags` at the fail-closed default) — the
+ *   role becomes custom with no rights and keeps detach provenance.
+ *
+ * A bare `{template_refs: []}` write never carries the remove intent —
+ * the server reads it as detach and keeps the materialized rights.
+ */
+export type TemplateRemovalWrite =
+	| { template_refs: string[] }
+	| { permissions: PermissionRaw[]; visible_tags: VisibleTagsMap };
+
+/** Builds the remove-resolution write for one role from its current refs. */
+export function templateRemovalWrite(currentRefs: string[], removedName: string): TemplateRemovalWrite {
+	const remaining = currentRefs.filter((ref) => ref !== removedName);
+	if (remaining.length > 0) return { template_refs: remaining };
+	const emptyMerge = mergeTemplates([], []);
+	return { permissions: emptyMerge.permissions, visible_tags: emptyMerge.visible_tags };
+}
+
+/**
  * Port of the backend `RBAC::TemplateMerge.merge` — the pure merge of role
  * templates into a composed role's materialized rights — plus origin
  * tracking for the editor's origin dots.

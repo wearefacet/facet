@@ -508,7 +508,12 @@ A template update runs in one transaction: the `iam.RoleTemplate` mutation is wr
 
 ### Deletion
 
-Deleting a referenced template answers `409 template_in_use` with the role list. The client resolves it with a normal write: **detach and delete** (every referencing role becomes custom with its current rights) or **remove from roles and delete** (the ref is removed and the roles re-merge without it).
+Deleting a referenced template answers `409 template_in_use` with the role list. The client resolves the conflict with normal role writes, then deletes the template:
+
+- **Detach and delete** — every referencing role gets a `{template_refs: []}` write. Each role becomes custom and keeps its materialized rights.
+- **Remove from roles and delete** — each role drops the deleted template's name from its refs. A role with refs left sends the remaining refs as its `template_refs` write; the compose path re-merges its rights from the remaining templates. A role with no ref left sends the empty merge as an explicit rights write (`permissions: []`, `visible_tags` at the fail-closed default); it becomes custom with no rights, and `derived_from` records where its rights came from.
+
+The API has no resolution flag. A plain `template_refs` write keeps one meaning everywhere (compose when non-empty, detach when empty); the remove resolution is the refs write or the rights write, chosen by what remains.
 
 ### Impact preview
 

@@ -29,10 +29,13 @@ module Facet
     #                required property, a wrong shape, an unknown node type
     #                (nothing renders it), an `input` / `input-*` binding
     #                that cannot resolve (dotted path, unknown field) or
-    #                targets a container/computed field, a `relation`
-    #                whose `source.rel` names no child relationship, and a
-    #                duplicate relation column key. Assistant write tools
-    #                reject the mutation on any `:error`.
+    #                targets a container/computed field (the auto `input`
+    #                node excepted for a reference-item array — it binds
+    #                the collection shape and renders the reference list
+    #                editor), a `relation` whose `source.rel` names no
+    #                child relationship, and a duplicate relation column
+    #                key. Assistant write tools reject the mutation on any
+    #                `:error`.
     # - `:warning` — the node renders but degrades (empty `options`,
     #                unknown `relation.view`, an input/field-type affinity
     #                mismatch, a `read_only` binding, an interpolation or
@@ -114,11 +117,17 @@ module Facet
         "input-list"       => ["field", "label"],
       }
 
-      # Field types a scalar `input-*` node cannot edit: containers and
-      # computed fields. Binding such a field to a scalar input is an
-      # `:error` — the form renders but the payload can never validate
-      # (e.g. an `input-text` bound to an `array` field saves a string
-      # and the backend rejects it with `invalid_type`).
+      # Field types an input node cannot edit: containers and computed
+      # fields. Binding such a field to an input is an `:error` — the form
+      # renders but the payload can never validate (e.g. an `input-text`
+      # bound to an `array` field saves a string and the backend rejects
+      # it with `invalid_type`).
+      #
+      # The auto `input` node has one exemption: an `array` whose items
+      # are references (`reference_item_array?`). That node binds the
+      # field's collection shape and renders the reference list editor.
+      # The specialized `input-reference` node and the other containers
+      # (`object`, `dictionary`, `data`) keep the rejection.
       private CONTAINER_TYPES = Set{"array", "object", "dictionary", "data"}
 
       # Field types whose values `input-list` may edit: the list editor
@@ -481,7 +490,8 @@ module Facet
       # - `:error` for a dotted path (the form write path binds flat keys
       #   only — a dotted binding saves a stray top-level key),
       # - `:error` for an unknown first segment,
-      # - `:error` for a scalar input bound to a container/computed field,
+      # - `:error` for a scalar input bound to a container/computed field
+      #   (the auto `input` node excepted for a reference-item array),
       # - `:warning` for a `read_only` binding (the value can never be saved),
       # - `:warning` for an affinity mismatch (control ↔ field type).
       private def self.check_input_binding(
@@ -515,7 +525,7 @@ module Facet
             "(the patch builder strips it and the backend rejects it)")
         end
         return check_input_list_binding(bound, bound_type, field, path, issues) if type == "input-list"
-        return issue_container_binding(type, bound_type, field, path, issues) if container_binding?(bound_type)
+        return issue_container_binding(type, bound, field, path, issues) if container_binding?(type, bound)
         issue_affinity_mismatch(type, bound_type, field, path, issues)
       end
 
@@ -595,19 +605,36 @@ module Facet
       # A scalar input cannot edit a container/computed field — the
       # payload can never validate. `nil` (typeless definition) counts as
       # unusable too.
-      private def self.container_binding?(bound_type : String?) : Bool
+      #
+      # The auto `input` node is exempt for a reference-item array: it
+      # binds the field's collection shape and renders the reference list
+      # editor. `input-reference` and every other container keep the
+      # rejection.
+      private def self.container_binding?(type : String, bound : FieldDefinition) : Bool
+        return false if type == "input" && reference_item_array?(bound)
+        bound_type = bound.type.try(&.type_name)
         bound_type.nil? || CONTAINER_TYPES.includes?(bound_type)
+      end
+
+      # The one container shape the auto `input` node may bind: an `array`
+      # whose items are references. An item descriptor that declares a
+      # `doctype` parses as `reference` even when it omits the type name,
+      # so both spellings match.
+      private def self.reference_item_array?(bound : FieldDefinition) : Bool
+        return false unless bound.type.try(&.type_name) == "array"
+        bound.items.try(&.type).try(&.type_name) == "reference"
       end
 
       private def self.issue_container_binding(
         type : String,
-        bound_type : String?,
+        bound : FieldDefinition,
         field : String,
         path : String,
         issues : Array(Issue),
       ) : Nil
+        bound_type = bound.type.try(&.type_name)
         issues << Issue.new(:error, join(path, "field"),
-          "'#{type}' node cannot bind '#{field}' (#{container_field_hint(bound_type)})")
+          "'#{type}' node cannot bind '#{field}' (#{container_field_hint(bound, bound_type)})")
       end
 
       # Warns when the input node's control does not match the bound
@@ -668,10 +695,18 @@ module Facet
           "'input-list' node edits '#{field}' whose items are '#{item_type}' — the list editor produces strings")
       end
 
-      # Actionable hint appended to the container-binding error.
-      private def self.container_field_hint(bound_type : String?) : String
+      # Actionable hint appended to the container-binding error. A
+      # reference-item array names the auto `input` node — the one node
+      # that binds it — so no hint sends the author to a node that
+      # refuses the binding.
+      private def self.container_field_hint(bound : FieldDefinition, bound_type : String?) : String
         case bound_type
-        when "array"      then "type 'array' — use an 'input-list' node for string arrays, or an 'array' node with child inputs"
+        when "array"
+          if reference_item_array?(bound)
+            "type 'array' — use an 'input' node — it renders the reference picker list for this field type"
+          else
+            "type 'array' — use an 'input-list' node for string arrays, or an 'array' node with child inputs"
+          end
         when "object"     then "type 'object' — use an 'object' wrapper node with child inputs for the sub-fields, or an 'input' node for a schema-checked JSON editor"
         when "dictionary" then "type 'dictionary' — use an 'input' node for a schema-checked JSON editor"
         when "data"       then "type 'data' — computed fields are read-only"

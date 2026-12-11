@@ -569,19 +569,19 @@ module Facet
 
       # The label gate (B-296): an aggregate root must be findable. A
       # doctype with neither template keeps a NULL `search` and a NULL
-      # `display_name`, so the cross-doctype search skips it and the bare
-      # `search` filter matches only the row id — the reference picker then
-      # answers "no matches" while rows exist. `search` defaults to
-      # `{{ display_name }}`, so declaring the label alone is enough.
+      # `display_name`, so the cross-doctype search has no corpus to match
+      # and the bare `search` filter matches only the row id — the
+      # reference picker then answers "no matches" while rows exist.
+      # `search` defaults to `{{ display_name }}`, so declaring the label
+      # alone is enough.
       #
       # An owned child (`member_of`) is exempt: it is reached through its
       # parent, and `Doctype::Check` reports the missing label as a notice.
       # A doctype with `aggregate_root: false` and no `member_of` is exempt
-      # too: it is not an aggregate root, so the runtime never surfaces it
-      # through the cross-doctype search, and `Doctype::Check` flags the
-      # missing root declaration itself (`:composition` warning). The rule
-      # applies to a declared template only — an empty string is "not
-      # declared".
+      # too: it is not an aggregate root, so the label gate does not apply
+      # to it, and `Doctype::Check` flags the missing root declaration
+      # itself (`:composition` warning). The rule applies to a declared
+      # template only — an empty string is "not declared".
       private def self.validate_templates_present(definition, errors : Array(ValidationError))
         return unless definition.aggregate_root
         return if declared?(definition.display_name) || declared?(definition.search)

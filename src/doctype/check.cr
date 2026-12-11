@@ -128,11 +128,10 @@ module Facet
 
       # Notices about optional config that is absent. The two single-miss
       # notices are `:info` — the runtime degrades gracefully. A doctype
-      # that declares NEITHER template is invisible to every search
-      # surface (the cross-doctype search endpoint skips it; the bare
-      # search filter matches only the document id). An aggregate root in
-      # that state is an `:error` — the authoring gate refuses to create it
-      # (B-296). An owned child is a notice: it is reached through its
+      # that declares NEITHER template has no search corpus and no label,
+      # so search reaches its rows only by document id. An aggregate root
+      # in that state is an `:error` — the authoring gate refuses to create
+      # it (B-296). An owned child is a notice: it is reached through its
       # parent, so the missing label degrades the child surfaces only.
       private def self.check_defaults(
         definition : DoctypeDefinition,
@@ -156,8 +155,10 @@ module Facet
 
         # No `search` template: the write path stages the folded
         # display_name as the fallback corpus (B-115), so the bare `search`
-        # filter matches the label. The template stays the opt-in for the
-        # cross-doctype search endpoint and the agent tools.
+        # filter and the cross-doctype search endpoint both match the
+        # label. With neither template there is no corpus and no label —
+        # the bare filter matches only the document id, and the endpoint
+        # has nothing to match.
         search = definition.search
         search_missing = search.nil? || search.empty?
         if search_missing
@@ -167,8 +168,9 @@ module Facet
                 severity: :error,
                 category: :defaults,
                 field: nil,
-                message: "No display_name and no search template: the cross-doctype search endpoint skips " \
-                         "the doctype and the bare search filter matches only the document id — " \
+                message: "No display_name and no search template: the doctype has no search corpus and no label — " \
+                         "the bare search filter matches only the document id and the cross-doctype search " \
+                         "endpoint has nothing to match — " \
                          "declare display_name (search defaults to it) or a search template",
               )
             else
@@ -185,8 +187,8 @@ module Facet
               severity: :info,
               category: :defaults,
               field: nil,
-              message: "No search template declared: search defaults to the display_name corpus; " \
-                       "the cross-doctype search endpoint skips this doctype",
+              message: "No search template declared: search defaults to the display_name corpus — " \
+                       "the folded label serves the bare search filter and the cross-doctype search endpoint",
             )
           end
         end

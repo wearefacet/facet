@@ -85,6 +85,37 @@
 	};
 
 	/**
+	 * F10-N2 surface: a fallback form whose one editable field is `any` with
+	 * an object default. The plain text input edits the stored object as JSON
+	 * text, and an invalid parse gates the save with the structured fields
+	 * (B-118).
+	 */
+	const anyFieldDef: DoctypeDef = {
+		doctype: 'Widget',
+		domain: 'crm',
+		fields: [{ key: 'payload', type: 'any', title: 'Payload', default: { free: [1, 2] } }],
+		children: [],
+		actions: []
+	};
+
+	// Dedicated driver for the any-field gate story — its play counts Widget
+	// creates, so it must not share state with the other stories.
+	const anyGateDriver = createMockDriver();
+
+	/**
+	 * Set one JSON draft through the native input and fire the input/change
+	 * pair the any-field commit runs on (the DvtInputText stories' typeJson).
+	 * `userEvent.type` parses braces and brackets as keyboard modifiers, so
+	 * raw JSON text cannot go through it.
+	 */
+	function typeAny(input: Element, text: string): void {
+		const el = input as HTMLInputElement;
+		el.value = text;
+		el.dispatchEvent(new Event('input', { bubbles: true }));
+		el.dispatchEvent(new Event('change', { bubbles: true }));
+	}
+
+	/**
 	 * Definition with one `file` field — the fallback form must render the
 	 * `DvtInputFile` uploader, not a raw textbox holding the artifact id.
 	 */
@@ -414,8 +445,9 @@
 		</div>
 	{/snippet}
 </Story>
-the implied scheme, a dotless value is refused with a field error at blur instead of silently reaching
-the wire. -->
+<!-- B-294: the fallback form's url field completes a dotted bare host to
+	the implied scheme, a dotless value is refused with a field error at blur instead of silently reaching
+	the wire. -->
 <Story
 	name="FallbackUrlBlurGate"
 	play={async ({ canvasElement }) => {
@@ -782,6 +814,90 @@ the wire. -->
 				def={colorFieldDef}
 				view={{ kind: 'form', template: null }}
 				driver={colorGateDriver}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!-- F10-N2: the fallback form's plain text input edits a non-scalar `any`
+	value as JSON text — never the DOM's [object Object]. A valid edit parses
+	back into the bag, so Create stores the object, not the raw text. -->
+<Story
+	name="FallbackAnyObjectEditsAsJson"
+	play={async ({ canvasElement }) => {
+		await sleep(50);
+		const canvas = within(canvasElement);
+		// The stored object shows as the read pipeline's JSON text.
+		await expect(canvas.getByDisplayValue('{"free":[1,2]}')).toBeVisible();
+		// A valid JSON edit parses back into the bag on commit (change).
+		typeAny(canvas.getByRole('textbox', { name: 'Payload' }), '{"free":[3,4]}');
+		await waitFor(() => {
+			expect(canvas.getByDisplayValue('{"free":[3,4]}')).toBeVisible();
+		});
+		// Create stores the parsed structure — never the raw text.
+		const before = await driver.domain('crm').doctype('Widget').list({ items: 500 });
+		await userEvent.click(canvas.getByRole('button', { name: 'Create' }));
+		await waitFor(async () => {
+			const after = await driver.domain('crm').doctype('Widget').list({ items: 500 });
+			expect(after.data.length).toBe(before.data.length + 1);
+			expect(after.data.at(-1)?.data.payload).toEqual({ free: [3, 4] });
+		});
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;">
+			<DocumentForm
+				mode="create"
+				def={anyFieldDef}
+				view={{ kind: 'form', template: null }}
+				{driver}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!-- F10-N2: invalid JSON in the fallback `any` input blocks the save — the
+	last valid structure stays bound, the field error names the problem, and
+	the banner gates the submit like the structured fields (B-118). -->
+<Story
+	name="FallbackAnyInvalidJsonBlocksSave"
+	play={async ({ canvasElement }) => {
+		await sleep(50);
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox', { name: 'Payload' });
+		const before = await anyGateDriver.domain('crm').doctype('Widget').list({ items: 500 });
+
+		// Invalid JSON: the field error shows and Create saves nothing.
+		typeAny(input, '{"free":[3,4');
+		await waitFor(() => expect(canvas.getByRole('alert')).toHaveTextContent(/Invalid JSON/));
+		await userEvent.click(canvas.getByRole('button', { name: 'Create' }));
+		await expect(
+			canvas.getByText('Some fields hold invalid JSON. Fix them before you save.')
+		).toBeVisible();
+		const afterInvalid = await anyGateDriver.domain('crm').doctype('Widget').list({ items: 500 });
+		expect(afterInvalid.data.length).toBe(before.data.length);
+
+		// Repairing the text commits the parsed structure and clears the
+		// field error; the next Create passes the gate.
+		typeAny(input, '{"free":[3,4]}');
+		await waitFor(() => {
+			expect(canvas.queryByText('Invalid JSON. Fix the syntax before you save.')).toBeNull();
+		});
+		await userEvent.click(canvas.getByRole('button', { name: 'Create' }));
+		await waitFor(async () => {
+			const after = await anyGateDriver.domain('crm').doctype('Widget').list({ items: 500 });
+			expect(after.data.length).toBe(before.data.length + 1);
+			expect(after.data.at(-1)?.data.payload).toEqual({ free: [3, 4] });
+		});
+	}}
+>
+	{#snippet template()}
+		<div style="max-width: 720px; padding: 24px;">
+			<DocumentForm
+				mode="create"
+				def={anyFieldDef}
+				view={{ kind: 'form', template: null }}
+				driver={anyGateDriver}
 			/>
 		</div>
 	{/snippet}

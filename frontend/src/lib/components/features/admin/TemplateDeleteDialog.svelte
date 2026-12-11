@@ -17,7 +17,9 @@
 	 * - **Detach** — every referencing role becomes custom, keeping its
 	 *   current rights (`{template_refs: []}` per role).
 	 * - **Remove** — the template ref is dropped and the roles re-merge
-	 *   without it (`{template_refs: refs-without-it}` per role).
+	 *   without it: `{template_refs: refs-without-it}` per role, or the
+	 *   empty merge as an explicit rights write when no ref remains
+	 *   (`templateRemovalWrite` in `roleTemplates.ts`).
 	 */
 
 	let {

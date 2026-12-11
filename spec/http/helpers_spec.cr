@@ -8,6 +8,20 @@ require "../support/http_helper"
 
 HTTPTest.init
 
+# A server-shaped connection-closure error (SQLSTATE 57P01,
+# `admin_shutdown`) with no constraint fields, built from the wire fields
+# the server sends. Terminating a live backend to produce the error is a
+# kernel race — the socket can close before the client reads the error
+# frame, and the pool then answers `DB::PoolRetryAttemptsExceeded` — so
+# the classification specs build the error directly.
+private def admin_shutdown_error : PQ::PQError
+  PQ::PQError.new([
+    PQ::Frame::ErrorResponse::Field.new(:severity, "FATAL", 'S'.ord.to_u8),
+    PQ::Frame::ErrorResponse::Field.new(:code, "57P01", 'C'.ord.to_u8),
+    PQ::Frame::ErrorResponse::Field.new(:message, "terminating connection due to administrator command", 'M'.ord.to_u8),
+  ])
+end
+
 describe Facet::HTTP::Helpers do
   describe ".json_error" do
     it "returns a JSON string with error message" do
@@ -251,6 +265,53 @@ describe Facet::HTTP::Helpers do
 
     it "is false for a non-database error" do
       Facet::HTTP::Helpers.mutation_write_conflict?(ArgumentError.new("nope")).should be_false
+    end
+
+    # F09-N3: a connection-closure error (the database going away under an
+    # in-flight request) carries no server verdict, so it can never be the
+    # concurrent-write race — the 503 dependency branch answers it.
+    it "is false for a connection-closure error (57P01 admin shutdown)" do
+      ex = admin_shutdown_error
+      Facet::Util::PgError.sqlstate(ex).should eq("57P01")
+      Facet::HTTP::Helpers.mutation_write_conflict?(ex).should be_false
+    end
+  end
+
+  describe ".connection_closed_sqlstate?" do
+    it "is true for the connection-exception class (08) and admin shutdown (57P01)" do
+      Facet::HTTP::Helpers.connection_closed_sqlstate?("08000").should be_true
+      Facet::HTTP::Helpers.connection_closed_sqlstate?("08006").should be_true
+      Facet::HTTP::Helpers.connection_closed_sqlstate?("57P01").should be_true
+    end
+
+    it "is false for other sqlstates and for nil" do
+      Facet::HTTP::Helpers.connection_closed_sqlstate?("23505").should be_false
+      Facet::HTTP::Helpers.connection_closed_sqlstate?("57014").should be_false
+      Facet::HTTP::Helpers.connection_closed_sqlstate?(nil).should be_false
+    end
+  end
+
+  describe ".dependency_unavailable?" do
+    # F09-N3: a server-reported connection closure names the dependency,
+    # whatever the request was doing.
+    it "maps a connection-closure server error (57P01) to postgresql" do
+      Facet::HTTP::Helpers.dependency_unavailable?(admin_shutdown_error).should eq("postgresql")
+    end
+
+    it "maps a refused PostgreSQL pool to postgresql" do
+      Facet::HTTP::Helpers.dependency_unavailable?(DB::ConnectionRefused.new("pool refused")).should eq("postgresql")
+    end
+
+    it "maps pool retry exhaustion to postgresql" do
+      Facet::HTTP::Helpers.dependency_unavailable?(DB::PoolRetryAttemptsExceeded.new).should eq("postgresql")
+    end
+
+    it "maps a refused socket to redis" do
+      Facet::HTTP::Helpers.dependency_unavailable?(Socket::ConnectError.new("Connection refused")).should eq("redis")
+    end
+
+    it "returns nil for an unrelated error" do
+      Facet::HTTP::Helpers.dependency_unavailable?(ArgumentError.new("nope")).should be_nil
     end
   end
 end

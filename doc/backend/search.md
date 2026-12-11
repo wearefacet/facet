@@ -1,6 +1,6 @@
 # Search — cross-doctype record search
 
-The global record-search engine behind the command palette (see [`../frontend/command-palette.md`](../frontend/command-palette.md)), the `@` picker escalation, and any future consumer that must find documents without knowing their doctype first. One term, every readable searchable doctype of a scope, one ranked response.
+The global record-search engine behind the command palette (see [`../frontend/command-palette.md`](../frontend/command-palette.md)), the `@` picker escalation, and any future consumer that must find documents without knowing their doctype first. One term, every readable doctype of a scope, one ranked response over the staged corpora.
 
 ## Source files
 
@@ -46,17 +46,19 @@ The response is the standard envelope. `data` holds per-doctype groups in rank o
 
 `scope` is `"domain"` or `"app"`. Every hit carries a root anchor; for a hit on a root doctype the anchor is the hit itself and `child_label` is null. The response carries labels only — never document `content` — so no field-maskable value leaves the server and the field-level read mask needs no per-row application here.
 
-## The searchability flag
+## Which doctypes join search
 
-A doctype joins search only when its definition declares a non-empty `search` template. The template is the opt-in: internal doctypes stay out of every search surface by not declaring one. A template-less doctype contributes no branch on this endpoint and in the agent tools.
+Every readable doctype joins search. A definition with a `search` template renders its corpus from the template; a definition without one stages a fallback corpus instead — the folded `display_name` (B-115) — so both kinds match on the staged `search` column. The read grant stays the gate: a doctype the caller cannot read contributes no branch on any search surface.
 
 A `search` template may use the reserved `{{ display_name }}` variable — the document's display label. A `display_name` template cannot use it: the validator rejects the self-reference at authoring time.
 
-On the raw list API, a doctype with no `search` template keeps a searchable corpus: the write path stages the folded `display_name` through the same whitespace-normalise → accent-fold → truncate pipeline as a rendered template (B-115). `filters[search]` then falls back to a three-arm contains match — the folded corpus, the raw `display_name` column, and the row `id`. The raw column arm covers rows with no staged corpus (definition-less writes via `ProjectionGucs.clear_all`, e.g. `core.Domain`) and lets an accented term match an accented label. See [`doctype-system.md`](doctype-system.md) → `search` and [`http-layer.md`](http-layer.md) → Filters.
+A doctype that declares **neither** template has no corpus and no label: the write path stages nothing, the branch (and the bare `search` list filter) cannot match its rows, and the authoring gate refuses the state on a new aggregate root (B-296). Rows written without a definition (`ProjectionGucs.clear_all`, e.g. `core.Domain`) keep a NULL corpus the same way.
+
+On the raw list API, a doctype with no `search` template keeps a searchable corpus: the write path stages the folded `display_name` through the same whitespace-normalise → accent-fold → truncate pipeline as a rendered template (B-115). `filters[search]` then falls back to a three-arm contains match — the folded corpus, the raw `display_name` column, and the row `id`. The raw column arm covers rows with no staged corpus and lets an accented term match an accented label; the `id` arm keeps by-id lookup working on a corpus-less doctype. The palette matches the same staged corpus (the folded-label arm) — the raw-column and `id` arms stay list-only, because a hit with no staged corpus has no rank and no label to show. See [`doctype-system.md`](doctype-system.md) → `search` and [`http-layer.md`](http-layer.md) → Filters.
 
 ## The statement (one per database)
 
-A domain sits on one database, so the domain-scoped search is one SQL statement. For every contributing doctype — the caller holds a read grant and the definition declares a `search` template — one OR-joined branch over `projections`:
+A domain sits on one database, so the domain-scoped search is one SQL statement. For every contributing doctype — the caller holds a read grant; the corpus is the rendered template or the staged fallback (B-115) — one OR-joined branch over `projections`:
 
 ```sql
 (SELECT …, similarity(search, $term)::float8 AS score

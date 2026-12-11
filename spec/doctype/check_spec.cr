@@ -238,8 +238,9 @@ module Facet::Doctype
           defaults = res.issues.select { |i| i.category == :defaults }
           defaults.size.should eq(1)
           defaults.first.severity.should eq(:info)
-          defaults.first.message.should contain("the cross-doctype search endpoint skips this doctype")
           defaults.first.message.should contain("search defaults to the display_name corpus")
+          defaults.first.message.should contain("the cross-doctype search endpoint")
+          defaults.first.message.should_not contain("skips")
         end
       end
 

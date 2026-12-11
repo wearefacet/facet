@@ -206,11 +206,10 @@ standard view kinds. None of them needs action.
 
 One error a fresh domain often carries: a doctype with no label template
 and no search template. The report says *"No display_name and no search
-template: the cross-doctype search endpoint skips the doctype…"*. If it
-names one of yours, open that doctype's **General** tab, set the **Label
-template**, save, and click **Refresh** on the Check tab. When nothing is
-left, the publish dialog confirms: "No problems detected. Ready to
-publish."
+template: the doctype has no search corpus and no label…"*. If it names one
+of yours, open that doctype's **General** tab, set the **Label template**,
+save, and click **Refresh** on the Check tab. When nothing is left, the
+publish dialog confirms: "No problems detected. Ready to publish."
 
 ## 7. Publish
 

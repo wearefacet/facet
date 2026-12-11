@@ -51,6 +51,28 @@ module Facet
       # enforce `unique: true` field constraints at the database level.
       MANAGED_INDEX_PREFIX = "idx_env_"
 
+      # SQLSTATE class of a connection-closure failure (PG class 08 —
+      # `connection_exception`: 08000, 08003, 08006 …). The wire or the
+      # server is gone; the statement never received a server verdict.
+      CONNECTION_CLOSED_SQLSTATE_CLASS = "08"
+
+      # SQLSTATE of a backend the PostgreSQL server terminated during its
+      # own shutdown (`admin_shutdown`, PG class 57 — operator
+      # intervention). Same honest answer as class 08: the dependency is
+      # going away (F09-N3).
+      ADMIN_SHUTDOWN_SQLSTATE = "57P01"
+
+      # True when the SQLSTATE says the PostgreSQL connection is gone —
+      # class 08 (`connection_exception`) or `57P01` (`admin_shutdown`, the
+      # database is stopping). Such an error carries no server verdict on
+      # the statement, so it can never classify as a constraint violation:
+      # the write-conflict rule excludes it (F09-N3), and the honest status
+      # is the 503 dependency branch.
+      def connection_closed_sqlstate?(sqlstate : String?) : Bool
+        return false if sqlstate.nil?
+        sqlstate == ADMIN_SHUTDOWN_SQLSTATE || sqlstate.starts_with?(CONNECTION_CLOSED_SQLSTATE_CLASS)
+      end
+
       # True when the exception is the concurrent-write race on the mutation
       # log: the insert trigger assigns `idx = MAX(idx)+1` per document, and
       # the unique index `idx_mutations_doc_id_idx` is the guard when two
@@ -61,9 +83,16 @@ module Facet
       # server-side retry; a fresh write reads the committed `MAX(idx)` and
       # takes the next free slot. SQLSTATE and constraint name are read via
       # the shared `Util::PgError` extractor.
+      #
+      # A connection-closure error (class 08, or 57P01 while the database
+      # shuts down) is excluded up front: it carries no server verdict, so
+      # it can never be this race — the dependency branch answers it 503
+      # (F09-N3).
       def mutation_write_conflict?(ex : Exception) : Bool
         return false unless ex.is_a?(PQ::PQError)
-        Util::PgError.sqlstate(ex) == UNIQUE_VIOLATION_SQLSTATE &&
+        sqlstate = Util::PgError.sqlstate(ex)
+        return false if connection_closed_sqlstate?(sqlstate)
+        sqlstate == UNIQUE_VIOLATION_SQLSTATE &&
           Util::PgError.constraint_name(ex) == MUTATION_IDX_INDEX
       end
 
@@ -125,6 +154,11 @@ module Facet
       #   whose host does not resolve).
       # - `DB::ConnectionRefused` — the PostgreSQL pool cannot reach its
       #   server.
+      # - `DB::PoolRetryAttemptsExceeded` — every pooled connection the
+      #   retry window tried was lost (`pg_terminate_backend`, a drain that
+      #   tears connections down mid-statement). The client never received
+      #   a server verdict, so the honest answer is the same as a refused
+      #   dial (F09-N3).
       #
       # `Redis::Error` is deliberately NOT matched: it is the base class of
       # every Redis protocol and command error, so a malformed command would
@@ -136,12 +170,22 @@ module Facet
       # socket dials on a request path are Redis (the event publisher is
       # fail-silent and the mailer is out of band), so naming `redis` is the
       # correct attribution for them.
+      #
+      # A `PQ::PQError` with a connection-closure SQLSTATE (class 08, or
+      # 57P01 while the database shuts down) names `postgresql`: the server
+      # reported the connection gone, whatever the request was doing — the
+      # honest 503 for an in-flight request that outlives its database
+      # (F09-N3).
       def dependency_unavailable?(ex : Exception) : String?
         case ex
         when ::Socket::ConnectError, ::Socket::Addrinfo::Error
           DEPENDENCIES["redis"]
         when ::DB::ConnectionRefused
           DEPENDENCIES["postgresql"]
+        when ::DB::PoolRetryAttemptsExceeded
+          DEPENDENCIES["postgresql"]
+        when ::PQ::PQError
+          DEPENDENCIES["postgresql"] if connection_closed_sqlstate?(Util::PgError.sqlstate(ex))
         end
       end
 

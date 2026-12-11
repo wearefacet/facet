@@ -470,7 +470,7 @@
 									severity: 'info',
 									category: 'defaults',
 									message:
-										'No search template declared: search defaults to the display_name corpus; the cross-doctype search endpoint skips this doctype'
+										'No search template declared: search defaults to the display_name corpus — the folded label serves the bare search filter and the cross-doctype search endpoint'
 								},
 								{
 									severity: 'warning',

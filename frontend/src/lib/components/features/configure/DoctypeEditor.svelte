@@ -199,14 +199,15 @@
 	let displayNameTemplate = $state('');
 	let searchTemplate = $state('');
 
-	// ── Check notices (General tab) ──────────────────────────
+	// ── Check notices (General tab) ──────────────────────
 	// `GET /Api/core/DocType/:id/check` is the authoring diagnostics
 	// endpoint (backend `Doctype::Check`). Its informational defaults
 	// notices tell the author what a missing template costs at runtime —
-	// a doctype with no `search` template stays out of the cross-doctype
-	// search endpoint. They render next to the template inputs they
-	// describe. The call is diagnostic: any failure (403 on a published
-	// doctype without update rights, 404, network) shows nothing.
+	// a doctype with no `search` template searches through its folded
+	// display label (the staged fallback corpus). They render next to the
+	// template inputs they describe. The call is diagnostic: any failure
+	// (403 on a published doctype without update rights, 404, network)
+	// shows nothing.
 	interface DoctypeCheckIssue {
 		severity: 'info' | 'warning' | 'error';
 		category: string;

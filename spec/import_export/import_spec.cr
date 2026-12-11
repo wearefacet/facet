@@ -66,6 +66,23 @@ private def import_auth_context(db : DB::Connection, role_id : String?) : Facet:
   Facet::RBAC::AuthContext.authenticated("import_caller", Facet::RBAC::ActiveRole.from_projection_content(role_content))
 end
 
+# Simulates a managed unique index the live definition no longer carries —
+# the aftermath of a failed index removal: the physical index stays in
+# place while the tracking row settles `dropped` (or vanishes, for an
+# operator-created index). The per-example managed-index reset drops the
+# physical index and the tracking row after the example ran.
+private def create_leftover_unique_index(db : DB::Connection, domain : String, doctype : String, field : String, tracking : Bool) : Nil
+  name = Facet::Index::Naming.index_name(domain, doctype, field, "unique_btree")
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS #{name} ON projections USING btree ((content->>'#{field}')) " \
+          "WHERE domain = '#{domain}' AND doc_type = '#{doctype}' AND deleted_at IS NULL")
+  return unless tracking
+  db.exec(
+    "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status) " \
+    "VALUES ($1, $2, $3, 'unique_btree', $4, 'dropped')",
+    domain, doctype, field, name,
+  )
+end
+
 describe Facet::Document::Import do
   before_each do
     # Money decode validates tickers against the in-memory currency registry,
@@ -555,6 +572,102 @@ describe Facet::Document::Import do
         r = result.as(Facet::Document::Import::Result)
         r.updated.should eq(1)
         import_doc_content(db, domain, dt, existing).as_h["name"].as_s.should eq("changed")
+      end
+    end
+  end
+
+  describe "unique collisions" do
+    # F02-N1: a collision the pre-check answers with the structured 422 —
+    # the common path a flagged scalar field takes.
+    it "fails the colliding row through the pre-check, naming the field" do
+      with_temp_doctype("impuniqpre", "Item") do |db, domain, dt|
+        create_import_doctype(db, domain, dt, %({"sku": {"type": "string", "unique": true}}))
+        create_import_doc(db, domain, dt, %({"sku": "DUP-1"}))
+
+        fresh = Facet::Util::ScriptHelpers.ulid
+        file = %([{"content": {"sku": "DUP-1"}}])
+        result = Facet::Document::Import.call(db, domain, dt,
+          Facet::Doctype::DefinitionStore.fetch(db, "#{domain}.#{dt}").not_nil!,
+          "json", file, [fresh], [false], Facet::RBAC::AuthContext.system)
+
+        failure = result.as(Facet::Document::Import::RowFailure)
+        failure.row.should eq(1)
+        failure.field.should eq("sku")
+        failure.message.should contain("must be unique")
+        failure.message.should_not contain("idx_env_")
+      end
+    end
+
+    # F02-N1: a `unique` money field carries an object value, so the
+    # pre-check skips it and the managed unique index enforces at the
+    # database. The violation must join the structured failure path and
+    # name the field through the live definition.
+    it "maps a database-level violation to the field through the live definition" do
+      with_temp_doctype("impuniqmoney", "Item") do |db, domain, dt|
+        create_import_doctype(db, domain, dt, %({"price": {"type": "money", "unique": true}}))
+        create_import_doc(db, domain, dt, %({"price": {"value": "9.50", "currency": "USD"}}))
+
+        fresh = Facet::Util::ScriptHelpers.ulid
+        file = %([{"content": {"price": {"value": "9.50", "currency": "USD"}}}])
+        result = Facet::Document::Import.call(db, domain, dt,
+          Facet::Doctype::DefinitionStore.fetch(db, "#{domain}.#{dt}").not_nil!,
+          "json", file, [fresh], [false], Facet::RBAC::AuthContext.system)
+
+        failure = result.as(Facet::Document::Import::RowFailure)
+        failure.row.should eq(1)
+        failure.field.should eq("price")
+        failure.message.should contain("must be unique")
+        failure.message.should_not contain("idx_env_")
+        failure.message.should_not contain("duplicate key")
+        import_doc_exists(db, domain, dt, fresh).should be_false
+      end
+    end
+
+    # F02-N1: the reported repro — a managed unique index that outlived
+    # its definition. A failed removal leaves the physical index in place
+    # and marks the tracking row `dropped`, so the live definition has no
+    # `unique` flag to pre-check and the tracking row names the field.
+    it "maps a leftover managed index to its field through the tracking row" do
+      with_temp_doctype("impuniqleft", "Item") do |db, domain, dt|
+        create_import_doctype(db, domain, dt, %({"sku": {"type": "string"}}))
+        create_leftover_unique_index(db, domain, dt, "sku", tracking: true)
+        create_import_doc(db, domain, dt, %({"sku": "DUP-1"}))
+
+        fresh = Facet::Util::ScriptHelpers.ulid
+        file = %([{"content": {"sku": "DUP-1"}}])
+        result = Facet::Document::Import.call(db, domain, dt,
+          Facet::Doctype::DefinitionStore.fetch(db, "#{domain}.#{dt}").not_nil!,
+          "json", file, [fresh], [false], Facet::RBAC::AuthContext.system)
+
+        failure = result.as(Facet::Document::Import::RowFailure)
+        failure.row.should eq(1)
+        failure.field.should eq("sku")
+        failure.message.should contain("must be unique")
+        failure.message.should_not contain("idx_env_")
+        failure.message.should_not contain("duplicate key")
+        import_doc_exists(db, domain, dt, fresh).should be_false
+      end
+    end
+
+    # An operator-created index has no tracking row; the catalog's index
+    # definition still names the content expression it enforces.
+    it "maps an untracked unique index to its field through the catalog" do
+      with_temp_doctype("impuniqcat", "Item") do |db, domain, dt|
+        create_import_doctype(db, domain, dt, %({"sku": {"type": "string"}}))
+        create_leftover_unique_index(db, domain, dt, "sku", tracking: false)
+        create_import_doc(db, domain, dt, %({"sku": "DUP-1"}))
+
+        fresh = Facet::Util::ScriptHelpers.ulid
+        file = %([{"content": {"sku": "DUP-1"}}])
+        result = Facet::Document::Import.call(db, domain, dt,
+          Facet::Doctype::DefinitionStore.fetch(db, "#{domain}.#{dt}").not_nil!,
+          "json", file, [fresh], [false], Facet::RBAC::AuthContext.system)
+
+        failure = result.as(Facet::Document::Import::RowFailure)
+        failure.row.should eq(1)
+        failure.field.should eq("sku")
+        failure.message.should contain("must be unique")
+        failure.message.should_not contain("idx_env_")
       end
     end
   end

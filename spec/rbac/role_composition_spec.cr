@@ -99,6 +99,55 @@ module Facet::RBAC
       end
     end
 
+    it "re-merges a multi-ref role from the refs a write keeps" do
+      with_db do |db|
+        seed_role_composition(db)
+        create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
+        create_role_template(db, "sales_manager", %([{"action": "update", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
+        create_composed_role(db, "sales", %(, "template_refs": ["sales_rep", "sales_manager"])).should be_a(Facet::Document::Create::Result)
+
+        # The template-delete remove resolution: the role keeps the refs
+        # that remain, and the compose path re-merges its rights from them.
+        result = Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.sales",
+          %({"template_refs": ["sales_manager"]}),
+          Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::Document::Update::Result)
+        content = result.as(Facet::Document::Update::Result).projection.content
+        content["template_refs"].as_a.map(&.as_s).should eq(["sales_manager"])
+        content["permissions"].as_a.size.should eq(1)
+        content["permissions"].as_a[0]["action"].as_s.should eq("update")
+        content.as_h.has_key?("derived_from").should be_false
+
+        # The ref is gone, so the template delete the resolution ends with
+        # passes its in-use guard.
+        Facet::Document::Delete.call(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep",
+          Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Delete::Result)
+      end
+    end
+
+    it "lands the empty-merge rights write as a custom role with no rights" do
+      with_db do |db|
+        seed_role_composition(db)
+        create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
+        create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
+
+        # The remove resolution when the deleted template was the only ref:
+        # the empty merge goes out as an explicit rights write — the role
+        # becomes custom with no rights, and the provenance stays.
+        result = Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.sales",
+          %({"permissions": [], "visible_tags": {"*.*": ["default"]}}),
+          Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::Document::Update::Result)
+        content = result.as(Facet::Document::Update::Result).projection.content
+        content["template_refs"].as_a.should be_empty
+        content["permissions"].as_a.should be_empty
+        content["derived_from"].as_h["refs"].as_a.map(&.as_s).should eq(["sales_rep"])
+
+        Facet::Document::Delete.call(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep",
+          Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Delete::Result)
+      end
+    end
+
     it "keeps the stored provenance when a PATCH mentions derived_from" do
       with_db do |db|
         seed_role_composition(db)
