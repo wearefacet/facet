@@ -46,10 +46,16 @@ module Facet
         warnings : Array(String)
 
       # What the uninstall will remove — the dry-run the CLI prints and
-      # the confirm dialog renders from.
+      # the confirm dialog renders from. An open branched draft refuses
+      # here, with the same words `Domain::Drop.call` answers at
+      # execution time.
       def self.plan(db : DB::Connection, name : String) : Plan | Facet::ServiceError
         installed = find_installed(db, name)
         return installed if installed.is_a?(Facet::ServiceError)
+
+        if err = open_draft_refusal(db, installed)
+          return err
+        end
 
         Plan.new(
           name: installed.name,
@@ -57,6 +63,18 @@ module Facet
           role_templates: surface_names(installed, "role_template", "iam.RoleTemplate."),
           apps: surface_names(installed, "app", "app.App."),
         )
+      end
+
+      # The enqueue-time mirror of `Domain::Drop`'s draft guard rail:
+      # one open branched draft on any target domain refuses. The HTTP
+      # route runs it before the job enqueues (PKG-DETERMINISM-01); the
+      # job keeps its own check — a draft can open between enqueue and
+      # execution.
+      def self.open_draft_refusal(db : DB::Connection, installed : Records::Installed) : Facet::ServiceError?
+        installed.domain_map.values.uniq!.sort!.each do |target|
+          return Domain::Drop.draft_refusal(target) if Domain::Drop.open_branched_draft?(db, target)
+        end
+        nil
       end
 
       # Uninstalls the package `name` in one outer transaction.

@@ -236,10 +236,11 @@ module Facet
       # ── Install enqueue ─────────────────────────────────────────────
 
       # `POST /Api/core/Package/install` — verifies synchronously (the
-      # same steps as the plan route, so a deterministic refusal never
-      # enqueues), stages the archive as an ownerless artifact, enqueues
-      # the `package_install` job, and answers `202` with the job id and
-      # the status URL. The job re-runs the gates at execution time.
+      # same steps as the plan route, so a refusal the verify phase
+      # catches never enqueues), stages the archive as an ownerless
+      # artifact, enqueues the `package_install` job, and answers `202`
+      # with the job id and the status URL. The job re-runs the gates at
+      # execution time.
       private def self.handle_install_enqueue(env)
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
@@ -357,9 +358,13 @@ module Facet
       # delete on `core.Domain` (the uninstall drops domains) and on
       # `iam.RoleTemplate`, checked before the package record is read;
       # the conditional update `app.App` gate runs once the record names
-      # apps. The plan step is the admin UI's confirm dialog — it renders
-      # the record's own domain map, templates, and apps, and points at
-      # the domain export for the data the uninstall will drop.
+      # apps; and the branched-draft gate refuses synchronously — the
+      # same refusal `Domain::Drop.call` holds at execution time, so an
+      # open draft never reaches the job (the job keeps the check: a
+      # draft can open between enqueue and execution). The plan step is
+      # the admin UI's confirm dialog — it renders the record's own
+      # domain map, templates, and apps, and points at the domain export
+      # for the data the uninstall will drop.
       private def self.handle_uninstall(env)
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
@@ -377,6 +382,10 @@ module Facet
         return error(env, 409, "Package '#{name}' is already uninstalled") if installed.status == "uninstalled"
 
         if gate_error = Database.with_db(:read_only) { |db| uninstall_app_gate_denied?(db, auth, installed) }
+          return error(env, gate_error.status, gate_error.message)
+        end
+
+        if gate_error = Database.with_db(:read_only) { |db| Uninstall.open_draft_refusal(db, installed) }
           return error(env, gate_error.status, gate_error.message)
         end
 

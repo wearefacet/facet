@@ -2,6 +2,16 @@
 
 Notable changes to Facet. The project is pre-1.0: a release can contain breaking changes.
 
+## Unreleased
+
+### RBAC
+
+- **"Rebuild from templates" confirms, then persists at once.** On a detached role the rebuild used to rewrite the editor draft with no confirm and linger as an unsaved change — the leave dialog silently discarded it on the first navigation. The click now opens the same danger confirm the detach flow uses (the custom rights, committed or unsaved, are replaced by the merged template rights) and saves `template_refs` immediately; the server re-merges and nothing unsaved remains.
+
+### Packages
+
+- **Deterministic package refusals answer at the door, not in the job.** An install whose template name a hand-authored `iam.RoleTemplate` row (or another package's template) holds now refuses `422` in the synchronous verify phase — the plan route, the install route, and the CLI's plan step — instead of answering `202` and failing the job. The same gate covers the upgrade plan for a template a release adds while a hand-authored row holds the name. An uninstall whose package domain carries an open branched draft now refuses `409` at the plan step and the enqueue route, with the same message `Domain::Drop` answers at execution time. Every job keeps its execution-time gates: state can change between enqueue and execution, and those late refusals still surface on the status route. The lineage decision lives in one shared predicate (`Import.template_lineage_refusal`), the draft predicate and message in `Domain::Drop`.
+
 ## 0.2.7 — beta (2026-12-07)
 
 Reusable rights and one-call app discovery. Role templates make a reusable set of rights a first-class document: roles compose from templates, a template update re-merges every referencing role, and the template's `source {package, version}` field prepares a richer import and export of capabilities — domains already move as bundles, the rights that govern them can move with them. An AI-built app reads the schema it needs from one discovery call, definition visibility for app credentials follows the grant surface, and the discovery payload walks the composition tree, so a generated app sees exactly what it can reach.

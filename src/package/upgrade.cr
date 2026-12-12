@@ -90,7 +90,10 @@ module Facet
       # template-impact lists are computed against the live instance.
       # Seed rows whose target doctype is drifted are validated against
       # the kept definition; every refusal lands in `seed_conflicts`
-      # (F12-N3) — the same rows the job skips.
+      # (F12-N3) — the same rows the job skips. A template name the
+      # release adds while a hand-authored row holds it refuses here —
+      # the row was never a package surface, so the drift list cannot
+      # name it, and the write-time gate would fail the job.
       def self.plan(db : DB::Connection, envelope : Archive::Envelope) : Plan | Facet::ServiceError
         installed = check_record(db, envelope)
         return installed if installed.is_a?(Facet::ServiceError)
@@ -102,6 +105,10 @@ module Facet
         manifest = envelope.manifest
         map = resolve_map(db, envelope, installed)
         return map if map.is_a?(Facet::ServiceError)
+
+        if err = Install.verify_template_names(db, envelope)
+          return err
+        end
 
         drift = compute_drift(db, envelope, map, installed)
         impact = template_impact(db, envelope, map, drift)

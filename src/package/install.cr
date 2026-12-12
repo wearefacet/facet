@@ -113,12 +113,14 @@ module Facet
       # cross-reference validation, the `facet` range against this build,
       # the package's own record (an already-installed package refuses),
       # the `requires.domains` presence, the target-name resolution with
-      # collision refusal, the ticked-roles check, and — when a real
-      # caller drives the plan — the suggested roles' level ceiling.
+      # collision refusal, every template name's lineage, the
+      # ticked-roles check, and — when a real caller drives the plan —
+      # the suggested roles' level ceiling.
       def self.plan(db : DB::Connection, envelope : Archive::Envelope, into : Hash(String, String) = {} of String => String, roles : Array(String) = [] of String, caller : RBAC::AuthContext? = nil) : Plan | Facet::ServiceError
         verify_static(envelope).try { |err| return err }
         verify_record(db, envelope).try { |err| return err }
         verify_targets(db, envelope, into).try { |err| return err }
+        verify_template_names(db, envelope).try { |err| return err }
         verify_roles(envelope, roles).try { |err| return err }
         verify_role_levels(envelope, roles, caller).try { |err| return err }
 
@@ -143,6 +145,7 @@ module Facet
         verify_static(envelope).try { |err| return err }
         verify_record(db, envelope).try { |err| return err }
         verify_targets(db, envelope, into).try { |err| return err }
+        verify_template_names(db, envelope).try { |err| return err }
         verify_roles(envelope, roles).try { |err| return err }
         verify_role_levels(envelope, roles, caller).try { |err| return err }
 
@@ -289,6 +292,47 @@ module Facet
         end
 
         nil
+      end
+
+      # Every template name the install would land — the package's own
+      # `role_templates/` plus each domain bundle's — must be free or
+      # carry this package's lineage. The live rows exist at plan time, so
+      # a hand-authored or foreign-lineage collision answers here (and on
+      # the CLI, whose install runs this same plan) instead of failing the
+      # job mid-transaction (PKG-DETERMINISM-01). The write-time gate in
+      # `Import.apply_stamped_role_template` stays: state can change
+      # between plan and execution.
+      def self.verify_template_names(db : DB::Connection, envelope : Archive::Envelope) : Facet::ServiceError?
+        package = envelope.manifest.name
+        version = envelope.manifest.version
+
+        envelope.role_templates.sort_by(&.name).each do |rt|
+          label = "Package document 'iam.RoleTemplate.#{rt.name}' (#{package} #{version})"
+          if err = template_lineage_gate(db, rt.name, package, label)
+            return err
+          end
+        end
+
+        envelope.domains.sort_by(&.name).each do |entry|
+          entry.bundle.role_templates.sort_by(&.name).each do |rt|
+            label = "Bundle document 'iam.RoleTemplate.#{rt.name}' from role_templates/#{rt.name}.yml"
+            if err = template_lineage_gate(db, rt.name, package, label)
+              return err
+            end
+          end
+        end
+
+        nil
+      end
+
+      private def self.template_lineage_gate(db : DB::Connection, name : String, package : String, source_label : String) : Facet::ServiceError?
+        existing = db.query_one?(
+          "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' " \
+          "AND id = $1 AND deleted_at IS NULL",
+          "iam.RoleTemplate.#{name}",
+          as: JSON::Any,
+        )
+        Domain::Portable::Import.template_lineage_refusal(existing, package, source_label)
       end
 
       # The suggested roles stay inside the installing caller's authority

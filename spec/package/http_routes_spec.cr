@@ -31,6 +31,7 @@ require "../support/http_helper"
 # entry in `config.test.yml` — see `signature_spec.cr`.
 
 require "../../src/doctype/seed"
+require "../../src/domain/draft"
 
 private def pkg_http_reseed(db) : Nil
   restore_seeded_baseline(db)
@@ -714,6 +715,24 @@ module Facet
           end
         end
 
+        it "answers 422 on a hand-authored template collision and never enqueues" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            Facet::Document::Create.call(db, "iam", "RoleTemplate", %({
+              "name": "spec_t",
+              "label": "hand made",
+              "description": "hand-authored",
+              "permissions": [{"action": "read", "on": "core.Domain"}]
+            }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+
+            response = post_package_install(pkg_http_body)
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("hand-authored")
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs WHERE kind = 'package_install'", as: Int64).should eq(0) }
+          end
+        end
+
         it "answers 403 when the package ships apps and the caller cannot create them" do
           install_package_enqueue_only_manager
           with_db do |db|
@@ -1055,6 +1074,45 @@ module Facet
           end
         end
 
+        it "answers 422 when a template the release adds collides with a hand-authored row" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            # The 2.0.0 release adds a second template; a hand-authored row
+            # already holds the name. The row was never a package surface,
+            # so the drift list cannot name it — the plan refuses instead.
+            Facet::Document::Create.call(db, "iam", "RoleTemplate", %({
+              "name": "fresh_t",
+              "label": "hand made",
+              "description": "hand-authored",
+              "permissions": [{"action": "read", "on": "core.Domain"}]
+            }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+
+            bytes = begin
+              root = File.join(Dir.tempdir, "facet-pkg-spec-#{Random::Secure.hex(8)}")
+              Dir.mkdir_p(root)
+              begin
+                pkg_http_write_source(root, "spec-pkg", version: "2.0.0")
+                File.write(File.join(root, "role_templates", "fresh_t.yml"),
+                  "content:\n  name: fresh_t\n  label: Fresh Template\n  description: template fresh_t\n  permissions:\n  - \"on\": pkgspec.Widget\n    action: read\n  visible_tags:\n    '*.*': [default]\nmeta: {}\n")
+                manifest_path = File.join(root, "package.yml")
+                File.write(manifest_path, File.read(manifest_path).gsub(
+                  "role_templates: [spec_t]", "role_templates: [spec_t, fresh_t]"))
+                pkg_http_zip(root)
+              ensure
+                FileUtils.rm_r(root)
+              end
+            end
+
+            response = post_package_upgrade("spec-pkg", bytes)
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("hand-authored")
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs WHERE kind = 'package_upgrade'", as: Int64).should eq(0) }
+          end
+        end
+
         it "resolves the JSON registry source: 202 on dry_run and enqueue" do
           install_package_enqueue_only_manager
           with_db do |db|
@@ -1198,6 +1256,21 @@ module Facet
             pkg_http_reseed(db)
 
             post_package_uninstall("nosuch").status_code.should eq(404)
+          end
+        end
+
+        it "answers 409 while a draft branched from a package domain is open and never enqueues" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            Facet::Domain::Draft.create_from(db, "pkgspec", "system:test").should be_a(Facet::Domain::Draft::Result)
+
+            response = post_package_uninstall("spec-pkg")
+            response.status_code.should eq(409)
+            body_json(response)["error"].as_s.should contain("draft branched")
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs WHERE kind = 'package_uninstall'", as: Int64).should eq(0) }
           end
         end
 
