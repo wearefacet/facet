@@ -96,7 +96,7 @@ describe "Fixture validation" do
   #   - core.Domain         → each bundle's `domain.yml`
   #   - core.DocumentView   → each bundle's `views/*/document_views/*.yml`
   #   - core.CollectionView → each bundle's `views/*/collection_views/*.yml`
-  #   - iam.Account          → the iam bundle's `documents/iam.Account/*.yml`
+  #   - iam.Account          → the iam bundle's `documents/iam.Account/` shard lines
   CORE_FIXTURES.each do |qualified_name, definition|
     documents =
       case qualified_name

@@ -163,7 +163,7 @@ Every bundle carries these `core.*` documents as part of its domain definition �
 
 ### Frontend (Storybook / component tests)
 
-The frontend reads fixture bundles directly — no copy is made into a separate mock store. The mock data source's loader parses `data/fixtures/*.facet-domain/`, reconstructs document ids from the entry-file paths (see [Document ids](#document-ids)), and registers every doctype definition + document in an in-memory driver. Production frontend code never touches fixtures; only the mock data source (used by Storybook and Vitest component specs) does.
+The frontend reads fixture bundles directly — no copy is made into a separate mock store. The mock data source's loader parses `data/fixtures/*.facet-domain/` (document shards included — both the JSONL shard lines and the legacy per-file entries), reconstructs document ids per [Document ids](#document-ids), and registers every doctype definition + document in an in-memory driver. Production frontend code never touches fixtures; only the mock data source (used by Storybook and Vitest component specs) does.
 
 ```ts
 import { createMockDriver } from '$lib/datasource/mock-seed.js';
@@ -191,8 +191,8 @@ require "../support/fixture_helper"
 defn = load_fixture_definition("hr", "Candidate")
 defn.fields.keys # => ["full_name", "email", "status", ...]
 
-# Load every document of a fixture doctype. Each entry's id is taken
-# from the bundle filename stem (the content does not embed it).
+# Load every document of a fixture doctype. Shard lines carry the id in
+# the line's `id` field; a legacy per-file entry takes the filename stem.
 docs = load_fixture_documents("hr", "Candidate")
 docs.first[:id]      # => "cand_01HZX9Q2"
 docs.first[:content] # => JSON string

@@ -21,7 +21,9 @@ import type { FixtureEntity } from './MockDriver.js';
 //     views/{qualified}/
 //       document_views/{key}.yml        # { content, meta } — core.DocumentView children
 //       collection_views/{slug}.yml     # { content, meta } — core.CollectionView children (general)
-//     documents/{qualified}/{doc_id}.yml  # { content, meta } — one per user document
+//     documents/{qualified}/
+//       00000.jsonl                     # JSONL shards — one {"id", "content", "meta"} object per line
+//       {doc_id}.yml                    # legacy per-file entries — one document per file (still readable)
 //
 // The loader flattens a bundle into the same `FixtureEntity[]` shape the seed
 // loader emits: one entity per user doctype (definition + documents), plus
@@ -82,11 +84,14 @@ const fixtureCollectionViews = import.meta.glob(
 	'/../data/fixtures/*/views/*/collection_views/*.yml',
 	{ query: '?raw', import: 'default', eager: true }
 ) as Record<string, string>;
-const fixtureDocuments = import.meta.glob('/../data/fixtures/*/documents/*/*.yml', {
-	query: '?raw',
-	import: 'default',
-	eager: true
-}) as Record<string, string>;
+const fixtureDocuments = import.meta.glob(
+	'/../data/fixtures/*/documents/*/*.{yml,yaml,json,jsonl}',
+	{
+		query: '?raw',
+		import: 'default',
+		eager: true
+	}
+) as Record<string, string>;
 
 // Lua sidecars that doctype definitions reference with `!read_file`. The bundle
 // format externalizes a doctype's lifecycle `script` to a co-located
@@ -242,7 +247,9 @@ function parseDirName(path: string): { key: string; domain: string; doctype: str
 // stable ids from the bundle's file paths:
 //
 //   - `doctypes/{Qualified}.yml`         → id = filename stem (`crm.Deal`)
-//   - `documents/{Qualified}/{doc_id}.yml` → id = filename stem (`crm.Deal.1`)
+//   - `documents/{Qualified}/NNNNN.jsonl` line → id = the line's `id` field
+//     (`crm.Deal.1`); a legacy per-file `{doc_id}.yml` entry takes the
+//     filename stem instead
 //   - `views/{Q}/collection_views/{slug}.yml` → id = filename stem (the slug
 //     is the full id, e.g. `crm.Deal.collection_view.all`)
 //   - `views/{Q}/document_views/{kind}.yml`  → id = `{Q}.document_view.{kind}`
@@ -256,6 +263,8 @@ interface IdEntry {
 	/** Glob path of the source YAML file (e.g. `../data/fixtures/.../doctypes/crm.Deal.yml`), used as the `!read_file` jail root. */
 	path: string;
 	raw: string;
+	/** Pre-parsed content for a JSONL shard line — JSON must not re-parse through the YAML schema. */
+	content?: Record<string, unknown>;
 }
 
 interface BundleEntry {
@@ -335,15 +344,25 @@ function collectBundles(): BundleEntry[] {
 		entry.collectionViews.set(parent, list);
 	}
 
-	// 5. Attach user documents. The filename stem is the document id.
-	for (const [path, raw] of Object.entries(fixtureDocuments)) {
+	// 5. Attach user documents. JSONL shards (`NNNNN.jsonl`) carry the id in
+	//    each line; a legacy per-file entry (`{doc_id}.yml`) takes the
+	//    filename stem. The two layouts never mix inside one doctype
+	//    directory — the backend reader refuses the mix.
+	for (const [path, raw] of Object.entries(fixtureDocuments).sort(([a], [b]) =>
+		a.localeCompare(b)
+	)) {
 		const { domain, qualified } = bundleDocumentDoctypeOf(path) ?? {};
-		const id = basenameWithoutExt(path);
-		if (!domain || !qualified || !id) continue;
+		if (!domain || !qualified) continue;
 		const entry = byDomain.get(domain);
 		if (!entry) continue;
 		const list = entry.documents.get(qualified) ?? [];
-		list.push({ id, path, raw });
+		if (path.endsWith('.jsonl')) {
+			list.push(...parseShardEntries(raw, path));
+		} else {
+			const id = basenameWithoutExt(path);
+			if (!id) continue;
+			list.push({ id, path, raw });
+		}
 		entry.documents.set(qualified, list);
 	}
 
@@ -370,6 +389,48 @@ function bundleDocumentDoctypeOf(path: string): { domain: string; qualified: str
 	const m = path.match(/\/data\/fixtures\/([^/]+)\.facet-domain\/documents\/([^/]+)\//);
 	if (!m) return null;
 	return { domain: m[1], qualified: m[2] };
+}
+
+/**
+ * Parse one JSONL document shard (`NNNNN.jsonl`) into one `IdEntry` per
+ * non-blank line, mirroring the backend's `DocumentSource.read_shard`: a
+ * malformed line raises with the shard path and the 1-based line number,
+ * and each line must be a JSON object carrying a string `id`. The parsed
+ * `content` rides on the entry — JSON values must not re-parse through the
+ * YAML 1.1 schema (a bare `1e5` float or an unquoted `NO` would corrupt).
+ */
+function parseShardEntries(raw: string, path: string): IdEntry[] {
+	const out: IdEntry[] = [];
+	for (const [i, line] of raw.split('\n').entries()) {
+		const stripped = line.trim();
+		if (stripped === '') continue;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(stripped);
+		} catch (e) {
+			throw new Error(`${path}: line ${i + 1}: ${(e as Error).message}`, { cause: e });
+		}
+		if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			throw new Error(
+				`${path}: line ${i + 1}: the shard line must be a JSON object with id, content, and meta`
+			);
+		}
+		const id = (parsed as Record<string, unknown>)['id'];
+		if (typeof id !== 'string' || id === '') {
+			throw new Error(`${path}: line ${i + 1}: the shard line is missing a string id`);
+		}
+		const content = (parsed as Record<string, unknown>)['content'];
+		out.push({
+			id,
+			path,
+			raw: stripped,
+			content:
+				content !== null && typeof content === 'object' && !Array.isArray(content)
+					? (content as Record<string, unknown>)
+					: undefined
+		});
+	}
+	return out;
 }
 
 /** Strip the directory and `.yml` extension from a path. */
@@ -424,7 +485,7 @@ function bundlesToEntities(bundles: BundleEntry[]): FixtureEntity[] {
 			const docEntries = bundle.documents.get(qualified) ?? [];
 			const documents = docEntries
 				.map((d) => {
-					const content = parseEntryContent(d.raw, d.path);
+					const content = d.content ?? parseEntryContent(d.raw, d.path);
 					return content ? { id: d.id, content } : null;
 				})
 				.filter((d): d is { id: string; content: Record<string, unknown> } => d !== null);
