@@ -65,7 +65,9 @@ module Facet
       # accepted input carries an explicit offset and `.to_utc` is a
       # lossless conversion. An ISO‑shaped but out‑of‑range value
       # ("2026-02-30T00:00:00Z", "2026-01-01T25:00:00Z") raises
-      # `ArgumentError` instead — both are refused as unparseable. Example:
+      # `ArgumentError` instead. A truncated `YYYY-MM` value ("2026-01")
+      # raises `IndexError` — the parser reads past the end of the short
+      # string. All three are refused as unparseable. Example:
       #
       # ```
       # TimeHelper.to_utc_rfc3339("2025-01-15T10:30:00+02:00")
@@ -74,7 +76,7 @@ module Facet
       def self.to_utc_rfc3339(value : String) : String?
         parsed = Time.parse_iso8601(value)
         parsed.to_utc.to_rfc3339
-      rescue Time::Format::Error | ArgumentError
+      rescue Time::Format::Error | ArgumentError | IndexError
         nil
       end
 

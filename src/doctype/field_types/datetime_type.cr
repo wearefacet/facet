@@ -25,9 +25,12 @@ module Facet
         str_val = require_string(value, path, errors, suffix: "ISO 8601 datetime")
         return if str_val.nil?
 
+        # A truncated `YYYY-MM` value raises `IndexError`, not
+        # `Time::Format::Error` — catch both so the value degrades to a
+        # validation error instead of a 500.
         begin
           Time.parse_iso8601(str_val)
-        rescue Time::Format::Error
+        rescue Time::Format::Error | IndexError
           errors << ValidationError.new(
             field: path,
             message: "is not a valid ISO 8601 datetime: '#{str_val}'",
