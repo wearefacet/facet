@@ -42,7 +42,14 @@ SRCS := $(shell find src lib -name '*.cr' 2>/dev/null)
 # embedded file.
 SRC_ASSETS := $(shell find src -type f ! -name '*.cr' 2>/dev/null)
 EMBEDDED := $(shell find db/migrations db/lua data/seeds -type f 2>/dev/null) shard.yml
-DEPS := $(SRCS) $(SRC_ASSETS) $(EMBEDDED) shard.lock
+# The embedded directories join the dependency set as well: a file's
+# deletion never shows in the remaining prerequisites' mtimes (the list
+# above is read when make starts), so a migration removed from disk would
+# otherwise keep riding a binary built while it still existed. A directory
+# mtime updates on create/delete/rename of its entries — content edits are
+# already covered by the file prerequisites.
+EMBEDDED_DIRS := db/migrations db/lua data/seeds
+DEPS := $(SRCS) $(SRC_ASSETS) $(EMBEDDED) $(EMBEDDED_DIRS) shard.lock
 
 .DEFAULT_GOAL := help
 
