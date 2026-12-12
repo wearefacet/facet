@@ -62,6 +62,7 @@ module Facet
       @mutex : Mutex
       @stale : Bool
       @built_at : Time::Instant?
+      @generation : UInt64
 
       def initialize(@domain_enabled : String -> Bool = default_domain_enabled)
         @hooks = {} of String => Array(Definition::Hook)
@@ -69,6 +70,7 @@ module Facet
         @mutex = Mutex.new
         @stale = true
         @built_at = nil
+        @generation = 0
       end
 
       # Returns `true` while the registry has been marked stale and the
@@ -83,6 +85,15 @@ module Facet
       # is idempotent (set-true), so N events produce exactly one rebuild.
       def mark_stale : Nil
         @mutex.synchronize { @stale = true }
+      end
+
+      # Monotonic counter bumped on every successful rebuild. The `Handler`
+      # reads it to re-arm its once-per-(hook, source domain) no-grant
+      # warning: a grant or domain change marks the registry stale, the
+      # next read rebuilds, and the bump tells the handler the gate
+      # verdicts may have moved.
+      def generation : UInt64
+        @mutex.synchronize { @generation }
       end
 
       # Rebuilds the hook map from all non-deleted, non-draft `core.Domain`
@@ -144,7 +155,7 @@ module Facet
           end
         end
 
-        @mutex.synchronize { @hooks = rebuilt; @schedule_hooks = rebuilt_schedule; @stale = false; @built_at = Time.instant }
+        @mutex.synchronize { @hooks = rebuilt; @schedule_hooks = rebuilt_schedule; @stale = false; @built_at = Time.instant; @generation += 1 }
 
         Log.debug do
           total = rebuilt.values.sum(&.size)

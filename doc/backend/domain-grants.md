@@ -96,7 +96,7 @@ is bounded by `cache.staleness_ttl_s`.
 |---|---|---|
 | G1 Registry build | `src/replication/registry.cr` | A cross-domain binding survives only when `Grants::Registry.covers?` holds for the source field's tags. |
 | G2 Write-time pull | `src/replication/sync_pull.cr` | Before pulling an initial value across domains, re-check `covers?`; no coverage → the replica stays null. |
-| G3 Hook delivery | `src/hooks/handler.cr`, `src/hooks/executor.cr` | A hook whose source domain is foreign fires only when `active?` holds; `ctx.event.content` passes through `project` first. Same-domain events keep full content. |
+| G3 Hook delivery | `src/hooks/handler.cr`, `src/hooks/executor.cr` | A hook whose source domain is foreign fires only when `active?` holds; `ctx.event.content` passes through `project` first. Same-domain events keep full content. A refused fire logs one WARN per hook and source domain — the registry rebuild after a grant or domain change re-arms it. |
 | G4 Lua cross-domain reads | `src/document/lua_document_helpers.cr` | `document.get` / `document.list` with a qualified `domain.Doctype`: no active grant → Lua error (catchable with `pcall`; uncaught, the hook/action surfaces 422 with the denial message); active grant → content projected through `project`. |
 
 Same-domain edges skip every gate (D7).
