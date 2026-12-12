@@ -131,6 +131,10 @@ module Facet
 
         # ── Helpers — display-name backfill ─────────────────────────────
 
+        # Rows per keyset batch of the backfill scan. Bounds the scan's
+        # memory: a 1M-row doctype never holds its corpus in RAM.
+        private BACKFILL_BATCH = 5_000
+
         # Recomputes `display_name` for every document of the doctype whose
         # qualified id is `source_qualified`, once those rows live under
         # `target_domain`, when the `display_name` template contains at
@@ -149,8 +153,6 @@ module Facet
           source_domain : String,
           target_domain : String,
         ) : Nil
-          resolver = Document::DisplayName::DatabaseReferenceResolver.new(db)
-
           target_qualified = target_qualified_name(source_qualified, source_domain, target_domain)
           domain_segment, _, doctype_segment = target_qualified.partition('.')
 
@@ -162,30 +164,123 @@ module Facet
 
           search_template = defn.search
 
-          rows = db.query_all(
-            "SELECT id, content, display_name FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
-            domain_segment, doctype_segment,
-          ) do |rs|
-            {rs.read(String), rs.read(JSON::Any), rs.read(String?)}
-          end
+          # Keyset batches on `id`: each batch runs the same two-pass
+          # render — a recording pass collects the tokens, one query per
+          # target doctype fetches the stored labels, and the second
+          # render computes the final values — never one query per row.
+          last_id = ""
+          loop do
+            rows = db.query_all(
+              "SELECT id, content, display_name FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL AND id > $3 ORDER BY id LIMIT #{BACKFILL_BATCH}",
+              domain_segment, doctype_segment, last_id,
+            ) do |rs|
+              {rs.read(String), rs.read(JSON::Any), rs.read(String?)}
+            end
+            break if rows.empty?
+            last_id = rows.last[0]
 
-          rows.each do |(doc_id, content, current_dn)|
-            new_dn = Document::DisplayName.compute(defn, content, resolver)
-            next if new_dn == current_dn
+            tokens = Set({String, String}).new
+            rows.each do |(_, content, _)|
+              recorder = RecordingResolver.new
+              display = Document::DisplayName.compute(defn, content, recorder)
+              Document::Search.compute(defn, content, recorder, display)
+              tokens.concat(recorder.tokens)
+            end
+            resolver = MapResolver.new(prefetch_display_names(db, tokens))
 
-            if search_template.nil? || search_template.empty?
-              new_search = Document::Search.compute(defn, content, resolver, new_dn)
-              db.exec(
-                "UPDATE projections SET display_name = $1, search = $2, updated_at = now() WHERE domain = $3 AND doc_type = $4 AND id = $5",
-                new_dn, new_search, domain_segment, doctype_segment, doc_id,
-              )
-            else
-              db.exec(
-                "UPDATE projections SET display_name = $1, updated_at = now() WHERE domain = $2 AND doc_type = $3 AND id = $4",
-                new_dn, domain_segment, doctype_segment, doc_id,
-              )
+            rows.each do |(doc_id, content, current_dn)|
+              new_dn = Document::DisplayName.compute(defn, content, resolver)
+              next if new_dn == current_dn
+
+              if search_template.nil? || search_template.empty?
+                new_search = Document::Search.compute(defn, content, resolver, new_dn)
+                db.exec(
+                  "UPDATE projections SET display_name = $1, search = $2, updated_at = now() WHERE domain = $3 AND doc_type = $4 AND id = $5",
+                  new_dn, new_search, domain_segment, doctype_segment, doc_id,
+                )
+              else
+                db.exec(
+                  "UPDATE projections SET display_name = $1, updated_at = now() WHERE domain = $2 AND doc_type = $3 AND id = $4",
+                  new_dn, domain_segment, doctype_segment, doc_id,
+                )
+              end
             end
           end
+        end
+
+        # Records every reference a render dereferences instead of
+        # querying — the first pass of the two-pass label refresh. The
+        # recorded tokens resolve in one batched query per doctype.
+        private class RecordingResolver < Templating::ReferenceResolver
+          getter tokens = Set({String, String}).new
+
+          def resolve(qualified_target_doctype : String, doc_id : String) : String?
+            @tokens << {qualified_target_doctype, doc_id}
+            nil
+          end
+        end
+
+        # Serves pre-resolved labels from the batched prefetch.
+        private class MapResolver < Templating::ReferenceResolver
+          def initialize(@map : Hash(String, String))
+          end
+
+          def resolve(qualified_target_doctype : String, doc_id : String) : String?
+            @map["#{qualified_target_doctype}\x1f#{doc_id}"]?
+          end
+        end
+
+        # Resolves the recorded reference tokens against the database in
+        # one query per target doctype — the batched form of
+        # `DatabaseReferenceResolver`'s per-row lookup, including its
+        # opaque-id fallback (the projection id may be the qualified value
+        # itself, or the bare id with the `{domain}.{Doctype}.` prefix
+        # stripped). Returns the map `MapResolver` serves from.
+        private def self.prefetch_display_names(
+          db : DB::Connection,
+          tokens : Set({String, String}),
+        ) : Hash(String, String)
+          map = {} of String => String
+          return map if tokens.empty?
+
+          tokens.group_by(&.[0]).each do |qualified, pairs|
+            dot = qualified.index('.')
+            next unless dot && dot > 0
+            domain = qualified[0...dot]
+            doctype = qualified[(dot + 1)..]
+
+            candidates = Set(String).new
+            lookup = {} of String => Array({String, String})
+            pairs.each do |(_, doc_id)|
+              [doc_id, opaque_id(doc_id, qualified)].each do |candidate|
+                candidates << candidate
+                (lookup[candidate] ||= [] of {String, String}) << {qualified, doc_id}
+              end
+            end
+
+            db.query(
+              "SELECT id, display_name FROM projections " \
+              "WHERE domain = $1 AND doc_type = $2 AND id = ANY($3)",
+              domain, doctype, candidates.to_a,
+            ) do |rs|
+              rs.each do
+                id = rs.read(String)
+                label = rs.read(String?)
+                next unless label
+                lookup[id]?.try do |hits|
+                  hits.each { |(q, d)| map["#{q}\x1f#{d}"] = label }
+                end
+              end
+            end
+          end
+          map
+        end
+
+        # The opaque form of a reference value — the qualified value with
+        # its `{domain}.{Doctype}.` prefix stripped, when it carries one.
+        private def self.opaque_id(doc_id : String, qualified_doctype : String) : String
+          prefix = "#{qualified_doctype}."
+          doc_id.starts_with?(prefix) ? doc_id[prefix.size..] : doc_id
         end
 
         # Returns true if `template` references at least one field (root

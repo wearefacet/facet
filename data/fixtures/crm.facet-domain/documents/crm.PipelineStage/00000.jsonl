@@ -1,0 +1,6 @@
+{"id":"crm.PipelineStage.1","content":{"name":"Prospecting","color":"#9E9E9E","order":1,"is_closing_stage":false,"probability_default":10},"meta":{}}
+{"id":"crm.PipelineStage.2","content":{"name":"Discovery","color":"#2196F3","order":2,"is_closing_stage":false,"probability_default":25},"meta":{}}
+{"id":"crm.PipelineStage.3","content":{"name":"Proposal","color":"#FF9800","order":3,"is_closing_stage":false,"probability_default":50},"meta":{}}
+{"id":"crm.PipelineStage.4","content":{"name":"Negotiation","color":"#F44336","order":4,"is_closing_stage":false,"probability_default":75},"meta":{}}
+{"id":"crm.PipelineStage.5","content":{"name":"Closed Won","color":"#4CAF50","order":5,"is_closing_stage":true,"probability_default":100},"meta":{}}
+{"id":"crm.PipelineStage.6","content":{"name":"Closed Lost","color":"#607D8B","order":6,"is_closing_stage":true,"probability_default":0},"meta":{}}

@@ -1,0 +1,4 @@
+{"id":"hr.CareerEvent.1","content":{"seq":1,"note":"Initial hire","new_title":"Software Engineer","event_type":"hired","effective_date":"2022-03-15"},"meta":{"parent_id":"hr.Employee.1"}}
+{"id":"hr.CareerEvent.2","content":{"seq":2,"note":"Promoted to Senior","new_title":"Senior Software Engineer","event_type":"promoted","new_salary":{"value":"150000","currency":"USD"},"effective_date":"2024-06-01"},"meta":{"parent_id":"hr.Employee.1"}}
+{"id":"hr.CareerEvent.3","content":{"seq":1,"note":"Initial hire","new_title":"Software Engineering Lead","event_type":"hired","effective_date":"2020-01-10"},"meta":{"parent_id":"hr.Employee.2"}}
+{"id":"hr.CareerEvent.4","content":{"seq":2,"note":"Promoted to Engineering Manager","new_title":"Engineering Manager","event_type":"promoted","new_salary":{"value":"185000","currency":"USD"},"effective_date":"2023-04-01"},"meta":{"parent_id":"hr.Employee.2"}}

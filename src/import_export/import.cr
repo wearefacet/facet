@@ -61,6 +61,14 @@ module Facet
     #
     # The service layer knows nothing about jobs, artifacts, or routes: it
     # takes the file text, the manifest ids, and a connection.
+    #
+    # NOTE: this path applies every row in one transaction on purpose (the
+    # caller's job semantics). A file so large the single-transaction
+    # window becomes the problem should move to the two-phase chunked
+    # writer the portable-domain bulk import uses —
+    # `Domain::Portable::BulkDocuments` (Phase B) — which commits per
+    # chunk and folds the projection GUCs into the insert. The per-row
+    # unique-violation mapping below is the pattern to carry over.
     module Import
       Log = ::Log.for("facet.import_export.import")
 

@@ -41,6 +41,14 @@ module Facet
       # Every entry file is YAML (`FORMAT_VERSION >= 2`). Legacy bundles
       # produced with `FORMAT_VERSION = 1` used JSON entry files and are
       # still readable — the reader dispatches by `format_version`.
+      #
+      # The `documents/` section carries two layouts per doctype directory:
+      # one file per document (`{doc_id}.yml`, `.json` in v1) and JSONL
+      # shards (`00000.jsonl`, …). The writer emits shards; the reader
+      # accepts both and refuses a directory that holds both. Document rows
+      # are never held in memory as a set — they stream out of a
+      # `DocumentSource`. See `doc/backend/portable-domains.md` → Bundle
+      # layout.
       module Archive
         # Bundle format version. Bumped only on a breaking change to the
         # on-disk layout. Future Facet versions may import older versions
@@ -107,9 +115,16 @@ module Facet
         # `id` is the projection id (e.g. `crm.Company.1` or a free-form
         # `exp_a1`). The import rewrites the leading `{source_domain}.`
         # prefix when `--into` renames the target domain.
+        #
+        # `file` and `line` locate the row inside the bundle when the
+        # source knows it — the shard file and its 1-based line number for
+        # a JSONL row, the entry filename for a per-file row. Refusal
+        # messages name them, so an operator can fix the exact line.
         record DocumentEntry,
           id : String,
-          entry : Entry
+          entry : Entry,
+          file : String? = nil,
+          line : Int32? = nil
 
         # The bundle model.
         class Bundle
@@ -125,12 +140,14 @@ module Facet
           # live-authored and not part of the strict definition, but are
           # carried so the destination starts with the same listing tabs.
           getter collection_views : Hash(String, Array(CollectionView))
-          # Keyed by qualified doctype id, in export insertion order.
-          # Empty unless the bundle was produced with `--with-documents`.
-          # The import rewrites the leading `{source}.` segment of every
-          # qualified key (and every matching document id / reference
-          # token inside the content) when `--into` renames the target.
-          getter documents : Hash(String, Array(DocumentEntry))
+          # Streaming access to the bundled documents, keyed by qualified
+          # doctype id. Empty unless the bundle was produced with
+          # `--with-documents`. The import rewrites the leading `{source}.`
+          # segment of every qualified key (and every matching document id /
+          # reference token inside the content) when `--into` renames the
+          # target. Rows are parsed on demand — a one-million-row bundle
+          # reads with flat memory.
+          getter documents : DocumentSource
           # Every `iam.RoleTemplate` whose permission lines govern the
           # source domain, in export (id) order. Empty unless the export
           # captured any — a bundle without the `role_templates/`
@@ -145,9 +162,20 @@ module Facet
             @doctypes : Array({doctype: String, entry: Entry}),
             @document_views : Hash(String, Array({kind: String, entry: Entry})),
             @collection_views : Hash(String, Array(CollectionView)),
-            @documents : Hash(String, Array(DocumentEntry)) = {} of String => Array(DocumentEntry),
+            documents : DocumentSource | Hash(String, Array(DocumentEntry)) = DocumentSource::Empty.new,
             @role_templates : Array(RoleTemplateEntry) = [] of RoleTemplateEntry,
           )
+            # A plain hash (the shape in-memory builders hand over) wraps
+            # into the memory source; a source passes through untouched.
+            @documents = documents.is_a?(DocumentSource) ? documents : DocumentSource::Memory.new(documents)
+          end
+
+          # Releases the documents source's held resources — an open zip
+          # handle, or a tarball's scratch extraction directory. Callers
+          # that read a bundle from disk close it in an `ensure` (the CLI,
+          # the import job, the HTTP route); in-memory sources are a no-op.
+          def close : Nil
+            @documents.close
           end
         end
       end

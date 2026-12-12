@@ -132,6 +132,143 @@ module Facet
           )
         end
 
+        # Rows read per keyset query of the streaming export. The snapshot
+        # transaction stays open across batches, so keep the value generous
+        # but bounded.
+        STREAM_BATCH_SIZE = 1_000
+
+        # ── Streaming export ──────────────────────────────────────
+
+        # Streams the domain into `writer` — the `--with-documents` export
+        # path. One `REPEATABLE READ, READ ONLY` transaction holds the
+        # whole bundle to a single point-in-time snapshot (a definition
+        # read and a document read can never disagree about a row), and
+        # every document row flows to the writer's shard sink as soon as
+        # the keyset query yields it — memory stays flat at any row count.
+        # `omit_secrets` strips each row's secret markers as it passes.
+        #
+        # The definitions section is written first; a refusal before the
+        # first row (a draft domain, a missing domain) leaves the writer
+        # untouched, so the caller's `discard` removes nothing. The caller
+        # owns the writer's lifecycle: `close` on success (finalizes the
+        # container), `discard` on any failure.
+        def self.stream(
+          db : DB::Connection,
+          source_domain : String,
+          *,
+          omit_secrets : Bool = false,
+          writer : Archive::StreamWriter,
+        ) : Result | Facet::ServiceError
+          domain_entry, draft = fetch_domain(db, source_domain)
+          return domain_entry if domain_entry.is_a?(Facet::ServiceError)
+          if draft
+            return Facet::ServiceError.new(
+              422,
+              "Domain '#{source_domain}' is a draft — scratch data is not portable. " \
+              "Publish it first.",
+            )
+          end
+
+          document_count = 0
+          Database.with_transaction(db, isolation: "ISOLATION LEVEL REPEATABLE READ, READ ONLY") do |txn|
+            doctypes = fetch_doctypes(txn, source_domain)
+            document_views = {} of String => Array({kind: String, entry: Archive::Entry})
+            collection_views = {} of String => Array(Archive::CollectionView)
+            role_templates = fetch_role_templates(txn, source_domain)
+
+            doctypes.each do |entry|
+              qualified = entry[:doctype]
+              document_views[qualified] = fetch_document_views(txn, qualified)
+              cvs = fetch_collection_views(txn, qualified)
+              collection_views[qualified] = cvs unless cvs.empty?
+            end
+
+            bundle = Archive::Bundle.new(
+              source_domain: source_domain,
+              exported_at: Time.utc.to_rfc3339,
+              facet_version: FACET_VERSION,
+              domain: domain_entry,
+              doctypes: doctypes,
+              document_views: document_views,
+              collection_views: collection_views,
+              documents: Archive::DocumentSource::Empty.new,
+              role_templates: role_templates,
+            )
+            writer.write_definitions(bundle)
+
+            doctypes.each do |entry|
+              qualified = entry[:doctype]
+              next unless captures_documents?(qualified)
+              # The stripper needs the live definition; a doctype whose
+              # definition cannot resolve streams unstripped rows — the
+              # same tolerance the in-memory export shows.
+              defn = omit_secrets ? Doctype::DefinitionStore.fetch(txn, qualified) : nil
+              writer.each_doctype_sink(qualified) do |sink|
+                stream_documents(txn, qualified) do |doc|
+                  SecretStripper.strip!(defn, doc.entry.content) if defn
+                  sink.write(doc)
+                  document_count += 1
+                end
+              end
+            end
+
+            Result.new(
+              bundle: bundle,
+              doctype_count: doctypes.size,
+              document_view_count: document_views.values.sum(&.size),
+              collection_view_count: collection_views.values.sum(&.size),
+              document_count: document_count,
+              role_template_count: role_templates.size,
+            )
+          end
+        end
+
+        # True when the qualified doctype's rows travel as documents —
+        # never for `core.*` (the definition doctypes already ride the
+        # definition section) and never for `iam.RoleTemplate` (the
+        # dedicated `role_templates/` section carries the governing
+        # templates — the same double-ship rule `fetch_documents` applies).
+        private def self.captures_documents?(qualified_doctype : String) : Bool
+          domain_segment, _, _ = qualified_doctype.partition('.')
+          return false if domain_segment == "core"
+          return false if qualified_doctype == "iam.RoleTemplate"
+          true
+        end
+
+        # Streams one doctype's non-deleted documents in id-keyset batches,
+        # yielding each row as soon as it is read. The batch chains on the
+        # last id of the previous one, so the global row order is `id`
+        # ascending across batch boundaries — the order the shard writer
+        # preserves on disk.
+        private def self.stream_documents(
+          db : DB::Connection,
+          qualified_doctype : String,
+          & : Archive::DocumentEntry ->
+        ) : Nil
+          domain_segment, _, doctype_segment = qualified_doctype.partition('.')
+          last_id = ""
+          loop do
+            rows = db.query_all(
+              <<-SQL,
+                SELECT id, content, meta FROM projections
+                WHERE domain = $1 AND doc_type = $2
+                  AND deleted_at IS NULL
+                  AND id > $3
+                ORDER BY id ASC
+                LIMIT #{STREAM_BATCH_SIZE}
+              SQL
+              domain_segment, doctype_segment, last_id,
+            ) do |rs|
+              {rs.read(String), rs.read(JSON::Any), rs.read(JSON::Any)}
+            end
+            break if rows.empty?
+            rows.each do |(id, content, meta)|
+              yield Archive::DocumentEntry.new(id, Archive::Entry.new(content, meta))
+            end
+            last_id = rows.last[0]
+          end
+        end
+
         # ── Private ──────────────────────────────────────────────────────
 
         # Fetches the `core.Domain` projection row for `source_domain`.

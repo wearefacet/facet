@@ -1,0 +1,5 @@
+{"id":"sk_1","content":{"name":"Crystal","level":5,"years":4,"category":"language"},"meta":{"parent_id":"cand_01HZX9Q2"}}
+{"id":"sk_2","content":{"name":"Go","level":4,"years":6,"category":"language"},"meta":{"parent_id":"cand_01HZX9Q2"}}
+{"id":"sk_3","content":{"name":"PostgreSQL","level":5,"years":9,"category":"tool"},"meta":{"parent_id":"cand_01HZX9Q2"}}
+{"id":"sk_4","content":{"name":"Kubernetes","level":7,"years":3,"category":"tool"},"meta":{"parent_id":"cand_01HZX9Q2"}}
+{"id":"sk_5","content":{"name":"Communication","level":4,"years":null,"category":"soft"},"meta":{"parent_id":"cand_01HZX9Q2"}}

@@ -164,6 +164,19 @@ module Facet
         #   and the `core.Domain` document reconciles hooks and
         #   `context_sets` from the bundle (F4 — the plain merge leaves
         #   the target's domain document untouched).
+        # - `bulk_documents`: route the bundled documents through the
+        #   two-phase bulk path (`BulkDocuments`) instead of the single
+        #   transaction. Used by the CLI's `--with-documents` import: a
+        #   fresh target takes the chunked write path, a merge with
+        #   documents stays on the per-row path under the merge cap.
+        # - `resume`: continue a failed bulk import — the definitions
+        #   already stand and Phase B skips the ids that committed.
+        # - `chunk_size`: rows per committed chunk of the bulk path.
+        # - `merge_document_cap`: overrides the merge branch's document
+        #   cap (default `import_export.max_import_rows`) — a merge
+        #   import above the cap refuses with a pointer to a fresh
+        #   import, because the merge's one-transaction write volume must
+        #   stay bounded.
         def self.call(
           db : DB::Connection,
           bundle : Archive::Bundle,
@@ -173,27 +186,33 @@ module Facet
           identity : PackageIdentity? = nil,
           override_drift : Bool = false,
           package_mode : Bool = false,
+          bulk_documents : Bool = false,
+          resume : Bool = false,
+          chunk_size : Int32 = 5_000,
+          merge_document_cap : Int32? = nil,
         ) : Result | Facet::ServiceError
           target_domain = into || bundle.source_domain
-
-          # 0. Validate the bundle's domain document before touching the
-          #    DB — a draft bundle is rejected outright (defense-in-depth;
-          #    `Export` also refuses draft exports, but a hand-crafted
-          #    bundle could bypass that).
-          if bundle_domain_draft?(bundle)
-            return Facet::ServiceError.new(
-              422,
-              "Bundle's core.Domain has draft=true — scratch data is not portable.",
-            )
-          end
-
           target_exists = Util::Projections.exists?(db, "core", "Domain", target_domain)
 
-          if target_exists && !merge
-            return Facet::ServiceError.new(
-              409,
-              "Domain '#{target_domain}' already exists; pass --merge to overwrite.",
-            )
+          if refusal = precondition_refusal(bundle, target_domain, target_exists, merge, resume)
+            return refusal
+          end
+
+          has_documents = bundle.documents.present?
+
+          # 0.5 Bulk routing. A fresh target with documents takes the
+          #     two-phase chunked path; a resume of one re-runs Phase A
+          #     against the standing definitions and skips the committed
+          #     ids in Phase B. A plain merge with documents stays on the
+          #     per-row path, capped — its write volume lives in one
+          #     transaction, so it must stay bounded.
+          bulk_taken = bulk_documents && has_documents
+          if outcome = bulk_route(db, bundle, target_domain, target_exists, resume, chunk_size, bulk_taken)
+            return outcome
+          end
+
+          if refusal = merge_cap_refusal(bundle, target_exists, has_documents, merge_document_cap)
+            return refusal
           end
 
           # A fresh import makes the bundle the whole initial state, so the
@@ -203,36 +222,17 @@ module Facet
           # (no cascade, no copy) — reject the bundle instead. Merge is a
           # partial sync (the other half of an edge may already live on the
           # target), so the graph cannot be closed bundle-only there; live
-          # diagnostics (`Doctype::Check`) cover it.
-          if !target_exists
-            bundled_definitions = bundle.doctypes.map do |entry|
-              begin
-                parse_definition(entry[:entry].content, entry[:doctype], DefinitionSource::Bundle)
-              rescue ex : ImportError
-                return ex.to_service_error
-              end
-            end
-            composition_problems = Doctype::Composition.validate(bundled_definitions)
-            unless composition_problems.empty?
-              return Facet::ServiceError.new(
-                422,
-                "Bundle has an inconsistent composition graph: #{composition_problems.first.message}",
-              )
+          # diagnostics (`Doctype::Check`) cover it. The bulk path runs the
+          # same gate inside its own Phase A.
+          if !target_exists && !bulk_taken
+            if refusal = fresh_composition_refusal(bundle)
+              return refusal
             end
           end
 
           stats = Stats.new
-
-          begin
-            Database.with_transaction(db, ignore_if_set: true) do |txn|
-              if target_exists
-                apply_merge(txn, bundle, target_domain, stats, identity, override_drift, package_mode)
-              else
-                apply_fresh(txn, bundle, target_domain, stats, identity, override_drift)
-              end
-            end
-          rescue ex : ImportError
-            return ex.to_service_error
+          if error = apply_error(db, bundle, target_domain, stats, target_exists, identity, override_drift, package_mode)
+            return error.to_service_error
           end
 
           # Post-commit display_name backfill. Only runs when documents
@@ -271,6 +271,124 @@ module Facet
           )
         end
 
+        # The gates every import passes before touching the target: a
+        # draft bundle is rejected outright (defense-in-depth — `Export`
+        # also refuses draft exports, but a hand-crafted bundle could
+        # bypass that), and a plain import refuses an existing target
+        # (`--merge` or a bulk `--resume` may overwrite one).
+        private def self.precondition_refusal(
+          bundle : Archive::Bundle,
+          target_domain : String,
+          target_exists : Bool,
+          merge : Bool,
+          resume : Bool,
+        ) : Facet::ServiceError?
+          if bundle_domain_draft?(bundle)
+            return Facet::ServiceError.new(
+              422,
+              "Bundle's core.Domain has draft=true — scratch data is not portable.",
+            )
+          end
+          if target_exists && !merge && !resume
+            return Facet::ServiceError.new(
+              409,
+              "Domain '#{target_domain}' already exists; pass --merge to overwrite.",
+            )
+          end
+          nil
+        end
+
+        # Dispatches a document bundle onto the two-phase bulk path when it
+        # applies — a fresh target, or the resume of one. Returns nil when
+        # the caller falls through to the single-transaction path (a merge
+        # with documents, or a bulk request the routing does not cover).
+        private def self.bulk_route(
+          db : DB::Connection,
+          bundle : Archive::Bundle,
+          target_domain : String,
+          target_exists : Bool,
+          resume : Bool,
+          chunk_size : Int32,
+          bulk_taken : Bool,
+        ) : Result | Facet::ServiceError?
+          return nil unless bulk_taken
+          if !target_exists
+            return BulkDocuments.call(db, bundle, target_domain,
+              resume: resume, existing: false, chunk_size: chunk_size)
+          elsif resume
+            return BulkDocuments.call(db, bundle, target_domain,
+              resume: true, existing: true, chunk_size: chunk_size)
+          end
+          nil
+        end
+
+        # A merge import carries its whole write volume inside one
+        # transaction, so its document count stays bounded: above the cap
+        # (default `import_export.max_import_rows`) the import refuses and
+        # points at a fresh import.
+        private def self.merge_cap_refusal(
+          bundle : Archive::Bundle,
+          target_exists : Bool,
+          has_documents : Bool,
+          merge_document_cap : Int32?,
+        ) : Facet::ServiceError?
+          return nil unless target_exists && has_documents
+          cap = merge_document_cap || Config.instance.import_export.max_import_rows
+          total = bundle.documents.size
+          return nil if total <= cap
+          Facet::ServiceError.new(
+            422,
+            "The bundle carries #{total} documents; a merge import is capped at #{cap} " \
+            "(import_export.max_import_rows) — use a fresh import to land this bundle.",
+          )
+        end
+
+        # The fresh-import composition gate: every `children` entry must be
+        # reciprocated by a `member_of` on its target and vice versa — the
+        # bundle is the whole initial state, so a one-sided edge would
+        # import a half-owned relationship. Returns the refusal, or nil
+        # when the graph closes.
+        private def self.fresh_composition_refusal(bundle : Archive::Bundle) : Facet::ServiceError?
+          bundled_definitions = bundle.doctypes.map do |entry|
+            begin
+              parse_definition(entry[:entry].content, entry[:doctype], DefinitionSource::Bundle)
+            rescue ex : ImportError
+              return ex.to_service_error
+            end
+          end
+          composition_problems = Doctype::Composition.validate(bundled_definitions)
+          return nil if composition_problems.empty?
+          Facet::ServiceError.new(
+            422,
+            "Bundle has an inconsistent composition graph: #{composition_problems.first.message}",
+          )
+        end
+
+        # Applies the bundle — merge on a standing target, fresh-create
+        # otherwise — inside one transaction. Returns the `ImportError` the
+        # transaction rolled back with, or nil when it committed.
+        private def self.apply_error(
+          db : DB::Connection,
+          bundle : Archive::Bundle,
+          target_domain : String,
+          stats : Stats,
+          target_exists : Bool,
+          identity : PackageIdentity?,
+          override_drift : Bool,
+          package_mode : Bool,
+        ) : ImportError?
+          Database.with_transaction(db, ignore_if_set: true) do |txn|
+            if target_exists
+              apply_merge(txn, bundle, target_domain, stats, identity, override_drift, package_mode)
+            else
+              apply_fresh(txn, bundle, target_domain, stats, identity, override_drift)
+            end
+          end
+          nil
+        rescue ex : ImportError
+          ex
+        end
+
         # Applies the documents of one bundle onto `target_domain` inside
         # the caller's transaction. Shared by `Import.call` and
         # `Domain::Publish` — the two flows that carry rows from one domain
@@ -290,7 +408,7 @@ module Facet
           target_domain : String,
           actioner_id : String = ACTIONER_ID,
         ) : Int32
-          import_documents(db, bundle.documents, {bundle.source_domain => target_domain},
+          import_documents(db, bundle.documents.to_hash, {bundle.source_domain => target_domain},
             actioner_id, source_section: "documents")
         end
 
@@ -352,11 +470,13 @@ module Facet
           end
         end
 
-        # ── Stats accumulator ────────────────────────────────────────────
+        # ── Stats accumulator ────────────────────────────────────────
 
         # Mutable counters shared with the persistence helpers. Lives only
-        # for the duration of a single import call.
-        private class Stats
+        # for the duration of a single import call. Public so the bulk
+        # documents path (`BulkDocuments`) shares the same accumulator and
+        # reports the definition pass's counters in its own result.
+        class Stats
           property doctypes_created : Int32 = 0
           property doctypes_updated : Int32 = 0
           property doctypes_unchanged : Int32 = 0
@@ -374,11 +494,14 @@ module Facet
           property? domain_document_updated : Bool = false
         end
 
-        # ── Fresh-import branch ─────────────────────────────────────────
+        # ── Fresh-import branch ─────────────────────────────────────
 
         # Creates the target domain and every bundled doctype from
-        # scratch. No version gate — the bundle is the initial state.
-        private def self.apply_fresh(
+        # scratch — the definition half of the fresh branch, without the
+        # documents. No version gate — the bundle is the initial state.
+        # Public so the bulk documents path runs it as its Phase A
+        # (definitions and document validation share one transaction).
+        def self.apply_fresh_definitions(
           txn : DB::Connection,
           bundle : Archive::Bundle,
           target_domain : String,
@@ -410,6 +533,19 @@ module Facet
           #    aliases against registered doctypes) and before the
           #    documents.
           apply_role_templates(txn, bundle, target_domain, stats, identity, override_drift)
+        end
+
+        # The full fresh branch: definitions, then the bundled documents
+        # through the per-row import path.
+        private def self.apply_fresh(
+          txn : DB::Connection,
+          bundle : Archive::Bundle,
+          target_domain : String,
+          stats : Stats,
+          identity : PackageIdentity?,
+          override_drift : Bool,
+        ) : Nil
+          apply_fresh_definitions(txn, bundle, target_domain, stats, identity, override_drift)
 
           # 3. Create every bundled document. Doctypes are now registered,
           #    so `DefinitionStore.fetch` resolves for every one of them.
@@ -421,11 +557,13 @@ module Facet
           reconcile_documents(txn, bundle, target_domain, stats)
         end
 
-        # ── Merge branch ─────────────────────────────────────────────────
+        # ── Merge branch ─────────────────────────────────────────────
 
-        # Applies the bundle on top of an existing target domain. Every
-        # doctype goes through the version gate.
-        private def self.apply_merge(
+        # Applies the bundle on top of an existing target domain — the
+        # definition half, without the documents. Every doctype goes
+        # through the version gate. Public for the same reason
+        # `apply_fresh_definitions` is.
+        def self.apply_merge_definitions(
           txn : DB::Connection,
           bundle : Archive::Bundle,
           target_domain : String,
@@ -455,11 +593,23 @@ module Facet
 
           # Role templates: the same gate both branches run (above).
           apply_role_templates(txn, bundle, target_domain, stats, identity, override_drift)
+        end
 
-          # Documents are idempotently created — re-running an import
-          # on top of an existing target is a no-op for created rows.
-          # Document updates on merge are explicitly out of scope; the
-          # operator should `db_reset` and re-import to refresh data.
+        # The full merge branch: definitions, then the bundled documents
+        # idempotently created (re-running an import on top of an existing
+        # target is a no-op for created rows). Document updates on merge
+        # are explicitly out of scope; the operator should `db_reset` and
+        # re-import to refresh data.
+        private def self.apply_merge(
+          txn : DB::Connection,
+          bundle : Archive::Bundle,
+          target_domain : String,
+          stats : Stats,
+          identity : PackageIdentity?,
+          override_drift : Bool,
+          package_mode : Bool,
+        ) : Nil
+          apply_merge_definitions(txn, bundle, target_domain, stats, identity, override_drift, package_mode)
           reconcile_documents(txn, bundle, target_domain, stats)
         end
 
@@ -1138,7 +1288,11 @@ module Facet
         # `allow_system_writes: true` — the import actioner is `system:*`,
         # so the read-only and replicated field gates the caller-write path
         # applies do not reject a snapshot that carries them.
-        private def self.validate_document_schema!(
+        #
+        # Public: the bulk documents path runs the same gate in both of
+        # its phases (Phase A validates the raw row, Phase B re-derives
+        # the normalized content it writes).
+        def self.validate_document_schema!(
           txn : DB::Connection,
           defn : Doctype::DoctypeDefinition,
           target_qualified : String,
@@ -1721,13 +1875,15 @@ module Facet
 
         # Which artifact a definition parse failure names. A bundle grammar
         # error points the operator at the bundle file; a stored-definition
-        # failure points at the database row.
-        private enum DefinitionSource
+        # failure points at the database row. Public: the bulk documents
+        # path parses the same bundled definitions for its composition
+        # gate.
+        enum DefinitionSource
           Bundle
           Stored
         end
 
-        private def self.parse_definition(
+        def self.parse_definition(
           content : JSON::Any,
           label : String,
           source : DefinitionSource,

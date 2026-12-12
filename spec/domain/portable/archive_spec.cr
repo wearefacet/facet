@@ -129,19 +129,54 @@ describe Facet::Domain::Portable::Archive do
     end
   end
 
-  it "emits multi-line strings as YAML literal block scalars" do
-    # A document entry carries multi-line string content (e.g. a longtext
-    # field). Documents never externalize, so the writer must emit such
-    # strings as a YAML `|` literal block so the file is reviewable, and
-    # the reader must round-trip the exact original bytes.
+  it "emits multi-line strings in definitions as YAML literal block scalars" do
+    # A definition entry carries multi-line string content (e.g. a
+    # longtext field). The writer must emit such strings as a YAML `|`
+    # literal block so the file is reviewable, and the reader must
+    # round-trip the exact original bytes. Document rows are JSONL
+    # shards since the sharded layout, so this concern is
+    # definition-only now.
     with_portable_tempdir do |bundle|
       body = <<-BODY
         Line one
 
         Line two
       BODY
-      content = JSON.parse(%({"body":#{body.to_json}}))
-      meta = JSON.parse(%({}))
+      content = JSON.parse(%({"doctype": "Widget", "domain": "test", "description": #{body.to_json}, "fields": {}}))
+      doctype_entry = Facet::Domain::Portable::Archive::Entry.new(content, JSON.parse(%({"parent_id": "test"})))
+      doc_bundle = Facet::Domain::Portable::Archive::Bundle.new(
+        source_domain: "test",
+        exported_at: "2024-01-01T00:00:00Z",
+        facet_version: "0.1.0",
+        domain: Facet::Domain::Portable::Archive::Entry.new(JSON.parse(%({"description":"d"})), JSON.parse(%({}))),
+        doctypes: [{doctype: "test.Widget", entry: doctype_entry}],
+        document_views: {} of String => Array({kind: String, entry: Facet::Domain::Portable::Archive::Entry}),
+        collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
+      )
+
+      Facet::Domain::Portable::Archive.write(doc_bundle, bundle)
+
+      on_disk = File.read(File.join(bundle, "doctypes", "test.Widget.yml"))
+      # The literal block indicator should appear next to the
+      # `description:` key.
+      on_disk.should contain("description: |")
+      # The content is rendered verbatim on its own indented lines —
+      # not as a single-line escaped JSON blob.
+      on_disk.should contain("Line one")
+      on_disk.should contain("Line two")
+      on_disk.should_not contain("\\n")
+
+      # Round-trip: the reader returns the original content.
+      loaded = Facet::Domain::Portable::Archive.read(bundle)
+      loaded.doctypes[0][:entry].content["description"].as_s.rstrip.should eq(body.rstrip)
+    end
+  end
+
+  it "writes document rows as JSONL shards that round-trip losslessly" do
+    with_portable_tempdir do |bundle|
+      body = "line one\nline two"
+      content = JSON.parse(%({"body":#{body.to_json},"n":3}))
+      meta = JSON.parse(%({"origin": "seed"}))
       entry = Facet::Domain::Portable::Archive::Entry.new(content, meta)
       doc_bundle = Facet::Domain::Portable::Archive::Bundle.new(
         source_domain: "test",
@@ -156,19 +191,25 @@ describe Facet::Domain::Portable::Archive do
 
       Facet::Domain::Portable::Archive.write(doc_bundle, bundle)
 
-      on_disk = File.read(File.join(bundle, "documents", "test.Widget", "doc1.yml"))
-      # The literal block indicator should appear next to the `body:` key.
-      on_disk.should contain("body: |")
-      # The content is rendered verbatim on its own indented lines —
-      # not as a single-line escaped JSON blob.
-      on_disk.should contain("Line one")
-      on_disk.should contain("Line two")
-      on_disk.should_not contain("\\n")
+      # The per-file YAML layout is gone for documents: rows emit as
+      # one JSON object per line under documents/{qualified}/.
+      shard = File.join(bundle, "documents", "test.Widget", "00000.jsonl")
+      File.exists?(shard).should be_true
+      File.exists?(File.join(bundle, "documents", "test.Widget", "doc1.yml")).should be_false
 
-      # Round-trip: the reader returns the original content.
+      lines = File.read_lines(shard)
+      lines.size.should eq(1)
+      parsed = JSON.parse(lines[0])
+      parsed["id"].as_s.should eq("doc1")
+      parsed["content"]["body"].as_s.should eq(body)
+      parsed["content"]["n"].as_i.should eq(3)
+      parsed["meta"]["origin"].as_s.should eq("seed")
+
       loaded = Facet::Domain::Portable::Archive.read(bundle)
-      loaded_body = loaded.documents["test.Widget"][0].entry.content["body"].as_s
-      loaded_body.rstrip.should eq(body.rstrip)
+      doc = loaded.documents["test.Widget"][0]
+      doc.id.should eq("doc1")
+      doc.entry.content["body"].as_s.should eq(body)
+      doc.entry.meta["origin"].as_s.should eq("seed")
     end
   end
 
@@ -366,7 +407,7 @@ describe Facet::Domain::Portable::Archive do
       end
     end
 
-    it "does not externalize document content" do
+    it "keeps document content inline in the shard line" do
       with_portable_tempdir do |bundle|
         body = "line one\nline two\n"
         content = JSON.parse(%({"body":#{body.to_json}}))
@@ -384,14 +425,187 @@ describe Facet::Domain::Portable::Archive do
 
         Facet::Domain::Portable::Archive.write(doc_bundle, bundle)
 
-        # Document content stays inline — no sidecar is written.
-        on_disk = File.read(File.join(bundle, "documents", "test.Widget", "doc1.yml"))
-        on_disk.should contain("body: |")
+        # Document content stays inline in the shard line — no sidecar
+        # is written and no externalization marker appears.
+        on_disk = File.read(File.join(bundle, "documents", "test.Widget", "00000.jsonl"))
+        on_disk.should contain("body")
         on_disk.should_not contain("!read_file")
         File.exists?(File.join(bundle, "documents", "test.Widget", "doc1.lua")).should be_false
 
         loaded = Facet::Domain::Portable::Archive.read(bundle)
         loaded.documents["test.Widget"][0].entry.content["body"].as_s.rstrip.should eq(body.rstrip)
+      end
+    end
+  end
+
+  describe "JSONL document shards" do
+    it "splits a doctype at SHARD_LINES and reads the shards back in order" do
+      with_portable_tempdir do |bundle|
+        total = Facet::Domain::Portable::Archive::DocumentSource::SHARD_LINES + 1
+        docs = (0...total).map do |i|
+          content = JSON.parse(%({"n":#{i}}))
+          Facet::Domain::Portable::Archive::DocumentEntry.new(
+            "d#{i.to_s.rjust(6, '0')}",
+            Facet::Domain::Portable::Archive::Entry.new(content, JSON.parse(%({}))),
+          )
+        end
+        doc_bundle = Facet::Domain::Portable::Archive::Bundle.new(
+          source_domain: "test",
+          exported_at: "2024-01-01T00:00:00Z",
+          facet_version: "0.1.0",
+          domain: Facet::Domain::Portable::Archive::Entry.new(JSON.parse(%({"description":"d"})), JSON.parse(%({}))),
+          doctypes: [] of {doctype: String, entry: Facet::Domain::Portable::Archive::Entry},
+          document_views: {} of String => Array({kind: String, entry: Facet::Domain::Portable::Archive::Entry}),
+          collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
+          documents: {"test.Widget" => docs},
+        )
+
+        Facet::Domain::Portable::Archive.write(doc_bundle, bundle)
+
+        shard_dir = File.join(bundle, "documents", "test.Widget")
+        Dir.children(shard_dir).sort!.should eq(["00000.jsonl", "00001.jsonl"])
+        first = File.read_lines(File.join(shard_dir, "00000.jsonl"))
+        first.size.should eq(Facet::Domain::Portable::Archive::DocumentSource::SHARD_LINES)
+        File.read_lines(File.join(shard_dir, "00001.jsonl")).size.should eq(1)
+
+        loaded = Facet::Domain::Portable::Archive.read(bundle)
+        ids = loaded.documents["test.Widget"].map(&.id)
+        ids.size.should eq(total)
+        ids.first.should eq("d000000")
+        ids.last.should eq("d#{(total - 1).to_s.rjust(6, '0')}")
+      end
+    end
+
+    it "refuses a doctype directory that mixes per-file entries and shards" do
+      with_portable_tempdir do |bundle|
+        original = build_portable_bundle
+        Facet::Domain::Portable::Archive.write(original, bundle)
+
+        shard_dir = File.join(bundle, "documents", "test.Widget")
+        Dir.mkdir_p(shard_dir)
+        File.write(File.join(shard_dir, "00000.jsonl"), %({"id":"doc1","content":{},"meta":{}}\n))
+        File.write(File.join(shard_dir, "doc2.yml"), "content: {}\nmeta: {}\n")
+
+        expect_raises(Facet::Domain::Portable::Archive::Error, /documents[\/]test\.Widget/) do
+          Facet::Domain::Portable::Archive.read(bundle)
+        end
+      end
+    end
+
+    it "refuses a zip whose doctype folder mixes per-file entries and shards" do
+      with_portable_tempdir do |dir|
+        zip_path = File.join(dir, "mixed.zip")
+        Compress::Zip::Writer.open(zip_path) do |zip|
+          zip.add("bundle.yml", IO::Memory.new(
+            "format_version: 2\nsource_domain: test\n" \
+            "exported_at: \"2024-01-01T00:00:00Z\"\nfacet_version: 0.1.0\n",
+          ))
+          zip.add("domain.yml", IO::Memory.new("content: {}\nmeta: {}\n"))
+          zip.add("documents/test.Widget/00000.jsonl", IO::Memory.new(%({"id":"doc1","content":{},"meta":{}}\n)))
+          zip.add("documents/test.Widget/doc1.yml", IO::Memory.new("content: {}\nmeta: {}\n"))
+        end
+
+        loaded = Facet::Domain::Portable::Archive.read(zip_path)
+        # The zip layout check runs when the documents are first touched.
+        expect_raises(Facet::Domain::Portable::Archive::Error, /documents[\/]test\.Widget/) do
+          loaded.documents.present?
+        end
+        loaded.close
+      end
+    end
+  end
+
+  describe "zip output" do
+    it "round-trips document shards through a .zip" do
+      with_portable_tempdir do |dir|
+        zip_path = File.join(dir, "bundle.zip")
+        docs = ["doc1", "doc2"].map do |id|
+          Facet::Domain::Portable::Archive::DocumentEntry.new(
+            id,
+            Facet::Domain::Portable::Archive::Entry.new(JSON.parse(%({"n":"#{id}"})), JSON.parse(%({}))),
+          )
+        end
+        doc_bundle = Facet::Domain::Portable::Archive::Bundle.new(
+          source_domain: "test",
+          exported_at: "2024-01-01T00:00:00Z",
+          facet_version: "0.1.0",
+          domain: Facet::Domain::Portable::Archive::Entry.new(JSON.parse(%({"description":"d"})), JSON.parse(%({}))),
+          doctypes: [] of {doctype: String, entry: Facet::Domain::Portable::Archive::Entry},
+          document_views: {} of String => Array({kind: String, entry: Facet::Domain::Portable::Archive::Entry}),
+          collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
+          documents: {"test.Widget" => docs},
+        )
+
+        Facet::Domain::Portable::Archive.write(doc_bundle, zip_path)
+
+        loaded = Facet::Domain::Portable::Archive.read(zip_path)
+        begin
+          ids = [] of String
+          loaded.documents.each_document("test.Widget") { |doc| ids << doc.id }
+          ids.should eq(["doc1", "doc2"])
+        ensure
+          loaded.close
+        end
+      end
+    end
+
+    it "refuses a zip above the entry cap and leaves no file" do
+      with_portable_tempdir do |dir|
+        zip_path = File.join(dir, "bundle.zip")
+        original_cap = Facet::Domain::Portable::Archive.zip_max_entries
+        Facet::Domain::Portable::Archive.zip_max_entries = 2
+        begin
+          expect_raises(Facet::Domain::Portable::Archive::Error, /tar\.gz/) do
+            Facet::Domain::Portable::Archive.write(build_portable_bundle, zip_path)
+          end
+        ensure
+          Facet::Domain::Portable::Archive.zip_max_entries = original_cap
+        end
+        File.exists?(zip_path).should be_false
+      end
+    end
+
+    it "refuses a zip above the size cap and leaves no file" do
+      with_portable_tempdir do |dir|
+        zip_path = File.join(dir, "bundle.zip")
+        original_cap = Facet::Domain::Portable::Archive.zip_max_bytes
+        Facet::Domain::Portable::Archive.zip_max_bytes = 1
+        begin
+          expect_raises(Facet::Domain::Portable::Archive::Error, /4 GiB/) do
+            Facet::Domain::Portable::Archive.write(build_portable_bundle, zip_path)
+          end
+        ensure
+          Facet::Domain::Portable::Archive.zip_max_bytes = original_cap
+        end
+        File.exists?(zip_path).should be_false
+      end
+    end
+
+    it "removes a partially written zip when the writer fails mid-archive" do
+      with_portable_tempdir do |dir|
+        tree = File.join(dir, "tree")
+        Dir.mkdir_p(File.join(tree, "documents", "test.Widget"))
+        File.write(File.join(tree, "bundle.yml"),
+          "format_version: 2\nsource_domain: test\n" \
+          "exported_at: \"2024-01-01T00:00:00Z\"\nfacet_version: 0.1.0\n")
+        File.write(File.join(tree, "domain.yml"), "content: {}\nmeta: {}\n")
+        File.write(File.join(tree, "documents", "test.Widget", "00000.jsonl"),
+          %({"id":"doc1","content":{},"meta":{}}\n))
+        locked = File.join(tree, "documents", "test.Widget", "locked.yml")
+        File.write(locked, "content: {}\nmeta: {}\n")
+        File.chmod(locked, 0o000)
+        zip_path = File.join(dir, "bundle.zip")
+        begin
+          # The unreadable file fails the archive after the earlier
+          # entries already carry local headers — the writer must
+          # delete the partial file.
+          expect_raises(Exception) do
+            Facet::Domain::Portable::Archive.finalize_zip_tree(tree, zip_path)
+          end
+        ensure
+          File.chmod(locked, 0o644)
+        end
+        File.exists?(zip_path).should be_false
       end
     end
   end
@@ -537,6 +751,11 @@ describe Facet::Domain::Portable::Archive do
         %({"content":{"parent_doctype":"test.Widget","kind":"view","template":{}},"meta":{"parent_id":"test.Widget"}}))
       File.write(File.join(path, "views", "test.Widget", "collection_views", "all.json"),
         %({"content":{"name":"All","surface":"table","config":{}},"meta":{"parent_id":"test.Widget"}}))
+      # A v1 bundle carries documents as one JSON file per row; the v2
+      # reader loads them through the same streaming source.
+      Dir.mkdir_p(File.join(path, "documents", "test.Widget"))
+      File.write(File.join(path, "documents", "test.Widget", "doc1.json"),
+        %({"content":{"widget":"one"},"meta":{}}))
 
       loaded = Facet::Domain::Portable::Archive.read(path)
       loaded.source_domain.should eq("test")
@@ -554,6 +773,8 @@ describe Facet::Domain::Portable::Archive do
       loaded.document_views["test.Widget"][0][:kind].should eq("view")
       loaded.collection_views["test.Widget"].size.should eq(1)
       loaded.collection_views["test.Widget"][0].entry.content["name"].as_s.should eq("All")
+      loaded.documents["test.Widget"][0].id.should eq("doc1")
+      loaded.documents["test.Widget"][0].entry.content["widget"].as_s.should eq("one")
     end
   end
 end

@@ -22,12 +22,7 @@ require "../../../src/rbac"
 # truncation wipes them. The fixture used as the export source is a small
 # `crm`-shaped domain created inline rather than the full `data/fixtures`
 # tree — the goal is structural correctness, not data-volume coverage.
-
-# Re-registers the core doctypes that the global truncation wiped.
-def portable_reseed_core(db)
-  restore_seeded_baseline(db)
-  Facet::Doctype::DefinitionStore.cache.clear
-end
+# The shared seed helpers live in `spec/support/portable_helper.cr`.
 
 # Creates a small live domain `name` with one doctype, one DocumentView
 # (`kind: view`), one general (shared) CollectionView, and one personal
@@ -76,68 +71,6 @@ def portable_seed_crm_shaped_domain(db, name : String, widget_color : String = "
     db, "core", "CollectionView",
     content: %({"name": "My Personal", "surface": "table", "config": {}, "owner_id": "iam.Account.account_alice"}),
     meta: %({"parent_id": "#{name}.Widget"}),
-    actioner_id: "system:test",
-  )
-end
-
-# Creates a small `name` domain with two doctypes: `Widget` (aggregate
-# root) and `WidgetNote` (composition child). `WidgetNote` references its
-# parent via a `reference` field whose value is a qualified document id
-# (`<name>.Widget.<id>`), so a `--into` rename must rewrite both the
-# document ids and every embedded reference token.
-def portable_seed_doc_shaped_domain(db, name : String)
-  Facet::Mutation::Client.create(
-    db, "core", "Domain",
-    doc_id: name,
-    content: %({"description": "doc test #{name}", "color": "#abc123"}),
-    actioner_id: "system:test",
-  )
-
-  Facet::Mutation::Client.create(
-    db, "core", "DocType",
-    doc_id: "#{name}.Widget",
-    content: %({
-      "doctype": "Widget",
-      "domain": "#{name}",
-      "schema_version": 1,
-      "display_name": "{{ name }}",
-      "fields": {
-        "name": {"type": "string"}
-      }
-    }),
-    meta: %({"parent_id": "#{name}"}),
-    actioner_id: "system:test",
-  )
-
-  Facet::Mutation::Client.create(
-    db, "core", "DocType",
-    doc_id: "#{name}.WidgetNote",
-    content: %({
-      "doctype": "WidgetNote",
-      "domain": "#{name}",
-      "schema_version": 1,
-      "display_name": "{{ widget }}",
-      "fields": {
-        "body": {"type": "string"},
-        "widget": {"type": "reference", "doctype": "#{name}.Widget"}
-      }
-    }),
-    meta: %({"parent_id": "#{name}"}),
-    actioner_id: "system:test",
-  )
-
-  Facet::Mutation::Client.create(
-    db, name, "Widget",
-    doc_id: "#{name}.Widget.1",
-    content: %({"name": "Acme Widget"}),
-    actioner_id: "system:test",
-  )
-
-  Facet::Mutation::Client.create(
-    db, name, "WidgetNote",
-    doc_id: "#{name}.Widget.note_a1",
-    content: %({"body": "hello", "widget": "#{name}.Widget.1"}),
-    meta: %({"parent_id": "#{name}.Widget.note_a1"}),
     actioner_id: "system:test",
   )
 end
@@ -736,9 +669,10 @@ describe "Domain::Portable end-to-end" do
             .as(Facet::Domain::Portable::Export::Result).bundle
           written = Facet::Domain::Portable::Archive.write(bundle, path)
 
-          # The documents directory was written next to doctypes/.
+          # The documents directory was written next to doctypes/, as
+          # JSONL shards.
           File.directory?(File.join(written, "documents")).should be_true
-          File.exists?(File.join(written, "documents", "disksrc.Widget", "disksrc.Widget.1.yml")).should be_true
+          File.exists?(File.join(written, "documents", "disksrc.Widget", "00000.jsonl")).should be_true
 
           loaded = Facet::Domain::Portable::Archive.read(written)
           loaded.documents.size.should eq(2)

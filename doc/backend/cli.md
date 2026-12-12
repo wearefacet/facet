@@ -159,18 +159,22 @@ Pins the authentication mode on the `core.SystemSettings` document. The command 
 ### `domain:export`
 
 ```
-facet domain:export <domain> [--output <path>]
+facet domain:export <domain> [--output <path>] [--with-documents] [--omit-secrets]
 ```
 
-Builds a portable-domain bundle from a live domain and writes it to `--output` (default `./{domain}.facet-domain`). `--output` may be a directory tree or a `.tar.gz` / `.tgz` tarball — the form is auto-detected by the path extension. The bundle is definition-only: `core.Domain`, every `core.DocType` in the domain, every owned `core.DocumentView`, every **general** `core.CollectionView`, and every `iam.RoleTemplate` whose permission lines govern the domain (see [`portable-domains.md`](portable-domains.md) → Role templates). Personal collection views and document data are not exported. Refuses a `draft = true` domain with a non-zero exit code — publish the draft first. See [`doc/backend/portable-domains.md`](portable-domains.md).
+Builds a portable-domain bundle from a live domain and writes it to `--output` (default `./{domain}.facet-domain`). `--output` may be a directory tree, a `.tar.gz` / `.tgz` tarball, or a `.zip` archive — the form is auto-detected by the path extension. The bundle carries the domain's definitions: `core.Domain`, every `core.DocType` in the domain, every owned `core.DocumentView`, every **general** `core.CollectionView`, and every `iam.RoleTemplate` whose permission lines govern the domain (see [`portable-domains.md`](portable-domains.md) → Role templates). Personal collection views and document data are not exported by default. Refuses a `draft = true` domain with a non-zero exit code — publish the draft first. See [`doc/backend/portable-domains.md`](portable-domains.md).
+
+`--with-documents` also captures every non-deleted document of every user doctype, as JSONL shards under `documents/`. The export streams: one snapshot transaction holds the bundle to one point in time, and each row is written to its shard as the database yields it, so memory stays flat at any row count. `--omit-secrets` nulls every `secret` marker in the captured documents — the fields import unset on the target. A `--with-documents` export should write a tarball or a directory: the zip format caps at 65,535 entries and 4 GiB, and the writer refuses above them (naming tar.gz) instead of leaving a corrupt file. See [`portable-domains.md`](portable-domains.md) → Container handling.
 
 ### `domain:import`
 
 ```
-facet domain:import <path> [--into <domain>] [--merge]
+facet domain:import <path> [--into <domain>] [--merge] [--chunk-size N] [--resume] [--drop-on-failure]
 ```
 
-Reads a portable-domain bundle from `path` (directory or `.tar.gz` / `.tgz`) and applies it to the database. Defaults to fresh-create: refuses with a non-zero exit code if the target domain exists unless `--merge` is passed. `--merge` also creates the domain when it does not exist yet, so it is always safe to pass. `--into` renames the bundle's source domain during import — orthogonal to `--merge`. The whole import runs in one transaction; any rejection (e.g. version-decrease on `--merge`) rolls back every mutation produced so far. Cross-domain reference integrity is never enforced — a doctype may reference a target that does not yet exist on the importing instance. `Event::Publisher.flush` runs at dispatch (see Event publication above), so the imported doctypes' cache fanouts reach any running server. See [`doc/backend/portable-domains.md`](portable-domains.md).
+Reads a portable-domain bundle from `path` (directory, `.tar.gz` / `.tgz`, or `.zip`) and applies it to the database. Defaults to fresh-create: refuses with a non-zero exit code if the target domain exists unless `--merge` is passed. `--merge` also creates the domain when it does not exist yet, so it is always safe to pass. `--into` renames the bundle's source domain during import — orthogonal to `--merge`. The single-transaction import rolls back every mutation on a rejection (e.g. version-decrease on `--merge`). Cross-domain reference integrity is never enforced — a doctype may reference a target that does not yet exist on the importing instance. `Event::Publisher.flush` runs at dispatch (see Event publication above), so the imported doctypes' cache fanouts reach any running server. See [`doc/backend/portable-domains.md`](portable-domains.md).
+
+A bundle that carries documents on a **fresh** target imports through the two-phase bulk path: Phase A validates every row (definitions included) in one transaction and refuses all-or-nothing; Phase B writes in `--chunk-size` chunks (default 5,000 rows, each commits on its own — the longest pinned transaction stays about a second). A Phase B failure leaves the committed rows standing: the CLI prints the last committed row and exits non-zero, and `--resume` continues from there (standing definitions are kept, committed ids are skipped — the end state equals a clean run). `--drop-on-failure` drops the target domain instead of resuming; its rows stay in the append-only `mutations` log — the drop is not a rollback. A merge with documents stays on the single-transaction path and is capped at `import_export.max_import_rows` (default 100,000); above the cap the import refuses and points at a fresh import.
 
 ### `doctype:reproject`
 
