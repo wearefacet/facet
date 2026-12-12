@@ -299,6 +299,10 @@
 						<p class="conflict-msg">
 							{m.configure_publish_conflict_desc({ name: conflict.name })}
 						</p>
+						<!-- The server's own refusal, verbatim — the translated line above
+							frames the consequence; this names the exact reason the backend
+							sent (PUBLISH-409-01: the 409 text must be visible in the UI). -->
+						<p class="conflict-detail">{conflict.message}</p>
 						<div class="actions">
 							<button class="cancel-btn" type="button" onclick={() => (conflict = undefined)}>
 								{m.configure_publish_conflict_keep()}
@@ -681,6 +685,13 @@
 		color: var(--text-2, var(--text));
 		margin: 0;
 		line-height: 1.45;
+	}
+
+	.conflict-detail {
+		font-size: 12px;
+		color: var(--text-3);
+		margin: 0;
+		line-height: 1.4;
 	}
 
 	/* ── Post-publish ticket report ────────────────────────────────── */
