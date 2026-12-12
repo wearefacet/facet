@@ -83,6 +83,36 @@ module Facet::Doctype
       result.status.should eq(Facet::Jobs::Handler::Kind::Failed)
       result.error.not_nil!.should contain(ghost)
     end
+
+    it "aborts at start when the definition changed after enqueue" do
+      with_temp_doctype("reprojjobstale") do |db, domain, dt|
+        ensure_domain(db, domain)
+        create_schema = %({
+          "doctype": "#{dt}", "domain": "#{domain}",
+          "display_name": "{{ name }}",
+          "search": "{{ name }}",
+          "fields": {"name": {"type": "string"}}
+        })
+        Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
+          .should be_a(Facet::Document::Create::Result)
+
+        r = Facet::Document::Create.call(db, domain, dt, %({"name": "Acme"}), Facet::RBAC::AuthContext.system)
+        id = r.as(Facet::Document::Create::Result).projection.id
+        db.exec("UPDATE projections SET search = 'POISONED' WHERE id = $1", id)
+
+        # The enqueue pinned a definition state that no longer matches —
+        # the definition changed while the row sat in the queue. The run
+        # writes nothing and reports the abort.
+        stale_payload = %({"domain": "#{domain}", "doc_type": "#{dt}", "account_id": "system", "run_id": "r1", "definition_state": "stale-state"})
+        result = ReprojectJob.new.execute(maintenance_job(ReprojectJob::KIND, stale_payload))
+
+        result.status.should eq(Facet::Jobs::Handler::Kind::Succeeded)
+        stats = result.result.not_nil!
+        stats["aborted"].as_bool.should be_true
+        stats["processed"].as_i.should eq(0)
+        stored_search(db, id).should eq("POISONED")
+      end
+    end
   end
 
   describe AheadMigrationJob do

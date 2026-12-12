@@ -15,12 +15,15 @@ module Facet
     # Shared write primitive for a snapshot mutation.
     #
     # Three services write a snapshot whose payload describes a full
-    # document state: `Document::Migrate` (lazy migration), `Doctype::Reproject`
-    # (derived-column back-fill), and `Audit::Rollback` (replay + restore).
-    # All three run the same persist sequence — stage the transaction-local
-    # projection GUCs from the content, insert the snapshot mutation, and
-    # (rollback only) reconcile `artifact_references`. This module owns that
-    # sequence so the three paths cannot drift again.
+    # document state: `Document::Migrate` (lazy migration) and
+    # `Audit::Rollback` (replay + restore) persist a document snapshot;
+    # `Doctype::Reproject` uses the same primitive once per run, to touch
+    # the `core.DocType` definition row (the per-run ETag rotation — never
+    # one row per document). All run the same persist sequence — stage the
+    # transaction-local projection GUCs from the content, insert the
+    # snapshot mutation, and (rollback only) reconcile
+    # `artifact_references`. This module owns that sequence so the paths
+    # cannot drift again.
     #
     # Runs inside the caller's transaction: the GUCs are transaction-local,
     # and the snapshot's trigger reads them in the same transaction. See

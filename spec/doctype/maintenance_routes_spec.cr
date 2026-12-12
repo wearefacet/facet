@@ -142,7 +142,7 @@ describe Facet::Doctype::MaintenanceRoutes do
       end
     end
 
-    it "answers 409 while a same-kind row is pending and 202 once it is terminal" do
+    it "replaces a live reproject instead of deduping — the newer run owns the cancel key" do
       with_db do |db|
         domain = "maint#{unique_suffix(4)}"
         dt = "T#{unique_suffix(4)}"
@@ -151,18 +151,47 @@ describe Facet::Doctype::MaintenanceRoutes do
 
         first = post_maintenance("/Api/core/DocType/#{qualified}/reproject")
         first.status_code.should eq(202)
-        job_id = body_json(first)["job_id"].as_s
 
+        # A second reproject enqueue is accepted (cancel-and-replace, no
+        # 409) and carries the run bookkeeping: its run_id owns the
+        # doctype's Redis cancel key, so the older job stops at its next
+        # page check.
         dup = post_maintenance("/Api/core/DocType/#{qualified}/reproject")
-        dup.status_code.should eq(409)
+        dup.status_code.should eq(202)
+        second_id = body_json(dup)["job_id"].as_s
+
+        row = Facet::Jobs::Queries.find(db, second_id).not_nil!
+        run_id = row.payload["run_id"].as_s
+        run_id.should_not be_empty
+        row.payload["definition_state"].as_s.should_not be_empty
+
+        with_redis do |r|
+          r.get(Facet::Doctype::ReprojectCancel.key(qualified)).should eq(run_id)
+        end
 
         # The other kind is a distinct dedupe slot.
         other = post_maintenance("/Api/core/DocType/#{qualified}/migrate_ahead")
         other.status_code.should eq(202)
+      end
+    end
+
+    it "answers 409 while a same-kind row is pending and 202 once it is terminal" do
+      with_db do |db|
+        domain = "maint#{unique_suffix(4)}"
+        dt = "T#{unique_suffix(4)}"
+        maintenance_http_seed(db, domain, dt)
+        qualified = "#{domain}.#{dt}"
+
+        first = post_maintenance("/Api/core/DocType/#{qualified}/migrate_ahead")
+        first.status_code.should eq(202)
+        job_id = body_json(first)["job_id"].as_s
+
+        dup = post_maintenance("/Api/core/DocType/#{qualified}/migrate_ahead")
+        dup.status_code.should eq(409)
 
         # A terminal row no longer blocks a new enqueue.
         Facet::Jobs::Queries.write_succeeded(db, job_id)
-        again = post_maintenance("/Api/core/DocType/#{qualified}/reproject")
+        again = post_maintenance("/Api/core/DocType/#{qualified}/migrate_ahead")
         again.status_code.should eq(202)
       end
     end

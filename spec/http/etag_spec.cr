@@ -45,10 +45,12 @@ describe "HTTP ETag — single-document reads" do
     etag.should_not be_nil
     etag.as(String).starts_with?('"').should be_true
 
-    # The ETag value must equal the body's `meta.mid` (the projection state).
+    # The ETag value must contain the body's `meta.mid` (the projection
+    # state) — the full validator joins it with the doctype definition
+    # row's state, which is what lets a derived-column back-fill rotate
+    # every document validator with one definition-row touch.
     body = JSON.parse(resp.body)
-    quoted = "\"#{body["meta"]["mid"].as_s}\""
-    etag.should eq(quoted)
+    etag.as(String).should contain(body["meta"]["mid"].as_s)
   end
 
   it "returns 304 on matching If-None-Match" do
@@ -98,6 +100,26 @@ describe "HTTP ETag — single-document reads" do
     second = get_with_headers("/Api/identity/Person/#{doc_id}", {"If-None-Match" => weak})
     assert_http_status(second, 304)
   end
+
+  it "rotates the validator after a derived-column back-fill (no document mutation)" do
+    doc_id = create_person_id("EtagReproj", "etag-reproj@test.com")
+    first = get_document_http("identity", "Person", doc_id)
+    etag_before = first.headers["ETag"]
+
+    # A reproject run touches the definition row once; the document's own
+    # state does not move, yet the validator must — the response body
+    # (meta.display_name) is derived from the definition.
+    with_db do |db|
+      result = Facet::Doctype::Reproject.call(db, "identity.Person", workers: 1, channel_cap: 4) { |_| }
+      result.should be_a(Facet::Doctype::Reproject::Result)
+    end
+
+    revalidated = get_with_headers("/Api/identity/Person/#{doc_id}", {"If-None-Match" => etag_before})
+    assert_http_status(revalidated, 200)
+
+    etag_after = get_document_http("identity", "Person", doc_id).headers["ETag"]
+    etag_after.should_not eq(etag_before)
+  end
 end
 
 # ── Write responses ────────────────────────────────────────────────────
@@ -141,26 +163,28 @@ describe "HTTP ETag — write responses" do
     Fiber.current.auth_context = Facet::RBAC::AuthContext.system
   end
 
-  it "carries an ETag on a create response, equal to meta.mid" do
+  it "carries an ETag on a create response, containing meta.mid" do
     resp = create_document_http("identity", "EtagOrder", %({"name": "Order1"}))
     assert_http_status(resp, 201)
     etag = resp.headers["ETag"]?
     etag.should_not be_nil
     body = JSON.parse(resp.body)
-    etag.should eq("\"#{body["meta"]["mid"].as_s}\"")
+    # The single-document validator joins the projection state with the
+    # doctype definition state — the same tag the next GET emits.
+    etag.as(String).should contain(body["meta"]["mid"].as_s)
   end
 
-  it "carries an ETag on a compound create response, equal to meta.mid" do
+  it "carries an ETag on a compound create response, containing meta.mid" do
     body = %({"$content": {"name": "Order2"}, "$children": {"items": [{"label": "A"}]}})
     resp = create_document_http("identity", "EtagOrder", body)
     assert_http_status(resp, 201)
     etag = resp.headers["ETag"]?
     etag.should_not be_nil
     parsed = JSON.parse(resp.body)
-    etag.should eq("\"#{parsed["meta"]["mid"].as_s}\"")
+    etag.as(String).should contain(parsed["meta"]["mid"].as_s)
   end
 
-  it "carries an ETag on a PATCH response, equal to meta.mid and the next GET's validator" do
+  it "carries an ETag on a PATCH response, containing meta.mid and equal to the next GET's validator" do
     doc_id = create_doc_id_http("identity", "EtagOrder", %({"name": "Order3"}))
 
     patched = patch_document_http("identity", "EtagOrder", doc_id, %({"name": "Order3Patched"}))
@@ -168,7 +192,9 @@ describe "HTTP ETag — write responses" do
     etag = patched.headers["ETag"]?
     etag.should_not be_nil
     body = JSON.parse(patched.body)
-    etag.should eq("\"#{body["meta"]["mid"].as_s}\"")
+    # The single-document validator joins the projection state (the last
+    # mutation id) with the doctype definition state.
+    etag.as(String).should contain(body["meta"]["mid"].as_s)
 
     after = get_document_http("identity", "EtagOrder", doc_id)
     assert_http_status(after, 200)
@@ -191,7 +217,7 @@ describe "HTTP ETag — write responses" do
     JSON.parse(after.body)["data"]["name"].as_s.should eq("OrderIfMatch")
   end
 
-  it "carries an ETag on an action response, equal to meta.mid and the next GET's validator" do
+  it "carries an ETag on an action response, containing meta.mid and equal to the next GET's validator" do
     doc_id = create_doc_id_http("identity", "EtagOrder", %({"name": "Order4"}))
 
     resp = execute_action_http("identity", "EtagOrder", doc_id, "touch", %({"note": "touched"}))
@@ -199,7 +225,7 @@ describe "HTTP ETag — write responses" do
     etag = resp.headers["ETag"]?
     etag.should_not be_nil
     body = JSON.parse(resp.body)
-    etag.should eq("\"#{body["meta"]["mid"].as_s}\"")
+    etag.as(String).should contain(body["meta"]["mid"].as_s)
 
     after = get_document_http("identity", "EtagOrder", doc_id)
     assert_http_status(after, 200)
@@ -227,7 +253,9 @@ describe "HTTP ETag — write responses" do
     assert_http_status(updated, 200)
     etag = updated.headers["ETag"]?
     etag.should_not be_nil
-    etag.should eq("\"#{JSON.parse(updated.body)["mid"].as_s}\"")
+    # The definition document's validator joins the row's new state (the
+    # mutation id) with the meta-doctype definition row's state.
+    etag.as(String).should contain(JSON.parse(updated.body)["mid"].as_s)
 
     after = get_document_http("core", "DocType", doctype_id)
     assert_http_status(after, 200)
@@ -298,6 +326,23 @@ describe "HTTP ETag — collection reads" do
     second = list_documents_http("identity", "Person")
     assert_http_status(second, 200)
     second.headers["ETag"].should_not eq(etag_before)
+  end
+
+  it "rotates the collection validator after a derived-column back-fill" do
+    create_person_id("ListEtagReproj", "list-etag-reproj@test.com")
+    first = list_documents_http("identity", "Person")
+    etag_before = first.headers["ETag"]
+
+    # The reproject run touches the definition row once; no document row
+    # changed, but the listing's version tag folds the definition row's
+    # updated_at in, so the cache must revalidate.
+    with_db do |db|
+      result = Facet::Doctype::Reproject.call(db, "identity.Person", workers: 1, channel_cap: 4) { |_| }
+      result.should be_a(Facet::Doctype::Reproject::Result)
+    end
+
+    revalidated = list_with_if_none_match("identity", "Person", etag_before)
+    assert_http_status(revalidated, 200)
   end
 
   it "produces a different ETag for different page/items parameters" do

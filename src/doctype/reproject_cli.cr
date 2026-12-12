@@ -17,11 +17,12 @@ module Facet
     #   facet doctype:reproject crm.Company --limit 10   # smoke test
     #   facet doctype:reproject crm.Company --dry-run    # count only
     #
-    # Re-stages the `search` / `links` / `display_name` GUCs for every live
-    # document of the doctype and writes a content-preserving `snapshot`
-    # mutation per row, so the projection trigger recomputes the derived
-    # columns from the current doctype definition. See
-    # `Facet::Doctype::Reproject` for the full contract.
+    # Re-runs the derived-column computation (`ProjectionGucs.compute`) for
+    # every live document of the doctype and writes the three derived
+    # columns (`search` / `links` / `display_name`) with one guarded UPDATE
+    # per row — no mutation row, no event. One snapshot mutation lands on
+    # the `core.DocType` definition row per completed run (the ETag
+    # rotation). See `Facet::Doctype::Reproject` for the full contract.
     #
     # The producer + workers need `workers + 1` pooled connections (one for
     # the producer's keyset cursor, one per worker). The CLI sizes the pool
@@ -108,6 +109,9 @@ module Facet
             stats = result.stats
             puts
             puts "Reproject #{qualified_doctype} (#{result.total} live document(s)):"
+            if result.aborted
+              puts "  aborted:    true (a newer run owns the cancel key, or the definition changed mid-run)"
+            end
             puts "  processed:  #{stats.processed.get}"
             puts "  superseded: #{stats.superseded.get} (changed between enqueue and run — already re-projected)"
             puts "  skipped:    #{stats.skipped.get} (migration_error marker)"

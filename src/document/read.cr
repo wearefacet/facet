@@ -22,7 +22,13 @@ module Facet
     module Read
       record Result,
         projection : Mutation::Client::Projection,
-        migrated : Bool
+        migrated : Bool,
+        # The doctype definition row's `state` — the second half of the
+        # single-document ETag validator (`HTTP::Caching.document_tag`).
+        # A derived-column back-fill touches the definition row, which
+        # rotates this component and revalidates every cached document
+        # GET of the doctype.
+        definition_state : String?
 
       # Reads a document, applying lazy migration if needed.
       #
@@ -202,7 +208,8 @@ module Facet
       ) : Result
         masked_content = RBAC::ReadEnforcer.mask_content(projection.content, auth_context, definition)
         masked_projection = projection.with_content(masked_content)
-        Result.new(projection: masked_projection, migrated: migrated)
+        definition_state = Doctype::DefinitionStore.fetch_state(db, definition.qualified_name)
+        Result.new(projection: masked_projection, migrated: migrated, definition_state: definition_state)
       end
 
       # Fetches a projection by domain/doc_type/id, rescuing a missing row

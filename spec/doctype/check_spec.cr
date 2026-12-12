@@ -286,6 +286,55 @@ module Facet::Doctype
         end
       end
 
+      it "warns when a template references a tagged field" do
+        with_db do |db|
+          ensure_domain(db, "tagsearch")
+          defn = DoctypeDefinition.from_json(%({
+            "doctype": "TagSearch",
+            "domain": "tagsearch",
+            "schema_version": 1,
+            "fields": {
+              "name": {"type": "string"},
+              "salary": {"type": "string", "tags": ["payroll"]}
+            },
+            "search": "{{ name }} {{ salary }}",
+            "display_name": "{{ name }}"
+          }))
+          doc_id = persist_doctype_for_check(db, defn)
+
+          result = Check.call(db, doc_id)
+          res = result.as(Check::Result)
+          tag_issues = res.issues.select { |i| i.category == :template }
+          tag_issues.size.should eq(1)
+          tag_issues.first.severity.should eq(:warning)
+          tag_issues.first.field.should eq("salary")
+          tag_issues.first.message.should contain("tagged field 'salary'")
+          tag_issues.first.message.should contain("payroll")
+        end
+      end
+
+      it "does not warn for a tagged field the templates never reference" do
+        with_db do |db|
+          ensure_domain(db, "tagquiet")
+          defn = DoctypeDefinition.from_json(%({
+            "doctype": "TagQuiet",
+            "domain": "tagquiet",
+            "schema_version": 1,
+            "fields": {
+              "name": {"type": "string"},
+              "salary": {"type": "string", "tags": ["payroll"]}
+            },
+            "search": "{{ name }}",
+            "display_name": "{{ name }}"
+          }))
+          doc_id = persist_doctype_for_check(db, defn)
+
+          result = Check.call(db, doc_id)
+          res = result.as(Check::Result)
+          res.issues.select { |i| i.category == :template }.should be_empty
+        end
+      end
+
       it "does not warn when a template declares a variable (B-115)" do
         with_db do |db|
           ensure_domain(db, "templated")

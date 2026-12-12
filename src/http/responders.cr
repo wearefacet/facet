@@ -360,24 +360,25 @@ module Facet
         # produced a new projection `state`, and the header matches the
         # `meta.mid` in the body. The next GET serves the same validator.
         in Facet::Document::CreateWithChildren::Result
-          Caching.set_etag_header(env, result.projection.state)
+          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection))
           write_document_with_children_result(env, result, success_status, db)
         in Facet::Document::Create::Result
-          Caching.set_etag_header(env, result.projection.state)
+          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection))
           write_document_result(env, result.projection, mutation_id: result.mutation_id, status: success_status, db: db)
         in Facet::Document::Action::Result
-          Caching.set_etag_header(env, result.projection.state)
+          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection))
           write_document_result(env, result.projection, mutation_id: result.mutation_id, status: success_status, db: db)
         in Facet::Document::Update::Result
-          Caching.set_etag_header(env, result.projection.state)
+          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection))
           write_document_result(env, result.projection, mutation_id: result.mutation_id, db: db)
         in Facet::Document::Read::Result
           env.response.headers["X-Document-Migrated"] = result.migrated.to_s
           # Nested child reads share the single-document validator: the
           # projection `state` is the ULID of the last mutation applied, so
-          # any mutation on the child produces a new ETag (see the module
-          # doc in `Caching` and `doc/backend/http-layer.md` → HTTP Caching).
-          doc_tag = result.projection.state
+          # any mutation on the child produces a new ETag; the definition
+          # component revalidates after a derived-column back-fill (see the
+          # module doc in `Caching` and `doc/backend/http-layer.md` → HTTP Caching).
+          doc_tag = Caching.document_tag(result.projection.state, result.definition_state)
           if Caching.not_modified?(env, doc_tag)
             Caching.write_not_modified(env, doc_tag)
             ""
@@ -389,7 +390,7 @@ module Facet
           write_no_content(env)
           ""
         in Facet::Doctype::Update::Result
-          resolve_updated_doctype_projection(env, result.mutation_id)
+          resolve_updated_doctype_projection(env, result.mutation_id, db)
         in Facet::ServiceError
           env.response.headers["X-Document-Deleted"] = "true" if result.status == 410
           error_response(env, result.status, result.message, result.details, result.meta)
@@ -499,14 +500,21 @@ module Facet
       end
 
       # Resolves and returns the updated doctype projection for the PUT response.
-      private def resolve_updated_doctype_projection(env, mutation_id : String) : String
+      private def resolve_updated_doctype_projection(env, mutation_id : String, db : DB::Connection? = nil) : String
         # For Doctype::Update we don't have the projection at hand — we need
         # to fetch it from the mutation_id. But that's complex; instead we
         # return a simpler response. The mutation id is the projection's
-        # new `state`, so it doubles as the single-document ETag validator.
-        # An unchanged re-save carries the row's current `state` — the same
-        # validator the preceding GET served, so a client sees no change.
-        Caching.set_etag_header(env, mutation_id)
+        # new `state`, so it forms the single-document ETag validator with
+        # the meta-doctype definition row's state — the same composed tag
+        # the next GET of the definition document emits (its definition is
+        # `core.DocType` itself). A nil `db` opens a read-only connection,
+        # mirroring `present_content`.
+        definition_state = if db
+                             Doctype::DefinitionStore.fetch_state(db, "core.DocType")
+                           else
+                             Database.with_db(:read_only) { |ro| Doctype::DefinitionStore.fetch_state(ro, "core.DocType") }
+                           end
+        Caching.set_etag_header(env, Caching.document_tag(mutation_id, definition_state))
         env.response.status_code = 200
         env.response.content_type = "application/json"
         {mid: mutation_id}.to_json

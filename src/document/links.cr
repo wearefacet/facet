@@ -56,6 +56,11 @@ module Facet
         urns.to_json
       end
 
+      # Stages an already extracted URN array on the transaction-local GUC.
+      def self.stage_guc(db : DB::Connection, urns : Array(String)) : Nil
+        db.exec("SELECT set_config($1, $2, true)", GUC_NAME, to_guc_value(urns))
+      end
+
       # Sets the links GUC within the current transaction. Call immediately
       # before inserting a mutation row, alongside `Document::Search.set_guc`.
       #
@@ -63,8 +68,7 @@ module Facet
       # will persist (i.e. the merged content for updates, the original
       # content for creates, the snapshot content for snapshots).
       def self.set_guc(db : DB::Connection, content : JSON::Any, definition : Doctype::DoctypeDefinition) : Nil
-        urns = extract_from_content(content, definition)
-        db.exec("SELECT set_config($1, $2, true)", GUC_NAME, to_guc_value(urns))
+        stage_guc(db, extract_from_content(content, definition))
       end
 
       # ── Private ──────────────────────────────────────────────────────────

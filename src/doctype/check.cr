@@ -78,7 +78,11 @@ module Facet
     #                  a notice — it is reached through its parent.
     # - `:template`    — a `search` or `display_name` template contains no
     #                  `{{` variable, so it renders one literal for every
-    #                  row (the `"$name"` typo class).
+    #                  row (the `"$name"` typo class); or the template
+    #                  references a field carrying sensitivity `tags`, so
+    #                  the shared search corpus or label carries the
+    #                  field's values to every role that can query the
+    #                  doctype, whatever its field visibility.
     #
     # Warnings describe configurations that the runtime silently skips,
     # never hard failures. Three groups are `:info` notices instead: the
@@ -253,6 +257,8 @@ module Facet
       ) : Nil
         check_template_variable(definition, "search", definition.search, issues)
         check_template_variable(definition, "display_name", definition.display_name, issues)
+        check_template_field_tags(definition, "search", definition.search, issues)
+        check_template_field_tags(definition, "display_name", definition.display_name, issues)
       end
 
       private def self.check_template_variable(
@@ -271,6 +277,50 @@ module Facet
           message: "The #{name} template contains no '{{' variable — it renders one literal value for every row; " \
                    "a field reference looks like '{{ field_name }}'",
         )
+      end
+
+      # The derived columns are shared, role-independent state: the search
+      # corpus and the label are stored on the projection and served to any
+      # caller that can query the doctype, while field `tags` gate per-role
+      # visibility (`RBAC::FieldVisibility`). A tagged field inside a
+      # template therefore publishes its values corpus-wide whatever the
+      # caller's field visibility — and a re-project applies it to every
+      # row of the doctype at once. A warning, not an error: visibility is
+      # role-relative, so the corpus cannot enforce it — only the author
+      # can decide the label or corpus may carry the value.
+      private def self.check_template_field_tags(
+        definition : DoctypeDefinition,
+        name : String,
+        template : String?,
+        issues : Array(Issue),
+      ) : Nil
+        return if template.nil? || template.empty?
+
+        template_tags(definition, template).each do |field_name, tags|
+          issues << Issue.new(
+            severity: :warning,
+            category: :template,
+            field: field_name,
+            message: "The #{name} template references the tagged field '#{field_name}' (tags: #{tags.join(", ")}) — " \
+                     "the search corpus and the document label are shared state: any role that can query the doctype " \
+                     "can match on these values whatever its field visibility",
+          )
+        end
+      end
+
+      # The tagged fields a template references: scans `{{ path }}`
+      # variables, resolves each path's root segment against the doctype's
+      # fields, and returns the (field, tags) pairs whose tags are set —
+      # untagged fields are visible to every role, so naming one is not a
+      # finding. Non-field roots (`display_name` bindings, loop variables)
+      # resolve to nothing.
+      private def self.template_tags(definition : DoctypeDefinition, template : String) : Array({String, Array(String)})
+        template.scan(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)/).compact_map do |match|
+          field = definition.fields[match[1]]?
+          tags = field.try(&.tags)
+          next if tags.nil? || tags.empty?
+          {match[1], tags}
+        end.uniq!
       end
 
       # For each `reference`-typed field, ensure the target doctype is a

@@ -178,7 +178,7 @@ Reads a portable-domain bundle from `path` (directory or `.tar.gz` / `.tgz`) and
 facet doctype:reproject <qualified_doctype> [--workers N] [--batch-size N] [--channel-cap N] [--limit N] [--dry-run]
 ```
 
-Re-projects every live document of a doctype from its current definition — see [`doctype-system.md`](doctype-system.md) → Doctype::Reproject. A full run writes one `snapshot` mutation per document. `--limit` caps a run for a smoke test; `--dry-run` resolves the doctype and prints how many live documents a run would re-project, writing nothing.
+Re-projects every live document of a doctype from its current definition — see [`doctype-system.md`](doctype-system.md) → Doctype::Reproject. The run is projection maintenance: it rewrites only the derived columns (`search`, `links`, `display_name`) through a guarded direct UPDATE and writes no history for the documents — the run's only audit footprint is one `snapshot` mutation on the doctype's definition row. `--limit` caps a run for a smoke test; `--dry-run` resolves the doctype and prints how many live documents a run would re-project, writing nothing.
 
 ### `doctype:migrate-retry`
 

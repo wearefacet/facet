@@ -5,12 +5,14 @@ require "db"
 
 module Facet
   module Document
-    # Collection-version ETag validators. Each method returns the highest
-    # `updated_at` over one scope of a doctype; the HTTP layer serializes it
-    # as the collection ETag. See `doc/backend/http-layer.md` → HTTP Caching.
+    # Collection-version ETag validators. Each method returns the `GREATEST`
+    # of the highest `updated_at` over one scope of a doctype and the
+    # doctype definition row's `updated_at`; the HTTP layer serializes it as
+    # the collection ETag. See `doc/backend/http-layer.md` → HTTP Caching.
     module CollectionVersion
-      # Returns the highest `updated_at` across *all* rows of the given
-      # doctype — live + tombstoned. Used by the HTTP layer to compute a
+      # Returns the `GREATEST` of the highest `updated_at` across *all* rows
+      # of the given doctype — live + tombstoned — and the doctype definition
+      # row's `updated_at`. Used by the HTTP layer to compute a
       # collection ETag (see `HTTP::Helpers.set_etag_header` and
       # `doc/backend/http-layer.md` → HTTP Caching).
       #
@@ -35,8 +37,9 @@ module Facet
       end
 
       # Parent-scoped variant of `collection_version` for nested child list
-      # routes: the highest `updated_at` across the rows of the given doctype
-      # (live + tombstoned) whose `meta->>'parent_id'` equals `parent_id`, so
+      # routes: the `GREATEST` of the highest `updated_at` across the rows of
+      # the given doctype (live + tombstoned) whose `meta->>'parent_id'`
+      # equals `parent_id` and the doctype definition row's `updated_at`, so
       # the `GET /Api/:domain/:doctype/:id/:rel` ETag bumps only when the
       # children of THAT parent change (see `doc/backend/http-layer.md` →
       # HTTP Caching).
@@ -54,13 +57,14 @@ module Facet
         doc_type : String,
         parent_id : String,
       ) : Time?
-        max_updated_at(db, domain, doc_type, "meta->>'parent_id' = $3", [parent_id])
+        max_updated_at(db, domain, doc_type, "meta->>'parent_id' = $4", [parent_id])
       end
 
-      # Sidecar-scoped variant of `collection_version`: the highest
-      # `updated_at` across the live rows of the given doctype whose
+      # Sidecar-scoped variant of `collection_version`: the `GREATEST` of the
+      # highest `updated_at` across the live rows of the given doctype whose
       # `content->>'{column}'` equals `value` (the sidecar `target` reference
-      # URN), so the `GET /Api/:domain/:doctype/:id/:sidecar` ETag bumps only
+      # URN) and the doctype definition row's `updated_at`, so the
+      # `GET /Api/:domain/:doctype/:id/:sidecar` ETag bumps only
       # when the sidecars of THAT host change.
       #
       # Tombstones are included WITHOUT the content filter: `delete` clears
@@ -85,15 +89,24 @@ module Facet
       ) : Time?
         max_updated_at(
           db, domain, doc_type,
-          "((deleted_at IS NULL AND content->>'#{column}' = $3)\n       OR deleted_at IS NOT NULL)",
+          "((deleted_at IS NULL AND content->>'#{column}' = $4)\n       OR deleted_at IS NOT NULL)",
           [value],
         )
       end
 
       # Highest `updated_at` over the rows of one doctype, optionally
-      # narrowed by an extra predicate. Shared by the three collection
-      # version validators. `extra_where` may reference `$3` and later
-      # placeholders, bound from `params` in order.
+      # narrowed by an extra predicate, folded with the doctype's
+      # definition-row `updated_at` via `GREATEST`. Shared by the three
+      # collection version validators. `extra_where` may reference `$4`
+      # and later placeholders, bound from `params` in order.
+      #
+      # The definition row participates so a derived-column change without
+      # a document mutation still rotates the validator: a reproject run
+      # ends with one content-preserving snapshot mutation on the
+      # `core.DocType` row (see `Doctype::Reproject.touch_definition`),
+      # which moves its `updated_at` and — through this fold — every
+      # collection ETag of that doctype. `GREATEST` ignores a NULL side,
+      # so an unknown doctype id degrades to the plain row maximum.
       private def self.max_updated_at(
         db : DB::Connection,
         domain : String,
@@ -102,11 +115,17 @@ module Facet
         params : Array(::DB::Any) = [] of ::DB::Any,
       ) : Time?
         sql = String.build do |io|
-          io << "SELECT max(updated_at) FROM projections\n"
-          io << "WHERE domain = $1 AND doc_type = $2\n"
-          io << "  AND #{extra_where}\n" if extra_where
+          io << "SELECT GREATEST(\n"
+          io << "  (SELECT updated_at FROM projections\n"
+          io << "   WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1\n"
+          io << "     AND deleted_at IS NULL),\n"
+          io << "  (SELECT max(updated_at) FROM projections\n"
+          io << "   WHERE domain = $2 AND doc_type = $3\n"
+          io << "     AND #{extra_where}\n" if extra_where
+          io << "  )\n"
+          io << ")"
         end
-        args = [domain, doc_type] of ::DB::Any
+        args = ["#{domain}.#{doc_type}", domain, doc_type] of ::DB::Any
         args.concat(params)
         db.query_one?(sql, args: args) do |rs|
           rs.read(Time?)

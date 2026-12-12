@@ -639,9 +639,9 @@ All document read routes emit `ETag` validators honored on the request side by `
 
 | Route | Validator | Bumps on |
 |---|---|---|
-| `GET /Api/:domain/:doctype/:id` (single document) | `result.projection.state` — the ULID of the last mutation applied | any mutation on this document (create / update / soft-delete / action / rollback to a newer state) |
-| `GET /Api/:domain/:doctype/:id/:rel/:child_id` (nested child read, any depth) | same — the child projection's `state`, emitted by the `Document::Read::Result` branch of `Responders.write_result` | any mutation on the child document |
-| `GET`/`QUERY /Api/:domain/:doctype` (collection) | `<role>:<request_digest>:<version_tag>` | any mutation on *any* row of this doctype, live or tombstoned |
+| `GET /Api/:domain/:doctype/:id` (single document) | `<projection.state>:<definition row state>` — the ULID of the last mutation applied, joined with the doctype definition row's `state` | any mutation on this document, or any mutation on the doctype's definition row (a derived-column back-fill) |
+| `GET /Api/:domain/:doctype/:id/:rel/:child_id` (nested child read, any depth) | same — the child projection's composed tag, emitted by the `Document::Read::Result` branch of `Responders.write_result` | any mutation on the child document, or on the child doctype's definition row |
+| `GET`/`QUERY /Api/:domain/:doctype` (collection) | `<role>:<request_digest>:<version_tag>` — `version_tag` is `GREATEST(max(row updated_at), definition row updated_at)` | any mutation on *any* row of this doctype, live or tombstoned, or on the doctype's definition row |
 | `GET /Api/:domain/:doctype/:id/:rel` (nested child list, any depth) | `<role>:<request_digest>:<version_tag>` — `version_tag` is `max(updated_at)` scoped to *this parent's* children (`meta->>'parent_id' = $parent_id`) | any mutation on a child of this parent, live or tombstoned |
 | `GET /Api/:domain/:doctype/:id/:sidecar` (sidecar list) | `<role>:sidecar:<version_tag>` — `version_tag` is `max(updated_at)` over the host's live sidecars (matched by the `target` reference column) plus every tombstone of the sidecar doctype | any mutation on a sidecar of this host, or any soft-delete in the sidecar doctype |
 
@@ -649,15 +649,17 @@ The `version_tag` is always serialized via `Time#to_rfc3339(fraction_digits: 6)`
 
 #### Single-document ETag
 
-The projection's `state` column already mirrors the mutation row that last touched it (see `db/migrations/0001_document_store.sql` — the projection trigger sets `state = mutation.id` on every action). The HTTP read route adds it on the response and short-circuits to `304 Not Modified` when the client sends a matching `If-None-Match`. The write branches of `Responders.write_result` (create, update, action) emit the same `state` value on their responses; on a write path `state` equals the new mutation id, so the header matches the body's `meta.mid`.
+The validator is the projection's `state` column — which mirrors the mutation row that last touched it (see `db/migrations/0001_document_store.sql` — the projection trigger sets `state = mutation.id` on every action) — joined with the doctype definition row's `state` by `:` (`HTTP::Caching.document_tag`). The HTTP read route adds it on the response and short-circuits to `304 Not Modified` when the client sends a matching `If-None-Match`. The write branches of `Responders.write_result` (create, update, action) emit the same composed tag; on a write path `state` equals the new mutation id, so the header contains the body's `meta.mid`. A nil definition component (definition row missing) degrades to the bare `state` — it never yields a phantom 304, it only misses one revalidation.
+
+The second component exists because a document's response body is not a pure function of document mutations: `meta.display_name` renders from the doctype definition, and a derived-column back-fill (`Doctype::Reproject`) rewrites the stored `display_name` of every row without touching any document. The definition-row component rotates every document's validator in one step — clients holding a pre-reproject ETag get a `200`, not a phantom `304`.
 
 ```http
 GET /Api/identity/Person/<id>
 → 200
-ETag: "01J..."
+ETag: "01J...:01K..."
 
 GET /Api/identity/Person/<id>
-If-None-Match: "01J..."
+If-None-Match: "01J...:01K..."
 → 304
 ```
 
@@ -673,7 +675,7 @@ For collections, the server needs a single validator that bumps on any data chan
 
 - **`role_fingerprint`** — `Caching.role_fingerprint(auth_context)`: `"system:<account_id>"` for the system bypass, `"<account_id>:<role_id>"` for an authenticated principal, or `"preview:<account_id>:<preview_domain>"` for a preview-mode capability principal (a preview principal carries no `ActiveRole` — the bound draft domain is the authorization boundary). Prevents a body cached under one role (or an admin's broader view) from being served with a 304 to a different account with the same `version_tag`.
 - **`request_digest`** — `Caching.list_request_fingerprint(list_req)`: a 16-char SHA-256 hex digest of `ListRequest#to_json` (the canonical, filter-sorted JSON serialization). The endpoint accepts parameters via JSON body, query string, or both, so the URL alone is insufficient — two semantically-equivalent `ListRequest`s collapse to the same digest regardless of transport.
-- **`version_tag`** — `Document::List.collection_version(db, domain, doc_type)`: the result of `SELECT max(updated_at) FROM projections WHERE domain = $1 AND doc_type = $2`, serialized via `Time#to_rfc3339(fraction_digits: 6)` to preserve microsecond precision (the default Crystal `to_rfc3339` strips sub-second parts and would alias same-second mutations). Returns `"empty"` when the doctype has no rows.
+- **`version_tag`** — `Document::List.collection_version(db, domain, doc_type)`: the `GREATEST` of `max(updated_at)` over the doctype's rows and the doctype definition row's `updated_at`, serialized via `Time#to_rfc3339(fraction_digits: 6)` to preserve microsecond precision (the default Crystal `to_rfc3339` strips sub-second parts and would alias same-second mutations). Returns `"empty"` when the doctype has no rows. The definition-row component makes a definition mutation (an authoring edit, or the per-run touch of a derived-column back-fill) rotate the collection's validator even though no document row moved.
 
 On a cache hit, the collection route returns `304` *before* running the items query — the only DB cost is the O(log n) `max(updated_at)` lookup served by the composite index `idx_projections_doctype_updated_at ON projections (domain, doc_type, updated_at)` (`db/migrations/0001_document_store.sql`). Tombstones are intentionally included in the query (no `deleted_at IS NULL` filter) so soft-deletes bump `max(updated_at)` and bust stale caches.
 

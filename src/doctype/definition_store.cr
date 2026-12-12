@@ -262,6 +262,36 @@ module Facet
         )
       end
 
+      # Fetches the parsed definition together with the definition row's
+      # `state` in one query, bypassing every cache.
+      # `Doctype::Reproject` pairs the definition it computes from with the
+      # state it drift-checks against, so the two must come from one row
+      # read — a cache could serve a definition older than the state.
+      # Returns `nil` if the doctype does not exist, is deleted, or the
+      # stored definition is corrupt.
+      def self.fetch_with_state(
+        db : DB::Connection,
+        doctype_id : String,
+      ) : {Doctype::DoctypeDefinition, String}?
+        row = db.query_one?(
+          <<-SQL,
+            SELECT content, state FROM projections
+            WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1
+            AND deleted_at IS NULL
+          SQL
+          doctype_id
+        ) do |rs|
+          {rs.read(JSON::Any), rs.read(String)}
+        end
+
+        return nil if row.nil?
+
+        content, state = row
+        {Doctype::DoctypeDefinition.from_json(content), state}
+      rescue JSON::ParseException
+        nil
+      end
+
       # Invalidates a single doctype entry in the cache.
       # Called after a doctype update to ensure subsequent reads get the
       # new definition.

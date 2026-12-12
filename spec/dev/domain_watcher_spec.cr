@@ -159,10 +159,14 @@ def watcher_template_row(db, name : String) : JSON::Any?
   db.query_one?("SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND id = $1 AND deleted_at IS NULL", "iam.RoleTemplate.#{name}", as: JSON::Any)
 end
 
-def watcher_reproject_mutations(db, domain, doc_type, doc_id) : Int64
+def watcher_reproject_touches(db, qualified_doctype) : Int64
   db.query_one(
-    "SELECT count(*) FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND actioner_id = 'system:reproject'",
-    domain, doc_type, doc_id, as: Int64)
+    "SELECT count(*) FROM mutations WHERE domain = 'core' AND doc_type = 'DocType' AND doc_id = $1 AND actioner_id = 'system:reproject'",
+    qualified_doctype, as: Int64)
+end
+
+def watcher_search_for(db, doc_id) : String?
+  db.query_one("SELECT search FROM projections WHERE id = $1", doc_id, as: String?)
 end
 
 def watcher_live?(db, domain, doc_type, id) : Bool
@@ -716,8 +720,17 @@ module Facet
               "content:\n  doctype: Widget\n  domain: aorders\n  schema_version: 2\n  search: \"{{ display_name }}\"\n  fields:\n    other:\n      type: string\nmeta:\n  parent_id: aorders\n")
             watcher_polls(watcher)
 
-            watcher_reproject_mutations(db, "aorders", "Widget", "seed1").should eq(1)
-            watcher_reproject_mutations(db, "aorders", "Extra", "extra1").should eq(0)
+            # The re-project is projection maintenance: no mutation row
+            # lands on the document. The kept row's derived columns are
+            # rewritten in place — search now renders `display_name`, which
+            # this doctype does not define, so the corpus goes NULL. The
+            # untouched doctype's row keeps its corpus, and only the
+            # re-projected definition row carries the per-run snapshot
+            # touch.
+            watcher_search_for(db, "seed1").should be_nil
+            watcher_search_for(db, "extra1").should eq("seeded")
+            watcher_reproject_touches(db, "aorders.Widget").should eq(1)
+            watcher_reproject_touches(db, "aorders.Extra").should eq(0)
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("reprojected 'aorders.Widget'")) }.should be_true
           end
         end
@@ -743,7 +756,11 @@ module Facet
               "content:\n  doctype: Widget\n  domain: aorders\n  schema_version: 1\n  fields:\n    name:\n      type: string\n  search: \"{{ name }} {{ name }}\"\nmeta:\n  parent_id: aorders\n")
             watcher_polls(watcher)
 
-            watcher_reproject_mutations(db, "aorders", "Widget", "seed1").should eq(1)
+            # The re-project rewrites the corpus in place — the doubled
+            # template renders `seeded seeded` — and no mutation row lands
+            # on the document; the definition row carries the per-run touch.
+            watcher_search_for(db, "seed1").should eq("seeded seeded")
+            watcher_reproject_touches(db, "aorders.Widget").should eq(1)
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("aorders.Widget' changed structure or derived surface")) }.should be_true
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("reprojected 'aorders.Widget'")) }.should be_true
           end
@@ -769,7 +786,8 @@ module Facet
             watcher_polls(watcher)
 
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("changed structure")) }.should be_false
-            watcher_reproject_mutations(db, "aorders", "Widget", "seed1").should eq(0)
+            watcher_search_for(db, "seed1").should eq("seeded")
+            watcher_reproject_touches(db, "aorders.Widget").should eq(0)
           end
         end
       end
@@ -792,7 +810,8 @@ module Facet
             watcher_polls(watcher)
 
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("changed structure")) }.should be_false
-            watcher_reproject_mutations(db, "aorders", "Widget", "seed1").should eq(0)
+            watcher_search_for(db, "seed1").should eq("seeded")
+            watcher_reproject_touches(db, "aorders.Widget").should eq(0)
           end
         end
       end
