@@ -41,10 +41,10 @@ The role administration surface at `/Configure/access/roles` and the role-templa
 
 A role is in one of two modes. The mode is derived from the document — there is no separate field:
 
-| Mode | When | Rights |
-|---|---|---|
+| Mode     | When                         | Rights                                                                                                                              |
+| -------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | Composed | `template_refs` is non-empty | The server merges the templates and writes `permissions` + `visible_tags`. The client never writes these fields on a composed role. |
-| Custom | `template_refs` is empty | Hand-authored rights. A custom role may carry `derived_from` — the templates it came from before a detach. |
+| Custom   | `template_refs` is empty     | Hand-authored rights. A custom role may carry `derived_from` — the templates it came from before a detach.                          |
 
 The write rule: a rights write on a composed role detaches it. The server stores the submitted rights, empties `template_refs`, and fills `derived_from`. A composition write (`template_refs` alone) re-merges server-side. Both field groups in one write is a `422`.
 
@@ -52,11 +52,11 @@ The write rule: a rights write on a composed role detaches it. The server stores
 
 `RbacEditor` renders the role picker (with the mode badge in each option), the member count with its Manage link, the read-only powers strip, and the shared matrix. Draft domains and their doctypes are excluded from the tree: a draft's doctype shape is not authoritative until published. The host owns persistence — the editor issues no writes itself:
 
-| Callback | Contract |
-|---|---|
-| `onsave(role, payload)` | `payload.template_refs` = composed save (the server re-merges); `payload.permissions` + `visible_tags` = custom save (a composed role detaches) |
-| `onnew()` | Open the host's new-role dialog |
-| `ondelete(role)` | Delete the role (refused while accounts hold it) |
+| Callback                          | Contract                                                                                                                                                                                                                        |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onsave(role, payload)`           | `payload.template_refs` = composed save (the server re-merges); `payload.permissions` + `visible_tags` = custom save (a composed role detaches)                                                                                 |
+| `onnew()`                         | Open the host's new-role dialog                                                                                                                                                                                                 |
+| `ondelete(role)`                  | Delete the role (refused while accounts hold it)                                                                                                                                                                                |
 | `onsavetemplate(payload, rights)` | Save-as-template; `payload.follow` also makes the role follow the new template. After a follow save the editor re-baselines from the refreshed role — a queued composition is dropped (the host write overwrote it server-side) |
 
 ### Composed mode
@@ -69,7 +69,7 @@ Touching a right (a scope picker or a tag) opens the amber detach bar: the role 
 
 ### Custom mode with provenance
 
-A custom role that came from templates shows a provenance strip: the source templates, the detach date, and the actor. When a source template changed after the detach (the host compares `derived_from.revisions` with the live template versions through `templateMidByName`), the strip shows a warning with two actions: Compare (`TemplateCompareDialog`) and Rebuild. Rebuild saves `template_refs` again; the server re-merges and hand-authored changes are lost. A custom role with no history shows a single "Build from templates" link instead.
+A custom role that came from templates shows a provenance strip: the source templates, the detach date, and the actor. When a source template changed after the detach (the host compares `derived_from.revisions` with the live template versions through `templateMidByName`), the strip shows a warning with two actions: Compare (`TemplateCompareDialog`) and Rebuild. Rebuild confirms first — the custom rights, committed or unsaved, are replaced by the merged template rights — then saves `template_refs` at once (the server re-merges); nothing unsaved lingers for the leave gate to discard. A custom role with no history shows a single "Build from templates" link instead.
 
 ### Visible fields
 
@@ -94,20 +94,20 @@ The templates page lists the templates in a nav column (label, source, rights co
 
 - **Impact** — a save on a template that composed roles follow calls `fetchTemplateImpact` with the proposed content and opens `TemplateImpactDialog`: per role, the lines added and removed, the tags added and removed, the member count, and a widens marker. Confirm issues the template write; the server re-merges every referencing role in the same transaction.
 - **Delete** — deleting a referenced template opens `TemplateDeleteDialog` with two resolutions: **detach** every referencing role (each keeps its current rights, `template_refs: []`), or **remove** the template from them — each role drops the ref: refs that remain go out as the `template_refs` write (the server re-merges from them), and a role with no ref left gets the empty merge as an explicit rights write (`templateRemovalWrite` in `roleTemplates.ts`). The host writes each role, then deletes the template.
-- **Create** — `NewTemplateDialog`: name (`^[a-z][a-z0-9_]*$`, unique, immutable), label, description. The host passes the template names it already knows (`existingNames`); a name the list already has shows an inline error under the field, and the backend unique check stays the authority. On the roles editor it gains the *and make this role follow it* option (`allowFollow`), which composes the role from the new template.
+- **Create** — `NewTemplateDialog`: name (`^[a-z][a-z0-9_]*$`, unique, immutable), label, description. The host passes the template names it already knows (`existingNames`); a name the list already has shows an inline error under the field, and the backend unique check stays the authority. On the roles editor it gains the _and make this role follow it_ option (`allowFollow`), which composes the role from the new template.
 
 ## Template helpers
 
 `roleTemplates.ts` ports the backend merge (`RBAC::TemplateMerge`) and the impact arithmetic. Both sides run against the shared fixture set `spec/fixtures/rbac/template_merge/`:
 
-| Export | Purpose |
-|---|---|
-| `mergeTemplates(templates, refs)` | The folded permission lines, the per-key tag union, and the `lineOrigins` / `tagOrigins` maps that drive the origin dots |
-| `diffPermissionLines(current, proposed)` | Lines added, lines removed, and how many proposed lines widen (not implied by any current line) |
-| `impliedBy(line, holder)` | Conservative port of `RBAC::Permission#implied_by?` |
-| `formatPermissionLine(p)` | One-line human rendering for the diff lists |
-| `templateDotColor(name)` | The stable dot colour for a template name |
-| `effectiveScopeOf(p)` | The line's scope with `$all` collapsed |
+| Export                                   | Purpose                                                                                                                  |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `mergeTemplates(templates, refs)`        | The folded permission lines, the per-key tag union, and the `lineOrigins` / `tagOrigins` maps that drive the origin dots |
+| `diffPermissionLines(current, proposed)` | Lines added, lines removed, and how many proposed lines widen (not implied by any current line)                          |
+| `impliedBy(line, holder)`                | Conservative port of `RBAC::Permission#implied_by?`                                                                      |
+| `formatPermissionLine(p)`                | One-line human rendering for the diff lists                                                                              |
+| `templateDotColor(name)`                 | The stable dot colour for a template name                                                                                |
+| `effectiveScopeOf(p)`                    | The line's scope with `$all` collapsed                                                                                   |
 
 `roleTemplateApi.ts` holds `fetchTemplateImpact(name, content)` — `POST /Api/iam/RoleTemplate/:name/impact`, a dry run that needs the same `update iam.RoleTemplate` grant as the save itself, and the save's ceiling too: a template referenced by a composed role above the caller's level answers `403`.
 
@@ -115,11 +115,11 @@ The templates page lists the templates in a nav column (label, source, rights co
 
 `NewRoleDialog` runs in two steps. Step 1: name, level, description. Step 2 — **Start from**: **Templates** (the default when the host passes templates), **Empty**, or **Copy of** an existing role. Templates mode shows the merged preview of the picked templates. `oncreate(name, description, level, start)` receives the start payload:
 
-| `start.mode` | Payload | Result |
-|---|---|---|
-| `templates` | `refs` — the picked template names | A composed role |
-| `empty` | — | A custom role |
-| `copy` | `sourceRole` — an existing role name | A custom role with copied rights |
+| `start.mode` | Payload                              | Result                           |
+| ------------ | ------------------------------------ | -------------------------------- |
+| `templates`  | `refs` — the picked template names   | A composed role                  |
+| `empty`      | —                                    | A custom role                    |
+| `copy`       | `sourceRole` — an existing role name | A custom role with copied rights |
 
 ## Details tab
 

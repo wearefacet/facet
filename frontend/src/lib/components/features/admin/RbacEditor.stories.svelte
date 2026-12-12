@@ -243,6 +243,16 @@
 		} as unknown as RoleDerivedFrom
 	});
 
+	// ── Rebuild harness ─────────────────────────────────────────
+	// A mutable copy of the derived role for the rebuild story: the mock
+	// host handler writes the persisted `template_refs` into it (the same
+	// effect the real host's PATCH + list refresh has), so the editor
+	// re-baselines composed from the refreshed prop once the save
+	// resolves. The play resets it, so a retry starts from the pristine
+	// custom role. The capture mirrors `savedPermissions` above.
+	const rebuildRoles = $state([harnessRole(derivedRole.id, { ...derivedRole.data })]);
+	let savedRebuildRefs = $state<string[]>([]);
+
 	// ── Save-as-template follow harness ─────────────────────────
 	// Mutable copies the follow story's mock host handler writes into:
 	// it appends the created template and PATCHes the role's
@@ -735,13 +745,21 @@
 
 <!-- A custom role that came from templates carries its provenance strip:
 		what it was derived from, when and by whom it detached, and a stale
-		warning when a source template changed since. Rebuild re-follows the
-		templates (pendingCompose) without a server round trip. -->
+		warning when a source template changed since. Rebuild confirms first —
+		the custom rights are replaced by the merged template rights — then
+		persists the composition at once, so no unsaved draft remains for the
+		leave gate to discard (REBUILD-CONFIRM-01). -->
 <Story
 	name="CustomDerivedRole"
 	args={{ selectedRoleId: 'ex_sales' }}
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
+		const body = within(document.body);
+
+		// A retry re-runs against the previous attempt's side effects —
+		// start from the pristine custom role and an empty capture.
+		rebuildRoles[0].data = { ...derivedRole.data };
+		savedRebuildRefs = [];
 
 		// The provenance strip: label, derivation text, stale warning, actions.
 		await expect(canvas.getByText(m.rbac_custom_strip())).toBeVisible();
@@ -760,14 +778,30 @@
 		// The mode badge reads Custom (not composed, not unsaved yet).
 		await expect(canvas.getByText(m.rbac_mode_custom())).toBeVisible();
 
-		// Rebuild re-follows the templates: the strip flips to the composed
-		// Built-from form and the editor turns into a dirty composed role.
+		// Rebuild asks first: the dialog names the cost (the custom rights,
+		// committed or hand-edited, are replaced by the merge).
 		await userEvent.click(canvas.getByRole('button', { name: m.rbac_rebuild() }));
+		const confirmDialog = await body.findByRole('dialog');
+		await expect(within(confirmDialog).getByText(m.rbac_rebuild_confirm_title())).toBeVisible();
+		expect(savedRebuildRefs).toEqual([]); // nothing persisted before the answer
+
+		// Cancel keeps the custom role untouched.
+		await userEvent.click(within(confirmDialog).getByRole('button', { name: m.common_cancel() }));
+		await expect(canvas.getByText(m.rbac_mode_custom())).toBeVisible();
+
+		// Confirming rebuilds for real: the save carries the template refs
+		// and the editor re-baselines composed and clean — Save and Discard
+		// sit disabled, nothing unsaved for the leave gate to discard.
+		await userEvent.click(canvas.getByRole('button', { name: m.rbac_rebuild() }));
+		const rebuildDialog = await body.findByRole('dialog');
+		await userEvent.click(
+			within(rebuildDialog).getByRole('button', { name: m.rbac_rebuild_confirm_button() })
+		);
 		await expect(canvas.getByText(m.rbac_built_from())).toBeVisible();
-		// Rebuild queues the composition (pendingCompose): the badge reads
-		// Composed again and Save is armed to persist the new template_refs.
 		await expect(canvas.getByText(m.rbac_mode_composed())).toBeVisible();
-		await expect(canvas.getByRole('button', { name: m.common_save() })).toBeEnabled();
+		await expect(canvas.getByRole('button', { name: m.common_save() })).toBeDisabled();
+		await expect(canvas.getByRole('button', { name: m.admin_discard_button() })).toBeDisabled();
+		await expect(savedRebuildRefs).toEqual(['sales_rep', 'employee_basics']);
 	}}
 >
 	{#snippet template(args)}
@@ -775,13 +809,22 @@
 			<div style="min-height: 80vh">
 				<RbacEditorInner
 					registry={driver.doctypeDefinitions}
-					roles={[derivedRole]}
+					roles={rebuildRoles}
 					{domains}
 					templates={harnessTemplates}
 					templateMidByName={harnessTemplateMidByName}
 					accountNames={new Map([['acc_yacine', 'Yacine']])}
 					selectedRoleId={args.selectedRoleId}
+					onsave={async (_roleId, payload) => {
+						// Replays the host's saveRole: PATCH the role with the new
+						// template_refs and refresh — here the mock store is the
+						// prop itself. The editor reads the refreshed serverRefs
+						// when this resolves.
+						savedRebuildRefs = payload.template_refs ?? [];
+						rebuildRoles[0].data = { ...rebuildRoles[0].data, template_refs: savedRebuildRefs };
+					}}
 				/>
+				<ConfirmDialog />
 			</div>
 		{:else}
 			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>

@@ -65,7 +65,9 @@
 	 * - **Custom** — hand-authored rights, editable in place. A custom role
 	 *   that came from templates shows its provenance strip (with a stale
 	 *   warning when a template changed since the detach) and can rebuild
-	 *   from its old templates, which saves `template_refs` again.
+	 *   from its old templates: the click confirms — the custom rights are
+	 *   replaced by the merge — then saves `template_refs` at once, so no
+	 *   unsaved draft lingers for the leave gate to discard.
 	 *
 	 * The host owns persistence: `onsave` receives a partial payload
 	 * (`template_refs` for a composed save, `permissions` + `visible_tags`
@@ -216,12 +218,14 @@
 
 	// ── Local composition state ────────────────────────────────────────────
 	// workingRefs: the composition the user is building (chip edits in
-	// composed mode, or the pending rebuild of a custom role).
+	// composed mode, or a build-from-templates pick on a custom role).
 	// localCustom: the user confirmed "Make custom & edit" on a composed
 	// role this session — the editor now edits hand-authored rights whose
 	// committed baseline is the merged state captured at confirm time.
-	// pendingCompose: a custom role queued a rebuild / build-from-templates;
-	// the editor renders composed from `workingRefs` and the save sends them.
+	// pendingCompose: a custom role queued a build-from-templates through
+	// the picker; the editor renders composed from `workingRefs` and the
+	// save sends them. (A rebuild from the provenance strip never queues —
+	// it confirms and persists at once.)
 	let workingRefs = $state<string[]>([]);
 	let localCustom = $state(false);
 	let pendingCompose = $state(false);
@@ -436,11 +440,35 @@
 		return accountNames.get(by) ?? by;
 	});
 
-	function rebuildFromTemplates() {
-		if (derivedRefs.length === 0) return;
-		workingRefs = [...derivedRefs];
-		pendingCompose = true;
-		localCustom = false;
+	// ── Rebuild from templates ────────────────────────────────────────
+	// A custom role with provenance re-follows the templates it detached
+	// from. The click confirms first — the custom rights, committed or
+	// unsaved, are replaced by the merged template rights — then the
+	// composition persists at once, exactly like a detach: a queued
+	// rebuild would sit in the draft only to be discarded by the
+	// unsaved-changes gate on the first navigation.
+	async function handleRebuild() {
+		if (derivedRefs.length === 0 || !selectedRoleId || !onsave) return;
+		const refsText = derivedRefs.map((r) => templateLabels[r] ?? r).join(' + ');
+		if (
+			!(await confirm({
+				title: m.rbac_rebuild_confirm_title(),
+				message: m.rbac_rebuild_confirm_message({ templates: refsText }),
+				confirmLabel: m.rbac_rebuild_confirm_button(),
+				variant: 'danger'
+			}))
+		)
+			return;
+		saving = true;
+		saveError = undefined;
+		try {
+			await onsave(selectedRoleId, { template_refs: [...derivedRefs] });
+			resyncCommitted();
+		} catch (err) {
+			saveError = errorMessage(err);
+		} finally {
+			saving = false;
+		}
 	}
 
 	let compareOpen = $state(false);
@@ -831,7 +859,7 @@
 					<button
 						type="button"
 						class="rbac-strip-action"
-						onclick={rebuildFromTemplates}
+						onclick={handleRebuild}
 						disabled={saving}
 						title={m.rbac_rebuild_hint()}
 					>
