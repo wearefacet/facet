@@ -124,7 +124,7 @@ The install order, and what each phase does:
 
 **Reinstall.** The package's own `uninstalled` record authorizes adopting the state a prior uninstall kept — the disabled apps, the detached suggested roles, the record row. The app slug does not follow an `--into` rename (the slug is the app's identity; its grants follow the domain rename), and the record id pins the package name — a second live install of one package, renamed or not, refuses `409` at the verify phase.
 
-The installer writes under the actioner id `system:package` (seed rows keep `system:import`), distinguishable in the audit log from `system:import` and `system:publish`.
+The installer writes under the actioner id `system:package`, distinguishable in the audit log from `system:import` and `system:publish`. The stamp covers the whole install transaction: the domain-bundle and role-template writes ride the portable import with the stamp passed in (`Import.call`'s `actioner_id`), and the suggested roles, the app registration, and the `core.InstalledPackage` record carry it from the installer's system context. Only the seed rows keep `system:import`. The upgrade service stamps its merge writes the same way.
 
 ### Surfaces and fingerprints
 

@@ -177,6 +177,11 @@ module Facet
         #   import above the cap refuses with a pointer to a fresh
         #   import, because the merge's one-transaction write volume must
         #   stay bounded.
+        # - `actioner_id`: the audit stamp on every mutation and event
+        #   the import writes. Defaults to `system:import`; the package
+        #   installer and upgrade pass `system:package` so their writes
+        #   stay distinguishable from a plain import in the audit log
+        #   (see packages.md → Install service).
         def self.call(
           db : DB::Connection,
           bundle : Archive::Bundle,
@@ -190,6 +195,7 @@ module Facet
           resume : Bool = false,
           chunk_size : Int32 = 5_000,
           merge_document_cap : Int32? = nil,
+          actioner_id : String = ACTIONER_ID,
         ) : Result | Facet::ServiceError
           target_domain = into || bundle.source_domain
           target_exists = Util::Projections.exists?(db, "core", "Domain", target_domain)
@@ -231,7 +237,7 @@ module Facet
           end
 
           stats = Stats.new
-          if error = apply_error(db, bundle, target_domain, stats, target_exists, identity, override_drift, package_mode)
+          if error = apply_error(db, bundle, target_domain, stats, target_exists, identity, override_drift, package_mode, actioner_id)
             return error.to_service_error
           end
 
@@ -376,12 +382,13 @@ module Facet
           identity : PackageIdentity?,
           override_drift : Bool,
           package_mode : Bool,
+          actioner_id : String,
         ) : ImportError?
           Database.with_transaction(db, ignore_if_set: true) do |txn|
             if target_exists
-              apply_merge(txn, bundle, target_domain, stats, identity, override_drift, package_mode)
+              apply_merge(txn, bundle, target_domain, stats, identity, override_drift, package_mode, actioner_id)
             else
-              apply_fresh(txn, bundle, target_domain, stats, identity, override_drift)
+              apply_fresh(txn, bundle, target_domain, stats, identity, override_drift, actioner_id)
             end
           end
           nil
@@ -508,22 +515,23 @@ module Facet
           stats : Stats,
           identity : PackageIdentity?,
           override_drift : Bool,
+          actioner_id : String = ACTIONER_ID,
         ) : Nil
           # 1. Create the core.Domain document. The bundled content is
           #    rewritten so `id` (the implicit projection id) and any
           #    `draft` flag match the target identity; everything else
           #    (description, color, grants, context_sets) is copied
           #    verbatim.
-          create_domain(txn, bundle, target_domain)
+          create_domain(txn, bundle, target_domain, actioner_id)
 
           # 2. Create every doctype and its owned views.
-          definitions = apply_doctypes(txn, bundle, target_domain, stats, fresh: true)
+          definitions = apply_doctypes(txn, bundle, target_domain, stats, fresh: true, actioner_id: actioner_id)
 
           # 2.5 File the grant tickets for outbound cross-domain edges
           #    (replicate fields + foreign-source hooks) — the same scan
           #    the publish flow runs (B-10). The import is a system actor,
           #    so tickets file inactive.
-          grant_tickets = file_grant_tickets(txn, target_domain, definitions)
+          grant_tickets = file_grant_tickets(txn, target_domain, definitions, actioner_id)
           stats.grant_tickets = grant_tickets
 
           # 2.7 Land the bundle's role templates. Templates are
@@ -532,7 +540,7 @@ module Facet
           #    runs after the doctypes (the authoring gate resolves scope
           #    aliases against registered doctypes) and before the
           #    documents.
-          apply_role_templates(txn, bundle, target_domain, stats, identity, override_drift)
+          apply_role_templates(txn, bundle, target_domain, stats, identity, override_drift, actioner_id)
         end
 
         # The full fresh branch: definitions, then the bundled documents
@@ -544,8 +552,9 @@ module Facet
           stats : Stats,
           identity : PackageIdentity?,
           override_drift : Bool,
+          actioner_id : String,
         ) : Nil
-          apply_fresh_definitions(txn, bundle, target_domain, stats, identity, override_drift)
+          apply_fresh_definitions(txn, bundle, target_domain, stats, identity, override_drift, actioner_id)
 
           # 3. Create every bundled document. Doctypes are now registered,
           #    so `DefinitionStore.fetch` resolves for every one of them.
@@ -554,7 +563,7 @@ module Facet
           #    them differently. The parent_id linkage is stored on
           #    `meta.parent_id`, not enforced by an FK, so children may be
           #    written before their parent row without raising.
-          reconcile_documents(txn, bundle, target_domain, stats)
+          reconcile_documents(txn, bundle, target_domain, stats, actioner_id)
         end
 
         # ── Merge branch ─────────────────────────────────────────────
@@ -571,28 +580,29 @@ module Facet
           identity : PackageIdentity?,
           override_drift : Bool,
           package_mode : Bool,
+          actioner_id : String = ACTIONER_ID,
         ) : Nil
           # Reconcile doctypes: bundled, plus target-only ones become
           # orphan detection (we do NOT delete target-only doctypes —
           # they may carry live data the bundle does not know about; the
           # operator must delete them explicitly).
-          definitions = apply_doctypes(txn, bundle, target_domain, stats, fresh: false, package_mode: package_mode)
+          definitions = apply_doctypes(txn, bundle, target_domain, stats, fresh: false, package_mode: package_mode, actioner_id: actioner_id)
 
           # Package mode only (plan §4.4, F4): bring the target's
           # `core.Domain` document hooks and context sets in line with the
           # bundle. The plain merge keeps the target's document as it is.
           if package_mode
-            stats.domain_document_updated = true if reconcile_domain_document(txn, bundle, target_domain)
+            stats.domain_document_updated = true if reconcile_domain_document(txn, bundle, target_domain, actioner_id)
           end
 
           # File the grant tickets for the merged definitions' outbound
           # cross-domain edges (B-10). The scan is idempotent: an edge the
           # target already carries widens nothing and touches no grant.
-          grant_tickets = file_grant_tickets(txn, target_domain, definitions)
+          grant_tickets = file_grant_tickets(txn, target_domain, definitions, actioner_id)
           stats.grant_tickets = grant_tickets
 
           # Role templates: the same gate both branches run (above).
-          apply_role_templates(txn, bundle, target_domain, stats, identity, override_drift)
+          apply_role_templates(txn, bundle, target_domain, stats, identity, override_drift, actioner_id)
         end
 
         # The full merge branch: definitions, then the bundled documents
@@ -608,9 +618,10 @@ module Facet
           identity : PackageIdentity?,
           override_drift : Bool,
           package_mode : Bool,
+          actioner_id : String,
         ) : Nil
-          apply_merge_definitions(txn, bundle, target_domain, stats, identity, override_drift, package_mode)
-          reconcile_documents(txn, bundle, target_domain, stats)
+          apply_merge_definitions(txn, bundle, target_domain, stats, identity, override_drift, package_mode, actioner_id)
+          reconcile_documents(txn, bundle, target_domain, stats, actioner_id)
         end
 
         # Shared per-doctype loop behind both import branches. `fresh`
@@ -628,6 +639,7 @@ module Facet
           *,
           fresh : Bool,
           package_mode : Bool = false,
+          actioner_id : String = ACTIONER_ID,
         ) : Array(Doctype::DoctypeDefinition)
           landed = [] of Doctype::DoctypeDefinition
 
@@ -655,18 +667,18 @@ module Facet
               # Authoring gate before the first persist (B-302) — the same
               # battery `Doctype::Create` runs on the REST door.
               validate_authoring_gate!(txn, definition, target_qualified)
-              create_doctype(txn, target_qualified, rewritten, target_domain)
+              create_doctype(txn, target_qualified, rewritten, target_domain, actioner_id)
               stats.doctypes_created += 1
             else
-              upsert_doctype_merge(txn, target_qualified, rewritten, target_domain, stats, force: force, package_mode: package_mode)
+              upsert_doctype_merge(txn, target_qualified, rewritten, target_domain, stats, force: force, package_mode: package_mode, actioner_id: actioner_id)
             end
             landed << definition
 
             reconcile_document_views(txn, target_qualified, target_domain,
               bundle.document_views[source_qualified]?, stats, fresh: fresh,
-              source_domain: bundle.source_domain)
+              source_domain: bundle.source_domain, actioner_id: actioner_id)
             reconcile_collection_views(txn, target_qualified, target_domain,
-              bundle.collection_views[source_qualified]?, stats, fresh: fresh)
+              bundle.collection_views[source_qualified]?, stats, fresh: fresh, actioner_id: actioner_id)
           end
 
           # Hard replication invariants — the same gate `Doctype::Create`
@@ -698,9 +710,10 @@ module Facet
           txn : DB::Connection,
           target_domain : String,
           definitions : Array(Doctype::DoctypeDefinition),
+          actioner_id : String,
         ) : Array(Grants::PublishTickets::Ticket)
           hooks = fetch_target_hooks(txn, target_domain)
-          Grants::PublishTickets.file(txn, target_domain, definitions, hooks, false, ACTIONER_ID)
+          Grants::PublishTickets.file(txn, target_domain, definitions, hooks, false, actioner_id)
         end
 
         # ── Role templates ──────────────────────────────────────────────
@@ -734,11 +747,12 @@ module Facet
           stats : Stats,
           identity : PackageIdentity?,
           override_drift : Bool,
+          actioner_id : String,
         ) : Nil
           return if bundle.role_templates.empty?
 
           bundle.role_templates.each do |rt|
-            apply_role_template(txn, bundle, target_domain, rt, stats, identity, override_drift)
+            apply_role_template(txn, bundle, target_domain, rt, stats, identity, override_drift, actioner_id)
           end
         end
 
@@ -755,6 +769,7 @@ module Facet
           stats : Stats,
           identity : PackageIdentity?,
           override_drift : Bool,
+          actioner_id : String,
         ) : Nil
           # A `source` carried inside the bundle is always ignored —
           # stripped before the hash and the compare, never written.
@@ -770,7 +785,8 @@ module Facet
 
           label = "Bundle document 'iam.RoleTemplate.#{rt.name}' from role_templates/#{rt.name}.yml"
           outcome = apply_stamped_role_template(txn, rt.name, bare, rt.entry.meta, identity,
-            bundle.source_domain, override_drift, label, "role_templates/#{rt.name}.yml")
+            bundle.source_domain, override_drift, label, "role_templates/#{rt.name}.yml",
+            actioner_id: actioner_id)
 
           case outcome.kind
           when .created?   then stats.role_templates_created += 1
@@ -816,6 +832,8 @@ module Facet
           override_drift : Bool,
           source_label : String,
           source_file : String? = nil,
+          *,
+          actioner_id : String = ACTIONER_ID,
         ) : TemplateOutcome
           target_id = "iam.RoleTemplate.#{name}"
 
@@ -833,25 +851,12 @@ module Facet
           existing = fetch_role_template_content(txn, target_id)
           if existing.nil?
             create_role_template(txn, target_id, source_file, defn, normalized, meta,
-              package, stamped_version)
+              package, stamped_version, actioner_id)
             return TemplateOutcome.new(TemplateOutcomeKind::Created, fingerprint, 0)
           end
 
-          stored_package = source_field(existing, "package")
-          if stored_package.nil?
-            raise ImportError.new(
-              422,
-              "#{source_label}: the name is held by a " \
-              "hand-authored template (no source lineage); detach, rename, or delete it first.",
-            )
-          end
-
-          if stored_package != package
-            raise ImportError.new(
-              422,
-              "#{source_label}: the name is held by package " \
-              "'#{stored_package}', but this bundle's lineage is '#{package}' — a human decides.",
-            )
+          if err = template_lineage_refusal(existing, package, source_label)
+            raise ImportError.new(err.status, err.message, err.details)
           end
 
           stored_bare = strip_source(existing)
@@ -878,7 +883,7 @@ module Facet
           end
 
           roles_remerged = merge_role_template(txn, target_id, source_label, defn, normalized,
-            package, stamped_version)
+            package, stamped_version, actioner_id)
           if roles_remerged.nil?
             return TemplateOutcome.new(TemplateOutcomeKind::Unchanged, fingerprint, 0)
           end
@@ -899,16 +904,17 @@ module Facet
           bundled_meta : JSON::Any,
           package : String,
           version : String,
+          actioner_id : String,
         ) : Nil
           content = stamp_role_template_source(normalized, package, version)
           # `iam.RoleTemplate` is an aggregate root — drop a stale
           # bundled `meta.parent_id`.
           meta = drop_parent_id(bundled_meta)
-          mut_id = create_document(txn, "iam.RoleTemplate", target_id, content, meta, source_file)
+          mut_id = create_document(txn, "iam.RoleTemplate", target_id, content, meta, source_file, actioner_id)
           Event::Publisher.enqueue(
             domain: "iam", doc_type: "RoleTemplate",
             doc_id: target_id, event: "created",
-            mutation_id: mut_id, actioner_id: ACTIONER_ID,
+            mutation_id: mut_id, actioner_id: actioner_id,
           )
         end
 
@@ -932,6 +938,7 @@ module Facet
           normalized : JSON::Any,
           package : String,
           version : String,
+          actioner_id : String,
         ) : Int32?
           content = stamp_role_template_source(normalized, package, version)
           current = fetch_role_template_content(txn, target_id)
@@ -956,19 +963,22 @@ module Facet
           mut_id = Mutation::Client.update(
             txn, "iam", "RoleTemplate", target_id,
             diff_json: diff.to_json,
-            actioner_id: ACTIONER_ID,
+            actioner_id: actioner_id,
             cause: Mutation::Cause.root(Mutation::CauseKind::Request,
               name: "role_template_import", source: package),
           )
           Event::Publisher.enqueue(
             domain: "iam", doc_type: "RoleTemplate",
             doc_id: target_id, event: "updated",
-            mutation_id: mut_id, actioner_id: ACTIONER_ID,
+            mutation_id: mut_id, actioner_id: actioner_id,
           )
 
           template_name = target_id.lchop("iam.RoleTemplate.")
           remerged = RBAC::RoleComposition.referencing_roles(txn, template_name).size
-          propagation_error = Document::RoleTemplatePropagation.call(txn, target_id, mut_id, nil, RBAC::AuthContext.system)
+          # The propagation rides the import's actioner (a bypass-tier
+          # system context), so the re-merged role writes stay inside the
+          # caller's audit stamp instead of the bare `system` default.
+          propagation_error = Document::RoleTemplatePropagation.call(txn, target_id, mut_id, nil, RBAC::AuthContext.system(actioner_id))
           if propagation_error.is_a?(Facet::ServiceError)
             raise ImportError.new(
               propagation_error.status,
@@ -1006,6 +1016,7 @@ module Facet
           *,
           force : Bool = false,
           package_mode : Bool = false,
+          actioner_id : String = ACTIONER_ID,
         ) : Nil
           existing = fetch_existing_doctype(txn, qualified)
 
@@ -1014,7 +1025,7 @@ module Facet
             # path skips `validate_version_gate!` when the row is missing,
             # so the create door must not skip it either.
             validate_authoring_gate!(txn, parse_definition(new_content, qualified, DefinitionSource::Bundle), qualified)
-            create_doctype(txn, qualified, new_content, target_domain)
+            create_doctype(txn, qualified, new_content, target_domain, actioner_id)
             stats.doctypes_created += 1
             return
           end
@@ -1045,10 +1056,10 @@ module Facet
           mut_id = Mutation::Client.update(
             txn, "core", "DocType", qualified,
             diff_json: diff.to_json,
-            actioner_id: ACTIONER_ID,
+            actioner_id: actioner_id,
           )
 
-          fire_doctype_side_effects(txn, qualified, new_content, event: "updated", mutation_id: mut_id)
+          fire_doctype_side_effects(txn, qualified, new_content, event: "updated", mutation_id: mut_id, actioner_id: actioner_id)
           stats.doctypes_updated += 1
         end
 
@@ -1082,6 +1093,7 @@ module Facet
           *,
           fresh : Bool,
           source_domain : String,
+          actioner_id : String = ACTIONER_ID,
         ) : Nil
           bundled = bundled_views || [] of {kind: String, entry: Archive::Entry}
           return if bundled.empty?
@@ -1101,13 +1113,13 @@ module Facet
             ViewReconciler::Ops.new(
               equal: ->(live_content : JSON::Any, want_content : JSON::Any) { content_identical?(live_content, want_content) },
               create: ->(_kind : String, content : JSON::Any, meta : JSON::Any) {
-                create_view_child(txn, "DocumentView", content, meta)
+                create_view_child(txn, "DocumentView", content, meta, actioner_id)
               },
               update: ->(id : String, current_content : JSON::Any, new_content : JSON::Any) {
-                upsert_view_child(txn, "DocumentView", id, current_content, new_content)
+                upsert_view_child(txn, "DocumentView", id, current_content, new_content, actioner_id)
               },
               delete: ->(id : String) {
-                Mutation::Client.delete(txn, "core", "DocumentView", id, actioner_id: ACTIONER_ID)
+                Mutation::Client.delete(txn, "core", "DocumentView", id, actioner_id: actioner_id)
               },
             ),
             delete_unmatched: !fresh,
@@ -1138,6 +1150,7 @@ module Facet
           stats : Stats,
           *,
           fresh : Bool,
+          actioner_id : String = ACTIONER_ID,
         ) : Nil
           bundled = bundled_views || [] of Archive::CollectionView
           return if bundled.empty? && fresh
@@ -1156,11 +1169,11 @@ module Facet
 
             if target_id.nil?
               stats.collection_views_created += 1
-              create_view_child(txn, "CollectionView", cv.entry.content, meta)
+              create_view_child(txn, "CollectionView", cv.entry.content, meta, actioner_id)
             else
               tid = target_id
               next unless tc = fetch_view_content(txn, "CollectionView", tid)
-              if upsert_view_child(txn, "CollectionView", tid, tc, cv.entry.content)
+              if upsert_view_child(txn, "CollectionView", tid, tc, cv.entry.content, actioner_id)
                 stats.collection_views_updated += 1
               end
             end
@@ -1184,8 +1197,9 @@ module Facet
           bundle : Archive::Bundle,
           target_domain : String,
           stats : Stats,
+          actioner_id : String,
         ) : Nil
-          stats.documents_created += import_documents(txn, bundle, target_domain)
+          stats.documents_created += import_documents(txn, bundle, target_domain, actioner_id)
         end
 
         # Writes one document via `Mutation::Client.create`. Stages the
@@ -1322,6 +1336,7 @@ module Facet
           txn : DB::Connection,
           bundle : Archive::Bundle,
           target_domain : String,
+          actioner_id : String,
         ) : Nil
           content = rewrite_domain(bundle.domain.content, target_domain)
           # Authoring gate (B-277) — the same checks a domain save runs
@@ -1340,12 +1355,12 @@ module Facet
             doc_id: target_domain,
             content: content.to_json,
             meta: meta.to_json,
-            actioner_id: ACTIONER_ID,
+            actioner_id: actioner_id,
           )
           Event::Publisher.enqueue(
             domain: "core", doc_type: "Domain",
             doc_id: target_domain, event: "created",
-            mutation_id: mut_id, actioner_id: ACTIONER_ID,
+            mutation_id: mut_id, actioner_id: actioner_id,
           )
         end
 
@@ -1361,6 +1376,7 @@ module Facet
           txn : DB::Connection,
           bundle : Archive::Bundle,
           target_domain : String,
+          actioner_id : String,
         ) : Bool
           live = txn.query_one?("SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 AND deleted_at IS NULL", target_domain, as: JSON::Any)
           return false unless live
@@ -1387,7 +1403,7 @@ module Facet
           Mutation::Client.update(
             txn, "core", "Domain", target_domain,
             diff_json: diff.to_json,
-            actioner_id: ACTIONER_ID,
+            actioner_id: actioner_id,
           )
           true
         end
@@ -1402,10 +1418,11 @@ module Facet
           qualified : String,
           new_content : JSON::Any,
           target_domain : String,
+          actioner_id : String,
         ) : Nil
           doctype_name = qualified.lchop("#{target_domain}.")
           Copy.upsert_doctype_definition(
-            txn, new_content, doctype_name, target_domain, ACTIONER_ID,
+            txn, new_content, doctype_name, target_domain, actioner_id,
             event: "registered",
           )
         end
@@ -1420,11 +1437,12 @@ module Facet
           *,
           event : String,
           mutation_id : String,
+          actioner_id : String = ACTIONER_ID,
         ) : Nil
           Event::Publisher.enqueue(
             domain: "core", doc_type: "DocType",
             doc_id: qualified, event: event,
-            mutation_id: mutation_id, actioner_id: ACTIONER_ID,
+            mutation_id: mutation_id, actioner_id: actioner_id,
           )
           defn = Doctype::DoctypeDefinition.from_json(new_content.to_json)
           Index::Manager.sync(db, defn)
@@ -1440,6 +1458,7 @@ module Facet
           doc_type : String,
           content : JSON::Any,
           meta : JSON::Any,
+          actioner_id : String,
         ) : Nil
           new_id = Util::ScriptHelpers.ulid
           # Stage the projection GUCs from the target doctype's stored
@@ -1453,12 +1472,12 @@ module Facet
             doc_id: new_id,
             content: content.to_json,
             meta: meta.to_json,
-            actioner_id: ACTIONER_ID,
+            actioner_id: actioner_id,
           )
           Event::Publisher.enqueue(
             domain: "core", doc_type: doc_type,
             doc_id: new_id, event: "created",
-            mutation_id: new_id, actioner_id: ACTIONER_ID,
+            mutation_id: new_id, actioner_id: actioner_id,
           )
         end
 
@@ -1471,6 +1490,7 @@ module Facet
           target_id : String,
           current_content : JSON::Any,
           new_content : JSON::Any,
+          actioner_id : String,
         ) : Bool
           return false if content_identical?(current_content, new_content)
           diff = Mutation::JsonDiff.diff(current_content, new_content)
@@ -1479,12 +1499,12 @@ module Facet
           mut_id = Mutation::Client.update(
             txn, "core", doc_type, target_id,
             diff_json: diff.to_json,
-            actioner_id: ACTIONER_ID,
+            actioner_id: actioner_id,
           )
           Event::Publisher.enqueue(
             domain: "core", doc_type: doc_type,
             doc_id: target_id, event: "updated",
-            mutation_id: mut_id, actioner_id: ACTIONER_ID,
+            mutation_id: mut_id, actioner_id: actioner_id,
           )
           true
         end
@@ -1782,6 +1802,39 @@ module Facet
             target_id,
             as: JSON::Any,
           )
+        end
+
+        # The lineage gate for one packaged template name against the live
+        # row, shared by the write-time stamp gate (above) and the package
+        # plans' pre-flight (`Install.verify_template_names`): `nil` when
+        # the row is absent or carries this package's lineage; otherwise
+        # the `422` refusal the write gate raises and the plans answer
+        # synchronously, so a deterministic refusal is worded in one place.
+        def self.template_lineage_refusal(
+          existing_content : JSON::Any?,
+          package : String,
+          source_label : String,
+        ) : Facet::ServiceError?
+          return nil if existing_content.nil?
+
+          stored_package = source_field(existing_content, "package")
+          if stored_package.nil?
+            return Facet::ServiceError.new(
+              422,
+              "#{source_label}: the name is held by a " \
+              "hand-authored template (no source lineage); detach, rename, or delete it first.",
+            )
+          end
+
+          if stored_package != package
+            return Facet::ServiceError.new(
+              422,
+              "#{source_label}: the name is held by package " \
+              "'#{stored_package}', but this bundle's lineage is '#{package}' — a human decides.",
+            )
+          end
+
+          nil
         end
 
         # ── Helpers — DB lookups ─────────────────────────────────────────

@@ -468,6 +468,23 @@ module Facet
           end
         end
 
+        it "stamps the merge writes system:package, seeds system:import" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
+
+            Upgrade.call(db, pkg_up_envelope("2.0.0", 2)).should be_a(Upgrade::Result)
+
+            # The doctype merge rides the portable import with the
+            # installer's stamp, not the import's `system:import` default.
+            actioner = db.query_one(
+              "SELECT actioner_id FROM mutations WHERE domain = 'core' AND doc_type = 'DocType' " \
+              "AND doc_id = 'pkgsrc.Widget' AND action = 'update'",
+              as: String)
+            actioner.should eq("system:package")
+          end
+        end
+
         it "refuses a drifted surface with 409 and writes nothing" do
           with_db do |db|
             pkg_up_reseed(db)

@@ -255,10 +255,10 @@ module Facet
           result = if Util::Projections.exists?(txn, "core", "Domain", target)
                      bundle = substituted_bundle(txn, entry.bundle, target, drift_ids)
                      Domain::Portable::Import.call(txn, bundle, merge: true, into: target,
-                       identity: identity, package_mode: true)
+                       identity: identity, package_mode: true, actioner_id: Install::ACTIONER_ID)
                    else
                      Domain::Portable::Import.call(txn, entry.bundle, into: target,
-                       identity: identity, package_mode: true)
+                       identity: identity, package_mode: true, actioner_id: Install::ACTIONER_ID)
                    end
           case result
           in Domain::Portable::Import::Result
@@ -293,6 +293,7 @@ module Facet
             txn, rt.name, bare, rt.entry.meta, identity, manifest.name,
             false, "Package document '#{surface_id}' (#{manifest.name} #{manifest.version})",
             "packages/#{manifest.name}/role_templates/#{rt.name}.yml",
+            actioner_id: Install::ACTIONER_ID,
           )
           case outcome.kind
           when .created?   then counters.templates_created += 1

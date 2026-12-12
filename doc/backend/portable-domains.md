@@ -414,7 +414,7 @@ The doctype and view-child writes are raw mutations, so they stage the projectio
 
 `Index::Manager.sync` runs synchronously in the CLI (`Facet::Index::Manager.synchronous = true` at the top of `CLI.run_export` / `run_import`).
 
-All import-authored mutations use the actioner id `"system:import"` so they are distinguishable from `system:publish` and `system:migration` in the audit log.
+All import-authored mutations use the actioner id `"system:import"` by default so they are distinguishable from `system:publish` and `system:migration` in the audit log. The package installer and upgrade pass their own stamp — `system:package` — through `Import.call`'s `actioner_id`, so the writes a package install or upgrade lands stay distinguishable from a plain import (see [`packages.md`](packages.md) → Install service).
 
 ---
 

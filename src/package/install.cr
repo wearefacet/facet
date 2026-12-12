@@ -56,10 +56,13 @@ module Facet
     module Install
       Log = ::Log.for("facet.package.install")
 
-      # Actioner id stamped on the mutations the installer writes itself
-      # (the role and app documents, the InstalledPackage record) —
-      # distinguishable from `system:import` and `system:publish` in the
-      # audit log. The seed pass keeps `Import`'s `system:import`.
+      # Actioner id stamped on every mutation the installer writes — the
+      # domain-bundle and role-template writes ride the portable import
+      # with this stamp (`Import.call`'s `actioner_id`), the role and app
+      # documents and the InstalledPackage record carry it from the
+      # system context — distinguishable from `system:import` and
+      # `system:publish` in the audit log. The seed pass keeps
+      # `Import`'s `system:import`.
       ACTIONER_ID = "system:package"
 
       # The `app.App` fields a package's `app.yml` may carry — everything
@@ -371,7 +374,8 @@ module Facet
       ) : Facet::ServiceError?
         envelope.domains.sort_by(&.name).each do |entry|
           target = map[entry.name]
-          result = Domain::Portable::Import.call(txn, entry.bundle, into: target, identity: identity)
+          result = Domain::Portable::Import.call(txn, entry.bundle, into: target, identity: identity,
+            actioner_id: ACTIONER_ID)
           case result
           in Domain::Portable::Import::Result
             domains_result << {provided: entry.name, target: target, created: result.created}
@@ -402,6 +406,7 @@ module Facet
           outcome = Domain::Portable::Import.apply_stamped_role_template(
             txn, rt.name, bare, rt.entry.meta, identity, manifest.name,
             false, label, "packages/#{manifest.name}/role_templates/#{rt.name}.yml",
+            actioner_id: ACTIONER_ID,
           )
           case outcome.kind
           when .created?   then counters.templates_created += 1

@@ -327,6 +327,45 @@ module Facet
           end
         end
 
+        it "stamps the installer's writes system:package and the seed rows system:import" do
+          with_db do |db|
+            pkg_reseed(db)
+            Install.call(db, pkg_envelope_full, roles: ["sales"]).should be_a(Install::Result)
+
+            # The domain-bundle and role-template writes ride the portable
+            # import machinery with the installer's stamp, not the import's
+            # `system:import` default — the audit log answers "what did
+            # this package touch" with one filter.
+            {
+              {"core", "Domain", "pkgsrc"},
+              {"core", "DocType", "pkgsrc.Widget"},
+              {"iam", "RoleTemplate", "iam.RoleTemplate.sales"},
+              {"iam", "Roles", "iam.Roles.sales"},
+              {"app", "App", "portal"},
+              {"core", "InstalledPackage", "core.InstalledPackage.pkgone"},
+            }.each do |domain, doc_type, doc_id|
+              actioner = db.query_one(
+                "SELECT actioner_id FROM mutations WHERE domain = $1 AND doc_type = $2 " \
+                "AND doc_id = $3 AND action = 'create'",
+                domain, doc_type, doc_id, as: String)
+              actioner.should eq("system:package")
+            end
+
+            # The view id is a fresh ULID — assert the aggregate instead.
+            db.query_one(
+              "SELECT count(*) FROM mutations WHERE domain = 'core' AND doc_type = 'DocumentView' " \
+              "AND action = 'create' AND actioner_id = 'system:package'",
+              as: Int64).should eq(1)
+
+            # The carve-out: seed rows keep the import machinery's stamp.
+            actioner = db.query_one(
+              "SELECT actioner_id FROM mutations WHERE domain = 'pkgsrc' AND doc_type = 'Widget' " \
+              "AND doc_id = 'pkgsrc.Widget.seedrow' AND action = 'create'",
+              as: String)
+            actioner.should eq("system:import")
+          end
+        end
+
         it "refuses a name held by a hand-authored template and writes nothing" do
           with_db do |db|
             pkg_reseed(db)
