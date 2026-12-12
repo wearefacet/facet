@@ -1096,6 +1096,15 @@ module Facet
         {merged, pending}
       end
 
+      # Applies a JSON Merge Patch (RFC 7386) over `base` — the same merge
+      # a document update runs, without replace-on-write keys. Public for
+      # callers that must preview a patch against stored content: the
+      # role-template impact dry run resolves its proposal body through
+      # this, so the preview and the write door share one implementation.
+      def self.merge_patch(base : JSON::Any, patch : JSON::Any) : JSON::Any
+        deep_merge(base, patch)
+      end
+
       # Deep-merges `patch` over `base` with JSON Merge Patch semantics
       # (RFC 7386): a `null` value in the patch REMOVES the key from the
       # merged document. Nested objects merge recursively (with the same

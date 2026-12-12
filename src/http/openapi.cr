@@ -269,8 +269,8 @@ module Facet
           [
             Op.new("POST", "Preview a role template's impact",
               [200, 401, 403, 422],
-              description: "Dry-run impact of a proposed template content on every composed role that references it: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. No write. The caller needs `update iam.RoleTemplate`, and the save's ceiling applies: a template referenced by a composed role above the caller's level answers `403`.",
-              body: "`{ \"permissions\": [...], \"visible_tags\": { ... } }` — the proposed template content.",
+              description: "Dry-run impact of a proposed template content on every composed role that references it: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. The body resolves as a JSON merge patch over the stored template — missing keys keep the stored content, `null` removes a key — the same semantics the save's PATCH applies, so a partial proposal previews only the keys it carries. No write. The caller needs `update iam.RoleTemplate`, and the save's ceiling applies: a template referenced by a composed role above the caller's level answers `403`.",
+              body: "`{ \"permissions\": [...] }` — the proposed content as a merge patch over the stored template.",
             ),
           ],
         ),

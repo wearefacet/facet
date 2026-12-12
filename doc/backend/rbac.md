@@ -521,7 +521,7 @@ The API has no resolution flag. A plain `template_refs` write keeps one meaning 
 
 ### Impact preview
 
-`POST /Api/iam/RoleTemplate/:name/impact` with the proposed content (dry run, no write) answers, per affected role: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. The editor calls it before save. The save's ceiling gates the preview too (`RBAC::RoleAuthority.impact_denial`): a template whose ceiling exceeds the caller level answers `403` with the same refusal the save produces, so the dry run never discloses the composed roles' content to a caller who could not save the template.
+`POST /Api/iam/RoleTemplate/:name/impact` with the proposed content (dry run, no write) answers, per affected role: lines added/removed, visible tags added/removed, member count, and whether the change widens the role. The body resolves as a JSON merge patch over the stored template (`Document::Update.merge_patch` — missing keys keep the stored content, `null` removes a key), the same semantics the save's PATCH applies, so the preview reports exactly the change the save would land: a permissions-only proposal never reports the tags removed, and `visible_tags: null` previews the removal. The editor calls it before save. The save's ceiling gates the preview too (`RBAC::RoleAuthority.impact_denial`): a template whose ceiling exceeds the caller level answers `403` with the same refusal the save produces, so the dry run never discloses the composed roles' content to a caller who could not save the template.
 
 ### Dangling paths
 

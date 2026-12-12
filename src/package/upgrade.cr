@@ -550,9 +550,10 @@ module Facet
           live_bare = Domain::Portable::Import.strip_source(live)
           next if Domain::Portable::Import.content_identical?(live_bare, bare)
 
-          proposed_permissions = bare.as_h?.try(&.["permissions"]?.try(&.as_a?)) || [] of JSON::Any
-          proposed_tags = bare.as_h?.try(&.["visible_tags"]?)
-          impact << RBAC::RoleTemplateImpact.call(db, rt.name, proposed_permissions, proposed_tags)
+          # The bundle content is the full replacement the upgrade writes;
+          # a key it omits is absent from the template afterwards. The
+          # impact module reads the same resolved content the merge will.
+          impact << RBAC::RoleTemplateImpact.call(db, rt.name, bare)
         end
         impact
       end

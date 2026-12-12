@@ -17,19 +17,18 @@ module Facet
     # and removed, the member count, and whether the change widens the
     # role. No write — the caller decides whether to require a `reason`.
     module RoleTemplateImpact
-      # `proposed_permissions` is the template's proposed permission array;
-      # `proposed_tags` its proposed `visible_tags` map (or `nil`).
+      # `proposed_content` is the template's full proposed content — what
+      # the document would hold after the write. The caller resolves its
+      # proposal per its own door first: the HTTP dry run applies the
+      # write plane's merge-patch semantics over the stored template
+      # (`Document::Update.merge_patch` — missing = unchanged, `null`
+      # removes), the package upgrade passes the bundle's replacement
+      # content as-is.
       def self.call(
         db : DB::Connection,
         template_name : String,
-        proposed_permissions : Array(JSON::Any),
-        proposed_tags : JSON::Any?,
+        proposed_content : JSON::Any,
       ) : JSON::Any
-        proposed_content = JSON::Any.new({
-          "permissions"  => JSON::Any.new(proposed_permissions),
-          "visible_tags" => proposed_tags || JSON::Any.new({} of String => JSON::Any),
-        } of String => JSON::Any)
-
         roles = RoleComposition.referencing_roles(db, template_name)
         entries = roles.map do |role_id|
           refs = RoleComposition.role_template_refs(db, role_id)

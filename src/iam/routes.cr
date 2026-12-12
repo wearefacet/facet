@@ -865,11 +865,16 @@ module Facet
       # ── POST /Api/iam/RoleTemplate/:name/impact ──────────────────────
       #
       # Dry-run impact of a proposed template content on every composed
-      # role that references it. No write. The caller needs
-      # `update iam.RoleTemplate`, and the save's ceiling gate applies:
-      # a template referenced by a composed role above the caller level
-      # answers `403` — the preview is the save's pre-step, so it never
-      # shows content the caller could not write.
+      # role that references it. No write. The body is the same partial
+      # write the save PATCH takes: it resolves over the stored template
+      # with the write plane's merge-patch semantics (missing = unchanged,
+      # `null` removes), so the preview reports exactly the change the
+      # save would land — a permissions-only proposal never reports the
+      # tags removed. The caller needs `update iam.RoleTemplate`, and the
+      # save's ceiling gate applies: a template referenced by a composed
+      # role above the caller level answers `403` — the preview is the
+      # save's pre-step, so it never shows content the caller could not
+      # write.
       private def self.handle_role_template_impact(env) : Nil
         context = authorize(env, "update", "iam.RoleTemplate") || return
         name = env.params.url["name"]?
@@ -878,9 +883,7 @@ module Facet
         body = Facet::HTTP::Helpers.require_body(env)
         return Facet::HTTP::Helpers.error_response(env, 422, "Request body is required") if body.nil?
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
-
-        permissions = parsed["permissions"]?.try(&.as_a?) || [] of JSON::Any
-        tags = parsed["visible_tags"]?
+        patch = JSON::Any.new(parsed)
 
         result = Database.with_db(:read_only) do |db|
           denial = Facet::RBAC::RoleAuthority.impact_denial(db, name, context)
@@ -888,7 +891,10 @@ module Facet
             Facet::HTTP::Helpers.error_response(env, denial.status, denial.message, denial.details, denial.meta)
             next nil
           end
-          Facet::RBAC::RoleTemplateImpact.call(db, name, permissions, tags)
+          stored = Facet::RBAC::RoleComposition.load_template(db, name) ||
+                   JSON::Any.new({} of String => JSON::Any)
+          proposed = Facet::Document::Update.merge_patch(stored, patch)
+          Facet::RBAC::RoleTemplateImpact.call(db, name, proposed)
         end
         return if result.nil?
 

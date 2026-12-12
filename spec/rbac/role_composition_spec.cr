@@ -218,11 +218,8 @@ module Facet::RBAC
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
         create_composed_role(db, "sales", %(, "template_refs": ["sales_rep"])).should be_a(Facet::Document::Create::Result)
 
-        proposed = [
-          JSON.parse(%({"action": "read", "on": "core.Domain"})),
-          JSON.parse(%({"action": "update", "on": "core.Domain"})),
-        ]
-        impact = RoleTemplateImpact.call(db, "sales_rep", proposed, nil)
+        proposed = JSON.parse(%({"permissions": [{"action": "read", "on": "core.Domain"}, {"action": "update", "on": "core.Domain"}]}))
+        impact = RoleTemplateImpact.call(db, "sales_rep", proposed)
         roles = impact["roles"].as_a
         roles.size.should eq(1)
         roles[0]["role"].as_s.should eq("iam.Roles.sales")
