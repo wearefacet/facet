@@ -141,8 +141,9 @@
 		surfaces: []
 	};
 
-	// The teardown already ran: the record stays for its audit trail, one
-	// release behind the catalog — it takes no row affordances anywhere.
+	// The teardown already ran: the record survives server-side (audit
+	// trail, reinstall path) but takes no marketplace tab — the browser
+	// filters it from the Installed and Updates lists.
 	const ROW_FLEET: InstalledRow = {
 		name: 'openroad.fleet',
 		version: '0.1.0',
@@ -192,7 +193,7 @@
 		// browse / installed / updates.
 		await expect(canvas.getByText('5 packages')).toBeVisible();
 		await expect(canvas.getByRole('tab', { name: 'Browse 5' })).toBeVisible();
-		await expect(canvas.getByRole('tab', { name: 'Installed 4' })).toBeVisible();
+		await expect(canvas.getByRole('tab', { name: 'Installed 3' })).toBeVisible();
 		await expect(canvas.getByRole('tab', { name: 'Updates 1' })).toBeVisible();
 
 		// Cards carry the monogram, the verified pill, the publisher line,
@@ -344,10 +345,10 @@
 	play={async ({ canvasElement, args }) => {
 		const canvas = within(canvasElement);
 
-		await userEvent.click(canvas.getByRole('tab', { name: 'Installed 4' }));
+		await userEvent.click(canvas.getByRole('tab', { name: 'Installed 3' }));
 
-		// One row per record: name + version, publisher + domain count, the
-		// status badge; the update hint only when the catalog is newer.
+		// One row per live install: name + version, publisher + domain count,
+		// the status badge; the update hint only when the catalog is newer.
 		await waitFor(() => expect(canvas.getByText('amplitude.hr-core')).toBeVisible());
 		await expect(canvas.getByText('v0.9.0')).toBeVisible();
 		await expect(canvas.getByText('Partially upgraded')).toBeVisible();
@@ -364,14 +365,12 @@
 		await userEvent.click(hrRow.getByRole('button', { name: 'Uninstall' }));
 		await expect(args.onuninstall).toHaveBeenCalledWith(ROW_HR);
 
-		// An uninstalled record stays listed with its badge but takes no
-		// affordances — the teardown already ran; reinstall goes through the
-		// browse card or the detail page.
-		const fleetRow = within(canvas.getByText('openroad.fleet').closest('li') as HTMLElement);
-		await expect(fleetRow.getByText('Uninstalled')).toBeVisible();
-		await expect(fleetRow.queryByRole('button', { name: 'Upgrade' })).toBeNull();
-		await expect(fleetRow.queryByRole('button', { name: 'Uninstall' })).toBeNull();
-		await expect(fleetRow.queryByText('Update 0.1.2')).toBeNull();
+		// An uninstalled record takes no tab at all — the teardown already
+		// ran; the record survives server-side for the audit trail and the
+		// reinstall path (the browse card or the detail page installs again).
+		await expect(canvas.queryByText('openroad.fleet')).toBeNull();
+		await expect(canvas.queryByText('Uninstalled')).toBeNull();
+		await expect(canvas.queryByText('Update 0.1.2')).toBeNull();
 	}}
 >
 	{#snippet template(args)}
@@ -406,7 +405,7 @@
 
 		// Only live rows the catalog prices a newer release for, each with
 		// the installed → target move and a primary Update button. An
-		// uninstalled record one release behind never qualifies.
+		// uninstalled record takes no tab — it never qualifies.
 		await waitFor(() => expect(canvas.getByText('amplitude.leave')).toBeVisible());
 		await expect(canvas.getByText('0.4.1 → 0.5.0')).toBeVisible();
 		await expect(canvas.queryByText('amplitude.hr-core')).toBeNull();

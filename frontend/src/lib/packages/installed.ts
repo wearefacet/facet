@@ -6,7 +6,8 @@ import type { DocumentDataDriver } from '$lib/datasource/DocumentDriver';
 /**
  * The installed-package rows behind the marketplace's Installed tab —
  * read straight from the `core.InstalledPackage` records through the data
- * driver. An uninstalled record stays listed with its status badge.
+ * driver, unfiltered: the browser's tabs render the live installs only and
+ * leave an uninstalled record to its server-side audit trail.
  */
 export interface InstalledRow {
 	name: string;

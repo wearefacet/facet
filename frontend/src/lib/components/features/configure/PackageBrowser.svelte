@@ -171,15 +171,17 @@
 	});
 
 	const updates = $derived.by(() =>
-		installed.filter((row) => {
-			// An uninstalled record stays listed for its audit trail but is
-			// not live — it takes no update affordance anywhere.
-			if (row.status === 'uninstalled') return false;
+		liveRows.filter((row) => {
 			const entry = entries.find((e) => e.name === row.name);
 			const latest = entry ? latestVersion(entry.versions) : null;
 			return !!latest && versionNewerThan(latest, row.version);
 		})
 	);
+
+	/** The live installs — the Installed and Updates tabs' rows and count.
+	 *  An uninstalled record is kept server-side for the audit trail and the
+	 *  reinstall path, but takes no marketplace tab. */
+	const liveRows = $derived(installed.filter((row) => row.status !== 'uninstalled'));
 
 	/** The catalog's newer release for an installed row, when one exists. */
 	function newerVersion(row: InstalledRow): string | null {
@@ -235,7 +237,7 @@
 		<Tabs
 			tabs={[
 				{ label: m.configure_packages_tab_browse(), count: entries.length },
-				{ label: m.configure_packages_tab_installed(), count: installed.length },
+				{ label: m.configure_packages_tab_installed(), count: liveRows.length },
 				{ label: m.configure_packages_tab_updates(), count: updates.length }
 			]}
 			bind:active={tab}
@@ -394,7 +396,7 @@
 		<p class="note" role="alert">{m.configure_packages_list_failed()}</p>
 	{:else if loadingInstalled}
 		<p class="note" role="status">{m.configure_packages_loading()}</p>
-	{:else if installed.length === 0}
+	{:else if liveRows.length === 0}
 		<p class="note">{m.configure_packages_empty()}</p>
 	{:else if tab === 2}
 		<!-- Updates: only rows the catalog prices a newer release for. -->
@@ -427,9 +429,10 @@
 			</ul>
 		{/if}
 	{:else}
-		<!-- Installed: every record with its status and affordances. -->
+		<!-- Installed: the live installs with their status and affordances —
+				an uninstalled record takes no tab at all. -->
 		<ul class="rows">
-			{#each installed as row (row.name)}
+			{#each liveRows as row (row.name)}
 				{@const target = newerVersion(row)}
 				<li class="row">
 					<button type="button" class="row-main" onclick={() => onopen(row.name)}>
@@ -445,26 +448,24 @@
 						</span>
 					</button>
 					<Badge variant={statusVariant(row.status)}>{statusLabel(row.status)}</Badge>
-					{#if row.status !== 'uninstalled'}
-						{#if target}
-							<Badge variant="info">
-								{m.configure_packages_card_update({ version: target })}
-							</Badge>
-						{/if}
-						<span class="spacer"></span>
-						<div class="row-actions">
-							<Can doctype="core.Domain" action="create">
-								<Button variant="ghost" size="sm" onclick={() => onupgrade(row.name)}>
-									{m.configure_packages_upgrade_button()}
-								</Button>
-							</Can>
-							<Can doctype="core.Domain" action="delete">
-								<Button variant="ghost" size="sm" onclick={() => onuninstall(row)}>
-									{m.configure_packages_uninstall_button()}
-								</Button>
-							</Can>
-						</div>
+					{#if target}
+						<Badge variant="info">
+							{m.configure_packages_card_update({ version: target })}
+						</Badge>
 					{/if}
+					<span class="spacer"></span>
+					<div class="row-actions">
+						<Can doctype="core.Domain" action="create">
+							<Button variant="ghost" size="sm" onclick={() => onupgrade(row.name)}>
+								{m.configure_packages_upgrade_button()}
+							</Button>
+						</Can>
+						<Can doctype="core.Domain" action="delete">
+							<Button variant="ghost" size="sm" onclick={() => onuninstall(row)}>
+								{m.configure_packages_uninstall_button()}
+							</Button>
+						</Can>
+					</div>
 				</li>
 			{/each}
 		</ul>

@@ -10,6 +10,7 @@ Notable changes to Facet. The project is pre-1.0: a release can contain breaking
 
 ### Packages
 
+- **An uninstalled package leaves the Installed tab.** The `core.InstalledPackage` record is kept — it is the audit trail and the reinstall's starting row — but the marketplace lists it nowhere: the Installed and Updates tabs (the counts included) render live installs only, and an uninstalled package's browse card and detail page offer a fresh install again. Before the filter the row lingered with full affordances, and the only answer to a second Uninstall was the backend's `409`.
 - **Deterministic package refusals answer at the door, not in the job.** An install whose template name a hand-authored `iam.RoleTemplate` row (or another package's template) holds now refuses `422` in the synchronous verify phase — the plan route, the install route, and the CLI's plan step — instead of answering `202` and failing the job. The same gate covers the upgrade plan for a template a release adds while a hand-authored row holds the name. An uninstall whose package domain carries an open branched draft now refuses `409` at the plan step and the enqueue route, with the same message `Domain::Drop` answers at execution time. Every job keeps its execution-time gates: state can change between enqueue and execution, and those late refusals still surface on the status route. The lineage decision lives in one shared predicate (`Import.template_lineage_refusal`), the draft predicate and message in `Domain::Drop`.
 
 ## 0.2.7 — beta (2026-12-07)
