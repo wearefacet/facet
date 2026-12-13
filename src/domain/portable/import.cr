@@ -663,6 +663,12 @@ module Facet
 
             definition = parse_definition(rewritten, target_qualified, DefinitionSource::Bundle)
 
+            # The file name is the identity; the content must agree. Both
+            # the fresh and the merge branch key the landed row on
+            # `target_qualified`, so a disagreeing definition would land
+            # the inconsistent state the REST door cannot re-save.
+            validate_bundle_identity!(definition, target_qualified)
+
             if fresh
               # Authoring gate before the first persist (B-302) — the same
               # battery `Doctype::Create` runs on the REST door.
@@ -1627,6 +1633,28 @@ module Facet
           # gate did not cover before (B-302): draft targets (B-287) and
           # named scopes against the target domain's context sets.
           validate_cross_doctype_gates!(txn, new_def, qualified)
+        end
+
+        # Bundle identity gate. The `{QualifiedDoctype}.yml` file name is
+        # the doctype's identity — the import keys the landed row, its
+        # views, and its documents on it — while the definition's own
+        # `domain` and `doctype` fields ride in the content. A file
+        # renamed without updating the content would land a row whose id
+        # and content disagree: the REST door derives the id from the
+        # content, so no re-save can reproduce the state, and every
+        # content-keyed reader (doctype catalogue, doctype registry)
+        # stops matching the id-keyed rows. Refuse instead — the same
+        # stance the authoring gate takes (B-302): a bundle cannot land a
+        # state the authoring API refuses. Raises `ImportError`; the
+        # caller's transaction rolls the import back.
+        private def self.validate_bundle_identity!(
+          definition : Doctype::DoctypeDefinition,
+          qualified : String,
+        ) : Nil
+          return if definition.qualified_name == qualified
+          raise ImportError.new(422,
+            "#{qualified}: the bundled definition declares '#{definition.qualified_name}' — " \
+            "the doctype file name and the definition's domain and doctype fields must agree")
         end
 
         # Authoring gate on the import door (B-302). Runs the checks a

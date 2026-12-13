@@ -310,14 +310,27 @@ module Facet
       # build aborts on any problem; the install path runs the same list
       # before writing anything.
       def self.validate(envelope : Envelope) : Array(String)
-        manifest = envelope.manifest
         problems = [] of String
 
-        # Domains: the section must carry exactly the provided set, and
-        # each bundle's own source_domain must agree with its slot — the
-        # slot name is the default target name (renamable at install),
-        # and a mismatch would make the rename machinery rewrite the
-        # wrong identity.
+        validate_domain_sections(envelope, problems)
+        validate_doctype_identity(envelope, problems)
+        validate_role_templates(envelope, problems)
+        validate_roles(envelope, problems)
+        validate_apps(envelope, problems)
+        validate_app_grant_targets(envelope, problems)
+        validate_seeds(envelope, problems)
+
+        problems
+      end
+
+      # The `domains/` section: it must carry exactly the provided set,
+      # each bundle's own source_domain must agree with its slot — the
+      # slot name is the default target name (renamable at install), and
+      # a mismatch would make the rename machinery rewrite the wrong
+      # identity — and no two bundles may export the same source.
+      private def self.validate_domain_sections(envelope : Envelope, problems : Array(String)) : Nil
+        manifest = envelope.manifest
+
         domain_names = envelope.domains.map(&.name)
         (manifest.provides_domains - domain_names).each do |name|
           problems << "provides.domains lists '#{name}' but domains/#{name}.facet-domain is missing"
@@ -333,17 +346,51 @@ module Facet
         duplicates(envelope.domains.map(&.bundle.source_domain)).each do |source|
           problems << "two domain bundles export the same source_domain '#{source}'"
         end
+      end
 
-        # Role templates: exact set match against provides.
+      # Doctype file identity: the `{QualifiedDoctype}.yml` file name is
+      # the identity the import keys the landed row on, while the
+      # definition's own `domain` and `doctype` fields ride in the
+      # content. A file renamed without updating the content would land
+      # a row whose id and content disagree — the frontend doctype
+      # catalogue (content-keyed) stops matching the id-keyed rows, and
+      # the REST door cannot re-save the state.
+      private def self.validate_doctype_identity(envelope : Envelope, problems : Array(String)) : Nil
+        envelope.domains.each do |entry|
+          entry.bundle.doctypes.each do |dt|
+            content = dt[:entry].content.as_h?
+            declared_domain = content.try(&.["domain"]?).try(&.as_s?)
+            declared_doctype = content.try(&.["doctype"]?).try(&.as_s?)
+            path = "domains/#{entry.name}.facet-domain/doctypes/#{dt[:doctype]}"
+            if declared_domain.nil? || declared_doctype.nil? || declared_domain.empty? || declared_doctype.empty?
+              problems << "#{path}: the definition must declare its domain and doctype"
+              next
+            end
+            if declared_domain != entry.name
+              problems << "#{path}: the definition declares domain '#{declared_domain}' — it must match the bundle's domain"
+            end
+            if "#{declared_domain}.#{declared_doctype}" != dt[:doctype]
+              problems << "#{path}: the definition declares doctype '#{declared_domain}.#{declared_doctype}' — the file name and the definition's domain and doctype fields must agree"
+            end
+          end
+        end
+      end
+
+      # The `role_templates/` section: exact set match against provides.
+      private def self.validate_role_templates(envelope : Envelope, problems : Array(String)) : Nil
         template_names = envelope.role_templates.map(&.name)
-        (manifest.provides_role_templates - template_names).each do |name|
+        (envelope.manifest.provides_role_templates - template_names).each do |name|
           problems << "provides.role_templates lists '#{name}' but role_templates/#{name}.yml is missing"
         end
-        (template_names - manifest.provides_role_templates).each do |name|
+        (template_names - envelope.manifest.provides_role_templates).each do |name|
           problems << "role_templates/#{name}.yml is present but not listed in provides.role_templates"
         end
+      end
 
-        # Suggested roles: shape and template references.
+      # Suggested roles: shape and template references.
+      private def self.validate_roles(envelope : Envelope, problems : Array(String)) : Nil
+        manifest = envelope.manifest
+
         envelope.roles.each do |role|
           content = role.content.as_h?
           unless content
@@ -371,8 +418,12 @@ module Facet
             end
           end
         end
+      end
 
-        # Apps: exact set match, a mapping app.yml, and a non-empty dist.
+      # Apps: exact set match, a mapping app.yml, and a non-empty dist.
+      private def self.validate_apps(envelope : Envelope, problems : Array(String)) : Nil
+        manifest = envelope.manifest
+
         app_slugs = envelope.apps.map(&.slug)
         (manifest.provides_apps - app_slugs).each do |slug|
           problems << "provides.apps lists '#{slug}' but apps/#{slug}/ is missing"
@@ -388,17 +439,46 @@ module Facet
             problems << "apps/#{app.slug}/dist: a packaged app ships its static build — dist/ is missing or empty"
           end
         end
+      end
 
-        # Seed rows may only land in domains the package provides — a
-        # cross-domain seed would write into an unrelated domain at
-        # install time — and only into doctypes the package ships: a row
-        # for an undeclared doctype would land raw, under a doctype no
-        # definition describes.
-        envelope.seed.each_key do |qualified|
-          problems.concat(seed_problems(envelope, manifest, qualified))
+      # App grants must name doctypes the package ships or a domain it
+      # requires. A grant to an undeclared doctype of a provided domain
+      # lands as a ceiling on a doctype that does not exist — the app's
+      # grants tab shows nothing granted while the consent summary still
+      # names the phantom target. A grant to a required domain cannot be
+      # resolved here (the domain lives on the installing instance); the
+      # write-time authoring gate still validates the grant's shape and
+      # action vocabulary at install.
+      private def self.validate_app_grant_targets(envelope : Envelope, problems : Array(String)) : Nil
+        manifest = envelope.manifest
+
+        envelope.apps.each do |app|
+          grants = app.content.as_h?.try(&.["grants"]?).try(&.as_a?) || next
+          grants.each do |grant|
+            target = grant.as_h?.try(&.["target"]?).try(&.as_s?) || next
+            segment, dot, _rest = target.partition('.')
+            next if dot.empty? # bare form — the grant parse refuses it with its own error
+
+            slot = envelope.domains.find { |entry| entry.name == segment }
+            if slot
+              next if slot.bundle.doctypes.any? { |d| d[:doctype] == target }
+              problems << "apps/#{app.slug}/app.yml: grants target '#{target}', but the '#{segment}' bundle does not declare this doctype"
+            elsif !manifest.requires_domains.includes?(segment)
+              problems << "apps/#{app.slug}/app.yml: grants target '#{target}', which the package does not provide or require"
+            end
+          end
         end
+      end
 
-        problems
+      # Seed rows may only land in domains the package provides — a
+      # cross-domain seed would write into an unrelated domain at
+      # install time — and only into doctypes the package ships: a row
+      # for an undeclared doctype would land raw, under a doctype no
+      # definition describes.
+      private def self.validate_seeds(envelope : Envelope, problems : Array(String)) : Nil
+        envelope.seed.each_key do |qualified|
+          problems.concat(seed_problems(envelope, envelope.manifest, qualified))
+        end
       end
 
       # The cross-reference problems of one seed directory key — the

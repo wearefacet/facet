@@ -354,6 +354,71 @@ module Facet
           end
         end
 
+        it "reports a doctype file whose definition disagrees with its file name" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "domains", "crm.facet-domain", "doctypes", "crm.Item.yml"),
+              "content:\n  doctype: Task\n  domain: crm\n  fields: {}\nmeta:\n  parent_id: crm\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("doctypes/crm.Item: the definition declares doctype 'crm.Task'")
+          end
+        end
+
+        it "reports a doctype file whose definition declares a foreign domain" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "domains", "crm.facet-domain", "doctypes", "crm.Widget.yml"),
+              "content:\n  doctype: Widget\n  domain: elsewhere\n  fields: {}\nmeta:\n  parent_id: crm\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("declares domain 'elsewhere'")
+          end
+        end
+
+        it "reports an app grant to an undeclared doctype of a provided domain" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
+              "title: Pipeline Board\ngrants:\n- target: crm.Nosuch\n  actions:\n  - name: read\n    required: true\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("grants target 'crm.Nosuch', but the 'crm' bundle does not declare this doctype")
+          end
+        end
+
+        it "reports an app grant to a domain the package neither provides nor requires" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
+              "title: Pipeline Board\ngrants:\n- target: ops.Setting\n  actions:\n  - name: read\n    required: true\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("grants target 'ops.Setting', which the package does not provide or require")
+          end
+        end
+
+        it "accepts an app grant to a declared doctype and to a required domain" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
+              "title: Pipeline Board\ngrants:\n- target: crm.Widget\n  actions:\n  - name: read\n    required: true\n")
+            # The manifest requires iam, so a grant naming it resolves
+            # against the installing instance — the build cannot, and
+            # must not refuse it.
+            File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
+              "title: Pipeline Board\ngrants:\n- target: crm.Widget\n  actions:\n  - name: read\n    required: true\n- target: iam.Account\n  actions:\n  - name: read\n    required: true\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.select(&.starts_with?("apps/")).should be_empty
+          end
+        end
+
         it "reports seed rows for a domain the package does not provide" do
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
@@ -375,6 +440,18 @@ module Facet
 
             problems = Archive.validate(envelope)
             problems.size.should be >= 2
+          end
+        end
+
+        it "accepts a doctype file that agrees with its definition" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "domains", "crm.facet-domain", "doctypes", "crm.Item.yml"),
+              "content:\n  doctype: Item\n  domain: crm\n  fields: {}\nmeta:\n  parent_id: crm\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.select(&.starts_with?("domains/")).should be_empty
           end
         end
       end

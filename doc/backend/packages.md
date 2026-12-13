@@ -69,6 +69,8 @@ One line per file, `<sha256-hex>` + two spaces + the package-relative path, sort
 
 - `domains/` carries exactly the `provides.domains` set, and each bundle's own `source_domain` matches its slot name (the slot is the default target name at install).
 - `role_templates/` and `apps/` match their provides lists exactly.
+- Each bundled doctype file (`doctypes/{Qualified}.yml`) carries a definition whose `domain` and `doctype` fields agree with its file name. The file name is the identity the import keys the landed row on; a file renamed without a content update would land a row whose id and content disagree, and the app's grants would no longer match the doctype catalogue.
+- Every app grant target resolves. A target in a provided domain must be declared by that bundle; a target outside the provided domains must name a `requires.domains` entry. Doctypes in required domains cannot be verified at build time — the write-time authoring gate (`App::GrantsAuthoring`) still checks the grant's shape and action vocabulary at install.
 - Suggested roles carry `label` (string), `level` (integer), and `template_refs` that only reference provided templates.
 - Every packaged app ships a non-empty `dist/`.
 - Seed rows only land in provided domains (`seed/{Domain.Doctype}/…`), and only in doctypes the package's own bundle declares — a row for an undeclared doctype would land raw, under a definition no one describes.

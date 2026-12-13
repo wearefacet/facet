@@ -160,6 +160,27 @@ DTG_MISSING_TYPE = %({
   "fields": {"stolen": {"title": "x"}}
 })
 
+# A definition whose `doctype` field disagrees with its file name — the
+# shape a hand-rename leaves behind (the fixture that broke the grants
+# picker: `assets.Item.yml` still declaring `doctype: Task`).
+DTG_IDENTITY_DRIFT = %({
+  "doctype": "Task",
+  "domain": "dtgate",
+  "schema_version": 1,
+  "search": "{{ name }}",
+  "fields": {"name": {"type": "string"}}
+})
+
+# A definition whose `domain` field disagrees with the bundle's — the
+# same hand-rename shape on the other identity field.
+DTG_DOMAIN_DRIFT = %({
+  "doctype": "Drifter",
+  "domain": "elsewhere",
+  "schema_version": 1,
+  "search": "{{ name }}",
+  "fields": {"name": {"type": "string"}}
+})
+
 describe "Domain::Portable import doctype authoring gate (B-302)" do
   it "refuses a fresh import whose search template references a secret field (422, all-or-nothing)" do
     with_db do |db|
@@ -317,6 +338,67 @@ describe "Domain::Portable import doctype authoring gate (B-302)" do
       err.message.should contain("bundle doctype definition is invalid")
       err.message.should contain("must declare a 'type'")
       err.message.should_not contain("stored doctype definition is corrupt")
+    end
+  end
+
+  it "refuses a doctype whose doctype field disagrees with its file name (422, nothing lands)" do
+    with_db do |db|
+      dtg_reseed_core(db)
+
+      # dtg_bundle keys the entry on the content's doctype, so the drift
+      # shape is built by hand: the file says dtgate.Item, the definition
+      # inside still says Task.
+      entry = dtg_entry(DTG_IDENTITY_DRIFT)
+      bundle = Facet::Domain::Portable::Archive::Bundle.new(
+        source_domain: "dtgate",
+        exported_at: "2026-01-01T00:00:00Z",
+        facet_version: "test",
+        domain: dtg_entry(%({"description": "doctype gate bundle", "color": "#123456"})),
+        doctypes: [{doctype: "dtgate.Item", entry: entry}],
+        document_views: {} of String => Array({kind: String, entry: Facet::Domain::Portable::Archive::Entry}),
+        collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
+      )
+      result = Facet::Domain::Portable::Import.call(db, bundle)
+
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("dtgate.Item")
+      err.message.should contain("dtgate.Task")
+      err.message.should contain("must agree")
+
+      # The transaction rolled back — no row under either identity.
+      db.query_one(
+        "SELECT count(*) FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND id LIKE 'dtgate.%'",
+        as: Int64
+      ).should eq(0)
+    end
+  end
+
+  it "normalizes a definition whose domain field lags behind the bundle rename" do
+    with_db do |db|
+      dtg_reseed_core(db)
+
+      # The `domain` field is stamped to the target before the gate runs
+      # (`domained_content`), so a content that lags a `--into` rename is
+      # normalized, not refused — the package build gate is the check that
+      # reports the raw drift to the author.
+      entry = dtg_entry(DTG_DOMAIN_DRIFT)
+      bundle = Facet::Domain::Portable::Archive::Bundle.new(
+        source_domain: "dtgate",
+        exported_at: "2026-01-01T00:00:00Z",
+        facet_version: "test",
+        domain: dtg_entry(%({"description": "doctype gate bundle", "color": "#123456"})),
+        doctypes: [{doctype: "dtgate.Drifter", entry: entry}],
+        document_views: {} of String => Array({kind: String, entry: Facet::Domain::Portable::Archive::Entry}),
+        collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
+      )
+      result = Facet::Domain::Portable::Import.call(db, bundle, into: "drifttgt")
+
+      result.should be_a(Facet::Domain::Portable::Import::Result)
+      row = Facet::Mutation::Client.fetch_content(db, "core", "DocType", "drifttgt.Drifter")
+      row["domain"].as_s.should eq("drifttgt")
+      row["doctype"].as_s.should eq("Drifter")
     end
   end
 
