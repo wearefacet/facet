@@ -80,9 +80,10 @@
 		doctypes: ['hr.Employee', 'hr.Position', 'hr.Department', 'hr.Contract'],
 		role_templates: ['hr_admin', 'hr_manager'],
 		offered_roles: [],
-		apps: ['My HR'],
+		apps: [{ slug: 'My HR', rights: 4 }],
 		seed_documents: 2,
 		facet: '>= 0.2.6',
+		facet_version: '0.2.7',
 		requires_domains: ['directory']
 	};
 
@@ -298,17 +299,24 @@
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 
-		// Capabilities — the dry-run plan: domains, doctypes, templates, apps.
+		// Capabilities — the dry-run plan: domains with their per-domain
+		// doctype counts, templates, apps.
 		await expect(canvas.getByText('Capabilities')).toBeVisible();
-		await waitFor(() => expect(canvas.getByText('hr.Employee')).toBeVisible());
-		await expect(canvas.getByText('hr.Position')).toBeVisible();
+		await waitFor(() => expect(canvas.getByText('hr')).toBeVisible());
+		await expect(canvas.getByText('4 doctype(s)')).toBeVisible();
 		await expect(canvas.getByText('hr_admin')).toBeVisible();
 		await expect(canvas.getByText('My HR')).toBeVisible();
+		await expect(canvas.getByText('4 required rights')).toBeVisible();
 
-		// Requirements — the manifest's facet range and required domains.
+		// Requirements — the facet range met by this build (the plan echoes
+		// its version), and the required domains present on the instance.
 		await expect(canvas.getByText('Requirements')).toBeVisible();
 		await expect(canvas.getByText('>= 0.2.6')).toBeVisible();
+		await expect(canvas.getByText('You run 0.2.7.')).toBeVisible();
 		await expect(canvas.getByText('directory')).toBeVisible();
+		await expect(
+			canvas.getByText('Present on this instance — the install can proceed.')
+		).toBeVisible();
 	}}
 >
 	{#snippet template(args)}
@@ -386,6 +394,15 @@
 		// License, repository (host-stripped label), and vendor cards.
 		await expect(canvas.getByText('License')).toBeVisible();
 		await expect(canvas.getByText('Apache-2.0')).toBeVisible();
+		await expect(
+			canvas.getByText(
+				'Permissive. Use, modify and redistribute, keeping the notice and attribution.'
+			)
+		).toBeVisible();
+		await expect(canvas.getByRole('link', { name: 'Read full LICENSE' })).toHaveAttribute(
+			'href',
+			'https://spdx.org/licenses/Apache-2.0.html'
+		);
 		await expect(canvas.getByText('Repository')).toBeVisible();
 		await expect(canvas.getByText('github.com/wearefacet/pkg-hr-core')).toBeVisible();
 		await expect(canvas.getByText('Vendor')).toBeVisible();
@@ -437,6 +454,43 @@
 		<div style="width: 1180px; padding: 16px; background: var(--ground);">
 			<PackageDetailView
 				entry={ENTRY}
+				publisherCount={args.publisherCount}
+				fetchImpl={args.fetchImpl}
+				onback={args.onback}
+				oninstall={args.oninstall}
+				onupdate={args.onupdate}
+				ontag={args.ontag}
+				onmore={args.onmore}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="NoReadmeSpansTheRow"
+	args={{
+		fetchImpl: stubDetailFetch(README, PLAN),
+		publisherCount: 3,
+		onback: fn(),
+		oninstall: fn(),
+		onupdate: fn(),
+		ontag: fn(),
+		onmore: fn()
+	}}
+	play={async ({ canvasElement }) => {
+		// An index without a readme_url hides the article entirely — the
+		// aside then spans the row (the cards flow as a grid) instead of
+		// stranding in a narrow column beside empty space.
+		const canvas = within(canvasElement);
+		await waitFor(() => expect(canvas.getByText('Capabilities')).toBeVisible());
+		await expect(canvas.queryByText(/README\.md/)).toBeNull();
+		await expect(canvas.getByText('Version')).toBeVisible();
+	}}
+>
+	{#snippet template(args)}
+		<div style="width: 1180px; padding: 16px; background: var(--ground);">
+			<PackageDetailView
+				entry={{ ...ENTRY, readme_url: '' }}
 				publisherCount={args.publisherCount}
 				fetchImpl={args.fetchImpl}
 				onback={args.onback}

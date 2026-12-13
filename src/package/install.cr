@@ -79,7 +79,7 @@ module Facet
         doctypes : Array(String),
         role_templates : Array(String),
         roles : Array(String),
-        apps : Array(String),
+        apps : Array(AppRights),
         seed_documents : Int32
 
       record Result,
@@ -130,7 +130,7 @@ module Facet
           doctypes: envelope.domains.flat_map { |entry| entry.bundle.doctypes.map(&.[:doctype]) }.sort!,
           role_templates: envelope.role_templates.map(&.name).sort!,
           roles: roles.sort,
-          apps: envelope.apps.map(&.slug).sort!,
+          apps: app_rights(envelope),
           seed_documents: envelope.seed.values.sum(&.size),
         )
       end
@@ -233,7 +233,23 @@ module Facet
         end
       end
 
-      # ── Private ─────────────────────────────────────────────────────────
+      # One hosted app in the plan answers: the slug plus the count of
+      # required rights its grants carry — one entry per grant action
+      # (grant lines without an actions list contribute nothing). The
+      # marketplace detail view renders the count beside the app, and the
+      # upgrade plan reuses the same shape.
+      record AppRights, slug : String, rights : Int32
+
+      def self.app_rights(envelope : Archive::Envelope) : Array(AppRights)
+        envelope.apps.sort_by(&.slug).map do |app|
+          rights = app.content.as_h?.try(&.["grants"]?.try(&.as_a?)).try do |grants|
+            grants.sum do |grant|
+              grant.as_h?.try(&.["actions"]?.try(&.as_a?)).try(&.size) || 0
+            end
+          end || 0
+          AppRights.new(app.slug, rights)
+        end
+      end
 
       # The checks that read no database: the archive's cross-reference
       # validation and the `facet` range against this build. Shared by the

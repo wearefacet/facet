@@ -240,7 +240,7 @@ module Facet
             ok.domains.should eq([{provided: "pkgsrc", target: "pkgdst"}])
             ok.role_templates.should eq(["sales"])
             ok.roles.should eq(["sales"])
-            ok.apps.should eq(["portal"])
+            ok.apps.should eq([Install::AppRights.new("portal", 1)])
             ok.seed_documents.should eq(1)
           end
         end

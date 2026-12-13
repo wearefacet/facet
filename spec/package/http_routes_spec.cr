@@ -418,7 +418,7 @@ module Facet
           with_db do |db|
             pkg_http_reseed(db)
 
-            response = post_package_plan(pkg_http_body)
+            response = post_package_plan(pkg_http_body(with_app: true))
             response.status_code.should eq(200)
             plan = body_json(response)
 
@@ -430,9 +430,10 @@ module Facet
             plan["doctypes"].as_a.should eq(["pkgspec.Widget"])
             plan["role_templates"].as_a.should eq(["spec_t"])
             plan["offered_roles"].as_a.should eq(["sales"])
-            plan["apps"].as_a.should be_empty
+            plan["apps"].as_a.should eq([{"slug" => "specapp", "rights" => 1}])
             plan["seed_documents"].as_i.should eq(1)
             plan["facet"].as_s.should eq(">=0.0.0")
+            plan["facet_version"].as_s.should eq(FACET_VERSION)
             plan["requires_domains"].as_a.should eq(["iam"])
           end
         end

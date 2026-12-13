@@ -3,7 +3,15 @@
 
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
-	import { FileText, ArrowLeft, ShieldCheck, GitBranch, ExternalLink, Info } from '@lucide/svelte';
+	import {
+		FileText,
+		ArrowLeft,
+		ShieldCheck,
+		GitBranch,
+		ExternalLink,
+		Info,
+		Check
+	} from '@lucide/svelte';
 	import Can from '$lib/components/primitives/surfaces/Can.svelte';
 	import {
 		latestVersion,
@@ -103,6 +111,45 @@
 		if (installedVersion) return { kind: 'older' as const };
 		return { kind: 'install' as const };
 	});
+
+	/** The capabilities' domain rows: each provided domain with the count
+	 *  of the plan's qualified doctypes that land in it. */
+	const domainRows = $derived.by(() => {
+		const current = plan;
+		if (!current) return [];
+		return current.domains.map((domain) => ({
+			...domain,
+			doctypes: current.doctypes.filter((dt) => dt.startsWith(`${domain.provided}.`)).length
+		}));
+	});
+
+	// ── License card ─────────────────────────────────────────────────
+
+	/** The SPDX ids the license card describes and links — anything else
+	 *  renders the generic note and no link. */
+	const LICENSE_SPDX = ['Apache-2.0', 'MIT', 'BSD-3-Clause', 'BSD-2-Clause', 'MPL-2.0'] as const;
+
+	const licenseNote = $derived.by(() => {
+		switch (entry.license) {
+			case 'Apache-2.0':
+				return m.configure_packages_detail_license_note_apache();
+			case 'MIT':
+				return m.configure_packages_detail_license_note_mit();
+			case 'BSD-3-Clause':
+			case 'BSD-2-Clause':
+				return m.configure_packages_detail_license_note_bsd();
+			case 'MPL-2.0':
+				return m.configure_packages_detail_license_note_mpl();
+			default:
+				return m.configure_packages_detail_license_note_generic();
+		}
+	});
+
+	const licenseUrl = $derived(
+		(LICENSE_SPDX as readonly string[]).includes(entry.license)
+			? `https://spdx.org/licenses/${encodeURIComponent(entry.license)}.html`
+			: ''
+	);
 
 	// ── README ───────────────────────────────────────────────────────────
 
@@ -213,8 +260,8 @@
 		</div>
 	</header>
 
-	<!-- ── Body: README + aside ───────────────────────────────────────── -->
-	<div class="body">
+	<!-- ── Body: README + aside ─────────────────────────────────────── -->
+	<div class="body" class:no-readme={readmeState === 'absent'}>
 		{#if readmeState !== 'absent'}
 			<article class="readme">
 				<div class="readme-label">
@@ -329,26 +376,23 @@
 						{@const p = plan}
 						<div class="cap-group">
 							<div class="cap-label">{m.packages_domains_label()} · {p.domains.length}</div>
-							{#each p.domains as domain (domain.provided)}
+							{#each domainRows as domain (domain.provided)}
 								<div class="cap-row">
 									<span class="mono"
 										>{domain.target === domain.provided
 											? domain.provided
 											: `${domain.provided} → ${domain.target}`}</span
 									>
+									{#if domain.doctypes > 0}
+										<span class="cap-side"
+											>{m.configure_packages_detail_doctypes_count({
+												count: domain.doctypes
+											})}</span
+										>
+									{/if}
 								</div>
 							{/each}
 						</div>
-						{#if p.doctypes.length > 0}
-							<div class="cap-group">
-								<div class="cap-label">{m.packages_doctypes_label()} · {p.doctypes.length}</div>
-								<div class="cap-chips">
-									{#each p.doctypes as dt (dt)}
-										<span class="chip mono">{dt}</span>
-									{/each}
-								</div>
-							</div>
-						{/if}
 						{#if p.role_templates.length > 0}
 							<div class="cap-group">
 								<div class="cap-label">
@@ -366,11 +410,16 @@
 							{#if p.apps.length === 0}
 								<p class="cap-note">{m.configure_packages_detail_no_apps()}</p>
 							{:else}
-								<div class="cap-chips">
-									{#each p.apps as app (app)}
-										<span class="chip">{app}</span>
-									{/each}
-								</div>
+								{#each p.apps as app (app.slug)}
+									<div class="cap-row">
+										<span>{app.slug}</span>
+										{#if app.rights !== null}
+											<span class="cap-side"
+												>{m.configure_packages_detail_rights_count({ count: app.rights })}</span
+											>
+										{/if}
+									</div>
+								{/each}
 							{/if}
 						</div>
 						{#if p.seed_documents > 0}
@@ -379,12 +428,15 @@
 					{/if}
 				</section>
 
-				<!-- Requirements — the manifest's facet range + required domains. -->
+				<!-- Requirements — the manifest's facet range + required domains.
+					A rendered card means the dry run passed, so every row is
+					met: the facet range matches this build (which the plan
+					echoes as `facet_version`) and the required domains exist. -->
 				{#if planState === 'ready' && plan}
 					<section class="card">
 						<h2 class="card-title">{m.configure_packages_detail_requirements()}</h2>
-						<div class="req">
-							<Info size={15} strokeWidth={2} aria-hidden="true" />
+						<div class="req req-ok">
+							<Check size={15} strokeWidth={2.2} aria-hidden="true" />
 							<div class="req-text">
 								<span
 									><span class="mono req-label">facet</span>
@@ -392,12 +444,20 @@
 										>{m.configure_packages_detail_facet_value({ range: plan.facet })}</span
 									></span
 								>
-								<span class="req-note">{m.configure_packages_detail_facet_note()}</span>
+								<span class="req-note">
+									{#if plan.facet_version}
+										{m.configure_packages_detail_facet_note_running({
+											version: plan.facet_version
+										})}
+									{:else}
+										{m.configure_packages_detail_facet_note()}
+									{/if}
+								</span>
 							</div>
 						</div>
 						{#each plan.requires_domains as domain (domain)}
-							<div class="req">
-								<Info size={15} strokeWidth={2} aria-hidden="true" />
+							<div class="req req-ok">
+								<Check size={15} strokeWidth={2.2} aria-hidden="true" />
 								<div class="req-text">
 									<span class="mono">{domain}</span>
 									<span class="req-note">{m.configure_packages_detail_domain_note()}</span>
@@ -414,6 +474,17 @@
 						<h2 class="card-title">{m.configure_packages_detail_license()}</h2>
 						<span class="card-side mono license">{entry.license}</span>
 					</div>
+					<p class="license-note">{licenseNote}</p>
+					{#if licenseUrl}
+						<a
+							class="license-link"
+							href={licenseUrl}
+							target="_blank"
+							rel="noopener noreferrer external"
+						>
+							{m.configure_packages_detail_license_link()}
+						</a>
+					{/if}
 				</section>
 			{/if}
 
@@ -787,7 +858,7 @@
 		white-space: pre;
 	}
 
-	/* ── Aside cards ──────────────────────────────────────────────────── */
+	/* ── Aside cards ──────────────────────────────────────────── */
 	.aside {
 		flex: 1 1 300px;
 		min-width: 0;
@@ -795,6 +866,16 @@
 		flex-direction: column;
 		gap: 16px;
 		max-width: 380px;
+	}
+
+	/* Without a README the aside spans the row: the cards flow as a
+	   grid instead of stranding in a narrow column beside empty space. */
+	.body.no-readme .aside {
+		flex: 1 1 100%;
+		max-width: none;
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+		align-items: start;
 	}
 
 	.card {
@@ -830,6 +911,31 @@
 	.license {
 		color: var(--accent-ink);
 		font-size: 12.5px;
+	}
+
+	.license-note {
+		margin: 0;
+		color: var(--text-3);
+		font-size: 12.5px;
+		line-height: 1.5;
+	}
+
+	.license-link {
+		align-self: flex-start;
+		color: var(--accent-ink);
+		font-size: 13px;
+		text-decoration: none;
+		padding: 2px 0;
+	}
+
+	.license-link:hover {
+		text-decoration: underline;
+	}
+
+	.license-link:focus-visible {
+		outline: 2px solid var(--accent-ink);
+		outline-offset: 2px;
+		border-radius: 4px;
 	}
 
 	/* Version rows */
@@ -972,6 +1078,11 @@
 		font-size: 12.5px;
 	}
 
+	.cap-side {
+		color: var(--text-3);
+		font-size: 12px;
+	}
+
 	.cap-chips {
 		display: flex;
 		flex-wrap: wrap;
@@ -1010,6 +1121,11 @@
 	.req :global(svg) {
 		flex: none;
 		margin-top: 2px;
+	}
+
+	/* The dry run passed — every rendered row is met. */
+	.req-ok :global(svg) {
+		color: var(--ok);
 	}
 
 	.req-text {

@@ -401,7 +401,7 @@ module Facet
         end
         puts "  doctypes: #{plan.doctypes.size}" unless plan.doctypes.empty?
         puts "  templates: #{plan.role_templates.join(", ")}" unless plan.role_templates.empty?
-        puts "  apps:     #{plan.apps.join(", ")}" unless plan.apps.empty?
+        puts "  apps:     #{plan.apps.map(&.slug).join(", ")}" unless plan.apps.empty?
         puts "  seed rows: #{plan.seed_documents}" unless plan.seed_documents.zero?
         puts "  template changes: #{plan.template_impact.size}" unless plan.template_impact.empty?
         unless plan.removed_doctypes.empty?
@@ -513,7 +513,7 @@ module Facet
         puts "  doctypes: #{plan.doctypes.size}" unless plan.doctypes.empty?
         puts "  templates: #{plan.role_templates.join(", ")}" unless plan.role_templates.empty?
         puts "  roles:    #{plan.roles.join(", ")}" unless plan.roles.empty?
-        puts "  apps:     #{plan.apps.join(", ")}" unless plan.apps.empty?
+        puts "  apps:     #{plan.apps.map(&.slug).join(", ")}" unless plan.apps.empty?
         puts "  seed rows: #{plan.seed_documents}" unless plan.seed_documents.zero?
       end
 

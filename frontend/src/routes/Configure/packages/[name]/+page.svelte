@@ -5,7 +5,6 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 
-	import PageHeader from '$lib/components/primitives/surfaces/PageHeader.svelte';
 	import PackageDetailView from '$lib/components/features/configure/PackageDetailView.svelte';
 	import InstallPackageDialog from '$lib/components/features/configure/InstallPackageDialog.svelte';
 	import UpgradePackageDialog from '$lib/components/features/configure/UpgradePackageDialog.svelte';
@@ -113,12 +112,6 @@
 </svelte:head>
 
 <div class="page">
-	<PageHeader title={entry?.title || name} subtitle={m.configure_packages_subtitle()}>
-		{#snippet actions()}
-			<span class="crumb" aria-hidden="true">{name}</span>
-		{/snippet}
-	</PageHeader>
-
 	{#if loading}
 		<p class="note" role="status">{m.configure_packages_loading()}</p>
 	{:else if catalogFailed}
@@ -192,11 +185,5 @@
 		outline: 2px solid var(--accent-ink);
 		outline-offset: 2px;
 		border-radius: 4px;
-	}
-
-	.crumb {
-		font-family: var(--font-mono);
-		font-size: 12px;
-		color: var(--text-3);
 	}
 </style>

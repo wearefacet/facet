@@ -820,7 +820,9 @@ module Facet
       # templates, the offered suggested roles (the caller ticks a
       # subset), the apps, and the seed row count. The `facet` range and
       # the required domains ride along — the marketplace detail view
-      # renders them as the package's requirements.
+      # renders them as the package's requirements — with this build's
+      # own `FACET_VERSION` so the view can say "You run 0.2.7."
+      # beside the range.
       private def self.plan_body(envelope : Archive::Envelope, plan : Install::Plan) : JSON::Any
         manifest = envelope.manifest
         JSON.parse({
@@ -834,9 +836,10 @@ module Facet
           doctypes:         plan.doctypes,
           role_templates:   plan.role_templates,
           offered_roles:    envelope.roles.map(&.name).sort!,
-          apps:             plan.apps,
+          apps:             plan.apps.map { |app| {slug: app.slug, rights: app.rights} },
           seed_documents:   plan.seed_documents,
           facet:            manifest.facet,
+          facet_version:    FACET_VERSION,
           requires_domains: manifest.requires_domains,
         }.to_json)
       end
@@ -852,7 +855,7 @@ module Facet
           domains:           plan.domains,
           doctypes:          plan.doctypes,
           role_templates:    plan.role_templates,
-          apps:              plan.apps,
+          apps:              plan.apps.map { |app| {slug: app.slug, rights: app.rights} },
           seed_documents:    plan.seed_documents,
           drift:             plan.drift.map { |d| {kind: d.kind, id: d.id, state: d.state} },
           seed_conflicts:    plan.seed_conflicts,

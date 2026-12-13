@@ -26,6 +26,14 @@
 
 import * as m from '$lib/paraglide/messages';
 
+/** One app in the plan: the slug plus the count of required rights the
+ *  app's grants carry (null when the backend does not say — older plan
+ *  answers carry the slugs only). */
+export interface PackageApp {
+	slug: string;
+	rights: number | null;
+}
+
 /** The plan response, normalised — what the review step renders. */
 export interface PackagePlan {
 	manifest: {
@@ -43,12 +51,16 @@ export interface PackagePlan {
 	role_templates: string[];
 	/** The suggested roles the package offers (the caller ticks a subset). */
 	offered_roles: string[];
-	/** The app slugs the package registers. */
-	apps: string[];
+	/** The apps the package registers, with their required-rights counts. */
+	apps: PackageApp[];
 	/** The seed reference rows the package creates. */
 	seed_documents: number;
 	/** The required Facet range from the manifest (absent → empty). */
 	facet: string;
+	/** The build's own Facet version, echoed by the plan route so the
+	 *  requirements card can say "You run {version}." (older backends
+	 *  omit it → empty). */
+	facet_version: string;
 	/** The domains the manifest requires on the instance (absent → empty). */
 	requires_domains: string[];
 }
@@ -191,7 +203,8 @@ export interface UpgradePlan {
 	domains: { provided: string; target: string }[];
 	doctypes: string[];
 	role_templates: string[];
-	apps: string[];
+	/** The apps the release registers, with their required-rights counts. */
+	apps: PackageApp[];
 	seed_documents: number;
 	drift: UpgradeDrift[];
 	template_impact: UpgradeImpactEntry[];
@@ -371,9 +384,10 @@ function normalisePlan(parsed: Record<string, unknown>): PackagePlan {
 		doctypes: asStringList(parsed.doctypes),
 		role_templates: asStringList(parsed.role_templates),
 		offered_roles: asStringList(parsed.offered_roles),
-		apps: asStringList(parsed.apps),
+		apps: asAppList(parsed.apps),
 		seed_documents: typeof parsed.seed_documents === 'number' ? parsed.seed_documents : 0,
 		facet: typeof parsed.facet === 'string' ? parsed.facet : '',
+		facet_version: typeof parsed.facet_version === 'string' ? parsed.facet_version : '',
 		requires_domains: asStringList(parsed.requires_domains)
 	};
 }
@@ -389,6 +403,22 @@ function asPairList(value: unknown): { provided: string; target: string }[] {
 				typeof (entry as { target?: unknown }).target === 'string'
 		)
 		.map((entry) => ({ provided: entry.provided, target: entry.target }));
+}
+
+/** Accepts both the object shape (`{slug, rights}`) and the legacy plain
+ *  slug list — an older backend answers strings. */
+function asAppList(value: unknown): PackageApp[] {
+	if (!Array.isArray(value)) return [];
+	return value
+		.map((entry) => {
+			if (typeof entry === 'string') return { slug: entry, rights: null };
+			if (!entry || typeof entry !== 'object') return null;
+			const slug = (entry as { slug?: unknown }).slug;
+			if (typeof slug !== 'string') return null;
+			const rights = (entry as { rights?: unknown }).rights;
+			return { slug, rights: typeof rights === 'number' ? rights : null };
+		})
+		.filter((entry): entry is PackageApp => entry !== null);
 }
 
 function asStringList(value: unknown): string[] {
@@ -571,7 +601,7 @@ function normaliseUpgradePlan(parsed: Record<string, unknown>): UpgradePlan {
 		domains: asPairList(parsed.domains),
 		doctypes: asStringList(parsed.doctypes),
 		role_templates: asStringList(parsed.role_templates),
-		apps: asStringList(parsed.apps),
+		apps: asAppList(parsed.apps),
 		seed_documents: typeof parsed.seed_documents === 'number' ? parsed.seed_documents : 0,
 		drift: asDriftList(parsed.drift),
 		template_impact: asImpactList(parsed.template_impact),

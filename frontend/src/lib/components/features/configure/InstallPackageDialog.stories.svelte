@@ -24,7 +24,7 @@
 		doctypes: ['crm.Company', 'crm.Contact', 'crm.Deal'],
 		role_templates: ['crm_sales'],
 		offered_roles: ['sales'],
-		apps: [] as string[],
+		apps: [] as { slug: string; rights: number | null }[],
 		seed_documents: 3
 	};
 

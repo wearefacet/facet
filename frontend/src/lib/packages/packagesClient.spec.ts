@@ -51,7 +51,10 @@ const PLAN_BODY = {
 	doctypes: ['crm.Widget'],
 	role_templates: ['crm_sales'],
 	offered_roles: ['sales'],
-	apps: [] as string[],
+	apps: [
+		{ slug: 'portal', rights: 3 },
+		{ slug: 'widgetkit', rights: 0 }
+	],
 	seed_documents: 3
 };
 
@@ -226,7 +229,7 @@ describe('planPackageUpgrade', () => {
 		domains: [{ provided: 'crm', target: 'crm' }],
 		doctypes: ['crm.Company', 'crm.Deal'],
 		role_templates: ['crm_sales'],
-		apps: ['deals'],
+		apps: [{ slug: 'deals', rights: 2 }],
 		seed_documents: 5,
 		drift: [{ kind: 'document_view', id: 'crm.Deal.pipeline', state: 'modified' }],
 		template_impact: [
@@ -527,12 +530,21 @@ describe('catalog metadata normalisation', () => {
 });
 
 describe('plan facet requirements', () => {
-	it('reads facet and requires_domains, defaulting to empty', async () => {
+	it('reads facet, facet_version and requires_domains, defaulting to empty', async () => {
 		const fetchImpl = makeFetch(() =>
-			jsonResponse({ ...PLAN_BODY, facet: '>= 0.2.6', requires_domains: ['directory'] }, 200)
+			jsonResponse(
+				{
+					...PLAN_BODY,
+					facet: '>= 0.2.6',
+					facet_version: '0.2.7',
+					requires_domains: ['directory']
+				},
+				200
+			)
 		);
 		const plan = await planRegistryPackage(fetchImpl, { name: 'hr-core', version: '0.9.0' });
 		expect(plan.facet).toBe('>= 0.2.6');
+		expect(plan.facet_version).toBe('0.2.7');
 		expect(plan.requires_domains).toEqual(['directory']);
 
 		const bare = await planRegistryPackage(
@@ -540,7 +552,23 @@ describe('plan facet requirements', () => {
 			{ name: 'x', version: '1.0.0' }
 		);
 		expect(bare.facet).toBe('');
+		expect(bare.facet_version).toBe('');
 		expect(bare.requires_domains).toEqual([]);
+	});
+
+	it('parses app rights counts and accepts the legacy slug-only shape', async () => {
+		const fetchImpl = makeFetch(() => jsonResponse(PLAN_BODY, 200));
+		const plan = await planRegistryPackage(fetchImpl, { name: 'x', version: '1.0.0' });
+		expect(plan.apps).toEqual([
+			{ slug: 'portal', rights: 3 },
+			{ slug: 'widgetkit', rights: 0 }
+		]);
+
+		const legacy = await planRegistryPackage(
+			makeFetch(() => jsonResponse({ ...PLAN_BODY, apps: ['portal', 42] }, 200)),
+			{ name: 'x', version: '1.0.0' }
+		);
+		expect(legacy.apps).toEqual([{ slug: 'portal', rights: null }]);
 	});
 });
 

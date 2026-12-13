@@ -395,7 +395,7 @@
 							{#if plan.apps.length > 0}
 								<p class="counts-line">
 									{m.packages_apps_label()}: {plan.apps.length}
-									<span class="counts-detail">{plan.apps.join(', ')}</span>
+									<span class="counts-detail">{plan.apps.map((app) => app.slug).join(', ')}</span>
 								</p>
 							{/if}
 							{#if plan.seed_documents > 0}

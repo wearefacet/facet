@@ -24,7 +24,7 @@
 		domains: [{ provided: 'crm', target: 'crm' }],
 		doctypes: ['crm.Company', 'crm.Contact', 'crm.Deal'],
 		role_templates: ['crm_sales'],
-		apps: ['deals'],
+		apps: [{ slug: 'deals', rights: 2 }],
 		seed_documents: 5,
 		drift: [
 			{ kind: 'document_view', id: 'crm.Deal.pipeline', state: 'modified' },
