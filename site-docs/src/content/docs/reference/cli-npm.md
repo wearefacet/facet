@@ -27,6 +27,7 @@ The `@facetapp/cli` npm package deploys a static build folder as a new revision 
 | `login` | `--target <name>` | Sign in to a Facet instance and store the session. |
 | `logout` | `--target <name>` | Remove the stored session for a Facet instance. |
 | `whoami` | `--target <name>` | Show the stored account, role, instance, and active revision. |
+| `discover` | `--target <name>`, `--app <slug>`, `--role <id>`, `--out <file>` | Fetch the app discovery payload: permissions, grants, doctype schemas. |
 | `deploy` | `--target <name>`, `--note <text>`, `--no-activate` | Upload the build folder as a new deployment of the app. |
 | `releases` | `--target <name>` | List the deployments of the app, newest first. |
 | `rollback <revision>` | `--target <name>` | Set an older revision as the active deployment. |
@@ -65,6 +66,8 @@ Commands:
   logout [options]               Remove the stored session for a Facet instance.
   whoami [options]               Show the stored account, role, instance, and
                                  active revision.
+  discover [options]             Fetch the app discovery payload: permissions,
+                                 grants, doctype schemas.
   deploy [options]               Upload the build folder as a new deployment of
                                  the app.
   releases [options]             List the deployments of the app, newest first.
@@ -196,6 +199,21 @@ Show the stored account, role, instance, and active revision.
 
 Options:
   --target <name>  Named target from facet.config.json to ask.
+  -h, --help       display help for command
+```
+
+### `facet-cli discover`
+```text
+Usage: facet-cli discover [options]
+
+Fetch the app discovery payload: permissions, grants, doctype schemas.
+
+Options:
+  --target <name>  Named target from facet.config.json to ask.
+  --app <slug>     App slug to ask for (default: "app" from facet.config.json).
+  --role <id>      Role to build the answer for (default: your active role).
+  --out <file>     Write the payload to a file; later runs revalidate it with
+                   the stored ETag.
   -h, --help       display help for command
 ```
 

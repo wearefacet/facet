@@ -74,6 +74,10 @@ Before you ask for app code, let the agent read what the app serves. The
 permissions the credential holds, the app's declared grants, and the schema
 of every doctype the credential can reach:
 
+Run it inside the project folder of the app — the command reads the app's
+address and slug from the `facet.config.json` file that
+`pnpx @facetapp/cli init` writes:
+
 ```sh
 pnpx @facetapp/cli discover --out facet.schema.json
 ```

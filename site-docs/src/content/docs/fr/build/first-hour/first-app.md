@@ -32,6 +32,10 @@ Le tutoriel compte trois parties :
   l’exemple).
 - Node.js 20+ avec pnpm (`curl` et `jq` servent uniquement à l’enregistrement
   scripté).
+- Un dossier de projet pour l’app, avec `pnpm init` puis
+  `pnpx @facetapp/cli init --app brw-checkout --build dist --server "$HOST"
+  ` déjà passés — la commande `discover` lit l’app dans
+  `facet.config.json`.
 - Un outil d’agent de code — Claude Code, Codex ou OpenCode. Tout agent qui
   lit des fichiers et exécute des commandes convient.
 

@@ -6,7 +6,7 @@ audience: [admin, author]
 features: [RBC-05, DOM-12]
 verified_at: eee55a2
 sidebar:
-  order: 4
+  order: 5
 ---
 
 Tom sells to five of Brightwater's ten clients. His colleague sells to the

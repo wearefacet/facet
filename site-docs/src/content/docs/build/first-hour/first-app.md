@@ -27,10 +27,14 @@ The tutorial has three parts:
   Brightwater example loaded ([tutorial 2](/build/first-hour/first-domain/)
   does it, or the example's `load.sh`).
 - Node.js 20+ with pnpm (`curl` and `jq` only for the scripted registration).
+- A project folder for the app, with `pnpm init` and
+  `pnpx @facetapp/cli init --app brw-checkout --build dist --server "$HOST"
+  ` already run — the `discover` command reads its app from
+  `facet.config.json`.
 - A coding-agent harness — Claude Code, Codex, or OpenCode. Any agent that
   reads files and runs commands works.
 
-:::notec
+:::note
 The coding agent here is yours — Claude Code, Codex, OpenCode, or a similar
 tool. Facet's built-in assistant is a different tool: it models domains in
 the Builder and answers in the workspace. Using it needs a language model

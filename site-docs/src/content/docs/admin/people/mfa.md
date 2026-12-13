@@ -6,7 +6,7 @@ audience: [admin]
 features: [IAM-03, PLT-02]
 verified_at: eee55a2
 sidebar:
-  order: 7
+  order: 8
 ---
 
 One stolen password should not open Brightwater's client list. Ravi asks

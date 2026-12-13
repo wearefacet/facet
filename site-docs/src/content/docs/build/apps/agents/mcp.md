@@ -73,8 +73,8 @@ Facet -> Agent: Access token (aud + role)
 Agent -> Facet: POST /Api/_mcp/:role_slug (JSON-RPC)
 -->
 <div class="d2-diagram">
-<img class="d2-diagram__img d2-diagram__light" src="/diagrams/9e5d826c-light.svg" alt="Diagram" loading="lazy" />
-<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/9e5d826c-dark.svg" alt="Diagram" loading="lazy" />
+<img class="d2-diagram__img d2-diagram__light" src="/diagrams/f9763119-light.svg" alt="Diagram" loading="lazy" />
+<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/f9763119-dark.svg" alt="Diagram" loading="lazy" />
 </div>
 
 ### 1. Discover the authorization server

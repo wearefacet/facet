@@ -188,6 +188,7 @@ every write — see [See who did what](/admin/history/audit/).
 ## Related
 
 - [Roles and permissions](/admin/people/roles-and-permissions/) — what one role carries.
+- [Compose roles from templates](/admin/people/role-templates/) — maintain shared right sets in one place.
 - [Manage accounts](/admin/people/accounts/) — create the account first.
 - [One role at a time](/admin/under-the-hood/one-role-at-a-time/) — the one-role-per-request model.
 - [See who did what](/admin/history/audit/) — the `acting_role` on every write.

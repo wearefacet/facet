@@ -67,8 +67,8 @@ Cliquez sur « Créer le brouillon ».
 Le brouillon s’ouvre sur sa vue d’ensemble. L’en-tête montre « Equipment »,
 un identifiant temporaire qui commence par `_` (par exemple
 `_06h1gc0yjgkj`), et un badge « brouillon ». La barre d’onglets lit Vue
-d’ensemble / Doctypes / Éditeurs / Grants / Vérification. Tout ce que vous
-construisez maintenant reste dans cette zone de travail privée.
+d’ensemble / Doctypes / Hooks / Éditeurs / Grants / Vérification. Tout ce
+que vous construisez maintenant reste dans cette zone de travail privée.
 
 :::note
 **Avez-vous un modèle connecté ?** L’assistant de construction de domaine peut
@@ -293,7 +293,8 @@ crée le brouillon du domaine réel pour vous.
 
 L’erreur « Ce nom de champ est réservé et ne peut pas être utilisé » nomme une
 clé que Facet utilise en interne (`state`, `id`, `version`, `links`, et les
-horodatages système). Choisissez une autre clé et gardez le nom visible dans
+horodatages système). Le message s’affiche dans le bandeau d’enregistrement,
+à côté du nom du champ. Choisissez une autre clé et gardez le nom visible dans
 le « Titre » — c’est ce que fait l’exemple avec `status` / `State`.
 
 ### La liste « Regrouper par » n’a pas de champ

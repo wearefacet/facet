@@ -6,7 +6,7 @@ audience: [admin]
 features: [IAM-06, RBC-01, RBC-02, RBC-04, RBC-05, FE-11]
 sidebar:
   order: 5
-verified_at: eccc9f8
+verified_at: 35d690ca
 ---
 
 Un nouvel employé rejoint l’entrepôt de Brightwater : Pat Mardell. Il a
@@ -94,8 +94,8 @@ créé). Ses permissions :
 | `clients.Company`, `clients.Contact` | read |
 | `core.Comment`, `core.Attachment` | read, create, update, delete |
 
-Et une absence qui porte le tutoriel : `visible_tags` liste `default` mais pas
-`finance`.
+Et une absence qui porte le tutoriel : la carte `visible_tags` du rôle accorde
+`default` mais pas `finance`.
 
 ## 3. Voyez l’étiquette de champ agir
 

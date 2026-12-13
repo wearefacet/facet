@@ -126,6 +126,12 @@ The developer CLI writes the payload to a file and revalidates it on
 every later run — the file stays untouched while the answer is
 `unchanged`:
 
+:::note
+Run the command in the app's project folder, after
+`pnpx @facetapp/cli init` wrote `facet.config.json` — the command reads the
+instance address and the app slug from that file.
+:::
+
 ```sh
 pnpx @facetapp/cli discover --out facet.schema.json
 ```

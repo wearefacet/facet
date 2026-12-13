@@ -62,8 +62,9 @@ Click **Create draft**.
 
 The draft opens on its Overview. The header shows **Equipment**, a
 temporary id that starts with `_` (for example `_06h1gc0yjgkj`), and a
-**DRAFT** badge. The tab strip reads Overview / Doctypes / Editors /
-Grants / Check. Everything you build now stays in this private work area.
+**DRAFT** badge. The tab strip reads Overview / Doctypes / Hooks /
+Editors / Grants / Check. Everything you build now stays in this private
+work area.
 
 :::note
 **Do you have a model connected?** The domain-builder assistant can
@@ -149,8 +150,8 @@ Two notes:
 - The **Default ★ marks the default** select under the value chips picks
   the value a new document starts with. Pick `reported`.
 - The key `status` with the title `State` is deliberate. `state` is a
-  reserved name, and the save refuses it with *"is a reserved field name
-  and cannot be used"*. The reserved names include `state`, `id`,
+  reserved name, and the save refuses it with *“This field name is
+  reserved and cannot be used.”* The reserved names include `state`, `id`,
   `version`, and `links`.
 
 Set the **Label template** to `{{ item }}` — a ticket displays the item it
@@ -274,9 +275,10 @@ and use **Edit existing** — Facet drafts the live domain for you.
 
 ### The save refuses a field name
 
-The error *"is a reserved field name and cannot be used"* names a key Facet
-uses internally (`state`, `id`, `version`, `links`, and the system
-timestamps). Pick another key and keep the visible name in the **Title** —
+The error *“This field name is reserved and cannot be used.”* names a key
+Facet uses internally (`state`, `id`, `version`, `links`, and the system
+timestamps). The message rides the save banner, next to the field's name.
+Pick another key and keep the visible name in the **Title** —
 that is what the example does with `status` / `State`.
 
 ### The Group by list has no field

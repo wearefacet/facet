@@ -6,7 +6,7 @@ audience: [author]
 features: [AUT-02, AUT-08, AUT-09]
 sidebar:
   order: 0
-verified_at: eee55a2
+verified_at: 35d690ca
 ---
 
 Quand une réservation Brightwater est confirmée, ses articles doivent sortir du stock de l’entrepôt, d’un domaine à l’autre, sans que personne ne clique. Cette page demande un peu de Lua : une introduction de dix lignes suffit, et la surface complète se trouve dans la [Référence de l’API Lua](/fr/reference/lua-api/). Un **hook** est un script Lua que le domaine possède et que Facet exécute automatiquement : un **hook d’événement** se déclenche quand un document change quelque part, un **hook planifié** se déclenche selon une planification cron. Les hooks vivent sur le document du domaine, donc ils suivent le domaine quand vous le publiez ou l’exportez.
@@ -27,7 +27,7 @@ Quand une réservation Brightwater est confirmée, ses articles doivent sortir d
 
 Un hook est une entrée de la liste `hooks` du document du domaine. Le **script Lua** est une valeur séparée, et l’entrée pointe vers lui. Deux emplacements permettent d’écrire les deux.
 
-**Dans l’application.** Ouvrez **Configurer → Domaines**, ouvrez le domaine, puis l’onglet **Vue d’ensemble**. L’éditeur affiche le nom et la description du domaine ; il n’a pas de champ pour la liste `hooks`. Pour ajouter un hook à cet endroit, envoyez un patch qui porte la liste complète — voir l’exemple à la fin de cette page. Le hook est actif dès l’enregistrement du patch ; aucun redémarrage n’est nécessaire.
+**Dans l’application.** Ouvrez **Configurer → Domaines**, ouvrez le domaine, puis l’onglet **Hooks**. **+ Ajouter un hook** ajoute une entrée : choisissez le genre (**Événement** réagit aux mutations d’une source, **Planifié** suit une planification cron en UTC), nommez le doctype source et les événements pour un hook d’événement, ou l’expression cron pour un hook planifié, et écrivez le script Lua en place. Les hooks s’enregistrent avec le domaine, et ils sont actifs dès que l’enregistrement arrive ; aucun redémarrage n’est nécessaire. Pour scripter le même changement — par exemple depuis un pipeline — envoyez un patch du domaine qui porte la liste complète `hooks` ; voir l’exemple à la fin de cette page.
 
 **Dans les fichiers.** Le script du hook se trouve dans le dossier du domaine, et `domain.yml` le lit avec la balise `!read_file` :
 

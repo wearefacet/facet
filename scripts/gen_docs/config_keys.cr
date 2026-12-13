@@ -88,6 +88,7 @@ ROWS = [
   Row.new("notifications.email", "max_age_hours", "integer", "24", "Notifications older than this are dropped from the digest, in hours."),
   # ── iam ─────────────────────────────────────────────────────────────────
   Row.new("iam.jwt", "access_token_ttl", "integer", "900", "Access-token lifetime, in seconds."),
+  Row.new("iam.jwt", "preview_token_ttl", "integer", "3600", "Preview-session token lifetime, in seconds; a preview session re-issues before expiry."),
   Row.new("iam.jwt", "refresh_token_ttl", "integer", "1209600", "Refresh-token lifetime, in seconds."),
   Row.new("iam.jwt", "refresh_grace_window", "integer", "10", "Seconds in which a rotated refresh token still passes."),
   Row.new("iam.jwt", "dpop_iat_future_tolerance", "integer", "10", "Accepted DPoP proof iat skew into the future, in seconds."),
@@ -121,6 +122,7 @@ ROWS = [
   Row.new("assistant", "max_tokens", "integer", "—", "Completion token cap; empty means no cap."),
   Row.new("assistant", "temperature", "number", "—", "Sampling temperature, 0.0 to 2.0."),
   Row.new("assistant", "auto_execute_tools", "boolean", "true", "Run registered tools without a confirmation round-trip."),
+  Row.new("assistant", "include_usage", "boolean", "true", "Ask the provider for token counts on streamed turns; turn off for a provider that rejects the field."),
   Row.new("assistant", "cancel_ttl_seconds", "integer", "15", "TTL of the Redis cancel key for a streaming turn."),
   Row.new("assistant", "turn_timeout_seconds", "integer", "900", "Seconds a running agent turn may stay un-flipped before the sweep marks it failed."),
   Row.new("assistant", "turn_sweep_cron", "string", "\"*/5 * * * *\"", "Schedule of the stale-turn sweep."),

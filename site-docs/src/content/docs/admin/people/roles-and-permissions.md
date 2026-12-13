@@ -4,7 +4,7 @@ description: Write a role as permission lines, set its level, tags and channels,
 type: how-to
 audience: [admin, author]
 features: [RBC-01, RBC-07]
-verified_at: c5e1886
+verified_at: 35d690ca
 sidebar:
   order: 2
 ---
@@ -44,7 +44,7 @@ A role is a document of doctype `iam.Roles`. Its id is the qualified form
 | `name` | The unique role name. It forms the document id and is immutable. |
 | `level` | Required integer from 0 to 100. It orders roles by authority. |
 | `permissions` | The permission lines. |
-| `visible_tags` | The field tags the role may see. Default `["default"]`; `["*"]` sees all. |
+| `visible_tags` | The per-doctype map of field tags the role may see. Default `{"*.*": ["default"]}`; the `*` tag sees all. |
 | `connectivity` | The programmatic channels, see below. |
 | `description` | Free text for people. |
 
@@ -225,7 +225,7 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
   -d '{
     "name": "regional_reader",
     "level": 10,
-    "visible_tags": ["default"],
+    "visible_tags": {"*.*": ["default"]},
     "permissions": [
       {"action": "read", "on": "fin.Invoice"},
       {"action": "read", "on": "hr.Employee", "scope": ["$mine"]}
@@ -268,6 +268,7 @@ Check `visible_tags` on their role — see
 ## Related
 
 - [Assign roles](/admin/people/assign-roles/) — put roles on accounts.
+- [Compose roles from templates](/admin/people/role-templates/) — keep shared right sets in one place.
 - [Show each role only its rows](/admin/people/row-scopes/) — narrow a line to specific rows.
 - [Hide a field from some roles](/admin/people/hidden-fields/) — narrow what a role sees inside a document.
 - [Who can change roles](/admin/people/who-can-change-roles/) — the concept page for the guard.

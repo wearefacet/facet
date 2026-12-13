@@ -6,7 +6,7 @@ audience: [admin, operator]
 features: [IAM-08, FE-14]
 verified_at: eee55a2
 sidebar:
-  order: 8
+  order: 9
 ---
 
 Brightwater's people already have work accounts in the company identity

@@ -6,7 +6,7 @@ audience: [author]
 features: [AUT-02, AUT-08, AUT-09]
 sidebar:
   order: 0
-verified_at: eee55a2
+verified_at: 35d690ca
 ---
 
 When a Brightwater booking is confirmed, its items must leave the warehouse
@@ -40,10 +40,14 @@ A hook is one entry in the `hooks` list of the domain document. The
 two places to write both.
 
 **In the app.** Open **Configure → Domains**, open the domain, and open the
-**Overview** tab. The editor shows the domain's name and description; it
-has no field for the `hooks` list. To add a hook there, send a patch that
-carries the full list — see the example at the end of this page. The hook
-is live as soon as the patch saves; there is no restart.
+**Hooks** tab. **+ Add hook** appends an entry: pick the kind (**Event**
+reacts to source mutations, **Schedule** runs on a cron schedule in UTC),
+naming the source doctype and events for an event hook or the cron
+expression for a schedule hook, and write the Lua script inline. Hooks save
+with the domain, and they are live as soon as the save lands; there is no
+restart. To script the same change — for example from a pipeline — send a
+domain patch that carries the full `hooks` list; see the example at the end
+of this page.
 
 **In files.** The hook script sits in the domain folder, and `domain.yml`
 reads it with a `!read_file` tag:

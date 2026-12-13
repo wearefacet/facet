@@ -47,6 +47,7 @@ Les chargeurs lisent les clés ci-dessous :
 | assistant | `api_key` | string | — | API key for the assistant provider. |
 | assistant | `auto_execute_tools` | boolean | true | Run registered tools without a confirmation round-trip. |
 | assistant | `cancel_ttl_seconds` | integer | 15 | TTL of the Redis cancel key for a streaming turn. |
+| assistant | `include_usage` | boolean | true | Ask the provider for token counts on streamed turns; turn off for a provider that rejects the field. |
 | assistant | `max_history` | integer | — | Conversation turns kept in history; empty means unlimited. |
 | assistant | `max_tokens` | integer | — | Completion token cap; empty means no cap. |
 | assistant | `model` | string | "gpt-4o" | Model identifier. |
@@ -103,6 +104,7 @@ Les chargeurs lisent les clés ci-dessous :
 | iam.jwt | `access_token_ttl` | integer | 900 | Access-token lifetime, in seconds. |
 | iam.jwt | `dpop_iat_future_tolerance` | integer | 10 | Accepted DPoP proof iat skew into the future, in seconds. |
 | iam.jwt | `dpop_iat_past_tolerance` | integer | 30 | Accepted DPoP proof iat skew into the past, in seconds. |
+| iam.jwt | `preview_token_ttl` | integer | 3600 | Preview-session token lifetime, in seconds; a preview session re-issues before expiry. |
 | iam.jwt | `refresh_grace_window` | integer | 10 | Seconds in which a rotated refresh token still passes. |
 | iam.jwt | `refresh_token_ttl` | integer | 1209600 | Refresh-token lifetime, in seconds. |
 | iam.mfa | `enforcement` | string | "preferred" | MFA enforcement: preferred asks, always blocks un-enrolled logins. |

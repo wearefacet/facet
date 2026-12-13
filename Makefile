@@ -175,8 +175,9 @@ docker_smoke: ## Run the smoke stack and its checks against the local images (do
 # One target per generated page under site-docs/src/content/docs/reference/.
 # Generator scripts live in scripts/gen_docs/ and state their source of
 # truth in a header comment. Never hand-edit a generated page; fix the
-# generator. `make gen-docs` runs every target; the release workflow runs
-# it before the site build (see doc/site-docs.md → Reference generators).
+# generator. `make gen-docs` runs every target; CI's docs-drift job
+# (.github/workflows/ci.yml) re-runs the DB-free generators and fails on
+# drift (see doc/site-docs.md → Reference generators).
 
 gen-docs: gen-docs-rest-api gen-docs-cli gen-docs-field-types gen-docs-filter-operators gen-docs-npm-cli gen-docs-doctype-schema gen-docs-dvt-schema gen-docs-lua gen-docs-agent-tools gen-docs-system-settings gen-docs-config-keys gen-docs-account-settings gen-docs-health-metrics gen-docs-feature-index ## Regenerate every reference page for the docs site
 

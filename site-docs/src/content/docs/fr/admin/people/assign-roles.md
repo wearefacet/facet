@@ -198,6 +198,8 @@ d’audit nomme le rôle agissant à chaque écriture — voir
 
 - [Rôles et lignes de permission](/fr/admin/people/roles-and-permissions/) — ce
   que porte un rôle.
+- [Composer ses rôles avec des modèles](/fr/admin/people/role-templates/) —
+  maintenir les droits partagés à un seul endroit.
 - [Gérer les comptes](/fr/admin/people/accounts/) — créez d’abord le compte.
 - [Un rôle à la fois](/fr/admin/under-the-hood/one-role-at-a-time/) — le modèle
   un-rôle-par-requête.

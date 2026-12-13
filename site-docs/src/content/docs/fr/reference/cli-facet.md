@@ -36,6 +36,11 @@ Chaque autre commande ne prend que ses options préfixées d’un tiret, et la c
 | `index:retry` | Retry failed index creations (run standalone to pass options) | consomme ses propres options |
 | `migrate` | Run database migrations | — |
 | `migrate:down` | Revert applied migrations (run standalone to pass a target) | consomme ses propres options |
+| `package:build` | Assemble a .facet-pkg package from a package source directory (run standalone to pass options) | consomme ses propres options |
+| `package:install` | Install a .facet-pkg package (or its directory) into the database (run standalone to pass options) | consomme ses propres options |
+| `package:sign` | Sign a .facet-pkg with an Ed25519 key — writes <archive>.sig (run standalone to pass options) | consomme ses propres options |
+| `package:uninstall` | Uninstall a package by name (run standalone to pass options) | consomme ses propres options |
+| `package:upgrade` | Upgrade an installed package from a .facet-pkg (or its directory) (run standalone to pass options) | consomme ses propres options |
 | `roles:add` | Assign a role to an account (run standalone to pass account and role) | consomme ses propres options |
 | `roles:list` | List roles (id, name) | — |
 | `seed:admin` | Create the first admin with a generated one-time password (run standalone to pass the email) | consomme ses propres options |

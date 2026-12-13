@@ -98,6 +98,12 @@ changement. Autre nom : event hook (quand il s’exécute sur le bus
 d’événements).
 → [Scripts et garde-fous](/fr/build/model/behaviour/scripts-and-guards/), [Hooks d’événement et planifiés](/fr/build/model/automation/event-hooks/)
 
+**Package** (paquet) — Une archive `.facet-pkg` signée qui regroupe des
+domaines, des modèles de rôles, des apps et des données de départ pour une
+installation en un clic. Le marketplace parcourt le catalogue d’un éditeur ;
+la CLI déplace aussi les paquets.
+→ [Installer des paquets](/fr/admin/apps-access/packages/)
+
 **Permission** — Ce qu’un rôle peut faire : lire, créer, mettre à jour,
 supprimer ou exécuter une action, sur un chemin de doctype. Un rôle détient
 une liste de lignes de permission.
@@ -127,6 +133,12 @@ annulation.
 rôle porte des lignes de permission, des étiquettes de champ visibles, et un
 niveau. Chacun agit sous un seul rôle à la fois.
 → [Rôles et lignes de permission](/fr/admin/people/roles-and-permissions/)
+
+**Role template** (modèle de rôle) — Un ensemble nommé de lignes de
+permission et d’étiquettes de champs que les rôles composés suivent.
+Modifier le modèle refusionne chaque rôle qui le suit. Un rôle aux droits
+écrits à la main est personnalisé.
+→ [Composer ses rôles avec des modèles](/fr/admin/people/role-templates/)
 
 **Row scope** (périmètre de lignes) — Une règle enregistrée qui décide
 quelles lignes d’un doctype une permission atteint, par exemple « les lignes

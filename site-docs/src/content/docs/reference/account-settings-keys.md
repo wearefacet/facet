@@ -24,6 +24,7 @@ refuses any pair this registry does not list.
 | `core.pinned_doctypes` | array | [] | Qualified doctype names the account pins to the top of the sidebar. |
 | `core.show_welcome` | bool | true | Replays the first-run welcome tour when true; the tour writes false when dismissed. |
 | `core.timezone` | string | "auto" | IANA timezone the account's dates and times render in. |
+| `notifications.email` | string | "digest" | Email delivery mode for notification emails: digest batches them hourly, instant sends one per notification, off sends nothing. |
 | `notifications.in_app` | bool | true | Gates the client-side notification delivery: bell, badge, and live subscription. |
 
 Two keys carry a server tier before their registry default. An account with no

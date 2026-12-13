@@ -36,7 +36,7 @@ sees a tool when its permission map clears the class:
 | `delete_document` | write | Soft-delete one document (tombstone, recoverable through audit replay). | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required) |
 | `get_artifact` | read | Mint a short-lived signed download URL for one artifact. | artifact_id (string, required) |
 | `get_backrefs` | read | Find the live documents that point at one document — the inverse of get_links. | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required) |
-| `get_document` | read | Read one document by id. | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required)<br>expand (array, optional)<br>fields (array, optional) |
+| `get_document` | read | Read one document by its stored id — the meta.id a list row carries (a short id is refused with the full id to pass). | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required)<br>expand (array, optional)<br>fields (array, optional) |
 | `get_links` | read | Get the outbound links of one document — the urn:facet:… references this document points to (from its reference fields and inline longtext links). | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required) |
 | `get_schema` | read | Get the full schema of one doctype: fields (types, required, constraints), named actions with their typed arguments, child doctypes, the parent doctype (member_of, on a child), sidecar segments (host-scoped record types attached through the nested routes — e.g. comments or attachments, via create_sidecar/list_sidecars), and named scopes. | doctype (string, required)<br>domain (string, required) |
 | `list_artifact_refs` | read | List the live documents that currently reference one artifact — both 'file' field placements and inline urn:facet:artifact:<id> links in longtext. | artifact_id (string, required) |
@@ -47,10 +47,10 @@ sees a tool when its permission map clears the class:
 | `list_sidecars` | read | List the sidecar records of one segment attached to a host document — the host-scoped nested-sidecar list (REST: GET /Api/:domain/:doctype/:id/:segment), generic over every sidecar doctype. | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required)<br>items (integer, optional)<br>page (integer, optional)<br>segment (string, required) |
 | `ping` | none | Health probe. | — |
 | `request_artifact_upload` | write | Get a one-time signed upload URL for a file artifact. | filename (string, required)<br>size_bytes (integer, optional) |
-| `resolve_refs` | read | Resolve a batch of document URNs (urn:facet:domain:Doctype:id — the inline links of longtext fields, links entries, or reference values) to documents in one call. | fields (array, optional)<br>refs (array, required) |
+| `resolve_refs` | read | Resolve a batch of document URNs (urn:facet:domain.Doctype.id — the inline links of longtext fields, links entries, or reference values) to documents in one call. | fields (array, optional)<br>refs (array, required) |
 | `search_documents` | read | Search every readable doctype at once — use it when you do not know where a document lives. | domain (string, optional)<br>items (integer, optional)<br>query (string, required) |
 | `update_document` | write | Partially update one document. | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required)<br>patch (object, required) |
-| `whoami` | none | Read your own identity and access: the account you act as, the mounted role, its permission manifest (doctype -> actions and scope aliases), and the role's visible tags. | — |
+| `whoami` | none | Takes no arguments — call it with an empty object. | — |
 
 One tool is not a registry entry: `read_skill`, the skill loader. The MCP
 surface appends it to `tools/list`, and the workspace assistant mounts its

@@ -92,6 +92,11 @@ save. It can check, change, or refuse the change. Also called: event hook
 (when it runs on the event bus).
 → [Scripts and guards](/build/model/behaviour/scripts-and-guards/), [Event hooks](/build/model/automation/event-hooks/)
 
+**Package** — A signed `.facet-pkg` archive that bundles domains, role
+templates, apps, and seed data for one-click install. The marketplace
+browses a vendor's catalog; the CLI moves packages too.
+→ [Install packages](/admin/apps-access/packages/)
+
 **Permission** — What a role may do: read, create, update, delete, or run
 an action, on a doctype path. A role holds a list of permission lines.
 → [Roles and permissions](/admin/people/roles-and-permissions/)
@@ -116,6 +121,11 @@ history. The workspace shows it as undo.
 permission lines, visible field tags, and a level. Everyone acts under
 one role at a time.
 → [Roles and permissions](/admin/people/roles-and-permissions/)
+
+**Role template** — A named bundle of permission lines and field tags that
+composed roles follow. Editing the template re-merges every role that
+follows it. A role with hand-authored rights is custom.
+→ [Compose roles from templates](/admin/people/role-templates/)
 
 **Row scope** — A saved rule that decides which rows of a doctype a
 permission reaches, such as "rows I own". Also called: named scope.

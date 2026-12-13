@@ -6,7 +6,7 @@ audience: [developer, admin]
 features: [APP-07]
 sidebar:
   order: 4
-verified_at: eee55a2
+verified_at: 35d690ca
 ---
 
 A backend app needs a machine identity. Facet provisions a service account
@@ -73,7 +73,7 @@ curl -sk -X POST https://facet.localhost:3443/Api/iam/Roles \
     "description": "Machine role for the Brightwater stock-sync backend. Reads and writes equipment items over the API.",
     "permissions": [{ "on": "equipment.Item", "action": "*" }],
     "connectivity": ["api"],
-    "visible_tags": ["default"]
+    "visible_tags": {"*.*": ["default"]}
   }'
 ```
 

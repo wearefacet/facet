@@ -241,7 +241,12 @@ for (const page of pagePaths) {
   if (title && title.length > 40) {
     longTitles.push(`${page} — "${title}" (${title.length})`);
   }
-  if (type && type !== 'overview' && features.length === 0 && page !== 'index.mdx') {
+  // Rule R5 exempts two trees by design: discover/ pages sell the product
+  // rather than document features, and reference/ pages index or generate
+  // (changelog, feature-index, glossary, limits, CLI tables) — neither
+  // carries a features list.
+  const r5Exempt = page.startsWith('discover/') || page.startsWith('reference/');
+  if (type && type !== 'overview' && features.length === 0 && page !== 'index.mdx' && !r5Exempt) {
     emptyFeatures.push(`${page} (${type})`);
   }
   for (const id of features) {
