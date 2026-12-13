@@ -376,8 +376,12 @@ module Facet
         Facet::HTTP::Helpers.require_account(env) || return
         active_role = Facet::HTTP::Helpers.require_role(env) || return
 
+        # `require_role` returns the role content name (the JWT claim's
+        # bare segment, e.g. `admin`); the launcher resolves the role
+        # projection by its qualified id — the same re-qualification the
+        # discovery route's `principal_role_ref` applies.
         apps = Database.with_db(:read_only) do |db|
-          Facet::IAM::AppLauncher.launcher_apps(db, active_role)
+          Facet::IAM::AppLauncher.launcher_apps(db, "iam.Roles.#{active_role}")
         end
 
         payload = apps.map do |a|
