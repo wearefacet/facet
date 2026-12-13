@@ -53,13 +53,13 @@ artifact_base_url: "https://facet.localhost:3443"
 artifact_grant_secret: "dev-grant-secret-do-not-use-in-production"
 
 # Marketplace packages (doc/backend/packages.md). Dev trusts the repository
-# test keypair (private half in tmp/pkgkeys/, gitignored) so a locally built
-# and signed package installs through the admin UI. The built-in release key
-# is empty outside release builds; without a trusted key every upload is
-# refused.
+# test keypair (committed under pkgsrc/keys/ — a dev fixture, not a secret)
+# so a locally built and signed package installs through the admin UI. The
+# built-in release key is empty outside release builds; without a trusted
+# key every upload is refused.
 packages:
   # The dev mock registry Caddy serves (scripts/dev → marketplace.localhost);
-  # its files come from tmp/registry (tmp/pkgsrc/scripts/build_registry.sh).
+  # its files come from tmp/registry (pkgsrc/scripts/build_registry.sh).
   # Comment it out to see the catalog's disabled state.
   registry_url: "http://marketplace.localhost:8787"
   trusted_keys:

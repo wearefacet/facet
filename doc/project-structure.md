@@ -76,6 +76,7 @@ facet/
 │   ├── sdk/               # @facetapp/sdk — TypeScript SDK for Facet apps (HTTP handles, query builder, ETag cache, OAuth helper, WebSocket realtime, artifacts; `pnpm check` / `pnpm test` / `pnpm build` / `pnpm lint` inside packages/sdk; see doc/packages/sdk.md)
 │   ├── chat/              # @facetapp/chat — embeddable assistant chat for Facet apps (Svelte 5 custom elements + `FacetAssistant` facade + HTTP/SSE driver + mock; see doc/packages/chat.md)
 │   └── tmp/               # Scratch space for package-local experiments (git-ignored, not published)
+├── pkgsrc/                # Mock marketplace package sources (committed) — the `equipment` test package (1.0.0 + 1.1.0 upgrade fixture), the build scripts, and the test signing keypair; see pkgsrc/README.md
 ├── e2e/                   # Dockerized browser E2E gate (own package.json; run via `e2e/run-suite.sh`) — see [`e2e/README.md`](../e2e/README.md)
 │   ├── compose.yml        # One throwaway stack: pgvector/Redis/backend/frontend/Caddy + Playwright runner
 │   ├── tests/             # Scenario files (`*.e2e.ts`, one per target doc) + `setup/` (admin login → storageState)

@@ -1,0 +1,19 @@
+---
+content:
+  kind: card
+  template:
+    type: col
+    children:
+    - type: field
+      label: Priority
+      value: $priority
+    - type: field
+      label: Due date
+      value: $due_date
+    - type: field
+      label: Assignee
+      value: $assignee
+  parent_doctype: assets.Item
+meta:
+  parent_id: assets.Item
+  schema_version: 1

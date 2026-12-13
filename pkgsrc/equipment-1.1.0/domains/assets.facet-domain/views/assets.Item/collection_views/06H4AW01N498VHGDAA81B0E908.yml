@@ -1,0 +1,31 @@
+---
+content:
+  name: Board
+  config:
+    kanban:
+      mode: values
+      fields:
+      - priority
+      - due_date
+      - assignee
+      filters: {}
+      options:
+      - key: to_do
+        color: "#64748b"
+        label: To Do
+      - key: in_progress
+        color: "#b45309"
+        label: In Progress
+      - key: done
+        color: "#15803d"
+        label: Done
+      group_by: status
+      allow_move: true
+      group_order:
+      - to_do
+      - in_progress
+      - done
+  surface: kanban
+meta:
+  parent_id: assets.Item
+  schema_version: 1

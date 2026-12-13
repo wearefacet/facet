@@ -174,6 +174,10 @@ Each entry adds the catalogue metadata the marketplace renders: `readme_url`, `t
 
 `packages.registry_url` (empty by default) turns the remote surface on. When it is empty, the catalog route answers `{"enabled": false}` and the `{name, version}` install source refuses — the whole marketplace is off. When it is set, every fetch verifies the index signature under the trusted keys (a failure is a `502`, the registry being upstream infrastructure), and a package download verifies against both the index entry's sha256 and the archive's own detached signature.
 
+### Dev mock registry
+
+The repository ships a test registry in `pkgsrc/` (see `pkgsrc/README.md`): the `equipment` package sources (1.0.0 plus a 1.1.0 upgrade fixture), the build scripts, and the test signing keypair (the public half is inlined in `config.dev.yml` → `packages.trusted_keys`). `pkgsrc/scripts/build_registry.sh` builds and signs the archives and the index into `tmp/registry`, and `./scripts/dev` builds it on start when the index is missing. Caddy serves that directory on `http://marketplace.localhost:8787`, which `config.dev.yml` names as `packages.registry_url` in dev.
+
 ## Upgrade service (`Facet::Package::Upgrade`)
 
 `Upgrade.plan(db, envelope)` and `Upgrade.call(db, envelope, actor_id, allow_partial)` merge a new release onto the installed domains — one outer transaction, the same shape as the install. The plan is definition-level (no schema gates run); `call` drives the full merge through the portable import, whose migration gates apply.

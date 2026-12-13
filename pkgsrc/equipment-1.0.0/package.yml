@@ -1,0 +1,14 @@
+format: 1
+name: equipment
+version: 1.0.0
+title: Equipment register
+summary: A small asset register - items, status, owner, due dates, with table, board, and calendar views.
+publisher: amplitude
+license: Apache-2.0
+facet: ">=0.2.0"
+provides:
+  apps: [portal]
+  domains: [assets]
+requires:
+  domains: [iam]
+  packages: []

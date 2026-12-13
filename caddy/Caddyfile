@@ -152,8 +152,9 @@ https://*.apps.localhost:{$HTTPS_PORT:3443} {
 }
 
 # Mock marketplace registry (dev only). Serves `tmp/registry` — the signed
-# index and package archives `tmp/pkgsrc/scripts/build_registry.sh`
-# produces — as a static site. Plain HTTP on its own port: the backend's
+# index and package archives that `pkgsrc/scripts/build_registry.sh`
+# builds from the committed `pkgsrc/` sources — as a static site. Plain
+# HTTP on its own port: the backend's
 # `Package::Registry` client fetches `packages.registry_url` server-side
 # (no browser, no TLS certificates needed), and an HTTP upstream keeps the
 # Caddy internal CA out of the path. Unprivileged port, like 3443.
