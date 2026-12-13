@@ -172,6 +172,9 @@
 
 	const updates = $derived.by(() =>
 		installed.filter((row) => {
+			// An uninstalled record stays listed for its audit trail but is
+			// not live — it takes no update affordance anywhere.
+			if (row.status === 'uninstalled') return false;
 			const entry = entries.find((e) => e.name === row.name);
 			const latest = entry ? latestVersion(entry.versions) : null;
 			return !!latest && versionNewerThan(latest, row.version);
@@ -442,24 +445,26 @@
 						</span>
 					</button>
 					<Badge variant={statusVariant(row.status)}>{statusLabel(row.status)}</Badge>
-					{#if target}
-						<Badge variant="info">
-							{m.configure_packages_card_update({ version: target })}
-						</Badge>
+					{#if row.status !== 'uninstalled'}
+						{#if target}
+							<Badge variant="info">
+								{m.configure_packages_card_update({ version: target })}
+							</Badge>
+						{/if}
+						<span class="spacer"></span>
+						<div class="row-actions">
+							<Can doctype="core.Domain" action="create">
+								<Button variant="ghost" size="sm" onclick={() => onupgrade(row.name)}>
+									{m.configure_packages_upgrade_button()}
+								</Button>
+							</Can>
+							<Can doctype="core.Domain" action="delete">
+								<Button variant="ghost" size="sm" onclick={() => onuninstall(row)}>
+									{m.configure_packages_uninstall_button()}
+								</Button>
+							</Can>
+						</div>
 					{/if}
-					<span class="spacer"></span>
-					<div class="row-actions">
-						<Can doctype="core.Domain" action="create">
-							<Button variant="ghost" size="sm" onclick={() => onupgrade(row.name)}>
-								{m.configure_packages_upgrade_button()}
-							</Button>
-						</Can>
-						<Can doctype="core.Domain" action="delete">
-							<Button variant="ghost" size="sm" onclick={() => onuninstall(row)}>
-								{m.configure_packages_uninstall_button()}
-							</Button>
-						</Can>
-					</div>
 				</li>
 			{/each}
 		</ul>
