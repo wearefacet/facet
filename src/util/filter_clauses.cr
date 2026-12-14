@@ -236,7 +236,11 @@ module Facet
       # with the field's own target doctype, so both the bare and the qualified
       # stored text match. A polymorphic target (no declared doctype) has no
       # prefix to derive and keeps the caller's value alone.
-      private def self.reference_binds(target : String?, given : String) : Array(String)
+      #
+      # Public: shared with `RBAC::ScopePredicateSql`, whose container path
+      # expands scope values against reference-collection fields with the
+      # same stored-form tolerance.
+      def self.reference_binds(target : String?, given : String) : Array(String)
         return [given] if target.nil?
         prefix = "#{target}."
         bare = given.starts_with?(prefix) ? given[prefix.size..] : given
@@ -300,16 +304,25 @@ module Facet
       # `content->>'field'` text-extract), matched by the `gin_jsonb` index.
       #
       # Operator semantics:
-      # - `tags__contains: "foo"`         → `content->'tags' @> $n::jsonb` with bound `'["foo"]'`.
+      # - `tags__contains: "foo"`         → `content->'tags' @> $n::jsonb` with bound `'"foo"'`.
       # - `tags__eq: "foo"`                → alias of `tags__contains` (single-element).
-      # - `tags__overlaps: ["a","b"]`     → `content->'tags' && $n::jsonb` with bound `'["a","b"]'`.
+      # - `tags__overlaps: ["a","b"]`     → one top-level string-element test per value, OR-combined:
+      #   `(content->'tags' ? $n OR content->'tags' ? $n+1)`.
       # - `tags__contains: ["a","b"]`     → multi-element contains: `content->'tags' @> $n::jsonb` ("tags contains all of these").
       #
-      # The bound value is always a JSON-encoded array string, parameterised
-      # so the field name (validated as an identifier upstream by `FilterSet`
-      # / known-fields routing) is the only interpolated token. Malformed
-      # filter values (non-string / non-array) degrade to `FALSE` rather
-      # than raising — same contract as `range_clauses` / `money_clauses`.
+      # Any-membership compiles to per-element `?` binds rather than an
+      # array-overlap operator: PostgreSQL provides no `&&` for jsonb on the
+      # supported versions (14+), and `?|` would force a comma-joined bind
+      # that a comma inside a filter value would silently corrupt. `?` tests
+      # string elements only — an `__overlaps` value list carrying numbers
+      # or booleans degrades to `FALSE` (fail closed), the same contract as
+      # a malformed bind shape.
+      #
+      # The bound value is always parameterised, so the field name
+      # (validated as an identifier upstream by `FilterSet` / known-fields
+      # routing) is the only interpolated token. Malformed filter values
+      # (non-string / non-array) degrade to `FALSE` rather than raising —
+      # same contract as `range_clauses` / `money_clauses`.
       def self.container_clauses(
         container_filters : Hash(String, JSON::Any),
         definition : Doctype::DoctypeDefinition,
@@ -337,10 +350,23 @@ module Facet
             clauses << "content->'#{field}' @> $#{n}::jsonb"
             params << json_arr
           when "overlaps"
-            # `&&` — the stored array shares at least one element with the
-            # bound array.
-            clauses << "content->'#{field}' && $#{n}::jsonb"
-            params << json_arr
+            # Any-membership: one top-level string-element test per value,
+            # OR-combined. PostgreSQL provides no `&&` overlap operator for
+            # jsonb on the supported versions (14+), and `?|` would force a
+            # comma-joined bind that a comma inside a filter value would
+            # silently corrupt. A value list carrying non-strings has no
+            # `?` semantics — degrade to FALSE.
+            binds = overlap_string_binds(value)
+            if binds.nil? || binds.empty?
+              clauses << "FALSE"
+              next
+            end
+            fragments = binds.map do |bind|
+              placeholder = "$#{base_offset + params.size + 1}"
+              params << bind
+              "content->'#{field}' ? #{placeholder}"
+            end
+            clauses << (fragments.size == 1 ? fragments.first : "(" + fragments.join(" OR ") + ")")
           else
             # Operator not handled here — drop (the routing layer already
             # restricted the suffix set, but stay defensive).
@@ -677,6 +703,28 @@ module Facet
           # `membership` promises. Degrade to FALSE instead.
           return nil unless raw.all? { |item| scalar_json_any?(item) }
           encode_json_array(raw)
+        else
+          nil
+        end
+      end
+
+      # Extracts the string values an `__overlaps` filter matches against.
+      # Accepts a single scalar (→ one value) or an array of scalars; any
+      # number / boolean / nested entry returns `nil` — `?` tests top-level
+      # string elements only, so a non-string value list has no membership
+      # semantics and degrades to `FALSE` at the caller.
+      private def self.overlap_string_binds(value : JSON::Any) : Array(String)?
+        case raw = value.raw
+        when String
+          [raw]
+        when Array(JSON::Any)
+          binds = [] of String
+          raw.each do |item|
+            s = item.as_s?
+            return nil if s.nil?
+            binds << s
+          end
+          binds
         else
           nil
         end

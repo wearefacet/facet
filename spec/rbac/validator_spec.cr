@@ -27,6 +27,22 @@ def build_named_scope_definition(scopes : Hash(String, Hash(String, String))) : 
   )
 end
 
+# Same shape as `build_named_scope_definition`, plus an `array` container
+# field with the membership capability, for the container value-matrix
+# specs. Scopes are set by the caller.
+def build_container_scope_definition : Facet::Doctype::DoctypeDefinition
+  array_type = Facet::Doctype::FieldType.parse("array")
+  Facet::Doctype::DoctypeDefinition.new(
+    doctype: "Thing",
+    domain: "crm",
+    fields: {
+      "tags" => Facet::Doctype::FieldDefinition.new(type: array_type, filters: [Facet::Doctype::FilterCapability::Membership]),
+    } of String => Facet::Doctype::FieldDefinition,
+    actions: {} of String => Facet::Doctype::ActionDefinition,
+    scopes: {} of String => Facet::Doctype::NamedScope,
+  )
+end
+
 module Facet::RBAC
   describe Validator do
     # ── validate_permissions ───────────────────────────────────────────────
@@ -380,6 +396,25 @@ module Facet::RBAC
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
         errors.any?(&.message.includes?("$ghost")).should be_true
+      end
+
+      it "accepts contains/overlaps for a context-set value on an array field" do
+        sets = {"my_tags" => ContextSet.new(name: "my_tags", from: "T", where: {"account" => "$self"}, select_field: "tag")}
+        {"tags__overlaps" => "$my_tags", "tags__contains" => "$my_tags", "tags" => "$my_tags"}.each do |key, value|
+          defn = build_container_scope_definition
+          defn.scopes["by_tag"] = Facet::Doctype::NamedScope.new(name: "by_tag", where: {key => value})
+          errors = [] of Facet::ValidationError
+          Validator.validate_named_scopes(defn, sets, errors)
+          errors.should be_empty
+        end
+      end
+
+      it "still rejects contains/overlaps for a context-set value on a non-array field" do
+        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"}, select_field: "id")}
+        defn = build_named_scope_definition({"by_team" => {"owner__overlaps" => "$my_teams"}})
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, sets, errors)
+        errors.any?(&.message.includes?("eq/ne/match/starts_with")).should be_true
       end
     end
 

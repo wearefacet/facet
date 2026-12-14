@@ -83,9 +83,11 @@ module Facet
           ScopePredicateSql.field_expr(predicate.field, "Context set where field")
         end
 
-        # The target doctype definition is only needed by the type-aware
-        # clause builders (comparison / range / currency operators); fetch
-        # it lazily so equality-only context sets skip the lookup.
+        # The target doctype definition is needed by the type-aware clause
+        # builders (comparison / range / currency operators, and the JSONB
+        # container shape detection for `Eq`/`Ne` on array or
+        # collection-reference fields); fetch it lazily so pattern-only
+        # context sets skip the lookup.
         from_definition = fetch_from_definition(db, domain_name, from_doctype, predicates)
 
         # Compile every predicate through the shared scope → SQL compiler,
@@ -198,9 +200,12 @@ module Facet
       # ── Private ────────────────────────────────────────────────
 
       # Fetches the `from` doctype definition when any predicate needs the
-      # type-aware clause builders (comparison / range / currency
-      # operators). Returns `nil` for equality-only predicate lists, so
-      # those context sets skip the lookup.
+      # type-aware clause builders. Comparison / range / currency operators
+      # always do; `Eq`/`Ne` do too, because a predicate on an `array` or
+      # collection-reference field routes to the JSONB container builders,
+      # which need the definition to detect the field shape. Returns `nil`
+      # only when every predicate is a pattern operator, so those context
+      # sets skip the (cached) lookup.
       private def self.fetch_from_definition(
         db : DB::Connection,
         domain_name : String,
@@ -209,8 +214,8 @@ module Facet
       ) : Doctype::DoctypeDefinition?
         needs_definition = predicates.any? do |predicate|
           op = predicate.operator
-          op.gt? || op.gte? || op.lt? || op.lte? || op.between? ||
-            op.range? || op.currency?
+          op.eq? || op.ne? || op.gt? || op.gte? || op.lt? || op.lte? ||
+            op.between? || op.range? || op.currency?
         end
         return nil unless needs_definition
         Doctype::DefinitionStore.fetch(db, "#{domain_name}.#{from_doctype}")

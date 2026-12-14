@@ -329,10 +329,24 @@ describe Facet::Document::FilterCompiler do
     params.should eq(["[\"foo\"]"])
   end
 
-  it "compiles an array __overlaps filter as JSONB overlap" do
+  it "compiles an array __overlaps filter as per-element JSONB string tests" do
     clauses, params = compile_one(definition, {"tags__overlaps" => jarr([jv("a"), jv("b")])})
-    clauses.should eq(["content->'tags' && $1::jsonb"])
-    params.should eq(["[\"a\",\"b\"]"])
+    clauses.should eq([
+      "(content->'tags' ? $1 OR content->'tags' ? $2)",
+    ])
+    params.should eq(["a", "b"])
+  end
+
+  it "compiles a single-value array __overlaps filter as one element test" do
+    clauses, params = compile_one(definition, {"tags__overlaps" => jv("a")})
+    clauses.should eq(["content->'tags' ? $1"])
+    params.should eq(["a"])
+  end
+
+  it "fails closed for an __overlaps value list carrying non-strings" do
+    clauses, params = compile_one(definition, {"tags__overlaps" => jarr([jv("a"), jv(5)])})
+    clauses.should eq(["FALSE"])
+    params.should be_empty
   end
 
   # ── System-column family ────────────────────────────────────────────

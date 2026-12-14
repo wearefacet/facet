@@ -587,6 +587,30 @@ describe Facet::Document::List do
     end
   end
 
+  it "filters array fields by element overlap via __overlaps" do
+    with_temp_doctype("listarrayoverlaps") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      schema = %({"doctype":"#{doctype}","domain":"#{domain}","fields":{"tags":{"type":"array","items":{"type":"string"},"filters":["membership"]}}})
+      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+
+      expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tags":["eng","misc"]}), Facet::RBAC::AuthContext.system))
+      expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tags":["sales"]}), Facet::RBAC::AuthContext.system))
+      expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({}), Facet::RBAC::AuthContext.system))
+
+      # Regression: PostgreSQL provides no jsonb `&&` overlap operator, so
+      # this filter must compile to per-element `?` tests and actually run.
+      list = Facet::Document::List.call(
+        db, domain, doctype,
+        filters: {"tags__overlaps" => JSON.parse(%(["eng", "design"]))},
+        auth_context: Facet::RBAC::AuthContext.system
+      )
+      list.should be_a(Facet::Document::List::Result)
+      result = list.as(Facet::Document::List::Result)
+      result.items.size.should eq(1)
+      result.items[0].content["tags"][0].as_s.should eq("eng")
+    end
+  end
+
   it "filters dateperiod fields by point containment" do
     with_temp_doctype("listdateperiod") do |db, domain, doctype|
       ensure_domain(db, domain)

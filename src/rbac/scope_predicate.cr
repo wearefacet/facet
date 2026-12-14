@@ -86,12 +86,23 @@ module Facet
     # `operator.currency?` alone would misroute gt/lte on money fields to a
     # text comparison over the raw JSONB object.
     #
+    # JSONB container fields get a field-driven pre-dispatch before the
+    # per-operator emitters: an `array` field, or a `reference` field with
+    # `collection: true`, stores a JSONB array. `content->>'field'` on such a
+    # row serializes the whole array into one text blob, so every scalar
+    # comparison is meaningless — and a `Ne` against that blob would match
+    # nearly every row (fail open). Container predicates compile instead to
+    # JSONB containment over `content->'field'` — `?` element tests for
+    # any-membership (`Eq`/`Overlaps`), `@>` for all-of (`Contains`) — served
+    # by the `gin_jsonb` index. Every other operator fails closed.
+    #
     # Fail-closed contract for `$<context_set>`: `Eq` against an empty or
     # missing set emits `1=0`; `Ne` and the pattern operators emit `FALSE`.
     # A missing set (undefined name, unresolved dependency) is treated as
     # an empty set. For `Ne` this is deliberate: "not in an empty set" is
     # vacuously true for every row, and emitting that would widen access
-    # when a dependency fails to resolve.
+    # when a dependency fails to resolve. On container fields every
+    # operator against an empty or missing set emits `FALSE`.
     module ScopePredicateSql
       # Builds the AND-combined SQL fragment for a predicate list.
       #
@@ -136,6 +147,13 @@ module Facet
       ) : {String?, Array(::DB::Any), Int32}
         lhs = field_expr(predicate.field)
         sv = predicate.value
+
+        # Container fields (stored JSONB arrays) never compare as scalars —
+        # route them to the JSONB containment emitters before the
+        # per-operator dispatch. See the module doc for the semantics.
+        if container_defn = container_definition(predicate, definition)
+          return container_clause(predicate, scope_context, context_results, idx, container_defn)
+        end
 
         case predicate.operator
         when .eq?
@@ -321,6 +339,189 @@ module Facet
           {["#{lhs} #{comparison_sql_op(predicate.operator)} $#{idx}"] of String, [sv.raw] of ::DB::Any}
         else
           {[] of String, [] of ::DB::Any}
+        end
+      end
+
+      # ── JSONB container fields (array / collection reference) ──────────
+
+      # Returns the doctype definition when the predicate targets a stored
+      # JSONB array: an `array` field, or a `reference` field with
+      # `collection: true` (a JSONB array of qualified target URNs — the
+      # many-to-many sharing shape). Such fields have no scalar text form,
+      # so the scalar emitters would compare the serialized array blob and
+      # silently match nothing (`Ne` would match nearly everything).
+      private def self.container_definition(
+        predicate : ScopePredicate,
+        definition : Doctype::DoctypeDefinition?,
+      ) : Doctype::DoctypeDefinition?
+        defn = definition
+        return nil if defn.nil?
+
+        field = predicate.field
+        return nil if field == ScopePredicateParser::PARENT_ID_FIELD
+        return nil if field == ScopePredicateParser::DOC_ID_FIELD
+
+        field_def = defn.fields[field]?
+        return nil if field_def.nil?
+
+        is_array = field_def.type.try(&.type_name) == "array"
+        is_collection_reference = field_def.reference? && field_def.collection
+        return nil unless is_array || is_collection_reference
+
+        defn
+      end
+
+      # Compiles one predicate against a JSONB container field. The LHS is
+      # `content->'field'` (JSONB-direct, indexable by `gin_jsonb`), never
+      # the text extract.
+      #
+      # Operator surface (mirrors the container capability):
+      # - `Eq` / `Overlaps` — any-membership: one top-level string-element
+      #   test (`jsonb ? text`) per stored form, OR-combined. The array
+      #   shares at least one element with the bound values — a resolved
+      #   context set, the actioner's stored `$self` forms, or a single
+      #   literal element. This is the set-membership generalization of the
+      #   scalar `Eq`-against-a-set clause. PostgreSQL provides no `&&`
+      #   overlap operator for jsonb on the supported versions (14+), and
+      #   `?|` would force a comma-joined bind — per-element `?` binds are
+      #   exact and served by the same `gin_jsonb` index.
+      # - `Contains` — all-of: `lhs @> <binds>::jsonb` when every value has
+      #   one stored form; a value with several stored forms becomes one
+      #   single-element `@>` per form, OR-combined (AND across values) —
+      #   an array holding both forms of the same id is a contradiction, so
+      #   the forms stay alternative.
+      # - Every other operator — `FALSE`. The authoring-time validator
+      #   restricts container fields to `eq`/`contains`/`overlaps`; the
+      #   scalar `Ne` over the serialized array would fail open.
+      #
+      # Value semantics:
+      # - `$null` with `Eq` — `lhs IS NULL` (the array is absent or JSON
+      #   null), the container form of the scalar `$null` contract.
+      # - An empty or unresolved `$<context_set>` — `FALSE` (fail closed,
+      #   same contract as the scalar set clauses).
+      # - Values on a reference-collection field expand to their bare +
+      #   qualified stored forms (`reference_binds`) before binding, so
+      #   a context set that projects bare `$doc_id`s and one that projects
+      #   qualified reference values both match. `$self`
+      #   keeps its own principal forms. Plain `array` fields bind values
+      #   verbatim.
+      private def self.container_clause(
+        predicate : ScopePredicate,
+        scope_context : ScopeContext,
+        context_results : Hash(String, Array(String)),
+        idx : Int32,
+        definition : Doctype::DoctypeDefinition,
+      ) : {String?, Array(::DB::Any), Int32}
+        lhs = "content->'#{predicate.field}'"
+        operator = predicate.operator
+        sv = predicate.value
+
+        unless operator.eq? || operator.contains? || operator.overlaps?
+          return {"FALSE", [] of ::DB::Any, idx}
+        end
+
+        case sv.type
+        when ScopeValueType::Null
+          # `$null` is validated to Eq only; mirror that restriction here.
+          if operator.eq?
+            {"#{lhs} IS NULL", [] of ::DB::Any, idx}
+          else
+            {"FALSE", [] of ::DB::Any, idx}
+          end
+        when ScopeValueType::Self
+          container_emit(lhs, operator, [self_forms(scope_context)], idx)
+        when ScopeValueType::ContextSet
+          values = context_results[sv.context_set_name]? || [] of String
+          if values.empty?
+            {"FALSE", [] of ::DB::Any, idx}
+          else
+            forms = values.map { |v| container_value_forms(definition, predicate.field, v) }
+            container_emit(lhs, operator, forms, idx)
+          end
+        when ScopeValueType::Literal, ScopeValueType::OrganizationalUnit
+          forms = container_value_forms(definition, predicate.field, resolve_scalar(sv, scope_context))
+          container_emit(lhs, operator, [forms], idx)
+        else
+          {"FALSE", [] of ::DB::Any, idx}
+        end
+      end
+
+      # Emits the any-membership (`Eq`/`Overlaps`) or all-of (`Contains`)
+      # clause for a container field. `per_value_forms` carries one entry
+      # per bound value, each entry listing the stored forms that value may
+      # take (one for plain arrays; bare + qualified for reference
+      # collections).
+      private def self.container_emit(
+        lhs : String,
+        operator : Doctype::Operator,
+        per_value_forms : Array(Array(String)),
+        idx : Int32,
+      ) : {String, Array(::DB::Any), Int32}
+        if operator.eq? || operator.overlaps?
+          # Any-membership over the flattened form set: one `?` element test
+          # per stored form, OR-combined.
+          binds = per_value_forms.flatten
+          binds.uniq!
+          params = [] of ::DB::Any
+          n = idx
+          fragments = binds.map do |bind|
+            placeholder = "$#{n}"
+            params << bind
+            n += 1
+            "#{lhs} ? #{placeholder}"
+          end
+          clause = fragments.size == 1 ? fragments.first : "(" + fragments.join(" OR ") + ")"
+          {clause, params, n}
+        else
+          # All-of. When every value has a single form, this is the same
+          # single `@>` the `Document::List` container path emits. A value
+          # with several stored forms demands one `@>` per form, OR-combined
+          # within the value and AND-combined across values.
+          if per_value_forms.all? { |forms| forms.size == 1 }
+            binds = per_value_forms.map(&.first)
+            {"#{lhs} @> $#{idx}::jsonb", [json_array_param(binds)] of ::DB::Any, idx + 1}
+          else
+            params = [] of ::DB::Any
+            n = idx
+            groups = per_value_forms.map do |forms|
+              ors = forms.map do |form|
+                placeholder = "$#{n}"
+                params << json_array_param([form])
+                n += 1
+                "#{lhs} @> #{placeholder}::jsonb"
+              end
+              "(#{ors.join(" OR ")})"
+            end
+            clause = groups.size == 1 ? groups.first : "(" + groups.join(" AND ") + ")"
+            {clause, params, n}
+          end
+        end
+      end
+
+      # The stored forms one scope value may take as an element of the
+      # named container field. Reference collections expand through
+      # `reference_binds` (bare + qualified against the field's declared
+      # target; polymorphic targets keep the value verbatim); plain arrays
+      # hold the value verbatim.
+      private def self.container_value_forms(
+        definition : Doctype::DoctypeDefinition,
+        field : String,
+        value : String,
+      ) : Array(String)
+        field_def = definition.fields[field]?
+        return [value] if field_def.nil?
+        return [value] unless field_def.reference? && field_def.collection
+        Util::FilterClauses.reference_binds(field_def.qualified_doctype, value)
+      end
+
+      # Encodes scope values (always strings) as a JSON array string for
+      # binding as `::jsonb` — the same bound shape the
+      # `Util::FilterClauses` container builders produce.
+      private def self.json_array_param(values : Array(String)) : String
+        JSON.build do |json|
+          json.array do
+            values.each { |v| json.string(v) }
+          end
         end
       end
 

@@ -3,6 +3,7 @@
 
 require "pg"
 require "../util/identifier"
+require "../util/filter_clauses"
 require "../error"
 require "./scope_predicate"
 require "./context_set"
@@ -44,7 +45,8 @@ module Facet
     #    with any other operator it has no defined semantics.
     # 5. `$<context_set>` values support only `Eq`, `Ne`, `Match`,
     #    `StartsWith` — comparison operators on comma-joined dependency
-    #    values are ill-defined.
+    #    values are ill-defined — extended with `Contains`/`Overlaps`
+    #    when the field is an `array` container.
     #
     # ## `validate_context_set_definitions`
     # 1. The dependency DAG is acyclic.
@@ -373,7 +375,9 @@ module Facet
       #    and with any other operator it has no defined semantics.
       # 5. **`$<context_set>`** values support only `Eq`, `Ne`, `Match`,
       #    `StartsWith` — comparison operators on comma-joined dependency
-      #    values are ill-defined.
+      #    values are ill-defined — extended with `Contains`/`Overlaps`
+      #    when the field is an `array` container (the JSONB
+      #    any-membership surface `ScopePredicateSql` compiles).
       private def self.validate_where_predicates(
         where : Hash(String, String),
         context : String,
@@ -397,7 +401,8 @@ module Facet
           end
 
           validate_predicate_field(bare_field, operator, context, code, from_definition, errors)
-          validate_predicate_value(value, operator, raw_value, context, code, domain_context_sets, errors)
+          validate_predicate_value(value, operator, raw_value, context, code, domain_context_sets, errors,
+            bare_field: bare_field, from_definition: from_definition)
         end
       end
 
@@ -455,7 +460,11 @@ module Facet
       # Value side of one predicate: literal, `$self`, `$null`,
       # `$organizational_unit`, or a `$<context_set>` declared in the
       # domain — with the `$null`-only-with-Eq and the
-      # context-set-operator-matrix restrictions.
+      # context-set-operator-matrix restrictions. On an `array` container
+      # field the matrix extends with `contains`/`overlaps`: a scope that
+      # matches rows whose stored array shares an element with the resolved
+      # set is exactly the container `Eq`/`Overlaps` surface the compiler
+      # serves.
       private def self.validate_predicate_value(
         value : ScopeValue,
         operator : Doctype::Operator,
@@ -464,6 +473,8 @@ module Facet
         code : String,
         domain_context_sets : Hash(String, ContextSet),
         errors : Array(ValidationError),
+        bare_field : String = "",
+        from_definition : Doctype::DoctypeDefinition? = nil,
       ) : Nil
         case value.type
         when ScopeValueType::Literal, ScopeValueType::Self, ScopeValueType::OrganizationalUnit
@@ -476,21 +487,46 @@ module Facet
             code: code,
           )
         when ScopeValueType::ContextSet
-          unless operator.eq? || operator.ne? || operator.match? || operator.starts_with?
-            errors << ValidationError.new(
-              field: nil,
-              message: "#{context}: the value '#{raw_value}' (a context-set reference) supports only eq/ne/match/starts_with (got '#{operator.suffix}')",
-              code: code,
-            )
-          end
-          ctx_name = value.context_set_name
-          return if ctx_name.try { |n| domain_context_sets.has_key?(n) }
+          validate_context_set_value(value, operator, raw_value, context, code,
+            domain_context_sets, bare_field, from_definition, errors)
+        end
+      end
+
+      # The context-set value matrix: `eq`/`ne`/`match`/`starts_with` on any
+      # field, extended with `contains`/`overlaps` on an `array` container
+      # field — a scope that matches rows whose stored array shares an
+      # element with the resolved set is exactly the container
+      # `Eq`/`Overlaps` surface `ScopePredicateSql` compiles. The set name
+      # itself must resolve to a declaration in the same domain.
+      private def self.validate_context_set_value(
+        value : ScopeValue,
+        operator : Doctype::Operator,
+        raw_value : String,
+        context : String,
+        code : String,
+        domain_context_sets : Hash(String, ContextSet),
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        on_array = from_definition.try do |defn|
+          Util::FilterClauses.container_field?(defn, bare_field)
+        end || false
+        unless operator.eq? || operator.ne? || operator.match? || operator.starts_with? ||
+               (on_array && (operator.contains? || operator.overlaps?))
           errors << ValidationError.new(
             field: nil,
-            message: "#{context}: where value '#{raw_value}' references context set '#{ctx_name}', which is not declared in the domain",
+            message: "#{context}: the value '#{raw_value}' (a context-set reference) supports only eq/ne/match/starts_with#{on_array ? ", plus contains/overlaps on array fields" : ""} (got '#{operator.suffix}')",
             code: code,
           )
         end
+        ctx_name = value.context_set_name
+        return if ctx_name.try { |n| domain_context_sets.has_key?(n) }
+        errors << ValidationError.new(
+          field: nil,
+          message: "#{context}: where value '#{raw_value}' references context set '#{ctx_name}', which is not declared in the domain",
+          code: code,
+        )
       end
 
       # Validates that all nodes in a permission's `on` path share one domain.

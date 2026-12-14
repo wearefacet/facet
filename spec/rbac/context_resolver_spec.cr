@@ -50,6 +50,42 @@ def create_child_projection(db, domain, doc_type, doc_id, parent_id, content_ove
   )
 end
 
+# Creates the doctypes the container-hop resolution specs need: a scalar
+# holder and a board with a plain `array` field carrying the membership
+# capability.
+def create_container_doctypes(db, domain) : Nil
+  {
+    "TagHolder" => %({"account": {"type": "string"}, "tag": {"type": "string"}}),
+    "TagBoard"  => %({"board": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}, "filters": ["membership"]}}),
+  }.each do |doctype, fields|
+    defn_json = %({
+      "doctype": "#{doctype}",
+      "domain": "#{domain}",
+      "schema_version": 1,
+      "aggregate_root": true,
+      "search": "{{ display_name }}",
+      "fields": #{fields}
+    })
+    result = Facet::Document::Create.call(db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system)
+    raise "doctype create failed for #{domain}.#{doctype}: #{result.inspect}" unless result.is_a?(Facet::Document::Create::Result)
+  end
+end
+
+# Creates a projection whose content carries a raw JSON array value —
+# `create_context_set_projection` only accepts string overrides.
+def create_container_projection(db, domain, doc_type, doc_id, content_overrides : Hash(String, Array(String) | String))
+  content = {"title" => JSON::Any.new("test")}
+  content_overrides.each do |k, v|
+    content[k] = v.is_a?(String) ? JSON::Any.new(v) : JSON::Any.new(v.map { |s| JSON::Any.new(s) })
+  end
+  Facet::Mutation::Client.create(
+    db, domain, doc_type,
+    doc_id: doc_id,
+    content: JSON::Any.new(content).to_json,
+    actioner_id: "system",
+  )
+end
+
 module Facet::RBAC
   describe ContextResolver do
     # ── extract_context_sets ───────────────────────────────────────────────
@@ -267,6 +303,70 @@ module Facet::RBAC
 
           results = ContextResolver.resolve(db, domain, "other_teams", Facet::RBAC::ScopeContext.root("account_1"), context_sets)
           results.should eq(["design"])
+        end
+      end
+
+      it "resolves a context set whose where uses Eq on an array field against a dependency (container hop)" do
+        with_db do |db|
+          # Dashes only: the doctype definitions below validate the domain
+          # name, unlike the raw projections the other specs create.
+          domain = "crm-#{Facet::Util::ScriptHelpers.ulid.tr("-", "")[0..8].downcase}"
+          Facet::Mutation::Client.create(
+            db, "core", "Domain",
+            doc_id: domain,
+            content: %({"context_sets": {
+              "my_tags": {
+                "from": "TagHolder",
+                "select": "tag",
+                "where": {"account": "$self"}
+              },
+              "my_boards": {
+                "from": "TagBoard",
+                "select": "board",
+                "where": {"tags": "$my_tags"}
+              }
+            }}),
+            actioner_id: "system",
+          )
+          create_container_doctypes(db, domain)
+          create_context_set_projection(db, domain, "TagHolder", "th_1", {"account" => "iam.Account.account_1", "tag" => "eng"})
+          create_container_projection(db, domain, "TagBoard", "tb_1", {"board" => "b1", "tags" => ["eng", "misc"]})
+          create_container_projection(db, domain, "TagBoard", "tb_2", {"board" => "b2", "tags" => ["sales"]})
+
+          domain_content = ContextResolver.fetch_domain_content(db, domain)
+          context_sets = ContextResolver.extract_context_sets(domain_content)
+
+          results = ContextResolver.resolve(db, domain, "my_boards", Facet::RBAC::ScopeContext.root("account_1"), context_sets)
+          results.should eq(["b1"])
+        end
+      end
+
+      it "resolves a context set whose where uses Overlaps with $self on an array field" do
+        with_db do |db|
+          # Dashes only: the doctype definition below validates the domain
+          # name, unlike the raw projections the other specs create.
+          domain = "crm-#{Facet::Util::ScriptHelpers.ulid.tr("-", "")[0..8].downcase}"
+          Facet::Mutation::Client.create(
+            db, "core", "Domain",
+            doc_id: domain,
+            content: %({"context_sets": {
+              "my_boards": {
+                "from": "TagBoard",
+                "select": "board",
+                "where": {"tags__overlaps": "$self"}
+              }
+            }}),
+            actioner_id: "system",
+          )
+          create_container_doctypes(db, domain)
+          create_container_projection(db, domain, "TagBoard", "tb_1", {"board" => "b1", "tags" => ["iam.Account.account_1", "misc"]})
+          create_container_projection(db, domain, "TagBoard", "tb_2", {"board" => "b2", "tags" => ["other"]})
+
+          domain_content = ContextResolver.fetch_domain_content(db, domain)
+          context_sets = ContextResolver.extract_context_sets(domain_content)
+
+          results = ContextResolver.resolve(db, domain, "my_boards", Facet::RBAC::ScopeContext.root("account_1"), context_sets)
+          results.should eq(["b1"])
         end
       end
 
