@@ -1369,20 +1369,36 @@ module Facet::Doctype
       roundtrip.scopes["tiers"].where.should eq(defn.scopes["tiers"].where)
     end
 
-    it "rejects an array value in a where map, naming the scope and the key" do
+    it "accepts an array value in a where map as the in form" do
       json = %({
         "doctype": "WorkOrder",
         "domain": "production",
         "fields": { "owner_id": { "type": "string" } },
         "scopes": {
-          "mine": { "where": { "owner_id": ["a", "b"] } }
+          "mine": { "where": { "status__in": ["a", "b"] } }
+        }
+      })
+      defn = DoctypeDefinition.from_json(json)
+      defn.scopes["mine"].where.should eq({"status__in" => ["a", "b"]})
+
+      roundtrip = DoctypeDefinition.from_json(defn.to_json)
+      roundtrip.scopes["mine"].where.should eq(defn.scopes["mine"].where)
+    end
+
+    it "rejects an array with a non-string entry in a where map, naming the scope and the key" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "fields": { "owner_id": { "type": "string" } },
+        "scopes": {
+          "mine": { "where": { "owner_id": ["a", 3] } }
         }
       })
       ex = expect_raises(JSON::ParseException, /Named scope 'mine'/) do
         DoctypeDefinition.from_json(json)
       end
       ex.message.not_nil!.should contain("owner_id")
-      ex.message.not_nil!.should contain("array")
+      ex.message.not_nil!.should contain("array of strings")
     end
 
     it "rejects an object value in a where map, naming the scope and the key" do

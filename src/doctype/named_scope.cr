@@ -19,13 +19,17 @@ module Facet
     # - `$null` — matches rows where the field is absent or JSON null
     # - `$organizational_unit` — the actioner's own
     #   `iam.Account.organizational_unit` value (see `RBAC::ScopeContext`)
+    # - under the `in` operator, an array of literal strings — the
+    #   set-membership form. The union below is the same type as
+    #   `RBAC::ScopeWhereValue` (the doctype layer does not require rbac;
+    #   Crystal aliases are transparent, so the spellings name one type).
     #
     # Field names may use the reserved token `$parent_id`, which reads the
     # system-managed parent linkage stored at `meta->>'parent_id'`. This is
     # the same convention context sets use (see `RBAC::ContextResolver`).
     struct NamedScope
       getter name : String
-      getter where : Hash(String, String)
+      getter where : Hash(String, String | Array(String))
       getter description : String?
 
       # Top-level keys `from_json` reads on a scope entry. Any other key is
@@ -34,7 +38,7 @@ module Facet
 
       def initialize(
         @name : String,
-        @where : Hash(String, String),
+        @where : Hash(String, String | Array(String)),
         @description : String? = nil,
       )
       end
@@ -66,7 +70,7 @@ module Facet
           )
         end
 
-        where_map = (where_raw.try(&.as_h) || {} of String => JSON::Any).each_with_object({} of String => String) do |(k, v), acc|
+        where_map = (where_raw.try(&.as_h) || {} of String => JSON::Any).each_with_object({} of String => String | Array(String)) do |(k, v), acc|
           acc[k] = coerce_where_value(name, k, v)
         end
 
@@ -88,11 +92,14 @@ module Facet
 
       # A `where` value accepts JSON scalars — string, number, boolean —
       # and stores the string form (integers and floats render through
-      # `to_s`; booleans as "true" / "false"). Composite values (array,
-      # object) and null are rejected: the scope grammar compares a field
-      # against a literal or one of the `$`-tokens, so anything else is a
-      # definition error, not a value to drop silently.
-      private def self.coerce_where_value(scope : String, key : String, v : JSON::Any) : String
+      # `to_s`; booleans as "true" / "false"), or an array of strings —
+      # the `in` value form. Objects and null are rejected: the scope
+      # grammar compares a field against a literal, one of the `$`-tokens,
+      # or an `in` array, so anything else is a definition error, not a
+      # value to drop silently. Array entries must be strings — the `in`
+      # grammar binds literal strings only, and a silent number-to-string
+      # coercion would blur that contract.
+      private def self.coerce_where_value(scope : String, key : String, v : JSON::Any) : String | Array(String)
         case raw = v.raw
         when String
           raw
@@ -102,14 +109,19 @@ module Facet
           raw.to_s
         when Bool
           raw.to_s
+        when Array
+          raw.map do |entry|
+            unless text = entry.as_s?
+              raise DefinitionError.new(
+                "Named scope '#{scope}': 'where' value for '#{key}' must be an array of strings (got a non-string entry)"
+              )
+            end
+            text
+          end
         else
-          kind = case raw
-                 when Nil   then "null"
-                 when Array then "array"
-                 else            "object"
-                 end
+          kind = raw.nil? ? "null" : "object"
           raise DefinitionError.new(
-            "Named scope '#{scope}': 'where' value for '#{key}' must be a string, number, or boolean (got #{kind})"
+            "Named scope '#{scope}': 'where' value for '#{key}' must be a string, number, boolean, or an array of strings (got #{kind})"
           )
         end
       end
@@ -122,7 +134,16 @@ module Facet
           end
           builder.field("where") do
             builder.object do
-              @where.each { |k, v| builder.field(k, v) }
+              @where.each do |k, v|
+                builder.field(k) do
+                  case v
+                  when String
+                    builder.string(v)
+                  when Array
+                    builder.array { v.each { |s| builder.string(s) } }
+                  end
+                end
+              end
             end
           end
         end

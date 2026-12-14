@@ -34,7 +34,7 @@ Settings pin can change the key-driven ones.
 | --- | --- | --- | --- |
 | List page size | default 100, max 1,000 | `MAX_ITEMS` | `src/http/list_request.cr:28-29,95` |
 | Unknown list parameter | answered with `422` | — (strict admission) | `src/http/list_request.cr:476` |
-| `__in` filter values | max 100 | `MAX_IN_VALUES` | `src/util/filter_set.cr:43`, `src/document/filter_compiler.cr:773` |
+| `__in` filter values | max 100 | `MAX_IN_VALUES` | `src/util/filter_set.cr:19`, `src/util/predicate_compiler.cr:619` |
 | Counted aggregate cap | 1,000 | `COUNT_CAP` | `src/http/responders.cr:604` |
 | Artifact sub-list cap (grants, references) | 500 | `Artifact::Admin::SUB_LIST_CAP` | `src/artifact/admin.cr:84` |
 | Search results per doctype | 5 | `MAX_PER_DOCTYPE` | `src/search/query.cr:20` |

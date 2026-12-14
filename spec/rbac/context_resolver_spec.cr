@@ -86,6 +86,22 @@ def create_container_projection(db, domain, doc_type, doc_id, content_overrides 
   )
 end
 
+# Creates the `SchedItem` doctype in the resolver domain, with the
+# `datetime` field the datetime-bound resolution specs need. The doctype
+# must be registered for the definition fetch to normalize the bounds.
+private def create_sched_item_doctype(db, domain) : Nil
+  defn_json = %({
+    "doctype": "SchedItem",
+    "domain": "#{domain}",
+    "schema_version": 1,
+    "aggregate_root": true,
+    "search": "{{ display_name }}",
+    "fields": {"due_at": {"type": "datetime", "filters": ["comparison"]}}
+  })
+  result = Facet::Document::Create.call(db, "core", "DocType", defn_json, Facet::RBAC::AuthContext.system)
+  raise "doctype create failed for #{domain}.SchedItem: #{result.inspect}" unless result.is_a?(Facet::Document::Create::Result)
+end
+
 module Facet::RBAC
   describe ContextResolver do
     # ── extract_context_sets ───────────────────────────────────────────────
@@ -437,7 +453,7 @@ module Facet::RBAC
           malicious = ContextSet.new(
             name: "mine",
             from: "Thing",
-            where: {"account" => "$self"},
+            where: {"account" => "$self"} of String => String | Array(String),
             select_field: "x' UNION SELECT password_hash FROM auth_secrets --",
           )
           expect_raises(ArgumentError, /select field/) do
@@ -451,7 +467,7 @@ module Facet::RBAC
           malicious = ContextSet.new(
             name: "mine",
             from: "Thing",
-            where: {"x' UNION SELECT 1 --" => "$self"},
+            where: {"x' UNION SELECT 1 --" => "$self"} of String => String | Array(String),
             select_field: "id",
           )
           expect_raises(ArgumentError, /where field/) do
@@ -465,7 +481,7 @@ module Facet::RBAC
           malicious = ContextSet.new(
             name: "mine",
             from: "Thing",
-            where: {"account" => "$self"},
+            where: {"account" => "$self"} of String => String | Array(String),
             select_field: "bad field",
           )
           expect_raises(ArgumentError, /select field/) do
@@ -548,6 +564,188 @@ module Facet::RBAC
         with_db do |db|
           results = ContextResolver.resolve_for_domain(db, "crm", Facet::RBAC::ScopeContext.root("account_1"))
           results.should be_empty
+        end
+      end
+    end
+
+    # ── resolve (unified compiler behaviours) ──────────────────────────
+    #
+    # The five end-to-end cases the unification asks for: values a
+    # comma-join would corrupt, sets large enough to chunk, datetime
+    # bounds the scope grammar normalizes, an empty dependency failing
+    # closed down a chain, and a pattern over a multi-value set.
+
+    describe ".resolve — unified compiler behaviours" do
+      it "keeps a selected value that contains a comma whole" do
+        with_db do |db|
+          domain = create_domain_with_context_sets(db, %({
+            "regions": {
+              "from": "TeamMembership",
+              "select": "team",
+              "where": {"account": "$self"}
+            }
+          }))
+          create_context_set_projection(db, domain, "TeamMembership", "tm_1", {"account" => "iam.Account.account_1", "team" => "east, west"})
+          create_context_set_projection(db, domain, "TeamMembership", "tm_2", {"account" => "iam.Account.account_1", "team" => "design"})
+
+          domain_content = ContextResolver.fetch_domain_content(db, domain)
+          context_sets = ContextResolver.extract_context_sets(domain_content)
+
+          results = ContextResolver.resolve(db, domain, "regions", Facet::RBAC::ScopeContext.root("account_1"), context_sets)
+          results.sort.should eq(["design", "east, west"])
+
+          # Consumed downstream, the comma value binds as one parameter —
+          # the old comma-joined `string_to_array` bind would have split
+          # it into "east" and " west".
+          predicates = ScopePredicateParser.parse_where({"team" => "$regions"})
+          clause, params, _idx = ScopePredicateSql.build_clauses(
+            predicates, Facet::RBAC::ScopeContext.root("account_1"),
+            {"regions" => results}, 1, nil,
+          )
+          params.size.should eq(2)
+          params.should contain("east, west")
+          clause.should eq("content->>'team' = ANY(ARRAY[$1, $2])")
+        end
+      end
+
+      it "chunks a set with more than #{Facet::Util::PredicateCompiler::MEMBERSHIP_CHUNK} values into OR-combined groups" do
+        with_db do |db|
+          domain = create_domain_with_context_sets(db, %({
+            "big_set": {
+              "from": "TeamMembership",
+              "select": "team",
+              "where": {"tag": "bulk"}
+            }
+          }))
+          chunk = Facet::Util::PredicateCompiler::MEMBERSHIP_CHUNK
+          total = chunk + 5
+          total.times do |i|
+            create_context_set_projection(db, domain, "TeamMembership", "bulk_#{i}", {"tag" => "bulk", "team" => "team_#{i}"})
+          end
+
+          domain_content = ContextResolver.fetch_domain_content(db, domain)
+          context_sets = ContextResolver.extract_context_sets(domain_content)
+
+          results = ContextResolver.resolve(db, domain, "big_set", Facet::RBAC::ScopeContext.root("account_1"), context_sets)
+          results.size.should eq(total)
+
+          # The membership emitter ORs one `ANY(ARRAY[...])` group per
+          # 1000 binds; every resolved value is bound exactly once.
+          predicates = ScopePredicateParser.parse_where({"team" => "$big_set"})
+          clause, params, _idx = ScopePredicateSql.build_clauses(
+            predicates, Facet::RBAC::ScopeContext.root("account_1"),
+            {"big_set" => results}, 1, nil,
+          )
+          params.size.should eq(total)
+          first_group = (1..chunk).map { |n| "$#{n}" }.join(", ")
+          second_group = ((chunk + 1)..total).map { |n| "$#{n}" }.join(", ")
+          clause.should eq("(content->>'team' = ANY(ARRAY[#{first_group}]) OR content->>'team' = ANY(ARRAY[#{second_group}]))")
+        end
+      end
+
+      it "normalizes an offset-bearing datetime bound in a set's where" do
+        with_db do |db|
+          # A regex-valid domain name: the SchedItem doctype registers in
+          # it, and the definition fetch is what normalizes the bound.
+          domain = "sched-#{unique_suffix(6)}"
+          Facet::Mutation::Client.create(db, "core", "Domain",
+            doc_id: domain,
+            content: %({"context_sets": {"late_items": {"from": "SchedItem", "select": "$doc_id", "where": {"due_at__gte": "2030-04-01T00:00:00+02:00"}}}}),
+            actioner_id: "system",
+          )
+          create_sched_item_doctype(db, domain)
+          create_context_set_projection(db, domain, "SchedItem", "si_early", {"due_at" => "2030-03-20T10:00:00Z"})
+          create_context_set_projection(db, domain, "SchedItem", "si_late", {"due_at" => "2030-04-10T08:00:00Z"})
+
+          # +02:00 resolves to 2030-03-31T22:00:00Z before the bound
+          # compares — the same normalization the user filter surface
+          # applies.
+          domain_content = ContextResolver.fetch_domain_content(db, domain)
+          context_sets = ContextResolver.extract_context_sets(domain_content)
+
+          results = ContextResolver.resolve(db, domain, "late_items", Facet::RBAC::ScopeContext.root("account_1"), context_sets)
+          results.should eq(["si_late"])
+        end
+      end
+
+      it "resolves a relative datetime bound in a set's where per request" do
+        with_db do |db|
+          domain = "sched-#{unique_suffix(6)}"
+          Facet::Mutation::Client.create(db, "core", "Domain",
+            doc_id: domain,
+            content: %({"context_sets": {"recent_items": {"from": "SchedItem", "select": "$doc_id", "where": {"due_at__gte": "-7d"}}}}),
+            actioner_id: "system",
+          )
+          create_sched_item_doctype(db, domain)
+          recent = Time.utc.shift(days: -2).to_rfc3339(fraction_digits: 0)
+          stale = Time.utc.shift(days: -30).to_rfc3339(fraction_digits: 0)
+          create_context_set_projection(db, domain, "SchedItem", "si_recent", {"due_at" => recent})
+          create_context_set_projection(db, domain, "SchedItem", "si_stale", {"due_at" => stale})
+
+          domain_content = ContextResolver.fetch_domain_content(db, domain)
+          context_sets = ContextResolver.extract_context_sets(domain_content)
+
+          results = ContextResolver.resolve(db, domain, "recent_items", Facet::RBAC::ScopeContext.root("account_1"), context_sets)
+          results.should eq(["si_recent"])
+        end
+      end
+
+      it "fails closed end to end when a dependency in a chain resolves empty" do
+        with_db do |db|
+          domain = create_domain_with_context_sets(db, %({
+            "my_teams": {
+              "from": "TeamMembership",
+              "select": "team",
+              "where": {"account": "$self"}
+            },
+            "team_projects": {
+              "from": "Project",
+              "select": "id",
+              "where": {"team": "$my_teams"}
+            },
+            "project_tasks": {
+              "from": "Task",
+              "select": "$doc_id",
+              "where": {"project": "$team_projects"}
+            }
+          }))
+          # account_1 has no membership rows, so every dependent set in the
+          # chain must resolve empty — no row leaks through an empty link.
+          create_context_set_projection(db, domain, "Task", "task_1", {"project" => "proj_1"})
+
+          domain_content = ContextResolver.fetch_domain_content(db, domain)
+          context_sets = ContextResolver.extract_context_sets(domain_content)
+
+          results = ContextResolver.resolve(db, domain, "project_tasks", Facet::RBAC::ScopeContext.root("account_1"), context_sets)
+          results.should be_empty
+        end
+      end
+
+      it "matches a pattern against a multi-value set per value, end to end" do
+        with_db do |db|
+          domain = create_domain_with_context_sets(db, %({
+            "name_fragments": {
+              "from": "Fragment",
+              "select": "value",
+              "where": {"tag": "frag"}
+            },
+            "fragment_teams": {
+              "from": "TeamMembership",
+              "select": "team",
+              "where": {"team__match": "$name_fragments"}
+            }
+          }))
+          create_context_set_projection(db, domain, "Fragment", "f_1", {"tag" => "frag", "value" => "eng"})
+          create_context_set_projection(db, domain, "Fragment", "f_2", {"tag" => "frag", "value" => "de%sign"})
+          create_context_set_projection(db, domain, "TeamMembership", "tm_1", {"team" => "team-eng"})
+          create_context_set_projection(db, domain, "TeamMembership", "tm_2", {"team" => "the de%sign guild"})
+          create_context_set_projection(db, domain, "TeamMembership", "tm_3", {"team" => "design"})
+
+          domain_content = ContextResolver.fetch_domain_content(db, domain)
+          context_sets = ContextResolver.extract_context_sets(domain_content)
+
+          results = ContextResolver.resolve(db, domain, "fragment_teams", Facet::RBAC::ScopeContext.root("account_1"), context_sets)
+          results.sort.should eq(["team-eng", "the de%sign guild"].sort)
         end
       end
     end

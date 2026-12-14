@@ -223,7 +223,7 @@ module Facet::RBAC
 
         named = Doctype::NamedScope.new(
           name: "bad_token_op",
-          where: {"$doc_id__starts_with" => "_"},
+          where: {"$doc_id__starts_with" => "_"} of String => String | Array(String),
         )
         definition_with_scope = definition.class.new(
           doctype: definition.doctype, domain: definition.domain,
@@ -257,7 +257,7 @@ module Facet::RBAC
       )
       sets = ContextResolver.extract_context_sets(parsed)
       # Declare the dependency so the value-grammar check resolves it.
-      sets["other"] = ContextSet.new(name: "other", from: "Domain", where: {"draft" => "true"}, select_field: "id")
+      sets["other"] = ContextSet.new(name: "other", from: "Domain", where: {"draft" => "true"} of String => String | Array(String), select_field: "id")
       errors = [] of ValidationError
       Validator.validate_context_set_definitions(parsed, "core", sets, errors)
       errors.should be_empty

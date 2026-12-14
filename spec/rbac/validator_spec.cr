@@ -9,7 +9,7 @@ require "../../src/rbac"
 # - `owner` — string with only the `equality` filter declared,
 # - `title` — string with only `text_search`,
 # - `level` — enum with `equality` + `comparison`.
-def build_named_scope_definition(scopes : Hash(String, Hash(String, String))) : Facet::Doctype::DoctypeDefinition
+def build_named_scope_definition(scopes : Hash(String, Hash(String, String | Array(String)))) : Facet::Doctype::DoctypeDefinition
   string_type = Facet::Doctype::FieldType.parse("string")
   enum_type = Facet::Doctype::FieldType.parse("enum")
   Facet::Doctype::DoctypeDefinition.new(
@@ -40,6 +40,45 @@ def build_container_scope_definition : Facet::Doctype::DoctypeDefinition
     } of String => Facet::Doctype::FieldDefinition,
     actions: {} of String => Facet::Doctype::ActionDefinition,
     scopes: {} of String => Facet::Doctype::NamedScope,
+  )
+end
+
+# One field per authoring-parity surface, each with the capabilities its
+# type serves: a text scalar (equality only), a long text (equality +
+# text search), an enum and an integer (equality + comparison), money
+# (comparison + currency), a datetime (comparison), a date (equality),
+# an array container (membership), a collection reference and a
+# single-value reference (equality). Exercises the compiler-owned
+# admission matrix end to end.
+def build_scope_capability_definition(scopes : Hash(String, Hash(String, String | Array(String)))) : Facet::Doctype::DoctypeDefinition
+  string_type = Facet::Doctype::FieldType.parse("string")
+  longtext_type = Facet::Doctype::FieldType.parse("longtext")
+  enum_type = Facet::Doctype::FieldType.parse("enum")
+  money_type = Facet::Doctype::FieldType.parse("money")
+  datetime_type = Facet::Doctype::FieldType.parse("datetime")
+  date_type = Facet::Doctype::FieldType.parse("date")
+  integer_type = Facet::Doctype::FieldType.parse("integer")
+  array_type = Facet::Doctype::FieldType.parse("array")
+  reference_type = Facet::Doctype::FieldType.parse("reference")
+  Facet::Doctype::DoctypeDefinition.new(
+    doctype: "Parity",
+    domain: "crm",
+    fields: {
+      "name"   => Facet::Doctype::FieldDefinition.new(type: string_type, filters: [Facet::Doctype::FilterCapability::Equality]),
+      "text"   => Facet::Doctype::FieldDefinition.new(type: longtext_type, filters: [Facet::Doctype::FilterCapability::Equality, Facet::Doctype::FilterCapability::TextSearch]),
+      "level"  => Facet::Doctype::FieldDefinition.new(type: enum_type, filters: [Facet::Doctype::FilterCapability::Equality, Facet::Doctype::FilterCapability::Comparison]),
+      "price"  => Facet::Doctype::FieldDefinition.new(type: money_type, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::Currency]),
+      "due_at" => Facet::Doctype::FieldDefinition.new(type: datetime_type, filters: [Facet::Doctype::FilterCapability::Comparison]),
+      "day"    => Facet::Doctype::FieldDefinition.new(type: date_type, filters: [Facet::Doctype::FilterCapability::Equality]),
+      "count"  => Facet::Doctype::FieldDefinition.new(type: integer_type, filters: [Facet::Doctype::FilterCapability::Comparison]),
+      "tags"   => Facet::Doctype::FieldDefinition.new(type: array_type, filters: [Facet::Doctype::FilterCapability::Membership]),
+      "shared" => Facet::Doctype::FieldDefinition.new(type: reference_type, collection: true, filters: [Facet::Doctype::FilterCapability::Equality]),
+      "team"   => Facet::Doctype::FieldDefinition.new(type: reference_type, filters: [Facet::Doctype::FilterCapability::Equality]),
+    } of String => Facet::Doctype::FieldDefinition,
+    actions: {} of String => Facet::Doctype::ActionDefinition,
+    scopes: scopes.each_with_object({} of String => Facet::Doctype::NamedScope) do |(name, where), acc|
+      acc[name] = Facet::Doctype::NamedScope.new(name: name, where: where)
+    end,
   )
 end
 
@@ -326,21 +365,21 @@ module Facet::RBAC
 
     describe ".validate_named_scopes" do
       it "accepts an operator valid for the field's declared filters" do
-        defn = build_named_scope_definition({"by_title" => {"title__starts_with" => "Eng"}})
+        defn = build_named_scope_definition({"by_title" => {"title__starts_with" => "Eng"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
         errors.should be_empty
       end
 
       it "rejects an operator outside the field's declared filters" do
-        defn = build_named_scope_definition({"by_owner" => {"owner__gt" => "a"}})
+        defn = build_named_scope_definition({"by_owner" => {"owner__gt" => "a"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
         errors.any? { |e| e.message.includes?("__gt") && e.message.includes?("owner") }.should be_true
       end
 
       it "rejects an unknown operator suffix" do
-        defn = build_named_scope_definition({"bad" => {"owner__frobnicate" => "a"}})
+        defn = build_named_scope_definition({"bad" => {"owner__frobnicate" => "a"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
         errors.size.should eq(1)
@@ -348,61 +387,61 @@ module Facet::RBAC
       end
 
       it "rejects a field that does not exist after suffix stripping" do
-        defn = build_named_scope_definition({"ghost" => {"missing__eq" => "a"}})
+        defn = build_named_scope_definition({"ghost" => {"missing__eq" => "a"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
         errors.any?(&.message.includes?("missing")).should be_true
       end
 
       it "accepts $organizational_unit as a value" do
-        defn = build_named_scope_definition({"my_ou" => {"owner" => "$organizational_unit"}})
+        defn = build_named_scope_definition({"my_ou" => {"owner" => "$organizational_unit"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
         errors.should be_empty
       end
 
       it "rejects $null combined with ne" do
-        defn = build_named_scope_definition({"unassigned" => {"owner__ne" => "$null"}})
+        defn = build_named_scope_definition({"unassigned" => {"owner__ne" => "$null"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
         errors.any? { |e| e.message.includes?("$null") && e.message.includes?("eq") }.should be_true
       end
 
       it "accepts $null combined with eq" do
-        defn = build_named_scope_definition({"unassigned" => {"owner" => "$null"}})
+        defn = build_named_scope_definition({"unassigned" => {"owner" => "$null"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
         errors.should be_empty
       end
 
       it "rejects a context-set value under a comparison operator" do
-        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"}, select_field: "id")}
-        defn = build_named_scope_definition({"by_team" => {"owner__gt" => "$my_teams"}})
+        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "id")}
+        defn = build_named_scope_definition({"by_team" => {"owner__gt" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, sets, errors)
         errors.any? { |e| e.message.includes?("eq/ne/match/starts_with") }.should be_true
       end
 
       it "accepts a context-set value under match" do
-        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"}, select_field: "name")}
-        defn = build_named_scope_definition({"by_team" => {"title__match" => "$my_teams"}})
+        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "name")}
+        defn = build_named_scope_definition({"by_team" => {"title__match" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, sets, errors)
         errors.should be_empty
       end
 
       it "rejects an undeclared context-set reference" do
-        defn = build_named_scope_definition({"by_team" => {"owner" => "$ghost"}})
+        defn = build_named_scope_definition({"by_team" => {"owner" => "$ghost"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
         errors.any?(&.message.includes?("$ghost")).should be_true
       end
 
       it "accepts contains/overlaps for a context-set value on an array field" do
-        sets = {"my_tags" => ContextSet.new(name: "my_tags", from: "T", where: {"account" => "$self"}, select_field: "tag")}
+        sets = {"my_tags" => ContextSet.new(name: "my_tags", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "tag")}
         {"tags__overlaps" => "$my_tags", "tags__contains" => "$my_tags", "tags" => "$my_tags"}.each do |key, value|
           defn = build_container_scope_definition
-          defn.scopes["by_tag"] = Facet::Doctype::NamedScope.new(name: "by_tag", where: {key => value})
+          defn.scopes["by_tag"] = Facet::Doctype::NamedScope.new(name: "by_tag", where: {key => value} of String => String | Array(String))
           errors = [] of Facet::ValidationError
           Validator.validate_named_scopes(defn, sets, errors)
           errors.should be_empty
@@ -410,8 +449,8 @@ module Facet::RBAC
       end
 
       it "still rejects contains/overlaps for a context-set value on a non-array field" do
-        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"}, select_field: "id")}
-        defn = build_named_scope_definition({"by_team" => {"owner__overlaps" => "$my_teams"}})
+        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "id")}
+        defn = build_named_scope_definition({"by_team" => {"owner__overlaps" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, sets, errors)
         errors.any?(&.message.includes?("eq/ne/match/starts_with")).should be_true
@@ -428,8 +467,8 @@ module Facet::RBAC
       end
 
       it "passes for acyclic context sets" do
-        cs_a = ContextSet.new(name: "my_teams", from: "TeamMembership", where: {"account" => "$self"}, select_field: "team")
-        cs_b = ContextSet.new(name: "my_projects", from: "Project", where: {"team" => "$my_teams"}, select_field: "id")
+        cs_a = ContextSet.new(name: "my_teams", from: "TeamMembership", where: {"account" => "$self"} of String => String | Array(String), select_field: "team")
+        cs_b = ContextSet.new(name: "my_projects", from: "Project", where: {"team" => "$my_teams"} of String => String | Array(String), select_field: "id")
         parsed = {"my_teams" => cs_a, "my_projects" => cs_b}
         raw = JSON.parse(%({"my_teams": {"from": "TeamMembership", "select": "team", "where": {"account": "$self"}}, "my_projects": {"from": "Project", "select": "id", "where": {"team": "$my_teams"}}}))
         errors = [] of Facet::ValidationError
@@ -438,7 +477,7 @@ module Facet::RBAC
       end
 
       it "detects a direct cycle" do
-        cs = ContextSet.new(name: "self_ref", from: "Thing", where: {"ref" => "$self_ref"}, select_field: "id")
+        cs = ContextSet.new(name: "self_ref", from: "Thing", where: {"ref" => "$self_ref"} of String => String | Array(String), select_field: "id")
         parsed = {"self_ref" => cs}
         raw = JSON.parse(%({"self_ref": {"from": "Thing", "select": "id", "where": {"ref": "$self_ref"}}}))
         errors = [] of Facet::ValidationError
@@ -447,8 +486,8 @@ module Facet::RBAC
       end
 
       it "detects an indirect cycle" do
-        cs_a = ContextSet.new(name: "a", from: "A", where: {"b" => "$b"}, select_field: "id")
-        cs_b = ContextSet.new(name: "b", from: "B", where: {"a" => "$a"}, select_field: "id")
+        cs_a = ContextSet.new(name: "a", from: "A", where: {"b" => "$b"} of String => String | Array(String), select_field: "id")
+        cs_b = ContextSet.new(name: "b", from: "B", where: {"a" => "$a"} of String => String | Array(String), select_field: "id")
         parsed = {"a" => cs_a, "b" => cs_b}
         raw = JSON.parse(%({"a": {"from": "A", "select": "id", "where": {"b": "$b"}}, "b": {"from": "B", "select": "id", "where": {"a": "$a"}}}))
         errors = [] of Facet::ValidationError
@@ -457,7 +496,7 @@ module Facet::RBAC
       end
 
       it "rejects a SQL injection attempt in the select field" do
-        cs = ContextSet.new(name: "mine", from: "Thing", where: {"account" => "$self"}, select_field: "x' UNION SELECT password_hash FROM auth_secrets --")
+        cs = ContextSet.new(name: "mine", from: "Thing", where: {"account" => "$self"} of String => String | Array(String), select_field: "x' UNION SELECT password_hash FROM auth_secrets --")
         parsed = {"mine" => cs}
         raw = JSON.parse(%({"mine": {"from": "Thing", "select": "x' UNION SELECT password_hash FROM auth_secrets --", "where": {"account": "$self"}}}))
         errors = [] of Facet::ValidationError
@@ -466,7 +505,7 @@ module Facet::RBAC
       end
 
       it "rejects a SQL injection attempt in a where field" do
-        cs = ContextSet.new(name: "mine", from: "Thing", where: {"x' UNION SELECT 1 --" => "$self"}, select_field: "id")
+        cs = ContextSet.new(name: "mine", from: "Thing", where: {"x' UNION SELECT 1 --" => "$self"} of String => String | Array(String), select_field: "id")
         parsed = {"mine" => cs}
         raw = JSON.parse(%({"mine": {"from": "Thing", "select": "id", "where": {"x' UNION SELECT 1 --": "$self"}}}))
         errors = [] of Facet::ValidationError
@@ -475,7 +514,7 @@ module Facet::RBAC
       end
 
       it "accepts the $parent_id token in select and where" do
-        cs = ContextSet.new(name: "mine", from: "Thing", where: {"$parent_id" => "$self"}, select_field: "$parent_id")
+        cs = ContextSet.new(name: "mine", from: "Thing", where: {"$parent_id" => "$self"} of String => String | Array(String), select_field: "$parent_id")
         parsed = {"mine" => cs}
         raw = JSON.parse(%({"mine": {"from": "Thing", "select": "$parent_id", "where": {"$parent_id": "$self"}}}))
         errors = [] of Facet::ValidationError
@@ -484,7 +523,7 @@ module Facet::RBAC
       end
 
       it "accepts camelCase field names" do
-        cs = ContextSet.new(name: "mine", from: "Thing", where: {"accountId" => "$self"}, select_field: "teamId")
+        cs = ContextSet.new(name: "mine", from: "Thing", where: {"accountId" => "$self"} of String => String | Array(String), select_field: "teamId")
         parsed = {"mine" => cs}
         raw = JSON.parse(%({"mine": {"from": "Thing", "select": "teamId", "where": {"accountId": "$self"}}}))
         errors = [] of Facet::ValidationError
@@ -493,7 +532,7 @@ module Facet::RBAC
       end
 
       it "rejects a field name with a space" do
-        cs = ContextSet.new(name: "mine", from: "Thing", where: {"account" => "$self"}, select_field: "bad field")
+        cs = ContextSet.new(name: "mine", from: "Thing", where: {"account" => "$self"} of String => String | Array(String), select_field: "bad field")
         parsed = {"mine" => cs}
         raw = JSON.parse(%({"mine": {"from": "Thing", "select": "bad field", "where": {"account": "$self"}}}))
         errors = [] of Facet::ValidationError
@@ -526,7 +565,7 @@ module Facet::RBAC
           scopes: {
             "active_only" => Doctype::NamedScope.new(
               name: "active_only",
-              where: {"status" => "active"},
+              where: {"status" => "active"} of String => String | Array(String),
             ),
           },
         )
@@ -544,7 +583,7 @@ module Facet::RBAC
           scopes: {
             "mine" => Doctype::NamedScope.new(
               name: "mine",
-              where: {"owner_id" => "$self"},
+              where: {"owner_id" => "$self"} of String => String | Array(String),
             ),
           },
         )
@@ -562,7 +601,7 @@ module Facet::RBAC
           scopes: {
             "all_parents" => Doctype::NamedScope.new(
               name: "all_parents",
-              where: {"$parent_id" => "$self"},
+              where: {"$parent_id" => "$self"} of String => String | Array(String),
             ),
           },
         )
@@ -580,11 +619,11 @@ module Facet::RBAC
           scopes: {
             "mine_or_my_teams" => Doctype::NamedScope.new(
               name: "mine_or_my_teams",
-              where: {"team" => "$my_teams"},
+              where: {"team" => "$my_teams"} of String => String | Array(String),
             ),
           },
         )
-        ctx = ContextSet.new(name: "my_teams", from: "TeamMembership", where: {"account" => "$self"}, select_field: "team")
+        ctx = ContextSet.new(name: "my_teams", from: "TeamMembership", where: {"account" => "$self"} of String => String | Array(String), select_field: "team")
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {"my_teams" => ctx}, errors)
         errors.should be_empty
@@ -599,7 +638,7 @@ module Facet::RBAC
           scopes: {
             "global" => Doctype::NamedScope.new(
               name: "global",
-              where: {"owner_id" => "$null"},
+              where: {"owner_id" => "$null"} of String => String | Array(String),
             ),
           },
         )
@@ -617,7 +656,7 @@ module Facet::RBAC
           scopes: {
             "broken" => Doctype::NamedScope.new(
               name: "broken",
-              where: {"nonexistent_field" => "x"},
+              where: {"nonexistent_field" => "x"} of String => String | Array(String),
             ),
           },
         )
@@ -635,7 +674,7 @@ module Facet::RBAC
           scopes: {
             "broken" => Doctype::NamedScope.new(
               name: "broken",
-              where: {"team" => "$unknown_set"},
+              where: {"team" => "$unknown_set"} of String => String | Array(String),
             ),
           },
         )
@@ -645,7 +684,128 @@ module Facet::RBAC
       end
     end
 
-    # ── validate_tags ──────────────────────────────────────────────────────
+    # ── validate_named_scopes (authoring parity with the compiler) ────
+
+    describe ".validate_named_scopes — authoring parity" do
+      # One definition per example: the helper's scope map keys by scope
+      # name, so a fresh definition keeps each case independent.
+
+      it "accepts ne and in on an equality-only scalar (the ride-along operators)" do
+        defn = build_scope_capability_definition({
+          "not_x"  => {"name__ne" => "x"} of String => String | Array(String),
+          "either" => {"name__in" => ["x", "y"]} of String => String | Array(String),
+        } of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.should be_empty
+      end
+
+      it "accepts an in array on enum, reference, and text fields" do
+        defn = build_scope_capability_definition({
+          "by_level" => {"level__in" => ["a", "b"]} of String => String | Array(String),
+          "by_team"  => {"team__in" => ["iam.Account.1"]} of String => String | Array(String),
+          "by_text"  => {"text__in" => ["x"]} of String => String | Array(String),
+        } of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.should be_empty
+      end
+
+      it "accepts a relative datetime bound on a datetime field" do
+        defn = build_scope_capability_definition({"recent" => {"due_at__gte" => "-7d"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.should be_empty
+      end
+
+      it "accepts a context-set value with eq on a collection reference" do
+        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "id")}
+        defn = build_scope_capability_definition({"by_team" => {"shared" => "$my_teams"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, sets, errors)
+        errors.should be_empty
+      end
+
+      it "refuses between on a literal value (one bind cannot express two bounds)" do
+        defn = build_scope_capability_definition({"mid" => {"count__between" => "5"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.any? { |e| e.message.includes?("__between") && e.message.includes?("two bounds") }.should be_true
+      end
+
+      it "refuses a scalar string under in" do
+        defn = build_scope_capability_definition({"mid" => {"level__in" => "a"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.any? { |e| e.message.includes?("must be an array of strings") }.should be_true
+      end
+
+      it "refuses in arrays on a money field (the money ceiling excludes in)" do
+        defn = build_scope_capability_definition({"mid" => {"price__in" => ["5"]} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.any? { |e| e.message.includes?("__in") && e.message.includes?("price") }.should be_true
+      end
+
+      it "refuses an empty in array and one over the entry bound" do
+        defn = build_scope_capability_definition({
+          "empty" => {"level__in" => [] of String} of String => String | Array(String),
+          "over"  => {"level__in" => Array.new(Facet::Util::FilterSet::MAX_IN_VALUES + 1) { |i| "v#{i}" }} of String => String | Array(String),
+        } of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.any?(&.message.includes?("at least one entry")).should be_true
+        errors.any?(&.message.includes?("at most #{Facet::Util::FilterSet::MAX_IN_VALUES}")).should be_true
+      end
+
+      it "refuses a $-prefixed entry inside an in array" do
+        defn = build_scope_capability_definition({"mid" => {"level__in" => ["$self"]} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.any?(&.message.includes?("must be literal strings")).should be_true
+      end
+
+      it "refuses an in array on an array container and on a collection reference" do
+        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "id")}
+        defn = build_scope_capability_definition({
+          "by_tags"   => {"tags__in" => ["a"]} of String => String | Array(String),
+          "by_shared" => {"shared__in" => ["iam.Account.1"]} of String => String | Array(String),
+        } of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, sets, errors)
+        errors.any?(&.message.includes?("tags")).should be_true
+        errors.any?(&.message.includes?("shared")).should be_true
+      end
+
+      it "refuses ordering and membership operators on $self and $organizational_unit" do
+        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "id")}
+        defn = build_scope_capability_definition({
+          "by_self" => {"team__gt" => "$self"} of String => String | Array(String),
+          "by_ou"   => {"name__contains" => "$organizational_unit"} of String => String | Array(String),
+        } of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, sets, errors)
+        errors.any? { |e| e.message.includes?("$self") && e.message.includes?("eq/ne/match/starts_with") }.should be_true
+        errors.any? { |e| e.message.includes?("$organizational_unit") && e.message.includes?("eq/ne/match/starts_with") }.should be_true
+      end
+
+      it "refuses contains, ne, and in arrays on a collection reference" do
+        sets = {"my_teams" => ContextSet.new(name: "my_teams", from: "T", where: {"account" => "$self"} of String => String | Array(String), select_field: "id")}
+        {"shared__contains" => "$my_teams", "shared__ne" => "$my_teams"}.each do |key, value|
+          defn = build_scope_capability_definition({"by_shared" => {key => value} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+          errors = [] of Facet::ValidationError
+          Validator.validate_named_scopes(defn, sets, errors)
+          errors.any?(&.message.includes?("collection reference")).should be_true
+        end
+      end
+
+      it "refuses a relative datetime with a clock unit on a date field" do
+        defn = build_scope_capability_definition({"todayish" => {"day__gte" => "-7h"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.any? { |e| e.message.includes?("clock unit") && e.message.includes?("date field") }.should be_true
+      end
+    end
 
     describe ".validate_tags" do
       it "passes when visible_tags is nil" do

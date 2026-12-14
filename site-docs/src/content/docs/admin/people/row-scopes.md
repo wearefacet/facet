@@ -86,10 +86,14 @@ grammar:
 | `"$organizational_unit"` | The acting account's folder-like path, for example `/engineering/backend/`. |
 
 A `where` key can carry an operator suffix, as list filters do:
-`priority__gte`, `title__starts_with`, `price__between`. A bare key means
-equals. A field accepts exactly the operators that its declared `filters`
-capabilities allow. Two reserved keys exist: `$parent_id` reads the parent
-linkage, and `$doc_id` reads the row id. Both take `eq` or `ne` only.
+`priority__gte`, `title__starts_with`, `price__lte`. A bare key means
+equals. The operator set for a field comes from its declared `filters`
+capabilities. `in` and `ne` ride along with `eq`, and the field type caps
+the set. A field with no declared `filters` capability accepts equals
+only. The `in` operator takes an array of literal strings — at most 100 —
+and matches rows whose stored value is one of them. Two reserved keys
+exist: `$parent_id` reads the parent linkage, and `$doc_id` reads the row
+id. Both take `eq` or `ne` only.
 
 ### What a permission line says
 

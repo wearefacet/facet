@@ -110,9 +110,12 @@ module Facet::RBAC
           predicates, ScopeContext.new("account_1", "/engineering/"),
           {"my_teams" => ["eng", "design"] of String}, 1, nil,
         )
-        clause.should eq("NOT (content->>'team' = ANY(string_to_array($1, ',')))")
-        params.should eq(["eng,design"] of ::DB::Any)
-        idx.should eq(2)
+        # One bound parameter per resolved value — the comma-joined
+        # `string_to_array` bind is gone (values containing a comma would
+        # corrupt it).
+        clause.should eq("NOT (content->>'team' = ANY(ARRAY[$1, $2]))")
+        params.should eq(["eng", "design"] of ::DB::Any)
+        idx.should eq(3)
       end
     end
 
@@ -123,34 +126,37 @@ module Facet::RBAC
           predicates, ScopeContext.new("account_1", "/engineering/"),
           {"my_teams" => ["eng", "design"] of String}, 1, nil,
         )
-        clause.should eq("content->>'team' = ANY(string_to_array($1, ','))")
-        params.should eq(["eng,design"] of ::DB::Any)
-        idx.should eq(2)
+        # One bound parameter per resolved value — the same chunked
+        # membership emitter the user filter surface uses.
+        clause.should eq("content->>'team' = ANY(ARRAY[$1, $2])")
+        params.should eq(["eng", "design"] of ::DB::Any)
+        idx.should eq(3)
       end
 
-      it "emits 1=0 for Eq against an empty resolved set" do
+      it "emits FALSE for Eq against an empty resolved set" do
         predicates = ScopePredicateParser.parse_where({"team" => "$my_teams"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
           {"my_teams" => [] of String}, 1, nil,
         )
-        clause.should eq("1=0")
+        # The one fail-closed marker for an empty or unresolved set — the
+        # compiler-internal `1=0` unified on FALSE (the enforcer denial
+        # branches keep their own `1=0`).
+        clause.should eq("FALSE")
         params.should be_empty
       end
 
-      it "emits an EXISTS pattern clause for Match against a non-empty set" do
+      it "emits a per-value escaped pattern clause for Match against a non-empty set" do
         predicates = ScopePredicateParser.parse_where({"team__match" => "$my_teams"})
         clause, params, idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
           {"my_teams" => ["eng"] of String}, 1, nil,
         )
-        # One bound parameter serves both the unnested membership list and
-        # the pattern value (pre-refactor `ContextResolver.emit_pattern`
-        # behaviour, preserved verbatim).
-        clause.should eq(
-          "EXISTS (SELECT 1 FROM unnest(string_to_array($1, ',')) AS v " \
-          "WHERE content->>'team' ILIKE '%' || $1 || '%' ESCAPE '\\')"
-        )
+        # One LIKE-escaped bind per resolved value, OR-combined — the old
+        # `EXISTS (... unnest ...)` clause ILIKEd the whole comma-joined
+        # bind and never used the unnested alias (multi-value sets matched
+        # ~nothing; `%`/`_` in a value acted as wildcards).
+        clause.should eq("content->>'team' ILIKE '%' || $1 || '%' ESCAPE '\\'")
         params.should eq(["eng"] of ::DB::Any)
         idx.should eq(2)
       end

@@ -29,6 +29,14 @@ module Facet
       account_id == qualified ? [qualified] : [account_id, qualified]
     end
 
+    # A `where` entry value in a named scope or context set: a string (the
+    # scalar grammar — literal, `$self`, `$null`, `$organizational_unit`,
+    # `$<context_set>`) or, under the `in` operator, an array of literal
+    # strings. `Doctype::NamedScope` spells the same union inline — the
+    # doctype layer does not require rbac, and Crystal aliases are
+    # transparent, so the two spellings name one type.
+    alias ScopeWhereValue = String | Array(String)
+
     # A typed predicate value used inside a named scope's `where` clause.
     #
     # Named scopes are declared on the doctype definition. Their `where` map
@@ -48,6 +56,8 @@ module Facet
     #   the enforcers (trusted bypass) and carried on the per-request
     #   `ScopeContext`. Lets a named scope express "rows in my organizational
     #   unit" (e.g. `where: { ou: "$organizational_unit" }`).
+    # - an **array** of literal strings — valid only under the `in`
+    #   operator; the entries bind as one membership value per entry.
     # - the field name `$parent_id` — reserved: reads the system-managed
     #   parent linkage stored at `meta->>'parent_id'`. Used as a *field* on
     #   the left-hand side of a `where` entry, not as a value.
@@ -61,11 +71,15 @@ module Facet
       ContextSet
       Null
       OrganizationalUnit
+      # An `in` value — an array of literal strings.
+      Array
     end
 
     struct ScopeValue
       getter type : ScopeValueType
       getter raw : String
+      # The entry list of an `Array` value; empty for every other kind.
+      getter values : Array(String)
 
       # Creates a ScopeValue from a YAML/JSON string value in a named scope.
       def self.parse(raw : String) : self
@@ -82,7 +96,21 @@ module Facet
         end
       end
 
-      def initialize(@type : ScopeValueType, @raw : String)
+      # Builds the value for one parsed `where` entry: a string runs the
+      # scalar grammar, an array becomes the `in` value.
+      def self.from_where(value : ScopeWhereValue) : self
+        case v = value
+        when String then parse(v)
+        else             array(v)
+        end
+      end
+
+      # Builds the `in` value from its literal string entries.
+      def self.array(values : Array(String)) : self
+        new(ScopeValueType::Array, values: values)
+      end
+
+      def initialize(@type : ScopeValueType, @raw : String = "", @values : Array(String) = [] of String)
       end
 
       # Returns true if this value references a context set (starts with $
@@ -97,7 +125,7 @@ module Facet
       end
 
       def ==(other : self) : Bool
-        @type == other.type && @raw == other.raw
+        @type == other.type && @raw == other.raw && @values == other.values
       end
     end
   end

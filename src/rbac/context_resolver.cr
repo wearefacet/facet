@@ -172,8 +172,16 @@ module Facet
           from = h["from"]?.try(&.as_s) || raise ArgumentError.new("Context set '#{name}' missing 'from'")
           select_field = h["select"]?.try(&.as_s) || raise ArgumentError.new("Context set '#{name}' missing 'select'")
           where_raw = h["where"]?.try(&.as_h) || {} of String => JSON::Any
-          where_map = where_raw.each_with_object({} of String => String) do |(k, v), wh|
-            wh[k] = v.as_s
+          where_map = where_raw.each_with_object({} of String => ScopeWhereValue) do |(k, v), wh|
+            if s = v.as_s?
+              wh[k] = s
+            elsif arr = v.as_a?
+              # An `in` array of literal strings; non-string entries have
+              # no literal meaning and drop (authoring refuses them).
+              wh[k] = arr.compact_map(&.as_s?)
+            else
+              raise ArgumentError.new("Context set '#{name}': where value for '#{k}' must be a string or an array of strings")
+            end
           end
           acc[name] = ContextSet.new(name: name, from: from, where: where_map, select_field: select_field)
         end
@@ -203,7 +211,8 @@ module Facet
       # type-aware clause builders. Comparison / range / currency operators
       # always do; `Eq`/`Ne` do too, because a predicate on an `array` or
       # collection-reference field routes to the JSONB container builders,
-      # which need the definition to detect the field shape. Returns `nil`
+      # which need the definition to detect the field shape; `in` needs it
+      # for the stored-form expansion of its entries. Returns `nil`
       # only when every predicate is a pattern operator, so those context
       # sets skip the (cached) lookup.
       private def self.fetch_from_definition(
@@ -215,7 +224,7 @@ module Facet
         needs_definition = predicates.any? do |predicate|
           op = predicate.operator
           op.eq? || op.ne? || op.gt? || op.gte? || op.lt? || op.lte? ||
-            op.between? || op.range? || op.currency?
+            op.between? || op.range? || op.currency? || op.in?
         end
         return nil unless needs_definition
         Doctype::DefinitionStore.fetch(db, "#{domain_name}.#{from_doctype}")

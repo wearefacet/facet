@@ -64,11 +64,14 @@ The `where` values follow one grammar:
 | `"$organizational_unit"` | The acting account's organizational unit path. |
 
 A field name can carry an operator, like the list filters do:
-`priority__gte`, `title__match`, `price__between`. A bare name means
-equals. A field accepts exactly the operators its declared `filters`
-capabilities allow. Two reserved keys read the system columns: `$parent_id`
-(the parent linkage) and `$doc_id` (the row id), both with equals or
-not-equals only.
+`priority__gte`, `title__match`, `price__lte`. A bare name means
+equals. The operator set for a field comes from its declared `filters`
+capabilities. `in` and `ne` ride along with `eq`, and the field type caps
+the set. A field with no declared `filters` capability accepts equals
+only. The `in` operator takes an array of literal strings — at most 100 —
+and matches rows whose stored value is one of them. Two reserved keys read
+the system columns: `$parent_id` (the parent linkage) and `$doc_id` (the
+row id), both with equals or not-equals only.
 
 Facet validates the declaration when you save the doctype: every field must
 exist, and every `$name` that is not `$self`, `$null`, or

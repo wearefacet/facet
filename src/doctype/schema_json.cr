@@ -204,7 +204,9 @@ module Facet
           scope_h = {} of String => JSON::Any
           scope_h["description"] = JSON::Any.new(scope.description) if scope.description
           where_h = {} of String => JSON::Any
-          scope.where.each { |k, v| where_h[k] = JSON::Any.new(v) }
+          scope.where.each do |k, v|
+            where_h[k] = v.is_a?(String) ? JSON::Any.new(v) : JSON::Any.new(v.map { |s| JSON::Any.new(s) })
+          end
           scope_h["where"] = JSON::Any.new(where_h)
           h[name] = JSON::Any.new(scope_h)
         end

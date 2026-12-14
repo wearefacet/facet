@@ -12,6 +12,7 @@ Plans are temporary. A plan retires into the docs it produced.
 | [`marketplace-v1.md`](marketplace-v1.md)                            | Marketplace v1 — installable packages (shipped in `0.2.7` — see the status line) |
 | [`passkey-mfa-channel.md`](passkey-mfa-channel.md)                          | Passkey (WebAuthn) as an MFA channel — feasibility study, five open decisions in §8 |
 | [`portable-domains.md`](portable-domains.md)                        | Bulk documents in portable-domain import/export (implemented in `0.2.7`) |
+| [`unified-predicate-compiler.md`](unified-predicate-compiler.md)    | One predicate compiler — collection filters, RBAC scopes, and context sets (implemented in `0.2.7` — retired into [`backend/filter-set.md`](../backend/filter-set.md) and [`backend/rbac.md`](../backend/rbac.md)) |
 
 Retired plans (implemented 2026-10/11, removed 2026-11-07): webhook SSRF rules → [`backend/webhook.md`](../backend/webhook.md); reference chips → [`frontend/markdown-editor.md`](../frontend/markdown-editor.md); `@facetapp/sdk` / `@facetapp/chat` → [`packages/`](../packages/); B-83 tool-trace, Run 35 F03 fixes — shipped, no doc.
 
