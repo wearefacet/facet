@@ -5,6 +5,7 @@ import type { LayoutLoad } from './$types';
 import { buildNavModel } from '$lib/navModel';
 import type { NavDomain } from '$lib/navTypes';
 import { setPermissions, setScopes, setVisibleTags } from '$lib/permissions.svelte';
+import { setFeatures } from '$lib/features.svelte';
 import { setExpiresAt } from '$lib/session.svelte';
 import { setRole } from '$lib/role.svelte';
 import { DocumentDataDriver } from '$lib/datasource/DocumentDriver';
@@ -56,6 +57,10 @@ export const load: LayoutLoad = async ({ data, fetch }) => {
 	// Field-tag visibility (B-176). Set unconditionally: the predicate
 	// fail-opens under a preview session, mirroring `can()`.
 	setVisibleTags(data.visibleTags);
+	// Instance feature flags (fail-closed): the marketplace packages section
+	// exists only when the installation configured a registry. Browser-only
+	// write, like the stores above.
+	setFeatures({ packages: data.packagesEnabled });
 
 	// Skip nav model build for unauthenticated requests (e.g. /login) — the
 	// backend returns 401 for API calls without a valid session, and
@@ -89,6 +94,11 @@ export const load: LayoutLoad = async ({ data, fetch }) => {
 		assistantAccess: data.assistantAccess,
 		assistantConfigured: data.assistantConfigured ?? false,
 		assistantName: data.assistantName ?? 'Assistant',
+		// Whether the installation configured the marketplace packages
+		// concern (`me.packages.enabled`). Forwarded so the Configure shell
+		// gate and the packages section guard read it from `parent()` data —
+		// the features store is browser-only (F01-N1), like the manifest.
+		packagesEnabled: data.packagesEnabled ?? false,
 		// The active role's permission manifest, forwarded from the server load.
 		// SvelteKit builds `parent()` data from the ancestor **universal** loads'
 		// returns only — a server load's data reaches descendants solely when the

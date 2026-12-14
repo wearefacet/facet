@@ -10,11 +10,13 @@
  * filter, and the landing route for the F04-01 cases — an access-only role
  * reaches the shell but sees no schema section, and a role holding nothing
  * gets no landing at all — plus the F01-N1 manifest forms the route loads
- * run under SSR.
+ * run under SSR, and the instance feature gate that keeps the packages
+ * section off an installation with no configured registry.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { setPermissions } from '../permissions.svelte';
+import { setFeatures } from '../features.svelte';
 import {
 	CONFIGURE_SECTIONS,
 	availableSections,
@@ -54,11 +56,17 @@ const WORKSPACE_USER = {
 describe('Configure sections', () => {
 	// The permission store is browser-only (SSR module state is shared across
 	// users), so these tests stub a minimal `window` to exercise the browser
-	// branch the Configure shell actually runs in.
-	beforeEach(() => vi.stubGlobal('window', {}));
+	// branch the Configure shell actually runs in. The feature store hydrates
+	// through the same window gate, so a configured instance is the default
+	// here and the feature-off case flips it explicitly.
+	beforeEach(() => {
+		vi.stubGlobal('window', {});
+		setFeatures({ packages: true });
+	});
 	afterEach(() => {
 		// Clear while the stub is live — after the unstub the setter no-ops.
 		setPermissions(null);
+		setFeatures(null);
 		vi.unstubAllGlobals();
 	});
 
@@ -117,6 +125,19 @@ describe('Configure sections', () => {
 		expect(landingRoute()).toBe('/Configure/domains');
 	});
 
+	it('hides the packages section while the instance feature is off', () => {
+		setPermissions(ADMIN);
+		setFeatures({ packages: false });
+		expect(availableSections().map((s) => s.id)).not.toContain('packages');
+		expect(landingRoute()).toBe('/Configure/domains');
+	});
+
+	it('hides the packages section while the feature store is un-hydrated (fail closed)', () => {
+		setPermissions(ADMIN);
+		setFeatures(null);
+		expect(availableSections().map((s) => s.id)).not.toContain('packages');
+	});
+
 	it('gives a workspace user no Configure section at all', () => {
 		setPermissions(WORKSPACE_USER);
 		expect(availableSections()).toEqual([]);
@@ -144,10 +165,24 @@ describe('Configure sections — manifest forms (route loads, F01-N1)', () => {
 	});
 
 	it('gives the wildcard admin every section', () => {
-		expect(availableSectionsInManifest(ADMIN).map((s) => s.id)).toEqual(
+		expect(availableSectionsInManifest(ADMIN, { packages: true }).map((s) => s.id)).toEqual(
 			CONFIGURE_SECTIONS.map((s) => s.id)
 		);
-		expect(landingRouteInManifest(ADMIN)).toBe('/Configure/domains');
+		expect(landingRouteInManifest(ADMIN, { packages: true })).toBe('/Configure/domains');
+	});
+
+	it('hides the packages section while the instance feature is off (fail closed)', () => {
+		// No flags argument — the load forwarded nothing — and an explicit
+		// off: both keep the packages section out.
+		expect(availableSectionsInManifest(ADMIN).map((s) => s.id)).not.toContain('packages');
+		expect(availableSectionsInManifest(ADMIN, { packages: false }).map((s) => s.id)).not.toContain(
+			'packages'
+		);
+		expect(landingRouteInManifest(ADMIN, { packages: false })).toBe('/Configure/domains');
+		expect(sectionAvailableInManifest(ADMIN, sectionById('packages')!)).toBe(false);
+		expect(sectionAvailableInManifest(ADMIN, sectionById('packages')!, { packages: true })).toBe(
+			true
+		);
 	});
 
 	it('gives a workspace user no Configure section at all', () => {

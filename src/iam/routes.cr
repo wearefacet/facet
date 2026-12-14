@@ -276,6 +276,13 @@ module Facet
             # already gated on `assistant.access`). A missing role reads as
             # an empty list.
             connectivity = role_content.try(&.["connectivity"]?.try(&.as_a?).try(&.compact_map(&.as_s?))) || [] of String
+            # Whether the marketplace-package concern exists on this
+            # instance — a non-empty `packages.registry_url`. The frontend
+            # hides the Configure packages section and refuses its route
+            # guard when the flag reads false; the package routes answer
+            # `404` on the same condition. Instance-static, so no role
+            # query rides along.
+            packages_enabled = !Facet::Config.instance.packages.registry_url.empty?
             mfa_enforcement = Facet::IAM::Policy.mfa_enforcement(db)
             mfa_type = Facet::IAM::Policy.mfa_type(db)
             {
@@ -286,6 +293,7 @@ module Facet
               active_role:  active_role,
               settings:     core_settings,
               assistant:    {access: assistant_access, configured: assistant_configured, token_budget: assistant_budget, name: assistant_name},
+              packages:     {enabled: packages_enabled},
               connectivity: connectivity,
               enforcement:  mfa_enforcement,
               factor_type:  mfa_type,
@@ -312,6 +320,7 @@ module Facet
           available_roles: result[:account][:roles],
           expires_at:      result[:expires_at],
           assistant:       result[:assistant],
+          packages:        result[:packages],
           connectivity:    result[:connectivity],
           channel:         result[:channel],
         }

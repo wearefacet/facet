@@ -12,8 +12,12 @@ import { requireSection } from '$lib/configure/sectionGuards.js';
  * $lib/configure/sections.ts). The guard reads the manifest from the parent
  * load's data (`data.permissions`) — the permission store is browser-only,
  * so a store check would refuse every full-page load (F01-N1).
+ *
+ * The instance feature rides beside it: an installation with no configured
+ * registry (`data.packagesEnabled` false) answers `404` — the whole concern
+ * ships inert there, and the backend package routes refuse the same way.
  */
 export const load: LayoutLoad = async ({ parent }) => {
 	const data = await parent();
-	requireSection('packages', data.permissions);
+	requireSection('packages', data.permissions, { packages: data.packagesEnabled === true });
 };

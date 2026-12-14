@@ -4,7 +4,7 @@ description: Install a vendor's .facet-pkg from the marketplace or the CLI, upgr
 type: how-to
 audience: [admin, operator]
 features: [PKG-01, PKG-02, PKG-03, PKG-04, PKG-05, PKG-06, PKG-07, PKG-08, PKG-09]
-verified_at: 35d690ca
+verified_at: db625a00
 sidebar:
   order: 2
 ---
@@ -39,9 +39,10 @@ one transaction: a refused package leaves the instance untouched.
   operator lists under `packages.trusted_keys` in the config. The CLI
   accepts `--allow-unsigned` for dev packages; the web UI never skips the
   check.
-- **The registry.** Remote browsing needs `packages.registry_url` in the
-  config. Without it the marketplace shows only the installed list and the
-  upload path — the rest of the marketplace stays off.
+- **The registry.** The whole surface needs `packages.registry_url` in the
+  config. Without it the Packages section does not exist: the entry stays
+  out of Configure, a typed URL answers `404`, and the API routes refuse
+  the same way. Set the URL to turn the marketplace on.
 
 ## Steps
 
@@ -185,9 +186,10 @@ to keep the edits, or revert the hand edits and upgrade whole.
 
 ### The marketplace shows no catalog
 
-`packages.registry_url` is not set, or the registry fetch failed. The
-installed list and the upload path keep working; ask the operator to set the
-registry URL.
+The registry fetch failed. (An instance without `packages.registry_url`
+has no Packages section at all — the entry stays out of Configure and a
+typed URL answers `404`.) The installed list and the upload path keep
+working; ask the operator to check the registry URL.
 
 ## Related
 

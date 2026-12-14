@@ -333,6 +333,11 @@ describe "IAM HTTP Integration" do
     # The active role's field-tag visibility map (B-176) rides the response:
     # the seeded admin carries the wildcard tag, so every field is visible.
     json["visible_tags"].as_h["*.*"].as_a.map(&.as_s).should contain("*")
+    # The marketplace-packages feature flag: a Bool mirroring the config's
+    # `packages.registry_url` presence (the test config points at a dummy
+    # registry, so the suite runs with the feature on).
+    json["packages"]["enabled"].raw.should be_a(Bool)
+    json["packages"]["enabled"].as_bool.should be_true
   end
 
   it "GET /Api/iam/me returns 401 when not authenticated" do

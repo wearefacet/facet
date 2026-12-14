@@ -45,6 +45,15 @@ declare global {
 			 */
 			assistantName: string | null;
 			/**
+			 * Whether the marketplace-packages concern is configured on this
+			 * installation (`packages.enabled` from `GET /Api/iam/me` — a
+			 * `packages.registry_url` is set). Gates the Configure packages
+			 * section (sidebar, palette, landing) and its route guard; the
+			 * backend package routes answer `404` on the same condition.
+			 * Fail closed on an older payload without the key.
+			 */
+			packagesEnabled: boolean;
+			/**
 			 * The active role's connectivity channels (`connectivity` from
 			 * `GET /Api/iam/me` — the per-role programmatic-channel list:
 			 * `mcp`, `webhook`, `api`, `assistant`). The frontend hides the

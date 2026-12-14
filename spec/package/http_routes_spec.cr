@@ -361,6 +361,22 @@ ensure
   Facet::Config.instance = original if original
 end
 
+# Swaps the config singleton for one with no registry configured — the
+# disabled-instance state (`packages.registry_url` empty) where every
+# concern route answers `404` — and restores the original after.
+private def without_pkg_registry(&)
+  original = Facet::Config.instance
+  Facet::Config.instance = Facet::Config.new(
+    artifact_grant_secret: "test-secret",
+    packages: Facet::Config::PackagesConfig.new(
+      trusted_keys: [PKG_HTTP_PUBLIC_KEY],
+    ),
+  )
+  yield
+ensure
+  Facet::Config.instance = original if original
+end
+
 private def get_package_status(job_id : String) : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", "/Api/core/Package/install/#{job_id}"))
 end
@@ -876,27 +892,30 @@ module Facet
           end
         end
 
-        it "answers 422 for a JSON body while no registry is configured" do
+        it "answers 404 for a JSON body while no registry is configured" do
           install_package_enqueue_only_manager
-          with_db do |db|
-            pkg_http_reseed(db)
+          without_pkg_registry do
+            with_db do |db|
+              pkg_http_reseed(db)
 
-            response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0"}))
-            response.status_code.should eq(422)
-            body_json(response)["error"].as_s.should contain("registry")
+              response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0"}))
+              response.status_code.should eq(404)
+              body_json(response)["error"].as_s.should eq("Not found")
+            end
           end
         end
       end
 
       describe "catalog route" do
-        it "answers enabled:false while no registry is configured" do
-          with_db do |db|
-            pkg_http_reseed(db)
+        it "answers 404 while no registry is configured" do
+          without_pkg_registry do
+            with_db do |db|
+              pkg_http_reseed(db)
 
-            response = get_package_catalog
-            response.status_code.should eq(200)
-            body_json(response)["enabled"].as_bool.should be_false
-            body_json(response)["packages"]?.should be_nil
+              response = get_package_catalog
+              response.status_code.should eq(404)
+              body_json(response)["error"].as_s.should eq("Not found")
+            end
           end
         end
 
@@ -904,10 +923,15 @@ module Facet
           with_db do |db|
             pkg_http_reseed(db)
 
-            response = call_api_as(
-              ::HTTP::Request.new("GET", "/Api/core/Package/catalog"),
-              pkg_viewer_auth)
-            response.status_code.should eq(403)
+            # The feature gate reads first, so the URL must name a
+            # configured registry for the RBAC pre-gate to answer. The
+            # refusal fires before any fetch, so a dead host is enough.
+            with_pkg_http_registry("http://registry.test") do
+              response = call_api_as(
+                ::HTTP::Request.new("GET", "/Api/core/Package/catalog"),
+                pkg_viewer_auth)
+              response.status_code.should eq(403)
+            end
           end
         end
 
@@ -918,11 +942,18 @@ module Facet
             # The `/Configure/packages` section guard holds create
             # `core.Domain` alone; the browse route must not demand more
             # of the caller than the page that opens it.
-            response = call_api_as(
-              ::HTTP::Request.new("GET", "/Api/core/Package/catalog"),
-              pkg_domain_only_auth)
-            response.status_code.should eq(200)
-            body_json(response)["enabled"].as_bool.should be_false
+            routes = {} of String => Bytes
+            port = start_pkg_http_registry(routes)
+            pkg_http_publish(routes, port, pkg_http_body, "/spec-pkg-1.0.0.facet-pkg")
+
+            with_pkg_http_registry("http://127.0.0.1:#{port}") do
+              response = call_api_as(
+                ::HTTP::Request.new("GET", "/Api/core/Package/catalog"),
+                pkg_domain_only_auth)
+              response.status_code.should eq(200)
+              body_json(response)["enabled"].as_bool.should be_true
+              body_json(response)["packages"].as_a.size.should eq(1)
+            end
           end
         end
 
@@ -997,13 +1028,15 @@ module Facet
           end
         end
 
-        it "answers 422 while no registry is configured" do
-          with_db do |db|
-            pkg_http_reseed(db)
+        it "answers 404 while no registry is configured" do
+          without_pkg_registry do
+            with_db do |db|
+              pkg_http_reseed(db)
 
-            response = get_package_readme("spec-pkg")
-            response.status_code.should eq(422)
-            body_json(response)["error"].as_s.should contain("registry")
+              response = get_package_readme("spec-pkg")
+              response.status_code.should eq(404)
+              body_json(response)["error"].as_s.should eq("Not found")
+            end
           end
         end
 
@@ -1012,12 +1045,19 @@ module Facet
             pkg_http_reseed(db)
 
             # The readme proxies for the detail page under the same
-            # section guard: no registry is the 422, not the 403.
-            response = call_api_as(
-              ::HTTP::Request.new("GET", "/Api/core/Package/catalog/spec-pkg/readme"),
-              pkg_domain_only_auth)
-            response.status_code.should eq(422)
-            body_json(response)["error"].as_s.should contain("registry")
+            # section guard: the domain-only caller passes the gate, and
+            # the proxied readme answers.
+            routes = {} of String => Bytes
+            port = start_pkg_http_registry(routes)
+            pkg_http_publish(routes, port, pkg_http_body, "/spec-pkg-1.0.0.facet-pkg")
+
+            with_pkg_http_registry("http://127.0.0.1:#{port}") do
+              response = call_api_as(
+                ::HTTP::Request.new("GET", "/Api/core/Package/catalog/spec-pkg/readme"),
+                pkg_domain_only_auth)
+              response.status_code.should eq(200)
+              response.body.should contain("# Spec package")
+            end
           end
         end
       end

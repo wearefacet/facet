@@ -44,6 +44,14 @@ module Facet
     # caller. An unknown job, a foreign account, and a foreign job kind
     # all answer `404`, never `403`, so job ids do not leak.
     #
+    # The whole concern is configured into existence: a non-empty
+    # `packages.registry_url` is what turns it on. Without it every route
+    # answers `404` — the surface does not exist on the instance — and
+    # `GET /Api/iam/me` reports `packages.enabled: false`, so the frontend
+    # hides the Configure section and its route guard refuses the URL. An
+    # instance that never configured a marketplace ships the feature
+    # completely inert.
+    #
     # Every route that can write gates before it reads the body. The
     # install, plan, and upgrade routes hold **create** on `core.Domain`
     # and `iam.RoleTemplate` (an install always creates its domains; an
@@ -103,24 +111,38 @@ module Facet
         end
       end
 
-      # ── Catalog ─────────────────────────────────────────────────────
+      # ── Feature gate ─────────────────────────────────────────────
+
+      # True when the instance points at a registry (`packages
+      # .registry_url` non-empty). This is the concern's on-switch: the
+      # catalog, the plan/install/upgrade/uninstall enqueue routes, and
+      # the job status route all refuse when it reads false.
+      private def self.registry_configured? : Bool
+        !Config.instance.packages.registry_url.empty?
+      end
+
+      # The uniform answer of a disabled concern — `404`, the same shape
+      # an unknown job answers with, so the routes leak nothing about
+      # why the surface is missing.
+      private def self.not_found(env)
+        error(env, 404, "Not found")
+      end
+
+      # ── Catalog ──────────────────────────────────────────────────────
 
       # `GET /Api/core/Package/catalog` — the verified registry index,
-      # marked with the installed version and status per package. When
-      # `packages.registry_url` is empty the remote surface is disabled:
-      # the route answers `{"enabled": false}` and the UI hides the
-      # catalog.
+      # marked with the installed version and status per package. The
+      # route exists only when a registry is configured: a disabled
+      # instance answers `404` like every other concern route (the
+      # frontend hides the whole section on the `me` flag before it ever
+      # calls).
       private def self.handle_catalog(env)
+        return not_found(env) unless registry_configured?
+
         auth = HTTP::Helpers.auth_context(env)
 
         if gate_error = static_pre_gate_denied?(env, auth, templates: false)
           return error(env, gate_error.status, gate_error.message)
-        end
-
-        # The remote surface is off unless `packages.registry_url` is set —
-        # the UI reads this answer to hide the catalog.
-        if Config.instance.packages.registry_url.empty?
-          return Facet::HTTP::Helpers.write_json(env, 200, {enabled: false}.to_json)
         end
 
         begin
@@ -181,6 +203,8 @@ module Facet
       # answers `404`; an upstream failure is a `502` — the registry
       # being infrastructure.
       private def self.handle_catalog_readme(env)
+        return not_found(env) unless registry_configured?
+
         auth = HTTP::Helpers.auth_context(env)
 
         if gate_error = static_pre_gate_denied?(env, auth, templates: false)
@@ -210,6 +234,7 @@ module Facet
       # required) or a JSON `{name, version, into?, roles?}` object that
       # resolves through the registry.
       private def self.handle_plan(env)
+        return not_found(env) unless registry_configured?
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
         auth = HTTP::Helpers.auth_context(env)
@@ -251,6 +276,7 @@ module Facet
       # with the job id and the status URL. The job re-runs the gates at
       # execution time.
       private def self.handle_install_enqueue(env)
+        return not_found(env) unless registry_configured?
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
         auth = HTTP::Helpers.auth_context(env)
@@ -310,6 +336,7 @@ module Facet
       # and enqueues the `package_upgrade` job. An upgrade cannot rename
       # — the installed domain map is fixed.
       private def self.handle_upgrade(env)
+        return not_found(env) unless registry_configured?
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
         auth = HTTP::Helpers.auth_context(env)
@@ -381,6 +408,7 @@ module Facet
       # domain map, templates, and apps, and points at the domain export
       # for the data the uninstall will drop.
       private def self.handle_uninstall(env)
+        return not_found(env) unless registry_configured?
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
         auth = HTTP::Helpers.auth_context(env)
@@ -426,6 +454,8 @@ module Facet
       # `details` beside `error`; the internal `expected` marker is
       # dropped.
       private def self.handle_status(env)
+        return not_found(env) unless registry_configured?
+
         job_id = env.params.url["job_id"]
 
         own = Database.with_db(:read_only) { |db| requester_payload(db, env, job_id) }

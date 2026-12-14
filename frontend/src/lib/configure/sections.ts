@@ -29,7 +29,10 @@
  *   explicit manifest — the pure, store-free core. The route loads use them
  *   with the manifest forwarded through `parent()` data
  *   (`data.permissions`): the store is browser-only, so a store-based load
- *   check would refuse every full-page load on the server (F01-N1).
+ *   check would refuse every full-page load on the server (F01-N1). The
+ *   same loads pass the instance feature flags (`data.packagesEnabled`) —
+ *   a section that names a feature (the packages section) exists only when
+ *   the installation configured it.
  *
  * The keys are UI hints, not a security boundary — every backend route
  * re-checks its own grant. See `permissions.svelte.ts` for the matcher.
@@ -37,6 +40,7 @@
 
 import type { PermissionManifest } from '$lib/navModel';
 import { can, canInManifest } from '$lib/permissions.svelte.js';
+import { featureEnabled, type ConfigureFeatures } from '$lib/features.svelte.js';
 
 /** The stable section ids — each is also the first URL segment under `/Configure`. */
 export type ConfigureSectionId =
@@ -69,6 +73,12 @@ export interface ConfigureSection {
 	action: string;
 	/** Where the section lands when the shell or the sidebar opens it. */
 	landing: ConfigureLanding;
+	/** The instance feature the section needs beside the role key. A section
+	 *  with a feature exists only when the installation configured it — the
+	 *  flag rides `GET /Api/iam/me` (`packages.enabled`) and the route loads
+	 *  forward it as `data.packagesEnabled`. Fail-closed: an unset flag
+	 *  keeps the section hidden. */
+	feature?: keyof ConfigureFeatures;
 }
 
 /**
@@ -82,6 +92,10 @@ export interface ConfigureSection {
  *   render the role editor's doctype registry (metadata reads, no schema
  *   write — see `doc/backend/rbac.md` → Configure sections).
  * - `currencies` — the `core.Currency` catalogue: a `core.Currency` write.
+ * - `packages` — the marketplace packages surface: a `core.Domain` create
+ *   beside the instance feature (`packages.registry_url` set — an instance
+ *   with no registry ships the whole concern inert, the backend routes
+ *   answer `404`).
  * - `audit` — the global audit log: an admin wildcard read (the backend's
  *   global mode requires `read *.*`, see `src/audit/list.cr`).
  * - `platform` — operator surfaces (settings, indexes, maintenance,
@@ -95,7 +109,8 @@ export const CONFIGURE_SECTIONS: readonly ConfigureSection[] = [
 		id: 'packages',
 		doctype: 'core.Domain',
 		action: 'create',
-		landing: '/Configure/packages'
+		landing: '/Configure/packages',
+		feature: 'packages'
 	},
 	{
 		id: 'currencies',
@@ -124,9 +139,26 @@ export function sectionForPathname(pathname: string): ConfigureSection | null {
 	return sectionById(segment) ?? null;
 }
 
-/** True when the section's key is held by the active role. */
+/** True when the section's instance feature (if it names one) is configured —
+ *  the live-store form the browser components use. */
+export function sectionConfigured(section: ConfigureSection): boolean {
+	return !section.feature || featureEnabled(section.feature);
+}
+
+/** True when the section's instance feature (if it names one) is configured
+ *  in the given flag set — the pure form the route loads use. Fail-closed:
+ *  a section with a feature and no flag set reads as unconfigured. */
+export function sectionConfiguredIn(
+	section: ConfigureSection,
+	features: ConfigureFeatures | null | undefined
+): boolean {
+	return !section.feature || features?.[section.feature] === true;
+}
+
+/** True when the section's key is held by the active role and the instance
+ *  configured its feature. */
 export function sectionAvailable(section: ConfigureSection): boolean {
-	return can(section.doctype, section.action);
+	return sectionConfigured(section) && can(section.doctype, section.action);
 }
 
 /** The sections the active role may open, in sidebar order. */
@@ -151,19 +183,28 @@ export function landingRoute(): ConfigureLanding | null {
 // Fail-closed: a null manifest (unauthenticated, or a payload without one)
 // opens nothing.
 
-/** True when the section's key is held by the given manifest. */
+/** True when the section's key is held by the given manifest and the
+ *  instance configured its feature. */
 export function sectionAvailableInManifest(
 	manifest: PermissionManifest | null | undefined,
-	section: ConfigureSection
+	section: ConfigureSection,
+	features?: ConfigureFeatures | null
 ): boolean {
-	return canInManifest(manifest, section.doctype, section.action);
+	return (
+		sectionConfiguredIn(section, features) &&
+		canInManifest(manifest, section.doctype, section.action)
+	);
 }
 
-/** The sections the manifest's role may open, in sidebar order. */
+/** The sections the manifest's role may open, in sidebar order, limited to
+ *  the instance features the flag set turns on. */
 export function availableSectionsInManifest(
-	manifest: PermissionManifest | null | undefined
+	manifest: PermissionManifest | null | undefined,
+	features?: ConfigureFeatures | null
 ): ConfigureSection[] {
-	return CONFIGURE_SECTIONS.filter((section) => sectionAvailableInManifest(manifest, section));
+	return CONFIGURE_SECTIONS.filter((section) =>
+		sectionAvailableInManifest(manifest, section, features)
+	);
 }
 
 /**
@@ -171,7 +212,8 @@ export function availableSectionsInManifest(
  * available section's landing, or `null` when it holds no section at all.
  */
 export function landingRouteInManifest(
-	manifest: PermissionManifest | null | undefined
+	manifest: PermissionManifest | null | undefined,
+	features?: ConfigureFeatures | null
 ): ConfigureLanding | null {
-	return availableSectionsInManifest(manifest)[0]?.landing ?? null;
+	return availableSectionsInManifest(manifest, features)[0]?.landing ?? null;
 }

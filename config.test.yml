@@ -102,8 +102,13 @@ webhook:
 # public half of the fixed test keypair (private half in the package
 # specs, test-only value like `artifact_grant_secret`); the package HTTP
 # specs sign every upload with it. `max_bytes` is small so the upload-cap
-# spec can cross it without building a 250 MB buffer.
+# spec can cross it without building a 250 MB buffer. `registry_url` is a
+# dummy host — the routes now exist only when a registry is configured, so
+# the suite runs with the feature on and the disabled-instance specs swap
+# in an empty URL; nothing in the suite ever fetches this host, and an
+# accidental fetch fails loudly instead of passing silently.
 packages:
+  registry_url: "http://registry.test"
   max_bytes: 1048576
   trusted_keys:
     - |

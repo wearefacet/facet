@@ -36,8 +36,12 @@ import { availableSectionsInManifest, landingRouteInManifest } from '$lib/config
 export const load: LayoutLoad = async ({ parent }) => {
 	const data = await parent();
 	const manifest = data.permissions;
-	const sections = availableSectionsInManifest(manifest);
-	const first = landingRouteInManifest(manifest);
+	// The instance feature flags: the packages section exists only when the
+	// installation configured a registry (`data.packagesEnabled`, forwarded
+	// from the root load's `me.packages.enabled`). Fail-closed on absence.
+	const features = { packages: data.packagesEnabled === true };
+	const sections = availableSectionsInManifest(manifest, features);
+	const first = landingRouteInManifest(manifest, features);
 	if (!first) throw redirect(307, '/');
 	return {
 		configureSections: sections.map((section) => section.id),

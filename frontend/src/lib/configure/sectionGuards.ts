@@ -23,15 +23,30 @@
 
 import { error } from '@sveltejs/kit';
 import type { PermissionManifest } from '$lib/navModel';
-import { sectionById, sectionAvailableInManifest, type ConfigureSectionId } from './sections.js';
+import type { ConfigureFeatures } from '$lib/features.svelte.js';
+import {
+	sectionById,
+	sectionAvailableInManifest,
+	sectionConfiguredIn,
+	type ConfigureSectionId
+} from './sections.js';
 
-/** Throws `403` when the manifest lacks the section's key. */
+/**
+ * Throws when the caller may not open the section.
+ *
+ * A section that names an instance feature must find that feature turned on
+ * first: an installation that never configured the surface answers `404` —
+ * the URL names something this instance does not have, not a role the
+ * caller lacks. A configured surface then answers `403` when the manifest
+ * lacks the section's key.
+ */
 export function requireSection(
 	id: ConfigureSectionId,
-	manifest: PermissionManifest | null | undefined
+	manifest: PermissionManifest | null | undefined,
+	features?: ConfigureFeatures | null
 ): void {
 	const section = sectionById(id);
-	if (!section || !sectionAvailableInManifest(manifest, section)) {
-		error(403, 'Forbidden');
-	}
+	if (!section) error(403, 'Forbidden');
+	if (!sectionConfiguredIn(section, features)) error(404, 'Not Found');
+	if (!sectionAvailableInManifest(manifest, section, features)) error(403, 'Forbidden');
 }

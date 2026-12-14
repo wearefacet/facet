@@ -206,6 +206,11 @@ interface MeResponse {
 	 * webhook, api, assistant). Absent on older payloads — treated as an
 	 * empty list (browser-only); the backend gates the channels themselves. */
 	connectivity?: string[];
+	/** Whether the marketplace-packages concern is configured on this
+	 * instance (`packages.registry_url` non-empty). Absent on older
+	 * payloads — treated as off (fail closed); the package routes answer
+	 * `404` on the same condition. */
+	packages?: { enabled?: boolean };
 }
 
 /**
@@ -266,6 +271,7 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 			assistantAccess: false,
 			assistantConfigured: false,
 			assistantName: null,
+			packagesEnabled: false,
 			connectivity: null,
 			previewSession: null
 		};
@@ -305,6 +311,9 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 			// headers, turn headers, top-bar pill). The backend always resolves
 			// it — the file tier carries the "Assistant" default.
 			assistantName: data.assistant?.name ?? null,
+			// Whether the installation configured the marketplace packages
+			// concern at all. Fail closed when the payload predates the key.
+			packagesEnabled: data.packages?.enabled === true,
 			// Fail closed when the payload carries no connectivity list.
 			connectivity: data.connectivity ?? [],
 			previewSession: readPreviewCookie(event)

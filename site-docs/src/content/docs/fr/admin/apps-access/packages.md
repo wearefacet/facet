@@ -41,10 +41,11 @@ paquet refusé laisse l'instance intacte.
   les clés PEM que l’opérateur liste sous `packages.trusted_keys` dans la
   configuration. La CLI accepte `--allow-unsigned` pour les paquets de
   développement ; l’interface web ne saute jamais la vérification.
-- **Le registre.** Le parcours à distance demande `packages.registry_url`
-  dans la configuration. Sans lui, le marketplace ne montre que la liste
-  installée et la voie de téléversement — le reste du marketplace reste
-  éteint.
+- **Le registre.** Toute la surface demande `packages.registry_url` dans la
+  configuration. Sans lui, la section Paquets n’existe pas : l’entrée reste
+  hors de Configure, une URL tapée à la main répond `404`, et les routes
+  de l’API refusent de la même façon. Posez l’URL pour allumer le
+  marketplace.
 
 ## Étapes
 
@@ -202,9 +203,11 @@ modifications à la main et mettez à niveau en entier.
 
 ### Le marketplace n’affiche aucun catalogue
 
-`packages.registry_url` n’est pas posé, ou la récupération du registre a
-échoué. La liste installée et la voie de téléversement continuent de
-fonctionner ; demandez à l’opérateur de poser l’URL du registre.
+La récupération du registre a échoué. (Une instance sans
+`packages.registry_url` n’a pas de section Paquets du tout — l’entrée
+reste hors de Configure et une URL tapée à la main répond `404`.) La liste
+installée et la voie de téléversement continuent de fonctionner ;
+demandez à l’opérateur de vérifier l’URL du registre.
 
 ## Voir aussi
 
