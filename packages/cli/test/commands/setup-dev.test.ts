@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runSetupDev, type Runner } from '../../src/commands/setup-dev.js';
+import { GITIGNORE_HEADER } from '../../src/devcompose.js';
 
 let root: string;
 const logs: string[] = [];
@@ -197,6 +198,30 @@ describe('setup-dev', () => {
 		} finally {
 			rmSync(repoRoot, { recursive: true, force: true });
 		}
+	});
+
+	it('drops the doctype-folder line from a generated .gitignore on re-run', async () => {
+		writeFileSync(
+			path.join(root, '.gitignore'),
+			`${GITIGNORE_HEADER}\n.env\ndomains/\nnode_modules/\n`
+		);
+
+		const { runner } = fakeRunner();
+		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true });
+
+		const ignore = readFileSync(path.join(root, '.gitignore'), 'utf8');
+		expect(ignore).not.toContain('domains/');
+		expect(ignore).toContain('.env');
+		expect(ignore).toContain('node_modules/');
+	});
+
+	it('leaves a foreign .gitignore alone', async () => {
+		writeFileSync(path.join(root, '.gitignore'), 'node_modules/\ndomains/\n');
+
+		const { runner } = fakeRunner();
+		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true });
+
+		expect(readFileSync(path.join(root, '.gitignore'), 'utf8')).toBe('node_modules/\ndomains/\n');
 	});
 
 	it('re-runs on an existing stack without --force, keeping the secrets', async () => {

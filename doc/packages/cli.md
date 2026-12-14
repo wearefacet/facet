@@ -76,7 +76,7 @@ The generated files:
 | `Caddyfile.prod` | The edge config |
 | `facet.config.json` | `targets: { dev: { url } }`, `defaultTarget: dev` |
 | `.facet-stack.json` | `projectName`, `seededAt` once the seed succeeded, `watchFolder` |
-| `.gitignore` | `.env`, `.facet.local.json`, `.facet-stack.json`, the doctype folder, build and OS ignores |
+| `.gitignore` | `.env`, `.facet.local.json`, `.facet-stack.json`, build and OS ignores — the doctype folder stays tracked (its bundles are authored source) |
 | `domains/` | The doctype folder (default on, `--no-watch` turns it off) |
 
 The backend must boot as `APP_ENV=dev` because `facet seed:dev` refuses production (`src/iam/seed.cr`), and the known credential needs the dev seed. The mounted `config.dev.yml` sidesteps the shipped production example the entrypoint would otherwise render (`FACET_CONFIG_FILE` wins in `Config.resolve_config_path`). The template is self-contained (not a copy of the repo `config.dev.yml`), so it does not drift with the backend config schema; only the loader-required keys are emitted.

@@ -7,6 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import {
 	composeProjectName,
+	GITIGNORE_HEADER,
 	instanceUrl,
 	parseStackMarker,
 	renderCaddyfile,
@@ -433,7 +434,32 @@ function prepareGit(root: string, runner: Runner, watchFolder?: string): void {
 	}
 	const gitignore = path.join(root, '.gitignore');
 	if (!existsSync(gitignore)) {
-		writeFileSync(gitignore, renderGitignore(watchFolder));
+		writeFileSync(gitignore, renderGitignore());
+	}
+	unignoreWatchFolder(gitignore, watchFolder);
+}
+
+/**
+ * Older releases wrote the watch folder into the generated `.gitignore`,
+ * which hid the authored bundles from git. Drop that line from files the CLI
+ * generated (the header marks them); a hand-written `.gitignore` is never
+ * touched.
+ */
+function unignoreWatchFolder(file: string, watchFolder?: string): void {
+	if (watchFolder === undefined || !existsSync(file)) {
+		return;
+	}
+	const content = readFileSync(file, 'utf8');
+	if (!content.startsWith(GITIGNORE_HEADER)) {
+		return;
+	}
+	const line = `${watchFolder}/`;
+	const repaired = content
+		.split('\n')
+		.filter((entry) => entry.trim() !== line)
+		.join('\n');
+	if (repaired !== content) {
+		writeFileSync(file, repaired);
 	}
 }
 
