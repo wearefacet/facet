@@ -31,11 +31,16 @@ An inline dotenv loader (no dependency) loads `KEY=VALUE` pairs from `.env`, the
 | `auth:mode` | Pins the authentication mode (`hybrid` \| `oidc_only`) on the `core.SystemSettings` document via `Facet::IAM::AuthModeCLI` — the full-OIDC lockout recovery (run standalone to pass the mode). The policy gates read the document row uncached, so the new mode is live on every server at once |
 | `domain:export` | Builds a portable-domain bundle from a live domain via `Facet::Domain::Portable::CLI.run_export` |
 | `domain:import` | Applies a portable-domain bundle to the database via `Facet::Domain::Portable::CLI.run_import` |
+| `package:build` | Assembles a `.facet-pkg` package from a package source directory via `Facet::Package::CLI.run_build` |
+| `package:install` | Installs a `.facet-pkg` package (or its directory) into the database via `Facet::Package::CLI.run_install` |
+| `package:sign` | Signs a `.facet-pkg` with an Ed25519 key — writes the detached signature beside the archive, as `<archive>.sig`, via `Facet::Package::CLI.run_sign` |
+| `package:upgrade` | Upgrades an installed package from a `.facet-pkg` (or its directory) via `Facet::Package::CLI.run_upgrade` |
+| `package:uninstall` | Uninstalls a package by name via `Facet::Package::CLI.run_uninstall` |
 | `doctype:reproject` | Re-projects every live document of a doctype from its current definition via `Facet::Doctype::ReprojectCLI` |
 | `doctype:migrate-retry` | Clears `meta.migration_error` and re-runs the lazy migration for every marked document of a doctype via `Facet::Doctype::MigrationRetryCLI` |
 | `cron:list` | Lists the boot cron tasks (id, config key, schedule, next run) via `Facet::Cron::ListCLI` — reads config only, no database; an unparseable expression marks its row and exits 1 (see [`cron.md`](cron.md)) |
 
-Usage: `facet [server|version|migrate|migrate:down|db_reset|seed:core|index:retry|artifacts:prune|artifacts:reconcile|artifacts:revoke|accounts:list|accounts:create|roles:list|roles:add|auth:mode|seed:dev|seed:admin|domain:export|domain:import|doctype:reproject|doctype:migrate-retry|cron:list]`
+Usage: `facet [server|version|migrate|migrate:down|db_reset|seed:core|index:retry|artifacts:prune|artifacts:reconcile|artifacts:revoke|accounts:list|accounts:create|roles:list|roles:add|auth:mode|seed:dev|seed:admin|domain:export|domain:import|package:build|package:install|package:sign|package:upgrade|package:uninstall|doctype:reproject|doctype:migrate-retry|cron:list]`
 
 Multiple commands may be chained and executed in order, e.g. `facet db_reset --yes seed:dev`. The chain is validated before the first command runs: a bare token after a chainable command must be a known command — an unknown one prints `Unknown command: …` and exits non-zero before anything executes, so a typo after a destructive command can never run that command first. A dash token after a command belongs to that command as its option; it never dispatches as a further command. Fixture bundles are imported separately via `scripts/import-fixtures` (which runs `domain:import`) — see [`doc/shared/fixtures.md`](../shared/fixtures.md).
 
@@ -45,7 +50,7 @@ Multiple commands may be chained and executed in order, e.g. `facet db_reset --y
 
 ## Option-taking commands
 
-`index:retry`, `artifacts:prune`, `artifacts:reconcile`, `artifacts:revoke`, `accounts:create`, `roles:add`, `auth:mode`, `seed:admin`, `domain:export`, `domain:import`, `doctype:reproject`, and `doctype:migrate-retry` consume the rest of the argument list as their own options (e.g. `facet artifacts:prune --hard`). They must be the **last** command in a chain — anything after them is an option, not a further command. The CLI stops dispatching after an option-taking command, and the chain validator hands it every following token without checking them.
+`migrate:down`, `index:retry`, `artifacts:prune`, `artifacts:reconcile`, `artifacts:revoke`, `accounts:create`, `roles:add`, `auth:mode`, `seed:admin`, `domain:export`, `domain:import`, `package:build`, `package:install`, `package:sign`, `package:upgrade`, `package:uninstall`, `doctype:reproject`, and `doctype:migrate-retry` consume the rest of the argument list as their own options (e.g. `facet artifacts:prune --hard`). They must be the **last** command in a chain — anything after them is an option, not a further command. The CLI stops dispatching after an option-taking command, and the chain validator hands it every following token without checking them. The `package:*` options (paths, `--into` renames, role selection, signature keys) are described in [`packages.md`](packages.md).
 
 Chainable commands take no positionals, but they can carry their own dash options inside a chain — `facet db_reset --yes seed:dev` passes `--yes` to `db_reset` and still runs `seed:dev` after it. An unknown or incomplete option is refused by the command's own parser through `Facet::CLI.parse_options` (`src/cli/parse.cr`): one `Error:` line plus the usage block, then exit 1 — never a Crystal backtrace — and before any database work runs.
 
