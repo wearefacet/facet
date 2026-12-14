@@ -331,10 +331,18 @@ module Facet
       app_env = Facet::Service.app_env
       Log.info { "Service instance #{Facet::Service.instance_id} (env: #{Facet::Service.app_env})" }
       event_config = Facet::Config.instance.event
-      event_manager = Facet::Event::Manager.new(
-        config: event_config,
-        service_id: Facet::Service.service_id("facet"),
-      )
+      # The first Redis connect of the boot — `Event::Manager.new` opens the
+      # client pool eagerly, so a down Redis raises right here. The raw
+      # socket error cannot be named at the top level (an outbound call
+      # could raise the same type), so attribute it in this narrow rescue.
+      event_manager = begin
+        Facet::Event::Manager.new(
+          config: event_config,
+          service_id: Facet::Service.service_id("facet"),
+        )
+      rescue ex : IO::Error | ::Redis::Error | URI::Error
+        Facet::Boot.redis_unreachable(ex)
+      end
       Facet::Event::Publisher.manager = event_manager
       event_manager_slot = event_manager
       # The URL may carry auth (`redis://:password@host`). Log host, port,
@@ -602,4 +610,16 @@ module Facet
   end
 end
 
-Facet::CLI.run
+# A boot-time dependency failure answers a named, actionable fatal instead
+# of an exception stack (see `Facet::Boot`). `DB::ConnectionRefused` only
+# comes from a PostgreSQL connect and `Redis::Error` only from a Redis
+# command, so the top level can name the service with certainty; the raw
+# socket errors of the Redis connect are attributed in the narrow rescue
+# around the first `Event::Manager.new` above.
+begin
+  Facet::CLI.run
+rescue ex : DB::ConnectionRefused
+  Facet::Boot.postgres_unreachable(ex)
+rescue ex : ::Redis::Error
+  Facet::Boot.redis_unreachable(ex)
+end

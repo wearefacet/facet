@@ -8,6 +8,19 @@ The CLI loads environment variables, parses global flags, and dispatches subcomm
 
 An inline dotenv loader (no dependency) loads `KEY=VALUE` pairs from `.env`, then additionally loads `.env.{APP_ENV}`. Unset `APP_ENV` means `dev` — the same default `Facet::Config` uses for `config.{env}.yml`, so `.env.dev` loads whenever `config.dev.yml` does. The environment-specific file overrides base values and may also introduce new keys. Values already present in the shell environment win over both files.
 
+## Boot dependency failures
+
+PostgreSQL and Redis are boot-time dependencies, and both connect eagerly: crystal-db preloads the pool's initial connections, and the Redis client builds its pool the same way. When one of them is down, `facet` prints one fatal on stderr and exits 1 — the same channel the other boot fatals use — never a Crystal backtrace:
+
+```
+facet: cannot connect to PostgreSQL at 127.0.0.1:1/x — Error connecting to '127.0.0.1:1': Connection refused
+facet: check that PostgreSQL is running and DATABASE_URL is correct
+```
+
+The first line names the service, the configured target, and the deepest message in the exception's cause chain (`DB::ConnectionRefused` itself carries an empty message — the real reason sits in the cause chain). The database target is `DATABASE_URL`, or every `database.cluster` entry with its replica when that section is set; the Redis target is the `event.url`. All targets print with credentials stripped. The second line names the remedy and the config file to check (`FACET_CONFIG_FILE`, or `config.{env}.yml`). The message builders live in `Facet::Boot` (`src/boot.cr`) and are pinned by `spec/boot_spec.cr`.
+
+The rescues: a top-level rescue in `main.cr` catches `DB::ConnectionRefused` (only a PostgreSQL connect raises it) and `Redis::Error`. A raw socket error cannot be attributed at the top level — it could come from an outbound call (a package registry, for example) — so the server boot attributes it in the narrow rescue around the first `Event::Manager.new`, whose constructor opens the Redis pool. The fatal exits without the at_exit teardown: on a failed boot nothing has started, so the "graceful shutdown" banner would misreport a boot that never came up. A Redis failure during a CLI command's event flush keeps its own fail-loud message (`publish_buffered_events` in `src/cli/commands.cr`).
+
 ## Subcommands
 
 | Command | Behaviour |
