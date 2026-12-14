@@ -32,7 +32,7 @@
 		"prestart": "tsc",
 		"lint": "prettier --check .",
 		"format": "prettier --write .",
-		"test": "vitest run",
+		"test": "npm run build && vitest run",
 		"prepublishOnly": "npm run build"
 	},
 	"dependencies": {

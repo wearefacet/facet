@@ -5,7 +5,7 @@
 import { Command } from 'commander';
 import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { errorMessage } from './util.js';
 import { runInit, type InitOptions } from './commands/init.js';
 import { runSetupDev, type SetupDevOptions } from './commands/setup-dev.js';
@@ -240,15 +240,19 @@ export function createProgram(): Command {
 // Run only when executed directly, so test files can import createProgram
 // without the module parsing the test runner arguments.
 //
-// Resolve symlinks on argv[1] before comparing: under a bin symlink (npx, a
-// global install) argv[1] is the symlink path while import.meta.url is the
-// real path, because Node resolves symlinks for modules. Without realpath the
-// two never match and the CLI prints nothing.
+// Resolve symlinks on both sides before comparing. Under a bin symlink (npx,
+// a global install) argv[1] is the symlink path while import.meta.url is the
+// real path, because Node resolves symlinks for modules. Under
+// --preserve-symlinks-main the asymmetry flips: import.meta.url keeps the
+// symlink path while a resolved argv[1] does not. Without realpath on both
+// sides one of the layouts never matches and the CLI prints nothing.
 function isDirectRun(): boolean {
 	const argv1 = process.argv[1];
 	if (!argv1) return false;
 	try {
-		return pathToFileURL(realpathSync(argv1)).href === import.meta.url;
+		const entry = pathToFileURL(realpathSync(argv1)).href;
+		const self = pathToFileURL(realpathSync(fileURLToPath(import.meta.url))).href;
+		return entry === self;
 	} catch {
 		return false;
 	}
