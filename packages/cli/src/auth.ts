@@ -123,6 +123,80 @@ export function writeSession(instanceUrl: string, session: StoredSession): void 
 }
 
 /**
+ * A device sign-in waiting for the human's approval. It carries the
+ * `device_code` secret — the file is mode 600, like `auth.json`.
+ */
+export interface PendingDeviceState {
+	device_code: string;
+	client_id: string;
+	/** Seconds the CLI waits between polls. */
+	interval: number;
+	/** RFC-3339 UTC instant the device code expires. */
+	expires_at: string;
+}
+
+/** The pending-device file, next to `auth.json`. */
+export function pendingDevicePath(): string {
+	const configHome = process.env['XDG_CONFIG_HOME'];
+	const base =
+		configHome !== undefined && configHome !== '' ? configHome : path.join(os.homedir(), '.config');
+	return path.join(base, 'facet', 'pending-device.json');
+}
+
+function readPendingDevices(): Record<string, PendingDeviceState> {
+	const file = pendingDevicePath();
+	let raw: string;
+	try {
+		raw = readFileSync(file, 'utf8');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+			return {};
+		}
+		throw new AuthError(`Cannot read ${file}: ${errorMessage(error)}`);
+	}
+	let data: unknown;
+	try {
+		data = JSON.parse(raw);
+	} catch (error) {
+		throw new AuthError(`${file} is not valid JSON: ${errorMessage(error)}`);
+	}
+	if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+		throw new AuthError(`${file} must hold a JSON object keyed by instance URL.`);
+	}
+	return data as Record<string, PendingDeviceState>;
+}
+
+/** Returns the pending sign-in for one instance, or undefined. */
+export function readPendingDevice(instanceUrl: string): PendingDeviceState | undefined {
+	return readPendingDevices()[instanceKey(instanceUrl)];
+}
+
+/** Records one pending sign-in, keeping every other instance intact. */
+export function writePendingDevice(instanceUrl: string, state: PendingDeviceState): void {
+	const file = pendingDevicePath();
+	mkdirSync(path.dirname(file), { recursive: true });
+
+	const pending = readPendingDevices();
+	pending[instanceKey(instanceUrl)] = state;
+
+	writeFileSync(file, `${JSON.stringify(pending, null, '\t')}\n`, { mode: 0o600 });
+	chmodSync(file, 0o600);
+}
+
+/** Removes the pending sign-in for one instance. */
+export function removePendingDevice(instanceUrl: string): void {
+	const file = pendingDevicePath();
+	const pending = readPendingDevices();
+	if (pending[instanceKey(instanceUrl)] === undefined) {
+		return;
+	}
+	delete pending[instanceKey(instanceUrl)];
+	mkdirSync(path.dirname(file), { recursive: true });
+	writeFileSync(file, `${JSON.stringify(pending, null, '\t')}\n`, { mode: 0o600 });
+	chmodSync(file, 0o600);
+}
+
+/**
  * Resolves the bearer token for one command run. `FACET_TOKEN` wins over
  * stored sessions. A stored session near expiry is refreshed first — never
  * eagerly, because the server enforces a refresh floor.

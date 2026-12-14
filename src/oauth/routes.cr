@@ -10,6 +10,7 @@ require "../iam/helpers"
 require "../iam/jwt"
 require "./authorize"
 require "./client_info"
+require "./device_store"
 require "./dpop"
 require "./replay_cache"
 require "./token"
@@ -27,6 +28,11 @@ module Facet
     # only. Discovery metadata at `/.well-known/oauth-authorization-server`
     # advertises this surface for off-the-shelf OAuth client libraries.
     module Routes
+      # Redis key prefix for the per-account failed-lookup counter of the
+      # device consent endpoints. Distinct from `RateLimiter::KEY_PREFIX`
+      # so the buckets can never collide with a token-endpoint counter.
+      private LOOKUP_ACCOUNT_LIMIT_PREFIX = "oauth_lookup_rl:"
+
       # Renders the 429 body the two rate-limited endpoints share (the token
       # grant and dynamic client registration). B-387: the counter increments
       # before the cap check, so `Throttled.count` is always at least cap + 1 —
@@ -88,12 +94,18 @@ module Facet
         #   a browser session.
         # - `grant_type=refresh_token` — rotates an existing app session. No
         #   PKCE; the refresh token is the bearer secret.
+        # - `grant_type=urn:ietf:params:oauth:grant-type:device_code` — the
+        #   RFC 8628 device grant: the CLI polls until the user approves or
+        #   denies on the browser leg. No PKCE; the device code is the
+        #   poller's claim check and the user's decision is the approval.
         #
         # The rate limiter counts `authorization_code` exchanges only;
-        # `refresh_token` is exempt (the refresh floor is its guard). Both
-        # grants return the same JSON body shape (`access_token`,
-        # `token_type`, `expires_in`, `scope`, `refresh_token`). CORS
-        # preflight handled by `OAuth::Cors`.
+        # `refresh_token` is exempt (the refresh floor is its guard) and the
+        # device grant is exempt (its pacing is the stored poll interval,
+        # enforced by `Token#device_grant`). All grants return the same
+        # success JSON body shape (`access_token`, `token_type`,
+        # `expires_in`, `refresh_token`). CORS preflight handled by
+        # `OAuth::Cors`.
         post "/OAuth/token" do |env|
           handle_token_request(env)
         end
@@ -106,6 +118,61 @@ module Facet
         # per IP; CORS preflight handled by `OAuth::Cors`.
         post "/OAuth/register" do |env|
           handle_register_request(env)
+        end
+
+        # ── POST /OAuth/device_authorization ────────────────────────
+        #
+        # RFC 8628 device authorization grant, step 1: the CLI presents
+        # its client_id and receives the device_code, the user_code, and
+        # the verification URL the user opens on a second device. Public:
+        # the CLI holds no session by definition. Rate limited per IP.
+        post "/OAuth/device_authorization" do |env|
+          handle_device_authorization(env)
+        end
+
+        # ── POST /OAuth/device/lookup ───────────────────────────────
+        #
+        # RFC 8628, browser leg. The Facet frontend posts the user code
+        # the user typed and receives the consent payload (app metadata +
+        # usable roles + requester fields) to render the approval screen.
+        # Browser session required — the user must be signed in before the
+        # server shows which app asks for what. Not in PUBLIC_ROUTES and
+        # not in OAuth::Cors: these three /OAuth/device/* routes serve only
+        # the same-origin Facet frontend, so no preflight or cross-origin
+        # echo applies.
+        post "/OAuth/device/lookup" do |env|
+          account_id = current_account_id(env)
+          unless account_id
+            next Facet::HTTP::Helpers.write_json(env, 401, {error: "Authentication required"})
+          end
+          handle_device_lookup(env, account_id.as(String))
+        end
+
+        # ── POST /OAuth/device/approve ──────────────────────────────
+        #
+        # Consent confirm for the device grant. Same session + CSRF rules
+        # as the other mutating browser routes; the body carries the user
+        # code and the elected role. A 204 tells the frontend to signal
+        # the CLI; the CLI picks the token up by polling.
+        post "/OAuth/device/approve" do |env|
+          account_id = current_account_id(env)
+          unless account_id
+            next Facet::HTTP::Helpers.write_json(env, 401, {error: "Authentication required"})
+          end
+          handle_device_approve(env, account_id.as(String))
+        end
+
+        # ── POST /OAuth/device/deny ─────────────────────────────────
+        #
+        # Consent refusal for the device grant. Same session + CSRF rules;
+        # a denied record answers `access_denied` on every CLI poll until
+        # it expires.
+        post "/OAuth/device/deny" do |env|
+          account_id = current_account_id(env)
+          unless account_id
+            next Facet::HTTP::Helpers.write_json(env, 401, {error: "Authentication required"})
+          end
+          handle_device_deny(env, account_id.as(String))
         end
 
         # ── GET /.well-known/oauth-authorization-server ────────────────
@@ -415,9 +482,11 @@ module Facet
             Refresh.call(db, refresh_token.to_s, client_id: client_id,
               ip: ip, dpop_proof: dpop_proof, htu: htu)
           end
+        when Token::DEVICE_GRANT_TYPE
+          handle_device_grant(db, body_params, client_id, dpop_proof, htu)
         else
           raise Token::Error.new("unsupported_grant_type",
-            "Only grant_type=authorization_code and grant_type=refresh_token are supported", 400)
+            "Only grant_type=authorization_code, grant_type=refresh_token, and the device_code grant are supported", 400)
         end
       end
 
@@ -429,6 +498,219 @@ module Facet
         session = IAM::RedisSession.load(sid)
         return false unless session
         session.app.empty?
+      end
+
+      # ── Device authorization grant (RFC 8628) ──────────────────────
+
+      # POST /OAuth/device_authorization body. Resolves the client, rate
+      # limits per IP, issues the device + user code pair, and renders the
+      # RFC 8628 §3.2 response. Every client-resolution failure — unknown
+      # client_id, non-active app, slug outside `Device.ALLOWED_SLUGS`, a
+      # `confidential` client type — answers the same `400
+      # unauthorized_client` body: the endpoint never discloses which
+      # check failed. A `resource` parameter is the MCP branch's address:
+      # the device flow has no MCP leg, so it is refused with
+      # `invalid_target` (RFC 8707) before anything else runs.
+      private def self.handle_device_authorization(env) : Nil
+        ip = Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies)
+        if throttled = RateLimiter.check_ip(ip, "device_authorization")
+          env.response.headers["Retry-After"] = throttled.window_s.to_s
+          return Facet::HTTP::Helpers.write_json(env, 429, {
+            error:             "slow_down",
+            error_description: rate_limit_description(throttled),
+          })
+        end
+
+        body = params_body(env)
+        if resource = body["resource"]?
+          unless resource.empty?
+            return Facet::HTTP::Helpers.write_json(env, 400, {
+              error:             "invalid_target",
+              error_description: "The device grant serves no MCP branch — omit 'resource'",
+            })
+          end
+        end
+
+        client_id = body["client_id"]?
+        app = Database.with_db(:read_only) do |db|
+          Authorize.find_active_app(db, client_id) if client_id
+        end
+        unless app && app.client_type == "public" && Device.allowed_slug?(app.slug)
+          return Facet::HTTP::Helpers.write_json(env, 400, {error: "unauthorized_client"})
+        end
+
+        issued = DeviceStore.issue(
+          client_id: app.client_id,
+          app_id: app.id,
+          requester_ip: ip,
+          requester_ua: env.request.headers["User-Agent"]?,
+        )
+        verification_uri = "#{Discovery.issuer}/OAuthDevice"
+        Facet::HTTP::Helpers.write_json(env, 200, {
+          device_code:               issued.device_code,
+          user_code:                 issued.user_code,
+          verification_uri:          verification_uri,
+          verification_uri_complete: "#{verification_uri}?user_code=#{URI.encode_www_form(issued.user_code)}",
+          expires_in:                issued.expires_in,
+          interval:                  issued.interval,
+        })
+      end
+
+      # POST /OAuth/device/lookup body. Resolves the user code through the
+      # store's index and renders the consent payload. Unknown, expired,
+      # and already-used codes all answer the same `404 invalid_user_code`
+      # body — no disclosure of which one it was. The failure counter
+      # (per IP and per account) runs on this path only, so a successful
+      # lookup never burns budget.
+      private def self.handle_device_lookup(env, account_id : String) : Nil
+        body = Facet::HTTP::Helpers.parse_json_object(env, env.request.body.try(&.gets_to_end) || "")
+        return unless body
+
+        normalized = Device.normalize_user_code(body["user_code"]?.try(&.as_s?))
+        record = normalized.empty? ? nil : DeviceStore.find_by_user_code(normalized)
+        app = record.try do |rec|
+          loaded = Database.with_db(:read_only) { |db| Authorize.find_active_app(db, rec.client_id) }
+          loaded if loaded && Device.allowed_slug?(loaded.slug)
+        end
+
+        if record.nil? || app.nil?
+          if throttled = failed_device_lookup_limit(env, account_id)
+            env.response.headers["Retry-After"] = throttled.window_s.to_s
+            return Facet::HTTP::Helpers.write_json(env, 429, {
+              error:             "slow_down",
+              error_description: rate_limit_description(throttled),
+            })
+          end
+          return Facet::HTTP::Helpers.write_json(env, 404, {error: "invalid_user_code"})
+        end
+
+        roles = Database.with_db(:read_only) do |db|
+          Authorize.usable_roles_for_app(db, account_id, app)
+        end
+        expires_at = (Time.parse_rfc3339(record.created_at) + Device::DEVICE_CODE_TTL_S.seconds).to_rfc3339
+
+        # The consent payload the browser authorize branch serves, plus the
+        # device-specific requester fields: the state / requested_scope
+        # members are nil — the device flow carries no authorize params.
+        Facet::HTTP::Helpers.write_json(env, 200, {
+          "app"             => serialize_consent_app(app),
+          "roles"           => serialize_consent_roles(roles),
+          "state"           => nil,
+          "requested_scope" => nil,
+          "requester_ip"    => record.requester_ip,
+          "requester_ua"    => record.requester_ua,
+          "expires_at"      => expires_at,
+        })
+      end
+
+      # POST /OAuth/device/approve body. Validates the election with the
+      # same rules the authorize POST applies, then flips the record to
+      # approved through the store's atomic single-decision script. Role
+      # failures answer `422 invalid_role` (the code is valid; the
+      # election is not); an already-decided code answers `409
+      # already_decided`.
+      private def self.handle_device_approve(env, account_id : String) : Nil
+        return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
+        body = Facet::HTTP::Helpers.parse_json_object(env, env.request.body.try(&.gets_to_end) || "")
+        return unless body
+
+        normalized = Device.normalize_user_code(body["user_code"]?.try(&.as_s?))
+        elected_role = body["role"]?.try(&.as_s?)
+        record = normalized.empty? ? nil : DeviceStore.find_by_user_code(normalized)
+        return Facet::HTTP::Helpers.write_json(env, 404, {error: "invalid_user_code"}) unless record
+
+        app = Database.with_db(:read_only) { |db| Authorize.find_active_app(db, record.client_id) }
+        return Facet::HTTP::Helpers.write_json(env, 404, {error: "invalid_user_code"}) unless app && Device.allowed_slug?(app.slug)
+        return Facet::HTTP::Helpers.write_json(env, 422, {error: "invalid_role"}) if elected_role.nil? || elected_role.empty?
+
+        valid = Database.with_db do |db|
+          Authorize.device_election_valid?(db, account_id, app, elected_role)
+        end
+        return Facet::HTTP::Helpers.write_json(env, 422, {error: "invalid_role"}) unless valid
+
+        return Facet::HTTP::Helpers.write_json(env, 409, {error: "already_decided"}) unless DeviceStore.approve(normalized, account_id, elected_role)
+
+        Database.with_db do |db|
+          IAM::Helpers.write_login_event(db, account_id, "device_authorization_approved",
+            "Role: #{elected_role} | App: #{app.slug} | Requester IP: #{record.requester_ip} | Requester UA: #{record.requester_ua}",
+            app: app.id)
+        end
+        env.response.status_code = 204
+      end
+
+      # POST /OAuth/device/deny body. Flips the record to denied through
+      # the store's atomic single-decision script. The denial is final for
+      # the record's TTL — every later CLI poll answers `access_denied`.
+      private def self.handle_device_deny(env, account_id : String) : Nil
+        return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
+        body = Facet::HTTP::Helpers.parse_json_object(env, env.request.body.try(&.gets_to_end) || "")
+        return unless body
+
+        normalized = Device.normalize_user_code(body["user_code"]?.try(&.as_s?))
+        record = normalized.empty? ? nil : DeviceStore.find_by_user_code(normalized)
+        return Facet::HTTP::Helpers.write_json(env, 404, {error: "invalid_user_code"}) unless record
+
+        return Facet::HTTP::Helpers.write_json(env, 409, {error: "already_decided"}) unless DeviceStore.deny(normalized)
+
+        # The app id lands on the audit event when the app still resolves;
+        # a user can deny a request whose app was disabled in the meantime,
+        # and the denial must still go through.
+        app = Database.with_db(:read_only) { |db| Authorize.find_active_app(db, record.client_id) }
+        Database.with_db do |db|
+          IAM::Helpers.write_login_event(db, account_id, "device_authorization_denied",
+            "App: #{app.try(&.slug) || record.client_id} | Requester IP: #{record.requester_ip} | Requester UA: #{record.requester_ua}",
+            app: app.try(&.id))
+        end
+        env.response.status_code = 204
+      end
+
+      # Increments the failed-lookup counters — per IP first, then per
+      # account — and returns the first crossed cap, nil otherwise.
+      # Called on the lookup's 404 path only. The per-account counter
+      # mirrors `RateLimiter`'s fixed-window incr + TTL pattern under its
+      # own `oauth_lookup_rl:` prefix, so the buckets stay disjoint from
+      # the token-endpoint counters.
+      private def self.failed_device_lookup_limit(env, account_id : String) : RateLimiter::Throttled?
+        ip = Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies)
+        RateLimiter.check_ip(ip, "device_lookup",
+          cap: Device::LOOKUP_RATE_LIMIT_CAP, window_s: Device::LOOKUP_RATE_LIMIT_WINDOW_S) ||
+          check_device_lookup_account_limit(account_id)
+      end
+
+      # The per-account fixed-window counter for failed device-code
+      # lookups.
+      private def self.check_device_lookup_account_limit(account_id : String) : RateLimiter::Throttled?
+        r = Facet::Redis.client
+        key = "#{LOOKUP_ACCOUNT_LIMIT_PREFIX}#{account_id}"
+        count = r.incr(key)
+        count_val = count.is_a?(Int64) ? count : 0_i64
+        r.expire(key, Device::LOOKUP_RATE_LIMIT_WINDOW_S) if count_val == 1
+
+        return nil if count_val <= Device::LOOKUP_RATE_LIMIT_CAP
+        RateLimiter::Throttled.new(
+          count: count_val.to_i32,
+          cap: Device::LOOKUP_RATE_LIMIT_CAP,
+          window_s: Device::LOOKUP_RATE_LIMIT_WINDOW_S,
+        )
+      end
+
+      # The device grant's token-endpoint dispatch: extracts the device
+      # code and hands the grant to `Token.device_grant`, which verifies
+      # the DPoP proof, branches on the record status, and issues through
+      # the shared `issue_for_app` tail. All error paths raise
+      # `Token::Error` — the route renders the RFC 6749 error body.
+      private def self.handle_device_grant(
+        db : DB::Connection,
+        body_params : URI::Params,
+        client_id : String?,
+        dpop_proof : String?,
+        htu : String,
+      ) : Token::Issued
+        device_code = body_params["device_code"]?
+        if device_code.nil? || device_code.to_s.empty?
+          raise Token::Error.new("invalid_request", "Missing 'device_code'", 400)
+        end
+        Token.device_grant(db, device_code.to_s, client_id, dpop_proof: dpop_proof, htu: htu)
       end
 
       # ── Helpers ────────────────────────────────────────────────────────
@@ -596,27 +878,37 @@ module Facet
         }.to_json)
       end
 
-      private def self.serialize_consent(screen : Authorize::ConsentScreen)
-        app = screen.app
-        roles = screen.roles.map do |r|
+      # The app metadata block of the consent payload. Shared by the
+      # browser consent response (`serialize_consent`) and the device
+      # lookup — one shape, two surfaces.
+      private def self.serialize_consent_app(app : Authorize::App)
+        {
+          "id"              => app.id,
+          "client_id"       => app.client_id,
+          "slug"            => app.slug,
+          "display_name"    => app.display_name,
+          "description"     => app.description,
+          "redirect_uris"   => app.redirect_uris,
+          "allowed_origins" => app.allowed_origins,
+          "status"          => app.status,
+        }
+      end
+
+      # The usable-role list of the consent payload.
+      private def self.serialize_consent_roles(roles : Array(Authorize::UsableRole))
+        roles.map do |r|
           {
             "role_id"         => r.role_id,
             "display_name"    => r.display_name,
             "effective_scope" => Facet::OAuth.serialize_scope(r.effective_scope),
           }
         end
+      end
+
+      private def self.serialize_consent(screen : Authorize::ConsentScreen)
         {
-          "app" => {
-            "id"              => app.id,
-            "client_id"       => app.client_id,
-            "slug"            => app.slug,
-            "display_name"    => app.display_name,
-            "description"     => app.description,
-            "redirect_uris"   => app.redirect_uris,
-            "allowed_origins" => app.allowed_origins,
-            "status"          => app.status,
-          },
-          "roles"           => roles,
+          "app"             => serialize_consent_app(screen.app),
+          "roles"           => serialize_consent_roles(screen.roles),
           "state"           => screen.params.state,
           "requested_scope" => screen.requested_scope,
         }

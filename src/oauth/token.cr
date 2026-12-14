@@ -18,12 +18,15 @@ require "./dpop"
 require "./endpoint_error"
 require "./replay_cache"
 require "../util/crypto"
+require "./device_store"
 
 module Facet
   module OAuth
     # Verifies PKCE, consumes the authorization code, and issues an ES256
     # app JWT. The endpoint is `POST /OAuth/token` (`grant_type=
-    # authorization_code`).
+    # authorization_code`). The device authorization grant (RFC 8628,
+    # `grant_type=urn:ietf:params:oauth:grant-type:device_code`) shares the
+    # endpoint and the issuance tail (`issue_for_app`).
     #
     # ## Security properties
     #
@@ -48,6 +51,9 @@ module Facet
     #   grant or rotated role between authorize and token yields an empty
     #   effective scope → `invalid_grant`.
     module Token
+      # The RFC 8628 grant-type identifier the token endpoint dispatches on.
+      DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
+
       # The token endpoint's error type. The shared `OAuth::EndpointError`
       # with a 400 default; the per-module name keeps the existing rescue
       # sites and specs working.
@@ -76,7 +82,8 @@ module Facet
         refresh_token : String
 
       # Verifies PKCE + code, loads the role/app, resolves the grant, and
-      # issues the app JWT. Raises `Error` on any failure path.
+      # issues the app JWT through the shared `issue_for_app` tail. Raises
+      # `Error` on any failure path.
       #
       # `dpop_proof` (optional): a DPoP proof presented by the client
       # in the `DPoP` header. When present, the issued access token carries a
@@ -150,33 +157,138 @@ module Facet
           return call_mcp(db, record, cnf_jkt)
         end
 
-        # Re-load the app and role. Both could have changed in the 60-second
-        # window. The app must still be active; the role must still be usable
-        # against the app's *current* grant set. `Authorize.load_app` raises
-        # `Authorize::InvalidRequest` (e.g. redirect_uri mismatch, non-active
-        # app, unknown client_id) — we translate it to `invalid_grant` so the
-        # token endpoint's error contract stays uniform. The brief's token
-        # acceptance list expects every failure path at the token endpoint to
-        # surface as `invalid_grant`.
-        begin
-          app = Authorize.load_app(
-            db,
-            Authorize::Params.new(
-              client_id: record.client_id,
-              redirect_uri: record.redirect_uri,
-              state: nil,
-              code_challenge: record.code_challenge,
-              scope: nil,
-            ),
-          )
-        rescue ex : Authorize::InvalidRequest
-          raise Error.new("invalid_grant", ex.message || "App authorization failed", 400)
+        # The client binding was re-checked above. `issue_for_app` re-loads
+        # the app, the role, and the grant — all three could have changed in
+        # the 60-second window — then issues the session and the JWT. The
+        # device grant reuses the same tail.
+        issue_for_app(db, record.client_id, record.account_id, record.role_id, cnf_jkt)
+      end
+
+      # ── Device authorization grant (RFC 8628) ───────────────────────────
+
+      # Redeems a device authorization and issues the app JWT through the
+      # shared `issue_for_app` tail. Raises `Error` on every failure path —
+      # the route renders the RFC 6749 error body.
+      #
+      # ## Security properties
+      #
+      # - **A failed DPoP proof does not consume the approval.** The proof
+      #   is verified before the record is read, so the client can retry
+      #   with a corrected proof while the user's approval still stands.
+      #   The proof is verified exactly once — the replay cache rejects a
+      #   second pass, so the thumbprint threads through to issuance.
+      # - **The approval is single-use.** `DeviceStore.redeem` is an atomic
+      #   read-then-delete; a concurrent poll that redeems first turns the
+      #   second poll into `expired_token`.
+      # - **client_id binding.** The stored record carries the client_id
+      #   that started the flow; a token request naming another client is
+      #   `invalid_grant`.
+      # - **Denial is final.** A denied record answers `access_denied` on
+      #   every poll until the record expires — the user's refusal never
+      #   degrades into a misleading `expired_token`.
+      # - **Poll pacing.** A poll that arrives sooner than the record's
+      #   stored interval answers `slow_down` and raises the interval
+      #   (RFC 8628 §3.5); the record keeps its `last_poll_at` stamp only
+      #   across answered `authorization_pending` cycles.
+      def self.device_grant(
+        db : DB::Connection,
+        device_code : String,
+        client_id : String?,
+        dpop_proof : String? = nil,
+        htu : String? = nil,
+      ) : Issued
+        client_id = require_present(client_id, "client_id")
+
+        # DPoP before the record is read (see the security properties
+        # above) — and exactly once, as in `call` (B-55).
+        cnf_jkt, _token_type = verify_issuance_binding(dpop_proof, htu)
+
+        record = DeviceStore.find_by_device_code(device_code)
+        unless record
+          raise Error.new("expired_token",
+            "Device code is invalid or expired", 400)
         end
 
-        role_content = IAM::Helpers.find_role_content(db, record.role_id)
+        unless record.client_id == client_id
+          raise Error.new("invalid_grant", "client_id mismatch", 400)
+        end
+
+        case record.status
+        when DeviceStore::STATUS_DENIED
+          raise Error.new("access_denied",
+            "The user denied the authorization request", 400)
+        when DeviceStore::STATUS_APPROVED
+          redeemed = DeviceStore.redeem(device_code)
+          unless redeemed
+            # A concurrent poll redeemed the approval first — single-use.
+            raise Error.new("expired_token",
+              "Device code is invalid or expired", 400)
+          end
+          account_id = redeemed.account_id
+          role_id = redeemed.role_id
+          unless account_id && role_id
+            raise Error.new("invalid_grant",
+              "Device approval is missing its account or role binding", 400)
+          end
+          issue_for_app(db, record.client_id, account_id, role_id, cnf_jkt)
+        else
+          device_poll_pending(record, device_code)
+        end
+      end
+
+      # The pending branch of the device grant: enforces the poll pacing
+      # and answers `authorization_pending`. Always raises — there is no
+      # token to issue while the user has not decided. The `NoReturn`
+      # annotation keeps the caller's `case` typed as `Issued` on every
+      # branch.
+      private def self.device_poll_pending(record : DeviceStore::Record, device_code : String) : NoReturn
+        if (last_poll_at = record.last_poll_at) &&
+           (Time.utc - Time.parse_rfc3339(last_poll_at)) < record.interval.seconds
+          DeviceStore.slow_down(device_code)
+          raise Error.new("slow_down",
+            "Polling too fast — respect the interval and slow down", 400)
+        end
+        DeviceStore.record_poll(device_code)
+        raise Error.new("authorization_pending",
+          "The user has not yet approved the request", 400)
+      end
+
+      # The shared issuance tail behind the app-branch grants: loads the
+      # app, the role, and the grant, then creates the Redis app session
+      # and issues the JWT. Called by `Token.call` (authorization_code)
+      # and by `device_grant` (RFC 8628) — both redeem a stored approval,
+      # so both revalidate the same live state before minting a token.
+      #
+      # ## Security properties
+      #
+      # - **App active.** The app document is re-read through
+      #   `Authorize.find_active_app`; a missing or non-`active` app is
+      #   rejected. Defense in depth — the authorize leg already gated on
+      #   this, but an app could be disabled between approval and token.
+      # - **Role usable.** Grant resolution re-runs at the token endpoint,
+      #   mirroring `AuthHandler` on `typ: "app"` access. A disabled grant
+      #   or rotated role after the approval yields an empty effective
+      #   scope → `invalid_grant`.
+      #
+      # The app load deliberately skips the redirect-uri validation
+      # `Authorize.load_app` performs: this tail redeems a stored approval
+      # that was already bound at issuance, and the device flow carries no
+      # redirect URI at all. Every failure path raises `invalid_grant` —
+      # the token endpoint's uniform error contract.
+      def self.issue_for_app(
+        db : DB::Connection,
+        client_id : String,
+        account_id : String,
+        role_id : String,
+        cnf_jkt : String?,
+      ) : Issued
+        app = Authorize.find_active_app(db, client_id)
+        raise Error.new("invalid_grant", "App authorization failed", 400) unless app
+
+        role_content = IAM::Helpers.find_role_content(db, role_id)
         unless role_content
           raise Error.new("invalid_grant",
-            "Role '#{record.role_id}' no longer exists", 400)
+            "Role '#{role_id}' no longer exists", 400)
         end
 
         active_role = RBAC::ActiveRole.from_projection_content(role_content)
@@ -204,20 +316,19 @@ module Facet
         # every refresh, never on the access-token path (the access token stays
         # stateless and dies on its ≤15-min TTL).
         #
-        # DPoP: the proof was verified before the code was consumed (B-55);
-        # the resulting thumbprint binds the session and JWT. `ath` is not
-        # verified — there is no access token at the token endpoint.
+        # DPoP: the caller verified the proof before consuming the grant's
+        # single-use state (B-55); the thumbprint binds the session and JWT.
         session_id, refresh_id = IAM::RedisSession.create_app_session(
-          account_id: record.account_id,
-          active_role: record.role_id,
+          account_id: account_id,
+          active_role: role_id,
           app: app.id,
           client_id: client_id,
           dpop_jkt: cnf_jkt,
         )
         payload, _exp = IAM::JWT.build_app_payload(
-          account_id: record.account_id,
+          account_id: account_id,
           sid: session_id,
-          role: record.role_id,
+          role: role_id,
           app_id: app.id,
           cnf_jkt: cnf_jkt,
         )

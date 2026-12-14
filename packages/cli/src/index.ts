@@ -7,12 +7,15 @@ import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { errorMessage } from './util.js';
+import { PromptError } from './commands/context.js';
+import { DevicePendingError } from './login.js';
 import { runInit, type InitOptions } from './commands/init.js';
 import { runSetupDev, type SetupDevOptions } from './commands/setup-dev.js';
+import { runDevKey } from './commands/dev-key.js';
 import { runDevStatus } from './commands/dev-status.js';
 import { runDevStop } from './commands/dev-stop.js';
 import { runConnect } from './commands/connect.js';
-import { runApikey } from './commands/apikey.js';
+import { runApikey, runApikeySet } from './commands/apikey.js';
 import { runHost } from './commands/host.js';
 import { runLogin } from './commands/login.js';
 import { runLogout } from './commands/logout.js';
@@ -28,6 +31,31 @@ const { version } = require('../package.json') as { version: string };
 /** Options every command accepts for picking the instance. */
 interface TargetOptions {
 	target?: string;
+}
+
+/** Raw commander options for the device sign-in modes. */
+interface DeviceOptions {
+	device?: boolean;
+	wait?: boolean;
+	resume?: boolean;
+	timeout?: string;
+}
+
+/** Turns commander's raw device options into the runner options. */
+function toDeviceOptions(opts: DeviceOptions): {
+	device: boolean;
+	noWait: boolean;
+	resume: boolean;
+	timeout: number | undefined;
+} {
+	return {
+		device: opts.device === true,
+		// Commander reads `--no-wait` as `wait === false`.
+		noWait: opts.wait === false,
+		resume: opts.resume === true,
+		timeout:
+			opts.timeout === undefined ? undefined : Number.parseInt(opts.timeout, 10)
+	};
 }
 
 /** Raw commander options for `dev:install` and its deprecated alias. */
@@ -61,6 +89,9 @@ function toSetupOptions(opts: DevInstallOptions): SetupDevOptions {
 /**
  * One error boundary for every command: a failure prints to stderr and sets
  * a failing exit code, so scripts never read the run as a success.
+ *
+ * A refused or unanswered prompt is a usage error (exit 2): the run needs a
+ * flag or a terminal, not a retry.
  */
 function action<Args extends unknown[]>(
 	run: (...args: Args) => Promise<void>
@@ -70,7 +101,11 @@ function action<Args extends unknown[]>(
 			await run(...args);
 		} catch (error) {
 			console.error(`error: ${errorMessage(error)}`);
-			process.exitCode = 1;
+			process.exitCode = error instanceof PromptError
+				? 2
+				: error instanceof DevicePendingError
+					? 3
+					: 1;
 		}
 	};
 }
@@ -133,6 +168,18 @@ export function createProgram(): Command {
 		);
 
 	program
+		.command('dev:key')
+		.description('Mint the dev API key for a local stack through the backend (no browser).')
+		.option('--dir <path>', 'Folder holding the stack (default: current directory).')
+		.option('--force', 'Mint a new key even when the stored one still works.')
+		.option('--role <name>', 'Role to pin the key to (id or name; the dev admin must hold it).')
+		.action(
+			action((opts: { dir?: string; force?: boolean; role?: string }) =>
+				runDevKey({ dir: opts.dir, force: opts.force, role: opts.role })
+			)
+		);
+
+	program
 		.command('dev:status')
 		.description('Show whether the local dev stack is present and healthy.')
 		.option('--dir <path>', 'Folder holding the stack (default: current directory).')
@@ -158,9 +205,36 @@ export function createProgram(): Command {
 		.description('Sign in to a Facet instance and optionally store a project API key.')
 		.option('--target <name>', 'Named target from facet.config.json to connect to.')
 		.option('--role <name>', 'Role to pin the key to (id or name; default: your active role).')
+		.option('--yes', 'Store the API key without asking.')
+		.option('--no-key', 'Sign in only; never ask about a key.')
+		.option('--name <name>', 'API key name (default: facet-cli).')
+		.option('--url <url>', 'Instance URL when this folder has no facet.config.json.')
+		.option('--json', 'Print one JSON result object instead of text lines.')
+		.option('--device', 'Sign in with the device code flow (for agents and remote hosts).')
+		.option('--no-wait', 'Print the sign-in URL and exit; finish with --resume.')
+		.option('--resume', 'Finish a device sign-in started with --no-wait.')
+		.option('--timeout <seconds>', 'How long --resume waits for approval (default: time left).')
 		.action(
-			action((opts: TargetOptions & { role?: string }) =>
-				runConnect(process.cwd(), opts.target, { role: opts.role })
+			action(
+				(
+					opts: TargetOptions & {
+						role?: string;
+						yes?: boolean;
+						key?: boolean;
+						name?: string;
+						url?: string;
+						json?: boolean;
+					} & DeviceOptions
+				) =>
+					runConnect(process.cwd(), opts.target, {
+						role: opts.role,
+						yes: opts.yes === true,
+						noKey: opts.key === false,
+						name: opts.name,
+						url: opts.url,
+						json: opts.json === true,
+						...toDeviceOptions(opts)
+					})
 			)
 		);
 
@@ -168,7 +242,18 @@ export function createProgram(): Command {
 		.command('apikey')
 		.description('Print the stored API key for this project (for Authorization: Bearer).')
 		.option('--target <name>', 'Named target from facet.config.json to read the key for.')
-		.action(action((opts: TargetOptions) => runApikey(process.cwd(), opts.target)));
+		.option(
+			'--set <key>',
+			'Store a key made in the web UI. Pass - to read the key from stdin.'
+		)
+		.action(
+			action((opts: TargetOptions & { set?: string }) => {
+				if (opts.set === undefined) {
+					return runApikey(process.cwd(), opts.target);
+				}
+				return runApikeySet(process.cwd(), opts.target, opts.set);
+			})
+		);
 
 	program
 		.command('host')
@@ -180,7 +265,15 @@ export function createProgram(): Command {
 		.command('login')
 		.description('Sign in to a Facet instance and store the session.')
 		.option('--target <name>', 'Named target from facet.config.json to sign in to.')
-		.action(action((opts: TargetOptions) => runLogin(process.cwd(), opts.target)));
+		.option('--device', 'Sign in with the device code flow (for agents and remote hosts).')
+		.option('--no-wait', 'Print the sign-in URL and exit; finish with --resume.')
+		.option('--resume', 'Finish a device sign-in started with --no-wait.')
+		.option('--timeout <seconds>', 'How long --resume waits for approval (default: time left).')
+		.action(
+			action((opts: TargetOptions & DeviceOptions) =>
+				runLogin(process.cwd(), opts.target, toDeviceOptions(opts))
+			)
+		);
 
 	program
 		.command('logout')

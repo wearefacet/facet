@@ -31,6 +31,40 @@ pnpx @facetapp/cli deploy --note "first build"
 
 `init` asks for the app slug, the build folder, and the instance URL, then writes `facet.config.json`. Without a terminal, pass the answers as flags or pipe them on stdin (see [init](#init)). `connect` signs in and, on request, stores a project API key. `deploy` uploads the build folder as a new revision and activates it.
 
+## Using the CLI from an agent
+
+An agent (Claude Code, a cloud sandbox, a devcontainer, an SSH session) often holds no browser and no interactive stdin. Three recipes cover it:
+
+**1. Local dev stack — no browser, no prompts:**
+
+```sh
+facet-cli dev:install --yes
+# or, on an existing stack:
+facet-cli dev:key
+```
+
+`dev:install` mints the dev key through the backend container itself (`facet keys:create`) — no browser opens. Re-run `dev:key` when the key expired; `--force` replaces a still-valid one.
+
+**2. Remote instance — one human approval in any browser:**
+
+```sh
+facet-cli connect --url https://facet.example.tld --device --no-wait --json
+# show the user_code and verification URL to the human
+facet-cli connect --device --resume --yes
+```
+
+`--no-wait` prints the sign-in URL and code, saves the pending state, and exits at once — it never blocks. The human opens the URL on any device, signs in, and approves; the browser needs no network path to the agent's host. `--resume` then polls and finishes. A resume that runs out of time exits 3 with `Still waiting for approval.` — run the same command again.
+
+**3. Key made by a human in the web UI:**
+
+```sh
+facet-cli apikey --set -
+```
+
+Reads the key from stdin (keeps it out of shell history), validates it against the instance, and stores it in `.facet.local.json`.
+
+Agents that wrap the CLI can set `FACET_LOGIN_FLOW=device` to select the device flow without the flag.
+
 ## Configuration — `facet.config.json`
 
 `init` writes this file at the project root. The CLI reads it from the working directory.
@@ -62,7 +96,7 @@ Pick a target with `--target <name>`. Without the flag the CLI uses `defaultTarg
 
 ## Sign-in model
 
-`login` runs the OAuth authorization-code flow with PKCE (S256): the CLI resolves its own client registration through `GET /OAuth/client-info`, starts a one-shot loopback server, opens the browser at the consent screen, and exchanges the code at the token endpoint. The session lands in `~/.config/facet/auth.json` (mode 600; `$XDG_CONFIG_HOME` is respected), one entry per instance URL.
+`login` runs the OAuth authorization-code flow with PKCE (S256): the CLI resolves its own client registration through `GET /OAuth/client-info`, starts a one-shot loopback server, opens the browser at the consent screen, and exchanges the code at the token endpoint. The session lands in `~/.config/facet/auth.json` (mode 600; `$XDG_CONFIG_HOME` is respected), one entry per instance URL. `--device` replaces the loopback callback with the RFC 8628 device grant — the approval happens in a browser on any device, so the CLI host needs no browser and no inbound network path (see [Using the CLI from an agent](#using-the-cli-from-an-agent)).
 
 Access tokens are short-lived. The CLI refreshes a stored session only when it is near expiry or after a 401 — never eagerly, because the server enforces a refresh floor. Rotated refresh tokens are stored back at once.
 
@@ -84,7 +118,7 @@ Takes a folder to a running dev instance, and repairs an existing one:
 2. Asks the public hostname (default `facet.localhost`), the HTTPS port (default `3443`), and which folder holds your own doctypes (default `domains`). `--yes` takes every default without prompting.
 3. Writes `compose.yml`, `config.dev.yml`, `.env` (generated secrets, mode 600), `Caddyfile.prod`, `facet.config.json`, `.facet-stack.json`, `.gitignore`, and the doctype folder. Runs `git init` when the folder is not already in a repository.
 4. Starts the stack (`docker compose up -d --wait`) and seeds the known dev admin (`db_reset --yes seed:dev`).
-5. Prints the URL and the credential `admin@example.tld` / `admin`, then fetches an API key through the `connect` flow.
+5. Prints the URL and the credential `admin@example.tld` / `admin`, then mints the API key through the backend container (`docker compose run --rm -T backend keys:create … --json`). No browser opens. When `.facet.local.json` already holds a valid key for this instance, the CLI keeps it.
 
 **Re-running is safe.** The command keeps the secrets in `.env` and seeds only once per stack, so a repair never touches your data. A run that failed part-way resumes at the step that failed.
 
@@ -104,6 +138,14 @@ Each folder gets its own Compose project (`COMPOSE_PROJECT_NAME` in `.env`), so 
 The generated `facet.config.json` targets the instance (`defaultTarget: dev`), so `connect`, `apikey`, and `whoami` work at once. It carries no `app` — this sets up the Facet environment, not an app deploy; add an app slug with `init` or by hand when you deploy a build.
 
 The dev credential is for throwaway local data only — the platform refuses `seed:dev` in production.
+
+### dev:key
+
+```
+pnpx @facetapp/cli dev:key [--dir <path>] [--force] [--role <name>]
+```
+
+Mints the dev admin's API key for an existing dev stack — the same backend mint `dev:install` runs, on demand. Exits failing when the folder holds no dev stack or the stack is not running. When the stored key still validates against the instance, the command prints `Kept the stored API key <prefix>.` and changes nothing; `--force` mints a fresh key anyway. `--role <name>` pins the key to another role the dev admin holds.
 
 ### dev:status
 
@@ -142,19 +184,27 @@ printf 'myapp\ndist\nhttps://facet.example.tld\n' | pnpx @facetapp/cli init
 ### connect
 
 ```
-pnpx @facetapp/cli connect [--target <name>] [--role <name>]
+pnpx @facetapp/cli connect [--target <name>] [--url <url>] [--role <name>]
+                          [--yes] [--no-key] [--name <name>] [--json]
+                          [--device] [--no-wait] [--resume] [--timeout <seconds>]
 ```
 
-Signs in through the browser (the same OAuth flow as `login`), then asks `Store an API key for this project?`. Answer `y` and the CLI issues a **user-owned API key** pinned to your account and one role, and writes it to `.facet.local.json` in the project folder (mode 600, gitignored). Answer anything else and no key is stored.
+Signs in, then asks `Store an API key for this project?`. Answer `y` and the CLI issues a **user-owned API key** pinned to your account and one role, and writes it to `.facet.local.json` in the project folder (mode 600, gitignored). `--yes` stores the key without asking; `--no-key` signs in only and never asks (the two together are an error).
+
+Without a `facet.config.json`, pass the instance with `--url <url>` — this removes the `Facet URL` prompt for agents. `--json` prints one result object (`{instance, account, role, key_id, display_prefix, expires_at, stored}`) instead of text lines; the raw key is never in it. `--name` names the key (default `facet-cli`).
 
 `--role` picks the pinned role, as a bare name (`warehouse`) or a qualified id (`iam.Roles.warehouse`); without it the key is pinned to your active role. Use it to hold two keys at once — run `connect --role warehouse`, copy the key from `apikey`, then run `connect` again for the default role.
 
 A key is refused when the role is not assigned to you or its `connectivity` excludes the `api` channel; the command prints the server's message and exits failing. Each project keeps its own key, so several Facet setups can live side by side.
 
+**Device sign-in.** `--device` swaps the browser callback for the device code flow: the CLI prints a URL and an 8-character code, you open the URL on any device, sign in, and approve, and the CLI polls until the answer lands. Use it when the browser runs on another machine. `--no-wait` prints the URL and code and exits at once (with `--json`: one object with `user_code`, `verification_uri`, `verification_uri_complete`, `expires_at`); `--resume` finishes a started flow and honors `--yes` / `--no-key` / `--role`. See [Using the CLI from an agent](#using-the-cli-from-an-agent).
+
+A prompt with no terminal behind it fails with exit 2 instead of hanging: with stdin closed, `connect` prints the question it cannot ask and the flag that answers it.
+
 ### apikey
 
 ```
-pnpx @facetapp/cli apikey [--target <name>]
+pnpx @facetapp/cli apikey [--target <name>] [--set <key>]
 ```
 
 Prints the stored API key for the resolved target on stdout — nothing else — so a shell can inline it:
@@ -164,6 +214,14 @@ curl -H "Authorization: Bearer $(pnpx @facetapp/cli apikey)" https://facet.examp
 ```
 
 Fails (non-zero exit) when no key is stored or the stored key has expired. Run `connect` again to issue a fresh one.
+
+`--set <key>` stores a key a human made in the web UI (Settings → API keys) and hands over — for an instance where the browser flow is not usable (SSO-only, locked down). `--set -` reads the key from stdin, so it stays out of shell history:
+
+```sh
+pnpx @facetapp/cli apikey --set -
+```
+
+The CLI validates the key with `GET /Api/iam/me` before storing — an invalid key stores nothing — and prints `Stored API key <prefix> (role <role>).` The key itself is never echoed.
 
 ### host
 
@@ -183,10 +241,10 @@ Reads `facet.config.json` only; it does not contact the instance.
 ### login
 
 ```
-pnpx @facetapp/cli login [--target <name>]
+pnpx @facetapp/cli login [--target <name>] [--device] [--no-wait] [--resume] [--timeout <seconds>]
 ```
 
-Runs the browser sign-in round-trip against the configured target, without offering an API key. Without a config file the command asks for the instance URL.
+Runs the browser sign-in round-trip against the configured target, without offering an API key. Without a config file the command asks for the instance URL. `--device` uses the device code flow (see [connect](#connect)); `--no-wait` / `--resume` split it for agents, exactly as in `connect`.
 
 ### logout
 
@@ -256,7 +314,11 @@ Points the app's `active_deployment` at the deployment with the given revision. 
 | `Run "pnpx @facetapp/cli login" to sign in again.` | The session expired or was revoked, and refresh failed. Sign in again.                           |
 | `No app with slug "x" on <instance>`               | The config's `app` slug matches no app on the instance. Create it or fix the slug.               |
 | `init needs answers` / `init needs an app slug`    | No terminal, no flags, and no piped stdin. Pass `--app`, pipe the answers, or run in a terminal. |
-| `Docker with Compose is required`                  | `dev:install` needs Docker. Install it and retry.                                                |
+| `Cannot ask "…" — stdin is not a terminal. …`       | A prompt had no terminal behind it (exit 2). Pass the flag the message names, or run in a terminal. |
+| `Still waiting for approval. Run the same command again.` | The device sign-in (`--resume`) hit its timeout (exit 3). The pending state is kept; run the same command to keep waiting. |
+| `The sign-in code expired before approval. …`      | The 10-minute device window passed. Start again with `--device --no-wait`.       |
+| `The sign-in request was denied on the approval page.` | The human chose Deny. Start again when you have a willing approver.              |
+| `Docker with Compose is required`                  | `dev:install` needs Docker. Install it and retry.                                |
 | `Port 3443 is already in use`                      | Another program holds the port. Pick another with `--port <n>`.                                  |
 | `has no usable POSTGRES_PASSWORD`                  | The stack `.env` lost its secret. Run `dev:install --reset`, or delete the folder and retry.     |
 | `Reset cancelled`                                  | `--reset` asked before deleting data and the answer was no. Nothing changed.                     |

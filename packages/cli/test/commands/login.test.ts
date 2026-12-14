@@ -12,9 +12,13 @@ const INSTANCE = 'https://staging.facet.example.com';
 
 const loginFlow = vi.fn();
 
-vi.mock('../../src/login.js', () => ({
-	login: (...args: unknown[]) => loginFlow(...args)
-}));
+vi.mock('../../src/login.js', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../src/login.js')>();
+	return {
+		...actual,
+		login: (...args: unknown[]) => loginFlow(...args)
+	};
+});
 
 let root: string;
 const logs: string[] = [];

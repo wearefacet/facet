@@ -31,6 +31,7 @@ require "./iam/routes"
 require "./iam/seed"
 require "./iam/seed_cli"
 require "./iam/account_cli"
+require "./iam/keys_cli"
 
 module Facet
   # Namespace for Identity and Access Management.

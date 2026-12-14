@@ -4,7 +4,11 @@
 // B-179 — headless `facet login` must never wait in silence. The authorize
 // URL is printed on every run (the opener may exist yet open nothing), the
 // flow completes when the user delivers the callback manually, and the
-// wait carries a timeout with guidance.
+// wait carries a timeout with guidance. A manual callback only works when
+// the browser and the CLI share a host — the redirect lands on the CLI
+// host's loopback. When the browser runs on another machine, `--device` is
+// the cross-host path: the human approves on any device and no network
+// reaches the CLI host.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { login, startCallbackServer } from '../src/login.js';

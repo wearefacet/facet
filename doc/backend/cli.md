@@ -26,6 +26,7 @@ An inline dotenv loader (no dependency) loads `KEY=VALUE` pairs from `.env`, the
 | `artifacts:revoke` | Revokes every signed URL for an artifact via `Facet::Artifact::RevokeCLI` |
 | `accounts:list` | Lists every `iam.Account` (id, email, display name, status, roles) via `Facet::IAM::AccountCLI` |
 | `accounts:create` | Creates an account and prints a generated one-time password via `Facet::IAM::AccountCLI` |
+| `keys:create` | Issues a user-owned API key for an account and prints the raw token once via `Facet::IAM::KeysCLI` (see below) |
 | `roles:list` | Lists every `iam.Roles` (id, name) via `Facet::IAM::AccountCLI` |
 | `roles:add` | Assigns a role to an account via `Facet::IAM::AccountCLI` |
 | `auth:mode` | Pins the authentication mode (`hybrid` \| `oidc_only`) on the `core.SystemSettings` document via `Facet::IAM::AuthModeCLI` — the full-OIDC lockout recovery (run standalone to pass the mode). The policy gates read the document row uncached, so the new mode is live on every server at once |
@@ -40,7 +41,7 @@ An inline dotenv loader (no dependency) loads `KEY=VALUE` pairs from `.env`, the
 | `doctype:migrate-retry` | Clears `meta.migration_error` and re-runs the lazy migration for every marked document of a doctype via `Facet::Doctype::MigrationRetryCLI` |
 | `cron:list` | Lists the boot cron tasks (id, config key, schedule, next run) via `Facet::Cron::ListCLI` — reads config only, no database; an unparseable expression marks its row and exits 1 (see [`cron.md`](cron.md)) |
 
-Usage: `facet [server|version|migrate|migrate:down|db_reset|seed:core|index:retry|artifacts:prune|artifacts:reconcile|artifacts:revoke|accounts:list|accounts:create|roles:list|roles:add|auth:mode|seed:dev|seed:admin|domain:export|domain:import|package:build|package:install|package:sign|package:upgrade|package:uninstall|doctype:reproject|doctype:migrate-retry|cron:list]`
+Usage: `facet [server|version|migrate|migrate:down|db_reset|seed:core|index:retry|artifacts:prune|artifacts:reconcile|artifacts:revoke|accounts:list|accounts:create|keys:create|roles:list|roles:add|auth:mode|seed:dev|seed:admin|domain:export|domain:import|package:build|package:install|package:sign|package:upgrade|package:uninstall|doctype:reproject|doctype:migrate-retry|cron:list]`
 
 Multiple commands may be chained and executed in order, e.g. `facet db_reset --yes seed:dev`. The chain is validated before the first command runs: a bare token after a chainable command must be a known command — an unknown one prints `Unknown command: …` and exits non-zero before anything executes, so a typo after a destructive command can never run that command first. A dash token after a command belongs to that command as its option; it never dispatches as a further command. Fixture bundles are imported separately via `scripts/import-fixtures` (which runs `domain:import`) — see [`doc/shared/fixtures.md`](../shared/fixtures.md).
 
@@ -50,7 +51,7 @@ Multiple commands may be chained and executed in order, e.g. `facet db_reset --y
 
 ## Option-taking commands
 
-`migrate:down`, `index:retry`, `artifacts:prune`, `artifacts:reconcile`, `artifacts:revoke`, `accounts:create`, `roles:add`, `auth:mode`, `seed:admin`, `domain:export`, `domain:import`, `package:build`, `package:install`, `package:sign`, `package:upgrade`, `package:uninstall`, `doctype:reproject`, and `doctype:migrate-retry` consume the rest of the argument list as their own options (e.g. `facet artifacts:prune --hard`). They must be the **last** command in a chain — anything after them is an option, not a further command. The CLI stops dispatching after an option-taking command, and the chain validator hands it every following token without checking them. The `package:*` options (paths, `--into` renames, role selection, signature keys) are described in [`packages.md`](packages.md).
+`migrate:down`, `index:retry`, `artifacts:prune`, `artifacts:reconcile`, `artifacts:revoke`, `accounts:create`, `keys:create`, `roles:add`, `auth:mode`, `seed:admin`, `domain:export`, `domain:import`, `package:build`, `package:install`, `package:sign`, `package:upgrade`, `package:uninstall`, `doctype:reproject`, and `doctype:migrate-retry` consume the rest of the argument list as their own options (e.g. `facet artifacts:prune --hard`). They must be the **last** command in a chain — anything after them is an option, not a further command. The CLI stops dispatching after an option-taking command, and the chain validator hands it every following token without checking them. The `package:*` options (paths, `--into` renames, role selection, signature keys) are described in [`packages.md`](packages.md).
 
 Chainable commands take no positionals, but they can carry their own dash options inside a chain — `facet db_reset --yes seed:dev` passes `--yes` to `db_reset` and still runs `seed:dev` after it. An unknown or incomplete option is refused by the command's own parser through `Facet::CLI.parse_options` (`src/cli/parse.cr`): one `Error:` line plus the usage block, then exit 1 — never a Crystal backtrace — and before any database work runs.
 
@@ -137,6 +138,20 @@ Creates a normal (non-admin) `iam.Account` and prints a generated one-time passw
 The email is the only positional argument — the role rides `--role`. Extra positionals are refused with a usage error: the chain dispatcher hands the command every following token without checking, and a bare trailing role (`facet accounts:create aud@x.tld iam.Roles.viewer`) would otherwise be swallowed while the account lands with no roles — the first login then falls to `iam.Roles.anonymous`.
 
 The credential step reuses the temporary-password bootstrap (`Invite.generate_temporary_password`): a 16-character one-time password (4 dashed groups of 4 over the 30-symbol alphabet — the same generator the invite flow and `seed:admin` use) is stored as a bcrypt hash on the `password` slot, `must_change_pw` is set so the first login short-circuits into the password-change bootstrap, and a `temp_password_generated` login event lands in the audit trail. The plaintext password prints exactly once — it is never stored in plaintext and never logged. Exits non-zero when a live account with the email already exists or the role does not resolve. Bypasses RBAC (system-tier).
+
+### `keys:create`
+
+```
+facet keys:create <email> --role <role> [--name <name>] [--expires <ISO-8601 | Nd>] [--json]
+```
+
+Issues a **user-owned API key** for an existing account and prints the raw token — the CLI surface of the same service path `POST /Api/iam/keys` runs (`ApiKey.issue` in `src/iam/api_key.cr`), so the refusals carry the route's exact words: the account must be live and `active`, the role must be assigned to the account, the role document must exist, and the role's `connectivity` must carry the `api` channel. `--role` resolves by qualified id (`iam.Roles.admin`) or bare name (`admin`); it is required. `--name` defaults to `facet-cli`. `--expires` accepts an ISO-8601 datetime or a number of days (`Nd`, from now); both normalize to UTC, and the value must be in the future. Exits non-zero on every refusal.
+
+The email is the only positional argument — extra positionals are refused with a usage error, the same rule `accounts:create` applies.
+
+Output: the raw key on line 1, then the account email, the key id, the role, the display prefix, the expiry, and the once-only warning. `--json` prints one object `{id, key, display_prefix, role, expires_at}` on stdout and nothing else, so a script can parse the whole stream — this is what `facet-cli dev:install` and `facet-cli dev:key` consume. The audit trail records `api_key_created` with `Source=cli`, so the log tells a shell-minted key from an HTTP self-service one.
+
+Allowed in production on purpose: a person who can run commands in the backend container already controls the database. The guard is not access control — it is the same service checks the HTTP route applies, plus the audit event. Bypasses RBAC (system-tier).
 
 ### `roles:list`
 

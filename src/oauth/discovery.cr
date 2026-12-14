@@ -34,7 +34,17 @@ module Facet
         h["grant_types_supported"] = JSON::Any.new([
           JSON::Any.new("authorization_code"),
           JSON::Any.new("refresh_token"),
+          # RFC 8628 device authorization grant — serves facet-cli only
+          # (see `OAuth::Device.ALLOWED_SLUGS`). Kept as the literal so
+          # this file stays independent of the token module.
+          JSON::Any.new("urn:ietf:params:oauth:grant-type:device_code"),
         ] of JSON::Any)
+        # RFC 8628 — the device authorization endpoint. The CLI starts the
+        # flow here: it posts its client_id and receives the device_code +
+        # user_code pair. The user approves at the frontend route
+        # /OAuthDevice (not part of this metadata — the browser leg is
+        # same-origin UI, not an OAuth protocol endpoint).
+        h["device_authorization_endpoint"] = JSON::Any.new("#{base}/OAuth/device_authorization")
         h["code_challenge_methods_supported"] = JSON::Any.new([JSON::Any.new("S256")] of JSON::Any)
         h["token_endpoint_auth_methods_supported"] = JSON::Any.new([
           JSON::Any.new("none"), # public clients (PKCE) only

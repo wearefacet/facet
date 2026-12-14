@@ -97,6 +97,9 @@ module Facet
         command("accounts:create", "Create an account and print a one-time password (run standalone to pass email and options)", true) do |trailing|
           create_account(trailing)
         end,
+        command("keys:create", "Issue a user-owned API key for an account (run standalone to pass email and options)", true) do |trailing|
+          create_key(trailing)
+        end,
         command("roles:list", "List roles (id, name)", false) do |_trailing|
           list_roles
         end,
@@ -281,6 +284,14 @@ module Facet
     private def self.create_account(trailing : Array(String)) : Int32
       Facet::Database.init
       code = Facet::IAM::AccountCLI.create_account(trailing)
+      Facet::Database.close
+      code
+    end
+
+    # Issues an API key. Owns the database pool lifecycle.
+    private def self.create_key(trailing : Array(String)) : Int32
+      Facet::Database.init
+      code = Facet::IAM::KeysCLI.create_key(trailing)
       Facet::Database.close
       code
     end

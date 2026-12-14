@@ -19,7 +19,8 @@
 		ShieldQuestion,
 		ArrowLeft,
 		AppWindow,
-		MonitorSmartphone
+		MonitorSmartphone,
+		TriangleAlert
 	} from '@lucide/svelte';
 	import Button from '../../primitives/actions/Button.svelte';
 	import AuthShell from './AuthShell.svelte';
@@ -40,8 +41,18 @@
 		loading = false,
 		/** Pre-selects a role on first render (single-role apps auto-elect this). */
 		preselectedRoleId,
-		/** The redirect URI the route will use. Shown to the user for verification. */
+		/** The redirect URI the route will use. Shown to the user for verification.
+		 * An explicit `null` hides the redirect rows — the device approval flow has
+		 * no redirect target. `undefined` keeps the fallback to the registered URI. */
 		redirectUri,
+		/** Overrides the submit (approve) button label. Absent = the Authorize default. */
+		approveLabel,
+		/** Overrides the cancel button label on every branch (the device flow cancels
+		 * by denying). Absent = the Cancel / Back-to-sign-in defaults. */
+		denyLabel,
+		/** Bounded warning rendered above the role election (the device flow
+		 * discloses the requester here). Absent = no block. */
+		warning,
 		onconsent,
 		oncancel,
 		onretry
@@ -52,7 +63,10 @@
 		error?: ConsentError | null;
 		loading?: boolean;
 		preselectedRoleId?: string;
-		redirectUri?: string;
+		redirectUri?: string | null;
+		approveLabel?: string;
+		denyLabel?: string;
+		warning?: string;
 		onconsent?: (choice: { role_id: string }) => void;
 		oncancel?: () => void;
 		onretry?: () => void;
@@ -93,10 +107,13 @@
 	// authoritative one the route will use), then fall back to the first
 	// registered URI on the app card. On the MCP screen the backend sends the
 	// redirect *origin* (scheme+host+port) — exactly what the user approves.
+	// An explicit `null` prop suppresses the disclosure entirely (device flow).
 	const verifiedRedirect = $derived(
-		redirectUri ??
-			(consent?.app.redirect_uris.length ? consent.app.redirect_uris[0] : undefined) ??
-			mcp?.redirect_origin
+		redirectUri === null
+			? undefined
+			: (redirectUri ??
+					(consent?.app.redirect_uris.length ? consent.app.redirect_uris[0] : undefined) ??
+					mcp?.redirect_origin)
 	);
 
 	// Header identity. The app screen names the application. The MCP screen
@@ -251,13 +268,23 @@
 
 		{#if oncancel}
 			<div class="consent-actions">
-				<Button variant="secondary" size="lg" onclick={oncancel} iconLeft={BackIcon}
-					>{m.auth_back_signin()}</Button
+				<Button
+					variant="secondary"
+					size="lg"
+					onclick={oncancel}
+					iconLeft={denyLabel ? undefined : BackIcon}>{denyLabel ?? m.auth_back_signin()}</Button
 				>
 			</div>
 		{/if}
 	{:else if (consent || mcp) && roles.length > 0}
 		<!-- Consent form -->
+		{#if warning}
+			<div class="consent-warning" role="note">
+				<TriangleAlert size={14} aria-hidden="true" />
+				<span class="consent-warning-text">{warning}</span>
+			</div>
+		{/if}
+
 		{#if hasMultipleRoles}
 			<fieldset class="role-fieldset">
 				<legend class="role-legend">{m.apps_role_legend()}</legend>
@@ -359,13 +386,13 @@
 						size="lg"
 						onclick={oncancel}
 						disabled={loading}
-						iconLeft={BackIcon}
+						iconLeft={denyLabel ? undefined : BackIcon}
 					>
-						{m.common_cancel()}
+						{denyLabel ?? m.common_cancel()}
 					</Button>
 				{/if}
 				<Button type="submit" variant="primary" size="lg" disabled={!canSubmit} {loading}>
-					{m.apps_authorize()}
+					{approveLabel ?? m.apps_authorize()}
 				</Button>
 			</div>
 		</form>
@@ -385,8 +412,11 @@
 
 		<div class="consent-actions">
 			{#if oncancel}
-				<Button variant="secondary" size="lg" onclick={oncancel} iconLeft={BackIcon}
-					>{m.auth_back_signin()}</Button
+				<Button
+					variant="secondary"
+					size="lg"
+					onclick={oncancel}
+					iconLeft={denyLabel ? undefined : BackIcon}>{denyLabel ?? m.auth_back_signin()}</Button
 				>
 			{/if}
 			{#if onretry && (error.error === 'access_denied' || error.error === 'invalid_client')}
@@ -496,6 +526,31 @@
 	.meta-value-mono {
 		font-family: var(--font-mono);
 		font-size: 11.5px;
+	}
+
+	/* ── Warning panel (device requester disclosure) ─────────────────── */
+	.consent-warning {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+		padding: 10px 12px;
+		border-radius: var(--r);
+		background: var(--warn-weak);
+		border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+		font-size: 12px;
+		color: var(--text);
+		line-height: 1.5;
+	}
+
+	.consent-warning :global(svg) {
+		color: var(--warn);
+		flex-shrink: 0;
+		margin-top: 1px;
+	}
+
+	.consent-warning-text {
+		min-width: 0;
+		word-break: break-word;
 	}
 
 	/* ── Role selector ───────────────────────────────────────────────── */

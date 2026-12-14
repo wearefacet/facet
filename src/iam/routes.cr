@@ -632,14 +632,15 @@ module Facet
 
       # Validates the create-key payload. Writes the 422 error and returns
       # `nil` when validation fails. Returns the name, the role, and the
-      # normalized expiry.
+      # normalized expiry. The name and expiry rules live on
+      # `ApiKey.name_error` / `ApiKey.expiry_error` so the CLI surface
+      # (`keys:create`) refuses exactly the same values.
       private def self.validate_key_params(env, parsed : Hash(String, JSON::Any)) : NamedTuple(name: String, role: String, expires_at: String?)?
         name = require_field(env, parsed, "name") || return nil
         role = require_field(env, parsed, "role") || return nil
 
-        if name.empty? || name.size > Facet::IAM::ApiKey::NAME_MAX_LENGTH
-          Facet::HTTP::Helpers.error_response(env, 422,
-            "'name' must be between 1 and #{Facet::IAM::ApiKey::NAME_MAX_LENGTH} characters")
+        if message = Facet::IAM::ApiKey.name_error(name)
+          Facet::HTTP::Helpers.error_response(env, 422, message)
           return nil
         end
 
@@ -653,10 +654,8 @@ module Facet
               "'expires_at' is not a valid ISO-8601 datetime")
             return nil
           end
-          expires_time = Time.parse_iso8601(normalized)
-          if expires_time <= Time.utc
-            Facet::HTTP::Helpers.error_response(env, 422,
-              "'expires_at' must be in the future")
+          if message = Facet::IAM::ApiKey.expiry_error(normalized)
+            Facet::HTTP::Helpers.error_response(env, 422, message)
             return nil
           end
           expires_at = normalized
@@ -665,42 +664,14 @@ module Facet
         {name: name, role: role, expires_at: expires_at}
       end
 
-      # Creates the key in one database scope. Returns the created key, or
-      # the service error naming the real cause: a role reference that is not
-      # qualified, a role the account does not hold, a role that does not
-      # exist, or a role whose connectivity excludes the `api` channel.
+      # Creates the key through the shared service (`ApiKey.issue`), which
+      # returns the created key or the service error naming the real cause:
+      # a role reference that is not qualified, a role the account does not
+      # hold, a role that does not exist, or a role whose connectivity
+      # excludes the `api` channel.
       private def self.create_key_result(account_id : String, role : String, name : String, expires_at : String?) : Facet::IAM::ApiKey::Created | Facet::ServiceError
         Database.with_db do |db|
-          # Shape first: a bare name is a syntax problem, whatever the caller holds.
-          unless role.starts_with?("iam.Roles.")
-            next Facet::ServiceError.new(422,
-              "role must be a fully-qualified role reference (iam.Roles.{name})")
-          end
-
-          account = Facet::IAM::Helpers.find_account_by_id(db, account_id)
-          unless account && account[:roles].includes?(role)
-            next Facet::ServiceError.new(422,
-              "Role '#{role}' is not assigned to this account — assign it first, then create the key")
-          end
-
-          role_content = Facet::IAM::Helpers.find_role_content(db, role)
-          unless role_content
-            next Facet::ServiceError.new(422, "Role '#{role}' does not exist")
-          end
-
-          # The pinned role must open the `api` channel (connectivity).
-          # Fail closed: a role without the field carries no channels.
-          channels = role_content["connectivity"]?.try(&.as_a?)
-          api_ok = channels.try(&.any?(&.as_s?.try(&.==("api")))) == true
-          unless api_ok
-            next Facet::ServiceError.new(422,
-              "The role's connectivity excludes the 'api' channel — enable it on the role first")
-          end
-
-          created = Facet::IAM::ApiKey.generate(db, account_id, role, name, expires_at)
-          Facet::IAM::Helpers.write_login_event(db, account_id, "api_key_created",
-            "Name=#{name} Role=#{role} Prefix=#{created.display_prefix}")
-          created
+          Facet::IAM::ApiKey.issue(db, account_id, role, name, expires_at, source: "http")
         end
       end
 
