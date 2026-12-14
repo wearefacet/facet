@@ -153,12 +153,21 @@ module Facet
       # fallback, no domain/doctype splitting, no tolerance. A value without
       # the `iam.Roles.` prefix matches no projection — that is a caller
       # bug, and the guard refuses it.
+      #
+      # The refusal is environment-split. `dev` and `test` raise
+      # `ArgumentError` — a call-site bug fails loud. `production` logs one
+      # error line and returns nil (the behavior before the guard), so a
+      # stored value without the prefix degrades to nil, never a 500.
       def self.find_role_content(db : DB::Connection, qualified_id : String) : JSON::Any?
         unless qualified_id.starts_with?("iam.Roles.")
-          raise ArgumentError.new(
-            "find_role_content expects the qualified projection id 'iam.Roles.<name>', " \
-            "got '#{qualified_id}' — a bare role name never matches any projection"
-          )
+          detail = "find_role_content expects the qualified projection id " \
+                   "'iam.Roles.<name>', got '#{qualified_id}' — a bare role name " \
+                   "never matches any projection"
+          if Facet::Config.app_env == "production"
+            Log.error { "#{detail} — returning nil" }
+            return nil
+          end
+          raise ArgumentError.new(detail)
         end
         RoleStore.fetch(db, qualified_id)
       end

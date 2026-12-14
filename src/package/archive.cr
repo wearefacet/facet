@@ -43,7 +43,7 @@ module Facet
     # ```
     #
     # Reading is strict: unknown section layouts, unsafe zip entry names,
-    # duplicate entries, an unpacked size past the cap, and a failing
+    # duplicate entries, a total unpacked size past the cap, and a failing
     # `CHECKSUMS` verification all raise `Package::Error` with a message
     # that names the offending path. The
     # cross-reference checks between the manifest and the sections live
@@ -144,7 +144,7 @@ module Facet
       private def self.read_zip(path : String) : Envelope
         scratch = File.tempname("facet-package-extract")
         Dir.mkdir_p(scratch)
-        unpack_cap = Config.instance.packages.max_bytes * UNPACK_CAP_FACTOR
+        unpack_cap = UnpackCap.new(Config.instance.packages.max_bytes * UNPACK_CAP_FACTOR)
         begin
           seen = Set(String).new
           Compress::Zip::File.open(path) do |zip|
@@ -174,14 +174,31 @@ module Facet
         end
       end
 
-      # Counts the bytes written to the extraction target and refuses
-      # past `limit`, mid-stream. The count happens while the bytes are
-      # written — not from the zip's declared sizes — because a zip's
-      # central directory can understate the real uncompressed total.
-      private class UnpackWriter < IO
-        @written : Int64 = 0
+      # The unpack cap shared by every entry of one `read_zip`
+      # extraction. `total` accumulates the actual bytes written across
+      # the whole archive — not the sizes the zip's central directory
+      # declares, which can understate the real uncompressed total —
+      # and `record` refuses the archive once the sum passes `limit`.
+      private class UnpackCap
+        property total : Int64 = 0
 
-        def initialize(@io : IO, @limit : Int64)
+        def initialize(@limit : Int64)
+        end
+
+        def record(size : Int) : Nil
+          @total += size
+          if @total > @limit
+            # Qualified, as in `UnpackWriter`: inside an IO subclass a
+            # bare `Error` resolves to `IO::Error`, not `Package::Error`.
+            raise Package::Error.new("The archive's total unpacked size exceeds the cap of #{@limit} bytes — refusing the archive")
+          end
+        end
+      end
+
+      # Wraps one extraction target and charges every write to the
+      # shared `UnpackCap`, before the bytes land on disk.
+      private class UnpackWriter < IO
+        def initialize(@io : IO, @cap : UnpackCap)
         end
 
         def read(slice : Bytes) : Int32
@@ -189,12 +206,7 @@ module Facet
         end
 
         def write(slice : Bytes) : Nil
-          @written += slice.size
-          if @written > @limit
-            # Qualified: inside an IO subclass a bare `Error` would
-            # resolve to `IO::Error`, not `Package::Error`.
-            raise Package::Error.new("The archive's unpacked size exceeds the cap of #{@limit} bytes — refusing the archive")
-          end
+          @cap.record(slice.size)
           @io.write(slice)
         end
       end

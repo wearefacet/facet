@@ -220,4 +220,28 @@ describe "Facet::IAM::Helpers.find_role_content" do
       (ex.message || "").should contain("admin")
     end
   end
+
+  it "degrades to nil under APP_ENV=production — the error log replaces the raise" do
+    with_db do |db|
+      previous = ENV["APP_ENV"]?
+      ENV["APP_ENV"] = "production"
+      begin
+        mark = SpecLogCapture.mark
+        result = Facet::IAM::Helpers.find_role_content(db, "admin")
+      ensure
+        if previous
+          ENV["APP_ENV"] = previous
+        else
+          ENV.delete("APP_ENV")
+        end
+      end
+      result.should be_nil
+      # The production path owes one error line: the method, the offending
+      # value, and the expected shape.
+      logged = SpecLogCapture.since(mark).join("\n")
+      logged.should contain("find_role_content")
+      logged.should contain("iam.Roles.")
+      logged.should contain("admin")
+    end
+  end
 end

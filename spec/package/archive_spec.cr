@@ -269,6 +269,45 @@ module Facet
           end
         end
 
+        it "refuses a zip whose files each fit the cap but whose total passes it" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1024) do
+              pkg = File.join(root, "sliced.facet-pkg")
+              Compress::Zip::Writer.open(pkg) do |zip|
+                # Three files of 4 KiB: each one stays well under the
+                # cap (10 × 1024), only their sum passes it.
+                3.times do |i|
+                  zip.add("part-#{i}.yml", IO::Memory.new("a" * 4096))
+                end
+              end
+
+              expect_raises(Package::Error, /total unpacked size exceeds the cap/) do
+                Archive.read(pkg)
+              end
+            end
+          end
+        end
+
+        it "extracts a zip whose total unpacked size sits just under the cap" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            pkg = Package.build_package(root)
+
+            # The package zip we built tells the truth about its sizes:
+            # the sum is the exact total read_zip will write.
+            total = Compress::Zip::File.open(pkg) do |zip|
+              zip.entries.sum(&.uncompressed_size.to_i64)
+            end
+            # The cap is max_bytes × 10; this factor leaves the total
+            # under the cap by less than ten bytes — the pass side of
+            # the boundary.
+            Package.with_package_cap(total // 10 + 1) do
+              envelope = Archive.read(pkg)
+              envelope.manifest.name.should eq("crm-b2b")
+            end
+          end
+        end
+
         it "refuses a zip with a path-traversal entry name" do
           Package.with_pkg_tempdir do |root|
             pkg = File.join(root, "evil.facet-pkg")

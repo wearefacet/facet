@@ -566,6 +566,44 @@ module Facet
           end
         end
 
+        it "reinstalls with the out-of-package template refs the role keeps" do
+          with_db do |db|
+            pkg_reseed(db)
+            envelope = pkg_envelope_full
+            Install.call(db, envelope, roles: ["sales"]).should be_a(Install::Result)
+
+            # An admin composes the suggested role with a template the
+            # package does not own.
+            Facet::Document::Create.call(db, "iam", "RoleTemplate", %({
+              "name": "outside",
+              "label": "Outside",
+              "description": "template outside the package",
+              "permissions": [{"action": "read", "on": "iam.Roles"}],
+              "visible_tags": {"*.*": ["default"]}
+            }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+            Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.sales",
+              %({"template_refs": ["sales", "outside"]}), Facet::RBAC::AuthContext.system)
+              .should be_a(Facet::Document::Update::Result)
+
+            # The uninstall keeps the out-of-package ref; the reinstall
+            # must not overwrite it with the descriptor's refs alone.
+            Facet::Package::Uninstall.call(db, "pkgone").should be_a(Facet::Package::Uninstall::Result)
+            detached = pkg_row(db, "iam", "Roles", "iam.Roles.sales").not_nil!
+            detached["template_refs"].as_a.map(&.as_s).should eq(["outside"])
+
+            Install.call(db, envelope, roles: ["sales"]).should be_a(Install::Result)
+
+            # The role carries both: the package ref first (package
+            # order), then the admin's ref — and the composed content
+            # reflects both templates.
+            role = pkg_row(db, "iam", "Roles", "iam.Roles.sales").not_nil!
+            role["template_refs"].as_a.map(&.as_s).should eq(["sales", "outside"])
+            ons = role["permissions"].as_a.map(&.["on"].as_s)
+            ons.should contain("pkgsrc.Widget")
+            ons.should contain("iam.Roles")
+          end
+        end
+
         it "grants the installing caller editorship on the package domains (F12-N8)" do
           with_db do |db|
             pkg_reseed(db)

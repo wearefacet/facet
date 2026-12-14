@@ -484,7 +484,9 @@ module Facet
       # ceiling applies at the verify phase (`verify_role_levels`), not
       # here. On a reinstall the roles a prior uninstall detached are
       # re-attached through an update: the composition re-merges the
-      # rights from the freshly landed templates.
+      # rights from the freshly landed templates, and the role's
+      # out-of-package refs (the ones the uninstall preserved, or refs
+      # an admin added) union with the descriptor's — see `role_patch`.
       private def self.install_roles(
         txn : DB::Connection,
         envelope : Archive::Envelope,
@@ -498,9 +500,11 @@ module Facet
           # The role document id is the qualified form the seeds use
           # (`iam.Roles.<name>`); account documents reference that id.
           id = "iam.Roles.#{role.name}"
-          result = if reinstall && Util::Projections.exists?(txn, "iam", "Roles", id)
-                     Document::Update.call(txn, "iam", "Roles", id, role_patch(role).to_json,
-                       actor, skip_authorization: true)
+          # The live row read doubles as the existence check and carries
+          # the role's current `template_refs` into the patch.
+          result = if reinstall && (current = role_content(txn, id))
+                     Document::Update.call(txn, "iam", "Roles", id,
+                       role_patch(role, current).to_json, actor, skip_authorization: true)
                    else
                      Document::Create.call(txn, "iam", "Roles", role_body(role).to_json,
                        actor, doc_id: id)
@@ -679,11 +683,25 @@ module Facet
         JSON::Any.new(body)
       end
 
+      # The live content of one `iam.Roles` projection row, or nil when
+      # the role does not exist (or is tombstoned).
+      private def self.role_content(txn : DB::Connection, id : String) : JSON::Any?
+        txn.query_one?("SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'Roles' " \
+                       "AND id = $1 AND deleted_at IS NULL", id, as: JSON::Any)
+      end
+
       # The `iam.Roles` update body a reinstall's re-attach carries — the
       # descriptor's power fields without `name` (the identity is fixed;
       # the doc id already pins it). The composition re-merges the
-      # rights from `template_refs` on the write.
-      private def self.role_patch(role : Archive::Role) : JSON::Any
+      # rights from `template_refs` on the write. `current_content` is
+      # the live role's projection when one exists: its `template_refs`
+      # union with the descriptor's — package refs first (package
+      # order), then the role's remaining refs (stored order),
+      # deduplicated — so a reinstall never drops a ref the package
+      # does not own: the ones a prior uninstall preserved, or refs an
+      # admin added by hand. Without it (the create body) the
+      # descriptor's refs pass through verbatim.
+      private def self.role_patch(role : Archive::Role, current_content : JSON::Any? = nil) : JSON::Any
         content = role.content.as_h? || {} of String => JSON::Any
         body = {} of String => JSON::Any
         if level = content["level"]?
@@ -693,9 +711,33 @@ module Facet
           body["description"] = label
         end
         if refs = content["template_refs"]?
-          body["template_refs"] = refs
+          body["template_refs"] = if current_content
+                                    union_refs(refs, current_content["template_refs"]? || JSON.parse("[]"))
+                                  else
+                                    refs
+                                  end
         end
         JSON::Any.new(body)
+      end
+
+      # The union of two `template_refs` lists: the first list's names
+      # in order, then the second list's additions in stored order —
+      # deduplicated. A non-string entry is skipped (template names are
+      # strings; nothing else resolves).
+      private def self.union_refs(package_refs : JSON::Any, current_refs : JSON::Any) : JSON::Any
+        merged = [] of String
+        seen = Set(String).new
+        [package_refs, current_refs].each do |list|
+          next unless entries = list.as_a?
+          entries.each do |entry|
+            name = entry.as_s?
+            next unless name
+            next if seen.includes?(name)
+            seen << name
+            merged << name
+          end
+        end
+        JSON.parse(merged.to_json)
       end
 
       # One surfaces entry per installed surface, fingerprinted from the
