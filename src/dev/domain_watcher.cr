@@ -416,6 +416,7 @@ module Facet
               discard_pending_events
             in Domain::Portable::Import::Result
               discard_removed_doctype_data(db, domain, pre, bundle)
+              accept_dev_grant_tickets(db, domain)
               changed = warn_structure_changes(db, pre) if config.documents.preserve?
               Event::Publisher.flush
               log_check_summary(db, domain)
@@ -424,6 +425,25 @@ module Facet
             end
           end
         end
+      end
+
+      # Dev self-acceptance of the grant tickets the synced domain's edges
+      # declare. The import filed every ticket inactive (a system actor),
+      # and an inactive ticket is fail-closed everywhere — the replication
+      # binding drops and the replicas stay null — so the cycle activates
+      # the tickets the folder's own edges name. In the dev loop the folder
+      # is the authority and the same developer authors both sides; the
+      # production import keeps filing inactive. Fault-isolated like the
+      # other post-sync steps: a failure logs and never fails the cycle.
+      private def accept_dev_grant_tickets(db, domain : String) : Nil
+        tickets = Database.with_transaction(db) do |txn|
+          Grants::PublishTickets.activate_dev_tickets(txn, domain, Domain::Portable::Import::ACTIONER_ID)
+        end
+        tickets.each do |ticket|
+          Log.info { "[dev-sync] activated grant ticket for consumer '#{domain}' under producer '#{ticket.producer}' (#{ticket.edges.size} edge(s))" }
+        end
+      rescue ex
+        Log.warn { "[dev-sync] grant activation for '#{domain}' failed (cycle continues): #{ex.message}" }
       end
 
       # Derives the failing bundle doctype(s) for the import-failure marker

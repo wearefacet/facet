@@ -84,13 +84,26 @@ private def spec_fetch_grant(db : DB::Connection, producer : String) : JSON::Any
 end
 
 # Reads one grant under the producer admitting the given consumer, or nil.
-private def spec_fetch_grant_for(db : DB::Connection, producer : String, consumer : String) : JSON::Any?
+def spec_fetch_grant_for(db : DB::Connection, producer : String, consumer : String) : JSON::Any?
   db.query_one?(
     "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
     "AND deleted_at IS NULL AND meta->>'parent_id' = $1 AND content->>'consumer_domain' = $2",
     producer, "core.Domain.#{consumer}",
     as: JSON::Any,
   )
+end
+
+# Seeds the consumer side of an activation fixture: a live domain whose
+# doctype carries one replicate edge pulling `name` from
+# producer.producer_doctype. Written straight to core.DocType — the
+# activation scan reads the landed definitions, so no publish round-trip
+# is needed.
+def spec_seed_edge_consumer(db : DB::Connection, consumer : String, producer : String, producer_doctype : String) : Nil
+  spec_create_direct_domain(db, consumer)
+  spec_create_doctype(db, consumer, "Haul", %({
+    "ref": {"type": "reference", "doctype": "#{producer}.#{producer_doctype}"},
+    "ref_name": {"type": "string", "replicate": {"via": "ref", "field": "name"}}
+  }))
 end
 
 # Writes one grant document straight into the producer's subtree (no
@@ -239,6 +252,130 @@ module Facet
 
           result.grant_tickets.size.should eq(0)
           spec_fetch_grant(db, producer).should be_nil
+        end
+      end
+
+      describe ".activate_dev_tickets" do
+        # The activation write goes through `Document::Update.call`, which
+        # needs the seeded `core.DomainGrant` doctype — bring the corpus
+        # back after the per-example truncate.
+        before_each do
+          Facet::Database.with_db { |db| restore_seeded_baseline(db) }
+        end
+
+        it "activates the inactive ticket the consumer's edge names and queues the backfill" do
+          with_db do |db|
+            producer = "devprod-#{unique_suffix}"
+            consumer = "devuse-#{unique_suffix}"
+            Facet::Database.with_transaction do |txn|
+              spec_create_direct_domain(txn, producer)
+              spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
+              spec_seed_edge_consumer(txn, consumer, producer, "Thing")
+              spec_seed_grant(txn, producer, consumer)
+
+              tickets = Facet::Grants::PublishTickets.activate_dev_tickets(txn, consumer, "system:test")
+              tickets.size.should eq(1)
+              ticket = tickets.first
+              ticket.producer.should eq(producer)
+              ticket.filed.should be_false
+              ticket.active.should be_true
+              ticket.dropped.should be_false
+              ticket.edges.size.should eq(1)
+              ticket.edges.first.doctype.should eq("Thing")
+            end
+
+            grant = spec_fetch_grant_for(db, producer, consumer)
+            grant.not_nil!.as_h["active"].as_bool.should be_true
+
+            # The activation queued the mirror-row backfill (QB-07), the
+            # same call the manual activate route runs.
+            rows = db.query_all(
+              "SELECT status FROM background_jobs WHERE kind = 'replication_backfill' " \
+              "AND payload->>'domain' = $1 AND payload->>'doc_type' = 'Haul'",
+              consumer, as: String)
+            rows.should eq(["pending"])
+          end
+        end
+
+        it "is idempotent — an already active ticket writes nothing" do
+          with_db do |db|
+            producer = "idemprod-#{unique_suffix}"
+            consumer = "idemuse-#{unique_suffix}"
+            Facet::Database.with_transaction do |txn|
+              spec_create_direct_domain(txn, producer)
+              spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
+              spec_seed_edge_consumer(txn, consumer, producer, "Thing")
+              spec_seed_grant(txn, producer, consumer)
+
+              Facet::Grants::PublishTickets.activate_dev_tickets(txn, consumer, "system:test")
+              second = Facet::Grants::PublishTickets.activate_dev_tickets(txn, consumer, "system:test")
+              second.should eq([] of Facet::Grants::PublishTickets::Ticket)
+            end
+
+            grant_id = db.query_one(
+              "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
+              "AND deleted_at IS NULL AND meta->>'parent_id' = $1 " \
+              "AND content->>'consumer_domain' IN ($2, 'core.Domain.' || $2)",
+              producer, consumer, as: String)
+            updates = db.query_one(
+              "SELECT count(*) FROM mutations WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
+              "AND doc_id = $1 AND action = 'update'",
+              grant_id, as: Int64)
+            updates.should eq(1)
+          end
+        end
+
+        it "leaves another consumer's inactive grant alone" do
+          with_db do |db|
+            producer = "isoprod-#{unique_suffix}"
+            consumer = "isouse-#{unique_suffix}"
+            other = "isoother-#{unique_suffix}"
+            Facet::Database.with_transaction do |txn|
+              spec_create_direct_domain(txn, producer)
+              spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
+              spec_seed_edge_consumer(txn, consumer, producer, "Thing")
+              spec_seed_grant(txn, producer, consumer)
+              spec_seed_grant(txn, producer, other)
+
+              Facet::Grants::PublishTickets.activate_dev_tickets(txn, consumer, "system:test")
+            end
+
+            spec_fetch_grant_for(db, producer, consumer).not_nil!.as_h["active"].as_bool.should be_true
+            spec_fetch_grant_for(db, producer, other).not_nil!.as_h["active"].as_bool.should be_false
+          end
+        end
+
+        it "skips an edge whose producer is still a draft" do
+          with_db do |db|
+            producer_draft = spec_create_draft(db)
+            spec_create_doctype(db, producer_draft, "Thing", %({"name": {"type": "string"}}))
+            consumer = "draftuse-#{unique_suffix}"
+            spec_seed_edge_consumer(db, consumer, producer_draft, "Thing")
+            spec_seed_grant(db, producer_draft, consumer)
+
+            tickets = Facet::Grants::PublishTickets.activate_dev_tickets(db, consumer, "system:test")
+            tickets.size.should eq(0)
+            spec_fetch_grant_for(db, producer_draft, consumer).not_nil!.as_h["active"].as_bool.should be_false
+          end
+        end
+
+        it "activates nothing when the consumer declares no cross-domain edge" do
+          with_db do |db|
+            producer = "noedgeprod-#{unique_suffix}"
+            consumer = "noedgeuse-#{unique_suffix}"
+            Facet::Database.with_transaction do |txn|
+              spec_create_direct_domain(txn, producer)
+              spec_create_doctype(txn, producer, "Thing", %({"name": {"type": "string", "required": true}}))
+              spec_create_direct_domain(txn, consumer)
+              spec_create_doctype(txn, consumer, "Plain", %({"title": {"type": "string"}}))
+              spec_seed_grant(txn, producer, consumer)
+
+              tickets = Facet::Grants::PublishTickets.activate_dev_tickets(txn, consumer, "system:test")
+              tickets.size.should eq(0)
+            end
+
+            spec_fetch_grant_for(db, producer, consumer).not_nil!.as_h["active"].as_bool.should be_false
+          end
         end
       end
     end

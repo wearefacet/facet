@@ -78,6 +78,36 @@ def watcher_seed_domain(db, domain, doctypes = ["Widget"])
   end
 end
 
+# Seeds a live domain whose doctype carries the given fields JSON — the
+# same raw-mutation shape `watcher_seed_domain` uses, with a caller-chosen
+# field set so a bundle can carry a replicate edge.
+def watcher_seed_edge_domain(db, domain : String, doctype : String, fields : String, search_field : String = "name") : Nil
+  Facet::Mutation::Client.create(
+    db, "core", "Domain",
+    doc_id: domain,
+    content: %({"description": "watch #{domain}", "color": "#123456"}),
+    actioner_id: "system:test",
+  )
+  Facet::Mutation::Client.create(
+    db, "core", "DocType",
+    doc_id: "#{domain}.#{doctype}",
+    content: %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "aggregate_root": true, "search": "{{ #{search_field} }}", "fields": #{fields}}),
+    meta: %({"parent_id": "#{domain}"}),
+    actioner_id: "system:test",
+  )
+end
+
+# The grant under `producer` admitting `consumer`, or `nil`. Matches both
+# consumer_domain shapes the filing writes (qualified) and a hand-authored
+# grant (bare).
+def watcher_grant_for(db, producer : String, consumer : String) : JSON::Any?
+  db.query_one?(
+    "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
+    "AND deleted_at IS NULL AND meta->>'parent_id' = $1 " \
+    "AND content->>'consumer_domain' IN ($2, 'core.Domain.' || $2)",
+    producer, consumer, as: JSON::Any)
+end
+
 # Creates a document through the app path (direct mutation write) with a
 # caller-chosen id, so examples can assert on it precisely.
 def watcher_create_doc(db, domain, doctype, doc_id, content)
@@ -657,6 +687,68 @@ module Facet
             # (the cycle) must have flushed them.
             watcher.sync_now
             Facet::Event::Publisher.pending_count.should eq(0)
+          end
+        end
+      end
+    end
+
+    describe "grant self-acceptance" do
+      it "activates the ticket the synced domain's replicate edge files" do
+        with_watch_root do |root|
+          Facet::Database.with_db do |db|
+            watcher_reseed_core(db)
+            producer = "gprod-#{unique_suffix}"
+            consumer = "guse-#{unique_suffix}"
+
+            # Producer: a plain doctype with a `name` field (the source).
+            watcher_seed_edge_domain(db, producer, "Thing", %({"name": {"type": "string"}}))
+            # Consumer: a doctype whose replica pulls Thing.name — the
+            # cross-domain edge the import files a ticket for.
+            watcher_seed_edge_domain(db, consumer, "Haul", %({
+              "ref": {"type": "reference", "doctype": "#{producer}.Thing"},
+              "ref_name": {"type": "string", "replicate": {"via": "ref", "field": "name"}}
+            }), search_field: "ref_name")
+            watcher_write_bundle(db, producer, root)
+            watcher_write_bundle(db, consumer, root)
+            Facet::Domain::Scratch.dispose!(db, producer)
+            Facet::Domain::Scratch.dispose!(db, consumer)
+
+            watcher = watcher_build(root)
+            watcher.sync_now
+            watcher.sync_now
+
+            # The import filed the ticket inactive (system actor) and the
+            # same cycle's self-acceptance pass activated it — the dev loop
+            # never stalls on a manual activation.
+            grant = watcher_grant_for(db, producer, consumer)
+            grant.should_not be_nil
+            grant.not_nil!.as_h["active"].as_bool.should be_true
+
+            # The activation queued the mirror-row backfill (QB-07).
+            rows = db.query_all(
+              "SELECT status FROM background_jobs WHERE kind = 'replication_backfill' " \
+              "AND payload->>'domain' = $1 AND payload->>'doc_type' = 'Haul'",
+              consumer, as: String)
+            rows.should eq(["pending"])
+
+            # Idempotent: a re-sync of the same bundle touches nothing —
+            # the grant keeps one create (filing) and one update
+            # (activation) in the mutation log.
+            grant_id = db.query_one(
+              "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
+              "AND deleted_at IS NULL AND meta->>'parent_id' = $1 " \
+              "AND content->>'consumer_domain' IN ($2, 'core.Domain.' || $2)",
+              producer, consumer, as: String)
+            watcher_touch_file(File.join(root, consumer, "bundle.yml"), File.read(File.join(root, consumer, "bundle.yml")) + "\n")
+            watcher.sync_now
+            watcher.sync_now
+
+            watcher_grant_for(db, producer, consumer).not_nil!.as_h["active"].as_bool.should be_true
+            updates = db.query_one(
+              "SELECT count(*) FROM mutations WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
+              "AND doc_id = $1 AND action = 'update'",
+              grant_id, as: Int64)
+            updates.should eq(1)
           end
         end
       end

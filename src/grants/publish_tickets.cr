@@ -9,6 +9,7 @@ require "../doctype/doctype_definition"
 require "../doctype/definition_store"
 require "../mutation/client"
 require "../mutation/json_diff"
+require "../document/update"
 require "../util/script_helpers"
 require "../event/publisher"
 require "../hooks/definition"
@@ -124,7 +125,105 @@ module Facet
         tickets
       end
 
+      # Dev-watcher acceptance: activates the inactive tickets the synced
+      # domain's own edges name. In the dev loop the folder is the authority
+      # and the same developer authors both sides of every edge, so the
+      # watcher self-serves the producer's acceptance after its import lands
+      # instead of stalling the loop on a manual activation — an inactive
+      # ticket drops the replication binding and leaves every replica null
+      # (fail-closed). Production doors are untouched: the CLI/HTTP import
+      # and the publish keep filing — and leaving — tickets inactive.
+      #
+      # Reads the consumer's landed definitions and hooks from the database
+      # (the post-commit truth, not the bundle), re-runs the same edge scan
+      # `file` runs, and flips every matching inactive ticket under the
+      # producer through the same write the activate route performs. Each
+      # activation queues the mirror-row backfill (QB-07) in the same
+      # transaction, exactly like the manual route. A ticket that is absent
+      # or already active touches nothing, so the pass is idempotent across
+      # sync cycles. An edge whose producer holds no ticket is skipped — the
+      # import files tickets for every live producer this cycle, and a draft
+      # or vanished producer has nothing to activate.
+      #
+      # Runs inside the caller's transaction. Returns one `Ticket` per
+      # activated grant, for the caller's log line.
+      def self.activate_dev_tickets(
+        db : DB::Connection,
+        consumer : String,
+        actioner_id : String,
+      ) : Array(Ticket)
+        definitions = fetch_domain_definitions(db, consumer)
+        hooks = fetch_domain_hooks(db, consumer)
+        activated = [] of Ticket
+
+        group_edges(db, consumer, definitions, hooks).each do |producer, per_doctype|
+          next unless live_domain?(db, producer)
+
+          row = fetch_grant_row(db, producer, consumer)
+          next if row.nil? || row.active
+
+          next unless activate_grant(db, row.id, actioner_id)
+
+          enqueue_activation_backfill(db, producer, consumer, actioner_id)
+          activated << Ticket.new(
+            producer: producer, filed: false, active: true, dropped: false,
+            edges: per_doctype.map { |doctype, tags| Filing.new(doctype: doctype, tags: tags.to_a) },
+          )
+        end
+
+        activated
+      end
+
       # ── Private ─────────────────────────────────────────────────────
+
+      # The landed definitions of one domain, read post-commit through the
+      # uncached store — a definition another fiber wrote moments ago is
+      # visible. A corrupt row is skipped (returns `nil`), the same leniency
+      # the registry build applies.
+      private def self.fetch_domain_definitions(db : DB::Connection, domain : String) : Array(Doctype::DoctypeDefinition)
+        ids = db.query_all(
+          "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+          "AND deleted_at IS NULL AND content->>'domain' = $1",
+          domain, as: String)
+        ids.compact_map { |id| Doctype::DefinitionStore.fetch_uncached(db, id) }
+      end
+
+      # The domain document's `hooks` array — the second edge source. Same
+      # parse and malformed-hook leniency the import's ticket scan applies.
+      private def self.fetch_domain_hooks(db : DB::Connection, domain : String) : Array(Hooks::Definition::Hook)
+        content = db.query_one?(
+          "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'Domain' " \
+          "AND id = $1 AND deleted_at IS NULL",
+          domain,
+        ) { |rs| rs.read(JSON::Any) }
+        return [] of Hooks::Definition::Hook if content.nil?
+
+        hooks, errors = Hooks::Definition.parse(content)
+        errors.each { |e| Log.warn { "Dev acceptance scan skips malformed hook: #{e.message}" } }
+        hooks
+      end
+
+      # The flag flip — the same write the activate route performs: the
+      # reentrant form allows the write to the read_only field and marks the
+      # event reentrant (platform bookkeeping, never a hook or replication
+      # trigger). A failed write (a malformed stored ticket) logs and skips
+      # the producer instead of failing the whole pass.
+      private def self.activate_grant(db : DB::Connection, grant_id : String, actioner_id : String) : Bool
+        result = Document::Update.call(
+          db, "core", "DomainGrant", grant_id, %({"active": true}),
+          RBAC::AuthContext.system,
+          reentrant: true,
+          actioner_id: actioner_id,
+          skip_authorization: true,
+        )
+        case result
+        in Document::Update::Result
+          true
+        in Facet::ServiceError
+          Log.warn { "Dev acceptance could not activate grant '#{grant_id}': #{result.status} #{result.message}" }
+          false
+        end
+      end
 
       # Scans the published definitions and hooks for outbound cross-domain
       # edges and groups the referenced source fields' tags per (producer,
