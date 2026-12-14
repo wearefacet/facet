@@ -47,6 +47,7 @@ Every other command takes only its dash options, and the chain continues after t
 | `seed:core` | Seed core doctypes and the currency registry (idempotent, non-destructive) | — |
 | `seed:dev` | Seed the dev admin (admin@example.tld / admin, refused when APP_ENV=production) | — |
 | `server` | Start the HTTP server (default; long-running, must be last in a chain) | — |
+| `version` | Print the Facet version | — |
 
 ## Related
 

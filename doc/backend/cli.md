@@ -13,6 +13,7 @@ An inline dotenv loader (no dependency) loads `KEY=VALUE` pairs from `.env`, the
 | Command | Behaviour |
 |---|---|
 | `server` (default) | Registers routes from `Facet::HTTP::Server.routes` and starts Kemal |
+| `version` | Prints the project version embedded at compile time from `shard.yml` (the `FACET_VERSION` constant, declared in `src/domain/portable/export.cr`) |
 | `migrate` | Runs pending database migrations via `Facet::Migrate.run` |
 | `migrate:down` | Reverts applied migrations through their `-- DOWN` sections via `Facet::Migrate::DownCLI` — no target = the latest applied migration; a target (filename or `NNNN` prefix) = everything newer, target stays applied |
 | `db_reset` | Drops, recreates, and re-migrates the database via `Facet::Migrate.db_reset` — prints the plan and asks for confirmation; `--yes` (or `-y`) skips the prompt (see below) |
@@ -34,7 +35,7 @@ An inline dotenv loader (no dependency) loads `KEY=VALUE` pairs from `.env`, the
 | `doctype:migrate-retry` | Clears `meta.migration_error` and re-runs the lazy migration for every marked document of a doctype via `Facet::Doctype::MigrationRetryCLI` |
 | `cron:list` | Lists the boot cron tasks (id, config key, schedule, next run) via `Facet::Cron::ListCLI` — reads config only, no database; an unparseable expression marks its row and exits 1 (see [`cron.md`](cron.md)) |
 
-Usage: `facet [server|migrate|migrate:down|db_reset|seed:core|index:retry|artifacts:prune|artifacts:reconcile|artifacts:revoke|accounts:list|accounts:create|roles:list|roles:add|auth:mode|seed:dev|seed:admin|domain:export|domain:import|doctype:reproject|doctype:migrate-retry|cron:list]`
+Usage: `facet [server|version|migrate|migrate:down|db_reset|seed:core|index:retry|artifacts:prune|artifacts:reconcile|artifacts:revoke|accounts:list|accounts:create|roles:list|roles:add|auth:mode|seed:dev|seed:admin|domain:export|domain:import|doctype:reproject|doctype:migrate-retry|cron:list]`
 
 Multiple commands may be chained and executed in order, e.g. `facet db_reset --yes seed:dev`. The chain is validated before the first command runs: a bare token after a chainable command must be a known command — an unknown one prints `Unknown command: …` and exits non-zero before anything executes, so a typo after a destructive command can never run that command first. A dash token after a command belongs to that command as its option; it never dispatches as a further command. Fixture bundles are imported separately via `scripts/import-fixtures` (which runs `domain:import`) — see [`doc/shared/fixtures.md`](../shared/fixtures.md).
 

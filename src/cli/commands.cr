@@ -38,6 +38,12 @@ module Facet
           run_server
           0
         end,
+        # FACET_VERSION is embedded at compile time from `shard.yml` —
+        # the constant is declared in `src/domain/portable/export.cr`.
+        command("version", "Print the Facet version", false) do |_trailing|
+          puts FACET_VERSION
+          0
+        end,
         command("migrate", "Run database migrations", false) do |_trailing|
           Facet::Database.init
           Facet::Migrate.run

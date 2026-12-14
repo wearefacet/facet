@@ -47,6 +47,7 @@ Chaque autre commande ne prend que ses options préfixées d’un tiret, et la c
 | `seed:core` | Seed core doctypes and the currency registry (idempotent, non-destructive) | — |
 | `seed:dev` | Seed the dev admin (admin@example.tld / admin, refused when APP_ENV=production) | — |
 | `server` | Start the HTTP server (default; long-running, must be last in a chain) | — |
+| `version` | Print the Facet version | — |
 
 ## Voir aussi
 
