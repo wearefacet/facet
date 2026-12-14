@@ -285,6 +285,9 @@
 								{#if field?.type === 'data'}
 									<span class="cve-col-note">{m.grid_fx_read_only()}</span>
 								{/if}
+								{#if field?.replicate}
+									<span class="cve-col-note">{m.grid_replicated_read_only()}</span>
+								{/if}
 								{#if !field}
 									<span class="cve-col-note cve-col-note-warn">
 										{m.list_editor_grid_unknown_field()}

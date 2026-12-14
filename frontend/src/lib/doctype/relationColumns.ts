@@ -160,10 +160,11 @@ export function tableNeedsHydration(
  * boolean `FieldDef` when the column is marked `editable`, its key is a
  * single segment (the leaf lives on the row document itself), and the field
  * on the relation doctype is a plain boolean — not `read_only` /
- * `write_only`. Returns `null` otherwise: dotted keys resolve their leaf on
- * a referenced document (a mutation target the toggle does not write), and
- * non-boolean fields have no toggle. Callers layer the remaining gates on
- * top — the viewer's `update` permission and the read-only-surface rule.
+ * `write_only`, not replicated. Returns `null` otherwise: dotted keys
+ * resolve their leaf on a referenced document (a mutation target the toggle
+ * does not write), and non-boolean fields have no toggle. Callers layer the
+ * remaining gates on top — the viewer's `update` permission and the
+ * read-only-surface rule.
  */
 export function toggleTarget(
 	col: RelationTableColumn,
@@ -172,7 +173,7 @@ export function toggleTarget(
 	if (col.editable !== true || !relationDef) return null;
 	if (parseColumnKey(col.key).length !== 1) return null;
 	const fd = fieldDefFor(relationDef, col.key);
-	if (!fd || fd.type !== 'boolean' || fd.read_only || fd.write_only) return null;
+	if (!fd || fd.type !== 'boolean' || fd.read_only || fd.write_only || fd.replicate) return null;
 	return fd;
 }
 

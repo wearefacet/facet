@@ -188,7 +188,8 @@ describe('kanban/lanes — pure lane logic', () => {
 			{ key: 'completed', type: 'boolean' },
 			{ key: 'weight', type: 'data', compute: 'w' },
 			{ key: 'locked', type: 'enum', read_only: true },
-			{ key: 'masked', type: 'enum', write_only: true }
+			{ key: 'masked', type: 'enum', write_only: true },
+			{ key: 'mirrored', type: 'enum', replicate: { via: 'source', field: 'state' } }
 		];
 
 		it('resolves a single-eq lane to its field and value', () => {
@@ -231,6 +232,11 @@ describe('kanban/lanes — pure lane logic', () => {
 
 		it('rejects a write_only field', () => {
 			expect(laneWriteTarget(lane('Masked', { masked__eq: 'x' }), fields)).toBe(null);
+		});
+
+		it('rejects a replicated field', () => {
+			// The replication system owns the value — a move's PATCH answers 422.
+			expect(laneWriteTarget(lane('Mirrored', { mirrored__eq: 'x' }), fields)).toBe(null);
 		});
 
 		it('rejects a computed (data) field', () => {

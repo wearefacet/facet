@@ -168,14 +168,16 @@ describe('collectionView/config — editor config helpers', () => {
 
 		it('marks plain boolean columns editable, but not read_only/write_only ones', () => {
 			const fields = [
-				field('name', 'string'),
 				field('active', 'boolean'),
+				field('mirrored', 'boolean', { replicate: { via: 'source', field: 'flag' } }),
 				field('locked', 'boolean', { read_only: true }),
 				field('masked', 'boolean', { write_only: true })
 			];
 			expect(defaultColumns(fields)).toEqual([
-				{ key: 'name', label: 'name' },
 				{ key: 'active', label: 'active', editable: true },
+				// A replicated boolean never seeds the inline-edit flag — the
+				// server owns the value, a toggle write would answer 422.
+				{ key: 'mirrored', label: 'mirrored' },
 				{ key: 'locked', label: 'locked' },
 				{ key: 'masked', label: 'masked' }
 			]);
@@ -434,6 +436,10 @@ describe('collectionView/config — editor config helpers', () => {
 			field('text_only', 'enum', { operators: ['match', 'starts_with'] }),
 			field('locked', 'enum', { read_only: true, operators: ['eq'] }),
 			field('masked', 'enum', { write_only: true, operators: ['eq'] }),
+			field('mirrored', 'enum', {
+				operators: ['eq'],
+				replicate: { via: 'source', field: 'state' }
+			}),
 			field('frozen', 'boolean', { read_only: true, operators: ['eq'] }),
 			field('owner_id', 'reference')
 		];
@@ -675,6 +681,23 @@ describe('collectionView/config — editor config helpers', () => {
 				],
 				grid: { filters: {} }
 			});
+		});
+
+		it('drops every editable flag off a replicated column', () => {
+			// A replicated field is server-copied — the cell never edits, so
+			// neither the stale `true` nor the `false` opt-out carries meaning.
+			const draft = tableDraft({
+				surface: 'grid',
+				fields: [field('client_name', 'string', { replicate: { via: 'client', field: 'name' } })],
+				columns: [
+					{ key: 'client_name', label: 'Client name', editable: true },
+					{ key: 'client_name', label: 'Client name', editable: false }
+				]
+			});
+			expect(buildConfig(draft).columns).toEqual([
+				{ key: 'client_name', label: 'Client name' },
+				{ key: 'client_name', label: 'Client name' }
+			]);
 		});
 
 		it('keeps the system timestamp columns read-only', () => {

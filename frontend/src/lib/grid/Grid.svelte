@@ -69,7 +69,7 @@
 	import { createWriteQueue } from './writeQueue.js';
 	import { valueEquals, coercePaste } from './coerce.js';
 	import { encodeLosslessIntFields } from '$lib/datasource/losslessJson.js';
-	import { WRITABLE_FIELD_TYPES } from './fieldTypes.js';
+	import { isWritableField } from './fieldTypes.js';
 	import {
 		missingRequired,
 		newRowBody,
@@ -879,8 +879,7 @@
 		if (!doctype || col.editable === false) return false;
 		if (SYSTEM_TS_KEYS.has(col.key)) return false;
 		const field = newFieldFor(col);
-		if (!field || field.read_only || field.write_only) return false;
-		return WRITABLE_FIELD_TYPES.has(field.type);
+		return field !== null && isWritableField(field);
 	}
 
 	/** The value a draft cell previews — the committed draft value, else
@@ -1169,14 +1168,14 @@
 	let tipHover = $state<{ rowId: string | null; c: number } | null>(null);
 
 	/** Whether the column's field is writable at all — the column flag
-	 *  (`editable: false`) and the system timestamp columns also gate. */
+	 *  (`editable: false`) and the system timestamp columns also gate. The
+	 *  field gate is the shared {@link isWritableField} — the same set the
+	 *  view editor reads, replicated fields included. */
 	function colEditable(col: GridColumn): boolean {
 		if (col.editable === false) return false;
 		if (!doctype || SYSTEM_TS_KEYS.has(col.key)) return false;
 		const field = fieldFor(col);
-		if (!field) return false;
-		if (field.read_only || field.write_only) return false;
-		if (!WRITABLE_FIELD_TYPES.has(field.type)) return false;
+		if (!field || !isWritableField(field)) return false;
 		return can(`${doctype!.domain}.${doctype!.doctype}`, 'update');
 	}
 

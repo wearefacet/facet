@@ -1876,6 +1876,7 @@
 	"grid_agg_avg": "Avg",
 	"grid_range_cells": "{count} cells",
 	"grid_fx_read_only": "Computed — read-only",
+	"grid_replicated_read_only": "Replicated — read-only",
 	"grid_editor_aria": "Edit {field}",
 	"grid_open_record_aria": "Open record",
 	"grid_enum_filter": "Filter",

@@ -106,6 +106,12 @@
 					title: 'Responsable',
 					doctype: 'crm.GridContact'
 				},
+				owner_name: {
+					key: 'owner_name',
+					type: 'string',
+					title: 'Responsable — nom',
+					replicate: { via: 'owner', field: 'name' }
+				},
 				tint: { key: 'tint', type: 'color', title: 'Couleur' },
 				notes: { key: 'notes', type: 'longtext', title: 'Notes' },
 				site: { key: 'site', type: 'url', title: 'Site' },
@@ -128,6 +134,7 @@
 				sprint: { start: '2026-12-01', end: '2026-12-21' },
 				effort: 5400,
 				owner: 'crm.GridContact.1',
+				owner_name: 'Thomas Lefèvre',
 				tint: '#3FB39A',
 				notes: 'Client souhaite un pilote sur deux sites avant signature.',
 				site: 'https://meridian.example.com',
@@ -1029,6 +1036,24 @@ its writes never // leak into another story's seed. The edited column is always 
 		const input = cell.querySelector<HTMLInputElement>('input.cell-input')!;
 		expect(input.value).toBe('Z');
 		expect(input.value).not.toContain('Opportunité');
+	}}
+/>
+
+<Story
+	name="ReplicatedCellInert"
+	args={{ ...storyArgs(editDriver(), one('owner_name', 'Responsable — nom', '200px')) }}
+	play={async ({ canvasElement }) => {
+		await sleep(400);
+		// A replicated field never edits — the server copies the value and a
+		// write answers 422. The same gesture that opens a writable cell's
+		// editor (the typed char in TextTypeReplacesSelectedCell) stays inert
+		// here, and the cell keeps rendering the server-copied value.
+		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
+		await userEvent.click(cell);
+		await userEvent.keyboard('X');
+		await sleep(50);
+		expect(cell.querySelector('input.cell-input')).toBeNull();
+		expect(cell.textContent).toContain('Thomas Lefèvre');
 	}}
 />
 

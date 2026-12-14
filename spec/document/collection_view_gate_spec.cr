@@ -30,7 +30,8 @@ require "json"
 #     clean config; `/check` reports the same keys as warnings
 #   - the `parent_id` system column and the reserved `parent_id__eq`
 #     filter validate on an owned-child doctype only
-#   - grid: columns, Σ aggregates, editability, frozen bounds, filters, sort
+#   - grid: columns, Σ aggregates, editability (read_only, write_only, and
+#     replicated fields never edit), frozen bounds, filters, sort
 #   - update touching `config` validates the submitted config
 #
 # The view is created as a child of a real `core.DocType` row, so the gate
@@ -237,6 +238,15 @@ describe "CollectionView config write gate" do
     cv_gate_created_id(cv_gate_create(parent_id, "kanban", config)).should_not be_empty
   end
 
+  it "rejects a replicated kanban group_by — the lane move would 422" do
+    fields = cv_fields.dup
+    fields["client"] = JSON.parse(%({"type": "reference", "doctype": "clients.Company"}))
+    fields["mirrored"] = JSON.parse(%({"type": "enum", "filters": ["equality"], "replicate": {"via": "client", "field": "state"}}))
+    parent_id = cv_gate_parent_doctype("CvGateKanbanReplica", fields)
+    config = JSON.parse(%({"kanban": {"mode": "values", "group_by": "mirrored"}}))
+    cv_gate_expect_422(cv_gate_create(parent_id, "kanban", config), "config.kanban.group_by")
+  end
+
   it "rejects a calendar discriminator that is not a date field" do
     parent_id = cv_gate_parent_doctype("CvGateCalBad", cv_fields)
     config = JSON.parse(%({"calendar": {"discriminator": "score"}}))
@@ -388,6 +398,25 @@ describe "CollectionView config write gate" do
     parent_id = cv_gate_parent_doctype("CvGateGridEditOk", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name", "editable": true}]}))
     cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
+  end
+
+  it "accepts the editable false opt-out on a replicated field" do
+    fields = cv_grid_fields.dup
+    fields["client"] = JSON.parse(%({"type": "reference", "doctype": "clients.Company"}))
+    fields["client_name"] = JSON.parse(%({"type": "string", "replicate": {"via": "client", "field": "name"}}))
+    parent_id = cv_gate_parent_doctype("CvGateGridReplicaOk", fields)
+    config = JSON.parse(%({"columns": [{"key": "client_name", "editable": false}]}))
+    cv_gate_created_id(cv_gate_create(parent_id, "grid", config)).should_not be_empty
+  end
+
+  it "rejects editable true on a replicated field" do
+    fields = cv_grid_fields.dup
+    fields["client"] = JSON.parse(%({"type": "reference", "doctype": "clients.Company"}))
+    fields["client_name"] = JSON.parse(%({"type": "string", "replicate": {"via": "client", "field": "name"}}))
+    parent_id = cv_gate_parent_doctype("CvGateGridReplica", fields)
+    # The replication system owns the value — a caller write answers 422.
+    config = JSON.parse(%({"columns": [{"key": "client_name", "editable": true}]}))
+    cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.columns.0.editable")
   end
 
   it "rejects a grid.frozen outside 0..columns.length" do

@@ -33,6 +33,44 @@
 	/** Wait for the render to settle. */
 	const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+	/** A dedicated booking def — the replicated `client_name` is the case
+	 *  the ReplicatedColumn story pins: a plain string type the schema marks
+	 *  server-copied (`replicate`), so it must never edit. */
+	const bookingDef = parseDoctypeDef({
+		doctype: 'Booking',
+		domain: 'rentals',
+		icon: 'calendar-check',
+		color: '#B45309',
+		fields: {
+			client: {
+				key: 'client',
+				type: 'reference',
+				title: 'Client',
+				doctype: 'clients.Company',
+				required: true
+			},
+			client_name: {
+				key: 'client_name',
+				type: 'string',
+				title: 'Client name',
+				replicate: { via: 'client', field: 'name' }
+			},
+			dates: { key: 'dates', type: 'dateperiod', title: 'Dates' },
+			notes: { key: 'notes', type: 'longtext', title: 'Notes' }
+		},
+		children: [],
+		actions: []
+	});
+
+	/** The replicated story's column seed — the replica plus one writable
+	 *  sibling for the contrast. */
+	function bookingColumns(): CollectionViewColumn[] {
+		return [
+			{ key: 'client_name', label: 'Client name' },
+			{ key: 'notes', label: 'Notes' }
+		];
+	}
+
 	const { Story } = defineMeta({
 		title: 'Components/Primitives/Data/CollectionViewGridForm',
 		component: CollectionViewGridForm,
@@ -163,6 +201,41 @@
 	{#snippet template()}
 		<div style="width: 900px; padding: 16px;">
 			<CollectionViewGridForm {driver} doctype={dealDef} columns={seedColumns()} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="ReplicatedColumn"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await sleep(50);
+		// A replicated field never edits — the server copies the value from
+		// the source document and a write answers 422. The column row shows
+		// the note and no Edit checkbox; the writable sibling keeps its
+		// default-on box.
+		await expect(
+			canvas.queryByRole('checkbox', { name: 'Edit in grid for column client_name' })
+		).toBeNull();
+		await expect(canvas.getByText('Replicated — read-only')).toBeVisible();
+		await expect(
+			canvas.getByRole('checkbox', { name: 'Edit in grid for column notes' })
+		).toBeChecked();
+		// Removing and re-adding the column lands the same inert row — the
+		// picker offers the field under Read-only, never with a checkbox.
+		await fireEvent.click(canvas.getByRole('button', { name: 'Remove column client_name' }));
+		await sleep(10);
+		await fireEvent.click(canvas.getByRole('button', { name: 'Add column client_name' }));
+		await sleep(10);
+		await expect(
+			canvas.queryByRole('checkbox', { name: 'Edit in grid for column client_name' })
+		).toBeNull();
+		await expect(canvas.getByText('Replicated — read-only')).toBeVisible();
+	}}
+>
+	{#snippet template()}
+		<div style="width: 900px; padding: 16px;">
+			<CollectionViewGridForm {driver} doctype={bookingDef} columns={bookingColumns()} />
 		</div>
 	{/snippet}
 </Story>

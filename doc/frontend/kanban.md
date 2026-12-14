@@ -37,7 +37,7 @@ interface KanbanViewConfig {
 }
 ```
 
-- **Values mode** derives the lanes from the `group_by` field's declared values at render time. The group-by picker (`groupableFields`) offers writable `enum` and `boolean` fields. On an enum, one lane per declared value, declaration order; `label = value.label ?? humanize(key)`, `color = value.color ?? hashColor(key)`, and the lane filter is `{ "<group_by>__eq": value }`. On a boolean, the two lanes True and False (localized through the filter-bar words), `color = hashColor('true' | 'false')`, and the lane filter emits the wire strings `true` / `false` — the same form the backend text path parses. The humanize step mirrors the table: a declared label wins, and a value with no label shows the humanized key. The `field__eq` key form keeps the lane filter identical in shape to what the backend and the mock both parse, and it keeps the group-by rename-safe.
+- **Values mode** derives the lanes from the `group_by` field's declared values at render time. The group-by picker (`groupableFields`) offers writable `enum` and `boolean` fields — `read_only`, `write_only`, and replicated fields stay out (a replicated field is server-copied; the lane move's write would answer 422). On an enum, one lane per declared value, declaration order; `label = value.label ?? humanize(key)`, `color = value.color ?? hashColor(key)`, and the lane filter is `{ "<group_by>__eq": value }`. On a boolean, the two lanes True and False (localized through the filter-bar words), `color = hashColor('true' | 'false')`, and the lane filter emits the wire strings `true` / `false` — the same form the backend text path parses. The humanize step mirrors the table: a declared label wins, and a value with no label shows the humanized key. The `field__eq` key form keeps the lane filter identical in shape to what the backend and the mock both parse, and it keeps the group-by rename-safe.
 - **Custom mode** stores the explicit lane list. Custom lanes may overlap or leave gaps — a document can appear in more than one lane. That is config-owned behaviour, not an error.
 
 ### Values-mode lane overrides
@@ -79,7 +79,7 @@ The drag-and-drop affordance is pointer-only in this version (native HTML5 DnD, 
 
 ## Write-target rule
 
-`laneWriteTarget(lane, fields)` returns `{ field, value }` only when the lane filter is exactly one `field__eq` entry on a field that exists, is not `read_only`/`write_only`, and is not `data` (computed). Otherwise it returns `null`. Values-mode lanes always carry a write target; expression lanes usually do not — such a lane neither accepts drops nor blocks its cards from being dragged into a lane that does. A boolean lane's wire value (`'true'` / `'false'`) coerces to a real boolean — document validation rejects the string form on a boolean field, so a move writes through the typed update path.
+`laneWriteTarget(lane, fields)` returns `{ field, value }` only when the lane filter is exactly one `field__eq` entry on a field that exists, is not `read_only`/`write_only`, is not replicated, and is not `data` (computed). Otherwise it returns `null`. Values-mode lanes always carry a write target; expression lanes usually do not — such a lane neither accepts drops nor blocks its cards from being dragged into a lane that does. A boolean lane's wire value (`'true'` / `'false'`) coerces to a real boolean — document validation rejects the string form on a boolean field, so a move writes through the typed update path.
 
 ## Editor
 
@@ -94,7 +94,7 @@ The drag-and-drop affordance is pointer-only in this version (native HTML5 DnD, 
 
 Validation: values mode requires a group-by field that serves the lanes' `eq` filter (a stored view whose field lost its `filters:` capability fails the same gate) and at least one visible lane; custom mode requires at least one lane and no `validateLanes` errors (empty label, empty/incomplete filter, duplicate label — one inline error per lane at a time, label before filter). Save is blocked while any error is present.
 
-The backend enforces the same rules at the write door: `Document::CollectionViewGate` (see [`backend/collection-view.md`](../backend/collection-view.md) → Config validation) answers `422` for a kanban `mode` outside `values` / `custom`, a `values` `group_by` that is not a writable `enum` / `boolean` field serving `eq`, and a `custom` mode with no lane. A REST- or agent-authored view therefore cannot store a config the board cannot render.
+The backend enforces the same rules at the write door: `Document::CollectionViewGate` (see [`backend/collection-view.md`](../backend/collection-view.md) → Config validation) answers `422` for a kanban `mode` outside `values` / `custom`, a `values` `group_by` that is not a writable `enum` / `boolean` field serving `eq` (replicated fields included in the refusal), and a `custom` mode with no lane. A REST- or agent-authored view therefore cannot store a config the board cannot render.
 
 ## Quirks
 
