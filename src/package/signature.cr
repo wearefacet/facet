@@ -22,11 +22,12 @@ module Facet
     #
     # Which keys an instance trusts:
     #
-    # - `Signature::BUILTIN_KEY` — the first-party marketplace key shipped
-    #   in the binary. Empty in the repository: the release build injects
-    #   the production public key (the private half never lives here).
-    # - `packages.trusted_keys` (config) — additional PEM keys for an
-    #   organization's private registry.
+    # - `Signature::BUILTIN_KEY` — a compile-time constant for a built-in
+    #   first-party key. It is a literal empty string: no build step or
+    #   macro sets it, so an instance trusts no built-in key.
+    # - `packages.trusted_keys` (config) — the PEM keys an instance trusts:
+    #   the registry it fetches from, and an organization's private-registry
+    #   key.
     #
     # A signature verifies when it verifies under any trusted key. A
     # malformed PEM, a foreign key, and a tampered archive all answer
@@ -35,9 +36,9 @@ module Facet
     module Signature
       Log = ::Log.for("facet.package.signature")
 
-      # The first-party marketplace public key, injected at release build
-      # time (see the module comment). Empty here — an empty list simply
-      # trusts nothing built-in, and the config keys carry the trust.
+      # The built-in first-party marketplace public key. A literal empty
+      # string — no build step injects a value, so an instance trusts no
+      # built-in key until the operator configures `packages.trusted_keys`.
       BUILTIN_KEY = ""
 
       # The `openssl` argument shapes. `-rawin` is required for Ed25519:
@@ -89,10 +90,11 @@ module Facet
         end
       end
 
-      # The trusted key set: the built-in key (when the release build
-      # injected one) plus the config's `packages.trusted_keys`. Malformed
-      # entries are refused at load: a PEM that openssl cannot parse would
-      # silently never match, so the loader raises instead (fail loud).
+      # The trusted key set: the built-in key (empty, so it adds nothing)
+      # plus the config's `packages.trusted_keys`, verbatim. The config
+      # values pass through unvalidated: a malformed PEM never matches —
+      # openssl refuses it — and the check answers `false` when no key
+      # verifies.
       def self.trusted_keys : Array(String)
         keys = [] of String
         keys << BUILTIN_KEY unless BUILTIN_KEY.empty?

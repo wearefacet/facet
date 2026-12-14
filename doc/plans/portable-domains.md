@@ -1,5 +1,7 @@
 # Brief — Bulk documents in portable-domain import/export (branch `0.2.7`)
 
+Status: **implemented — shipped in `0.2.7`.** The JSONL shards, the zip caps, the two-phase bulk import, and migration `0017_bulk_projection_columns.sql` are in the tree; see [`../backend/portable-domains.md`](../backend/portable-domains.md).
+
 ## Goal
 
 Make `facet domain:export --with-documents` and `facet domain:import` work on domains with **1M documents (target), 10M (stretch)** without running out of memory, without one transaction pinning hours of WAL and locks, and without the zip container breaking at 65,535 entries.

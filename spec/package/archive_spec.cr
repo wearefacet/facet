@@ -24,6 +24,20 @@ module Facet
       end
     end
 
+    # Swaps the config singleton for one with a small `packages.max_bytes`
+    # and restores the original after — the unpack cap in `Archive.read_zip`
+    # derives from it.
+    def self.with_package_cap(max_bytes : Int64, &) : Nil
+      original = Facet::Config.instance
+      Facet::Config.instance = Facet::Config.new(
+        artifact_grant_secret: "test-secret",
+        packages: Facet::Config::PackagesConfig.new(max_bytes: max_bytes),
+      )
+      yield
+    ensure
+      Facet::Config.instance = original if original
+    end
+
     # Writes a minimal but complete `format_version: 2` domain bundle
     # for `domain` — the shape `facet domain:export` produces.
     def self.write_domain_bundle(root : String, domain : String) : Nil
@@ -182,6 +196,19 @@ module Facet
           end
         end
 
+        it "reads dist dotfiles that CHECKSUMS covers" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            dot = File.join(root, "apps", "pipeline-board", "dist", ".well-known")
+            Dir.mkdir_p(dot)
+            File.write(File.join(dot, "apple-app-site-association"), "{}\n")
+            Checksums.write(root)
+
+            envelope = Archive.read_directory(root, verify_checksums: true)
+            envelope.apps.first.dist.keys.should eq([".well-known/apple-app-site-association", "index.html"])
+          end
+        end
+
         it "refuses a built tree whose checksums no longer match" do
           Package.with_pkg_tempdir do |root|
             Package.write_package_source(root)
@@ -207,6 +234,38 @@ module Facet
             envelope.role_templates.map(&.name).should eq(["crm_sales"])
             envelope.apps.first.dist.keys.should eq(["index.html"])
             envelope.seed["crm.Widget"].size.should eq(1)
+          end
+        end
+
+        it "carries dist dotfiles through the built zip round trip" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            dot = File.join(root, "apps", "pipeline-board", "dist", ".well-known")
+            Dir.mkdir_p(dot)
+            File.write(File.join(dot, "apple-app-site-association"), "{}\n")
+            pkg = Package.build_package(root)
+
+            # The read verifies CHECKSUMS first: the dotfile must be both
+            # inside the zip and listed on the sheet for this to pass.
+            envelope = Archive.read(pkg)
+            envelope.apps.first.dist[".well-known/apple-app-site-association"].should eq("{}\n".to_slice)
+          end
+        end
+
+        it "refuses a zip whose unpacked size exceeds the cap" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1024) do
+              pkg = File.join(root, "bomb.facet-pkg")
+              Compress::Zip::Writer.open(pkg) do |zip|
+                # 20 KiB of a single byte compresses to almost nothing —
+                # the zip is small, its unpacked total is not.
+                zip.add("big.yml", IO::Memory.new("a" * 20_480))
+              end
+
+              expect_raises(Package::Error, /unpacked size exceeds the cap/) do
+                Archive.read(pkg)
+              end
+            end
           end
         end
 

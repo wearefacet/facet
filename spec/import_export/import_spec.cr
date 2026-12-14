@@ -48,15 +48,19 @@ private def import_doc_tombstoned?(db : DB::Connection, domain : String, doctype
     domain, doctype, id, as: Bool)
 end
 
-private def create_import_role(db, role_id : String, permissions : Array(JSON::Any)) : Nil
+# Creates one role under its named-id projection id `iam.Roles.<name>` —
+# the id `Document::Create` derives from `name`, and the only form
+# `IAM::Helpers.find_role_content` resolves. The raw `Mutation::Client`
+# bypasses the named-id rule, so the id is stamped here.
+private def create_import_role(db, name : String, permissions : Array(JSON::Any)) : Nil
   content = JSON::Any.new({
-    "name"         => JSON::Any.new(role_id),
+    "name"         => JSON::Any.new(name),
     "level"        => JSON::Any.new(20_i64),
     "permissions"  => JSON::Any.new(permissions),
     "visible_tags" => JSON::Any.new(["default"].map { |t| JSON::Any.new(t) }),
   })
   Facet::Mutation::Client.create(db, "iam", "Roles",
-    doc_id: role_id, content: content.to_json, actioner_id: "system")
+    doc_id: "iam.Roles.#{name}", content: content.to_json, actioner_id: "system")
 end
 
 private def import_auth_context(db : DB::Connection, role_id : String?) : Facet::RBAC::AuthContext
@@ -361,7 +365,7 @@ describe Facet::Document::Import do
         file = %([{"id": "#{existing}", "content": {"name": "changed"}}])
         result = Facet::Document::Import.call(db, domain, dt,
           Facet::Doctype::DefinitionStore.fetch(db, "#{domain}.#{dt}").not_nil!,
-          "json", file, [existing], [true], import_auth_context(db, "import_create_only_role"))
+          "json", file, [existing], [true], import_auth_context(db, "iam.Roles.import_create_only_role"))
 
         failure = result.as(Facet::Document::Import::RowFailure)
         failure.row.should eq(1)

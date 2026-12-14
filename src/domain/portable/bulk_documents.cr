@@ -458,41 +458,54 @@ module Facet
         end
 
         # A set-based chunk cannot name the row a constraint refused — the
-        # statement failed as a whole. Re-runs the chunk one row at a time
-        # in its own transaction to attribute the failure to the exact
-        # row: the rare path (a 23505 against a stored row, or a genuine
-        # database error), so the per-row cost only pays when a chunk
-        # already failed.
+        # statement failed as a whole. Replays the chunk one row at a time
+        # inside one transaction that always rolls back, a savepoint per
+        # row: the first failing row names the failure, its savepoint
+        # rolls back, and the probe stops. Nothing the probe writes
+        # commits — the committed state stays exactly as the failed
+        # chunk's rollback left it. The rare path (a 23505 against a
+        # stored row, or a genuine database error), so the per-row cost
+        # only pays when a chunk already failed.
         private def self.attribute_db_error(
           db : DB::Connection,
           rows : Array(PendingRow),
           original : PQ::PQError,
         ) : Failure
-          rows.each do |row|
-            begin
-              Database.with_transaction(db, ignore_if_set: true) do |txn|
-                tokens = Set({String, String}).new
-                prepared = prepare_row(txn, row, tokens)
-                resolver = MapResolver.new(prefetch_display_names(txn, tokens))
-                insert_prepared_chunk(txn, [prepared], resolver)
+          Database.with_transaction(db, ignore_if_set: true) do |txn|
+            failure : Failure? = nil
+            rows.each do |row|
+              begin
+                # One savepoint per row: a failed row rolls back to it and
+                # the transaction stays usable for the next row.
+                Database.with_transaction(txn) do |sp|
+                  tokens = Set({String, String}).new
+                  prepared = prepare_row(sp, row, tokens)
+                  resolver = MapResolver.new(prefetch_display_names(sp, tokens))
+                  insert_prepared_chunk(sp, [prepared], resolver)
+                end
+              rescue ex : PQ::PQError
+                failure = map_db_error(db, [row], ex)
+                break
+              rescue ex : Templating::Error
+                failure = Failure.new(
+                  domain_of([row]), nil, 422,
+                  "#{failure_prefix(1)}: template render failed: #{ex.message}",
+                )
+                break
+              rescue ex : Import::ImportError
+                failure = Failure.new(
+                  domain_of([row]), nil, ex.status,
+                  "#{failure_prefix(1)}: #{ex.error_message}", ex.details,
+                )
+                break
               end
-            rescue ex : PQ::PQError
-              return map_db_error(db, [row], ex)
-            rescue ex : Templating::Error
-              return Failure.new(
-                domain_of([row]), nil, 422,
-                "#{failure_prefix(1)}: template render failed: #{ex.message}",
-              )
-            rescue ex : Import::ImportError
-              return Failure.new(
-                domain_of([row]), nil, ex.status,
-                "#{failure_prefix(1)}: #{ex.error_message}", ex.details,
-              )
             end
+            # The block always returns a Failure — an ErrorResult — so the
+            # wrapper rolls the whole transaction back. A nil failure means
+            # every row re-ran clean: the original failure was transient
+            # (a lock timeout, a serialization race) and surfaces unchanged.
+            failure || map_db_error(db, rows, original)
           end
-          # Every row re-ran clean — the original failure was transient
-          # (a lock timeout, a serialization race). Surface it unchanged.
-          map_db_error(db, rows, original)
         end
 
         # Stamps the running resume state onto the chunk's failure: the

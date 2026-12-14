@@ -28,6 +28,10 @@ module Facet
 
       TIMEOUT_S = 10.seconds
 
+      # How much one streamed chunk reads before the size check runs —
+      # the same buffer size `Checksums` hashes with.
+      DOWNLOAD_CHUNK_BYTES = 65_536
+
       class Error < Exception
         getter status : Int32
 
@@ -131,10 +135,16 @@ module Facet
         signature = http_get("#{version_entry.download_url}.sig")
 
         path = File.tempname("facet-package-registry", ".facet-pkg")
-        File.write(path, body)
-        unless Signature.verify?(path, signature)
+        begin
+          File.write(path, body)
+          unless Signature.verify?(path, signature)
+            raise Error.new(502, "The downloaded package signature did not verify — refusing the archive")
+          end
+        rescue ex
+          # The caller does not hold the path yet. Delete the spooled
+          # bytes before the error leaves this method.
           File.delete?(path)
-          raise Error.new(502, "The downloaded package signature did not verify — refusing the archive")
+          raise ex
         end
 
         path
@@ -248,23 +258,54 @@ module Facet
 
       # ── Transport ──────────────────────────────────────────────────────
 
+      # One GET, streamed. The body is read in chunks and refused past
+      # `packages.max_bytes` — the same cap the upload path holds, so a
+      # download can never bypass it. The client always closes (the
+      # `ensure`), and the response body closes with the request block
+      # even when the cap raises mid-read.
       private def self.http_get(url : String) : String
+        max_bytes = Config.instance.packages.max_bytes
         uri = URI.parse(url)
         unless uri.scheme == "https" || uri.scheme == "http"
           raise Error.new(502, "The registry URL must be http(s)")
         end
         client = ::HTTP::Client.new(uri)
-        client.read_timeout = TIMEOUT_S
-        client.connect_timeout = TIMEOUT_S
-        response = client.get(uri.request_target)
-        unless response.status_code == 200
-          raise Error.new(502, "The registry answered #{response.status_code} for #{uri.path}")
+        begin
+          client.read_timeout = TIMEOUT_S
+          client.connect_timeout = TIMEOUT_S
+          client.get(uri.request_target) do |response|
+            unless response.status_code == 200
+              raise Error.new(502, "The registry answered #{response.status_code} for #{uri.path}")
+            end
+            read_capped(response.body_io, uri.path, max_bytes)
+          end
+        ensure
+          client.close
         end
-        response.body
       rescue ex : Error
         raise ex
       rescue ex : Socket::Error | IO::TimeoutError | OpenSSL::SSL::Error
         raise Error.new(502, "The registry is unreachable: #{ex.class}")
+      end
+
+      # Reads `io` into a String in chunks, refusing past `max_bytes` —
+      # the bytes are counted as they arrive, so an oversized response is
+      # cut off mid-transfer instead of loading whole.
+      private def self.read_capped(io : IO, path : String, max_bytes : Int64) : String
+        buffer = Bytes.new(DOWNLOAD_CHUNK_BYTES)
+        total = 0_i64
+        String.build do |builder|
+          loop do
+            read = io.read(buffer)
+            break if read == 0
+            total += read
+            if total > max_bytes
+              raise Error.new(502,
+                "The registry response for #{path} exceeds the size cap (#{max_bytes} bytes) — refusing the download")
+            end
+            builder.write(buffer[0, read])
+          end
+        end
       end
 
       private def self.spool(body : String, &) : Nil

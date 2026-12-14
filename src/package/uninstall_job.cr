@@ -27,15 +27,18 @@ module Facet
     # `iam.RoleTemplate`, plus **update** on `app.App` when the record
     # lists apps.
     #
-    # Terminal outcome: `Uninstall.call` drops the domains, detaches and
-    # deletes the templates, disables the apps, and marks the record. The
+    # Terminal outcome: `Uninstall.call` drops the domains, recomposes each
+    # referencing role from its remaining template refs (a role detaches
+    # only when the package held its last ref), deletes the templates,
+    # disables the apps, and marks the record. The
     # completion notification goes to the requesting account and points
     # at the `core.InstalledPackage.{name}` record; the
     # `package_uninstall_completed` / `package_uninstall_failed` event
     # publishes on the `core` stream. An expected failure (denied gate,
-    # open draft on a domain) returns a `Failed` result carrying the
-    # refusal's structured details. There is no artifact to lose — the
-    # record's own surfaces list drives the teardown.
+    # dependents refusal, open draft on a domain) returns a `Failed`
+    # result carrying the refusal's structured details. There is no
+    # artifact to lose — the record's own surfaces list drives the
+    # teardown.
     class UninstallJob < Jobs::Handler
       KIND = "package_uninstall"
 

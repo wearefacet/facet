@@ -49,9 +49,14 @@ module Facet
     # and `iam.RoleTemplate` (an install always creates its domains; an
     # upgrade can add them); the conditional **create** `app.App` gate
     # runs after the archive read — only a manifest that ships apps
-    # demands it. The uninstall route holds **delete** on the same two
-    # doctypes (it drops domains and deletes templates), plus **update**
-    # `app.App` when the record lists apps.
+    # demands it — and the conditional **create** `iam.Roles` gate runs
+    # beside it when the request ticks suggested roles (the install
+    # writes them as system). The catalog and its readme are reads: they
+    # hold **create** `core.Domain` alone, the same key the
+    # `/Configure/packages` page's section guard demands. The uninstall
+    # route holds **delete** on the same two doctypes (it drops domains
+    # and deletes templates), plus **update** `app.App` when the record
+    # lists apps.
     #
     # Trust (plan §4.5): an uploaded archive must carry its detached
     # Ed25519 signature — base64 in the `signature` query parameter; a
@@ -108,7 +113,7 @@ module Facet
       private def self.handle_catalog(env)
         auth = HTTP::Helpers.auth_context(env)
 
-        if gate_error = static_pre_gate_denied?(env, auth)
+        if gate_error = static_pre_gate_denied?(env, auth, templates: false)
           return error(env, gate_error.status, gate_error.message)
         end
 
@@ -178,7 +183,7 @@ module Facet
       private def self.handle_catalog_readme(env)
         auth = HTTP::Helpers.auth_context(env)
 
-        if gate_error = static_pre_gate_denied?(env, auth)
+        if gate_error = static_pre_gate_denied?(env, auth, templates: false)
           return error(env, gate_error.status, gate_error.message)
         end
 
@@ -218,6 +223,10 @@ module Facet
         return error(env, prepared.status, prepared.message) if prepared.is_a?(ServiceError)
 
         begin
+          if gate_error = roles_gate(env, auth, prepared.params.roles)
+            return error(env, gate_error.status, gate_error.message)
+          end
+
           if gate_error = app_gate(env, auth, prepared.envelope)
             return error(env, gate_error.status, gate_error.message)
           end
@@ -255,6 +264,10 @@ module Facet
         return error(env, prepared.status, prepared.message) if prepared.is_a?(ServiceError)
 
         begin
+          if gate_error = roles_gate(env, auth, prepared.params.roles)
+            return error(env, gate_error.status, gate_error.message)
+          end
+
           if gate_error = app_gate(env, auth, prepared.envelope)
             return error(env, gate_error.status, gate_error.message)
           end
@@ -358,10 +371,12 @@ module Facet
       # delete on `core.Domain` (the uninstall drops domains) and on
       # `iam.RoleTemplate`, checked before the package record is read;
       # the conditional update `app.App` gate runs once the record names
-      # apps; and the branched-draft gate refuses synchronously — the
-      # same refusal `Domain::Drop.call` holds at execution time, so an
-      # open draft never reaches the job (the job keeps the check: a
-      # draft can open between enqueue and execution). The plan step is
+      # apps; and the synchronous preflights refuse before the job row
+      # exists — the branched-draft gate (the same refusal
+      # `Domain::Drop.call` holds at execution time) and the dependents
+      # gate (another live installed package that holds rights on a
+      # domain this one provides). The job keeps both checks: state can
+      # change between enqueue and execution. The plan step is
       # the admin UI's confirm dialog — it renders the record's own
       # domain map, templates, and apps, and points at the domain export
       # for the data the uninstall will drop.
@@ -386,6 +401,10 @@ module Facet
         end
 
         if gate_error = Database.with_db(:read_only) { |db| Uninstall.open_draft_refusal(db, installed) }
+          return error(env, gate_error.status, gate_error.message)
+        end
+
+        if gate_error = Database.with_db(:read_only) { |db| Uninstall.dependents_refusal(db, installed) }
           return error(env, gate_error.status, gate_error.message)
         end
 
@@ -445,16 +464,22 @@ module Facet
 
       # ── Gates and parsing ───────────────────────────────────────────
 
-      # The pre-parse gate: the two unconditional package permissions —
-      # create on `core.Domain` and `iam.RoleTemplate`. Read-only and run
-      # before the body is read, so a caller without the keys never
-      # teaches the route anything about an upload. The refusal names the
-      # missing key (`action on domain.Doctype` — the same label the grant
+      # The pre-parse gate: the unconditional package permissions —
+      # create on `core.Domain`, plus create on `iam.RoleTemplate` for
+      # the write-shaped routes. Read-only and run before the body is
+      # read, so a caller without the keys never teaches the route
+      # anything about an upload. The refusal names the missing key
+      # (`action on domain.Doctype` — the same label the grant
       # diagnostics use), so a builder or an agent can self-correct.
-      private def self.static_pre_gate_denied?(env, auth : RBAC::AuthContext) : ServiceError?
+      # The catalog and its readme are reads: the `/Configure/packages`
+      # page that opens them gates on create `core.Domain` alone (the
+      # frontend section guard), so they demand no more than the page —
+      # opening the page never walks into a `403` the browse surface
+      # alone raises.
+      private def self.static_pre_gate_denied?(env, auth : RBAC::AuthContext, templates : Bool = true) : ServiceError?
         missing = Database.with_db(:read_only) do |db|
           next "create on core.Domain" unless RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth)
-          next "create on iam.RoleTemplate" unless RBAC::WriteEnforcer.authorize_create(db, "iam", "RoleTemplate", auth)
+          next "create on iam.RoleTemplate" if templates && !RBAC::WriteEnforcer.authorize_create(db, "iam", "RoleTemplate", auth)
           nil
         end
         missing ? ServiceError.new(403, "Forbidden — missing #{missing}") : nil
@@ -489,6 +514,28 @@ module Facet
 
       private def self.app_gate(env, auth : RBAC::AuthContext, envelope : Archive::Envelope) : ServiceError?
         Database.with_db(:read_only) { |db| app_gate_denied?(db, auth, envelope) }
+      end
+
+      # The conditional roles gate: the ticked suggested roles land as
+      # real `iam.Roles` documents (the install writes them as system;
+      # only the level ceiling re-checks the caller inside the install),
+      # so a request that ticks them demands create on `iam.Roles` — the
+      # right a hand-written role create answers to. Runs after the body
+      # read, beside the app gate; a caller without the key learns
+      # nothing about the package.
+      private def self.roles_gate_denied?(
+        db : DB::Connection,
+        auth : RBAC::AuthContext,
+        roles : Array(String),
+      ) : ServiceError?
+        if !roles.empty? && !RBAC::WriteEnforcer.authorize_create(db, "iam", "Roles", auth)
+          return ServiceError.new(403, "Forbidden — missing create on iam.Roles")
+        end
+        nil
+      end
+
+      private def self.roles_gate(env, auth : RBAC::AuthContext, roles : Array(String)) : ServiceError?
+        Database.with_db(:read_only) { |db| roles_gate_denied?(db, auth, roles) }
       end
 
       # The uninstall's conditional app gate: the record lists apps, and
@@ -676,10 +723,14 @@ module Facet
 
         begin
           unless Archive.zip?(path)
+            File.delete?(path)
             return ServiceError.new(422, "Package must be a .facet-pkg (zip) archive")
           end
           envelope = read_envelope(path)
-          return envelope if envelope.is_a?(ServiceError)
+          if envelope.is_a?(ServiceError)
+            File.delete?(path)
+            return envelope
+          end
           Prepared.new(path: path, envelope: envelope, params: params)
         rescue ex
           File.delete?(path)
@@ -777,6 +828,24 @@ module Facet
         body = io
 
         path = File.tempname("facet-package-upload")
+        begin
+          spooled = spool_body(body, path, max_bytes, hard_ceiling)
+          # The spooled bytes die with the request unless the caller took
+          # ownership (the Spooled result): both cap refusals and any
+          # mid-spool failure delete the temp file.
+          File.delete?(path) unless spooled.is_a?(Spooled)
+          spooled
+        rescue ex
+          File.delete?(path)
+          raise ex
+        end
+      end
+
+      # The per-chunk spool loop behind `spool_upload`. `413` once the
+      # body passes `max_bytes` — past the hard ceiling without draining,
+      # otherwise after the drain (the caller deletes the spooled file on
+      # both refusals, and on any exception the spool raises).
+      private def self.spool_body(body : IO, path : String, max_bytes : Int64, hard_ceiling : Int64) : Spooled | ServiceError
         total = 0_i64
         over_cap = false
         File.open(path, "wb") do |f|

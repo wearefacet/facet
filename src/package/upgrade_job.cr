@@ -76,8 +76,11 @@ module Facet
           auth_context = rebuild_context(db, payload)
 
           package_path = spool_package(db, payload)
-          outcome = apply_package(db, payload, auth_context, package_path)
-          File.delete?(package_path)
+          begin
+            outcome = apply_package(db, payload, auth_context, package_path)
+          ensure
+            File.delete?(package_path)
+          end
 
           case outcome
           in Upgrade::Result

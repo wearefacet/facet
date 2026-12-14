@@ -18,10 +18,10 @@
 -- GUCs and stores NULL in the new columns, so its behavior is unchanged.
 -- The bulk import is the only writer that fills them.
 --
--- Empty-string handling mirrors the GUC path exactly: the trigger applies
--- `NULLIF(column, '')` before the fallback, and the set-based writer wraps
--- its values in `NULLIF(..., '')` too, so a computed-empty label stores
--- NULL the same way both paths do.
+-- Empty-string handling: the set-based writer wraps its values in
+-- `NULLIF(..., '')`, so a computed-empty value reaches the column as NULL.
+-- The trigger reads the column as-is and falls back to the GUC only when
+-- the column is NULL — both paths store NULL for a computed-empty label.
 --
 -- The column choice over a jsonb sidecar key: three typed columns keep
 -- the trigger's reads direct (no jsonb extraction on the hot path), make

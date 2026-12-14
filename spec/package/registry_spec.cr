@@ -90,15 +90,25 @@ def pkg_reg_index(archive_bytes : Bytes, download_url : String, name : String = 
 end
 
 # Swaps the config singleton for one pointed at the fake registry, and
-# restores the original after.
-def with_pkg_registry(registry_url : String, &)
+# restores the original after. `max_bytes` overrides the download cap
+# (`packages.max_bytes`) — omitted keeps the record default.
+def with_pkg_registry(registry_url : String, max_bytes : Int64? = nil, &)
   original = Facet::Config.instance
+  packages_config = if max_bytes
+                      Facet::Config::PackagesConfig.new(
+                        registry_url: registry_url,
+                        trusted_keys: [PKG_SIG_PUBLIC_KEY],
+                        max_bytes: max_bytes,
+                      )
+                    else
+                      Facet::Config::PackagesConfig.new(
+                        registry_url: registry_url,
+                        trusted_keys: [PKG_SIG_PUBLIC_KEY],
+                      )
+                    end
   Facet::Config.instance = Facet::Config.new(
     artifact_grant_secret: "test-secret",
-    packages: Facet::Config::PackagesConfig.new(
-      registry_url: registry_url,
-      trusted_keys: [PKG_SIG_PUBLIC_KEY],
-    ),
+    packages: packages_config,
   )
   yield
 ensure
@@ -254,6 +264,29 @@ describe Facet::Package::Registry do
       end
     end
 
+    it "refuses a download that exceeds packages.max_bytes" do
+      url_path = "/packages/crm-1.2.0.facet-pkg"
+      routes = {} of String => Bytes
+      port = start_pkg_registry(routes)
+
+      # The index (about 400 bytes) stays under the 1024-byte cap; the
+      # archive does not — the download is cut off mid-transfer, before
+      # the sha256 check ever runs.
+      index_body = pkg_reg_index("real package bytes".to_slice, "http://127.0.0.1:#{port}#{url_path}")
+      routes["/index.json"] = index_body.to_slice
+      routes["/index.json.sig"] = pkg_reg_sign_bytes(index_body.to_slice).to_slice
+      routes[url_path] = ("x" * 4096).to_slice
+      routes["#{url_path}.sig"] = pkg_reg_sign_bytes(("x" * 4096).to_slice).to_slice
+
+      with_pkg_registry("http://127.0.0.1:#{port}", max_bytes: 1024) do
+        ex = expect_raises(Facet::Package::Registry::Error) do
+          Facet::Package::Registry.fetch_package("crm", "1.2.0")
+        end
+        ex.status.should eq(502)
+        ex.message.not_nil!.should contain("size cap")
+      end
+    end
+
     it "refuses an archive whose own signature does not verify" do
       archive = "real package bytes".to_slice
       url_path = "/packages/crm-1.2.0.facet-pkg"
@@ -273,6 +306,9 @@ describe Facet::Package::Registry do
         ex.status.should eq(502)
         ex.message.not_nil!.should contain("signature")
       end
+      # The caller never held the spooled path, so the refused archive's
+      # temp file must not survive the failure.
+      Dir.glob(File.join(Dir.tempdir, "facet-package-registry*")).should be_empty
     end
 
     it "answers 404 for an unknown package name" do

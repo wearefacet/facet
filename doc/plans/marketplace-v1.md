@@ -1,6 +1,6 @@
 # Plan — Marketplace v1 (installable packages)
 
-Status: **draft — feasibility study and initial plan. No code written.**
+Status: **shipped — v1 landed in `0.2.7` (P0–P5).** The package format, the install, upgrade, and uninstall services, the registry, the signatures, and the admin UI are in the tree; see [`../backend/packages.md`](../backend/packages.md). The P6 content work (the first catalog packages and the public catalog page on facetapp.tech) lives outside this repository — the CI signing step lives in the registry's own repository.
 Verified against the tree on 2026-12-08 (`0.2.7` branch, `b3ed86c`).
 Extends [`../backend/portable-domains.md`](../backend/portable-domains.md),
 [`../backend/rbac.md`](../backend/rbac.md) → Role templates and

@@ -32,8 +32,9 @@ module Facet
     # content. The caller's authorization context rebuilds at execution
     # time (`ImportExport::CallerContext`) and the write gate re-runs:
     # create on `core.Domain` and `iam.RoleTemplate` always, plus create
-    # on `app.App` when the manifest ships apps — the same decision the
-    # enqueue route holds.
+    # on `iam.Roles` when the payload ticks suggested roles (the install
+    # writes them as system), plus create on `app.App` when the manifest
+    # ships apps — the same decision the enqueue route holds.
     #
     # Terminal outcome, in order: the stored package bytes spool to a
     # temp file, `Archive.read` parses the zip, the gate re-runs, and
@@ -90,8 +91,11 @@ module Facet
           auth_context = rebuild_context(db, payload)
 
           package_path = spool_package(db, payload)
-          outcome = apply_package(db, payload, auth_context, package_path)
-          File.delete?(package_path)
+          begin
+            outcome = apply_package(db, payload, auth_context, package_path)
+          ensure
+            File.delete?(package_path)
+          end
 
           case outcome
           in Install::Result
@@ -146,11 +150,13 @@ module Facet
       # The write gate re-runs at execution time — the same decision the
       # enqueue route holds: create on `core.Domain` (an install always
       # creates its domains fresh) and `iam.RoleTemplate`, plus create on
-      # `app.App` when the manifest ships apps. The suggested roles'
-      # level ceiling re-runs inside `Install.call` with the rebuilt
-      # caller context.
+      # `iam.Roles` when the payload ticks suggested roles (the install
+      # writes them as system; the suggested roles' level ceiling re-runs
+      # inside `Install.call` with the rebuilt caller context), plus
+      # create on `app.App` when the manifest ships apps.
       private def denied_message(
         db : DB::Connection,
+        payload : Payload,
         auth_context : RBAC::AuthContext,
         envelope : Archive::Envelope,
       ) : String?
@@ -159,6 +165,9 @@ module Facet
         end
         unless RBAC::WriteEnforcer.authorize_create(db, "iam", "RoleTemplate", auth_context)
           return "Not authorized to install a package (missing create on iam.RoleTemplate)"
+        end
+        if !payload.roles.empty? && !RBAC::WriteEnforcer.authorize_create(db, "iam", "Roles", auth_context)
+          return "Not authorized to install a package (missing create on iam.Roles)"
         end
         if !envelope.manifest.provides_apps.empty? &&
            !RBAC::WriteEnforcer.authorize_create(db, "app", "App", auth_context)
@@ -181,7 +190,7 @@ module Facet
         envelope = read_envelope(package_path)
         return envelope if envelope.is_a?(ExpectedFailure)
 
-        if gate_message = denied_message(db, auth_context, envelope)
+        if gate_message = denied_message(db, payload, auth_context, envelope)
           return ExpectedFailure.new(gate_message)
         end
 

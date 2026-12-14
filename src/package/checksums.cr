@@ -26,13 +26,19 @@ module Facet
     module Checksums
       FILE_NAME = "CHECKSUMS"
 
+      # Glob options for every package-tree walk: the platform defaults
+      # plus `DotFiles`. Without it a glob skips `.well-known/` and the
+      # other dot entries, and a packaged app would ship files that are
+      # neither checksummed nor installed.
+      GLOB_MATCH = File::MatchOptions.glob_default | File::MatchOptions::DotFiles
+
       # One entry: package-relative path (forward slashes) and digest.
       record Line, path : String, digest : String
 
       # Computes the entries for the package tree at `root`, sorted by
       # path. Excludes `CHECKSUMS` itself.
       def self.compute(root : String) : Array(Line)
-        Dir.glob(File.join(root, "**", "*"))
+        Dir.glob(File.join(root, "**", "*"), match: GLOB_MATCH)
           .select { |path| File.file?(path) && File.basename(path) != FILE_NAME }
           .sort!
           .map do |path|

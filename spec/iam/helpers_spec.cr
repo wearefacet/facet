@@ -210,3 +210,14 @@ describe "Facet::IAM::Helpers.link_validity_text" do
     Facet::IAM::Helpers.link_validity_text(1).should eq("1 second")
   end
 end
+
+describe "Facet::IAM::Helpers.find_role_content" do
+  it "refuses a bare role name — only the qualified projection id resolves" do
+    with_db do |db|
+      ex = expect_raises(ArgumentError, /iam\.Roles\./) do
+        Facet::IAM::Helpers.find_role_content(db, "admin")
+      end
+      (ex.message || "").should contain("admin")
+    end
+  end
+end

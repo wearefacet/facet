@@ -16,7 +16,9 @@ require "../support/http_helper"
 # The install *service* is covered by `install_spec.cr`, the upgrade and
 # uninstall services by `upgrade_spec.cr` / `uninstall_spec.cr`; here the
 # concern is the HTTP contract — the gates (create on `core.Domain` +
-# `iam.RoleTemplate`, plus `app.App` when the package ships apps), the
+# `iam.RoleTemplate`, plus `iam.Roles` when the request ticks suggested
+# roles and `app.App` when the package ships apps; the catalog and its
+# readme hold the page's create `core.Domain` alone), the
 # detached-signature requirement on uploads, the synchronous validations
 # (unreadable archive, inconsistent package, target collisions, unknown
 # roles, upload cap), the requester-scoped status route, and the job +
@@ -117,6 +119,53 @@ private def pkg_http_body(name : String = "spec-pkg", with_app : Bool = false, v
   Dir.mkdir_p(root)
   begin
     pkg_http_write_source(root, name, with_app, version)
+    pkg_http_zip(root)
+  ensure
+    FileUtils.rm_r(root)
+  end
+end
+
+# A dependent-package upload body: `spec-dep 1.0.0` provides `specdep`
+# and requires `pkgspec` — its role template holds a right on
+# `pkgspec.Widget`, so an uninstall of the package that provides
+# `pkgspec` has a dependent while this one is installed.
+private def pkg_http_dependent_body(name : String = "spec-dep", domain : String = "specdep") : Bytes
+  root = File.join(Dir.tempdir, "facet-pkg-spec-#{Random::Secure.hex(8)}")
+  Dir.mkdir_p(root)
+  begin
+    manifest = String.build do |io|
+      io << "format: 1\n"
+      io << "name: #{name}\n"
+      io << "version: 1.0.0\n"
+      io << "title: #{name} title\n"
+      io << "summary: #{name} summary\n"
+      io << "publisher: amplitude\n"
+      io << "license: Apache-2.0\n"
+      io << "facet: \">=0.0.0\"\n"
+      io << "provides:\n"
+      io << "  domains: [#{domain}]\n"
+      io << "  role_templates: [dep_t]\n"
+      io << "requires:\n"
+      io << "  domains: [iam, pkgspec]\n"
+    end
+    File.write(File.join(root, "package.yml"), manifest)
+
+    bundle_dir = File.join(root, "domains", "#{domain}.facet-domain")
+    Dir.mkdir_p(File.join(bundle_dir, "doctypes"))
+    Dir.mkdir_p(File.join(bundle_dir, "views", "#{domain}.Widget", "document_views"))
+    File.write(File.join(bundle_dir, "bundle.yml"),
+      "format_version: 2\nsource_domain: #{domain}\nexported_at: \"2026-01-01T00:00:00Z\"\nfacet_version: 0.2.7\n")
+    File.write(File.join(bundle_dir, "domain.yml"),
+      "content:\n  description: spec dependent domain\n  color: \"#abc\"\nmeta: {}\n")
+    File.write(File.join(bundle_dir, "doctypes", "#{domain}.Widget.yml"),
+      "content:\n  doctype: Widget\n  domain: #{domain}\n  schema_version: 1\n  search: \"{{ name }}\"\n  fields:\n    name:\n      type: string\nmeta:\n  parent_id: #{domain}\n")
+    File.write(File.join(bundle_dir, "views", "#{domain}.Widget", "document_views", "view.yml"),
+      "content:\n  parent_doctype: #{domain}.Widget\n  kind: view\n  template:\n    layout: single\nmeta:\n  parent_id: #{domain}.Widget\n")
+
+    Dir.mkdir_p(File.join(root, "role_templates"))
+    File.write(File.join(root, "role_templates", "dep_t.yml"),
+      "content:\n  name: dep_t\n  label: Dep Template\n  description: template dep_t\n  permissions:\n  - \"on\": pkgspec.Widget\n    action: read\n  visible_tags:\n    '*.*': [default]\nmeta: {}\n")
+
     pkg_http_zip(root)
   ensure
     FileUtils.rm_r(root)
@@ -532,6 +581,32 @@ module Facet
           end
         end
 
+        it "deletes the spooled upload on the 413 answer" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            before = Dir.glob(File.join(Dir.tempdir, "facet-package-upload*")).size
+            cap = Facet::Config.instance.packages.max_bytes
+            oversized = Bytes.new(cap.to_i * 2 + 1, 0x61_u8)
+            post_package_plan(oversized).status_code.should eq(413)
+            Dir.glob(File.join(Dir.tempdir, "facet-package-upload*")).size.should eq(before)
+          end
+        end
+
+        it "deletes the spooled upload when the body is not a zip" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            # The signature of the exact bytes verifies; the zip sniff
+            # refuses — the spooled temp file must not outlive the answer.
+            before = Dir.glob(File.join(Dir.tempdir, "facet-package-upload*")).size
+            response = post_package_plan("this was never a zip".to_slice)
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain(".facet-pkg (zip)")
+            Dir.glob(File.join(Dir.tempdir, "facet-package-upload*")).size.should eq(before)
+          end
+        end
+
         it "answers 422 for a target name outside the live-domain grammar" do
           with_db do |db|
             pkg_http_reseed(db)
@@ -612,10 +687,12 @@ module Facet
             pkg_http_reseed(db)
 
             # The fixture's suggested role `sales` sits at level 20; a
-            # level-10 caller with the full gate pair may not tick it.
+            # level-10 caller with the gate pair — and the create on
+            # `iam.Roles` the ticked roles demand — may not tick it.
             perms = [
               rbac_perm("create", "core.Domain"),
               rbac_perm("create", "iam.RoleTemplate"),
+              rbac_perm("create", "iam.Roles"),
             ]
             role = Facet::RBAC::ActiveRole.new(
               role_id: "pkg_low_level",
@@ -630,6 +707,26 @@ module Facet
               auth)
             response.status_code.should eq(403)
             body_json(response)["error"].as_s.should contain("above the caller level")
+          end
+        end
+
+        it "answers 403 when the caller ticks roles without create on iam.Roles" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            # The gate pair, but not the create on `iam.Roles` the ticked
+            # suggested roles demand: the tick is the trigger, so the
+            # same request without it answers 200.
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/plan", pkg_http_body, "roles=sales"),
+              pkg_writer_auth)
+            response.status_code.should eq(403)
+            body_json(response)["error"].as_s.should contain("create on iam.Roles")
+
+            plain = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/plan", pkg_http_body),
+              pkg_writer_auth)
+            plain.status_code.should eq(200)
           end
         end
 
@@ -758,6 +855,27 @@ module Facet
           end
         end
 
+        it "answers 403 when the caller ticks roles without create on iam.Roles, and stages no job" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/install", pkg_http_body, "roles=sales"),
+              pkg_writer_auth)
+            response.status_code.should eq(403)
+            body_json(response)["error"].as_s.should contain("create on iam.Roles")
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs", as: Int64).should eq(0) }
+
+            # The same caller without the tick installs: the gate follows
+            # the request's suggested roles, not the route.
+            plain = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/install", pkg_http_body),
+              pkg_writer_auth)
+            plain.status_code.should eq(202)
+          end
+        end
+
         it "answers 422 for a JSON body while no registry is configured" do
           install_package_enqueue_only_manager
           with_db do |db|
@@ -790,6 +908,21 @@ module Facet
               ::HTTP::Request.new("GET", "/Api/core/Package/catalog"),
               pkg_viewer_auth)
             response.status_code.should eq(403)
+          end
+        end
+
+        it "answers for a caller holding only the create on core.Domain the page demands" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            # The `/Configure/packages` section guard holds create
+            # `core.Domain` alone; the browse route must not demand more
+            # of the caller than the page that opens it.
+            response = call_api_as(
+              ::HTTP::Request.new("GET", "/Api/core/Package/catalog"),
+              pkg_domain_only_auth)
+            response.status_code.should eq(200)
+            body_json(response)["enabled"].as_bool.should be_false
           end
         end
 
@@ -869,6 +1002,20 @@ module Facet
             pkg_http_reseed(db)
 
             response = get_package_readme("spec-pkg")
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("registry")
+          end
+        end
+
+        it "answers past the gate for a caller holding only the create on core.Domain the page demands" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            # The readme proxies for the detail page under the same
+            # section guard: no registry is the 422, not the 403.
+            response = call_api_as(
+              ::HTTP::Request.new("GET", "/Api/core/Package/catalog/spec-pkg/readme"),
+              pkg_domain_only_auth)
             response.status_code.should eq(422)
             body_json(response)["error"].as_s.should contain("registry")
           end
@@ -959,6 +1106,58 @@ module Facet
             status_body["status"].as_s.should eq("failed")
             status_body["result"].raw.should be_nil
             status_body["error"].as_s.should contain("Facet")
+          end
+        end
+
+        it "fails the install job with the roles gate when the rebuilt caller cannot create iam.Roles" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            # A live role the job's rebuilt context elects: the writer
+            # pair without the create on `iam.Roles` the ticked roles
+            # demand. The route would refuse at the door; the direct row
+            # exercises the execution-time re-run.
+            Facet::Document::Create.call(db, "iam", "Roles", %({
+              "name": "pkg_gate_role",
+              "level": 100,
+              "description": "package job gate role",
+              "permissions": [
+                {"action": "create", "on": "core.Domain"},
+                {"action": "create", "on": "iam.RoleTemplate"}
+              ]
+            }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+
+            artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(pkg_http_body),
+              "spec-pkg-1.0.0.facet-pkg", "application/zip", Facet::RBAC::AuthContext.system)
+
+            payload = {
+              "package_artifact_id" => JSON::Any.new(artifact.artifact_id),
+              "package_name"        => JSON::Any.new("spec-pkg"),
+              "package_version"     => JSON::Any.new("1.0.0"),
+              "into"                => JSON.parse(%({})),
+              "roles"               => JSON.parse(%(["sales"])),
+              "account_id"          => JSON::Any.new("iam.Account.pkggate"),
+              "role_id"             => JSON::Any.new("iam.Roles.pkg_gate_role"),
+            } of String => JSON::Any
+            id = Facet::Util::ScriptHelpers.ulid
+            Facet::Jobs::Queries.insert(db, id, Facet::Package::InstallJob::KIND, JSON.parse(payload.to_json),
+              max_attempts: 1, backoff: [] of Int32, lease_ttl_s: 600)
+
+            run_claimed_package_job(db, id)
+
+            outcome = Facet::Jobs::Queries.find_outcome(db, id).not_nil!
+            outcome.status.should eq("failed")
+            outcome.error.not_nil!.should contain("missing create on iam.Roles")
+
+            # Nothing landed.
+            Facet::Util::Projections.exists?(db, "core", "Domain", "pkgspec").should be_false
+
+            status_body = body_json(call_api_as(
+              ::HTTP::Request.new("GET", "/Api/core/Package/install/#{id}"),
+              Facet::RBAC::AuthContext.authenticated("iam.Account.pkggate", rbac_role([] of Facet::RBAC::Permission, "pkg_gate_viewer"))))
+            status_body["status"].as_s.should eq("failed")
+            status_body["error"].as_s.should contain("iam.Roles")
           end
         end
       end
@@ -1285,6 +1484,44 @@ module Facet
             run_claimed_package_job(db, body_json(first)["job_id"].as_s)
 
             post_package_uninstall("spec-pkg").status_code.should eq(409)
+          end
+        end
+
+        it "answers 409 while another installed package requires a provided domain, and enqueues once it is gone" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            # The dependent installs through the same route + job path:
+            # it provides its own domain and requires `pkgspec`, with a
+            # template right on `pkgspec.Widget`.
+            dependent = post_package_install(pkg_http_dependent_body)
+            dependent.status_code.should eq(202)
+            run_claimed_package_job(db, body_json(dependent)["job_id"].as_s)
+
+            # The dependents preflight refuses at the door — no job row.
+            response = post_package_uninstall("spec-pkg")
+            response.status_code.should eq(409)
+            body_json(response)["error"].as_s.should contain("spec-dep")
+            body_json(response)["error"].as_s.should contain("pkgspec")
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs WHERE kind = 'package_uninstall'", as: Int64).should eq(0) }
+
+            # The dependent uninstalls first; the route then enqueues the
+            # teardown and the job runs it.
+            gone = post_package_uninstall("spec-dep")
+            gone.status_code.should eq(202)
+            run_claimed_package_job(db, body_json(gone)["job_id"].as_s)
+
+            second = post_package_uninstall("spec-pkg")
+            second.status_code.should eq(202)
+            run_claimed_package_job(db, body_json(second)["job_id"].as_s)
+
+            record = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.spec-pkg' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record["status"].as_s.should eq("uninstalled")
           end
         end
       end

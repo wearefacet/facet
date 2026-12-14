@@ -122,13 +122,17 @@ module Facet
         state : String
 
       # Streaming results counters. Atomics so the producer and workers can
-      # update them without a mutex.
+      # update them without a mutex. `failed_ids` is written only from
+      # `add_failed!`, which the workers serialise through `@lock` — the
+      # readers (`ReprojectCLI`, `ReprojectJob`) run after the workers join.
       class Stats
         property processed : Atomic(Int32) = Atomic(Int32).new(0)
         property superseded : Atomic(Int32) = Atomic(Int32).new(0)
         property skipped : Atomic(Int32) = Atomic(Int32).new(0)
         property failed : Atomic(Int32) = Atomic(Int32).new(0)
         property failed_ids : Array(String) = [] of String
+
+        @lock = Mutex.new
 
         def add_processed! : Nil
           processed.add(1)
@@ -144,7 +148,7 @@ module Facet
 
         def add_failed!(id : String) : Nil
           failed.add(1)
-          failed_ids << id
+          @lock.synchronize { failed_ids << id }
         end
 
         # Rows the run actually attempted (any terminal counter). A run

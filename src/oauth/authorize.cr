@@ -389,7 +389,13 @@ module Facet
           # or hand-built resource URL. Answer `invalid_request` so the client
           # can fix the value. `access_denied` stays for a real role the
           # account does not hold.
-          role_content = IAM::Helpers.find_role_content(db, role)
+          # `find_role_content` demands the qualified projection id and fails
+          # loudly on any other shape, so a value without the `iam.Roles.`
+          # prefix skips the lookup and falls into the B-201 answer below.
+          role_content =
+            if role.starts_with?("iam.Roles.")
+              IAM::Helpers.find_role_content(db, role)
+            end
           unless role_content
             # B-201: the 400 names the required shape — bare role names are
             # ambiguous across domains, the parameter always carries the

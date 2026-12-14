@@ -245,6 +245,25 @@ module Facet
           body = io
 
           path = File.tempname("facet-domain-import")
+          begin
+            spooled = spool_body(body, path, max_bytes, hard_ceiling)
+            # The spooled bytes die with the request unless the caller
+            # took ownership (the Spooled result): both cap refusals and
+            # any mid-spool failure delete the temp file.
+            File.delete?(path) unless spooled.is_a?(Spooled)
+            spooled
+          rescue ex
+            File.delete?(path)
+            raise ex
+          end
+        end
+
+        # The per-chunk spool loop behind `spool_upload`. `413` once the
+        # body passes `max_bytes` — past the hard ceiling without
+        # draining, otherwise after the drain (the caller deletes the
+        # spooled file on both refusals, and on any exception the spool
+        # raises).
+        private def self.spool_body(body : IO, path : String, max_bytes : Int64, hard_ceiling : Int64) : Spooled | BodyError
           total = 0_i64
           over_cap = false
           File.open(path, "wb") do |f|

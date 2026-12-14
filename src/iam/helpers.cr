@@ -150,9 +150,17 @@ module Facet
       # References are always stored in the `{domain}.{Doctype}.{id}` form
       # (here `iam.Roles.admin`). The `id` of an `iam.Roles` projection is
       # exactly that qualified string, so the lookup is strict — no name
-      # fallback, no domain/doctype splitting, no tolerance.
-      def self.find_role_content(db : DB::Connection, role_name : String) : JSON::Any?
-        RoleStore.fetch(db, role_name)
+      # fallback, no domain/doctype splitting, no tolerance. A value without
+      # the `iam.Roles.` prefix matches no projection — that is a caller
+      # bug, and the guard refuses it.
+      def self.find_role_content(db : DB::Connection, qualified_id : String) : JSON::Any?
+        unless qualified_id.starts_with?("iam.Roles.")
+          raise ArgumentError.new(
+            "find_role_content expects the qualified projection id 'iam.Roles.<name>', " \
+            "got '#{qualified_id}' — a bare role name never matches any projection"
+          )
+        end
+        RoleStore.fetch(db, qualified_id)
       end
 
       # True when the role content's `connectivity` list carries the `mcp`

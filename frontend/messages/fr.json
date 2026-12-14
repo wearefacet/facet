@@ -648,7 +648,7 @@
 	"packages_report_line": "{domains} domaine(s) · {templates} modèle(s) de rôle · {apps} app(s) · {seeds} ligne(s) de référence",
 	"packages_pick_another": "Installer un autre package",
 	"packages_retry": "Réessayer",
-	"packages_sig_choose": "Ajouter le fichier .sig de l'éditeur (optionnel)",
+	"packages_sig_choose": "Ajouter le fichier .sig de l'éditeur",
 	"packages_sig_hint": "La signature détachée que l'éditeur fournit avec l'archive. Les envois manuels sont vérifiés avec elle.",
 	"packages_upgrade_title": "Mettre à jour {name}",
 	"packages_upgrade_desc": "Chargez l'archive .facet-pkg de la nouvelle version. Le plan montre les changements avant toute écriture.",

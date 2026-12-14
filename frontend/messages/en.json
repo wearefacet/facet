@@ -648,7 +648,7 @@
 	"packages_report_line": "{domains} domain(s) · {templates} role template(s) · {apps} app(s) · {seeds} seed row(s)",
 	"packages_pick_another": "Install another package",
 	"packages_retry": "Try again",
-	"packages_sig_choose": "Add the publisher's .sig file (optional)",
+	"packages_sig_choose": "Add the publisher's .sig file",
 	"packages_sig_hint": "The detached signature the publisher ships beside the archive. Manual uploads verify against it.",
 	"packages_upgrade_title": "Upgrade {name}",
 	"packages_upgrade_desc": "Upload the new release's .facet-pkg archive. The plan shows the changes before anything is written.",

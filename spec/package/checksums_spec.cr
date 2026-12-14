@@ -42,6 +42,20 @@ module Facet
         end
       end
 
+      it "lists dotfiles like any other file" do
+        with_pkg_tempdir do |root|
+          Dir.mkdir_p(File.join(root, "dist", ".well-known"))
+          File.write(File.join(root, "package.yml"), "format: 1\n")
+          File.write(File.join(root, "dist", ".well-known", "assetlinks.json"), "{}\n")
+
+          lines = Checksums.compute(root)
+          lines.map(&.path).should eq(["dist/.well-known/assetlinks.json", "package.yml"])
+
+          Checksums.write(root)
+          Checksums.verify(root) # must not raise
+        end
+      end
+
       it "round-trips: verify accepts the tree it was written for" do
         with_pkg_tempdir do |root|
           File.write(File.join(root, "package.yml"), "format: 1\n")

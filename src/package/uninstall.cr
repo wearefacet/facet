@@ -14,14 +14,17 @@ require "../domain/drop"
 module Facet
   module Package
     # The uninstall service (plan §4.6) — one job, one outer transaction.
-    # A package leaves the instance by dropping every domain it installed
-    # (`Domain::Drop` per target — the full-scope teardown that refuses
-    # while a draft branched from the domain is open), detaching and
-    # deleting its role templates through the existing template-delete
-    # flow (referencing roles become custom and keep their rights), and
-    # disabling its apps (the deployments and call history stay). Data is
-    # not exported automatically — the admin exports the domains first;
-    # the admin UI's confirm dialog says so before the job enqueues.
+    # The preflight refuses while a draft branched from a target domain is
+    # open, and refuses while another installed package holds rights on a
+    # domain this package provides. A package leaves the instance by
+    # dropping every domain it installed (`Domain::Drop` per target — the
+    # full-scope teardown), running the remove resolution for its role
+    # templates and deleting them (`doc/backend/rbac.md` → Deletion — a
+    # role that keeps refs outside the package is recomposed from them; a
+    # role with no ref left becomes custom with no rights), and disabling
+    # its apps (the deployments and call history stay). Data is not
+    # exported automatically — the admin exports the domains first; the
+    # admin UI's confirm dialog says so before the job enqueues.
     #
     # The `core.InstalledPackage` record stays, marked `uninstalled` —
     # the audit trail of what was installed, when, and by whom. A
@@ -57,6 +60,10 @@ module Facet
           return err
         end
 
+        if err = dependents_refusal(db, installed)
+          return err
+        end
+
         Plan.new(
           name: installed.name,
           domains: installed.domain_map.values.uniq!.sort!,
@@ -77,10 +84,46 @@ module Facet
         nil
       end
 
+      # The preflight dependents check: another installed package that
+      # requires a domain this package provides refuses the teardown with
+      # a `409` naming the package(s) and the domain(s). The record keeps
+      # no manifest `requires` list, so the check reads the dependency the
+      # persisted data does carry — the rights the other package's role
+      # templates and apps hold on the dropped domains. The archive
+      # validation allows a grant target only on a provided or a required
+      # domain, so rights there mean a requirement there.
+      def self.dependents_refusal(db : DB::Connection, installed : Records::Installed) : Facet::ServiceError?
+        targets = installed.domain_map.values.uniq!.sort!
+        return nil if targets.empty?
+
+        blocked = [] of String
+        details = [] of ValidationError
+        Records.installed_index(db).each do |name, entry|
+          next if name == installed.name
+          next if entry[:status] == "uninstalled"
+          other = Records.find(db, name)
+          next unless other
+          held = held_domains(db, other, targets)
+          next if held.empty?
+          line = "package '#{name}' requires domain(s) #{held.join(", ")}"
+          blocked << line
+          details << ValidationError.new(line, code: "package_dependents")
+        end
+        return nil if blocked.empty?
+
+        Facet::ServiceError.new(409,
+          "Package '#{installed.name}' cannot be uninstalled: #{blocked.join("; ")}",
+          details: details)
+      end
+
       # Uninstalls the package `name` in one outer transaction.
       def self.call(db : DB::Connection, name : String, actor_id : String = "system") : Result | Facet::ServiceError
         installed = find_installed(db, name)
         return installed if installed.is_a?(Facet::ServiceError)
+
+        if err = dependents_refusal(db, installed)
+          return err
+        end
 
         actor = RBAC::AuthContext.system(Install::ACTIONER_ID)
         counters = Counters.new
@@ -165,8 +208,8 @@ module Facet
         nil
       end
 
-      # Phase 2 — the role templates: every referencing role detaches
-      # first (keeps its materialized rights, records the provenance),
+      # Phase 2 — the role templates: every referencing role first goes
+      # through the remove resolution (`doc/backend/rbac.md` → Deletion),
       # then the template deletes. A template that is already gone was
       # deleted by hand; nothing to do.
       private def self.detach_and_delete_templates(
@@ -177,22 +220,12 @@ module Facet
         counters : Counters,
         warnings : Array(String),
       ) : Facet::ServiceError?
-        surface_names(installed, "role_template", "iam.RoleTemplate.").each do |template_name|
-          RBAC::RoleComposition.referencing_roles(txn, template_name).each do |role_id|
-            detached = Document::Update.call(txn, "iam", "Roles", role_id,
-              {"template_refs" => [] of JSON::Any}.to_json, actor,
-              actioner_id: actor_id, skip_authorization: true)
-            if detached.is_a?(Facet::ServiceError)
-              if detached.status == 404
-                warnings << "role '#{role_id}' was already gone"
-              else
-                return detached
-              end
-            else
-              counters.roles_detached += 1
-            end
-          end
+        template_names = surface_names(installed, "role_template", "iam.RoleTemplate.")
+        if err = rebase_referencing_roles(txn, template_names, actor, actor_id, counters, warnings)
+          return err
+        end
 
+        template_names.each do |template_name|
           deleted = Document::Delete.call(txn, "iam", "RoleTemplate",
             "iam.RoleTemplate.#{template_name}", actor, actioner_id: actor_id,
             skip_authorization: true)
@@ -206,6 +239,59 @@ module Facet
           end
         end
         nil
+      end
+
+      # The remove resolution for one teardown: one rewrite per
+      # referencing role, before any template deletes. A role that keeps
+      # refs outside the package sends them as its `template_refs` write;
+      # the compose path re-derives its rights from the remaining
+      # templates, and the package's rights go. A role whose every ref is
+      # a package template sends the empty merge as an explicit rights
+      # write — custom, no rights, provenance in `derived_from`. The
+      # counter covers both resolutions: the role the teardown rewrote.
+      private def self.rebase_referencing_roles(
+        txn : DB::Connection,
+        template_names : Array(String),
+        actor : RBAC::AuthContext,
+        actor_id : String,
+        counters : Counters,
+        warnings : Array(String),
+      ) : Facet::ServiceError?
+        role_ids = [] of String
+        template_names.each do |template_name|
+          RBAC::RoleComposition.referencing_roles(txn, template_name).each do |role_id|
+            role_ids << role_id unless role_ids.includes?(role_id)
+          end
+        end
+
+        role_ids.sort!.each do |role_id|
+          refs = RBAC::RoleComposition.role_template_refs(txn, role_id)
+          remaining = refs.reject { |ref| template_names.includes?(ref) }
+          patch = remaining.empty? ? empty_merge_patch : {"template_refs" => remaining}.to_json
+          updated = Document::Update.call(txn, "iam", "Roles", role_id, patch, actor,
+            actioner_id: actor_id, skip_authorization: true)
+          if updated.is_a?(Facet::ServiceError)
+            if updated.status == 404
+              warnings << "role '#{role_id}' was already gone"
+            else
+              return updated
+            end
+          else
+            counters.roles_detached += 1
+          end
+        end
+        nil
+      end
+
+      # The empty merge as an explicit rights write — the half of the
+      # remove resolution that detaches: the composition clears
+      # `template_refs`, lands no rights, and records where they came
+      # from. The tags read at the fail-closed default.
+      private def self.empty_merge_patch : String
+        {
+          "permissions"  => [] of JSON::Any,
+          "visible_tags" => RBAC::VisibleTags.default.to_h,
+        }.to_json
       end
 
       # Phase 3 — the apps: disabled, not deleted; the deployments and
@@ -236,6 +322,62 @@ module Facet
       end
 
       # ── Private ─────────────────────────────────────────────────────────
+
+      # The dropped domains that one other installed package holds rights
+      # on — through its live role templates' permission lines and its
+      # apps' grant targets.
+      private def self.held_domains(
+        db : DB::Connection,
+        other : Records::Installed,
+        targets : Array(String),
+      ) : Array(String)
+        held = [] of String
+        keep = ->(domain : String) do
+          held << domain if targets.includes?(domain) && !held.includes?(domain)
+        end
+
+        surface_names(other, "role_template", "iam.RoleTemplate.").each do |template_name|
+          content = RBAC::RoleComposition.load_template(db, template_name)
+          next unless content
+          lines = content.as_h?.try(&.["permissions"]?.try(&.as_a?)) || next
+          lines.each do |raw|
+            permission = parse_permission(raw)
+            next unless permission
+            keep.call(permission.domain)
+          end
+        end
+
+        surface_names(other, "app", "app.App.").each do |slug|
+          content = app_content(db, slug)
+          next unless content
+          grants = content.as_h?.try(&.["grants"]?.try(&.as_a?)) || next
+          grants.each do |grant|
+            target = grant.as_h?.try(&.["target"]?.try(&.as_s?)) || next
+            segment, dot, _rest = target.partition('.')
+            next if dot.empty? # bare form — the grant parse refuses it with its own error
+            keep.call(segment)
+          end
+        end
+
+        held.sort!
+      end
+
+      # One permission line, or `nil` when the line is malformed. The
+      # merge skips malformed lines the same way — one bad line never
+      # aborts the check.
+      private def self.parse_permission(raw : JSON::Any) : RBAC::Permission?
+        RBAC::Permission.from_json(raw)
+      rescue ArgumentError
+        nil
+      end
+
+      # The live `app.App` content for one slug, or `nil` when the row is
+      # gone (deleted by hand).
+      private def self.app_content(db : DB::Connection, slug : String) : JSON::Any?
+        db.query_one?("SELECT content FROM projections WHERE domain = 'app' AND doc_type = 'App' " \
+                      "AND id = $1 AND deleted_at IS NULL",
+          slug, as: JSON::Any)
+      end
 
       private def self.find_installed(db : DB::Connection, name : String) : Records::Installed | Facet::ServiceError
         installed = Records.find(db, name)

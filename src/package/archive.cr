@@ -7,6 +7,7 @@ require "yaml"
 require "file"
 require "file_utils"
 
+require "../config"
 require "../util/yaml_include"
 require "../util/yaml_json"
 require "../domain/portable/archive"
@@ -42,12 +43,21 @@ module Facet
     # ```
     #
     # Reading is strict: unknown section layouts, unsafe zip entry names,
-    # duplicate entries, and a failing `CHECKSUMS` verification all raise
-    # `Package::Error` with a message that names the offending path. The
+    # duplicate entries, an unpacked size past the cap, and a failing
+    # `CHECKSUMS` verification all raise `Package::Error` with a message
+    # that names the offending path. The
     # cross-reference checks between the manifest and the sections live
     # in `validate` — `read` accepts structurally well-formed input,
     # `validate` judges it against its own manifest.
     module Archive
+      # How many times the upload cap (`packages.max_bytes`) the total
+      # unpacked size of one zip may reach. 10x is generous headroom for
+      # the deflate ratio a real build reaches (source, YAML, assets); a
+      # zip bomb compresses orders of magnitude better and hits the cap
+      # early, before its bytes reach disk. Derived, not an operator
+      # knob — the upload cap stays the one configured bound.
+      UNPACK_CAP_FACTOR = 10
+
       # One domain bundle inside the package. `name` is the directory
       # basename without the `.facet-domain` suffix — the package's
       # default target name for the domain (renamable at install).
@@ -134,6 +144,7 @@ module Facet
       private def self.read_zip(path : String) : Envelope
         scratch = File.tempname("facet-package-extract")
         Dir.mkdir_p(scratch)
+        unpack_cap = Config.instance.packages.max_bytes * UNPACK_CAP_FACTOR
         begin
           seen = Set(String).new
           Compress::Zip::File.open(path) do |zip|
@@ -148,7 +159,7 @@ module Facet
               else
                 Dir.mkdir_p(File.dirname(target))
                 File.open(target, "wb") do |f|
-                  entry.open { |io| IO.copy(io, f) }
+                  entry.open { |io| IO.copy(io, UnpackWriter.new(f, unpack_cap)) }
                 end
               end
             end
@@ -160,6 +171,31 @@ module Facet
           raise Error.new("Unreadable zip archive: #{ex.message}")
         ensure
           FileUtils.rm_r(scratch) if Dir.exists?(scratch)
+        end
+      end
+
+      # Counts the bytes written to the extraction target and refuses
+      # past `limit`, mid-stream. The count happens while the bytes are
+      # written — not from the zip's declared sizes — because a zip's
+      # central directory can understate the real uncompressed total.
+      private class UnpackWriter < IO
+        @written : Int64 = 0
+
+        def initialize(@io : IO, @limit : Int64)
+        end
+
+        def read(slice : Bytes) : Int32
+          @io.read(slice)
+        end
+
+        def write(slice : Bytes) : Nil
+          @written += slice.size
+          if @written > @limit
+            # Qualified: inside an IO subclass a bare `Error` would
+            # resolve to `IO::Error`, not `Package::Error`.
+            raise Package::Error.new("The archive's unpacked size exceeds the cap of #{@limit} bytes — refusing the archive")
+          end
+          @io.write(slice)
         end
       end
 
@@ -273,7 +309,7 @@ module Facet
           dist = {} of String => Bytes
           dist_root = File.join(app_path, "dist")
           if Dir.exists?(dist_root)
-            Dir.glob(File.join(dist_root, "**", "*")).select { |f| File.file?(f) }.sort!.each do |file|
+            Dir.glob(File.join(dist_root, "**", "*"), match: Checksums::GLOB_MATCH).select { |f| File.file?(f) }.sort!.each do |file|
               relative = file[dist_root.size..].lstrip('/')
               dist[relative] = read_bytes(file)
             end
@@ -575,7 +611,7 @@ module Facet
       end
 
       private def self.tree_files(root : String) : Array(String)
-        Dir.glob(File.join(root, "**", "*")).select { |p| File.file?(p) }.sort!
+        Dir.glob(File.join(root, "**", "*"), match: Checksums::GLOB_MATCH).select { |p| File.file?(p) }.sort!
       end
 
       private def self.copy_file(from : String, to : String) : Nil

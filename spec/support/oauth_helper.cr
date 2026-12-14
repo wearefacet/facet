@@ -8,10 +8,10 @@
 # constructs the same `app.App`, `iam.Roles`, and `iam.Account` fixtures, then
 # exercises the flow. Centralizing the builders here:
 #
-# - keeps the role-id convention uniform across specs (Accounts store **bare**
-#   role names — `find_role_content` splits a qualified `"iam.Roles.reader"`
-#   on `.` with limit 2, producing `name="Roles.reader"` which never matches
-#   a role whose `name` is `"reader"`; bare names always work;
+# - keeps the role-id convention uniform across specs (roles are carried as
+#   their **qualified** projection id — `iam.Roles.reader` — in
+#   `iam.Account.roles` and in every `find_role_content` lookup, which
+#   resolves by `projections.id` only;
 # - runs the Lua `create` hook on `app.App` so the auto-generated `client_id`
 #   is materialized the same way production paths do it;
 # - returns the auto-generated `client_id` alongside the doc id, so callers
