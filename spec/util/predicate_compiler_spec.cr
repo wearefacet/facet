@@ -30,12 +30,14 @@ alias PredicateDef = Facet::Doctype::DoctypeDefinition
 alias PredicateFieldDef = Facet::Doctype::FieldDefinition
 
 # Top-level fixture helpers (Crystal forbids `def` inside `describe`).
+# `private` keeps them file-scoped: the same names exist in
+# spec/document/filter_compiler_spec.cr (see spec_defs_check).
 
-def jv(raw) : JSON::Any
+private def jv(raw) : JSON::Any
   JSON::Any.new(raw)
 end
 
-def jarr(items : Array(JSON::Any)) : JSON::Any
+private def jarr(items : Array(JSON::Any)) : JSON::Any
   JSON::Any.new(items)
 end
 
