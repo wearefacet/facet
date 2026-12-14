@@ -301,10 +301,11 @@ module Facet
         return name == "eq" if shape.null_token?
 
         if definition.nil?
-          # The nil-definition contract: only the scalar text emitters (and
-          # the membership emitter, which is scalar-text too) compile
-          # without a field type. Every type-aware operator fails closed.
-          return name == "in" if shape.in_array?
+          # The nil-definition contract: only the scalar text emitters
+          # compile without a field type. `in` is a declared-field operator
+          # (its admission rides the field's derived operator set), so
+          # authoring refuses it without a definition and the runtime fails
+          # closed the same way.
           return TEXT_FAMILY_OPERATORS.includes?(name)
         end
 
@@ -409,13 +410,23 @@ module Facet
       # match absent-field rows and widen access. Equality never reads the
       # marker — `lhs = $n` and `lhs = ANY(ARRAY[$n])` answer rows
       # identically.
+      #
+      # `numeric` marks a data value (a literal, an `in` array, or a set)
+      # resolved on an `integer` / `duration` field: the emitter binds the
+      # predicate against `jsonb_as_numeric` with `::numeric` casts, the
+      # same shape the user filter surface compiles for the field — a text
+      # extract would compare `'100.0'` unequal to `100` and miss the
+      # `btree_numeric` index. Identity values (`$self`,
+      # `$organizational_unit`) are never marked: their binds are account
+      # ids and paths, not numbers.
       struct ResolvedPredicate
         getter field : String
         getter operator : Doctype::Operator
         getter value : ResolvedValue
         getter? set_value : Bool
+        getter? numeric : Bool
 
-        def initialize(@field : String, @operator : Doctype::Operator, @value : ResolvedValue, @set_value : Bool = false)
+        def initialize(@field : String, @operator : Doctype::Operator, @value : ResolvedValue, @set_value : Bool = false, @numeric : Bool = false)
         end
       end
 
@@ -762,9 +773,40 @@ module Facet
         when .null?
           emit_null_clause(lhs, predicate.operator, idx)
         when .forms?
-          emit_forms_clause(lhs, predicate.operator, value.forms, definition, idx, strict, predicate.set_value?)
+          if predicate.numeric? && (numeric_lhs = numeric_forms_lhs(predicate.field, definition))
+            emit_forms_clause(numeric_lhs, predicate.operator, numeric_forms(value.forms), definition, idx, strict, predicate.set_value?)
+          else
+            emit_forms_clause(lhs, predicate.operator, value.forms, definition, idx, strict, predicate.set_value?)
+          end
         else
           emit_comparison_clause(predicate.field, predicate.operator, value.raw, definition, idx, strict)
+        end
+      end
+
+      # The typed LHS for a numerically marked predicate: the
+      # `jsonb_as_numeric` extract the user surface compiles for the field,
+      # or `nil` when the definition is missing, the field is not declared,
+      # or the field does not route through the numeric helper — the caller
+      # keeps the text extract, which is the fail-closed form for an
+      # undeclared field. The field name is validated before interpolation
+      # (defence in depth — the resolvers validated it at parse time).
+      private def self.numeric_forms_lhs(field : String, definition : Doctype::DoctypeDefinition?) : String?
+        return nil if definition.nil?
+        return nil if definition.fields[field]?.nil?
+        return nil unless Util::FilterClauses.typed_field_type(definition, field) == "jsonb_as_numeric"
+        Util::Identifier.validate!(field, "PredicateCompiler field")
+        "jsonb_as_numeric(content->'#{field}')"
+      end
+
+      # Rebinds a numerically marked predicate's forms with the `::numeric`
+      # placeholder cast. The resolvers bind data values verbatim; the cast
+      # is an emit-time decision, so a stored `'100.0'` bind compares
+      # numerically against the stored JSON number.
+      private def self.numeric_forms(values : Array(Array(Form))) : Array(Array(Form))
+        values.map do |forms|
+          forms.map do |form|
+            form.cast.empty? ? Form.new(form.bind, "::numeric") : form
+          end
         end
       end
 
@@ -895,15 +937,15 @@ module Facet
         idx : Int32,
         negated : Bool,
       ) : {String, Array(::DB::Any), Int32}
-        binds = values.flatten.map(&.bind)
-        return {"FALSE", [] of ::DB::Any, idx} if binds.empty?
+        forms = values.flatten
+        return {"FALSE", [] of ::DB::Any, idx} if forms.empty?
 
         params = [] of ::DB::Any
         n = idx
-        groups = binds.each_slice(MEMBERSHIP_CHUNK).map do |chunk|
-          placeholders = chunk.map do |bind|
-            placeholder = "$#{n}"
-            params << bind
+        groups = forms.each_slice(MEMBERSHIP_CHUNK).map do |chunk|
+          placeholders = chunk.map do |form|
+            placeholder = "$#{n}#{form.cast}"
+            params << form.bind
             n += 1
             placeholder
           end
@@ -965,6 +1007,7 @@ module Facet
         value : ResolvedValue,
         idx : Int32,
       ) : {String, Array(::DB::Any), Int32}
+        Util::Identifier.validate!(field, "PredicateCompiler field")
         lhs = "content->'#{field}'"
 
         if value.kind.null?
@@ -1089,6 +1132,8 @@ module Facet
         strict : Bool,
       ) : {String, Array(::DB::Any), Int32}
         return {"FALSE", [] of ::DB::Any, idx} if field == "id" || field == "parent_id"
+
+        Util::Identifier.validate!(field, "PredicateCompiler field")
 
         defn = definition
         return {"FALSE", [] of ::DB::Any, idx} if defn.nil?

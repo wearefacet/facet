@@ -10,6 +10,7 @@ require "../../src/doctype/field_types/string_type"
 require "../../src/doctype/field_types/money_type"
 require "../../src/doctype/field_types/array_type"
 require "../../src/doctype/field_types/reference_type"
+require "../../src/doctype/field_types/integer_type"
 require "../../src/doctype/doctype_definition"
 require "../../src/util/money"
 require "../../src/util/predicate_compiler"
@@ -57,6 +58,7 @@ def unit_definition : PredicateDef
     "f"        => PredicateFieldDef.new(type: Facet::Doctype::StringType.new, filters: [Facet::Doctype::FilterCapability::Equality]),
     "name"     => PredicateFieldDef.new(type: Facet::Doctype::StringType.new, filters: [Facet::Doctype::FilterCapability::Comparison]),
     "price"    => PredicateFieldDef.new(type: Facet::Doctype::MoneyType.new, filters: [Facet::Doctype::FilterCapability::Comparison, Facet::Doctype::FilterCapability::Currency]),
+    "level"    => PredicateFieldDef.new(type: Facet::Doctype::IntegerType.new, filters: [Facet::Doctype::FilterCapability::Equality, Facet::Doctype::FilterCapability::Comparison]),
     "tags"     => PredicateFieldDef.new(type: Facet::Doctype::ArrayType.new, filters: [Facet::Doctype::FilterCapability::Membership]),
     "company"  => PredicateFieldDef.new(type: Facet::Doctype::ReferenceType.new, doctype: "crm.Company", filters: [Facet::Doctype::FilterCapability::Equality]),
     "machines" => PredicateFieldDef.new(type: Facet::Doctype::ReferenceType.new, doctype: "crm.Machine", collection: true, filters: [Facet::Doctype::FilterCapability::Equality]),
@@ -67,6 +69,11 @@ end
 # Builds one resolved predicate.
 def rp(field : String, operator : Op, value : PC::ResolvedValue) : PC::ResolvedPredicate
   PC::ResolvedPredicate.new(field, operator, value)
+end
+
+# Builds one resolved predicate carrying the numeric marker.
+def numeric_rp(field : String, operator : Op, value : PC::ResolvedValue) : PC::ResolvedPredicate
+  PC::ResolvedPredicate.new(field, operator, value, numeric: true)
 end
 
 # The placeholder list of one membership group, `$from` through `$to`.
@@ -433,6 +440,57 @@ describe Facet::Util::PredicateCompiler do
       end
     end
 
+    describe "numeric forms routing (marked data values on integer fields)" do
+      it "binds a marked eq against jsonb_as_numeric with the numeric cast" do
+        value = PC::ResolvedValue.forms([[PC::Form.new("100.0")]])
+        clauses, params = PC.compile_predicates([numeric_rp("level", Op::Eq, value)], definition)
+        clauses.should eq(["jsonb_as_numeric(content->'level') = $1::numeric"])
+        params.should eq(["100.0"])
+      end
+
+      it "binds a marked single ne as a numeric IS DISTINCT FROM (the user path shape)" do
+        value = PC::ResolvedValue.forms([[PC::Form.new("100.0")]])
+        clauses, params = PC.compile_predicates([numeric_rp("level", Op::Ne, value)], definition)
+        clauses.should eq(["jsonb_as_numeric(content->'level') IS DISTINCT FROM $1::numeric"])
+        params.should eq(["100.0"])
+      end
+
+      it "binds a marked set eq as numeric chunked membership" do
+        value = PC::ResolvedValue.forms([[PC::Form.new("100.0")], [PC::Form.new("200")]])
+        clauses, params = PC.compile_predicates([numeric_rp("level", Op::Eq, value)], definition)
+        clauses.should eq(["jsonb_as_numeric(content->'level') = ANY(ARRAY[$1::numeric, $2::numeric])"])
+        params.should eq(["100.0", "200"])
+      end
+
+      it "keeps a marked set ne as negated numeric membership, never IS DISTINCT FROM" do
+        value = PC::ResolvedValue.forms([[PC::Form.new("100.0")], [PC::Form.new("200")]])
+        clauses, params = PC.compile_predicates([numeric_rp("level", Op::Ne, value)], definition)
+        clauses.should eq(["NOT (jsonb_as_numeric(content->'level') = ANY(ARRAY[$1::numeric, $2::numeric]))"])
+        params.should eq(["100.0", "200"])
+      end
+
+      it "routes a marked in as numeric membership" do
+        value = PC::ResolvedValue.forms([[PC::Form.new("100.0")], [PC::Form.new("200")]])
+        clauses, params = PC.compile_predicates([numeric_rp("level", Op::In, value)], definition)
+        clauses.should eq(["jsonb_as_numeric(content->'level') = ANY(ARRAY[$1::numeric, $2::numeric])"])
+        params.should eq(["100.0", "200"])
+      end
+
+      it "keeps an unmarked predicate on the scalar text path" do
+        value = PC::ResolvedValue.forms([[PC::Form.new("100.0")]])
+        clauses, params = PC.compile_predicates([rp("level", Op::Eq, value)], definition)
+        clauses.should eq(["content->>'level' = $1"])
+        params.should eq(["100.0"])
+      end
+
+      it "keeps a marked predicate on the text path when the field does not route numeric" do
+        value = PC::ResolvedValue.forms([[PC::Form.new("x")]])
+        clauses, params = PC.compile_predicates([numeric_rp("f", Op::Eq, value)], definition)
+        clauses.should eq(["content->>'f' = $1"])
+        params.should eq(["x"])
+      end
+    end
+
     describe "reserved fields" do
       it "reads the id field from the row id column" do
         clauses, params = PC.compile_predicates([rp("id", Op::Eq, PC::ResolvedValue.single("abc"))], definition)
@@ -689,9 +747,38 @@ describe Facet::Util::PredicateCompiler do
   describe "field identifier guard" do
     definition = unit_definition
 
-    it "raises ArgumentError for a field name that is not a SQL-safe identifier" do
+    it "raises ArgumentError for a field name with a single quote" do
       expect_raises(ArgumentError, /PredicateCompiler field/) do
         PC.compile_predicates([rp("x' UNION SELECT 1 --", Op::Eq, PC::ResolvedValue.single("v"))], definition)
+      end
+    end
+
+    it "raises ArgumentError for a field name with a space" do
+      expect_raises(ArgumentError, /PredicateCompiler field/) do
+        PC.compile_predicates([rp("bad field", Op::Eq, PC::ResolvedValue.single("v"))], definition)
+      end
+    end
+
+    it "raises ArgumentError for a field name with a semicolon" do
+      expect_raises(ArgumentError, /PredicateCompiler field/) do
+        PC.compile_predicates([rp("field; DROP TABLE", Op::Eq, PC::ResolvedValue.single("v"))], definition)
+      end
+    end
+
+    it "raises ArgumentError for a raw-ordering predicate with an unsafe field name" do
+      expect_raises(ArgumentError, /PredicateCompiler field/) do
+        PC.compile_predicates([rp("field; DROP TABLE", Op::Gt, PC::ResolvedValue.raw(jv("x")))], definition)
+      end
+    end
+
+    it "raises ArgumentError for a container field name that is not a SQL-safe identifier" do
+      fields = {
+        "bad;field" => PredicateFieldDef.new(type: Facet::Doctype::ArrayType.new, filters: [Facet::Doctype::FilterCapability::Membership]),
+      } of String => PredicateFieldDef
+      bad_definition = PredicateDef.new(doctype: "Bad", domain: "core", fields: fields)
+      value = PC::ResolvedValue.forms([[PC::Form.new("x")]])
+      expect_raises(ArgumentError, /PredicateCompiler field/) do
+        PC.compile_predicates([rp("bad;field", Op::Eq, value)], bad_definition)
       end
     end
 

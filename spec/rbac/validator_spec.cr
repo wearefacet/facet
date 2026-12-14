@@ -700,11 +700,12 @@ module Facet::RBAC
         errors.should be_empty
       end
 
-      it "accepts an in array on enum, reference, and text fields" do
+      it "accepts an in array on enum, reference, text, and numeric fields" do
         defn = build_scope_capability_definition({
           "by_level" => {"level__in" => ["a", "b"]} of String => String | Array(String),
           "by_team"  => {"team__in" => ["iam.Account.1"]} of String => String | Array(String),
           "by_text"  => {"text__in" => ["x"]} of String => String | Array(String),
+          "by_count" => {"count__in" => ["5", "100.0"]} of String => String | Array(String),
         } of String => Hash(String, String | Array(String)))
         errors = [] of Facet::ValidationError
         Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)

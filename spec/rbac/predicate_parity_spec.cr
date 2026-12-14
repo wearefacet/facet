@@ -225,6 +225,36 @@ module Facet::RBAC
       end
     end
 
+    it "matches numeric eq, ne, and in with non-canonical literals identically" do
+      with_db do |db|
+        ids = parity_setup(db)
+        # A non-canonical literal (`100.0` vs the stored `100`) matches
+        # through the numeric typed builder on both surfaces — the text
+        # extract would compare it unequal and miss the row.
+        parity_assert_twin(db, ids, {"level" => "100.0"}, {"level__eq" => JSON::Any.new("100.0")}, ["r2"])
+        # The negation excludes r2 numerically too: every other row's level
+        # is a different number or absent (an absent field is DISTINCT FROM
+        # any bound on both surfaces).
+        parity_assert_twin(db, ids, {"level__ne" => "100.0"}, {"level__ne" => JSON::Any.new("100.0")},
+          ["r1", "r3", "r4", "r5", "r6", "r7", "child"])
+        parity_assert_twin(db, ids, {"level__in" => ["100.0", "200"]},
+          {"level__in" => parity_strings(["100.0", "200"])}, ["r2", "r3"])
+      end
+    end
+
+    it "matches a set on an integer field through the numeric builder" do
+      with_db do |db|
+        ids = parity_setup(db)
+        # No user twin exists for a set value; the pin is the numeric
+        # semantics: the resolved set binds through jsonb_as_numeric, so a
+        # non-canonical set entry still matches the stored number.
+        rows = parity_scope_ids(db, {"level" => "$levels"},
+          Facet::RBAC::ScopeContext.new("acc_1", "/eng/"),
+          {"levels" => ["100.0"]})
+        rows.sort.should eq([ids["r2"]])
+      end
+    end
+
     it "matches the ordering operators on integer identically" do
       with_db do |db|
         ids = parity_setup(db)
@@ -281,6 +311,23 @@ module Facet::RBAC
         parity_assert_twin(db, ids, {"tags" => "eng"}, {"tags" => JSON::Any.new("eng")}, ["r1", "r4"])
         parity_assert_twin(db, ids, {"tags__contains" => "eng"}, {"tags__contains" => JSON::Any.new("eng")}, ["r1", "r4"])
         parity_assert_twin(db, ids, {"tags__overlaps" => "misc"}, {"tags__overlaps" => JSON::Any.new("misc")}, ["r1", "r5"])
+      end
+    end
+
+    it "reads a multi-value container bound as any-element in scopes, all-of on the user surface" do
+      with_db do |db|
+        ids = parity_setup(db)
+        # The scope grammar binds one value per predicate and OR-combines
+        # the set's element tests: a set of two tags matches every row
+        # holding at least one of them.
+        rows = parity_scope_ids(db, {"tags" => "$my_tags"},
+          Facet::RBAC::ScopeContext.new("acc_1", "/eng/"),
+          {"my_tags" => ["eng", "misc"]})
+        rows.sort.should eq([ids["r1"], ids["r4"], ids["r5"]].sort)
+        # The user grammar reads eq on an array as an alias of contains —
+        # the row must hold all of the values.
+        rows = parity_user_ids(db, {"tags__eq" => parity_strings(["eng", "misc"])})
+        rows.sort.should eq([ids["r1"]].sort)
       end
     end
 

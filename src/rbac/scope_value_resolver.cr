@@ -119,7 +119,8 @@ module Facet
           stored_forms(field_def, value).map { |bind| Util::PredicateCompiler::Form.new(bind) }
         end
         Util::PredicateCompiler::ResolvedPredicate.new(
-          field, operator, Util::PredicateCompiler::ResolvedValue.forms(logical), set_value: true
+          field, operator, Util::PredicateCompiler::ResolvedValue.forms(logical), set_value: true,
+          numeric: numeric_data_predicate?(field_def, operator, sv.type),
         )
       end
 
@@ -137,7 +138,10 @@ module Facet
         logical = sv.values.map do |value|
           stored_forms(field_def, value).map { |bind| Util::PredicateCompiler::Form.new(bind) }
         end
-        Util::PredicateCompiler::ResolvedPredicate.new(field, operator, Util::PredicateCompiler::ResolvedValue.forms(logical))
+        Util::PredicateCompiler::ResolvedPredicate.new(
+          field, operator, Util::PredicateCompiler::ResolvedValue.forms(logical),
+          numeric: numeric_data_predicate?(field_def, operator, sv.type),
+        )
       end
 
       # A literal or `$organizational_unit` value: normalize the bound on a
@@ -174,7 +178,32 @@ module Facet
         return unsatisfiable(field, operator) if normalized.nil?
 
         forms = stored_forms(field_def, normalized).map { |bind| Util::PredicateCompiler::Form.new(bind) }
-        Util::PredicateCompiler::ResolvedPredicate.new(field, operator, Util::PredicateCompiler::ResolvedValue.forms([forms]))
+        Util::PredicateCompiler::ResolvedPredicate.new(
+          field, operator, Util::PredicateCompiler::ResolvedValue.forms([forms]),
+          numeric: numeric_data_predicate?(field_def, operator, sv.type),
+        )
+      end
+
+      # True when a data value on this field must bind through the typed
+      # numeric builder: an `integer` / `duration` field routes its
+      # `eq` / `ne` / `in` predicates against `jsonb_as_numeric` on the
+      # user filter surface (`route_typed_comparison`), so the scope
+      # surface marks the same routing — a text extract would compare
+      # `'100.0'` unequal to the stored `100` and miss the `btree_numeric`
+      # index. `eq` / `ne` ride the numeric route only when the field
+      # declares the `equality` / `comparison` capability that creates the
+      # index; `in` follows the field type, the same rule the user path
+      # applies. Identity values (`$self`, `$organizational_unit`) bind
+      # account ids and paths, never numbers, so they keep the text path.
+      private def self.numeric_data_predicate?(field_def : Doctype::FieldDefinition?, operator : Doctype::Operator, sv_type : ScopeValueType) : Bool
+        return false if field_def.nil?
+        return false if sv_type == ScopeValueType::Self || sv_type == ScopeValueType::OrganizationalUnit || sv_type == ScopeValueType::Null
+        type_name = field_def.type.try(&.type_name)
+        return false unless type_name == "integer" || type_name == "duration"
+        return true if operator.in?
+        return false unless operator.eq? || operator.ne?
+        caps = field_def.filters
+        !caps.nil? && caps.any? { |c| c.equality? || c.comparison? }
       end
 
       # True when a literal `eq` must route through the money builder: a

@@ -701,7 +701,7 @@ module Facet
                     Util::PredicateCompiler::ScopeValueShape::InArray)
         errors << ValidationError.new(
           field: nil,
-          message: "#{context}: the array value for 'in' is not served on this field (in arrays are served on text-scalar, enum, and single-value reference fields)",
+          message: "#{context}: the array value for 'in' is not served on this field (in arrays are served on text-scalar, enum, numeric, and single-value reference fields)",
           code: code,
         )
       end

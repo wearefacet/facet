@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "log"
 require "pg"
 require "../util/identifier"
 require "../util/filter_clauses"
@@ -24,6 +25,8 @@ module Facet
     # This is a trusted-bypass component — it reads raw projections,
     # never calling into RBAC-enforced read paths.
     module ContextResolver
+      Log = ::Log.for("facet.rbac.context_resolver")
+
       # A type alias for the memo cache: domain → set_name → resolved values.
       Memo = Hash(String, Hash(String, Array(String)))
 
@@ -177,8 +180,17 @@ module Facet
               wh[k] = s
             elsif arr = v.as_a?
               # An `in` array of literal strings; non-string entries have
-              # no literal meaning and drop (authoring refuses them).
-              wh[k] = arr.compact_map(&.as_s?)
+              # no literal meaning and drop (authoring refuses them). The
+              # drop only narrows the resolved set, but a stored definition
+              # written before the validator existed must say so in the
+              # log — a silently smaller set is hard to debug downstream.
+              strings = arr.compact_map(&.as_s?)
+              if strings.size != arr.size
+                Log.warn do
+                  "Context set '#{name}': the in value for '#{k}' dropped #{arr.size - strings.size} non-string #{arr.size - strings.size == 1 ? "entry" : "entries"} (authoring refuses them); fix the stored definition"
+                end
+              end
+              wh[k] = strings
             else
               raise ArgumentError.new("Context set '#{name}': where value for '#{k}' must be a string or an array of strings")
             end
