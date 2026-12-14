@@ -29,9 +29,8 @@ and falls back to the table.
   logic).
 - `frontend/src/lib/grid/filterMatch.ts` — the client-side `field__op` matcher behind the
   created row's "hidden by filter" dim (pure logic).
-- `frontend/src/lib/grid/floatPlacement.ts` — the inline floaters' flip action
-  (`placeFloater`) and the portalled pickers' one-shot viewport placement
-  (`portalFloater`).
+- `frontend/src/lib/grid/floatPlacement.ts` — the portalled panels' one-shot viewport
+  placement (`portalFloater`).
 - `frontend/src/lib/grid/writeQueue.ts` — per-row write batching, concurrency cap, and the
   action-scoped session undo/redo history.
 - `frontend/src/lib/grid/coerce.ts` — raw text → typed value for the text editors and the
@@ -315,20 +314,32 @@ operators, and `grid.sort` entries that exist and are sortable. The frontend
   cells paint no user-agent outline — the focused cell's ring is the one highlight. The
   UA outline would only paint while the window is focused, so it read as a stray
   highlight that vanished on screenshots.
-- The grid's floaters split in two. The inline panels — the floating editor frame (the
-  `longtext` and the datetime-family editors) — scroll with the grid and mount through
-  the `placeFloater` action (`grid/floatPlacement.ts`), which flips them before the
-  first paint when the grid's scroll box would cut them: upward when the room above
-  holds the whole panel (`open-up`), right-aligned when the box cuts its right
-  (`open-right`). The panels whose list or label must never clip — the enum listbox,
-  the reference picker's record menu (via its `portalMenus` prop), and the cell's
-  failure label — portal to the document body through the `portalFloater` action:
-  below the anchor when the panel fits, above when it fits, otherwise on the roomier
-  side with the height capped to the space; shifted into the viewport. The record menu
-  spans its anchor's width (the field's in-flow width); the enum list and the failure
-  label keep their natural width. The placement
-  is one shot — editors close on grid scroll and window resize, so nothing
-  repositions while a panel is open.
+- The grid's floaters all portal to the document body through the `portalFloater` action
+  (`grid/floatPlacement.ts`) — no panel clips against the grid's scroll box: the enum
+  listbox, the reference picker's record menu (via its `portalMenus` prop), the money
+  input's currency menu, the cell's failure label, and the floating editor frames (the
+  `longtext` and the datetime-family editors). A one-row grid has no room to flip inside
+  the scroll box — the room above the first cell holds only the header — so the frames
+  left the box with the pickers. The placement is viewport-aware and one shot — editors
+  close on grid scroll and window resize, so nothing repositions while a panel is open.
+  A drop panel (a menu, a list, the failure label) sits below the anchor when it fits
+  under it, above when it fits over it, otherwise on the roomier side with the height
+  capped to the space; shifted into the viewport. The record menu spans its anchor's
+  width (the field's in-flow width); the enum list and the failure label keep their
+  natural width. A cover panel (an editor frame) sits on the anchor cell's top-left — it
+  replaces the cell — and flips to growing upward from the cell's bottom when the
+  viewport has no room below; the `longtext` frame takes the cell's width, the datetime
+  and period frames keep their max-content width. The editor frame's placement is
+  synchronous (`immediate`) — the child editor mounts and takes the focus in the same
+  flush, and a focused input poking past the scroller's bottom on a last-row cell would
+  trip the close-on-scroll contract before a deferred placement landed; the placement
+  re-measures one frame out. The move keeps the focus and the text selection a freshly
+  mounted editor set — reparenting blurs the active element, and the seeded draft would
+  lose the keystrokes that follow — and the restore runs after the panel renders again
+  (focus refuses a `visibility: hidden` element). Every cell editor focuses with
+  `preventScroll`: the grid owns the scrolling (`ensureRowVisible`, `ensureCellVisible`),
+  and a focus reveal into the scroll box reads as a user scroll — the open editor would
+  commit and close on its own open.
 - The picker panels carry global DOM ids (`grid-enum-opt-*`, the picker's listbox ids);
   only one editor opens at a time, so the ids never collide.
 - The stories seed explicit column sets, not `defaultColumns` — the fixture loader sorts

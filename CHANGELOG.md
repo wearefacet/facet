@@ -32,6 +32,10 @@ Notable changes to Facet. The project is pre-1.0: a release can contain breaking
 - **`apikey --set` stores a key made in the web UI.** `--set <key>` (or `--set -` to read the key from stdin, out of shell history) validates the key with `GET /Api/iam/me` before storing, fills `role` from the `/me` answer and `id` / `display_prefix` from the key list by prefix match, prints `Stored API key <prefix> (role <role>).`, and never echoes the key. A stored key from `--set` may carry `id: null` when no list entry matches.
 - **`@facetapp/cli` is now 0.4.0.**
 
+### Workspace UI
+
+- **The grid's floating editors leave the grid box.** The `longtext` textarea and the datetime-family frames (the datetime editor and the period pair) portal to the document body, as the enum list, the record menu, and the failure label already do. A short grid's scroll box cut them: with one row the editor could not flip upward — the room above the cell holds only the header — so the frame ended at the box's edge and the rest was unusable. The frame now covers its anchor cell, flips to growing upward from the cell's bottom when the viewport has no room below, and takes the cell's width when its content is narrow. The move keeps the focus and the selection the freshly mounted editor set, so a seeded draft does not lose the keystrokes that follow.
+
 **Deployment notes for the Unreleased changes**
 
 - No migration and no config change ship with these items. The device grant is enabled for `facet-cli` only; no other app can start it.

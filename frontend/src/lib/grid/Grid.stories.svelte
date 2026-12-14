@@ -1062,10 +1062,16 @@ its writes never // leak into another story's seed. The edited column is always 
 	args={{ ...storyArgs(editDriver(), one('notes', 'Notes', '280px')) }}
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
-		// Double-click opens the floating textarea on the current value.
+		// Double-click opens the floating textarea on the current value. The
+		// editor frame portals to the document body — a short grid's scroll
+		// box would cut it — so the textarea lives outside the canvas. The
+		// placement is synchronous; wait for the moved frame.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
-		const textarea = cell.querySelector('textarea')!;
+		await waitFor(() =>
+			expect(document.querySelector('.cell-editor')?.parentElement).toBe(document.body)
+		);
+		const textarea = document.querySelector<HTMLTextAreaElement>('.cell-editor textarea')!;
 		expect(textarea.value).toContain('pilote sur deux sites');
 		// A bare Enter inserts a line; ⌘↵ commits.
 		await userEvent.type(textarea, '{Enter}');
@@ -1265,12 +1271,18 @@ its writes never // leak into another story's seed. The edited column is always 
 	play={async ({ canvasElement, args }) => {
 		await sleep(400);
 		// Double-click opens the floating two-bound picker (dateperiod —
-		// calendar dates, never timezone-converted).
+		// calendar dates, never timezone-converted). The editor frame portals
+		// to the document body — a short grid's scroll box would cut it — so
+		// the picker lives outside the canvas. The placement is synchronous;
+		// wait for the moved frame.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
+		await waitFor(() =>
+			expect(document.querySelector('.cell-editor')?.parentElement).toBe(document.body)
+		);
 		// The Start bound's year segment holds the focus. The segments hold
 		// the stored range — clear each, then type it.
-		const inputs = [...cell.querySelectorAll<HTMLInputElement>('input.dtp-seg')];
+		const inputs = [...document.querySelectorAll<HTMLInputElement>('input.dtp-seg')];
 		expect(inputs.length).toBe(6);
 		await userEvent.clear(inputs[0]!);
 		await userEvent.type(inputs[0]!, '2027');
@@ -1304,7 +1316,13 @@ its writes never // leak into another story's seed. The edited column is always 
 		// commits.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
-		const inputs = [...cell.querySelectorAll<HTMLInputElement>('input.dtp-seg')];
+		// The editor frame portals to the document body — a short grid's
+		// scroll box would cut it. The placement is synchronous; wait for the
+		// moved frame.
+		await waitFor(() =>
+			expect(document.querySelector('.cell-editor')?.parentElement).toBe(document.body)
+		);
+		const inputs = [...document.querySelectorAll<HTMLInputElement>('input.dtp-seg')];
 		expect(document.activeElement).toBe(inputs[0]);
 		// Tab from the Start bound lands on the End bound's first segment —
 		// no commit, the editor stays open.
@@ -1330,9 +1348,15 @@ its writes never // leak into another story's seed. The edited column is always 
 		await sleep(400);
 		// Double-click opens the floating datetime frame — five segments plus
 		// the buttons never fit one column. The year segment holds the focus.
+		// The editor frame portals to the document body — a short grid's
+		// scroll box would cut it. The placement is synchronous; wait for the
+		// moved frame.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
-		const year = cell.querySelector<HTMLInputElement>('input.dtp-seg-y')!;
+		await waitFor(() =>
+			expect(document.querySelector('.cell-editor')?.parentElement).toBe(document.body)
+		);
+		const year = document.querySelector<HTMLInputElement>('input.dtp-seg-y')!;
 		expect(document.activeElement).toBe(year);
 		// Wall-clock entry — the segments convert through the display
 		// timezone on commit, so the expected UTC form comes from the same
@@ -1340,20 +1364,20 @@ its writes never // leak into another story's seed. The edited column is always 
 		const expected = wallToUtcIso({ y: 2028, m: 3, d: 15, h: 9, mi: 30 }, displayTimezone());
 		await userEvent.clear(year);
 		await userEvent.type(year, '2028');
-		const month = cell.querySelector<HTMLInputElement>('input[aria-label="month"]')!;
+		const month = document.querySelector<HTMLInputElement>('input[aria-label="month"]')!;
 		await userEvent.clear(month);
 		await userEvent.type(month, '03');
-		const day = cell.querySelector<HTMLInputElement>('input[aria-label="day"]')!;
+		const day = document.querySelector<HTMLInputElement>('input[aria-label="day"]')!;
 		await userEvent.clear(day);
 		await userEvent.type(day, '15');
-		const hour = cell.querySelector<HTMLInputElement>('input[aria-label="hour"]')!;
+		const hour = document.querySelector<HTMLInputElement>('input[aria-label="hour"]')!;
 		await userEvent.clear(hour);
 		await userEvent.type(hour, '09');
-		const minute = cell.querySelector<HTMLInputElement>('input[aria-label="minute"]')!;
+		const minute = document.querySelector<HTMLInputElement>('input[aria-label="minute"]')!;
 		await userEvent.clear(minute);
 		await userEvent.type(minute, '30');
 		// The parsed line shows the stored UTC form the segments commit.
-		expect(cell.querySelector('.parsed-hint')?.textContent).toContain(expected);
+		expect(document.querySelector('.parsed-hint')?.textContent).toContain(expected);
 		await userEvent.keyboard('{Enter}');
 		await sleep(100);
 		const row = await stored(args.datasource, 'crm.GridDeal.1');
@@ -1368,10 +1392,15 @@ its writes never // leak into another story's seed. The edited column is always 
 		await sleep(400);
 		// Double-click opens the floating two-bound picker in datetime mode —
 		// ten segment inputs, five per bound, converting through the display
-		// timezone on commit.
+		// timezone on commit. The editor frame portals to the document body —
+		// a short grid's scroll box would cut it. The placement is
+		// synchronous; wait for the moved frame.
 		const cell = canvasElement.querySelector('[data-row="0"][data-col="0"]')!;
 		await userEvent.dblClick(cell);
-		const inputs = [...cell.querySelectorAll<HTMLInputElement>('input.dtp-seg')];
+		await waitFor(() =>
+			expect(document.querySelector('.cell-editor')?.parentElement).toBe(document.body)
+		);
+		const inputs = [...document.querySelectorAll<HTMLInputElement>('input.dtp-seg')];
 		expect(inputs.length).toBe(10);
 		const tz = displayTimezone();
 		const startWall: Wall = { y: 2027, m: 2, d: 1, h: 8, mi: 0 };
@@ -1382,7 +1411,7 @@ its writes never // leak into another story's seed. The edited column is always 
 			await userEvent.type(inputs[i]!, order[i]!);
 		}
 		// The committed-text foot shows the parsed pair in the stored form.
-		expect(cell.querySelector('.pp-committed')?.textContent).toBe(
+		expect(document.querySelector('.pp-committed')?.textContent).toBe(
 			`${wallToUtcIso(startWall, tz)} → ${wallToUtcIso(endWall, tz)}`
 		);
 		await userEvent.keyboard('{Enter}');

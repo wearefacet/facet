@@ -32,7 +32,7 @@
 	);
 
 	function focusEnd(node: HTMLInputElement): void {
-		node.focus();
+		node.focus({ preventScroll: true });
 		const n = node.value.length;
 		node.setSelectionRange(n, n);
 	}

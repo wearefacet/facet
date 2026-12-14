@@ -28,7 +28,7 @@
 	 *  to the replacement. A plain open (double-click / Enter / F2) selects the
 	 *  whole value, so typing replaces it — the spreadsheet convention (UIX-10). */
 	function focusEnd(node: HTMLInputElement): void {
-		node.focus();
+		node.focus({ preventScroll: true });
 		if (seed !== null) {
 			const n = node.value.length;
 			node.setSelectionRange(n, n);

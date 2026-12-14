@@ -29,7 +29,7 @@
 
 	/** Mount action — the hex input takes the focus (and opens the picker). */
 	function focusInput(node: HTMLElement): void {
-		node.querySelector<HTMLInputElement>('input.color-field')?.focus();
+		node.querySelector<HTMLInputElement>('input.color-field')?.focus({ preventScroll: true });
 	}
 
 	$effect(() => {
