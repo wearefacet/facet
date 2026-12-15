@@ -39,6 +39,7 @@
 	} from '$lib/assistantOpen.svelte';
 	import { navRail, setNavCollapsed } from '$lib/navState.svelte';
 	import { isPreviewActive } from '$lib/previewSession.svelte';
+	import { humanizeRoleName, roleDocIdToName } from '$lib/authorization/roleMembership.js';
 	import {
 		readAssistantDockWidth,
 		writeAssistantDockWidth
@@ -284,10 +285,20 @@
 		}
 		const segs = pathname.split('/').filter(Boolean);
 		if (segs.length <= 1) return [{ label: 'Configure' }];
-		return segs.map((seg, i) => ({
+		const crumbs: Crumb[] = segs.map((seg, i) => ({
 			label: seg.charAt(0).toUpperCase() + seg.slice(1),
 			href: i < segs.length - 1 ? '/' + segs.slice(0, i + 1).join('/') : undefined
 		}));
+		// The role page carries the role document id (`iam.Roles.{name}`) as
+		// the last URL segment. The crumb resolves to the same humanized label
+		// the role page header shows; the raw id rides the title attribute so
+		// it stays copyable (the rule the app shell's crumb builder applies to
+		// document ids).
+		if (segs.length === 4 && segs[1] === 'access' && segs[2] === 'roles') {
+			const id = segs[3];
+			crumbs[3] = { label: humanizeRoleName(roleDocIdToName(id)), title: id };
+		}
+		return crumbs;
 	}
 
 	function navigate(route: ConfigureNavRoute) {

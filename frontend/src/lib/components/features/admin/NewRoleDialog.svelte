@@ -4,6 +4,7 @@
 <script lang="ts">
 	import { Dialog } from 'bits-ui';
 	import { X, ChevronLeft } from '@lucide/svelte';
+	import Select from '$lib/components/primitives/forms/Select.svelte';
 	import { parseLevelInput } from '$lib/iam/roleLevel.js';
 	import { mergeTemplates, templateDotColor, type TemplateContentLike } from './roleTemplates.js';
 	import type { RoleTemplateSource } from '$lib/iam/content.js';
@@ -78,6 +79,9 @@
 	let startMode = $state<'templates' | 'empty' | 'copy'>('empty');
 	let pickedTemplates = $state<string[]>([]);
 	let copySource = $state('');
+	// The copy picker's rows — one option per existing role; `label` is the
+	// host's humanized name (the roles list maps through `roleOptions`).
+	const copyOptions = $derived(roles.map((r) => ({ value: r.name, label: r.label })));
 
 	function reset() {
 		step = 1;
@@ -343,16 +347,12 @@
 							</label>
 							{#if startMode === 'copy'}
 								<div class="start-detail">
-									<select
-										class="copy-select"
+									<Select
 										bind:value={copySource}
-										aria-label={m.rbac_start_copy()}
-									>
-										<option value="" disabled>{m.rbac_start_copy_placeholder()}</option>
-										{#each roles as r (r.name)}
-											<option value={r.name}>{r.label}</option>
-										{/each}
-									</select>
+										options={copyOptions}
+										placeholder={m.rbac_start_copy_placeholder()}
+										ariaLabel={m.rbac_start_copy()}
+									/>
 								</div>
 							{/if}
 						{/if}
@@ -576,16 +576,6 @@
 		font-size: 12px;
 		color: var(--text-2);
 	}
-	.copy-select {
-		width: 100%;
-		padding: 8px 10px;
-		border: 1px solid var(--border-strong, var(--border));
-		border-radius: var(--r);
-		background: var(--surface);
-		color: var(--text);
-		font-size: 13px;
-	}
-
 	.actions {
 		display: flex;
 		justify-content: flex-end;

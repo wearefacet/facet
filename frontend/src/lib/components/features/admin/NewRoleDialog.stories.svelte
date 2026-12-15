@@ -283,9 +283,12 @@
 		// Copy needs a source before Create arms.
 		await userEvent.click(body.getByText(m.rbac_start_copy()));
 		await expect(body.getByRole('button', { name: m.admin_create_role_button() })).toBeDisabled();
-		const select = document.querySelector<HTMLSelectElement>('.copy-select');
-		if (!select) throw new Error('copy select not found');
-		await userEvent.selectOptions(select, 'editor');
+		// The copy picker is the shared Select (a Bits UI combobox): focus opens
+		// the option portal, and the row is picked from there.
+		const copyPicker = body.getByPlaceholderText(m.rbac_start_copy_placeholder());
+		await copyPicker.focus();
+		await waitFor(() => expect(body.getByRole('option', { name: 'Editor' })).toBeVisible());
+		await userEvent.click(body.getByRole('option', { name: 'Editor' }));
 		await userEvent.click(body.getByRole('button', { name: m.admin_create_role_button() }));
 		await waitFor(() =>
 			expect(startCreate).toHaveBeenCalledWith('junior_clerk', '', 20, {
