@@ -40,7 +40,7 @@
 	 * collection-level flows).
 	 */
 
-	type RoleListItem = { data: RoleContent; meta: { id: string } };
+	type RoleListItem = { data: RoleContent; meta: { id: string; mid: string } };
 
 	const urlRoleId = $derived(page.params.id ?? '');
 	const urlRoleName = $derived(roleDocIdToName(urlRoleId));

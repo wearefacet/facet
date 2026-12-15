@@ -626,6 +626,20 @@ module Facet
         RequestParams.new(into, roles)
       end
 
+      # The JSON install body carries its own `into` and `roles`. A query
+      # parameter of either name on this branch is refused: the documented
+      # grammar puts the options in the body, and a silent discard is never
+      # allowed.
+      private def self.json_query_options_refusal(env) : ServiceError?
+        %w[into roles].each do |name|
+          next unless env.params.query[name]?
+          return ServiceError.new(422,
+            "The '#{name}' query parameter is not accepted with a JSON body. " \
+            "Pass '#{name}' inside the JSON object.")
+        end
+        nil
+      end
+
       # The JSON install source: `{name, version, into?, roles?}` — the
       # registry path. `into` is an object (`{"crm": "crm2"}`), `roles`
       # an array; both optional. Both are strict when present: a
@@ -720,37 +734,67 @@ module Facet
       # envelope, the request params (query for uploads, JSON body for
       # the registry), and the temp path the caller deletes.
       private def self.prepare_archive(env) : Prepared | ServiceError
-        if env.request.headers["Content-Type"]?.try(&.starts_with?("application/json"))
-          params = registry_params(env)
-          return params if params.is_a?(ServiceError)
+        fetched = if env.request.headers["Content-Type"]?.try(&.starts_with?("application/json"))
+                    fetch_registry_archive(env)
+                  else
+                    spool_upload_archive(env)
+                  end
+        return fetched if fetched.is_a?(ServiceError)
 
-          # registry_params always attaches the source; the nil branch is
-          # unreachable but the compiler cannot see it.
-          source = params.registry_source
-          return ServiceError.new(422, "The JSON body must carry a name and a version") unless source
+        path, params = fetched
+        finalize_prepared(path, params)
+      end
 
-          begin
-            path = Registry.fetch_package(source[:name], source[:version])
-          rescue ex : Registry::Error
-            return ServiceError.new(ex.status, ex.message || "The registry request failed")
-          end
-        else
-          spooled = spool_upload(env)
-          return spooled if spooled.is_a?(ServiceError)
-          path = spooled.path
-
-          if gate_error = verify_signature(env, path)
-            File.delete?(path)
-            return gate_error
-          end
-
-          params = request_params(env)
-          if params.is_a?(ServiceError)
-            File.delete?(path)
-            return params
-          end
+      # The registry (JSON body) branch of `prepare_archive`: refuse a query
+      # `into`/`roles`, read the body params, and fetch the named package.
+      # Returns the spooled path and the request params, or a `ServiceError`.
+      private def self.fetch_registry_archive(env) : Tuple(String, RequestParams) | ServiceError
+        if refused = json_query_options_refusal(env)
+          return refused
         end
 
+        params = registry_params(env)
+        return params if params.is_a?(ServiceError)
+
+        # registry_params always attaches the source; the nil branch is
+        # unreachable but the compiler cannot see it.
+        source = params.registry_source
+        return ServiceError.new(422, "The JSON body must carry a name and a version") unless source
+
+        begin
+          path = Registry.fetch_package(source[:name], source[:version])
+        rescue ex : Registry::Error
+          return ServiceError.new(ex.status, ex.message || "The registry request failed")
+        end
+        {path, params}
+      end
+
+      # The upload branch of `prepare_archive`: spool the archive body,
+      # verify the `signature` parameter, and read the query params. Returns
+      # the spooled path and the request params, or a `ServiceError` (the
+      # temp file is deleted on every refusal).
+      private def self.spool_upload_archive(env) : Tuple(String, RequestParams) | ServiceError
+        spooled = spool_upload(env)
+        return spooled if spooled.is_a?(ServiceError)
+        path = spooled.path
+
+        if gate_error = verify_signature(env, path)
+          File.delete?(path)
+          return gate_error
+        end
+
+        params = request_params(env)
+        if params.is_a?(ServiceError)
+          File.delete?(path)
+          return params
+        end
+        {path, params}
+      end
+
+      # The shared tail of `prepare_archive`: check the zip shape, read the
+      # envelope, and build the `Prepared`. Deletes the temp file on every
+      # refusal and on an exception.
+      private def self.finalize_prepared(path : String, params : RequestParams) : Prepared | ServiceError
         begin
           unless Archive.zip?(path)
             File.delete?(path)

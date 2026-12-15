@@ -20,6 +20,7 @@
 	import { expect, within, userEvent, waitFor, fn } from 'storybook/test';
 	import * as m from '$lib/paraglide/messages';
 	import type { TemplateListItem } from './rbacModel.js';
+	import type { VisibleTagsPatch } from '$lib/iam/roleTags.js';
 
 	// A fresh driver per story mount — same rule as the RbacEditor stories.
 	const driver = createMockDriver();
@@ -46,7 +47,7 @@
 		label: string;
 		description: string;
 		permissions: unknown[];
-		visible_tags: Record<string, string[]>;
+		visible_tags: VisibleTagsPatch;
 	};
 	const saveSpy = fn(async (_name: string, _payload: SavePayload) => {});
 	const deleteSpy = fn(async (_name: string) => {});

@@ -64,7 +64,7 @@ fields:
   domains:
     type: array
     title: Email domains
-    description: "Email-domain allowlist for email-match linking and JIT provisioning. Lowercased and must be non-empty entries. Empty allows link-based login only."
+    description: "Email-domain allowlist for email-match linking and JIT provisioning. Lowercased and must be non-empty entries. Empty allows link-based login only, so it cannot be combined with auto_provision."
     items:
       type: string
   default_role:
@@ -76,7 +76,7 @@ fields:
     type: boolean
     default: false
     title: Auto-provision
-    description: "When true, an unknown verified identity with an allowlisted email gets an account provisioned with this provider's default_role, or the instance-wide provisioning roles when the provider sets none."
+    description: "When true, an unknown verified identity with an allowlisted email gets an account provisioned with this provider's default_role, or the instance-wide provisioning roles when the provider sets none. Requires at least one email domain."
     filters: [equality]
   scopes:
     type: array

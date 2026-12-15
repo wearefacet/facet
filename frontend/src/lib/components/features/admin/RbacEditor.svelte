@@ -32,7 +32,13 @@
 	} from './roleTemplates.js';
 	import { humanizeRoleName } from '$lib/authorization/roleMembership.js';
 	import { CONNECTIVITY_CHANNELS, type RoleDerivedFrom } from '$lib/iam/content.js';
-	import { normalizeVisibleTags, tagMapsEqual, type VisibleTagsMap } from '$lib/iam/roleTags.js';
+	import {
+		normalizeVisibleTags,
+		tagMapsEqual,
+		visibleTagsPatch,
+		type VisibleTagsMap,
+		type VisibleTagsPatch
+	} from '$lib/iam/roleTags.js';
 	import { resolve } from '$app/paths';
 	import { confirm } from '$lib/confirm.svelte';
 	import { setUnsavedEditsGate, clearUnsavedEditsGate } from '$lib/unsavedEdits.js';
@@ -78,9 +84,10 @@
 	export interface RoleSavePayload {
 		/** Composed save: the ordered template names (server re-merges). */
 		template_refs?: string[];
-		/** Custom save: the hand-authored rights. */
+		/** Custom save: the hand-authored rights. `visible_tags` is a merge
+		 * patch — a removed entry travels as an explicit `null`. */
 		permissions?: PermissionRaw[];
-		visible_tags?: VisibleTagsMap;
+		visible_tags?: VisibleTagsPatch;
 	}
 
 	/** A list item of the `iam.RoleTemplate` collection. */
@@ -116,6 +123,10 @@
 				assistant_token_budget?: number | null;
 				template_refs?: string[];
 			};
+			/** Document metadata. `mid` is the last mutation id — the role
+			 * identity the baseline effect keys on (a same-name recreate gets a
+			 * new mid). */
+			meta?: { mid?: string };
 		}[];
 		/** Selected role id (name). Bindable so a host page can drive it
 		 * (e.g. deep-link via `?role=` and stay in sync with the URL).
@@ -280,14 +291,24 @@
 	);
 
 	// ── Role switch + reload baseline ─────────────────────────────────────
-	// The role whose content lives in the local state. The reload effect keys
-	// on this plus the server refs, so an unrelated refresh of the same
-	// role's data does not discard in-progress edits.
-	let committedRoleId = $state<string>('');
+	// The role identity whose content lives in the local state: the name plus
+	// the document's last mutation id. The name alone is not an identity — a
+	// role deleted out of band and recreated under the same name keeps the
+	// name but gets a new `meta.mid`, so a name-only key would keep the
+	// deleted role's rights as the baseline (F04-N4). A refresh of an
+	// unchanged role keeps the same mid, so in-progress edits survive.
+	const roleIdentity = $derived.by(() => {
+		if (!selectedRoleId) return '';
+		const role = roles.find((r) => (r.data.name ?? '') === selectedRoleId);
+		const mid = role?.meta?.mid;
+		return mid ? `${selectedRoleId}@${mid}` : selectedRoleId;
+	});
+
+	let committedIdentity = $state<string>('');
 
 	$effect(() => {
-		if (committedRoleId !== selectedRoleId) {
-			committedRoleId = selectedRoleId;
+		if (committedIdentity !== roleIdentity) {
+			committedIdentity = roleIdentity;
 			workingRefs = [...serverRefs];
 			localCustom = false;
 			pendingCompose = false;
@@ -528,7 +549,7 @@
 			} else {
 				await onsave(selectedRoleId, {
 					permissions: serialized,
-					visible_tags: workingTags
+					visible_tags: visibleTagsPatch(workingTags, committedTags)
 				});
 			}
 			resyncCommitted();

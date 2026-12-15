@@ -20,7 +20,8 @@
  *   form of either.
  * - `color` — `#RGB` / `#RRGGBB`, normalized to uppercase `#RRGGBB`.
  * - `money` — decimal text → `{ value, currency }` (paste; the currency is
- *   kept from the cell, else the field's declared one).
+ *   kept from the cell, else the field's declared one — a paste with neither
+ *   is refused, because the server rejects an empty currency).
  * - `date` — `YYYY-MM-DD` verbatim; `datetime` — RFC-3339 normalized to UTC
  *   (a bare wall time resolves through the display zone, the picker's rule).
  * - `period` / `dateperiod` — the two bounds joined with ` → ` (paste; the
@@ -323,10 +324,13 @@ export function coercePaste(
 					? (options.current as Record<string, unknown>)
 					: null;
 			const currentCurrency = typeof current?.currency === 'string' ? current.currency : '';
-			return {
-				ok: true,
-				value: { value: amount, currency: currentCurrency || field.currency || '' }
-			};
+			const currency = currentCurrency || field.currency || '';
+			// A money value needs a registered currency. The server rejects an
+			// empty one with a 422, so refuse the paste here and let the caller
+			// mark the cell — the write never leaves with a value the server
+			// must refuse.
+			if (currency === '') return { ok: false, error: m.grid_coerce_money_currency() };
+			return { ok: true, value: { value: amount, currency } };
 		}
 		case 'date': {
 			if (text === '') return { ok: true, value: null };

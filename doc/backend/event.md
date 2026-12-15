@@ -76,6 +76,8 @@ Destruction converges by the delivery contract: the subscriber whose channel set
 
 Each **domain** gets its own consumer group on the Redis streams it subscribes to. When the manager starts, it spawns one fiber per domain — each fiber runs the shard-locking loop, reads messages via `XREADGROUP`, and dispatches them to registered callbacks. Dedicated subsystems isolate their consumers with a `consumer_group_prefix`: replication uses `cg:repl:{domain}`, and domain hooks use `cg:hooks:{domain}` (`src/hooks/manager.cr`).
 
+Dispatch is scoped to the reading consumer's domain: a message read by the `hr` group reaches only the subscriptions registered for `hr`, even when another domain's group reads the same channel. This matters when several domains subscribe to one source channel — without the scope each read would call every domain's callback. The in-memory manager dispatches once per publish and keeps the unscoped path.
+
 ```
 Facet instance
   ├─ Fiber: consumer group "hr"        ── locks shards, reads streams

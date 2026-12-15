@@ -24,6 +24,7 @@
 	import ConfirmDialog from '../../primitives/surfaces/ConfirmDialog.svelte';
 	import type { PermissionRaw, TemplateListItem } from './rbacModel.js';
 	import type { RoleTemplateContent, RoleDerivedFrom } from '$lib/iam/content.js';
+	import type { VisibleTagsPatch } from '$lib/iam/roleTags.js';
 
 	// A fresh driver per story mount — keeps stories isolated and avoids
 	// importing the singleton from `.storybook/preview.ts` (which lives
@@ -282,6 +283,45 @@
 			loaded = true;
 		})();
 	});
+
+	// ── QA harness (F04-N4, F11-N1) ─────────────────────────────
+	// A role identity carries `meta.mid` (the last mutation id). The editor
+	// re-baselines on the identity, so a same-name recreate (a new mid) must
+	// drop the stale baseline (F04-N4). The tag story asserts the merge-patch
+	// shape of a `visible_tags` save (F11-N1).
+	type QaRole = { id: string; data: HarnessRoleData; meta: { id: string; mid: string } };
+	function qaRole(id: string, data: HarnessRoleData, mid: string): QaRole {
+		return { id, data, meta: { id, mid } };
+	}
+
+	const clerkRole = (permissions: PermissionRaw[], mid: string): QaRole =>
+		qaRole(
+			'iam.Roles.clerk',
+			{
+				name: 'clerk',
+				description: 'Clerk role.',
+				permissions,
+				visible_tags: { '*.*': ['default'] }
+			},
+			mid
+		);
+	const recreateRoles = $state<QaRole[]>([
+		clerkRole([{ action: 'read', on: 'crm.Deal' }], 'mid-clerk-v1')
+	]);
+
+	const tagRole = (): QaRole =>
+		qaRole(
+			'iam.Roles.tag_clerk',
+			{
+				name: 'tag_clerk',
+				description: 'Clerk with a finance tag entry on deals.',
+				permissions: [{ action: 'read', on: 'crm.Deal' }],
+				visible_tags: { '*.*': ['default'], 'crm.Deal': ['finance'] }
+			},
+			'mid-tag-clerk-v1'
+		);
+	const tagRoles = $state<QaRole[]>([tagRole()]);
+	let savedTags = $state<VisibleTagsPatch | null>(null);
 </script>
 
 <Story
@@ -912,6 +952,114 @@
 						);
 						if (payload.follow) followRoles[0].data.template_refs = [payload.name];
 						return null;
+					}}
+				/>
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
+<!-- F04-N4: the roles editor re-baselines its working copy only when the
+	selected role NAME changes. A role deleted out of band and recreated
+	under the same name keeps the name but gets a new `meta.mid`, so a
+	name-only key keeps the deleted role's rights as the baseline and the
+	matrix renders them as active. The editor must key the baseline on the
+	role identity (name + mid). -->
+<Story
+	name="SameNameRecreateRebaselines"
+	args={{ selectedRoleId: 'clerk' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+
+		// A retry re-runs against the previous attempt's side effects —
+		// start from the original role, with its grant.
+		recreateRoles[0] = clerkRole([{ action: 'read', on: 'crm.Deal' }], 'mid-clerk-v1');
+
+		// Expand every row so the Deal row stays in the DOM after the
+		// re-baseline drops its grant.
+		await userEvent.click(canvas.getByRole('button', { name: m.admin_expand_all() }));
+
+		const readStatus = () => {
+			const dealName = canvas.getByText('Deal', { selector: '.node-name' });
+			const row = dealName.closest('.node-row') as HTMLElement;
+			const readLabel = within(row).getByText('Read', { exact: true });
+			const cell = readLabel.closest('.node-action') as HTMLElement;
+			return cell.querySelector('.scope-select')?.getAttribute('data-status');
+		};
+
+		// The deleted role's grant renders as active.
+		await waitFor(() => expect(readStatus()).toBe('all'));
+
+		// Out-of-band delete + same-name recreate with an empty rights set.
+		recreateRoles[0] = clerkRole([], 'mid-clerk-v2');
+
+		// The editor re-baselined on the new identity: the phantom grant is
+		// gone and the working copy is clean.
+		await waitFor(() => expect(readStatus()).toBe('none'));
+		await expect(canvas.getByRole('button', { name: m.common_save() })).toBeDisabled();
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={recreateRoles}
+					{domains}
+					selectedRoleId={args.selectedRoleId}
+				/>
+			</div>
+		{:else}
+			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
+		{/if}
+	{/snippet}
+</Story>
+
+<!-- F11-N1: removing a per-doctype tag entry is a silent no-op when the save
+	omits the key — the document update is an RFC 7386 merge patch, so an
+	omitted key keeps its stored entry. The save must send an explicit
+	`null` for every removed entry. -->
+<Story
+	name="RemovedDoctypeTagSendsNull"
+	args={{ selectedRoleId: 'tag_clerk' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+
+		// A retry re-runs against the previous attempt's side effects.
+		savedTags = null;
+		tagRoles[0] = tagRole();
+
+		await userEvent.click(canvas.getByRole('button', { name: m.admin_expand_all() }));
+
+		const dealName = await canvas.findByText('Deal', { selector: '.node-name' });
+		const row = dealName.closest('.node-row') as HTMLElement;
+		const rowScope = within(row);
+
+		// Open the per-doctype tag editor and remove the `finance` chip.
+		await userEvent.click(rowScope.getByRole('button', { name: m.rbac_tag_edit_this_doctype() }));
+		await userEvent.click(
+			rowScope.getByRole('button', { name: m.rbac_tag_remove_aria({ tag: 'finance' }) })
+		);
+
+		// Save: the payload must carry an explicit null for the removed key.
+		await userEvent.click(canvas.getByRole('button', { name: m.common_save() }));
+		await waitFor(() => expect(savedTags).not.toBeNull());
+		expect(savedTags?.['crm.Deal']).toBeNull();
+		expect(savedTags?.['*.*']).toEqual(['default']);
+	}}
+>
+	{#snippet template(args)}
+		{#if loaded}
+			<div style="min-height: 80vh">
+				<RbacEditorInner
+					registry={driver.doctypeDefinitions}
+					roles={tagRoles}
+					{domains}
+					selectedRoleId={args.selectedRoleId}
+					onsave={async (_name, payload) => {
+						savedTags = payload.visible_tags ?? null;
 					}}
 				/>
 			</div>

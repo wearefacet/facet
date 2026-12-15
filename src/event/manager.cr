@@ -250,9 +250,11 @@ module Facet
 
       # The Redis stream path dispatches with prefix matching: the
       # subscriber delivers sharded keys (`FACET:RESOURCE:hr:Employee$3`),
-      # while subscriptions register the unsharded channel.
-      private def dispatch_message(channel : String, message : Message) : Nil
-        dispatch_subscriptions(channel, message, prefix_match: true)
+      # while subscriptions register the unsharded channel. The dispatch is
+      # scoped to the reading subscriber's domain — see
+      # `SubscriptionRegistry#dispatch_subscriptions`.
+      private def dispatch_message(channel : String, message : Message, domain : String) : Nil
+        dispatch_subscriptions(channel, message, prefix_match: true, domain: domain)
       end
 
       # ── Helpers ────────────────────────────────────────────────────
@@ -275,7 +277,7 @@ module Facet
           ),
           group_start_id: @group_start_id
         ) do |channel, message|
-          dispatch_message(channel, message)
+          dispatch_message(channel, message, domain)
         end
       end
 

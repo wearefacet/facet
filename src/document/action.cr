@@ -150,7 +150,10 @@ module Facet
           # diff is subject to the same invisible-field refusal, checked
           # before persistence. A legitimate blind-write action that
           # cannot satisfy this guard is a design concern, not a bypass.
+          # The refusal writes a `field_write_denied` LoginEvent: a refused
+          # write is not a mutation, so the audit surface cannot record it.
           if field_error = RBAC::WriteEnforcer.authorize_field_changes(defn, proj.content, final_document, auth_context)
+            IAM::Helpers.write_field_write_denial(db, auth_context, action_name, domain, [doc_type], field_error)
             return Telemetry.record_error(span, field_error)
           end
 

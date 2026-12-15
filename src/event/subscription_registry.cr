@@ -77,9 +77,24 @@ module Facet
       # also matches its shard keys — `FACET:RESOURCE:hr:Employee$3` matches
       # the subscription for `FACET:RESOURCE:hr:Employee`. The in-memory
       # path publishes to exact channel names, so it matches exactly.
-      def dispatch_subscriptions(channel : String, message : Message, prefix_match : Bool = false) : Nil
+      #
+      # `domain` scopes the dispatch to the subscriptions owned by one
+      # consuming domain. The Redis path passes the domain of the stream
+      # subscriber that read the message: every owning domain has its own
+      # consumer group on the same source channel, so one message is read
+      # once per owning domain. Without this scope each read calls every
+      # domain's block, and a handler that runs all hooks for the source
+      # doctype fires each hook once per owning domain. `nil` keeps the
+      # unscoped behaviour — the in-memory path dispatches once per publish.
+      def dispatch_subscriptions(
+        channel : String,
+        message : Message,
+        prefix_match : Bool = false,
+        domain : String? = nil,
+      ) : Nil
         @subscriptions.each do |sub|
           next unless prefix_match ? channel.starts_with?(sub.channel) : channel == sub.channel
+          next if domain && sub.domain != domain
 
           begin
             sub.block.call(message)

@@ -6,6 +6,7 @@
 	import { expect, userEvent, waitFor, within } from 'storybook/test';
 	import DoctypeEditor from './DoctypeEditor.svelte';
 	import { createMockDriver } from '$lib/datasource/mock-seed.js';
+	import { hasUnsavedEdits } from '$lib/unsavedEdits.js';
 	import type { TemplateNode } from '$lib/template-types.js';
 	import type { ViewKind } from '$lib/doctype/previewDocument.js';
 
@@ -238,6 +239,26 @@
 		await saveAndCaptureBody(canvas);
 		await waitFor(() => expect(canvas.queryByText(/already exists/)).toBeNull());
 		await expect(canvas.getByLabelText('Key')).toHaveValue('valu');
+	}}
+/>
+
+<!-- The working copy persists only on Save. The shared unsaved-edits gate
+	must report a clean editor on mount and a dirty one after an edit, so a
+	route change prompts and the browser's leave dialog is armed. -->
+<Story
+	name="Deal — unsaved edits arm the gate"
+	args={{ qualifiedName: 'crm.Deal', tab: 'fields', registry: createMockDriver() }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// A freshly mounted editor holds no edits.
+		await expect(hasUnsavedEdits()).toBe(false);
+		// Rename the selected field's key — the working copy now differs from
+		// the seeded record, so the gate reports unsaved edits.
+		await userEvent.click(canvas.getByRole('button', { name: /title/ }));
+		const keyInput = canvas.getByLabelText('Key');
+		await userEvent.clear(keyInput);
+		await userEvent.type(keyInput, 'headline');
+		await waitFor(() => expect(hasUnsavedEdits()).toBe(true));
 	}}
 />
 

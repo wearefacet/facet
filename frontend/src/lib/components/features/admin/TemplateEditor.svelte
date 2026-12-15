@@ -17,7 +17,13 @@
 		type ScopeValue,
 		type PermissionRaw
 	} from './rbacModel.js';
-	import { normalizeVisibleTags, tagMapsEqual, type VisibleTagsMap } from '$lib/iam/roleTags.js';
+	import {
+		normalizeVisibleTags,
+		tagMapsEqual,
+		visibleTagsPatch,
+		type VisibleTagsMap,
+		type VisibleTagsPatch
+	} from '$lib/iam/roleTags.js';
 	import { setUnsavedEditsGate, clearUnsavedEditsGate } from '$lib/unsavedEdits.js';
 	import * as m from '$lib/paraglide/messages';
 
@@ -71,7 +77,8 @@
 				label: string;
 				description: string;
 				permissions: ReturnType<typeof serializeState>;
-				visible_tags: VisibleTagsMap;
+				/** A merge patch — a removed tag entry travels as an explicit `null`. */
+				visible_tags: VisibleTagsPatch;
 			}
 		) => Promise<boolean | void>;
 		/** Delete the named template. The host owns the in-use resolution. */
@@ -190,7 +197,7 @@
 				label: label.trim(),
 				description: description.trim(),
 				permissions: serialized,
-				visible_tags: workingTags
+				visible_tags: visibleTagsPatch(workingTags, committedTags)
 			});
 			// `false` = the host deferred the write (impact dialog); keep the
 			// working copy dirty until that flow resolves.

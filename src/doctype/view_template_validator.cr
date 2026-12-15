@@ -698,7 +698,10 @@ module Facet
       # Actionable hint appended to the container-binding error. A
       # reference-item array names the auto `input` node — the one node
       # that binds it — so no hint sends the author to a node that
-      # refuses the binding.
+      # refuses the binding. An `object` or `dictionary` field points at
+      # the fallback form (omit the template): no template node edits a
+      # free-form structured value, so an `input` node would be refused
+      # again.
       private def self.container_field_hint(bound : FieldDefinition, bound_type : String?) : String
         case bound_type
         when "array"
@@ -707,8 +710,8 @@ module Facet
           else
             "type 'array' — use an 'input-list' node for string arrays, or an 'array' node with child inputs"
           end
-        when "object"     then "type 'object' — use an 'object' wrapper node with child inputs for the sub-fields, or an 'input' node for a schema-checked JSON editor"
-        when "dictionary" then "type 'dictionary' — use an 'input' node for a schema-checked JSON editor"
+        when "object"     then "type 'object' — use an 'object' wrapper node with child inputs for the sub-fields, or omit the template so the fallback form edits the whole value as JSON"
+        when "dictionary" then "type 'dictionary' — omit the template so the fallback form edits the whole value as JSON"
         when "data"       then "type 'data' — computed fields are read-only"
         else                   "no type definition — the field cannot be edited"
         end

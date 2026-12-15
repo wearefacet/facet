@@ -28,7 +28,7 @@
 	import { roleDocIdToName } from '$lib/authorization/roleMembership.js';
 	import { onPermissionRefresh } from '$lib/authorization/permissionRefresh.svelte.js';
 	import { confirm } from '$lib/confirm.svelte';
-	import { defaultVisibleTags, type VisibleTagsMap } from '$lib/iam/roleTags.js';
+	import { defaultVisibleTags, type VisibleTagsPatch } from '$lib/iam/roleTags.js';
 	import * as m from '$lib/paraglide/messages';
 
 	/**
@@ -189,7 +189,7 @@
 		label: string;
 		description: string;
 		permissions: unknown[];
-		visible_tags: VisibleTagsMap;
+		visible_tags: VisibleTagsPatch;
 	} | null = $state(null);
 	let deferred: { resolve: (v: boolean | void) => void; reject: (err: unknown) => void } | null =
 		$state(null);
@@ -200,7 +200,7 @@
 			label: string;
 			description: string;
 			permissions: unknown[];
-			visible_tags: VisibleTagsMap;
+			visible_tags: VisibleTagsPatch;
 		}
 	): Promise<boolean | void> {
 		if (usedByCount(templateName) > 0) {
@@ -234,7 +234,7 @@
 			label: string;
 			description: string;
 			permissions: unknown[];
-			visible_tags: VisibleTagsMap;
+			visible_tags: VisibleTagsPatch;
 		}
 	): Promise<void> {
 		const docId = templateIdByName.get(templateName);

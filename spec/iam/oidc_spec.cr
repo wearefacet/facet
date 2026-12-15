@@ -1153,7 +1153,8 @@ describe "iam.OIDCProvider pipeline" do
         "client_secret", "system", handle: handle)
       created = Facet::Document::Create.call(db, "iam", "OIDCProvider",
         %({"name": "norole", "issuer": "#{OIDC_ISSUER}", "client_id": "cid",
-           "client_secret": "#{handle}", "auto_provision": true}),
+           "client_secret": "#{handle}", "domains": ["example.test"],
+           "auto_provision": true}),
         Facet::RBAC::AuthContext.system)
       created.should be_a(Facet::Document::Create::Result)
 

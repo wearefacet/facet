@@ -27,7 +27,11 @@ module Facet
     #    + `content["id"]`.
     # 3. **Registry lookup** — find `event` hooks whose source selector
     #    matches the source doctype (`hooks_for` returns the union of
-    #    specific and domain-wide entries).
+    #    specific and domain-wide entries), then keep only the hooks owned
+    #    by the consuming domain. Every owning domain has its own consumer
+    #    group on the same source channel, so one message is read once per
+    #    owning domain; the scope makes each read run only that domain's
+    #    hooks, so each hook fires exactly once per source event.
     # 4. **Event filter** — if a hook declares `source_events`, skip it
     #    unless the event name is in the list.
     # 5. **Run** — for each matching hook, open a `Hooks::Executor` under
@@ -56,8 +60,11 @@ module Facet
       end
 
       # Entry point — invoked by the `Event::Manager` for each message on a
-      # source doctype stream.
-      def call(msg : Facet::Event::Message) : Nil
+      # source doctype stream. `consuming_domain` is the owning domain of
+      # the stream subscriber that read the message; the handler runs only
+      # the hooks that domain owns. `nil` runs every hook for the source
+      # doctype — the direct-call path outside the manager.
+      def call(msg : Facet::Event::Message, consuming_domain : String? = nil) : Nil
         # 1. Reentrancy gate.
         if reentrant?(msg)
           Log.debug { "Skipping reentrant event on #{source_descriptor(msg)}" }
@@ -68,8 +75,11 @@ module Facet
         source_doctype, source_id, event_name = resolve_source(msg)
         return if source_doctype.nil? || source_id.nil?
 
-        # 3. Registry lookup.
+        # 3. Registry lookup, scoped to the consuming domain.
         hooks = @registry.hooks_for(source_doctype)
+        if consuming_domain
+          hooks = hooks.select { |hook| hook.owning_domain == consuming_domain }
+        end
         return if hooks.empty?
 
         # 4. Event filter per hook — keep only those whose `source_events`

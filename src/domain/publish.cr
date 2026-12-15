@@ -52,7 +52,9 @@ module Facet
     #   declares hooks the live domain does not carry, the response carries
     #   a `warnings` entry naming them and the server logs one WARN line
     #   (B-352). The workaround is a patch of the live domain's `hooks`
-    #   field.
+    #   field. A changed `display_name` or `search` template on a doctype
+    #   that holds live rows also warns: the existing rows keep their stale
+    #   derived columns until a re-project (STALE-LABEL-01).
     #
     # ## Shape: copy-and-drop
     #
@@ -95,9 +97,10 @@ module Facet
         # One entry per touched producer domain; empty when the draft
         # declares no outbound cross-domain edge.
         grant_tickets : Array(Grants::PublishTickets::Ticket) = [] of Grants::PublishTickets::Ticket,
-        # Overwrite-mode warnings (B-352): one entry when the draft declares
-        # hooks the live domain does not carry — overwrite publish does not
-        # copy hooks. Empty otherwise; fresh publish never warns here.
+        # Overwrite-mode warnings. One entry per doctype whose `display_name`
+        # or `search` template changed while live rows exist (STALE-LABEL-01),
+        # plus one entry when the draft declares hooks the live domain does
+        # not carry (B-352). Empty otherwise; fresh publish never warns here.
         warnings : Array(String) = [] of String,
         # Documents carried from the draft's selected doctypes. Zero when the
         # publish carried none.
@@ -206,6 +209,13 @@ module Facet
             gate_result = gate_draft_against_target(db, draft_definitions, draft_domain_id, target_name)
             return gate_result if gate_result.is_a?(Facet::ServiceError)
 
+            # 3.0 Stale derived columns (STALE-LABEL-01). The live
+            #    definitions are read here, before the upsert below
+            #    replaces them. A changed `display_name` or `search`
+            #    template leaves every live row's derived column stale
+            #    until a re-project, so the publish must not be silent.
+            warnings = stale_derived_warnings(db, draft_definitions, target_name)
+
             publish_overwrite(db, draft_definitions, draft_domain_id, target_name, actioner_id)
 
             # 3.1 Overwrite keeps the live `core.Domain` document as it is,
@@ -213,13 +223,13 @@ module Facet
             #    publish copies them). The drop must not be silent: one
             #    response warning + one WARN line when the draft declares
             #    hooks the live domain lacks (B-352).
-            warnings = hook_carry_warnings(db, draft_hooks, target_name)
+            warnings += hook_carry_warnings(db, draft_hooks, target_name)
             warnings.each { |message| Log.warn { message } }
           else
             warnings = [] of String
             Copy.structure(db, from: draft_domain_id, to: target_name, draft: false, actioner_id: actioner_id)
           end
-          span["hook_warnings"] = warnings.size.to_s
+          span["warnings"] = warnings.size.to_s
 
           # 3.2 Re-run the hard replication invariants over the whole
           # published set (B-374). The authoring-time check self-skips any
@@ -423,6 +433,46 @@ module Facet
         hooks, errors = Hooks::Definition.parse(content_row)
         errors.each { |e| Log.warn { "Publish hook scan skips malformed hook: #{e.message}" } }
         hooks
+      end
+
+      # STALE-LABEL-01: overwrite publish replaces the live definition, but
+      # the derived columns of existing rows (`display_name`, `search`) are
+      # computed at write time. A changed template leaves every live row
+      # stale until a re-project, and the version gate does not catch it —
+      # neither template is structural. One warning per affected doctype
+      # names the changed template and the live row count, and points at
+      # the re-project command. Doctypes with no live rows stay silent.
+      private def self.stale_derived_warnings(
+        db : DB::Connection,
+        draft_definitions : Array(Doctype::DoctypeDefinition),
+        target_name : String,
+      ) : Array(String)
+        draft_definitions.compact_map do |definition|
+          live_def = Doctype::DefinitionStore.fetch_uncached(db, "#{target_name}.#{definition.doctype}")
+          next nil unless live_def
+
+          changed = [] of String
+          changed << "display_name" if live_def.display_name != definition.display_name
+          changed << "search" if live_def.search != definition.search
+          next nil if changed.empty?
+
+          live_rows = count_live_rows(db, target_name, definition.doctype)
+          next nil if live_rows.zero?
+
+          qualified = "#{target_name}.#{definition.doctype}"
+          "Overwrite publish changed the #{changed.join(" and ")} template(s) of '#{qualified}' — " \
+          "#{live_rows} live document(s) keep their previous derived columns until a re-project. " \
+          "Run 'facet doctype:reproject #{qualified}' to refresh them."
+        end
+      end
+
+      # Counts the live (non-deleted) rows of one doctype under `domain`.
+      private def self.count_live_rows(db : DB::Connection, domain : String, doctype : String) : Int32
+        db.query_one(
+          "SELECT count(*) FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL",
+          domain, doctype,
+          as: Int64,
+        ).to_i32
       end
 
       # B-352: overwrite publish never rewrites the live `core.Domain`

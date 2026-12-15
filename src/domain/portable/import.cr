@@ -1783,6 +1783,28 @@ module Facet
           Digest::SHA256.hexdigest(canonical_json(content))[0, 12]
         end
 
+        # The package fingerprint of a doctype definition surface — the
+        # same 12-hex convention as `fingerprint`, over the
+        # struct-canonical form. The install path stores the raw bundle
+        # content and the publish path stores the `DoctypeDefinition`
+        # re-serialization; both normalize to one form here, so a clean
+        # draft round-trip never reads as drift (F12-N2).
+        def self.doctype_fingerprint(content : JSON::Any) : String
+          Digest::SHA256.hexdigest(canonical_doctype_json(content))[0, 12]
+        end
+
+        # The canonical form of a doctype definition: the
+        # `DoctypeDefinition` struct writer's output — the form every
+        # pipeline write persists — re-canonicalized to the sorted-key
+        # JSON `fingerprint` hashes. Falls back to the raw canonical JSON
+        # when the content does not parse as a definition, so a corrupt
+        # row still fingerprints deterministically.
+        private def self.canonical_doctype_json(content : JSON::Any) : String
+          canonical_json(JSON.parse(Doctype::DoctypeDefinition.from_json(content).to_json))
+        rescue JSON::ParseException | ArgumentError | TypeCastError
+          canonical_json(content)
+        end
+
         # True when `version` carries the 12-hex shape this import
         # stamps. A non-hash version (a future package semver stamp)
         # skips the drift self-check — that path owns its drift through

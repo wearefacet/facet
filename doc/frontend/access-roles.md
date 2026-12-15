@@ -54,7 +54,7 @@ The write rule: a rights write on a composed role detaches it. The server stores
 
 | Callback                          | Contract                                                                                                                                                                                                                        |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `onsave(role, payload)`           | `payload.template_refs` = composed save (the server re-merges); `payload.permissions` + `visible_tags` = custom save (a composed role detaches)                                                                                 |
+| `onsave(role, payload)`           | `payload.template_refs` = composed save (the server re-merges); `payload.permissions` + `visible_tags` = custom save (a composed role detaches). `visible_tags` is an RFC 7386 merge patch: a removed entry travels as an explicit `null` |
 | `onnew()`                         | Open the host's new-role dialog                                                                                                                                                                                                 |
 | `ondelete(role)`                  | Delete the role (refused while accounts hold it)                                                                                                                                                                                |
 | `onsavetemplate(payload, rights)` | Save-as-template; `payload.follow` also makes the role follow the new template. After a follow save the editor re-baselines from the refreshed role — a queued composition is dropped (the host write overwrote it server-side) |
@@ -76,7 +76,7 @@ A custom role that came from templates shows a provenance strip: the source temp
 `visible_tags` is a map keyed by doctype path — `{"*.*": ["default"], "hr.Employee": ["salary"]}`; entries only add, and a key matches by prefix like the `on` grammar (see `doc/backend/rbac.md`). The matrix renders:
 
 - an **All doctypes** baseline row for the `*.*` entry;
-- a **Visible fields** chip row per doctype card for concrete entries (an empty array removes the entry).
+- a **Visible fields** chip row per doctype card for concrete entries. Removing the last chip sends an explicit `null` for the key: the save is an RFC 7386 merge patch, so an omitted key would keep the stored entry.
 
 When the role-template list cannot load, the page stays usable. The editor runs with an empty template set, and a warn banner names the cause: a missing `read iam.RoleTemplate` grant, or a transient load error. In this state `RbacEditor` gets `templatesUnavailable` and hides the rights counts, the add-template picker, the build-from strip, and the Rebuild action. A missing grant also hides the Templates link in the page header and the Role templates row in the ACCESS sidebar group. A composed role cannot show its merged rights — its grants render without origin dots.
 

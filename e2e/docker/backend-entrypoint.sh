@@ -3,13 +3,12 @@
 #
 # Writes config.e2e.yml from the template, then takes one of two paths:
 #
-# - default — runs the baseline chain (`db_reset --yes seed:dev` + CRM +
-#   production + iam bundle imports), then execs the server. Every container
-#   start re-baselines the database.
-# - `E2E_KEEP=1` — skips the whole chain and execs the server against the
-#   database as it stands. A backend restart keeps its data. The flag
-#   assumes a still-running, already-seeded postgres; a fresh database
-#   started in keep mode stays empty (no seed, no imports).
+# - default — keeps the database and execs the server against it as it
+#   stands. A backend restart keeps its data.
+# - `E2E_RESET=1` — runs the baseline chain (`db_reset --yes seed:dev` + CRM
+#   + production + iam bundle imports), then execs the server. Use it for a
+#   fresh stack and to force a reset. The chain drops and recreates the
+#   database, so it destroys every mid-run arrangement.
 #
 # `--yes` is required: the container has no TTY, so the db_reset
 # confirmation gate would refuse without it. The compose healthcheck gates
@@ -27,9 +26,7 @@ cp /app/config.e2e.yml.tmpl /app/config.e2e.yml
 # The artifact store lives on the stack's tmpfs (mounted at /data).
 mkdir -p /data/store
 
-if [ "${E2E_KEEP:-}" = "1" ]; then
-  echo "E2E_KEEP=1 — keeping the database: skipping db_reset and the bundle imports"
-else
+if [ "${E2E_RESET:-}" = "1" ]; then
   attempt=1
   while :; do
     if echo "facet db_reset --yes seed:dev (attempt $attempt)" && ./facet db_reset --yes seed:dev; then
@@ -55,6 +52,8 @@ else
 
   echo "importing the iam bundle (--merge: seed:dev pre-created the iam domain)"
   ./facet domain:import /app/data/fixtures/iam.facet-domain --merge
+else
+  echo "keeping the database: E2E_RESET is not 1 (set E2E_RESET=1 to run db_reset and the bundle imports)"
 fi
 
 exec ./facet server

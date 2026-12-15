@@ -503,13 +503,14 @@ module Facet
       end
 
       # The live fingerprint of one surface row, with the same conventions
-      # the installer fingerprinted under (templates without the `source`
-      # stamp, apps by grant set). `nil` when the row is gone.
+      # the installer fingerprinted under (doctypes by their
+      # struct-canonical form, templates without the `source` stamp, apps
+      # by grant set). `nil` when the row is gone.
       private def self.current_fingerprint(db : DB::Connection, kind : String, id : String) : String?
         case kind
         when "doctype"
           content = projection_content(db, "core", "DocType", id)
-          content ? Domain::Portable::Import.fingerprint(content) : nil
+          content ? Domain::Portable::Import.doctype_fingerprint(content) : nil
         when "document_view"
           content = projection_content(db, "core", "DocumentView", id)
           content ? Domain::Portable::Import.fingerprint(content) : nil

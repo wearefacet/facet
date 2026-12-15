@@ -238,9 +238,10 @@ private def pkg_signed_request(method : String, path : String, bytes : Bytes, qu
   HTTP::Request.new(method, "#{path}#{suffix}", headers, body: bytes)
 end
 
-private def post_json_package_install(json : String) : HTTP::Client::Response
+private def post_json_package_install(json : String, query : String = "") : HTTP::Client::Response
   headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
-  call_api_raw(HTTP::Request.new("POST", "/Api/core/Package/install", headers, body: json))
+  suffix = query.empty? ? "" : "?#{query}"
+  call_api_raw(HTTP::Request.new("POST", "/Api/core/Package/install#{suffix}", headers, body: json))
 end
 
 # The upgrade's registry JSON source: `{name, version}` resolves through
@@ -682,6 +683,30 @@ module Facet
             response = post_json_package_install(%({"name": "spec-pkg", "version": "1.0.0", "into": "pkgspec=pkgspec2"}))
             response.status_code.should eq(422)
             body_json(response)["error"].as_s.should contain("into must map")
+          end
+        end
+
+        it "answers 422 for an into query parameter on the JSON install path" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            # The JSON body carries the options. A query form is refused,
+            # never discarded — the rename must not vanish silently.
+            response = post_json_package_install(
+              %({"name": "spec-pkg", "version": "1.0.0"}), "into=pkgspec%3Dpkgspec2")
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("'into' query parameter")
+          end
+        end
+
+        it "answers 422 for a roles query parameter on the JSON install path" do
+          with_db do |db|
+            pkg_http_reseed(db)
+
+            response = post_json_package_install(
+              %({"name": "spec-pkg", "version": "1.0.0"}), "roles=sales")
+            response.status_code.should eq(422)
+            body_json(response)["error"].as_s.should contain("'roles' query parameter")
           end
         end
 

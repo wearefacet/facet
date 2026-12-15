@@ -71,7 +71,9 @@
 		onSet: (qualified: string, action: string, value: ScopeValue[]) => void;
 		/** Replace the `*.*` baseline entry's tags. */
 		onSetBaselineTags: (tags: string[]) => void;
-		/** Replace a doctype's concrete tag entry (empty array = remove the entry). */
+		/** Replace a doctype's concrete tag entry. An empty array removes the
+		 * entry from the host's working map; the host's save sends an explicit
+		 * `null` for it (the write is an RFC 7386 merge patch). */
 		onSetDoctypeTags: (qualified: string, tags: string[]) => void;
 		/** Fired when the user touches a control while the host is
 		 * intercepting edits (a composed role opens its detach bar). */

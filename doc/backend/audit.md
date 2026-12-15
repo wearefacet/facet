@@ -6,6 +6,8 @@ The audit system provides a read-only view of the append-only `mutations` table 
 
 Unlike normal doctypes, `Audit` is a **virtual namespace** — it has no `core.DocType` entry, no seed directory, and no projections. It exposes the `mutations` table directly through its own business logic.
 
+A refused write is not a mutation, so it writes no row here. The named-action field-visibility refusal writes a `field_write_denied` `iam.LoginEvent` instead (see [`iam.md`](iam.md) → Seed Doctypes).
+
 ---
 
 ## Audit::List (`src/audit/list.cr`)

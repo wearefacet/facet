@@ -5,8 +5,10 @@
 	import * as m from '$lib/paraglide/messages';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import { invalidateAll } from '$app/navigation';
 	import NotFoundPage from '$lib/components/primitives/surfaces/NotFoundPage.svelte';
 	import { documentHistoryParams, errorPageKind } from '$lib/errorPage.js';
+	import { subscribeDocumentRestore } from '$lib/documentRestore.js';
 
 	interface ErrorWithStatus extends Error {
 		status?: number;
@@ -35,6 +37,26 @@
 		if (kind !== '410') return undefined;
 		const doc = documentHistoryParams(page.route.id, page.params);
 		return doc ? resolve('/[domain=notApi]/[doctype]/[id]/history', doc) : undefined;
+	});
+
+	// A deleted document can be restored while this page is open. The show
+	// page's own live subscription unmounts with it, so this page keeps one:
+	// a restore frame for the id re-runs the failed load, and the restored
+	// document replaces this page (RESTORE-STUCK-01).
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		return subscribeDocumentRestore({
+			kind,
+			routeId: page.route.id,
+			params: {
+				domain: page.params.domain,
+				doctype: page.params.doctype,
+				id: page.params.id
+			},
+			refresh: () => {
+				void invalidateAll();
+			}
+		});
 	});
 </script>
 

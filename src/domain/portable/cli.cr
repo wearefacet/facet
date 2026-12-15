@@ -138,6 +138,11 @@ module Facet
                   resume: resume,
                   chunk_size: chunk_size,
                 )
+              rescue ex : Archive::Error
+                # The bulk path reads the document shards inside
+                # `Import.call`; a malformed line raises the reader's own
+                # error there. Same one-line contract as the read above.
+                abort "Error importing '#{path}': #{ex.message}"
               rescue ex : PQ::PQError
                 abort import_db_error(path, ex)
               ensure

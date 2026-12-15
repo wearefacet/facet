@@ -17,7 +17,7 @@
 		type RoleContent,
 		type PermissionRaw
 	} from '$lib/components/features/admin/rbacModel.js';
-	import type { VisibleTagsMap } from '$lib/iam/roleTags.js';
+	import type { VisibleTagsMap, VisibleTagsPatch } from '$lib/iam/roleTags.js';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
 	import { DoctypeRegistry } from '$lib/datasource/DoctypeRegistry.js';
 	import { toBannerError, errorMessage } from '$lib/datasource/bannerError.js';
@@ -52,7 +52,7 @@
 	 * count per role is computed from `iam.Account.roles` (array membership).
 	 */
 
-	type RoleListItem = { data: RoleContent };
+	type RoleListItem = { data: RoleContent; meta: { id: string; mid: string } };
 	type TemplateListItem = { data: RoleTemplateContent; meta: { id: string; mid: string } };
 	type AccountListItem = { data: AccountContent; meta: { id: string } };
 
@@ -228,7 +228,7 @@
 		payload: {
 			template_refs?: string[];
 			permissions?: PermissionRaw[];
-			visible_tags?: VisibleTagsMap;
+			visible_tags?: VisibleTagsPatch;
 		}
 	): Promise<void> {
 		const docId = roleIdByName.get(roleName);

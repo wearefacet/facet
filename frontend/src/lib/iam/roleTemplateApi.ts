@@ -18,7 +18,7 @@
 
 import { apiFetch } from '$lib/session.svelte';
 import { apiErrorMessage } from '$lib/http.js';
-import type { VisibleTagsMap } from '$lib/iam/roleTags.js';
+import type { VisibleTagsPatch } from '$lib/iam/roleTags.js';
 import type { PermissionRaw } from '$lib/components/features/admin/rbacModel.js';
 import * as m from '$lib/paraglide/messages';
 
@@ -46,7 +46,7 @@ type FetchFn = typeof fetch;
 
 export async function fetchTemplateImpact(
 	name: string,
-	content: { permissions: unknown[]; visible_tags?: VisibleTagsMap },
+	content: { permissions: unknown[]; visible_tags?: VisibleTagsPatch },
 	fetchFn?: FetchFn
 ): Promise<TemplateImpact> {
 	const res = await apiFetch(

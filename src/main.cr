@@ -527,7 +527,7 @@ module Facet
 
       # Initialize OpenTelemetry
       Facet::Telemetry.init
-      Log.info { "OpenTelemetry initialized (exporter: #{ENV["OTEL_EXPORTER_OTLP_ENDPOINT"]? || "null"})" }
+      Log.info { "OpenTelemetry initialized (exporter: #{Facet::Telemetry.installed_exporter})" }
 
       # Build the WebSocket Manager — wraps the existing Subscriber::Fanout
       # as its pub/sub driver.

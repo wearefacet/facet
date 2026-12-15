@@ -3,6 +3,7 @@
 
 require "json"
 require "../database"
+require "../error"
 require "../http/helpers"
 require "../doctype/definition_store"
 require "../document/projection_gucs"
@@ -141,6 +142,31 @@ module Facet
         write_login_event(db, auth_context.account_id, "layer1_denied",
           "#{action} on #{domain}.#{doctype_path.join(".")} refused by app grant",
           app: app_id)
+      end
+
+      # Writes a `field_write_denied` LoginEvent when a caller is refused a
+      # write into a field the active role cannot see. Unlike the Layer-1
+      # helper, the refusal is not app-specific: an ordinary browser
+      # session is refused too, so the event is written for every caller
+      # and carries the app id when one is bound. The event is written
+      # fail-silent so audit never breaks a refused request.
+      #
+      # `denial` is the `403` the field-visibility guard built; its detail
+      # messages name the refused content paths.
+      def self.write_field_write_denial(
+        db : DB::Connection,
+        auth_context : RBAC::AuthContext,
+        action : String,
+        domain : String,
+        doctype_path : Array(String),
+        denial : Facet::ServiceError,
+      ) : Nil
+        reason = denial.details.try(&.map(&.message).join("; ")) || denial.message
+        account_id = auth_context.account_id
+        write_login_event(db, account_id, "field_write_denied",
+          "#{action} on #{domain}.#{doctype_path.join(".")} refused: #{reason}",
+          app: auth_context.app_id,
+          subject_resolved: !account_id.empty? && account_id != "anonymous")
       end
 
       # Finds a role document by its qualified reference id from the

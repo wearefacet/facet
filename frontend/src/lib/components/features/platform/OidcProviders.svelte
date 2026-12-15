@@ -164,6 +164,15 @@
 
 	async function save() {
 		if (!editor || editor.kind === 'closed') return;
+		const domains = splitList(form.domains);
+		// Auto-provisioning is reachable only through the email branch, which
+		// needs an allowlisted domain. Refuse the dead combination before the
+		// round-trip; the backend enforces the same rule.
+		if (form.autoProvision && domains.length === 0) {
+			fieldErrors = { domains: m.configure_oidc_auto_provision_needs_domains() };
+			formError = undefined;
+			return;
+		}
 		saving = true;
 		formError = undefined;
 		fieldErrors = {};
@@ -172,7 +181,7 @@
 				label: form.label.trim() || undefined,
 				issuer: form.issuer.trim(),
 				client_id: form.clientId.trim(),
-				domains: splitList(form.domains),
+				domains,
 				auto_provision: form.autoProvision,
 				scopes: splitList(form.scopes),
 				enabled: form.enabled

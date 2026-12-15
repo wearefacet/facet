@@ -24,6 +24,12 @@
 /** The canonical map form of a role's `visible_tags`. */
 export type VisibleTagsMap = Record<string, string[]>;
 
+/**
+ * The RFC 7386 merge-patch form of a `visible_tags` write. A `null` value
+ * removes the stored entry; an omitted key keeps it.
+ */
+export type VisibleTagsPatch = Record<string, string[] | null>;
+
 /** The wildcard key that matches every doctype. */
 export const TAG_WILDCARD_KEY = '*.*';
 
@@ -156,6 +162,25 @@ export function tagMapsEqual(a: VisibleTagsMap, b: VisibleTagsMap): boolean {
 		for (const tag of ta) if (!set.has(tag)) return false;
 	}
 	return true;
+}
+
+/**
+ * Build the merge-patch form of a `visible_tags` write.
+ *
+ * A document update is a JSON merge patch (RFC 7386): a key the patch omits
+ * keeps its stored value. Deleting a key from the local map alone therefore
+ * never reaches the server — the revocation is a silent no-op. Every working
+ * entry goes out as-is, and every committed key the working map no longer
+ * carries goes out as an explicit `null` so the server removes it.
+ */
+export function visibleTagsPatch(
+	working: VisibleTagsMap,
+	committed: VisibleTagsMap
+): VisibleTagsPatch {
+	const patch: VisibleTagsPatch = {};
+	for (const [key, tags] of Object.entries(working)) patch[key] = [...tags];
+	for (const key of Object.keys(committed)) if (!(key in working)) patch[key] = null;
+	return patch;
 }
 
 /** A sorted, JSON-stable copy of a map (keys sorted, tags sorted). */

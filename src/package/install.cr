@@ -742,10 +742,13 @@ module Facet
 
       # One surfaces entry per installed surface, fingerprinted from the
       # stored projections — the exact rows an upgrade will re-read.
-      # Role templates fingerprint their content without the `source`
-      # stamp (the stamp carries the version, not the governed rights);
-      # apps fingerprint their grant set (the part the package owns —
-      # instance fields such as `host` change legitimately).
+      # Doctype definitions fingerprint their struct-canonical form, so
+      # the raw bundle content the install stores and the re-serialized
+      # content the publish stores agree. Role templates fingerprint their
+      # content without the `source` stamp (the stamp carries the version,
+      # not the governed rights); apps fingerprint their grant set (the
+      # part the package owns — instance fields such as `host` change
+      # legitimately).
       #
       # Shared with `Package::Upgrade`: the upgrade recomputes the same
       # list after its merge, so skipped (drifted) surfaces keep their
@@ -761,7 +764,7 @@ module Facet
           txn.query_all(
             "SELECT id, content FROM projections WHERE domain = 'core' AND doc_type = 'DocType' AND deleted_at IS NULL AND id LIKE $1 || '.%'",
             target, as: {id: String, content: JSON::Any}).each do |row|
-            surfaces << surface("doctype", row[:id], Domain::Portable::Import.fingerprint(row[:content]))
+            surfaces << surface("doctype", row[:id], Domain::Portable::Import.doctype_fingerprint(row[:content]))
           end
 
           txn.query_all(
