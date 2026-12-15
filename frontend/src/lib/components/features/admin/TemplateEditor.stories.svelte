@@ -74,7 +74,7 @@
 		);
 
 		// The matrix renders (template mode keeps the same grants surface),
-		// and the role powers strip does not.
+		// and the role connectivity strip does not.
 		await userEvent.click(canvas.getByRole('button', { name: m.admin_expand_all() }));
 		await expect(canvas.getByText('Deal', { selector: '.node-name' })).toBeVisible();
 		await expect(canvas.queryByText(m.rbac_connectivity_label())).toBeNull();

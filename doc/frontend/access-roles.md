@@ -1,22 +1,19 @@
 # Access roles and role templates
 
-The role administration surface at `/Configure/access/roles` and the role-template surface at `/Configure/access/templates`. Roles are application-global `iam.Roles` documents: grants are per-doctype permission lines, members are `iam.Account.roles` assignments, and the role powers (connectivity channels, assistant token budget) are fields on the role document itself. Role templates are `iam.RoleTemplate` documents — a named bundle of permission lines and visible-field tags that composed roles follow. The backend contract lives in `doc/backend/rbac.md` → Role templates.
+The role administration surface at `/Configure/access/roles` (list) and `/Configure/access/roles/{id}` (role page). Roles are application-global `iam.Roles` documents: grants are per-doctype permission lines, members are `iam.Account.roles` assignments, and the role powers (connectivity channels, assistant token budget) are fields on the role document itself. Role templates are `iam.RoleTemplate` documents — a named bundle of permission lines and visible-field tags that composed roles follow. The backend contract lives in `doc/backend/rbac.md` → Role templates.
 
 **Routes:**
 
-- `/Configure/access/roles?role={name}` — roles list with the grants editor; `?role=` deep-links a selection
-- `/Configure/access/roles/{id}` — detail layout with the Details / Members / Grants tabs; `{id}` is the qualified role document id `iam.Roles.{name}`
-- `/Configure/access/roles/{id}/details` — mutable role fields (level, description, powers, baseline field tags)
-- `/Configure/access/roles/{id}/grants` — per-doctype permissions for one role
-- `/Configure/access/roles/{id}/members` — accounts holding the role
+- `/Configure/access/roles` — roles list; one row per role (name, description, level, mode, member count); opens the role page; hosts the new-role dialog; a legacy `?role={name}` param redirects to that role's page
+- `/Configure/access/roles/{id}` — the role page: details (level, description, connectivity channels, assistant token budget), the grants matrix, and the members section on one surface; `{id}` is the qualified role document id `iam.Roles.{name}`
+- `/Configure/access/roles/{id}/details`, `/members`, `/grants` — the former tab routes; the `[id]` layout redirects each to the role page
 - `/Configure/access/templates` — template list and editor
 
 **Source files:**
 
-- `frontend/src/routes/Configure/access/roles/+page.svelte` — roles list; hosts the editor, the new-role dialog, and the per-role member counts
-- `frontend/src/routes/Configure/access/roles/[id]/+layout.svelte` — detail tab layout
-- `frontend/src/routes/Configure/access/roles/[id]/details/+page.svelte` — Details tab
-- `frontend/src/routes/Configure/access/roles/[id]/grants/+page.svelte` — Grants tab
+- `frontend/src/routes/Configure/access/roles/+page.svelte` — roles list; row-per-role table, the new-role dialog, and the per-role member counts
+- `frontend/src/routes/Configure/access/roles/[id]/+page.svelte` — the role page (details form, grants editor, members)
+- `frontend/src/routes/Configure/access/roles/[id]/+layout.ts` — redirects the retired tab routes to the role page
 - `frontend/src/routes/Configure/access/templates/+page.svelte` — template list; hosts the template editor and the impact / delete / create flows
 - `frontend/src/lib/components/features/admin/RbacEditor.svelte` — the roles grants editor (composed and custom modes)
 - `frontend/src/lib/components/features/admin/TemplateEditor.svelte` — the template grants editor
@@ -50,14 +47,15 @@ The write rule: a rights write on a composed role detaches it. The server stores
 
 ## Roles editor
 
-`RbacEditor` renders the role picker (with the mode badge in each option), the member count with its Manage link, the read-only powers strip, and the shared matrix. Draft domains and their doctypes are excluded from the tree: a draft's doctype shape is not authoritative until published. The host owns persistence — the editor issues no writes itself:
+`RbacEditor` renders the role picker (with the mode badge in each option), the member count, and the shared matrix. The picker is optional — `hidePicker` removes it for hosts that render their own switcher; such a host drives the switch through the `switchRole` instance method, so both confirm flows stay in one place. Draft domains and their doctypes are excluded from the tree: a draft's doctype shape is not authoritative until published. The host owns persistence — the editor issues no writes itself:
 
 | Callback                          | Contract                                                                                                                                                                                                                        |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `onsave(role, payload)`           | `payload.template_refs` = composed save (the server re-merges); `payload.permissions` + `visible_tags` = custom save (a composed role detaches). `visible_tags` is an RFC 7386 merge patch: a removed entry travels as an explicit `null` |
-| `onnew()`                         | Open the host's new-role dialog                                                                                                                                                                                                 |
+| `onnew()`                         | Open the host's new-role dialog. Omitted on the role page — creation starts on the roles list, and the button hides when no handler is passed                                                                                           |
 | `ondelete(role)`                  | Delete the role (refused while accounts hold it)                                                                                                                                                                                |
 | `onsavetemplate(payload, rights)` | Save-as-template; `payload.follow` also makes the role follow the new template. After a follow save the editor re-baselines from the refreshed role — a queued composition is dropped (the host write overwrote it server-side) |
+| `onBeforeRoleSwitch(next)`        | Asked before a switch leaves the current role; return `false` to cancel. The role page confirms there when its details form holds unsaved edits — the editor then runs its own rights-dirty confirm                                    |
 
 ### Composed mode
 
@@ -121,16 +119,22 @@ The templates page lists the templates in a nav column (label, source, rights co
 | `empty`      | —                                    | A custom role                    |
 | `copy`       | `sourceRole` — an existing role name | A custom role with copied rights |
 
-## Details tab
+## Role page
 
-Edits `level` (integer 0–100, required), `description`, the connectivity checkboxes, the assistant token budget, and the `*.*` baseline of `visible_tags`. Per-doctype tag entries pass through untouched — the page loads the full map and merges the edited baseline back on save. On a composed role the tags block renders read-only: its rights are server-derived, and a rights write here would silently detach it.
+`/Configure/access/roles/{id}` holds everything about one role on a single surface — three chapter sections (Details, Grants, Members) with a sticky chapter rail on the right, the same chapter pattern as the Settings page (`ChapterNav` plus a scroll-spy). Below 900px the rail becomes a horizontal strip on top. The role switcher is a Select in the page header: picking another role runs the editor's switch flow (both dirty confirms) and navigates the URL; every section re-loads for that role. A denied confirm reverts the Select to the committed role.
 
-Tag writes follow the backend union rule (`RBAC::RoleAuthority.tag_errors`): a new tag must sit in the union of the caller's own tags and the role's previous tags for that key. The page mirrors the rule client-side against the active role's map (`getVisibleTagsMap()` in `frontend/src/lib/permissions.svelte.ts`, helpers in `frontend/src/lib/iam/roleTags.ts`) for inline errors before save; the backend re-checks on save and its structured denial details land in the error banner.
+**Details** edits the mutable role fields: `level` (integer 0–100, required), `description`, the connectivity checkboxes, and the assistant token budget. The role `name` is unique and immutable. The save PATCHes only these power fields — never `permissions` or `visible_tags` — so it can never detach a composed role (the backend counts a rights write by key presence, `RBAC::RoleComposition.write_intent`). Per-doctype tag entries are not edited here at all: the matrix below owns every tag.
+
+**Grants** embeds `RbacEditor` with its picker hidden (see Roles editor above). The `*.*` baseline entry of `visible_tags` is the "All doctypes" row of the matrix; per-doctype entries are the per-card chip rows.
+
+**Members** lists the accounts holding the role and adds or removes them — the same add-picker and member rows the assignments matrix uses; writes go through `iam.Account.roles`, never the role document. The editor's member count reflects changes immediately (the page shares one account load).
+
+Tag writes on the matrix follow the backend union rule (`RBAC::RoleAuthority.tag_errors`): a new tag must sit in the union of the caller's own tags and the role's previous tags for that key. The editor mirrors the rule client-side against the active role's map (`getVisibleTagsMap()` in `frontend/src/lib/permissions.svelte.ts`, helpers in `frontend/src/lib/iam/roleTags.ts`) for inline errors before save; the backend re-checks on save and its structured denial details land in the editor's error line.
 
 ## Unsaved-edits guard
 
-While the Details form or an editor holds unsaved edits, the shared unsaved-edits gate (`frontend/src/lib/unsavedEdits.ts`) guards two departures: a tab click in the detail layout confirms before navigating, and a `beforeunload` handler arms the browser's leave dialog for close and refresh. Same-tab clicks and modified clicks (new tab or window) are never intercepted. The editors' own flows (role-picker switch, discard, delete) keep their dedicated confirms.
+While a role surface holds unsaved edits, the shared unsaved-edits registry (`frontend/src/lib/unsavedEdits.ts`) arms the browser's leave dialog for close and refresh. The registry holds several gates at once and answers when ANY is dirty: on the role page the details form and the grants editor each register their own gate. The editor's role-picker switch asks the host first (`onBeforeRoleSwitch` — the page confirms when its details form is dirty) and then runs its own rights-dirty confirm. The editors' own flows (discard, delete) keep their dedicated confirms.
 
 ## New-role defaults
 
-A role created through `NewRoleDialog` carries no `connectivity` value, so the definition default `[]` applies: the role is browser-only (no MCP, webhook, API, or assistant) until channels are enabled on the Details tab. The strip makes that state visible: all four chips render struck-through.
+A role created through `NewRoleDialog` carries no `connectivity` value, so the definition default `[]` applies: the role is browser-only (no MCP, webhook, API, or assistant) until channels are enabled on the role page. The mode badge makes that state visible: the role reads Custom from creation, and the grants matrix starts fail-closed.

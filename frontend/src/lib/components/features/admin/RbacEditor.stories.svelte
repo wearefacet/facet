@@ -120,35 +120,6 @@
 		}
 	];
 
-	// Synthetic roles for the connectivity-strip stories — mounted through the
-	// `roles` prop (same pattern as the carve-out role) so channel state and
-	// budget are explicit per story, independent of the mock driver's seeds.
-	const connectivityRoles = [
-		{
-			id: 'iam.Roles.powered',
-			data: {
-				name: 'powered',
-				description: 'Synthetic role with three channels and a token cap.',
-				visible_tags: ['default'],
-				connectivity: ['mcp', 'api', 'assistant'],
-				assistant_token_budget: 500000,
-				permissions: []
-			}
-		}
-	];
-	const browserOnlyRoles = [
-		{
-			id: 'iam.Roles.browser_only',
-			data: {
-				name: 'browser_only',
-				description: 'Synthetic browser-only role — no channels, no cap.',
-				visible_tags: ['default'],
-				connectivity: [],
-				permissions: []
-			}
-		}
-	];
-
 	// ── Role-template harness ──────────────────────────────────────────
 	// Synthetic templates mounted through the `templates` prop (the mock
 	// driver has no RoleTemplate seed, and adding one would deploy it). The
@@ -471,79 +442,6 @@
 					onsave={async (_roleId, payload) => {
 						savedPermissions = payload.permissions ?? [];
 					}}
-				/>
-			</div>
-		{:else}
-			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
-		{/if}
-	{/snippet}
-</Story>
-
-<!-- The connectivity strip mirrors the role's programmatic powers above the
-		grants tree: every channel shows its on/off state, and the assistant token
-		cap renders when the assistant channel is open. -->
-<Story
-	name="ConnectivityStrip"
-	args={{ selectedRoleId: 'powered' }}
-	play={async ({ canvasElement }) => {
-		const canvas = within(canvasElement);
-		// All four vocabulary channels render above the tree.
-		await expect(canvas.getByText('mcp', { selector: '.rbac-channel' })).toBeVisible();
-		await expect(canvas.getByText('webhook', { selector: '.rbac-channel' })).toBeVisible();
-		await expect(canvas.getByText('api', { selector: '.rbac-channel' })).toBeVisible();
-		await expect(canvas.getByText('assistant', { selector: '.rbac-channel' })).toBeVisible();
-		// State is observable through each chip's title (on vs off).
-		await expect(canvas.getByText('mcp', { selector: '.rbac-channel' })).toHaveAttribute(
-			'title',
-			m.admin_connectivity_channel_on()
-		);
-		await expect(canvas.getByText('webhook', { selector: '.rbac-channel' })).toHaveAttribute(
-			'title',
-			m.admin_connectivity_channel_off()
-		);
-		// The assistant channel is open and the role carries a cap — it renders.
-		await expect(canvas.getByText('budget: 500000 tokens')).toBeVisible();
-	}}
->
-	{#snippet template(args)}
-		{#if loaded}
-			<div style="min-height: 80vh">
-				<RbacEditorInner
-					registry={driver.doctypeDefinitions}
-					roles={connectivityRoles}
-					{domains}
-					selectedRoleId={args.selectedRoleId}
-				/>
-			</div>
-		{:else}
-			<p style="padding:24px;color:var(--text-3);font-size:13px">Loading…</p>
-		{/if}
-	{/snippet}
-</Story>
-
-<!-- A browser-only role (empty connectivity) shows every channel off, and no
-		token cap renders — the assistant door is shut, so the budget is moot. -->
-<Story
-	name="ConnectivityStripBrowserOnly"
-	args={{ selectedRoleId: 'browser_only' }}
-	play={async ({ canvasElement }) => {
-		const canvas = within(canvasElement);
-		for (const name of ['mcp', 'webhook', 'api', 'assistant']) {
-			const chip = canvas.getByText(name, { selector: '.rbac-channel' });
-			await expect(chip).toBeVisible();
-			await expect(chip).toHaveAttribute('title', m.admin_connectivity_channel_off());
-		}
-		await expect(canvas.queryByText(/^budget:/)).not.toBeInTheDocument();
-	}}
->
-	{#snippet template(args)}
-		{#if loaded}
-			<div style="min-height: 80vh">
-				<RbacEditorInner
-					registry={driver.doctypeDefinitions}
-					roles={browserOnlyRoles}
-					{domains}
-					selectedRoleId={args.selectedRoleId}
 				/>
 			</div>
 		{:else}

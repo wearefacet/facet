@@ -5,109 +5,59 @@
 	import { page } from '$app/state';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { untrack } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 
 	import PageHeader from '$lib/components/primitives/surfaces/PageHeader.svelte';
 	import AlertBanner from '$lib/components/primitives/content/AlertBanner.svelte';
 	import Button from '$lib/components/primitives/actions/Button.svelte';
-	import RbacEditor from '$lib/components/features/admin/RbacEditor.svelte';
 	import NewRoleDialog from '$lib/components/features/admin/NewRoleDialog.svelte';
-	import {
-		roleOptions,
-		type RoleContent,
-		type PermissionRaw
-	} from '$lib/components/features/admin/rbacModel.js';
-	import type { VisibleTagsMap, VisibleTagsPatch } from '$lib/iam/roleTags.js';
+	import { ChevronRight } from '@lucide/svelte';
+	import { roleOptions } from '$lib/components/features/admin/rbacModel.js';
+	import type { RoleContent, RoleTemplateContent, AccountContent } from '$lib/iam/content.js';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
-	import { DoctypeRegistry } from '$lib/datasource/DoctypeRegistry.js';
 	import { toBannerError, errorMessage } from '$lib/datasource/bannerError.js';
 	import { humanizeRoleName } from '$lib/authorization/roleMembership.js';
-	import type { AccountContent, RoleTemplateContent } from '$lib/iam/content.js';
 	import { onPermissionRefresh } from '$lib/authorization/permissionRefresh.svelte.js';
 	import { can } from '$lib/permissions.svelte.js';
-	import { SvelteMap } from 'svelte/reactivity';
 	import * as m from '$lib/paraglide/messages';
 
 	/**
-	 * Roles list — application-global role declarations.
+	 * Roles list — the entry point to role administration.
 	 *
-	 * Roles are app-global (not domain-scoped); each role has Members
-	 * (user-to-role) and Grants (per-domain doctype access). The roles
-	 * list page hosts the RBAC editor: it picks a role, then edits that
-	 * role's per-doctype permissions against the live doctype registry.
+	 * One row per `iam.Roles` document: humanized name, description, level,
+	 * mode (composed / custom), and the member count derived from
+	 * `iam.Account.roles` (a client-side pass — the list API has no
+	 * array-contains filter; mirrors the backend Lua guard in
+	 * `data/seeds/iam.Roles/script.lua`). Opening a row navigates to the
+	 * role page, where identity, powers, grants, and members live on one
+	 * surface.
 	 *
-	 * A role is composed (follows role templates — the server materializes
-	 * its rights) or custom (hand-authored rights). The editor's save
-	 * carries the right payload per mode: `template_refs` for a composed
-	 * save, `permissions` + `visible_tags` for a custom save (which the
-	 * backend turns into a detach). `saveRole` issues the matching update.
+	 * A legacy `?role={name}` deep link (the old editor-selection param)
+	 * redirects to that role's page.
 	 *
-	 * The selected role is reflected in the `?role=` query param so the
-	 * choice is shareable, deep-linkable, and survives reload and
-	 * back/forward navigation.
-	 *
-	 * Draft domains and their doctypes are excluded from the editor: a
-	 * draft's doctype shape is not authoritative until published, so
-	 * granting permissions against it would be misleading. The member
-	 * count per role is computed from `iam.Account.roles` (array membership).
+	 * Role creation starts here: `NewRoleDialog` (identity, then start from
+	 * templates / empty / copy) and a success navigates to the new role's
+	 * page. A role with members cannot be deleted — that guard lives on the
+	 * role page next to the delete action.
 	 */
 
 	type RoleListItem = { data: RoleContent; meta: { id: string; mid: string } };
 	type TemplateListItem = { data: RoleTemplateContent; meta: { id: string; mid: string } };
 	type AccountListItem = { data: AccountContent; meta: { id: string } };
 
-	let registry = $state<Map<string, Record<string, unknown>>>(new Map());
 	let roles = $state<RoleListItem[]>([]);
 	let templates = $state<TemplateListItem[]>([]);
-	let domains = $state<{ id: string; data: Record<string, unknown> }[]>([]);
-	let memberCountByRoleId = $state<Map<string, number>>(new Map());
-	let accountNames = $state<Map<string, string>>(new Map());
+	let memberCountByRoleId = new SvelteMap<string, number>();
 	let loadError = $state<string | undefined>(undefined);
 	let loaded = $state(false);
-
-	// True when the `iam.RoleTemplate` list could not be loaded — a missing
-	// `read iam.RoleTemplate` grant (403) or a transient failure. The page
-	// stays usable: the editor renders with an empty template set and the
-	// banner below names the gap (F04-N1 — the template list must not lock
-	// the whole page out).
 	let templatesDegraded = $state(false);
-
-	// The UI hint for the template read grant. `can()` names the missing
-	// grant in the degraded banner and hides the Templates nav link; the
-	// fetch result stays the ground truth.
 	const templatesReadable = $derived(can('iam.RoleTemplate', 'read'));
 
-	// role `name` → document `meta.id`, so save/create/delete can target the
-	// right `iam.Roles` document. Rebuilt on every load.
-	let roleIdByName = $state<Map<string, string>>(new Map());
-
-	// Template `name` → current `meta.mid` — the editor compares it against
-	// a custom role's `derived_from.revisions` for the "changed since" warn.
-	let templateMidByName = $state<Map<string, string>>(new Map());
-
-	// Selected role id (the role `name`). Seeded from `?role=` on mount;
-	// updated by the editor's role picker when the user changes selection.
-	// The URL-sync effect below reflects the choice into the address bar.
-	let selectedRoleId = $state<string>(page.url.searchParams.get('role') ?? '');
-
-	// Per-role assignment-page URL. The role document id is the qualified form
-	// `iam.Roles.<name>`, matching the values stored on `iam.Account.roles`.
-	// The assignments page reads `?mode=role&role=` from the URL, so a bare
-	// `/assignments` would land unscoped — without a selection the link goes
-	// to the unscoped page and the user picks there.
-	const assignmentsRoute = $derived(
-		selectedRoleId
-			? resolve(
-					`/Configure/access/assignments?mode=role&role=${encodeURIComponent(`iam.Roles.${selectedRoleId}`)}`
-				)
-			: resolve('/Configure/access/assignments')
-	);
-
-	// New-role dialog open state.
+	let roleIdByName = new SvelteMap<string, string>();
 	let newRoleOpen = $state(false);
 
-	// Single shared driver for all reads on this page (registry + roles +
-	// domains + accounts). Same construction as `/Configure/domains`.
+	// Single shared driver for all reads on this page (roles + accounts +
+	// templates). Same construction as `/Configure/domains`.
 	const driver = new DocumentDataDriver('');
 
 	async function loadAll() {
@@ -120,72 +70,44 @@
 				.doctype('RoleTemplate')
 				.list({ items: 500 })
 				.catch(() => null);
-			const [reg, rolesRes, domainsRes, accountsRes, templatesRes] = await Promise.all([
-				DoctypeRegistry.cached(driver),
+			const [rolesRes, accountsRes, templatesRes] = await Promise.all([
 				driver.domain('iam').doctype('Roles').list({ items: 500 }),
-				driver.domain('core').doctype('Domain').list({ items: 500 }),
 				driver.domain('iam').doctype('Account').list({ items: 10000 }),
 				templatesAttempt
 			]);
 
-			// Exclude draft domains — their doctype shapes are not authoritative
-			// until published. Keep both the domain cards and their doctypes out.
-			const publishedDomains = domainsRes.data.filter((item) => item.data.draft !== true);
-			const publishedDomainIds = new Set(publishedDomains.map((item) => item.meta.id));
+			const roleItems = rolesRes.data as unknown as RoleListItem[];
+			roles = roleItems;
+			roleIdByName.clear();
+			for (const r of roleItems) roleIdByName.set(String(r.data.name ?? ''), r.meta.id);
 
-			const filteredRegistry = untrack(() => new SvelteMap<string, Record<string, unknown>>());
-			for (const [qualified, def] of reg.doctypeDefinitions) {
-				const dot = qualified.indexOf('.');
-				const domain = dot === -1 ? '' : qualified.slice(0, dot);
-				if (publishedDomainIds.has(domain)) untrack(() => filteredRegistry.set(qualified, def));
-			}
-
-			registry = filteredRegistry;
-			roles = rolesRes.data as unknown as RoleListItem[];
 			if (templatesRes) {
 				templates = templatesRes.data as unknown as TemplateListItem[];
-				templateMidByName = new Map(
-					templatesRes.data.map((item) => [String(item.data.name ?? ''), item.meta.mid])
-				);
 				templatesDegraded = false;
 			} else {
-				// Degraded: an empty template set is safe — the editor only
-				// iterates the array, and the new-role dialog hides the
-				// composed start when the list is empty. The banner names the
-				// missing grant so the state is never mistaken for real data.
+				// Degraded: an empty template set is safe — the new-role dialog
+				// hides the composed start when the list is empty. The banner
+				// names the missing grant so the state is never mistaken for
+				// real data.
 				templates = [];
-				templateMidByName = new Map();
 				templatesDegraded = true;
 			}
-			roleIdByName = new Map(
-				rolesRes.data.map((item) => [String(item.data.name ?? ''), item.meta.id])
-			);
-			domains = publishedDomains.map((item) => ({ id: item.meta.id, data: item.data }));
 
 			// Member count per role: scan every account's `roles` array for the
-			// role's document id, then key the count by role `name` (the editor and
-			// picker operate on names). There is no array-contains filter on the
-			// list API, so this is a client-side pass (mirrors the backend Lua
-			// guard in data/seeds/iam.Roles/script.lua). The account id → name
-			// map feeds the "detached by" provenance.
-			const idToName = untrack(() => new SvelteMap<string, string>());
-			for (const [name, id] of roleIdByName) idToName.set(id, name);
-			const counts = untrack(() => new SvelteMap<string, number>());
-			const accNames = untrack(() => new SvelteMap<string, string>());
+			// role's document id, then key the count by role `name`. Replaced in
+			// place — the SvelteMap is read from the row template.
+			const idToName = new Map<string, string>();
+			for (const r of roleItems) idToName.set(r.meta.id, String(r.data.name ?? ''));
+			memberCountByRoleId.clear();
 			for (const acc of accountsRes.data as AccountListItem[]) {
-				untrack(() =>
-					accNames.set(acc.meta.id, String(acc.data.name ?? acc.data.email ?? acc.meta.id))
-				);
 				const arr = acc.data?.roles;
 				if (!Array.isArray(arr)) continue;
 				for (const rid of arr) {
 					if (typeof rid !== 'string') continue;
 					const name = idToName.get(rid);
-					if (name) untrack(() => counts.set(name, (counts.get(name) ?? 0) + 1));
+					if (name) memberCountByRoleId.set(name, (memberCountByRoleId.get(name) ?? 0) + 1);
 				}
 			}
-			memberCountByRoleId = counts;
-			accountNames = accNames;
 
 			loadError = undefined;
 		} catch (err) {
@@ -201,15 +123,14 @@
 		loadAll();
 	});
 
-	// Reflect the selected role into the URL `?role=` param. The picker is
-	// a filter, not a navigation, so it uses `replaceState` (no history spam).
-	// The param is cleared when nothing is selected so the URL stays tidy.
-	// Deep-linkable: a shared/reloaded URL restores the selection on mount.
+	// Legacy deep link: `?role={name}` selected a role in the former
+	// list-page editor. Route it to the role's own page.
 	$effect(() => {
-		const current = page.url.searchParams.get('role') ?? '';
-		if (current === selectedRoleId) return;
-		const search = selectedRoleId ? `?role=${encodeURIComponent(selectedRoleId)}` : '';
-		goto(resolve(`/Configure/access/roles${search}`), { replaceState: true, noScroll: true });
+		const legacy = page.url.searchParams.get('role');
+		if (!legacy) return;
+		goto(resolve('/Configure/access/roles/[id]', { id: `iam.Roles.${legacy}` }), {
+			replaceState: true
+		});
 	});
 
 	// Reload roles on permission refresh (matches the configure layout).
@@ -217,28 +138,6 @@
 		void loadAll();
 		invalidateAll();
 	});
-
-	// Persist the editor's write back to the `iam.Roles` document. The payload
-	// is partial by mode: `template_refs` (composed save — the server re-merges
-	// the templates and fans out) or `permissions` + `visible_tags` (custom
-	// save — a composed role detaches server-side). The editor's dirty flag
-	// clears once the refreshed `roles` prop lands.
-	async function saveRole(
-		roleName: string,
-		payload: {
-			template_refs?: string[];
-			permissions?: PermissionRaw[];
-			visible_tags?: VisibleTagsPatch;
-		}
-	): Promise<void> {
-		const docId = roleIdByName.get(roleName);
-		if (!docId)
-			throw new Error(m.configure_roles_save_missing({ name: humanizeRoleName(roleName) }));
-		await driver.domain('iam').doctype('Roles').doc(docId).update(payload);
-		// Refresh roles so the editor's saved snapshot matches the working copy.
-		await loadAll();
-		await invalidateAll();
-	}
 
 	// The start-mode the new-role dialog's step 2 collects: follow templates
 	// (composed), start empty (custom), or copy an existing role (custom).
@@ -278,7 +177,7 @@
 			}
 			await driver.domain('iam').doctype('Roles').create(content);
 			await loadAll();
-			selectedRoleId = name;
+			await goto(resolve('/Configure/access/roles/[id]', { id: `iam.Roles.${name}` }));
 			return null;
 		} catch (err) {
 			const banner = toBannerError(err);
@@ -286,55 +185,21 @@
 		}
 	}
 
-	// Delete the named role. The backend Lua guard refuses when any account
-	// still holds the role (data/seeds/iam.Roles/script.lua); the editor also
-	// disables the button when `memberCount > 0`, but the server-side check is
-	// the source of truth.
-	async function deleteRole(roleName: string): Promise<void> {
-		const docId = roleIdByName.get(roleName);
-		if (!docId)
-			throw new Error(m.configure_roles_delete_missing({ name: humanizeRoleName(roleName) }));
-		await driver.domain('iam').doctype('Roles').doc(docId).delete();
-		if (selectedRoleId === roleName) selectedRoleId = '';
-		await loadAll();
-		await invalidateAll();
+	function memberCountOf(role: RoleListItem): number {
+		return memberCountByRoleId.get(String(role.data.name ?? '')) ?? 0;
 	}
 
-	// Save the current custom role's rights as a new template. Creates the
-	// `iam.RoleTemplate` document from the working copy; `follow` additionally
-	// writes `template_refs` on the role, which turns it composed.
-	async function saveAsTemplate(
-		payload: { name: string; label: string; description: string; follow: boolean },
-		rights: { permissions: PermissionRaw[]; visible_tags: VisibleTagsMap }
-	): Promise<string | { message: string; details: string[] } | null> {
-		try {
-			await driver.domain('iam').doctype('RoleTemplate').create({
-				name: payload.name,
-				label: payload.label,
-				description: payload.description,
-				permissions: rights.permissions,
-				visible_tags: rights.visible_tags
-			});
-			if (payload.follow && selectedRoleId) {
-				const docId = roleIdByName.get(selectedRoleId);
-				if (docId) {
-					await driver
-						.domain('iam')
-						.doctype('Roles')
-						.doc(docId)
-						.update({
-							template_refs: [payload.name]
-						});
-				}
-			}
-			await loadAll();
-			await invalidateAll();
-			return null;
-		} catch (err) {
-			const banner = toBannerError(err);
-			return banner.details.length > 0 ? banner : banner.message;
-		}
+	function isComposed(role: RoleListItem): boolean {
+		return (role.data.template_refs?.length ?? 0) > 0;
 	}
+
+	const sortedRoles = $derived(
+		[...roles].sort((a, b) =>
+			humanizeRoleName(String(a.data.name ?? '')).localeCompare(
+				humanizeRoleName(String(b.data.name ?? ''))
+			)
+		)
+	);
 </script>
 
 <svelte:head>
@@ -344,6 +209,9 @@
 <div class="page">
 	<PageHeader title={m.configure_roles_title()} subtitle={m.configure_roles_subtitle()}>
 		{#snippet actions()}
+			<Button variant="primary" size="sm" onclick={() => (newRoleOpen = true)}>
+				{m.admin_new_role()}
+			</Button>
 			{#if templatesReadable}
 				<Button variant="ghost" size="sm" href={resolve('/Configure/access/templates')}>
 					{m.configure_templates_nav_link()}
@@ -367,25 +235,41 @@
 
 	{#if !loaded}
 		<p class="status">{m.configure_roles_loading()}</p>
-	{:else if registry.size > 0}
-		<RbacEditor
-			{registry}
-			{roles}
-			{domains}
-			{templates}
-			{templateMidByName}
-			{accountNames}
-			templatesUnavailable={templatesDegraded}
-			bind:selectedRoleId
-			onsave={saveRole}
-			onnew={() => (newRoleOpen = true)}
-			ondelete={deleteRole}
-			onsavetemplate={saveAsTemplate}
-			memberCountByRoleName={memberCountByRoleId}
-			{assignmentsRoute}
-		/>
+	{:else if sortedRoles.length === 0}
+		<p class="status">{m.configure_roles_empty()}</p>
 	{:else}
-		<p class="status">{m.configure_roles_no_registry()}</p>
+		<div class="role-table" role="list">
+			<div class="row head" aria-hidden="true">
+				<span class="cell-name">{m.common_role()}</span>
+				<span class="cell-level">{m.configure_roles_level_column()}</span>
+				<span class="cell-mode">{m.configure_roles_mode_column()}</span>
+				<span class="cell-members">{m.configure_role_members_tab()}</span>
+				<span class="cell-open"></span>
+			</div>
+			{#each sortedRoles as role (role.meta.id)}
+				<a class="row" href={resolve('/Configure/access/roles/[id]', { id: role.meta.id })}>
+					<span class="cell-name">
+						<span class="name">{humanizeRoleName(String(role.data.name ?? ''))}</span>
+						{#if role.data.description}
+							<span class="desc">{role.data.description}</span>
+						{/if}
+					</span>
+					<span class="cell-level">{role.data.level}</span>
+					<span class="cell-mode">
+						<span class="badge" class:composed={isComposed(role)}>
+							{isComposed(role) ? m.rbac_mode_composed() : m.rbac_mode_custom()}
+						</span>
+					</span>
+					<span class="cell-members">
+						{memberCountOf(role)}
+						{memberCountOf(role) === 1 ? m.admin_member_singular() : m.admin_member_plural()}
+					</span>
+					<span class="cell-open">
+						<ChevronRight size={14} strokeWidth={2} aria-hidden="true" />
+					</span>
+				</a>
+			{/each}
+		</div>
 	{/if}
 
 	<!-- The copy start reuses the editor picker's rows (roleOptions:
@@ -411,9 +295,91 @@
 		max-width: 1100px;
 		margin: 0 auto;
 	}
-
 	.status {
 		font-size: 13px;
+		color: var(--text-3);
+	}
+	.role-table {
+		border: 1px solid var(--border);
+		border-radius: var(--r);
+		background: var(--surface);
+		overflow: hidden;
+	}
+	.row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 90px 130px 110px 28px;
+		align-items: center;
+		gap: 12px;
+		padding: 10px 16px;
+		border-bottom: 1px solid var(--border);
+		text-decoration: none;
+	}
+	.row:last-child {
+		border-bottom: none;
+	}
+	.row.head {
+		font-size: 11.5px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--text-3);
+		background: var(--surface-2);
+	}
+	a.row {
+		color: inherit;
+	}
+	a.row:hover {
+		background: var(--surface-2);
+	}
+	.cell-name {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		min-width: 0;
+	}
+	.name {
+		font-size: 13.5px;
+		font-weight: 600;
+		color: var(--text);
+	}
+	.desc {
+		font-size: 12px;
+		color: var(--text-3);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.cell-level {
+		font-family: var(--font-mono);
+		font-size: 12.5px;
+		color: var(--text-2);
+	}
+	.cell-mode {
+		display: flex;
+	}
+	.badge {
+		font-size: 12px;
+		font-weight: 600;
+		border-radius: var(--r-pill, 999px);
+		padding: 2px 10px;
+		color: var(--text-2);
+		background: var(--surface-2);
+		border: 1px solid var(--border);
+		white-space: nowrap;
+	}
+	.badge.composed {
+		color: var(--accent-ink);
+		background: var(--accent-weak);
+		border: 1px solid color-mix(in srgb, var(--accent-ink) 30%, transparent);
+	}
+	.cell-members {
+		font-size: 12.5px;
+		color: var(--text-2);
+		white-space: nowrap;
+	}
+	.cell-open {
+		display: flex;
+		justify-content: flex-end;
 		color: var(--text-3);
 	}
 </style>

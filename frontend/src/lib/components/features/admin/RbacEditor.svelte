@@ -5,7 +5,7 @@
 	import Button from '../../primitives/actions/Button.svelte';
 	import Select from '../../primitives/forms/Select.svelte';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
-	import { Trash2, Plus, ExternalLink, TriangleAlert } from '@lucide/svelte';
+	import { Trash2, Plus, TriangleAlert } from '@lucide/svelte';
 	import RbacMatrix from './RbacMatrix.svelte';
 	import TemplatePickerDrawer from './TemplatePickerDrawer.svelte';
 	import TemplateCompareDialog from './TemplateCompareDialog.svelte';
@@ -31,7 +31,7 @@
 		type TemplateContentLike
 	} from './roleTemplates.js';
 	import { humanizeRoleName } from '$lib/authorization/roleMembership.js';
-	import { CONNECTIVITY_CHANNELS, type RoleDerivedFrom } from '$lib/iam/content.js';
+	import { type RoleDerivedFrom } from '$lib/iam/content.js';
 	import {
 		normalizeVisibleTags,
 		tagMapsEqual,
@@ -39,7 +39,6 @@
 		type VisibleTagsMap,
 		type VisibleTagsPatch
 	} from '$lib/iam/roleTags.js';
-	import { resolve } from '$app/paths';
 	import { confirm } from '$lib/confirm.svelte';
 	import { setUnsavedEditsGate, clearUnsavedEditsGate } from '$lib/unsavedEdits.js';
 	import * as m from '$lib/paraglide/messages';
@@ -106,15 +105,16 @@
 		ondelete,
 		onsavetemplate,
 		memberCountByRoleName = new Map<string, number>(),
-		assignmentsRoute = '/Configure/access/assignments',
-		templatesUnavailable = false
+		assignmentsRoute = '',
+		templatesUnavailable = false,
+		onBeforeRoleSwitch,
+		hidePicker = false
 	}: {
 		/** Map of `{domain}.{Doctype}` → doctype definition record. */
 		registry: Map<string, Record<string, unknown>>;
 		/** Domain docs (`core.Domain` list items) for colour / description. */
 		domains?: { id: string; data: Record<string, unknown> }[];
-		/** Roles (`iam.Roles` list items) for the picker. The connectivity and
-		 * budget fields drive the read-only powers strip under the role bar. */
+		/** Roles (`iam.Roles` list items) for the picker. */
 		roles?: {
 			data: {
 				name?: string;
@@ -165,8 +165,9 @@
 		 * (a role with members cannot be deleted — the backend Lua hook enforces
 		 * the same rule). */
 		memberCountByRoleName?: Map<string, number>;
-		/** Route to the role-to-account assignment page. Surfaced as a "Manage"
-		 * link beside the member count so users can act on the count. */
+		/** Route to the role-to-account assignment page, surfaced as a "Manage"
+		 * link beside the member count. Omit it when the host manages members
+		 * itself (the role page keeps its own member section). */
 		assignmentsRoute?: string;
 		/** True when the host could not load the `iam.RoleTemplate` list (a
 		 * missing read grant or a failed fetch). The built-from strip keeps the
@@ -175,6 +176,16 @@
 		 * rebuild actions hide too: the template documents they merge are not
 		 * in hand. The host page renders the explanatory banner. */
 		templatesUnavailable?: boolean;
+		/** Asked before the picker switches to another role. The host returns
+		 * `false` to cancel (its own dirty state — the role page's details
+		 * form — still holds unsaved edits and confirms first). The editor
+		 * then runs its own rights-dirty confirm. */
+		onBeforeRoleSwitch?: (nextRoleName: string) => Promise<boolean>;
+		/** Hide the built-in role picker. The host renders its own switcher
+		 * (the role page keeps it in the page header) and drives the switch
+		 * through the `switchRole` instance method, so the confirm flows
+		 * stay in one place. */
+		hidePicker?: boolean;
 	} = $props();
 
 	// ── Tree build ─────────────────────────────────────────────────────────
@@ -513,8 +524,13 @@
 		if (pendingRoleId !== selectedRoleId) pendingRoleId = selectedRoleId;
 	});
 
-	async function handleRoleChange(next: string) {
-		if (next === selectedRoleId) return;
+	async function handleRoleChange(next: string): Promise<boolean> {
+		if (next === selectedRoleId) return true;
+		if (onBeforeRoleSwitch && !(await onBeforeRoleSwitch(next))) {
+			// The host cancelled (its own unsaved state confirmed as discard).
+			pendingRoleId = selectedRoleId;
+			return false;
+		}
 		if (
 			dirty &&
 			!(await confirm({
@@ -529,9 +545,17 @@
 		) {
 			// Revert the picker to the committed role.
 			pendingRoleId = selectedRoleId;
-			return;
+			return false;
 		}
 		selectedRoleId = next;
+		return true;
+	}
+
+	/** Switch to another role through the same confirm flow as the picker.
+	 * Resolves `true` when the switch happened, `false` when a confirm was
+	 * denied — the host reverts its own switcher on `false`. */
+	export function switchRole(next: string): Promise<boolean> {
+		return handleRoleChange(next);
 	}
 
 	let saving = $state(false);
@@ -635,11 +659,6 @@
 		}
 	}
 
-	// ── Powers strip ───────────────────────────────────────────────────────
-	const connectivity = $derived(loadedRole?.connectivity ?? []);
-	const assistantEnabled = $derived(connectivity.includes('assistant'));
-	const budget = $derived(loadedRole?.assistant_token_budget ?? null);
-
 	// ── Built-from chip removal diff (what narrows) ───────────────────────
 	async function removeChip(name: string) {
 		const label = templateLabels[name] ?? name;
@@ -691,16 +710,18 @@
 	<header class="rbac-head">
 		<div class="rbac-role-bar">
 			<div class="rbac-role-field">
-				<div class="rbac-role-picker">
-					<Select
-						label={m.common_role()}
-						placeholder={m.admin_role_placeholder()}
-						options={roleOpts}
-						value={pendingRoleId}
-						onValueChange={handleRoleChange}
-						disabled={saving}
-					/>
-				</div>
+				{#if !hidePicker}
+					<div class="rbac-role-picker">
+						<Select
+							label={m.common_role()}
+							placeholder={m.admin_role_placeholder()}
+							options={roleOpts}
+							value={pendingRoleId}
+							onValueChange={handleRoleChange}
+							disabled={saving}
+						/>
+					</div>
+				{/if}
 				{#if loadedRole}
 					<span
 						class="rbac-mode-badge"
@@ -719,37 +740,26 @@
 								: m.rbac_mode_custom()}
 					</span>
 				{/if}
-				{#if loadedRole?.description}
-					<span class="rbac-role-hint" title={loadedRole.description}>
-						{loadedRole.description}
-					</span>
-				{/if}
 			</div>
 
 			<div class="rbac-role-actions">
-				<Button variant="ghost" size="sm" onclick={() => onnew?.()} disabled={!onnew || saving}>
-					{#snippet iconLeft()}<Plus size={14} stroke-width={2} />{/snippet}
-					{m.admin_new_role()}
-				</Button>
+				{#if onnew}
+					<Button variant="ghost" size="sm" onclick={() => onnew?.()} disabled={saving}>
+						{#snippet iconLeft()}<Plus size={14} stroke-width={2} />{/snippet}
+						{m.admin_new_role()}
+					</Button>
+				{/if}
 				{#if loadedRole}
 					<span class="rbac-members" title={m.admin_members_aria({ count: memberCount })}>
 						<span class="rbac-members-count">{memberCount}</span>
 						<span class="rbac-members-label"
 							>{memberCount === 1 ? m.admin_member_singular() : m.admin_member_plural()}</span
 						>
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- assignmentsRoute arrives from the host page, which builds it with resolve(). -->
-						<a class="rbac-members-link" href={assignmentsRoute}>{m.admin_manage_members()}</a>
+						{#if assignmentsRoute}
+							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- assignmentsRoute arrives from the host page, which builds it with resolve(). -->
+							<a class="rbac-members-link" href={assignmentsRoute}>{m.admin_manage_members()}</a>
+						{/if}
 					</span>
-					<a
-						class="rbac-role-open"
-						href={resolve('/Configure/access/roles/[id]/details', {
-							id: `iam.Roles.${selectedRoleId}`
-						})}
-						title={m.admin_details_aria()}
-					>
-						<ExternalLink size={13} stroke-width={2} aria-hidden="true" />
-						{m.admin_details_link()}
-					</a>
 					<Button
 						variant="primary"
 						size="sm"
@@ -789,32 +799,6 @@
 
 		{#if saveError}
 			<p class="rbac-save-error" role="alert">{saveError}</p>
-		{/if}
-
-		{#if loadedRole}
-			<div class="rbac-tags">
-				<span class="rbac-tags-label" title={m.admin_connectivity_hint()}>
-					{m.rbac_connectivity_label()}
-				</span>
-				{#each CONNECTIVITY_CHANNELS as channel (channel)}
-					<span
-						class="rbac-channel"
-						class:rbac-channel-off={!connectivity.includes(channel)}
-						title={connectivity.includes(channel)
-							? m.admin_connectivity_channel_on()
-							: m.admin_connectivity_channel_off()}
-					>
-						{channel}
-					</span>
-				{/each}
-				{#if assistantEnabled}
-					<span class="rbac-budget">
-						{budget == null
-							? m.admin_connectivity_budget_unlimited()
-							: m.admin_connectivity_budget_tokens({ count: String(budget) })}
-					</span>
-				{/if}
-			</div>
 		{/if}
 
 		<!-- Built-from strip (composed) -->
@@ -1019,14 +1003,6 @@
 	.rbac-role-picker {
 		width: min(300px, 100%);
 	}
-	.rbac-role-hint {
-		font-size: 12.5px;
-		color: var(--text-3);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		max-width: 260px;
-	}
 	.rbac-mode-badge {
 		flex: none;
 		font-size: 12px;
@@ -1076,51 +1052,10 @@
 	.rbac-members-link:hover {
 		text-decoration: underline;
 	}
-	.rbac-role-open {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		font-size: 12.5px;
-		color: var(--text-2);
-		text-decoration: none;
-		white-space: nowrap;
-	}
-	.rbac-role-open:hover {
-		color: var(--text);
-	}
 	.rbac-save-error {
 		margin: 0;
 		font-size: 13px;
 		color: var(--danger);
-	}
-
-	/* Powers strip (connectivity) */
-	.rbac-tags {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 6px;
-		font-family: var(--font-mono);
-		font-size: 12.5px;
-		color: var(--text-3);
-	}
-	.rbac-tags-label {
-		margin-right: 6px;
-	}
-	.rbac-channel {
-		background: var(--accent-weak);
-		color: var(--accent-ink);
-		border-radius: var(--r-sm, 6px);
-		padding: 3px 8px;
-	}
-	.rbac-channel-off {
-		background: var(--surface-2);
-		color: var(--text-3);
-		text-decoration: line-through;
-	}
-	.rbac-budget {
-		font-family: var(--font-sans);
-		margin-left: 10px;
 	}
 
 	/* Built-from / provenance strips */
