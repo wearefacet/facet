@@ -78,7 +78,9 @@ change. Grid-only settings live under `config.grid`, the same nesting `calendar`
 | `editable` | `true` only on booleans; absent = read-only | A writable column is editable unless `false`. Only the opt-out persists — the editor drops a checked flag, so a stored config never carries a redundant `editable: true`. |
 
 A writable column is a schema field whose type is in `WRITABLE_FIELD_TYPES`
-(`grid/fieldTypes.ts`) and that is neither `read_only` nor `write_only`. The system
+(`grid/fieldTypes.ts`) and that is none of `read_only`, `write_only`, or
+replicated — a replicated field is a server-copied value, and a caller write
+answers 422 (see `Document::Validation`'s read-only gate). The system
 timestamps (`created_at` / `updated_at`) and actor columns (`created_by` /
 `last_updated_by` — a read-only `iam.Account` reference for a bare account ULID, the localized System label for a machine principal) render but never edit. Containers, `data`, `file`,
 `secret`, and `any` never edit — the peek drawer owns them.
@@ -247,10 +249,11 @@ toolbar pattern (search, filter chips). On top of that it adds:
   create door. Removing a column clamps the frozen count to the remaining set.
 - **Column builder** — the two-pane picker with the grid sections. The available pane
   groups the remaining fields into **Editable in grid** (writable schema fields) and
-  **Read-only** (`data`, `read_only` fields, the system timestamps); `write_only` fields
+  **Read-only** (`data`, `read_only`, and replicated fields, the system timestamps); `write_only` fields
   are never offered. Each selected row carries the label input, the field key, the type
   badge, the Edit checkbox (writable fields only), the Frozen marker (rows inside the
-  frozen count), and the remove action. A key that no longer resolves to a field shows a
+  frozen count), and the remove action. A computed column shows the fx note, a
+  replicated one the replicated note; a key that no longer resolves to a field shows a
   warning note — the row stays until the author removes it.
 - **Row sort** — a field `Select` over the sortable fields plus the system timestamps, and
   an ascending/descending toggle that composes the one-entry `sort` array with the `-`
