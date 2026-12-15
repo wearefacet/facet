@@ -71,7 +71,8 @@ function happyFetch(): ReturnType<typeof routedFetch> {
 		'/OAuth/client-info': () => jsonResponse(200, { client_id: CLIENT_ID, slug: 'facet-cli' }),
 		'/OAuth/device_authorization': () => jsonResponse(200, DEVICE_AUTH),
 		'/OAuth/token': () => jsonResponse(200, TOKENS),
-		'/Api/iam/me': () => jsonResponse(200, { account: { id: 'acc@example.com' }, active_role: 'iam.Roles.admin' })
+		'/Api/iam/me': () =>
+			jsonResponse(200, { account: { id: 'acc@example.com' }, active_role: 'iam.Roles.admin' })
 	});
 }
 
@@ -194,7 +195,9 @@ describe('awaitDeviceApproval', () => {
 		const { fetch } = routedFetch({
 			'/OAuth/token': () => {
 				polls += 1;
-				return polls < 3 ? jsonResponse(400, { error: 'authorization_pending' }) : jsonResponse(200, TOKENS);
+				return polls < 3
+					? jsonResponse(400, { error: 'authorization_pending' })
+					: jsonResponse(200, TOKENS);
 			}
 		});
 		const { sleep, delays } = fakeSleep();
@@ -308,7 +311,9 @@ describe('loginDevice', () => {
 		});
 		expect(writeSessionMock).toHaveBeenCalledWith(INSTANCE, session);
 		expect(opened).toBe(DEVICE_AUTH.verification_uri_complete);
-		expect(logs.join('\n')).toContain(`To sign in, open:  ${DEVICE_AUTH.verification_uri_complete}`);
+		expect(logs.join('\n')).toContain(
+			`To sign in, open:  ${DEVICE_AUTH.verification_uri_complete}`
+		);
 		expect(logs.join('\n')).toContain(`enter the code: ${DEVICE_AUTH.user_code}`);
 		expect(logs.join('\n')).toContain('The code expires in 10 minutes.');
 	});

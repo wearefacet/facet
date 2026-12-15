@@ -5,11 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-	mintDevKey,
-	runDevKey,
-	type CaptureRunner
-} from '../../src/commands/dev-key.js';
+import { mintDevKey, runDevKey, type CaptureRunner } from '../../src/commands/dev-key.js';
 import { writeStoredKey } from '../../src/keyfile.js';
 
 const INSTANCE = 'https://facet.localhost:3443';

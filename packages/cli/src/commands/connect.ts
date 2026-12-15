@@ -15,11 +15,7 @@ import {
 	type AwaitDeviceOutcome
 } from '../login.js';
 import type { StoredSession } from '../auth.js';
-import {
-	readPendingDevice,
-	removePendingDevice,
-	writePendingDevice
-} from '../auth.js';
+import { readPendingDevice, removePendingDevice, writePendingDevice } from '../auth.js';
 import { ConfigError, configPath } from '../config.js';
 import { writeStoredKey, type StoredKey } from '../keyfile.js';
 import { confirm, loadContext, prompt, type PromptFn } from './context.js';
@@ -113,105 +109,102 @@ export async function runConnect(
 			await startNoWait(instanceUrl, options);
 			return;
 		}
-		const session = options.resume === true
-			? await resumeDeviceSignIn(instanceUrl, options)
-			: await (options.deviceLogin ?? loginDevice)({
-					instanceUrl,
-					fetchImpl: options.fetchImpl,
-					sleep: options.sleep
-				});
+		const session =
+			options.resume === true
+				? await resumeDeviceSignIn(instanceUrl, options)
+				: await (options.deviceLogin ?? loginDevice)({
+						instanceUrl,
+						fetchImpl: options.fetchImpl,
+						sleep: options.sleep
+					});
 		return afterSignIn(root, instanceUrl, session, options);
 	}
 	requireDeviceForFlags(options);
 
 	const session = await (options.login ?? loginFlow)({ instanceUrl });
 	return afterSignIn(root, instanceUrl, session, options);
+}
+
+/** Prints the signed-in line and runs the key step. Shared by every sign-in path. */
+async function afterSignIn(
+	root: string,
+	instanceUrl: string,
+	session: StoredSession,
+	options: ConnectOptions
+): Promise<void> {
+	console.log(`Signed in to ${instanceUrl} as account ${session.account} (role ${session.role}).`);
+
+	if (options.noKey === true) {
+		console.log(SKIPPED_MESSAGE);
+		return;
 	}
-
-	/** Prints the signed-in line and runs the key step. Shared by every sign-in path. */
-	async function afterSignIn(
-		root: string,
-		instanceUrl: string,
-		session: StoredSession,
-		options: ConnectOptions
-	): Promise<void> {
-		console.log(`Signed in to ${instanceUrl} as account ${session.account} (role ${session.role}).`);
-
-		if (options.noKey === true) {
+	if (options.yes !== true) {
+		const store = await confirm(
+			'Store an API key for this project?',
+			options.promptFn ?? prompt,
+			'Pass --yes or --no-key.'
+		);
+		if (!store) {
 			console.log(SKIPPED_MESSAGE);
 			return;
 		}
-		if (options.yes !== true) {
-			const store = await confirm(
-				'Store an API key for this project?',
-				options.promptFn ?? prompt,
-				'Pass --yes or --no-key.'
-			);
-			if (!store) {
-				console.log(SKIPPED_MESSAGE);
-				return;
-			}
-		}
+	}
 
-		const api = (options.apiFactory ?? createApi)(instanceUrl);
-		const me = await api.me();
-		const role = qualifyRole(options.role ?? me.active_role);
-		const created = await api.createApiKey(options.name ?? API_KEY_NAME, role);
+	const api = (options.apiFactory ?? createApi)(instanceUrl);
+	const me = await api.me();
+	const role = qualifyRole(options.role ?? me.active_role);
+	const created = await api.createApiKey(options.name ?? API_KEY_NAME, role);
 
-		const stored: StoredKey = {
-			key: created.key,
-			id: created.id,
-			display_prefix: created.display_prefix,
+	const stored: StoredKey = {
+		key: created.key,
+		id: created.id,
+		display_prefix: created.display_prefix,
+		role,
+		...(created.expires_at !== null ? { expires_at: created.expires_at } : {})
+	};
+	writeStoredKey(root, instanceUrl, stored);
+
+	if (options.json === true) {
+		const result: ConnectJsonResult = {
+			instance: instanceUrl,
+			account: session.account,
 			role,
-			...(created.expires_at !== null ? { expires_at: created.expires_at } : {})
+			key_id: created.id,
+			display_prefix: created.display_prefix,
+			expires_at: created.expires_at,
+			stored: '.facet.local.json'
 		};
-		writeStoredKey(root, instanceUrl, stored);
-
-		if (options.json === true) {
-			const result: ConnectJsonResult = {
-				instance: instanceUrl,
-				account: session.account,
-				role,
-				key_id: created.id,
-				display_prefix: created.display_prefix,
-				expires_at: created.expires_at,
-				stored: '.facet.local.json'
-			};
-			console.log(JSON.stringify(result));
-			return;
-		}
-		console.log(`Issued API key ${created.display_prefix} (role ${role}).`);
-		console.log(
-			`Stored it in .facet.local.json. Use it with: Authorization: Bearer $(facet-cli apikey)`
-		);
+		console.log(JSON.stringify(result));
+		return;
 	}
+	console.log(`Issued API key ${created.display_prefix} (role ${role}).`);
+	console.log(
+		`Stored it in .facet.local.json. Use it with: Authorization: Bearer $(facet-cli apikey)`
+	);
+}
 
-	/** Refuses device-flag combinations that cannot work. */
-	function validateDeviceFlags(options: ConnectOptions): void {
-		if (options.noWait === true && options.resume === true) {
-			throw new ConfigError('--no-wait and --resume cannot be combined.');
-		}
-		if (options.timeout !== undefined && options.resume !== true) {
-			throw new ConfigError('--timeout belongs to --resume.');
-		}
-		if (
-			options.timeout !== undefined &&
-			(!Number.isFinite(options.timeout) || options.timeout <= 0)
-		) {
-			throw new ConfigError('--timeout needs a positive number of seconds.');
-		}
+/** Refuses device-flag combinations that cannot work. */
+function validateDeviceFlags(options: ConnectOptions): void {
+	if (options.noWait === true && options.resume === true) {
+		throw new ConfigError('--no-wait and --resume cannot be combined.');
 	}
+	if (options.timeout !== undefined && options.resume !== true) {
+		throw new ConfigError('--timeout belongs to --resume.');
+	}
+	if (
+		options.timeout !== undefined &&
+		(!Number.isFinite(options.timeout) || options.timeout <= 0)
+	) {
+		throw new ConfigError('--timeout needs a positive number of seconds.');
+	}
+}
 
-	/** The device-only flags are meaningless on the loopback path. */
-	function requireDeviceForFlags(options: ConnectOptions): void {
-		if (
-			options.noWait === true ||
-			options.resume === true ||
-			options.timeout !== undefined
-		) {
-			throw new ConfigError('--no-wait, --resume and --timeout need --device.');
-		}
+/** The device-only flags are meaningless on the loopback path. */
+function requireDeviceForFlags(options: ConnectOptions): void {
+	if (options.noWait === true || options.resume === true || options.timeout !== undefined) {
+		throw new ConfigError('--no-wait, --resume and --timeout need --device.');
 	}
+}
 
 /** `editor` becomes `iam.Roles.editor`; a qualified id passes through. */
 export function qualifyRole(role: string): string {
@@ -245,7 +238,9 @@ async function startNoWait(instanceUrl: string, options: ConnectOptions): Promis
 		);
 		return;
 	}
-	console.log('Started the device sign-in. After approving, run: facet-cli connect --device --resume --yes');
+	console.log(
+		'Started the device sign-in. After approving, run: facet-cli connect --device --resume --yes'
+	);
 }
 
 /**
@@ -253,7 +248,10 @@ async function startNoWait(instanceUrl: string, options: ConnectOptions): Promis
  * sign-in, then completes the session. A timeout leaves the pending state
  * in place — the same command continues the wait.
  */
-async function resumeDeviceSignIn(instanceUrl: string, options: ConnectOptions): Promise<StoredSession> {
+async function resumeDeviceSignIn(
+	instanceUrl: string,
+	options: ConnectOptions
+): Promise<StoredSession> {
 	const pending = readPendingDevice(instanceUrl);
 	if (pending === undefined) {
 		throw new ConfigError(
@@ -285,7 +283,12 @@ async function resumeDeviceSignIn(instanceUrl: string, options: ConnectOptions):
 		throw new DevicePendingError();
 	}
 	removePendingDevice(instanceUrl);
-	return (options.finishDevice ?? deviceSession)(instanceUrl, pending.client_id, outcome, options.fetchImpl);
+	return (options.finishDevice ?? deviceSession)(
+		instanceUrl,
+		pending.client_id,
+		outcome,
+		options.fetchImpl
+	);
 }
 
 /** Resolves the instance URL: `--url`, then the configured target, then a prompt. */

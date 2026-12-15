@@ -304,30 +304,30 @@ Points the app's `active_deployment` at the deployment with the given revision. 
 
 ## Error messages
 
-| Message                                            | Cause and next step                                                                              |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `No facet.config.json in <root>`                   | No config file. Run `init` or `cd` into the project.                                             |
-| `facet.config.json is not valid JSON`              | Fix the JSON syntax.                                                                             |
-| `has no "app"/"outDir" value`                      | Fill the missing field in `facet.config.json`.                                                   |
-| `Unknown target "x"… Available targets: …`         | `--target` or `defaultTarget` names nothing. Use a listed name.                                  |
-| `No stored session for <instance>`                 | Not signed in. Run `login`.                                                                      |
-| `Run "pnpx @facetapp/cli login" to sign in again.` | The session expired or was revoked, and refresh failed. Sign in again.                           |
-| `No app with slug "x" on <instance>`               | The config's `app` slug matches no app on the instance. Create it or fix the slug.               |
-| `init needs answers` / `init needs an app slug`    | No terminal, no flags, and no piped stdin. Pass `--app`, pipe the answers, or run in a terminal. |
-| `Cannot ask "…" — stdin is not a terminal. …`       | A prompt had no terminal behind it (exit 2). Pass the flag the message names, or run in a terminal. |
+| Message                                                   | Cause and next step                                                                                                        |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `No facet.config.json in <root>`                          | No config file. Run `init` or `cd` into the project.                                                                       |
+| `facet.config.json is not valid JSON`                     | Fix the JSON syntax.                                                                                                       |
+| `has no "app"/"outDir" value`                             | Fill the missing field in `facet.config.json`.                                                                             |
+| `Unknown target "x"… Available targets: …`                | `--target` or `defaultTarget` names nothing. Use a listed name.                                                            |
+| `No stored session for <instance>`                        | Not signed in. Run `login`.                                                                                                |
+| `Run "pnpx @facetapp/cli login" to sign in again.`        | The session expired or was revoked, and refresh failed. Sign in again.                                                     |
+| `No app with slug "x" on <instance>`                      | The config's `app` slug matches no app on the instance. Create it or fix the slug.                                         |
+| `init needs answers` / `init needs an app slug`           | No terminal, no flags, and no piped stdin. Pass `--app`, pipe the answers, or run in a terminal.                           |
+| `Cannot ask "…" — stdin is not a terminal. …`             | A prompt had no terminal behind it (exit 2). Pass the flag the message names, or run in a terminal.                        |
 | `Still waiting for approval. Run the same command again.` | The device sign-in (`--resume`) hit its timeout (exit 3). The pending state is kept; run the same command to keep waiting. |
-| `The sign-in code expired before approval. …`      | The 10-minute device window passed. Start again with `--device --no-wait`.       |
-| `The sign-in request was denied on the approval page.` | The human chose Deny. Start again when you have a willing approver.              |
-| `Docker with Compose is required`                  | `dev:install` needs Docker. Install it and retry.                                |
-| `Port 3443 is already in use`                      | Another program holds the port. Pick another with `--port <n>`.                                  |
-| `has no usable POSTGRES_PASSWORD`                  | The stack `.env` lost its secret. Run `dev:install --reset`, or delete the folder and retry.     |
-| `Reset cancelled`                                  | `--reset` asked before deleting data and the answer was no. Nothing changed.                     |
-| `No API key stored for <instance>`                 | `apikey` found no key in `.facet.local.json`. Run `connect` and choose to store one.             |
-| `The stored API key … expired`                     | The key's `expires_at` passed. Run `connect` again to issue a fresh one.                         |
-| `The build folder "x" does not exist`              | `outDir` points at a missing folder. Check the config.                                           |
-| `holds no files to deploy`                         | The build folder is empty. Build first.                                                          |
-| `HTTP 422 from /Api/app/…/deploy: …`               | The server refused the upload — usually a draft/disabled app or a rejected file path.            |
-| `Cannot reach <instance>`                          | Network failure. Check the URL and connectivity.                                                 |
+| `The sign-in code expired before approval. …`             | The 10-minute device window passed. Start again with `--device --no-wait`.                                                 |
+| `The sign-in request was denied on the approval page.`    | The human chose Deny. Start again when you have a willing approver.                                                        |
+| `Docker with Compose is required`                         | `dev:install` needs Docker. Install it and retry.                                                                          |
+| `Port 3443 is already in use`                             | Another program holds the port. Pick another with `--port <n>`.                                                            |
+| `has no usable POSTGRES_PASSWORD`                         | The stack `.env` lost its secret. Run `dev:install --reset`, or delete the folder and retry.                               |
+| `Reset cancelled`                                         | `--reset` asked before deleting data and the answer was no. Nothing changed.                                               |
+| `No API key stored for <instance>`                        | `apikey` found no key in `.facet.local.json`. Run `connect` and choose to store one.                                       |
+| `The stored API key … expired`                            | The key's `expires_at` passed. Run `connect` again to issue a fresh one.                                                   |
+| `The build folder "x" does not exist`                     | `outDir` points at a missing folder. Check the config.                                                                     |
+| `holds no files to deploy`                                | The build folder is empty. Build first.                                                                                    |
+| `HTTP 422 from /Api/app/…/deploy: …`                      | The server refused the upload — usually a draft/disabled app or a rejected file path.                                      |
+| `Cannot reach <instance>`                                 | Network failure. Check the URL and connectivity.                                                                           |
 
 ## Development
 

@@ -111,7 +111,10 @@ export async function mintDevKey(options: MintDevKeyOptions): Promise<void> {
 	const role = options.role ?? DEV_ADMIN_ROLE;
 	if (options.force !== true && options.role === undefined) {
 		const stored = readStoredKey(root, options.instanceUrl);
-		if (stored !== undefined && (await keyWorks(options.instanceUrl, stored.key, options.fetchImpl))) {
+		if (
+			stored !== undefined &&
+			(await keyWorks(options.instanceUrl, stored.key, options.fetchImpl))
+		) {
 			console.log(`Kept the stored API key ${stored.display_prefix}.`);
 			console.log(REMOTE_HINT);
 			return;
@@ -181,7 +184,11 @@ function loadStackContext(root: string): { instanceUrl: string } {
 }
 
 /** True when the stored key still answers an authenticated /me. */
-async function keyWorks(instanceUrl: string, key: string, fetchImpl?: typeof fetch): Promise<boolean> {
+async function keyWorks(
+	instanceUrl: string,
+	key: string,
+	fetchImpl?: typeof fetch
+): Promise<boolean> {
 	try {
 		await requestJson(instanceUrl, '/Api/iam/me', { token: key, fetchImpl });
 		return true;
@@ -238,7 +245,5 @@ function parseMinted(stdout: string): MintedKey {
 			expires_at: typeof doc['expires_at'] === 'string' ? doc['expires_at'] : undefined
 		};
 	}
-	throw new SetupError(
-		'keys:create printed no API key. Check the stack output for the failure.'
-	);
+	throw new SetupError('keys:create printed no API key. Check the stack output for the failure.');
 }

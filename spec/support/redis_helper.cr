@@ -73,3 +73,17 @@ def redis_cleanup : Nil
     end
   end
 end
+
+# Flushes the OAuth device-authorization keys (RFC 8628 device grant): the
+# device record, the user-code index, and the failed-lookup rate-limit
+# counters. `redis_cleanup` does not know these prefixes, so the device
+# specs call this alongside it. Shared by the device store, flow, and
+# lookup specs.
+def cleanup_device_redis : Nil
+  prefixes = ["oauth_device:", "oauth_user_code:", "oauth_lookup_rl:"]
+  with_redis do |r|
+    prefixes.each do |prefix|
+      r.scan_each(match: "#{prefix}*") { |key| r.del(key) }
+    end
+  end
+end

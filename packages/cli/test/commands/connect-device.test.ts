@@ -99,7 +99,9 @@ describe('connect --device --no-wait', () => {
 			interval: 5,
 			expires_at: expect.any(String)
 		});
-		expect(errors.join('\n')).toContain(`To sign in, open:  ${DEVICE_START.device.verification_uri_complete}`);
+		expect(errors.join('\n')).toContain(
+			`To sign in, open:  ${DEVICE_START.device.verification_uri_complete}`
+		);
 		expect(errors.join('\n')).toContain('enter the code: BDKM-TVSX');
 		expect(logs.join('\n')).toContain('facet-cli connect --device --resume');
 	});
@@ -165,7 +167,10 @@ describe('connect --device --resume', () => {
 			display_prefix: 'fct_NEWKEY1',
 			expires_at: null
 		}));
-		const apiFactory = vi.fn(() => ({ me, createApiKey })) as unknown as typeof import('../../src/api.js').createApi;
+		const apiFactory = vi.fn(() => ({
+			me,
+			createApiKey
+		})) as unknown as typeof import('../../src/api.js').createApi;
 
 		await runConnect(root, undefined, {
 			device: true,
@@ -182,8 +187,17 @@ describe('connect --device --resume', () => {
 			{ deviceCode: 'dev_1', clientId: 'cid', intervalS: 5, expiresAtMs: expect.any(Number) },
 			{ fetchImpl: undefined, sleep, deadlineMs: expect.any(Number) }
 		);
-		expect(finishDevice).toHaveBeenCalledWith(INSTANCE, 'cid', { kind: 'approved', issued: ISSUED }, undefined);
-		expect(existsSync(pendingDevicePath()) ? Object.keys(JSON.parse(readFileSync(pendingDevicePath(), 'utf8'))).length : 0).toBe(0);
+		expect(finishDevice).toHaveBeenCalledWith(
+			INSTANCE,
+			'cid',
+			{ kind: 'approved', issued: ISSUED },
+			undefined
+		);
+		expect(
+			existsSync(pendingDevicePath())
+				? Object.keys(JSON.parse(readFileSync(pendingDevicePath(), 'utf8'))).length
+				: 0
+		).toBe(0);
 		expect(readPendingDevice(INSTANCE)).toBeUndefined();
 		const stored = JSON.parse(readFileSync(path.join(root, '.facet.local.json'), 'utf8'));
 		expect(stored.apiKeys[INSTANCE].key).toBe('fct_NEWKEY12345');
@@ -294,7 +308,10 @@ describe('connect --device (blocking)', () => {
 			display_prefix: 'fct_BLOCKK',
 			expires_at: null
 		}));
-		const apiFactory = vi.fn(() => ({ me, createApiKey })) as unknown as typeof import('../../src/api.js').createApi;
+		const apiFactory = vi.fn(() => ({
+			me,
+			createApiKey
+		})) as unknown as typeof import('../../src/api.js').createApi;
 
 		await runConnect(root, undefined, {
 			device: true,
@@ -304,7 +321,11 @@ describe('connect --device (blocking)', () => {
 			sleep
 		});
 
-		expect(deviceLogin).toHaveBeenCalledWith({ instanceUrl: INSTANCE, fetchImpl: undefined, sleep });
+		expect(deviceLogin).toHaveBeenCalledWith({
+			instanceUrl: INSTANCE,
+			fetchImpl: undefined,
+			sleep
+		});
 		expect(createApiKey).toHaveBeenCalled();
 		expect(logs.join('\n')).toContain(`Signed in to ${INSTANCE} as account ${SESSION.account}`);
 	});

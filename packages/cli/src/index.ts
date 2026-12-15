@@ -53,8 +53,7 @@ function toDeviceOptions(opts: DeviceOptions): {
 		// Commander reads `--no-wait` as `wait === false`.
 		noWait: opts.wait === false,
 		resume: opts.resume === true,
-		timeout:
-			opts.timeout === undefined ? undefined : Number.parseInt(opts.timeout, 10)
+		timeout: opts.timeout === undefined ? undefined : Number.parseInt(opts.timeout, 10)
 	};
 }
 
@@ -101,11 +100,8 @@ function action<Args extends unknown[]>(
 			await run(...args);
 		} catch (error) {
 			console.error(`error: ${errorMessage(error)}`);
-			process.exitCode = error instanceof PromptError
-				? 2
-				: error instanceof DevicePendingError
-					? 3
-					: 1;
+			process.exitCode =
+				error instanceof PromptError ? 2 : error instanceof DevicePendingError ? 3 : 1;
 		}
 	};
 }
@@ -242,10 +238,7 @@ export function createProgram(): Command {
 		.command('apikey')
 		.description('Print the stored API key for this project (for Authorization: Bearer).')
 		.option('--target <name>', 'Named target from facet.config.json to read the key for.')
-		.option(
-			'--set <key>',
-			'Store a key made in the web UI. Pass - to read the key from stdin.'
-		)
+		.option('--set <key>', 'Store a key made in the web UI. Pass - to read the key from stdin.')
 		.action(
 			action((opts: TargetOptions & { set?: string }) => {
 				if (opts.set === undefined) {

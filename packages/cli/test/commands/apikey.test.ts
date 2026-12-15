@@ -142,7 +142,9 @@ describe('apikey --set', () => {
 		// The raw key never appears in the run's output.
 		expect(logs.join('\n')).not.toContain(NEW_KEY);
 		expect(written).toBe('');
-		expect(logs.join('\n')).toContain(`Stored API key ${NEW_KEY.slice(0, 10)} (role iam.Roles.admin).`);
+		expect(logs.join('\n')).toContain(
+			`Stored API key ${NEW_KEY.slice(0, 10)} (role iam.Roles.admin).`
+		);
 	});
 
 	it('reads the key from stdin with --set -', async () => {

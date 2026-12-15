@@ -142,7 +142,11 @@ function promptTty(
 }
 
 /** The piped / non-terminal path: one persistent line reader, EOF rejects. */
-function promptPiped(question: string, fallback: string | undefined, hint?: string): Promise<string> {
+function promptPiped(
+	question: string,
+	fallback: string | undefined,
+	hint?: string
+): Promise<string> {
 	const reader = readerFor(process.stdin);
 	return new Promise<string>((resolve, reject) => {
 		const settle = (line: string | undefined) => {

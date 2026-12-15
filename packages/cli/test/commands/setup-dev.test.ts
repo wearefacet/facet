@@ -49,7 +49,14 @@ describe('setup-dev', () => {
 	it('writes every stack file', async () => {
 		const { runner } = fakeRunner();
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		for (const file of [
 			'compose.yml',
@@ -66,7 +73,14 @@ describe('setup-dev', () => {
 	it('writes the env file mode 600', async () => {
 		const { runner } = fakeRunner();
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		expect(statSync(path.join(root, '.env')).mode & 0o777).toBe(0o600);
 	});
@@ -74,7 +88,14 @@ describe('setup-dev', () => {
 	it('generates a facet config with targets only', async () => {
 		const { runner } = fakeRunner();
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		const config = JSON.parse(readFileSync(path.join(root, 'facet.config.json'), 'utf8'));
 		expect(config.app).toBeUndefined();
@@ -103,7 +124,14 @@ describe('setup-dev', () => {
 	it('creates the domains folder and watch section by default (--yes)', async () => {
 		const { runner } = fakeRunner();
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		expect(existsSync(path.join(root, 'domains', '.gitkeep'))).toBe(true);
 		expect(readFileSync(path.join(root, 'config.dev.yml'), 'utf8')).toContain('domain_watch:');
@@ -123,7 +151,7 @@ describe('setup-dev', () => {
 			noStart: true,
 			noKey: true,
 			promptFn,
-hostname: 'facet.localhost',
+			hostname: 'facet.localhost',
 			port: 3443,
 			portFree: async () => true
 		});
@@ -146,7 +174,7 @@ hostname: 'facet.localhost',
 			noStart: true,
 			noKey: true,
 			promptFn,
-hostname: 'facet.localhost',
+			hostname: 'facet.localhost',
 			port: 3443,
 			portFree: async () => true
 		});
@@ -177,7 +205,15 @@ hostname: 'facet.localhost',
 	it('skips the watcher with watch=false', async () => {
 		const { runner } = fakeRunner();
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, watch: false, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			watch: false,
+			portFree: async () => true
+		});
 
 		expect(existsSync(path.join(root, 'domains'))).toBe(false);
 		expect(readFileSync(path.join(root, 'config.dev.yml'), 'utf8')).not.toContain('domain_watch');
@@ -186,7 +222,14 @@ hostname: 'facet.localhost',
 	it('runs git init when the folder is not a repo', async () => {
 		const { runner, calls } = fakeRunner();
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		expect(calls.some((c) => c.cmd === 'git' && c.args[0] === 'init')).toBe(true);
 	});
@@ -198,7 +241,14 @@ hostname: 'facet.localhost',
 			// A parent .git marks an existing repository.
 			mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
 			const { runner, calls } = fakeRunner();
-			await runSetupDev({ dir: nested, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+			await runSetupDev({
+				dir: nested,
+				runner,
+				noStart: true,
+				noKey: true,
+				yes: true,
+				portFree: async () => true
+			});
 			expect(calls.some((c) => c.cmd === 'git' && c.args[0] === 'init')).toBe(false);
 		} finally {
 			rmSync(repoRoot, { recursive: true, force: true });
@@ -212,7 +262,14 @@ hostname: 'facet.localhost',
 		);
 
 		const { runner } = fakeRunner();
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		const ignore = readFileSync(path.join(root, '.gitignore'), 'utf8');
 		expect(ignore).not.toContain('domains/');
@@ -224,20 +281,41 @@ hostname: 'facet.localhost',
 		writeFileSync(path.join(root, '.gitignore'), 'node_modules/\ndomains/\n');
 
 		const { runner } = fakeRunner();
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		expect(readFileSync(path.join(root, '.gitignore'), 'utf8')).toBe('node_modules/\ndomains/\n');
 	});
 
 	it('re-runs on an existing stack without --force, keeping the secrets', async () => {
 		const { runner } = fakeRunner();
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		const before = readFileSync(path.join(root, '.env'), 'utf8');
 		const password = /^POSTGRES_PASSWORD=(.*)$/m.exec(before)?.[1] ?? '';
 
 		await expect(
-			runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true })
+			runSetupDev({
+				dir: root,
+				runner,
+				noStart: true,
+				noKey: true,
+				yes: true,
+				portFree: async () => true
+			})
 		).resolves.toBeUndefined();
 
 		const after = readFileSync(path.join(root, '.env'), 'utf8');
@@ -249,8 +327,22 @@ hostname: 'facet.localhost',
 		const second = mkdtempSync(path.join(os.tmpdir(), 'facet-cli-b-'));
 		try {
 			const { runner } = fakeRunner();
-			await runSetupDev({ dir: first, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
-			await runSetupDev({ dir: second, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+			await runSetupDev({
+				dir: first,
+				runner,
+				noStart: true,
+				noKey: true,
+				yes: true,
+				portFree: async () => true
+			});
+			await runSetupDev({
+				dir: second,
+				runner,
+				noStart: true,
+				noKey: true,
+				yes: true,
+				portFree: async () => true
+			});
 
 			const project = (dir: string): string =>
 				/^COMPOSE_PROJECT_NAME=(.*)$/m.exec(readFileSync(path.join(dir, '.env'), 'utf8'))?.[1] ??
@@ -269,11 +361,25 @@ hostname: 'facet.localhost',
 
 	it('adopts the legacy project name for a stack written by an older release', async () => {
 		const { runner } = fakeRunner();
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 		// An older release wrote no marker and hard-coded `name: facet-dev`.
 		rmSync(path.join(root, '.facet-stack.json'), { force: true });
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		const env = readFileSync(path.join(root, '.env'), 'utf8');
 		expect(/^COMPOSE_PROJECT_NAME=(.*)$/m.exec(env)?.[1]).toBe('facet-dev');
@@ -281,14 +387,29 @@ hostname: 'facet.localhost',
 
 	it('keeps the existing secrets on --force, so a started stack still authenticates', async () => {
 		const { runner } = fakeRunner();
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		const envPath = path.join(root, '.env');
 		const before = readFileSync(envPath, 'utf8');
 		const password = /^POSTGRES_PASSWORD=(.*)$/m.exec(before)?.[1] ?? '';
 		const jwt = /^JWT_SIGNING_KEY=(.*)$/m.exec(before)?.[1] ?? '';
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, force: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			force: true,
+			portFree: async () => true
+		});
 
 		const after = readFileSync(envPath, 'utf8');
 		expect(/^POSTGRES_PASSWORD=(.*)$/m.exec(after)?.[1]).toBe(password);
@@ -297,12 +418,27 @@ hostname: 'facet.localhost',
 
 	it('carries the kept password into the dev config secrets', async () => {
 		const { runner } = fakeRunner();
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		const envPath = path.join(root, '.env');
 		const password = /^POSTGRES_PASSWORD=(.*)$/m.exec(readFileSync(envPath, 'utf8'))?.[1] ?? '';
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, force: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			force: true,
+			portFree: async () => true
+		});
 
 		const config = readFileSync(path.join(root, 'config.dev.yml'), 'utf8');
 		expect(config).toContain(`master_key: "${password}"`);
@@ -311,13 +447,27 @@ hostname: 'facet.localhost',
 
 	it('fails loud when the existing .env lost its password', async () => {
 		const { runner } = fakeRunner();
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		// Silently rotating here would leave the database unreachable.
 		writeFileSync(path.join(root, '.env'), '# wiped\nFACET_VERSION=latest\n');
 
 		await expect(
-			runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true })
+			runSetupDev({
+				dir: root,
+				runner,
+				noStart: true,
+				noKey: true,
+				yes: true,
+				portFree: async () => true
+			})
 		).rejects.toThrow(/no usable POSTGRES_PASSWORD/);
 	});
 
@@ -346,11 +496,23 @@ hostname: 'facet.localhost',
 
 	it('never seeds twice: a re-run skips the destructive db_reset', async () => {
 		const { runner: first, calls: firstCalls } = fakeRunner();
-		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner: first,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 		expect(firstCalls.some((c) => c.args.includes('seed:dev'))).toBe(true);
 
 		const { runner: second, calls: secondCalls } = fakeRunner();
-		await runSetupDev({ dir: root, runner: second, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner: second,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		expect(secondCalls.some((c) => c.args.includes('seed:dev'))).toBe(false);
 		expect(secondCalls.some((c) => c.args.includes('up'))).toBe(true);
@@ -377,7 +539,13 @@ hostname: 'facet.localhost',
 
 	it('recreates containers and pulls images with --force, keeping the seed', async () => {
 		const { runner: first } = fakeRunner();
-		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner: first,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		const { runner, calls } = fakeRunner();
 		await runSetupDev({
@@ -400,7 +568,13 @@ hostname: 'facet.localhost',
 
 	it('--reset tears the stack down, reseeds, and keeps the doctype folder', async () => {
 		const { runner: first } = fakeRunner();
-		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner: first,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		const bundle = path.join(root, 'domains', 'crm', 'bundle.yml');
 		mkdirSync(path.dirname(bundle), { recursive: true });
@@ -432,7 +606,13 @@ hostname: 'facet.localhost',
 
 	it('--reset asks before destroying data and cancels cleanly', async () => {
 		const { runner: first } = fakeRunner();
-		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner: first,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		const { runner, calls } = fakeRunner();
 		await expect(
@@ -472,7 +652,13 @@ hostname: 'facet.localhost',
 
 	it('does not probe the port for a stack it owns', async () => {
 		const { runner: first } = fakeRunner();
-		await runSetupDev({ dir: root, runner: first, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner: first,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		let probed = false;
 		const { runner } = fakeRunner();
@@ -492,7 +678,14 @@ hostname: 'facet.localhost',
 	it('does not start with --no-start', async () => {
 		const { runner, calls } = fakeRunner();
 
-		await runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true });
+		await runSetupDev({
+			dir: root,
+			runner,
+			noStart: true,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
 
 		expect(calls.some((c) => c.cmd === 'docker' && c.args.includes('up'))).toBe(false);
 	});
@@ -568,7 +761,14 @@ hostname: 'facet.localhost',
 		};
 
 		await expect(
-			runSetupDev({ dir: root, runner, noStart: true, noKey: true, yes: true, portFree: async () => true })
+			runSetupDev({
+				dir: root,
+				runner,
+				noStart: true,
+				noKey: true,
+				yes: true,
+				portFree: async () => true
+			})
 		).rejects.toThrow(/Docker with Compose is required/);
 	});
 

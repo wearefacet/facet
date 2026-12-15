@@ -241,9 +241,10 @@ export async function runSetupDev(options: SetupDevOptions = {}): Promise<void> 
 		return;
 	}
 	const url = instanceUrl(input);
-	await (options.connect ?? ((u: string) => mintDevKey({ root, instanceUrl: u, runner: options.captureRunner })))(
-		url
-	);
+	await (
+		options.connect ??
+		((u: string) => mintDevKey({ root, instanceUrl: u, runner: options.captureRunner }))
+	)(url);
 }
 
 function requireDocker(runner: Runner, cwd: string): void {

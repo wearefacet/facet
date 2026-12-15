@@ -102,9 +102,7 @@ export async function runApikeySet(
 	});
 	const role = me.active_role;
 	if (typeof role !== 'string' || role === '') {
-		throw new LocalConfigError(
-			`The instance answered without a role. Nothing was stored.`
-		);
+		throw new LocalConfigError(`The instance answered without a role. Nothing was stored.`);
 	}
 
 	// The identifying fields ride the key list; a brand-new key that has not

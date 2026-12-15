@@ -107,9 +107,20 @@ describe('login --device --resume', () => {
 			expires_at: new Date(Date.now() + 600_000).toISOString()
 		});
 
-		await runLogin(root, undefined, { device: true, resume: true, awaitDevice, finishDevice, sleep });
+		await runLogin(root, undefined, {
+			device: true,
+			resume: true,
+			awaitDevice,
+			finishDevice,
+			sleep
+		});
 
-		expect(finishDevice).toHaveBeenCalledWith(INSTANCE, 'cid', { kind: 'approved', issued: ISSUED }, undefined);
+		expect(finishDevice).toHaveBeenCalledWith(
+			INSTANCE,
+			'cid',
+			{ kind: 'approved', issued: ISSUED },
+			undefined
+		);
 		expect(readPendingDevice(INSTANCE)).toBeUndefined();
 		expect(logs.join('\n')).toContain(`Signed in to ${INSTANCE} as account ${SESSION.account}`);
 	});
@@ -140,7 +151,11 @@ describe('login --device (blocking)', () => {
 	it('signs in through the device flow and prints the outcome', async () => {
 		await runLogin(root, undefined, { device: true, deviceLogin, sleep });
 
-		expect(deviceLogin).toHaveBeenCalledWith({ instanceUrl: INSTANCE, fetchImpl: undefined, sleep });
+		expect(deviceLogin).toHaveBeenCalledWith({
+			instanceUrl: INSTANCE,
+			fetchImpl: undefined,
+			sleep
+		});
 		expect(logs.join('\n')).toContain(`Signed in to ${INSTANCE} as account ${SESSION.account}`);
 	});
 });

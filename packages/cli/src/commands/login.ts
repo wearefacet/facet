@@ -70,7 +70,9 @@ export async function runLogin(
 						fetchImpl: options.fetchImpl,
 						sleep: options.sleep
 					});
-		console.log(`Signed in to ${instanceUrl} as account ${session.account} (role ${session.role}).`);
+		console.log(
+			`Signed in to ${instanceUrl} as account ${session.account} (role ${session.role}).`
+		);
 		return;
 	}
 	requireDeviceForFlags(options);
@@ -87,7 +89,10 @@ function validateDeviceFlags(options: LoginOptions): void {
 	if (options.timeout !== undefined && options.resume !== true) {
 		throw new ConfigError('--timeout belongs to --resume.');
 	}
-	if (options.timeout !== undefined && (!Number.isFinite(options.timeout) || options.timeout <= 0)) {
+	if (
+		options.timeout !== undefined &&
+		(!Number.isFinite(options.timeout) || options.timeout <= 0)
+	) {
 		throw new ConfigError('--timeout needs a positive number of seconds.');
 	}
 }
@@ -110,11 +115,16 @@ async function startNoWait(instanceUrl: string, options: LoginOptions): Promise<
 		expires_at: expiresAt
 	});
 	printDeviceInstructions(start.device);
-	console.log('Started the device sign-in. After approving, run: facet-cli login --device --resume');
+	console.log(
+		'Started the device sign-in. After approving, run: facet-cli login --device --resume'
+	);
 }
 
 /** The `--resume` step: wait for the approval, then complete the session. */
-async function resumeDeviceSignIn(instanceUrl: string, options: LoginOptions): Promise<StoredSession> {
+async function resumeDeviceSignIn(
+	instanceUrl: string,
+	options: LoginOptions
+): Promise<StoredSession> {
 	const pending = readPendingDevice(instanceUrl);
 	if (pending === undefined) {
 		throw new ConfigError(

@@ -15,19 +15,8 @@ require "../../src/oauth/device_store"
 # - **Context-bound**: every stored field round-trips through find.
 #
 # The store is Redis-backed. Specs use `with_redis`; the `oauth_device:` /
-# `oauth_user_code:` prefixes are not covered by `redis_cleanup`, so this
-# file cleans its own keyspace.
-
-# Clears the device-store Redis keys (store specs and flow specs share it;
-# a redefinition in a later-required file shadows this one, same bodies).
-def cleanup_device_redis : Nil
-  prefixes = ["oauth_device:", "oauth_user_code:", "oauth_lookup_rl:"]
-  with_redis do |r|
-    prefixes.each do |prefix|
-      r.scan_each(match: "#{prefix}*") { |key| r.del(key) }
-    end
-  end
-end
+# `oauth_user_code:` prefixes are not covered by `redis_cleanup`, so the
+# specs call the shared `cleanup_device_redis` helper (spec/support/redis_helper.cr).
 
 describe "OAuth::Device — user code helpers" do
   it "generates 8 characters from the no-look-alike alphabet" do

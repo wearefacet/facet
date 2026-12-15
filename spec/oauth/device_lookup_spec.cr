@@ -62,18 +62,6 @@ private def seed_cli_world(db, email = "clilookup@example.com", password = "cli-
   {account_id: account_id, session: session, app_id: app_id, client_id: client_id}
 end
 
-# Clears the device-store Redis keys. `redis_cleanup` does not know the
-# device prefixes; each device spec cleans its own keyspace (the duplicate
-# definition shadows the one in the other spec files, same bodies).
-def cleanup_device_redis : Nil
-  prefixes = ["oauth_device:", "oauth_user_code:", "oauth_lookup_rl:"]
-  with_redis do |r|
-    prefixes.each do |prefix|
-      r.scan_each(match: "#{prefix}*") { |key| r.del(key) }
-    end
-  end
-end
-
 # POST /OAuth/device/lookup with the session's bearer token.
 private def device_lookup(session : String, user_code : String) : HTTP::Client::Response
   headers = bearer_headers(session)

@@ -512,9 +512,7 @@ export async function pollDeviceToken(
 			})
 		});
 	} catch (error) {
-		throw new LoginError(
-			`Cannot reach ${instanceUrl} to poll the sign-in: ${errorMessage(error)}`
-		);
+		throw new LoginError(`Cannot reach ${instanceUrl} to poll the sign-in: ${errorMessage(error)}`);
 	}
 	if (response.ok) {
 		return { kind: 'approved', issued: await parseIssuance(response) };
@@ -656,8 +654,8 @@ export async function loginDevice(options: LoginDeviceOptions): Promise<StoredSe
 			expiresAtMs: Date.now() + device.expires_in * 1000
 		},
 		{ fetchImpl, sleep: options.sleep }
-);
-return deviceSession(instanceUrl, clientId, outcome, fetchImpl);
+	);
+	return deviceSession(instanceUrl, clientId, outcome, fetchImpl);
 }
 
 /** Turns a poll outcome into a stored session, or raises the matching error. */
