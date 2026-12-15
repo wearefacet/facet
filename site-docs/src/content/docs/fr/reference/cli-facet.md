@@ -34,6 +34,7 @@ Chaque autre commande ne prend que ses options préfixées d’un tiret, et la c
 | `domain:export` | Export a domain definition to a directory or .tar.gz (run standalone to pass options) | consomme ses propres options |
 | `domain:import` | Import a domain definition from a directory or .tar.gz (run standalone to pass options) | consomme ses propres options |
 | `index:retry` | Retry failed index creations (run standalone to pass options) | consomme ses propres options |
+| `keys:create` | Issue a user-owned API key for an account (run standalone to pass email and options) | consomme ses propres options |
 | `migrate` | Run database migrations | — |
 | `migrate:down` | Revert applied migrations (run standalone to pass a target) | consomme ses propres options |
 | `package:build` | Assemble a .facet-pkg package from a package source directory (run standalone to pass options) | consomme ses propres options |

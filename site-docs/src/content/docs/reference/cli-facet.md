@@ -34,6 +34,7 @@ Every other command takes only its dash options, and the chain continues after t
 | `domain:export` | Export a domain definition to a directory or .tar.gz (run standalone to pass options) | consumes its own options |
 | `domain:import` | Import a domain definition from a directory or .tar.gz (run standalone to pass options) | consumes its own options |
 | `index:retry` | Retry failed index creations (run standalone to pass options) | consumes its own options |
+| `keys:create` | Issue a user-owned API key for an account (run standalone to pass email and options) | consumes its own options |
 | `migrate` | Run database migrations | — |
 | `migrate:down` | Revert applied migrations (run standalone to pass a target) | consumes its own options |
 | `package:build` | Assemble a .facet-pkg package from a package source directory (run standalone to pass options) | consumes its own options |
