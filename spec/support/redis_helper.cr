@@ -80,7 +80,7 @@ end
 # specs call this alongside it. Shared by the device store, flow, and
 # lookup specs.
 def cleanup_device_redis : Nil
-  prefixes = ["oauth_device:", "oauth_user_code:", "oauth_lookup_rl:"]
+  prefixes = ["oauth_device:", "oauth_user_code:", "oauth_device_code_rl:"]
   with_redis do |r|
     prefixes.each do |prefix|
       r.scan_each(match: "#{prefix}*") { |key| r.del(key) }

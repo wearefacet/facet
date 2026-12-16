@@ -21,8 +21,10 @@ HTTPTest.init
 # - The same `404 invalid_user_code` body for every unknown-shape failure:
 #   an unknown code, a dash-form code, and a used (redeemed) code. No
 #   disclosure of which check failed.
-# - The failed-lookup rate limit: 10 failures pass, the 11th answers 429
-#   with Retry-After — and a successful lookup never burns budget.
+# - The failed-code rate limit: 10 failures pass, the 11th answers 429
+#   with Retry-After — and a successful lookup never burns budget. The
+#   budget is shared across lookup, approve, and deny, so a guessed code
+#   cannot bypass the throttle by hitting approve/deny directly.
 # - Session required (401 without one); CSRF required on approve/deny (403).
 # - The requester_ip / requester_ua fields ride the lookup payload.
 #
@@ -67,6 +69,22 @@ private def device_lookup(session : String, user_code : String) : HTTP::Client::
   headers = bearer_headers(session)
   headers["Content-Type"] = "application/json"
   call_api(HTTP::Request.new("POST", "/OAuth/device/lookup",
+    headers: headers, body: %({"user_code": #{user_code.to_json}})))
+end
+
+# POST /OAuth/device/approve with the session's bearer token.
+private def device_approve(session : String, user_code : String, role : String) : HTTP::Client::Response
+  headers = bearer_headers(session)
+  headers["Content-Type"] = "application/json"
+  call_api(HTTP::Request.new("POST", "/OAuth/device/approve",
+    headers: headers, body: %({"user_code": #{user_code.to_json}, "role": #{role.to_json}})))
+end
+
+# POST /OAuth/device/deny with the session's bearer token.
+private def device_deny(session : String, user_code : String) : HTTP::Client::Response
+  headers = bearer_headers(session)
+  headers["Content-Type"] = "application/json"
+  call_api(HTTP::Request.new("POST", "/OAuth/device/deny",
     headers: headers, body: %({"user_code": #{user_code.to_json}})))
 end
 
@@ -124,7 +142,7 @@ describe "OAuth — device lookup" do
       world = seed_cli_world(db)
 
       # The cap is 10 failures per window: ten 404s pass, the 11th trips.
-      Facet::OAuth::Device::LOOKUP_RATE_LIMIT_CAP.times do
+      Facet::OAuth::Device::CODE_RATE_LIMIT_CAP.times do
         failed = device_lookup(world[:session], "KMXWQRST")
         assert_http_status(failed, 404)
       end
@@ -161,6 +179,25 @@ describe "OAuth — device lookup" do
       payload["expires_at"].as_s.should_not be_empty
       payload["state"].raw.should be_nil
       payload["requested_scope"].raw.should be_nil
+    end
+  end
+
+  it "counts a failed approve and deny against the shared budget" do
+    with_db do |db|
+      world = seed_cli_world(db)
+
+      # One failed approve burns one unit of the shared budget.
+      assert_http_status(device_approve(world[:session], "KMXWQRST", "iam.Roles.reader"), 404)
+
+      # The remaining budget is cap - 1: that many failed denies pass, the
+      # next one trips — the same counter the lookup route increments.
+      (Facet::OAuth::Device::CODE_RATE_LIMIT_CAP - 1).times do
+        assert_http_status(device_deny(world[:session], "KMXWQRST"), 404)
+      end
+
+      throttled = device_deny(world[:session], "KMXWQRST")
+      assert_http_status(throttled, 429)
+      JSON.parse(throttled.body)["error"].as_s.should eq("slow_down")
     end
   end
 

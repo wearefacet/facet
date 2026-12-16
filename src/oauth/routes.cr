@@ -28,10 +28,10 @@ module Facet
     # only. Discovery metadata at `/.well-known/oauth-authorization-server`
     # advertises this surface for off-the-shelf OAuth client libraries.
     module Routes
-      # Redis key prefix for the per-account failed-lookup counter of the
+      # Redis key prefix for the per-account failed-code counter of the
       # device consent endpoints. Distinct from `RateLimiter::KEY_PREFIX`
       # so the buckets can never collide with a token-endpoint counter.
-      private LOOKUP_ACCOUNT_LIMIT_PREFIX = "oauth_lookup_rl:"
+      private DEVICE_CODE_LIMIT_PREFIX = "oauth_device_code_rl:"
 
       # Renders the 429 body the two rate-limited endpoints share (the token
       # grant and dynamic client registration). B-387: the counter increments
@@ -574,14 +574,7 @@ module Facet
         end
 
         if record.nil? || app.nil?
-          if throttled = failed_device_lookup_limit(env, account_id)
-            env.response.headers["Retry-After"] = throttled.window_s.to_s
-            return Facet::HTTP::Helpers.write_json(env, 429, {
-              error:             "slow_down",
-              error_description: rate_limit_description(throttled),
-            })
-          end
-          return Facet::HTTP::Helpers.write_json(env, 404, {error: "invalid_user_code"})
+          return device_code_failure(env, account_id)
         end
 
         roles = Database.with_db(:read_only) do |db|
@@ -617,10 +610,10 @@ module Facet
         normalized = Device.normalize_user_code(body["user_code"]?.try(&.as_s?))
         elected_role = body["role"]?.try(&.as_s?)
         record = normalized.empty? ? nil : DeviceStore.find_by_user_code(normalized)
-        return Facet::HTTP::Helpers.write_json(env, 404, {error: "invalid_user_code"}) unless record
+        return device_code_failure(env, account_id) unless record
 
         app = Database.with_db(:read_only) { |db| Authorize.find_active_app(db, record.client_id) }
-        return Facet::HTTP::Helpers.write_json(env, 404, {error: "invalid_user_code"}) unless app && Device.allowed_slug?(app.slug)
+        return device_code_failure(env, account_id) unless app && Device.allowed_slug?(app.slug)
         return Facet::HTTP::Helpers.write_json(env, 422, {error: "invalid_role"}) if elected_role.nil? || elected_role.empty?
 
         valid = Database.with_db do |db|
@@ -648,7 +641,7 @@ module Facet
 
         normalized = Device.normalize_user_code(body["user_code"]?.try(&.as_s?))
         record = normalized.empty? ? nil : DeviceStore.find_by_user_code(normalized)
-        return Facet::HTTP::Helpers.write_json(env, 404, {error: "invalid_user_code"}) unless record
+        return device_code_failure(env, account_id) unless record
 
         return Facet::HTTP::Helpers.write_json(env, 409, {error: "already_decided"}) unless DeviceStore.deny(normalized)
 
@@ -664,33 +657,51 @@ module Facet
         env.response.status_code = 204
       end
 
-      # Increments the failed-lookup counters — per IP first, then per
-      # account — and returns the first crossed cap, nil otherwise.
-      # Called on the lookup's 404 path only. The per-account counter
-      # mirrors `RateLimiter`'s fixed-window incr + TTL pattern under its
-      # own `oauth_lookup_rl:` prefix, so the buckets stay disjoint from
+      # Renders the shared failure answer for a browser-leg route that could
+      # not resolve a user code: a 429 `slow_down` when the failed-code
+      # budget is spent, otherwise the non-disclosing 404 `invalid_user_code`.
+      # Every browser-leg route (lookup, approve, deny) funnels its failure
+      # path through here, so a guessed code burns the same budget whichever
+      # route it hits.
+      private def self.device_code_failure(env, account_id : String) : Nil
+        if throttled = failed_device_code_limit(env, account_id)
+          env.response.headers["Retry-After"] = throttled.window_s.to_s
+          return Facet::HTTP::Helpers.write_json(env, 429, {
+            error:             "slow_down",
+            error_description: rate_limit_description(throttled),
+          })
+        end
+        Facet::HTTP::Helpers.write_json(env, 404, {error: "invalid_user_code"})
+      end
+
+      # Increments the failed-code counters — per IP first, then per
+      # account — and returns the first crossed cap, nil otherwise. Called
+      # on the failure path of every browser-leg route that resolves a user
+      # code (lookup, approve, deny). The per-account counter mirrors
+      # `RateLimiter`'s fixed-window incr + TTL pattern under its own
+      # `oauth_device_code_rl:` prefix, so the buckets stay disjoint from
       # the token-endpoint counters.
-      private def self.failed_device_lookup_limit(env, account_id : String) : RateLimiter::Throttled?
+      private def self.failed_device_code_limit(env, account_id : String) : RateLimiter::Throttled?
         ip = Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies)
-        RateLimiter.check_ip(ip, "device_lookup",
-          cap: Device::LOOKUP_RATE_LIMIT_CAP, window_s: Device::LOOKUP_RATE_LIMIT_WINDOW_S) ||
-          check_device_lookup_account_limit(account_id)
+        RateLimiter.check_ip(ip, "device_code",
+          cap: Device::CODE_RATE_LIMIT_CAP, window_s: Device::CODE_RATE_LIMIT_WINDOW_S) ||
+          check_device_code_account_limit(account_id)
       end
 
       # The per-account fixed-window counter for failed device-code
-      # lookups.
-      private def self.check_device_lookup_account_limit(account_id : String) : RateLimiter::Throttled?
+      # resolutions.
+      private def self.check_device_code_account_limit(account_id : String) : RateLimiter::Throttled?
         r = Facet::Redis.client
-        key = "#{LOOKUP_ACCOUNT_LIMIT_PREFIX}#{account_id}"
+        key = "#{DEVICE_CODE_LIMIT_PREFIX}#{account_id}"
         count = r.incr(key)
         count_val = count.is_a?(Int64) ? count : 0_i64
-        r.expire(key, Device::LOOKUP_RATE_LIMIT_WINDOW_S) if count_val == 1
+        r.expire(key, Device::CODE_RATE_LIMIT_WINDOW_S) if count_val == 1
 
-        return nil if count_val <= Device::LOOKUP_RATE_LIMIT_CAP
+        return nil if count_val <= Device::CODE_RATE_LIMIT_CAP
         RateLimiter::Throttled.new(
           count: count_val.to_i32,
-          cap: Device::LOOKUP_RATE_LIMIT_CAP,
-          window_s: Device::LOOKUP_RATE_LIMIT_WINDOW_S,
+          cap: Device::CODE_RATE_LIMIT_CAP,
+          window_s: Device::CODE_RATE_LIMIT_WINDOW_S,
         )
       end
 
@@ -789,6 +800,15 @@ module Facet
       # `AuthHandler` (which is by design disabled in tests and requires
       # the route to be on the protected list). Returns nil when there is no
       # session or the session is expired.
+      #
+      # Only a human browser-session token may consent. An app token (`typ:
+      # "app"`) or a preview token (`typ: "preview"`) is a machine credential
+      # minted for a third party: accepting one here would let any app the
+      # account authorized approve a device code — or an authorize request —
+      # as the account, electing any role it holds. An `aud`-bearing token is
+      # an MCP resource token, scoped to one role endpoint, and is refused for
+      # the same reason. The `typ` default mirrors `AuthHandler`: a token with
+      # no `typ` is a legacy browser-session token.
       private def self.current_account_id(env) : String?
         token = IAM::Helpers.decode_jwt_claim(env, "sub")
         return nil if token.nil? || token.empty?
@@ -801,7 +821,13 @@ module Facet
         return nil unless bearer
         decoded = IAM::JWT.decode(bearer, IAM::TokenEmitter.keys) rescue nil
         return nil unless decoded
-        decoded.payload["sub"]?.try(&.as_s?)
+        payload = decoded.payload
+
+        typ = payload["typ"]?.try(&.as_s) || IAM::JWT::ACCESS_TOKEN_TYP
+        return nil unless typ == IAM::JWT::ACCESS_TOKEN_TYP
+        return nil if payload["aud"]?
+
+        payload["sub"]?.try(&.as_s?)
       end
 
       # Pulls the raw access token from cookie or Authorization header —

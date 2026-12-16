@@ -40,11 +40,14 @@ module Facet
       # `1/I/L`) stop a mistyped code from matching another code.
       USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXZ"
 
-      # The lookup rate limit on failed lookups only: per IP and per
-      # account, 10 failures per 600 seconds. A user who mistypes needs a
-      # handful of tries; a brute-force sweep hits the cap.
-      LOOKUP_RATE_LIMIT_CAP      =  10
-      LOOKUP_RATE_LIMIT_WINDOW_S = 600
+      # The failed-code rate limit on the browser-leg routes (lookup,
+      # approve, deny): per IP and per account, 10 failures per 600 seconds.
+      # A user who mistypes needs a handful of tries; a brute-force sweep
+      # hits the cap. The budget is shared across the three routes so a
+      # guessed code burns it whichever route it hits — approve/deny cannot
+      # be used to bypass the lookup throttle.
+      CODE_RATE_LIMIT_CAP      =  10
+      CODE_RATE_LIMIT_WINDOW_S = 600
 
       # True when the slug may start the device grant.
       def self.allowed_slug?(slug : String) : Bool

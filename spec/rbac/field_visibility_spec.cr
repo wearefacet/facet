@@ -98,6 +98,17 @@ private def fv_ctx(tags : Array(String))
 end
 
 describe "RBAC::FieldVisibility" do
+  # The money examples below write `{"currency": "EUR"}` values, which
+  # `MoneyType#validate` checks against the in-process currency registry.
+  # Register the seed set per example — the same guard every other
+  # money-writing spec carries — so a prior example that left the registry
+  # stale (a `with_cache_ttl` block, a `Currency::Registry` experiment)
+  # cannot make these examples rebuild it from the truncated projections
+  # table and fail with an unknown-currency schema error.
+  before_each do
+    register_seed_currencies
+  end
+
   # ── Read masking ────────────────────────────────────────────────────
 
   it "masks nested invisible values on reads" do

@@ -7,6 +7,7 @@ require "../../cli/parse"
 require "../../database"
 require "../../event"
 require "../../index"
+require "../../index/retry_cli"
 require "../../rbac"
 
 require "./archive"
