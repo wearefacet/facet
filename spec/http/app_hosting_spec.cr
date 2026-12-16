@@ -322,8 +322,10 @@ describe "app hosting dispatch" do
       assert_http_status(html_resp, 404)
       html_resp.headers["Content-Type"].should start_with("text/html")
       html_resp.headers["Cache-Control"].should eq("no-store")
-      html_resp.body.should contain("No app at this address")
+      html_resp.body.should contain("This address isn’t linked to any app")
+      html_resp.body.should contain("404 · NO APP")
       html_resp.body.should contain(host)
+      html_resp.body.should contain("Go to Facet home")
     ensure
       Facet::Config.instance = original
     end

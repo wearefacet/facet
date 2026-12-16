@@ -207,19 +207,36 @@ module Facet
         accept.includes?("text/html")
       end
 
-      # Renders a small self-contained 404 page for a browser navigation.
-      # The JSON miss stays the contract for API clients; only the browser
+      # Renders the self-contained 404 page for a browser navigation. The
+      # JSON miss stays the contract for API clients; only the browser
       # surface gets HTML.
       def self.render_html_miss(
         env : ::HTTP::Server::Context,
+        badge : String,
         title : String,
-        message : String,
+        lead : String,
+        hostname : String? = nil,
+        checklist : Array(String) = [] of String,
       ) : Nil
+        home_url = Facet::Config.instance.scheme_base_url.rstrip('/')
+        apps_url = "#{home_url}/Configure/apps"
+        timestamp = Time.utc.to_s("%Y-%m-%d %H:%M:%S UTC")
+
+        chip_html = if name = hostname
+                      %(<div class="host-chip"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg><span>#{HTML.escape(name)}</span></div>)
+                    else
+                      ""
+                    end
+
+        checks = checklist.map { |item| %(<li>#{HTML.escape(item)}</li>) }
+        checks << %(<li>Administrators: confirm the app exists in <a href="#{HTML.escape(apps_url)}">Apps</a> and has an active deployment.</li>)
+
         env.response.status_code = 404
         env.response.content_type = "text/html; charset=utf-8"
         Facet::HTTP::Helpers.no_store(env)
         env.response.headers["X-Content-Type-Options"] = "nosniff"
-        env.response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+        env.response.headers["Content-Security-Policy"] =
+          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
         env.response.print(<<-HTML)
           <!doctype html>
           <html lang="en">
@@ -228,25 +245,89 @@ module Facet
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>#{HTML.escape(title)}</title>
             <style>
-              :root { color-scheme: light dark; }
-              body { margin: 0; min-height: 100vh; display: grid; place-items: center;
-                     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-                     background: #f6f7f9; color: #1c2330; }
-              main { max-width: 34rem; padding: 2.5rem; text-align: center; }
-              .code { font-size: 0.8rem; font-weight: 700; letter-spacing: 0.12em;
-                      text-transform: uppercase; opacity: 0.55; margin: 0 0 0.75rem; }
-              h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 0.75rem; }
-              p { font-size: 0.95rem; line-height: 1.55; margin: 0; opacity: 0.78; }
-              @media (prefers-color-scheme: dark) {
-                body { background: #11151c; color: #e8ecf2; }
+              :root { color-scheme: dark; }
+              * { box-sizing: border-box; }
+              html, body { margin: 0; }
+              body {
+                min-height: 100vh; display: flex; justify-content: center; align-items: center;
+                padding: 48px 24px; color: #f4f4f5;
+                font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+                background: radial-gradient(circle at 50% 0%, #221c13 0%, #0b0b0d 45%, #08080a 100%);
+              }
+              main { width: 100%; max-width: 720px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+              .icon-tile { width: 64px; height: 64px; border-radius: 18px; overflow: hidden; margin-bottom: 28px;
+                           border: 1px solid #26262a; background: #18181b; }
+              .icon-tile svg { width: 100%; height: 100%; display: block; }
+              .badge { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px;
+                       border: 1px solid rgba(232,163,61,.45); background: rgba(217,130,43,.10); color: #e8a33d;
+                       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                       font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+              .badge .dot { width: 6px; height: 6px; border-radius: 50%; background: #e8a33d; }
+              h1 { margin: 22px 0 0; max-width: 660px; color: #fafafa; font-weight: 800;
+                   font-size: clamp(2rem, 5.2vw, 3.2rem); line-height: 1.06; letter-spacing: -.025em; }
+              .lead { margin: 18px 0 0; max-width: 540px; color: #a1a1aa; line-height: 1.5;
+                      font-size: clamp(1rem, 1.8vw, 1.22rem); }
+              .host-chip { margin-top: 26px; display: inline-flex; align-items: center; gap: 10px;
+                           padding: 10px 18px; border-radius: 12px; border: 1px solid #27272a;
+                           background: #131316; color: #d4d4d8; font-size: 14px;
+                           font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+              .host-chip svg { opacity: .75; }
+              .check-card { margin-top: 34px; width: 100%; text-align: left; padding: 24px 26px;
+                            border: 1px solid #232327; border-radius: 16px; background: #111113; }
+              .check-card h2 { margin: 0 0 14px; color: #8b8b93; font-size: 11px; font-weight: 700;
+                               letter-spacing: .12em; text-transform: uppercase; }
+              .check-card ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+              .check-card li { position: relative; padding-left: 22px; color: #b4b4bc;
+                               font-size: 15px; line-height: 1.5; }
+              .check-card li::before { content: ""; position: absolute; left: 2px; top: .5em;
+                                       width: 6px; height: 6px; border-radius: 1px; background: #e8a33d;
+                                       transform: rotate(45deg); }
+              .check-card a { color: #e4e4e7; font-weight: 700; text-decoration: none; }
+              .check-card a:hover { text-decoration: underline; }
+              .actions { margin-top: 34px; display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+              .btn { display: inline-flex; align-items: center; justify-content: center; min-width: 150px;
+                     padding: 12px 22px; border-radius: 12px; border: 1px solid transparent;
+                     font-size: 15px; font-weight: 650; text-decoration: none; }
+              .btn-primary { background: #e8b84b; color: #17120a; }
+              .btn-primary:hover { background: #f2c14e; }
+              .btn-secondary { background: #141416; color: #e4e4e7; border-color: #2a2a2e; }
+              .btn-secondary:hover { background: #1a1a1d; }
+              footer { margin-top: 44px; display: flex; align-items: center; gap: 10px; color: #6f6f78;
+                       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+              footer svg { width: 18px; height: 18px; }
+              footer .brand { color: #9a9aa2; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+                              font-size: 13px; font-weight: 600; }
+              @media (max-width: 560px) {
+                body { padding: 36px 16px; align-items: flex-start; }
+                .check-card { padding: 20px; }
+                h1 { font-size: 2rem; }
+                .actions { width: 100%; }
+                .btn { flex: 1 1 150px; }
               }
             </style>
           </head>
           <body>
             <main>
-              <p class="code">404</p>
+              <div class="icon-tile" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="22" fill="#1E1E1E"/><g transform="translate(8.97 8.97) scale(0.8205)"><polygon fill="#D9822B" stroke="#D9822B" stroke-width="0.35" stroke-linejoin="round" points="50,60 12,60 19.26,37.66"/><polygon fill="#E8A33D" stroke="#E8A33D" stroke-width="0.35" stroke-linejoin="round" points="50,60 19.26,37.66 38.26,23.86"/><polygon fill="#F8DC94" stroke="#F8DC94" stroke-width="0.35" stroke-linejoin="round" points="50,60 38.26,23.86 61.74,23.86"/><polygon fill="#F2C14E" stroke="#F2C14E" stroke-width="0.35" stroke-linejoin="round" points="50,60 61.74,23.86 80.74,37.66"/><polygon fill="#B8621B" stroke="#B8621B" stroke-width="0.35" stroke-linejoin="round" points="50,60 80.74,37.66 88,60"/><polygon fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round" points="13,67 87,67 77,77 23,77"/></g></svg>
+              </div>
+              <div class="badge"><span class="dot" aria-hidden="true"></span>#{HTML.escape(badge)}</div>
               <h1>#{HTML.escape(title)}</h1>
-              <p>#{HTML.escape(message)}</p>
+              <p class="lead">#{HTML.escape(lead)}</p>
+              #{chip_html}
+              <section class="check-card">
+                <h2>What you can check</h2>
+                <ul>#{checks.join}</ul>
+              </section>
+              <div class="actions">
+                <a class="btn btn-primary" href="#{HTML.escape(home_url)}">Go to Facet home</a>
+                <a class="btn btn-secondary" href="#{HTML.escape(home_url)}" onclick="if (history.length > 1) { history.back(); return false; }">Go back</a>
+              </div>
+              <footer>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" rx="22" fill="#1E1E1E"/><g transform="translate(8.97 8.97) scale(0.8205)"><polygon fill="#D9822B" points="50,60 12,60 19.26,37.66"/><polygon fill="#E8A33D" points="50,60 19.26,37.66 38.26,23.86"/><polygon fill="#F8DC94" points="50,60 38.26,23.86 61.74,23.86"/><polygon fill="#F2C14E" points="50,60 61.74,23.86 80.74,37.66"/><polygon fill="#B8621B" points="50,60 80.74,37.66 88,60"/><polygon fill="#FFFFFF" points="13,67 87,67 77,77 23,77"/></g></svg>
+                <span class="brand">Facet</span>
+                <span>#{timestamp}</span>
+              </footer>
             </main>
           </body>
           </html>
@@ -322,8 +403,31 @@ module Facet
         private def unknown_host(env, hostname : String) : Nil
           hint = localhost_hint(hostname, env) || unknown_host_hint(hostname)
           if Hosting.accepts_html?(env)
-            title = app_domain?(hostname) ? "No app at this address" : "Unknown host"
-            Hosting.render_html_miss(env, title: title, message: hint)
+            if app_domain?(hostname)
+              Hosting.render_html_miss(
+                env,
+                badge: "404 · NO APP",
+                title: "This address isn’t linked to any app",
+                lead: "Facet received your request, but no app is published at this address.",
+                hostname: hostname,
+                checklist: [
+                  "The address may have a typo — double-check the subdomain.",
+                  "The app may have been renamed, removed, or never deployed.",
+                ],
+              )
+            else
+              Hosting.render_html_miss(
+                env,
+                badge: "404 · UNKNOWN HOST",
+                title: "This host is not configured",
+                lead: hint,
+                hostname: hostname,
+                checklist: [
+                  "The address may have a typo — double-check the subdomain.",
+                  "The app may have been renamed, removed, or never deployed.",
+                ],
+              )
+            end
             return
           end
 
@@ -467,7 +571,17 @@ module Facet
 
       private def self.not_found(env) : Nil
         if accepts_html?(env)
-          render_html_miss(env, title: "Page not found", message: "This page is not available.")
+          render_html_miss(
+            env,
+            badge: "404 · NOT FOUND",
+            title: "This page is not available",
+            lead: "The app is reachable, but this path is not part of its deployment.",
+            hostname: env.request.hostname.try(&.downcase),
+            checklist: [
+              "The link may be outdated or mistyped.",
+              "If the app is a single-page app, deep links need SPA fallback.",
+            ],
+          )
           return
         end
 
