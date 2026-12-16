@@ -491,6 +491,20 @@ describe Facet::Util::PredicateCompiler do
         clauses.should eq(["content->>'f' = $1"])
         params.should eq(["x"])
       end
+
+      it "fails closed when a marked bind is not a numeric literal" do
+        value = PC::ResolvedValue.forms([[PC::Form.new("abc")]])
+        clauses, params = PC.compile_predicates([numeric_rp("level", Op::Eq, value)], definition)
+        clauses.should eq(["FALSE"])
+        params.should be_empty
+      end
+
+      it "fails closed when any entry of a marked set is not numeric" do
+        value = PC::ResolvedValue.forms([[PC::Form.new("100")], [PC::Form.new("oops")]])
+        clauses, params = PC.compile_predicates([numeric_rp("level", Op::In, value)], definition)
+        clauses.should eq(["FALSE"])
+        params.should be_empty
+      end
     end
 
     describe "reserved fields" do
@@ -617,9 +631,11 @@ describe Facet::Util::PredicateCompiler do
         params.should eq(["m1", "crm.Machine.m1", "m2", "crm.Machine.m2"])
       end
 
-      it "reads null eq on a container as IS NULL" do
+      it "reads null eq on a container as a text-extract IS NULL" do
         clauses, params = PC.compile_predicates([rp("tags", Op::Eq, PC::ResolvedValue.null)], definition)
-        clauses.should eq(["content->'tags' IS NULL"])
+        # Text extraction matches both an absent field and an explicit JSON
+        # null (`content->'tags'` would return JSON null, not SQL NULL).
+        clauses.should eq(["content->>'tags' IS NULL"])
         params.should eq([] of ::DB::Any)
       end
 

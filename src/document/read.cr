@@ -65,6 +65,15 @@ module Facet
           definition = Doctype::DefinitionStore.fetch!(db, doctype_id)
           return Telemetry.record_error(span, definition) if definition.is_a?(Facet::ServiceError)
 
+          # 1a. Read the definition row's `state` before the projection. The
+          # ETag pairs the projection `state` with this value; reading it
+          # first means an overlapping reproject (which touches the
+          # definition row but leaves the document `state` unchanged) can
+          # never label old content with the new validator — the later GET
+          # then sees a different ETag and revalidates instead of a stale
+          # 304.
+          definition_state = Doctype::DefinitionStore.fetch_state(db, doctype_id)
+
           # 2. Fetch the projection
           proj = fetch_projection(db, domain, doc_type, doc_id)
           if proj.is_a?(Facet::ServiceError)
@@ -84,13 +93,13 @@ module Facet
           # document never escalates — the check is an in-memory comparison.
           if Document::Migrate.migration_needed?(proj, definition)
             result = Database.with_db(:read_write) do |rw_db|
-              migrated = migrate_read(rw_db, span, domain, doc_type, doc_id, definition, proj, auth_context)
+              migrated = migrate_read(rw_db, span, domain, doc_type, doc_id, definition, proj, auth_context, definition_state)
               Telemetry.record_error(span, migrated) if migrated.is_a?(Facet::ServiceError)
               migrated
             end
             result
           else
-            result = build_read_result(db, proj, definition.as(Doctype::DoctypeDefinition), auth_context, false)
+            result = build_read_result(proj, definition.as(Doctype::DoctypeDefinition), auth_context, false, definition_state)
             span["migrated"] = result.migrated
             result
           end
@@ -127,6 +136,7 @@ module Facet
         definition : Doctype::DoctypeDefinition,
         proj : Mutation::Client::Projection,
         auth_context : RBAC::AuthContext,
+        definition_state : String?,
       ) : Result | Facet::ServiceError
         if Document::Migrate.migration_blocked?(proj)
           span["migration_blocked"] = true
@@ -137,7 +147,7 @@ module Facet
 
         if Document::Migrate.migration_blocked?(proj)
           # Previously blocked — serve stale data
-          result = build_read_result(db, proj, definition, auth_context, false)
+          result = build_read_result(proj, definition, auth_context, false, definition_state)
           span["migrated"] = result.migrated
           return result
         end
@@ -145,13 +155,13 @@ module Facet
         migrate_result = Document::Migrate.call(db, definition, proj)
         case migrate_result
         in Document::Migrate::Result
-          result = build_read_result(db, migrate_result.projection, definition, auth_context, !migrate_result.migration_ids.empty?)
+          result = build_read_result(migrate_result.projection, definition, auth_context, !migrate_result.migration_ids.empty?, definition_state)
           span["migrated"] = result.migrated
           result
         in Facet::ServiceError
           # Mark the document so we don't retry on every read
           marked_proj = Document::Migrate.write_migration_error_marker(db, definition, proj, migrate_result.message, migrate_result.details)
-          result = build_read_result(db, marked_proj, definition, auth_context, false)
+          result = build_read_result(marked_proj, definition, auth_context, false, definition_state)
           span["migration_blocked"] = true
           span["migrated"] = false
           result
@@ -198,17 +208,19 @@ module Facet
         Facet::ServiceError.new(404, "Document #{doc_id} not found")
       end
 
-      # Builds a Read::Result with field-level read mask applied.
+      # Builds a Read::Result with field-level read mask applied. The
+      # definition state is read by the caller before the projection (see
+      # `call` step 1a) so the ETag never pairs old content with a new
+      # validator.
       private def self.build_read_result(
-        db : DB::Connection,
         projection : Mutation::Client::Projection,
         definition : Doctype::DoctypeDefinition,
         auth_context : RBAC::AuthContext,
         migrated : Bool,
+        definition_state : String?,
       ) : Result
         masked_content = RBAC::ReadEnforcer.mask_content(projection.content, auth_context, definition)
         masked_projection = projection.with_content(masked_content)
-        definition_state = Doctype::DefinitionStore.fetch_state(db, definition.qualified_name)
         Result.new(projection: masked_projection, migrated: migrated, definition_state: definition_state)
       end
 

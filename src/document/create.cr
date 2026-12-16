@@ -832,7 +832,18 @@ module Facet
         # All three are transaction-local so the GUC set + mutation insert
         # + projection fetch must run inside one transaction.
         begin
-          doc_id, mut_id, projection = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          txn_result = Database.with_transaction(db, ignore_if_set: true) do |txn|
+            # Role composition: lock and verify the referenced templates
+            # inside the transaction, so a concurrent template delete cannot
+            # commit between the pre-transaction `normalize` and this write.
+            # The lock is held through the mutation insert and commit.
+            if {domain, doc_type} == {"iam", "Roles"}
+              refs = RBAC::RoleComposition.template_refs(final_document)
+              if err = RBAC::RoleComposition.lock_and_verify_templates(txn, refs)
+                next err
+              end
+            end
+
             # The doc id is generated first so secret adoption sees the final
             # identity: a `sealed` payload is re-sealed under the real
             # (doc_ref, slot) binding and the slot row is keyed by it.
@@ -890,6 +901,8 @@ module Facet
           # it as the service error it already is instead of a 500.
           return Facet::ServiceError.new(e.status, e.message.to_s)
         end
+        return txn_result if txn_result.is_a?(Facet::ServiceError)
+        doc_id, mut_id, projection = txn_result
 
         Event::Publisher.enqueue(
           domain: domain, doc_type: doc_type, doc_id: doc_id,

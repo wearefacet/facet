@@ -426,14 +426,66 @@ module Facet::RBAC
         idx.should eq(3)
       end
 
+      it "fails closed for Contains against an empty resolved set on an array field" do
+        predicates = ScopePredicateParser.parse_where({"tags__contains" => "$my_tags"})
+        clause, params, _idx = ScopePredicateSql.build_clauses(
+          predicates, ScopeContext.new("account_1", "/engineering/"),
+          {"my_tags" => [] of String}, 1, container_definition,
+        )
+        # A vacuous all-of would emit `@> '[]'::jsonb` and match every row.
+        clause.should eq("FALSE")
+        params.should be_empty
+      end
+
+      it "treats a missing set name as an empty set for Contains on an array field" do
+        predicates = ScopePredicateParser.parse_where({"tags__contains" => "$my_tags"})
+        clause, params, _idx = ScopePredicateSql.build_clauses(
+          predicates, ScopeContext.new("account_1", "/engineering/"),
+          {} of String => Array(String), 1, container_definition,
+        )
+        clause.should eq("FALSE")
+        params.should be_empty
+      end
+
       it "emits IS NULL for $null Eq on an array field" do
         predicates = ScopePredicateParser.parse_where({"tags" => "$null"})
         clause, params, _idx = ScopePredicateSql.build_clauses(
           predicates, ScopeContext.new("account_1", "/engineering/"),
           {} of String => Array(String), 1, container_definition,
         )
-        clause.should eq("content->'tags' IS NULL")
+        # Text extraction, not the JSONB extract: `content->'tags'` returns
+        # JSON null (not SQL NULL) for `{"tags": null}`.
+        clause.should eq("content->>'tags' IS NULL")
         params.should be_empty
+      end
+
+      it "matches both absent and JSON-null arrays for $null Eq (regression)" do
+        with_db do |db|
+          ensure_domain(db, "crm")
+          create_container_array_doctype(db)
+
+          absent = create_container_board_doc(db, "absent", nil)
+          cleared = create_container_board_doc(db, "cleared", nil)
+          db.exec(
+            "UPDATE projections SET content = content || '{\"tags\": null}'::jsonb " \
+            "WHERE domain = 'crm' AND doc_type = 'DocBoard' AND id = $1",
+            cleared,
+          )
+          create_container_board_doc(db, "tagged", ["eng"])
+
+          predicates = ScopePredicateParser.parse_where({"tags" => "$null"})
+          clause, params, _idx = ScopePredicateSql.build_clauses(
+            predicates, ScopeContext.root("account_1"),
+            {} of String => Array(String), 1, container_definition,
+          )
+          ids = db.query_all(
+            "SELECT id FROM projections WHERE domain = 'crm' AND doc_type = 'DocBoard' AND deleted_at IS NULL AND #{clause}",
+            args: params, as: String,
+          )
+          ids.should contain(absent)
+          ids.should contain(cleared)
+          ids.size.should eq(2)
+        end
       end
 
       it "fails closed for operators outside the container surface" do

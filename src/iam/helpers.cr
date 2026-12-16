@@ -169,6 +169,31 @@ module Facet
           subject_resolved: !account_id.empty? && account_id != "anonymous")
       end
 
+      # Writes the field-write denial event on a connection independent of
+      # the caller's transaction, so the event survives the rollback the
+      # denial triggers. The HTTP action route and the agent tool both wrap
+      # the action in a transaction that rolls back on the `403`; a write
+      # joined to that transaction is lost. Fail-silent: an audit write
+      # never breaks the refused request.
+      def self.write_field_write_denial_independent(
+        db : DB::Connection,
+        auth_context : RBAC::AuthContext,
+        action : String,
+        domain : String,
+        doctype_path : Array(String),
+        denial : Facet::ServiceError,
+      ) : Nil
+        if Database.transaction_open?(db)
+          Database.with_independent_connection(resource: "iam") do |audit_db|
+            write_field_write_denial(audit_db, auth_context, action, domain, doctype_path, denial)
+          end
+        else
+          write_field_write_denial(db, auth_context, action, domain, doctype_path, denial)
+        end
+      rescue ex
+        Log.error { "Failed to write field-write denial event: #{ex.message}" }
+      end
+
       # Finds a role document by its qualified reference id from the
       # projections table, served through the process-local `RoleStore`
       # cache (fanout eviction + staleness bound — see that module).

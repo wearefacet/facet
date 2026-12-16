@@ -115,6 +115,49 @@ module Facet
         )
       end
 
+      # The `409 template_in_use` a delete guard answers when a live role
+      # still references the template, or `nil` when none does. Callers hold
+      # `lock_template` so the answer cannot race a concurrent composition.
+      def self.template_delete_conflict(db : DB::Connection, template_name : String) : Facet::ServiceError?
+        roles = referencing_roles(db, template_name)
+        return nil if roles.empty?
+        Facet::ServiceError.new(
+          409,
+          "template is still referenced by #{roles.size} role(s)",
+          details: roles.map { |r| ValidationError.new(r, code: "template_in_use") },
+        )
+      end
+
+      # Takes the transaction-scoped advisory lock that serializes a
+      # template's deletion against role composition. Both the delete guard
+      # and the composition write take it, so a role cannot commit a
+      # reference to a template a concurrent delete is removing (and a
+      # delete cannot commit while a composition is reading the template).
+      # The lock is released at commit/rollback.
+      def self.lock_template(txn : DB::Connection, name : String) : Nil
+        lock_key = "rbac:template:#{name}".hash.to_i64!
+        txn.exec("SELECT pg_advisory_xact_lock($1)", lock_key)
+      end
+
+      # Locks every referenced template (sorted, so concurrent compositions
+      # cannot deadlock on a shared pair) and verifies each still exists.
+      # Returns the `422 unknown_template` when one is gone — the template
+      # was deleted between the pre-transaction `normalize` and this write.
+      def self.lock_and_verify_templates(txn : DB::Connection, refs : Array(String)) : Facet::ServiceError?
+        names = refs.map(&.strip).reject(&.empty?).uniq!.sort!
+        names.each { |name| lock_template(txn, name) }
+        names.each do |name|
+          return error(422, "unknown_template", "template '#{name}' does not exist") if load_template(txn, name).nil?
+        end
+        nil
+      end
+
+      # The `template_refs` of a role content payload (empty when absent or
+      # malformed).
+      def self.template_refs(content : JSON::Any) : Array(String)
+        string_array(content.as_h?, "template_refs")
+      end
+
       # The bare template name from a qualified template id
       # (`iam.RoleTemplate.sales_rep` → `sales_rep`). Template names match
       # `^[a-z][a-z0-9_]*$` (no dots), so the last segment is the name.

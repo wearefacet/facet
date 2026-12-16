@@ -550,7 +550,40 @@ module Facet
           )
           return
         end
+        validate_numeric_literal(raw_value, context, code, bare_field, from_definition, errors)
         validate_date_clock_bound(raw_value, context, code, bare_field, from_definition, errors)
+      end
+
+      # A literal on an `integer` / `duration` field binds through the
+      # numeric helper (`jsonb_as_numeric` + `::numeric`), so a non-numeric
+      # literal would reach PostgreSQL as `'abc'::numeric` and fail the
+      # query. Refuse it at authoring time; the runtime fails closed for a
+      # non-numeric context-set value.
+      private def self.validate_numeric_literal(
+        raw_value : ScopeWhereValue,
+        context : String,
+        code : String,
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        return unless raw_value.is_a?(String)
+        type_name = numeric_field_type(from_definition, bare_field)
+        return if type_name.nil?
+        return if Util::PredicateCompiler.numeric_literal?(raw_value)
+        errors << ValidationError.new(
+          field: nil,
+          message: "#{context}: the value '#{raw_value}' is not a valid number for the #{type_name} field '#{bare_field}'",
+          code: code,
+        )
+      end
+
+      # The field type name when it binds through the numeric helper
+      # (`integer` / `duration`), else `nil`.
+      private def self.numeric_field_type(from_definition : Doctype::DoctypeDefinition?, bare_field : String) : String?
+        type_name = from_definition.try(&.fields[bare_field]?).try(&.type.try(&.type_name))
+        return nil unless type_name == "integer" || type_name == "duration"
+        type_name
       end
 
       # The D5 date-field refusal: a well-formed relative datetime that
@@ -697,13 +730,40 @@ module Facet
           )
         end
 
-        return if Util::PredicateCompiler.serves?(from_definition, bare_field, operator,
-                    Util::PredicateCompiler::ScopeValueShape::InArray)
+        if Util::PredicateCompiler.serves?(from_definition, bare_field, operator,
+             Util::PredicateCompiler::ScopeValueShape::InArray)
+          validate_numeric_in_entries(values, context, code, bare_field, from_definition, errors)
+          return
+        end
         errors << ValidationError.new(
           field: nil,
           message: "#{context}: the array value for 'in' is not served on this field (in arrays are served on text-scalar, enum, numeric, and single-value reference fields)",
           code: code,
         )
+      end
+
+      # Every `in` entry on an `integer` / `duration` field binds through
+      # the numeric helper, so a non-numeric entry is a query error. Refuse
+      # it at authoring time (the runtime fails closed for context-set
+      # values).
+      private def self.validate_numeric_in_entries(
+        values : Array(String),
+        context : String,
+        code : String,
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        type_name = numeric_field_type(from_definition, bare_field)
+        return if type_name.nil?
+        values.each do |entry|
+          next if Util::PredicateCompiler.numeric_literal?(entry)
+          errors << ValidationError.new(
+            field: nil,
+            message: "#{context}: the 'in' entry '#{entry}' is not a valid number for the #{type_name} field '#{bare_field}'",
+            code: code,
+          )
+        end
       end
 
       # Validates that all nodes in a permission's `on` path share one domain.

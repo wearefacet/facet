@@ -774,7 +774,13 @@ module Facet
           emit_null_clause(lhs, predicate.operator, idx)
         when .forms?
           if predicate.numeric? && (numeric_lhs = numeric_forms_lhs(predicate.field, definition))
-            emit_forms_clause(numeric_lhs, predicate.operator, numeric_forms(value.forms), definition, idx, strict, predicate.set_value?)
+            # A non-numeric bind would reach PostgreSQL as `'abc'::numeric`
+            # and fail the whole query. Fail closed instead (no rows).
+            if numeric = numeric_forms(value.forms)
+              emit_forms_clause(numeric_lhs, predicate.operator, numeric, definition, idx, strict, predicate.set_value?)
+            else
+              {"FALSE", [] of ::DB::Any, idx}
+            end
           else
             emit_forms_clause(lhs, predicate.operator, value.forms, definition, idx, strict, predicate.set_value?)
           end
@@ -801,14 +807,47 @@ module Facet
       # Rebinds a numerically marked predicate's forms with the `::numeric`
       # placeholder cast. The resolvers bind data values verbatim; the cast
       # is an emit-time decision, so a stored `'100.0'` bind compares
-      # numerically against the stored JSON number.
-      private def self.numeric_forms(values : Array(Array(Form))) : Array(Array(Form))
+      # numerically against the stored JSON number. Returns `nil` when any
+      # bind is not a valid numeric literal — the caller emits `FALSE`
+      # rather than letting PostgreSQL reject the cast.
+      private def self.numeric_forms(values : Array(Array(Form))) : Array(Array(Form))?
         values.map do |forms|
           forms.map do |form|
+            return nil unless numeric_bind?(form.bind)
             form.cast.empty? ? Form.new(form.bind, "::numeric") : form
           end
         end
       end
+
+      # True when *bind* is a value PostgreSQL's `numeric` cast accepts. The
+      # scope resolvers bind data values as strings; a non-numeric string
+      # (e.g. a context-set value on an integer field) must fail closed
+      # before it reaches the placeholder.
+      private def self.numeric_bind?(bind : ::DB::Any) : Bool
+        case bind
+        when String
+          numeric_literal?(bind)
+        when Int32, Int64, Float32, Float64
+          true
+        else
+          false
+        end
+      end
+
+      # True when *value* is a valid PostgreSQL `numeric` literal. Used by
+      # the emitter's fail-closed guard and by the RBAC authoring validator
+      # (a scope literal on an `integer` / `duration` field binds through
+      # the numeric helper, so a non-numeric literal is a query error). The
+      # pattern is a strict subset of PostgreSQL's numeric input syntax —
+      # `BigDecimal.new` would accept `1_000`, which the cast rejects.
+      def self.numeric_literal?(value : String) : Bool
+        value.matches?(NUMERIC_LITERAL)
+      end
+
+      # A PostgreSQL `numeric` literal: optional sign, integer or decimal
+      # form, optional exponent. Deliberately excludes `NaN` / `Infinity`
+      # and digit separators (failing closed on them is safe).
+      NUMERIC_LITERAL = /\A[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\z/
 
       # True when the predicate targets a stored JSONB array: an `array`
       # field, or a `reference` field with `collection: true`. Needs the
@@ -1012,7 +1051,12 @@ module Facet
 
         if value.kind.null?
           if operator.eq?
-            return {"#{lhs} IS NULL", [] of ::DB::Any, idx}
+            # Text extraction, not the JSONB extract: `content->'field'`
+            # returns JSON null (not SQL NULL) for `{"field": null}`, so
+            # `IS NULL` on it would miss an explicitly cleared field. The
+            # scalar path and the documented scope contract match both
+            # absent and JSON-null values.
+            return {"content->>'#{field}' IS NULL", [] of ::DB::Any, idx}
           end
           return {"FALSE", [] of ::DB::Any, idx}
         end
@@ -1040,6 +1084,12 @@ module Facet
         values : Array(Array(Form)),
         idx : Int32,
       ) : {String, Array(::DB::Any), Int32}
+        # An empty value list is a vacuous all-of: `@> '[]'::jsonb` matches
+        # every stored array. Fail closed instead (the resolver already
+        # returns unsatisfiable for an empty context set; this is the
+        # compiler-side guard).
+        return {"FALSE", [] of ::DB::Any, idx} if values.empty?
+
         if values.all? { |forms| forms.size == 1 }
           binds = values.map(&.first.bind)
           {"#{lhs} @> $#{idx}::jsonb", [encode_json_array(binds)] of ::DB::Any, idx + 1}

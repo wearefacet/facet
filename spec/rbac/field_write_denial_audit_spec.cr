@@ -134,4 +134,27 @@ describe "F03-N2 — refused action field write audit" do
       fwd_login_event(db, "field_write_denied").should be_nil
     end
   end
+
+  it "keeps the field_write_denied LoginEvent when the caller's transaction rolls back" do
+    with_temp_doctype("fwdroll") do |db, domain, doctype|
+      fwd_seed_login_event(db)
+      fwd_doctype(db, domain, doctype)
+
+      role = fwd_role(domain, doctype)
+      ctx = Facet::RBAC::AuthContext.authenticated("alice", role)
+      doc_id = fwd_create_document(db, domain, doctype)
+
+      # The HTTP action route wraps the action in a transaction that rolls
+      # back on the 403. The denial event must survive that rollback, so it
+      # is written on an independent connection.
+      denied = Facet::Database.with_transaction(db) do |txn|
+        Facet::Document::Action.call(txn, domain, doctype, doc_id, "touch_secret", "{}", ctx)
+      end
+      denied.should be_a(Facet::ServiceError)
+      denied.as(Facet::ServiceError).status.should eq(403)
+
+      event = fwd_login_event(db, "field_write_denied").should_not be_nil
+      event.not_nil!["account_id"].as_s.should eq("alice")
+    end
+  end
 end

@@ -455,6 +455,27 @@ module Facet::RBAC
         Validator.validate_named_scopes(defn, sets, errors)
         errors.any?(&.message.includes?("eq/ne/match/starts_with")).should be_true
       end
+
+      it "rejects a non-numeric literal on an integer field" do
+        defn = build_scope_capability_definition({"by_count" => {"count" => "abc"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.any? { |e| e.message.includes?("not a valid number") && e.message.includes?("count") }.should be_true
+      end
+
+      it "accepts a numeric literal on an integer field" do
+        defn = build_scope_capability_definition({"by_count" => {"count" => "42"} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.should be_empty
+      end
+
+      it "rejects a non-numeric in entry on an integer field" do
+        defn = build_scope_capability_definition({"by_count" => {"count__in" => ["1", "x"]} of String => String | Array(String)} of String => Hash(String, String | Array(String)))
+        errors = [] of Facet::ValidationError
+        Validator.validate_named_scopes(defn, {} of String => ContextSet, errors)
+        errors.any?(&.message.includes?("'in' entry 'x'")).should be_true
+      end
     end
 
     # ── validate_context_set_definitions ───────────────────────────────

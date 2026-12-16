@@ -366,6 +366,13 @@ module Facet
         # a composed role turns it custom. Runs before the authority
         # boundary so authority judges the content that will land.
         if {domain, doc_type} == {"iam", "Roles"}
+          # Lock and verify the referenced templates inside the transaction
+          # (the role row lock is already held), so a concurrent template
+          # delete cannot commit between the read and this write.
+          refs = RBAC::RoleComposition.template_refs(merged)
+          if err = RBAC::RoleComposition.lock_and_verify_templates(db, refs)
+            return err
+          end
           normalized = RBAC::RoleComposition.normalize(db, "update", current, merged, patch, auth_context)
           return normalized if normalized.is_a?(Facet::ServiceError)
           merged = normalized

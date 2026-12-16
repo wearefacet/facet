@@ -82,9 +82,12 @@ module Facet
 
         # A stored JSONB array never compares as a scalar — every value kind
         # carries forms so the container emitters bind element tests and
-        # `@>` arrays.
+        # `@>` arrays. An empty resolved container set (an empty or missing
+        # `$<context_set>`, or an empty `in` array) is unsatisfiable: a
+        # vacuous all-of would emit `@> '[]'::jsonb` and match every row.
         if Util::PredicateCompiler.container_family?(field, definition)
           forms = container_forms(sv, scope_context, context_results, field_def)
+          return unsatisfiable(field, operator) if forms.empty?
           return Util::PredicateCompiler::ResolvedPredicate.new(field, operator, Util::PredicateCompiler::ResolvedValue.forms(forms))
         end
 

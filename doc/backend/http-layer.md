@@ -657,6 +657,8 @@ The validator is the projection's `state` column — which mirrors the mutation 
 
 The second component exists because a document's response body is not a pure function of document mutations: `meta.display_name` renders from the doctype definition, and a derived-column back-fill (`Doctype::Reproject`) rewrites the stored `display_name` of every row without touching any document. The definition-row component rotates every document's validator in one step — clients holding a pre-reproject ETag get a `200`, not a phantom `304`.
 
+`Document::Read` reads the definition row's `state` **before** it fetches the projection. A reproject leaves the document `state` unchanged but touches the definition row; reading the definition state first means an overlapping rebuild can never pair old content with the new validator (which would serve a stale `304` on the next GET). The response may pair new content with the old definition state — that only costs one extra revalidation, never a stale body.
+
 ```http
 GET /Api/identity/Person/<id>
 → 200

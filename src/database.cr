@@ -626,6 +626,28 @@ module Facet
       with_connection(mode, resource) { |db| yield db }
     end
 
+    # Yields a connection that is independent of the fiber's pins — a fresh
+    # checkout from the resolved pool, released when the block ends. Use it
+    # for work that must commit outside the caller's transaction (an audit
+    # event written while a request transaction is open). The fiber's pins
+    # are untouched, so the caller's transaction keeps its own connection.
+    #
+    # The write limiter is not consulted: this is for rare, fail-silent
+    # side writes, not request-path throughput. A saturated pool raises
+    # `DB::PoolTimeout` at checkout; the caller decides whether that is
+    # fatal (the audit writers rescue it).
+    def self.with_independent_connection(mode : Mode = Mode::ReadWrite, resource : String = "*", & : DB::Connection -> T) : T forall T
+      entry = resolve(resource)
+      slot = select_slot(Fiber.current, mode, entry)
+      conn = slot.pool.checkout
+      conn.auto_release = false
+      begin
+        yield conn
+      ensure
+        conn.release
+      end
+    end
+
     # Begins a transaction on a pinned connection, yields the connection
     # inside the transaction, and commits on success. Rolls back and
     # re-raises on exception.
