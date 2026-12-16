@@ -28,10 +28,14 @@ end
 # True once some transaction waits for an advisory lock — the spawned
 # delete has reached the shared template lock. The probe counts
 # *ungranted* locks: the racer's own held lock is granted from the moment
-# it takes it and must not satisfy the wait.
+# it takes it and must not satisfy the wait. Scoped to the worker database:
+# `pg_locks` is cluster-wide, so an unrelated waiter on another database
+# must not satisfy the check.
 private def waiting_on_advisory_lock?(db : DB::Connection) : Bool
   n = db.query_one(
-    "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'advisory'",
+    "SELECT count(*) FROM pg_locks " \
+    "WHERE NOT granted AND locktype = 'advisory' " \
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
     as: Int64,
   )
   n > 0
@@ -254,58 +258,71 @@ module Facet::RBAC
         seed_role_composition(db)
         create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
 
-        done = Channel(Facet::Document::Delete::Result | Facet::ServiceError | Exception).new
+        # A *buffered* channel: the delete fiber ships exactly one outcome
+        # and never blocks on the send, so it always finishes and returns
+        # its pooled connection — even when the example stops receiving (a
+        # failed wait, a timeout). An unbuffered channel would strand the
+        # fiber, and its connection, forever on the send.
+        done = Channel(Facet::Document::Delete::Result | Facet::ServiceError | Exception).new(1)
+
         racer_pool = DB.open(ENV.fetch("DATABASE_URL"))
-        racer = racer_pool.checkout
         begin
-          racer.exec("SET statement_timeout = 0")
-          racer.exec("BEGIN")
-          # Hold the shared template lock so the delete's authoritative
-          # check waits behind it.
-          RoleComposition.lock_template(racer, "sales_rep")
-
-          spawn(name: "raced-template-delete") do
-            Facet::Database.with_db do |victim|
-              victim.exec("SET statement_timeout = 0")
-              begin
-                done.send(Facet::Document::Delete.call(victim, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep", Facet::RBAC::AuthContext.system))
-              ensure
-                victim.exec("SET statement_timeout = #{Facet::Database.statement_timeout_ms || 0}")
-              end
-            end
-          rescue ex
-            done.send(ex)
-          end
-
-          await_advisory_waiter(racer, "delete")
-
-          # A role that references the template lands while the delete
-          # waits. The preflight check already passed (no role existed);
-          # the authoritative check under the lock must see this row.
-          racer.exec(
-            "INSERT INTO projections (domain, doc_type, id, content, state, updated_at, created_at) " \
-            "VALUES ('iam', 'Roles', 'iam.Roles.racer', $1::jsonb, 'racer-state', now(), now())",
-            %({"template_refs": ["sales_rep"]}),
-          )
-          racer.exec("COMMIT")
-
-          outcome : Facet::Document::Delete::Result | Facet::ServiceError | Exception? = nil
-          timed_out = false
-          select
-          when outcome = done.receive
-          when timeout 20.seconds
-            timed_out = true
-          end
-          timed_out.should be_false
-          outcome.should be_a(Facet::ServiceError)
-          outcome.as(Facet::ServiceError).status.should eq(409)
-        ensure
+          racer = racer_pool.checkout
           begin
-            racer.exec("ROLLBACK")
-          rescue
-            nil
+            racer.exec("SET statement_timeout = 0")
+            racer.exec("BEGIN")
+            # Hold the shared template lock so the delete's authoritative
+            # check waits behind it.
+            RoleComposition.lock_template(racer, "sales_rep")
+
+            spawn(name: "raced-template-delete") do
+              outcome : Facet::Document::Delete::Result | Facet::ServiceError | Exception? = nil
+              begin
+                Facet::Database.with_db do |victim|
+                  victim.exec("SET statement_timeout = 0")
+                  begin
+                    outcome = Facet::Document::Delete.call(victim, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep", Facet::RBAC::AuthContext.system)
+                  ensure
+                    victim.exec("SET statement_timeout = #{Facet::Database.statement_timeout_ms || 0}")
+                  end
+                end
+              rescue ex
+                outcome = ex
+              end
+              done.send(outcome.not_nil!)
+            end
+
+            await_advisory_waiter(racer, "delete")
+
+            # A role that references the template lands while the delete
+            # waits. The preflight check already passed (no role existed);
+            # the authoritative check under the lock must see this row.
+            racer.exec(
+              "INSERT INTO projections (domain, doc_type, id, content, state, updated_at, created_at) " \
+              "VALUES ('iam', 'Roles', 'iam.Roles.racer', $1::jsonb, 'racer-state', now(), now())",
+              %({"template_refs": ["sales_rep"]}),
+            )
+            racer.exec("COMMIT")
+
+            outcome : Facet::Document::Delete::Result | Facet::ServiceError | Exception? = nil
+            timed_out = false
+            select
+            when outcome = done.receive
+            when timeout 20.seconds
+              timed_out = true
+            end
+            timed_out.should be_false
+            outcome.should be_a(Facet::ServiceError)
+            outcome.as(Facet::ServiceError).status.should eq(409)
+          ensure
+            begin
+              racer.exec("ROLLBACK")
+            rescue
+              nil
+            end
+            racer.release
           end
-          racer.release
+        ensure
           racer_pool.close
         end
       end
