@@ -53,7 +53,7 @@
 	import {
 		budgetInputToValue,
 		budgetInputValid,
-		budgetPerDay,
+		budgetPerDayHint,
 		budgetToInput
 	} from '$lib/iam/roleBudget.js';
 	import { levelToInput, parseLevelInput, ROLE_LEVEL_MAX } from '$lib/iam/roleLevel.js';
@@ -65,7 +65,6 @@
 	import { setUnsavedEditsGate, clearUnsavedEditsGate } from '$lib/unsavedEdits.js';
 	import { confirm } from '$lib/confirm.svelte';
 	import * as m from '$lib/paraglide/messages';
-	import { getLocale } from '$lib/paraglide/runtime';
 
 	/**
 	 * Role page — everything about one role on a single surface, chaptered
@@ -377,7 +376,8 @@
 	});
 
 	// ── Details form validation + dirty ───────────────────────────────
-	// Integer budgets only; the Unlimited switch skips validation. The
+	// The cap parses as the exact integer or the compact k/m/b shorthand
+	// (see `parseBudgetInput`); the Unlimited switch skips validation. The
 	// backend re-validates against the `integer` field type.
 	const budgetValid = $derived(budgetInputValid(unlimited, assistantBudget));
 	// Level is required, integer, 0–100.
@@ -401,13 +401,11 @@
 		formDirty && !saving && levelValid && (!hasAssistantChannel || budgetValid)
 	);
 
-	// Average daily spend the cap implies, for the hint under the input.
-	const perDayHint = $derived.by(() => {
-		if (unlimited || !budgetValid) return null;
-		const trimmed = assistantBudget.trim();
-		if (trimmed === '') return null;
-		return budgetPerDay(Number(trimmed)).toLocaleString(getLocale());
-	});
+	// Average daily spend the cap implies, for the hint under the input —
+	// a glance value, so it abbreviates to k/m/b while the input keeps the
+	// exact integer. The parse owns the shorthand (`50b`); a null hides
+	// the hint.
+	const perDayHint = $derived(unlimited || !budgetValid ? null : budgetPerDayHint(assistantBudget));
 
 	function toggleChannel(channel: string) {
 		connectivity = connectivity.includes(channel)
@@ -679,11 +677,7 @@
 		<div class="role-shell" bind:this={rootEl}>
 			<div class="chapter-content">
 				<!-- ── Details: identity, connectivity, budget ─────────── -->
-				<section
-					id="role-chapter-details"
-					class="detail-chapter"
-					aria-labelledby="details-heading"
-				>
+				<section id="role-chapter-details" class="detail-chapter" aria-labelledby="details-heading">
 					<div class="group">
 						<div class="group-head">
 							<h2 id="details-heading" class="group-heading">
@@ -800,7 +794,6 @@
 									label={m.configure_role_budget_label()}
 									placeholder={m.configure_role_budget_placeholder()}
 									bind:value={assistantBudget}
-									inputmode="numeric"
 									suffix={m.configure_role_budget_unit()}
 									disabled={unlimited}
 									error={!unlimited && assistantBudget.trim() !== '' && !budgetValid
@@ -823,20 +816,10 @@
 								{m.configure_role_unsaved()}
 							</p>
 							<div class="save-actions">
-								<Button
-									variant="ghost"
-									size="md"
-									disabled={saving}
-									onclick={discardDetails}
-								>
+								<Button variant="ghost" size="md" disabled={saving} onclick={discardDetails}>
 									{m.admin_discard_button()}
 								</Button>
-								<Button
-									variant="primary"
-									size="md"
-									disabled={!canSave}
-									onclick={saveDetails}
-								>
+								<Button variant="primary" size="md" disabled={!canSave} onclick={saveDetails}>
 									{saving ? m.common_saving() : m.configure_role_save_button()}
 								</Button>
 							</div>
@@ -988,6 +971,50 @@
 
 	.header-switcher {
 		width: 260px;
+	}
+
+	/* ── Header badge — the committed authority level ───────────────── */
+
+	.level-badge {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--text-2);
+		background: var(--surface-2);
+		border: 1px solid var(--border);
+		border-radius: var(--r-pill, 999px);
+		padding: 3px 10px;
+		white-space: nowrap;
+	}
+	.level-num {
+		font-size: 12px;
+		color: var(--text);
+	}
+
+	/* ── Anonymous-role callout — the public-API-surface contract ────── */
+
+	.anon-callout {
+		display: flex;
+		align-items: flex-start;
+		gap: 10px;
+		margin-bottom: 20px;
+		padding: 12px 14px;
+		background: var(--warn-weak);
+		border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+		border-radius: var(--r-lg);
+	}
+	.anon-callout :global(svg) {
+		flex: none;
+		margin-top: 2px;
+		color: var(--warn);
+	}
+	.anon-callout p {
+		margin: 0;
+		font-size: 13px;
+		line-height: 1.55;
+		color: var(--text-2);
 	}
 
 	/* ── Group sections (Settings-style cards) ───────────────────── */
@@ -1328,6 +1355,19 @@
 		   lift it above the content when the grid collapses. */
 		.role-shell > :global(.chapter-nav) {
 			order: -1;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.general-grid {
+			grid-template-columns: 1fr;
+		}
+		.channel-grid {
+			grid-template-columns: 1fr;
+		}
+		.group-head-split {
+			flex-direction: column;
+			gap: 12px;
 		}
 	}
 </style>

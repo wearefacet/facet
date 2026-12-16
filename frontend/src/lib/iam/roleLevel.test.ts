@@ -2,7 +2,15 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, expect, it } from 'vitest';
-import { levelToInput, parseLevelInput } from './roleLevel.js';
+import { levelToInput, parseLevelInput, ROLE_LEVEL_MAX } from './roleLevel.js';
+
+describe('ROLE_LEVEL_MAX', () => {
+	it('pins the ceiling the parser and the form adornment share', () => {
+		expect(ROLE_LEVEL_MAX).toBe(100);
+		expect(parseLevelInput(String(ROLE_LEVEL_MAX))).toBe(ROLE_LEVEL_MAX);
+		expect(parseLevelInput(String(ROLE_LEVEL_MAX + 1))).toBeNull();
+	});
+});
 
 describe('parseLevelInput', () => {
 	it('accepts whole numbers in range, with surrounding blanks', () => {
