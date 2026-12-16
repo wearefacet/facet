@@ -56,6 +56,13 @@
 <!--
 	The editor renders inline (no portal) — the plays query the canvas.
 	The matrix needs a domain expansion before rows show, like RbacEditor.
+
+	Keep the rendered tree compact when a play ends: the axe scan that runs
+	after a play walks the whole tree, and the fully expanded matrix (45
+	doctypes, four Bits UI selects each) costs seconds on a CI runner —
+	enough to push the story past its 10s test budget. The first play
+	collapses what it expanded; the second never expands beyond the default
+	footprint (the domains that carry a grant).
 -->
 
 <Story
@@ -82,6 +89,10 @@
 		// Clean state: Save and Discard rest until something changes.
 		const save = canvas.getByRole('button', { name: m.common_save() });
 		await expect(save).toBeDisabled();
+
+		// Collapse again so the post-play axe scan walks the compact tree.
+		await userEvent.click(canvas.getByRole('button', { name: m.admin_collapse_all() }));
+		await expect(canvas.queryByText('Deal', { selector: '.node-name' })).toBeNull();
 	}}
 >
 	{#snippet template()}
@@ -100,19 +111,21 @@
 	name="Save gates on the description and sends the content"
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
+		// A retry re-runs the play on the same page; clear the shared spy so
+		// the call-count assertion below does not see the first attempt.
+		saveSpy.mockClear();
 
-		// Touch a right (grant Deal read unrestricted) — the editor is dirty.
-		await userEvent.click(canvas.getByRole('button', { name: m.admin_expand_all() }));
-		const dealName = await canvas.findByText('Deal', { selector: '.node-name' });
-		const dealRow = within(dealName.closest('.node-row') as HTMLElement);
-		const readLabel = dealRow.getByText('Read', { exact: true });
-		const cell = readLabel.closest('.node-action') as HTMLElement;
-		const trigger = cell.querySelector('.scope-select-trigger');
-		if (!trigger) throw new Error('scope trigger not found');
-		await userEvent.click(trigger);
-		await userEvent.click(
-			await within(document.body).findByRole('option', { name: m.audit_filter_all_option() })
-		);
+		// Touch a right — add a baseline visible-field tag. The editor is
+		// dirty. The tag input is inline (no portal), unlike the scope
+		// selects, which the play conventions keep out of automated checks.
+		const tagInput = canvas.getByRole('textbox', { name: m.rbac_tag_add_baseline_aria() });
+		await userEvent.type(tagInput, 'salary{Enter}');
+		// The baseline `*.*` row is the one that gained the tag; the per-doctype
+		// rows inherit it, so scope the query to the baseline.
+		const baseline = canvasElement.querySelector('.rbac-baseline') as HTMLElement;
+		await expect(
+			within(baseline).getByText('salary', { selector: '.tag-chip-name' })
+		).toBeVisible();
 
 		// Clearing the required description blocks the save…
 		const desc = canvas.getByPlaceholderText(m.rbac_new_template_desc_placeholder());
@@ -129,7 +142,13 @@
 		expect(call[0]).toBe('sales_rep');
 		expect(call[1].label).toBe('Sales rep');
 		expect(call[1].description).toBe('Grants own-deal work.');
-		expect(call[1].permissions).toContainEqual({ action: 'read', on: 'crm.Deal' });
+		expect(call[1].permissions).toContainEqual({
+			action: 'read',
+			on: 'crm.Deal',
+			scope: ['$mine']
+		});
+		// The fail-closed default `*.*` entry plus the added tag.
+		expect(call[1].visible_tags).toEqual({ '*.*': ['default', 'salary'] });
 	}}
 >
 	{#snippet template()}
