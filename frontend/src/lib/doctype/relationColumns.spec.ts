@@ -242,6 +242,7 @@ describe('toggleTarget — inline boolean columns', () => {
 		fields: {
 			primary: { type: 'boolean' },
 			locked: { type: 'boolean', read_only: true },
+			mirrored: { type: 'boolean', replicate: { via: 'contact', field: 'flag' } },
 			role: { type: 'enum', values: [{ key: 'primary', label: 'Primary' }] },
 			contact: { type: 'reference', doctype: 'crm.Contact' }
 		}
@@ -269,6 +270,12 @@ describe('toggleTarget — inline boolean columns', () => {
 
 	it('refuses read_only boolean fields', () => {
 		expect(toggleTarget({ key: 'locked', label: 'Locked', editable: true }, toggleDef)).toBeNull();
+	});
+
+	it('refuses replicated boolean fields — the server owns the value', () => {
+		expect(
+			toggleTarget({ key: 'mirrored', label: 'Mirrored', editable: true }, toggleDef)
+		).toBeNull();
 	});
 
 	it('returns null without a relation def', () => {

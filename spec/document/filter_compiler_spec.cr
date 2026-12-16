@@ -35,12 +35,14 @@ alias DoctypeDef = Facet::Doctype::DoctypeDefinition
 alias FieldDef = Facet::Doctype::FieldDefinition
 
 # Top-level fixture helpers (Crystal forbids `def` inside `describe`).
+# `private` keeps them file-scoped: the same names exist in
+# spec/util/predicate_compiler_spec.cr (see spec_defs_check).
 
-def jv(raw) : JSON::Any
+private def jv(raw) : JSON::Any
   JSON::Any.new(raw)
 end
 
-def jarr(items : Array(JSON::Any)) : JSON::Any
+private def jarr(items : Array(JSON::Any)) : JSON::Any
   JSON::Any.new(items)
 end
 
@@ -329,10 +331,24 @@ describe Facet::Document::FilterCompiler do
     params.should eq(["[\"foo\"]"])
   end
 
-  it "compiles an array __overlaps filter as JSONB overlap" do
+  it "compiles an array __overlaps filter as per-element JSONB string tests" do
     clauses, params = compile_one(definition, {"tags__overlaps" => jarr([jv("a"), jv("b")])})
-    clauses.should eq(["content->'tags' && $1::jsonb"])
-    params.should eq(["[\"a\",\"b\"]"])
+    clauses.should eq([
+      "(content->'tags' ? $1 OR content->'tags' ? $2)",
+    ])
+    params.should eq(["a", "b"])
+  end
+
+  it "compiles a single-value array __overlaps filter as one element test" do
+    clauses, params = compile_one(definition, {"tags__overlaps" => jv("a")})
+    clauses.should eq(["content->'tags' ? $1"])
+    params.should eq(["a"])
+  end
+
+  it "fails closed for an __overlaps value list carrying non-strings" do
+    clauses, params = compile_one(definition, {"tags__overlaps" => jarr([jv("a"), jv(5)])})
+    clauses.should eq(["FALSE"])
+    params.should be_empty
   end
 
   # ── System-column family ────────────────────────────────────────────
@@ -440,6 +456,58 @@ describe Facet::Document::FilterCompiler do
     clauses, params = compile_one(definition, {"created_at__gte" => jv("2026-10-25")})
     clauses.should eq(["FALSE"])
     params.should eq([] of ::DB::Any)
+  end
+
+  # ── Unparseable datetime bounds (422) ──────────────────────────
+  #
+  # A bound that is neither an ISO-8601 datetime nor a relative date must
+  # surface as a 422 naming the key — an empty 200 cannot be told apart
+  # from "no rows match". The bare calendar date is the one lenient shape:
+  # it is not a datetime here and keeps the no-match degradation.
+
+  it "raises on an out-of-range datetime bound on the created_at system column" do
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /Filter 'created_at__gte' expects an ISO-8601 datetime/) do
+      compile_one(definition, {"created_at__gte" => jv("2026-13-45T99:99:99Z")})
+    end
+    ex.reason.should eq("unparseable_filter_value")
+    ex.filter_key.should eq("created_at__gte")
+  end
+
+  it "raises on an out-of-range lte bound on the updated_at system column" do
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /Filter 'updated_at__lte'/) do
+      compile_one(definition, {"updated_at__lte" => jv("2026-02-30T00:00:00Z")})
+    end
+    ex.reason.should eq("unparseable_filter_value")
+  end
+
+  it "raises on an out-of-range hour bound, naming the offending value" do
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /got '2026-01-01T25:00:00Z'/) do
+      compile_one(definition, {"updated_at__gte" => jv("2026-01-01T25:00:00Z")})
+    end
+    ex.reason.should eq("unparseable_filter_value")
+  end
+
+  it "raises on an out-of-range bare date on the created_at system column" do
+    # A bare date keeps the no-match degradation only when it is a valid
+    # calendar date — `2026-02-30` is no date at all, so it refuses.
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /Filter 'created_at__gte'/) do
+      compile_one(definition, {"created_at__gte" => jv("2026-02-30")})
+    end
+    ex.reason.should eq("unparseable_filter_value")
+  end
+
+  it "raises on a datetime field bound that is neither ISO nor relative" do
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /Filter 'starts__gte'/) do
+      compile_one(definition, {"starts__gte" => jv("not-a-date")})
+    end
+    ex.reason.should eq("unparseable_filter_value")
+  end
+
+  it "raises on an unparseable bound inside a datetime __between array" do
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /Filter 'created_at__between'/) do
+      compile_one(definition, {"created_at__between" => jarr([jv("2026-01-01T25:00:00Z"), jv("2026-02-01T00:00:00Z")])})
+    end
+    ex.reason.should eq("unparseable_filter_value")
   end
 
   # ── Relative dates ──────────────────────────────────────────────────

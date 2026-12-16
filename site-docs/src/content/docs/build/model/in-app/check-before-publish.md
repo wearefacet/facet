@@ -53,8 +53,8 @@ One defect blocks writes, not only the report: a reference field declared
 with a bare name such as `Client` (no `domain.` prefix) rejects every value
 of that field. The check marks it as an error. One more error case: an
 aggregate root — a doctype that stands alone — with no `display_name` and no
-`search` template is invisible to every search surface, so the check raises
-it as an error too.
+`search` template has no search text and no label, so search reaches its
+rows only by document id; the check raises it as an error too.
 
 ### 3. Fix and re-run
 

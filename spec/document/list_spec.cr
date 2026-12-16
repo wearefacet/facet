@@ -244,6 +244,27 @@ describe Facet::Document::List do
     end
   end
 
+  it "answers 422 for an unparseable created_at bound (B-20)" do
+    with_temp_doctype("listdtbound") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"name": {"type": "string"}}})
+      result = Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system)
+      expect_create_success(result)
+
+      # An ISO-shaped but out-of-range bound must surface as a 422 naming
+      # the key — an empty 200 cannot be told apart from "no rows match".
+      list_result = Facet::Document::List.call(db, domain, doctype, filters: {"created_at__gte" => JSON::Any.new("2026-13-45T99:99:99Z")}, auth_context: Facet::RBAC::AuthContext.system)
+      list_result.should be_a(Facet::ServiceError)
+      error = list_result.as(Facet::ServiceError)
+      error.status.should eq(422)
+      error.message.should contain("created_at__gte")
+      detail = error.details.try(&.first?)
+      detail.should_not be_nil
+      detail.try(&.code).should eq("unparseable_filter_value")
+      detail.try(&.field).should eq("created_at__gte")
+    end
+  end
+
   it "supports pagination" do
     with_temp_doctype("listpagination") do |db, domain, doctype|
       ensure_domain(db, domain)
@@ -563,6 +584,30 @@ describe Facet::Document::List do
       result.items.size.should eq(2)
       starts = result.items.map(&.content.["tenure"].["start"].as_s).sort!
       starts.should eq(["2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z"])
+    end
+  end
+
+  it "filters array fields by element overlap via __overlaps" do
+    with_temp_doctype("listarrayoverlaps") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      schema = %({"doctype":"#{doctype}","domain":"#{domain}","fields":{"tags":{"type":"array","items":{"type":"string"},"filters":["membership"]}}})
+      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", schema, Facet::RBAC::AuthContext.system))
+
+      expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tags":["eng","misc"]}), Facet::RBAC::AuthContext.system))
+      expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({"tags":["sales"]}), Facet::RBAC::AuthContext.system))
+      expect_create_success(Facet::Document::Create.call(db, domain, doctype, %({}), Facet::RBAC::AuthContext.system))
+
+      # Regression: PostgreSQL provides no jsonb `&&` overlap operator, so
+      # this filter must compile to per-element `?` tests and actually run.
+      list = Facet::Document::List.call(
+        db, domain, doctype,
+        filters: {"tags__overlaps" => JSON.parse(%(["eng", "design"]))},
+        auth_context: Facet::RBAC::AuthContext.system
+      )
+      list.should be_a(Facet::Document::List::Result)
+      result = list.as(Facet::Document::List::Result)
+      result.items.size.should eq(1)
+      result.items[0].content["tags"][0].as_s.should eq("eng")
     end
   end
 

@@ -106,7 +106,14 @@ module Facet
           # Wrapped in a transaction (ignoring any outer transaction) so the
           # mutation insert + cascade deletes + projection trigger fire
           # atomically. Per the contract: any mutation must be transactional.
-          mut_id, child_mut_ids = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          txn_result = Database.with_transaction(db, ignore_if_set: true) do |txn|
+            # Authoritative template-reference check under the shared lock.
+            # The preflight check is a fast path, but a concurrent
+            # composition can add a reference between it and this write.
+            if conflict = authorize_template_delete(txn, domain, doc_type, doc_id)
+              next conflict
+            end
+
             this_mut_id = Mutation::Client.delete(
               txn,
               domain,
@@ -135,6 +142,8 @@ module Facet
             )
             {this_mut_id, this_child_mut_ids}
           end
+          return Telemetry.record_error(span, txn_result) if txn_result.is_a?(Facet::ServiceError)
+          mut_id, child_mut_ids = txn_result
           span["cascaded_deletes"] = child_mut_ids.size.to_s
 
           span["mutation_id"] = mut_id
@@ -171,6 +180,27 @@ module Facet
 
       # ── Private helpers ──────────────────────────────────────────
 
+      # The authoritative template-reference guard, run inside the delete
+      # transaction. Takes the template row lock first (matching the template
+      # update path) so the advisory lock never inverts against it, then the
+      # shared template lock, then re-checks the references. Returns the
+      # `409` when a role still references the template, else `nil`.
+      private def self.authorize_template_delete(
+        txn : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+      ) : Facet::ServiceError?
+        return nil unless {domain, doc_type} == {"iam", "RoleTemplate"}
+        template_name = RBAC::RoleComposition.template_name(doc_id)
+        txn.exec(
+          "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE",
+          domain, doc_type, doc_id,
+        )
+        RBAC::RoleComposition.lock_template(txn, template_name)
+        RBAC::RoleComposition.template_delete_conflict(txn, template_name)
+      end
+
       # Preflight guards for a delete (see the call site in `call`):
       # the Domain-deletion refusal, the definition lookup, the projection
       # fetch with its deleted check, and the role-authority boundary for
@@ -205,6 +235,17 @@ module Facet
 
         error = RBAC::RoleAuthority.authorize_transition(db, "delete", domain, doc_type, proj.content, nil, auth_context)
         return error if error
+
+        # A referenced role template cannot be deleted directly — the client
+        # resolves it first (detach every role, or remove the ref and
+        # re-merge). See `doc/backend/rbac.md` → Deletion. This is the fast
+        # path; the authoritative check runs under the template lock inside
+        # the delete transaction.
+        if {domain, doc_type} == {"iam", "RoleTemplate"}
+          if conflict = RBAC::RoleComposition.template_delete_conflict(db, RBAC::RoleComposition.template_name(doc_id))
+            return conflict
+          end
+        end
 
         {defn, proj}
       end

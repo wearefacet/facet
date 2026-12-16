@@ -36,11 +36,9 @@ To filter one known doctype, use the list filters instead — see
 
 - A credential with a read grant on the doctypes you expect to match. A
   doctype without a read grant contributes nothing to the response.
-- A doctype joins search only when its definition declares a non-empty
-  `search` template. Internal doctypes stay out by not declaring one.
-- On the raw list API, a doctype with no template still matches by its label
-  through the bare `search` filter — see
-  [Use the REST API](/build/apps/data/rest-api/).
+- Every doctype the credential can read joins search. The definition's
+  `search` template shapes the matched text; a doctype with no template
+  matches through its document label.
 
 The examples run against a dev instance at `https://facet.localhost:3443`
 with the Brightwater Rentals data loaded. Sign in first and issue an API
@@ -218,8 +216,9 @@ for (const group of data) {
 
 **Empty results for a term you know exists.**
 
-Four causes answer empty, never an error: the doctype declares no `search`
-template; the term is shorter than 2 characters after strip; the rows are
+Four causes answer empty, never an error: the doctype has no corpus and no
+label (it declares neither a `search` template nor a `display_name`
+template); the term is shorter than 2 characters after strip; the rows are
 deleted; or the credential holds no read grant on the doctype.
 
 **The app-wide search misses a whole domain.**

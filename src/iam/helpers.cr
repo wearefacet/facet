@@ -3,6 +3,7 @@
 
 require "json"
 require "../database"
+require "../error"
 require "../http/helpers"
 require "../doctype/definition_store"
 require "../document/projection_gucs"
@@ -143,6 +144,56 @@ module Facet
           app: app_id)
       end
 
+      # Writes a `field_write_denied` LoginEvent when a caller is refused a
+      # write into a field the active role cannot see. Unlike the Layer-1
+      # helper, the refusal is not app-specific: an ordinary browser
+      # session is refused too, so the event is written for every caller
+      # and carries the app id when one is bound. The event is written
+      # fail-silent so audit never breaks a refused request.
+      #
+      # `denial` is the `403` the field-visibility guard built; its detail
+      # messages name the refused content paths.
+      def self.write_field_write_denial(
+        db : DB::Connection,
+        auth_context : RBAC::AuthContext,
+        action : String,
+        domain : String,
+        doctype_path : Array(String),
+        denial : Facet::ServiceError,
+      ) : Nil
+        reason = denial.details.try(&.map(&.message).join("; ")) || denial.message
+        account_id = auth_context.account_id
+        write_login_event(db, account_id, "field_write_denied",
+          "#{action} on #{domain}.#{doctype_path.join(".")} refused: #{reason}",
+          app: auth_context.app_id,
+          subject_resolved: !account_id.empty? && account_id != "anonymous")
+      end
+
+      # Writes the field-write denial event on a connection independent of
+      # the caller's transaction, so the event survives the rollback the
+      # denial triggers. The HTTP action route and the agent tool both wrap
+      # the action in a transaction that rolls back on the `403`; a write
+      # joined to that transaction is lost. Fail-silent: an audit write
+      # never breaks the refused request.
+      def self.write_field_write_denial_independent(
+        db : DB::Connection,
+        auth_context : RBAC::AuthContext,
+        action : String,
+        domain : String,
+        doctype_path : Array(String),
+        denial : Facet::ServiceError,
+      ) : Nil
+        if Database.transaction_open?(db)
+          Database.with_independent_connection(resource: "iam") do |audit_db|
+            write_field_write_denial(audit_db, auth_context, action, domain, doctype_path, denial)
+          end
+        else
+          write_field_write_denial(db, auth_context, action, domain, doctype_path, denial)
+        end
+      rescue ex
+        Log.error { "Failed to write field-write denial event: #{ex.message}" }
+      end
+
       # Finds a role document by its qualified reference id from the
       # projections table, served through the process-local `RoleStore`
       # cache (fanout eviction + staleness bound — see that module).
@@ -150,9 +201,26 @@ module Facet
       # References are always stored in the `{domain}.{Doctype}.{id}` form
       # (here `iam.Roles.admin`). The `id` of an `iam.Roles` projection is
       # exactly that qualified string, so the lookup is strict — no name
-      # fallback, no domain/doctype splitting, no tolerance.
-      def self.find_role_content(db : DB::Connection, role_name : String) : JSON::Any?
-        RoleStore.fetch(db, role_name)
+      # fallback, no domain/doctype splitting, no tolerance. A value without
+      # the `iam.Roles.` prefix matches no projection — that is a caller
+      # bug, and the guard refuses it.
+      #
+      # The refusal is environment-split. `dev` and `test` raise
+      # `ArgumentError` — a call-site bug fails loud. `production` logs one
+      # error line and returns nil (the behavior before the guard), so a
+      # stored value without the prefix degrades to nil, never a 500.
+      def self.find_role_content(db : DB::Connection, qualified_id : String) : JSON::Any?
+        unless qualified_id.starts_with?("iam.Roles.")
+          detail = "find_role_content expects the qualified projection id " \
+                   "'iam.Roles.<name>', got '#{qualified_id}' — a bare role name " \
+                   "never matches any projection"
+          if Facet::Config.app_env == "production"
+            Log.error { "#{detail} — returning nil" }
+            return nil
+          end
+          raise ArgumentError.new(detail)
+        end
+        RoleStore.fetch(db, qualified_id)
       end
 
       # True when the role content's `connectivity` list carries the `mcp`
@@ -164,15 +232,16 @@ module Facet
         channels.any?(&.as_s?.try(&.==("mcp")))
       end
 
-      # The active role's `visible_tags` as a sorted wire array — the same
-      # set the read mask and the write guards apply (`RBAC::FieldVisibility`).
-      # Served by `GET /Api/iam/me` and the refresh/login emits so the SPA can
-      # hide affordances for fields the caller can never see (B-176). Nil
-      # when the role projection is missing; the frontend then applies no
-      # filter (an affordance hint only — the enforcers stay the boundary).
-      def self.build_visible_tags(role_content : JSON::Any?) : Array(String)?
+      # The active role's `visible_tags` map (doctype path → sorted tag
+      # array) — the same per-doctype tag sets the read mask and the write
+      # guards apply (`RBAC::FieldVisibility`). Served by `GET /Api/iam/me`
+      # and the refresh/login emits so the SPA can hide affordances for
+      # fields the caller can never see (B-176). Nil when the role
+      # projection is missing; the frontend then applies no filter (an
+      # affordance hint only — the enforcers stay the boundary).
+      def self.build_visible_tags(role_content : JSON::Any?) : Hash(String, Array(String))?
         return nil if role_content.nil?
-        RBAC::ActiveRole.from_projection_content(role_content).visible_tags.to_a.sort
+        RBAC::ActiveRole.from_projection_content(role_content).visible_tags.to_h
       end
 
       # Builds the permission manifest (UX only) from the role definition.

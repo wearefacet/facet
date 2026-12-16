@@ -6,7 +6,7 @@ audience: [admin, author]
 features: [RBC-01, RBC-07]
 verified_at: eee55a2
 sidebar:
-  order: 6
+  order: 7
 ---
 
 Nadia runs Brightwater's client work as *Manager*, level 60. Ravi manages the

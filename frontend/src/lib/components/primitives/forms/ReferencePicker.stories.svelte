@@ -3,7 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, fireEvent, waitFor, within } from 'storybook/test';
+	import { expect, fireEvent, userEvent, waitFor, within } from 'storybook/test';
 	import ReferencePicker from './ReferencePicker.svelte';
 	import { createMockDriver } from '$lib/datasource/mock-seed.js';
 	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
@@ -53,6 +53,13 @@
 		// on this surface (contrast / ARIA structure). Fix, then remove.
 		parameters: { a11y: { test: 'todo' } }
 	});
+</script>
+
+<script lang="ts">
+	// The picker writes its binding; the abandoned-search plays assert the bound
+	// token directly. Each play resets the value first, so story order cannot
+	// skew an assertion.
+	let boundValue = $state('crm.Company.1');
 </script>
 
 <Story
@@ -292,3 +299,103 @@
 		});
 	}}
 />
+
+<!--
+	AbandonedSearchKeepsReference — the chip edit flow must never drop the
+	stored reference. Opening the picker, typing a query that matches nothing,
+	and clicking away restores the chip and keeps the binding. Only an
+	explicit pick or the clear button writes the binding.
+-->
+<Story
+	name="AbandonedSearchKeepsReference"
+	args={{ label: 'Linked company', doctype: 'crm.Company', placeholder: 'Search companies…' }}
+	play={async ({ canvasElement }) => {
+		boundValue = 'crm.Company.1';
+		const canvas = within(canvasElement);
+
+		// The stored token hydrates to the company's display name.
+		await waitFor(() => {
+			const label = canvasElement.querySelector('.ref-capsule-label');
+			expect(label?.textContent ?? '').toBe('Acme Corp');
+		});
+
+		// Open the picker on the chip — the search input replaces it.
+		await userEvent.click(canvasElement.querySelector('.ref-rec') as HTMLElement);
+		const input = await canvas.findByPlaceholderText('Search companies…');
+		await userEvent.type(input, 'zzzznomatch');
+
+		// The query matches nothing.
+		await waitFor(() => {
+			expect(canvasElement.querySelector('.ref-empty')).not.toBeNull();
+		});
+
+		// Click away — the menu closes with no pick.
+		await fireEvent.click(document.body);
+
+		// The stored chip comes back and the binding keeps the token.
+		await waitFor(() => {
+			const label = canvasElement.querySelector('.ref-capsule-label');
+			expect(label?.textContent ?? '').toBe('Acme Corp');
+		});
+		expect(canvasElement.querySelector('.ref-input')).toBeNull();
+		await expect(boundValue).toBe('crm.Company.1');
+	}}
+>
+	{#snippet template(args)}
+		<div class="ref-story-frame">
+			<ReferencePicker
+				label={args.label}
+				doctype={args.doctype}
+				placeholder={args.placeholder}
+				{driver}
+				bind:value={boundValue}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<!--
+	ClearDropsReference — the ✕ button is the explicit clear. It drops the
+	stored reference and writes the empty binding.
+-->
+<Story
+	name="ClearDropsReference"
+	args={{ label: 'Linked company', doctype: 'crm.Company', placeholder: 'Search companies…' }}
+	play={async ({ canvasElement }) => {
+		boundValue = 'crm.Company.1';
+		const canvas = within(canvasElement);
+
+		await waitFor(() => {
+			const label = canvasElement.querySelector('.ref-capsule-label');
+			expect(label?.textContent ?? '').toBe('Acme Corp');
+		});
+
+		await userEvent.click(canvas.getByRole('button', { name: 'Clear selection' }));
+		await waitFor(() => expect(boundValue).toBe(''));
+		// The chip is gone — the record area holds the search input instead.
+		expect(canvasElement.querySelector('.ref-rec .ref-capsule')).toBeNull();
+	}}
+>
+	{#snippet template(args)}
+		<div class="ref-story-frame">
+			<ReferencePicker
+				label={args.label}
+				doctype={args.doctype}
+				placeholder={args.placeholder}
+				{driver}
+				bind:value={boundValue}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<style>
+	.ref-story-frame {
+		max-width: 420px;
+		margin: 24px auto;
+		padding: 24px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--r-lg);
+	}
+</style>

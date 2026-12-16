@@ -228,6 +228,21 @@ describe('coercePaste', () => {
 		expect(coercePaste(money, 'EUR').ok).toBe(false);
 	});
 
+	it('refuses a paste when no currency is available', () => {
+		const bare: FieldDef = { key: 'value', type: 'money', title: 'Value' };
+		// Neither the cell nor the field declares a currency — the server would
+		// reject the empty one, so the paste never leaves.
+		const result = coercePaste(bare, '85000.00');
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error).toBeTruthy();
+		expect(coercePaste(bare, '$ 85,000.00').ok).toBe(false);
+		// An empty stored currency falls back to the field default.
+		expect(coercePaste(money, '85000.00', { current: { value: '1', currency: '' } })).toEqual({
+			ok: true,
+			value: { value: '85000.00', currency: 'EUR' }
+		});
+	});
+
 	it('takes dates verbatim in the ISO calendar form', () => {
 		expect(coercePaste(date, '2026-09-30')).toEqual({ ok: true, value: '2026-09-30' });
 		expect(coercePaste(date, '2026-02-30').ok).toBe(false);

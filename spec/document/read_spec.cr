@@ -130,4 +130,20 @@ describe Facet::Document::Read do
       read.migrated.should be_false
     end
   end
+
+  it "returns the definition row's state as the ETag's second component" do
+    with_temp_doctype("readdefstate") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      create_schema = %({"doctype": "#{doctype}", "domain": "#{domain}", "fields": {"title": {"type": "string"}}})
+      expect_create_success(Facet::Document::Create.call(db, "core", "DocType", create_schema, Facet::RBAC::AuthContext.system))
+
+      doc_res = Facet::Document::Create.call(db, domain, doctype, %({"title": "Stateful"}), Facet::RBAC::AuthContext.system)
+      doc_id = expect_create_success(doc_res).projection.id
+
+      read = Facet::Document::Read.call(db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system).as(Facet::Document::Read::Result)
+      stored = Facet::Doctype::DefinitionStore.fetch_state(db, "#{domain}.#{doctype}")
+      read.definition_state.should eq(stored)
+      read.definition_state.should_not be_nil
+    end
+  end
 end

@@ -263,14 +263,28 @@ Crystal-backed Lua functions for inter-document operations within the same domai
 | Lua function | Crystal backend | Returns |
 |---|---|---|
 | `document.create(doc_type, content_json)` | `Document::Create.create_from_parsed` | projection table \| error. A doctype that declares `member_of` is refused — children are created through the parent's nested route, never from a script |
-| `document.get(doc_type, doc_id)` | `Mutation::Client.fetch_projection` | projection table \| error |
-| `document.update(doc_type, doc_id, content_json)` | `Document::Update.call` | projection table \| error |
+| `document.get(doc_type, doc_id)` | `Mutation::Client.fetch_projection` | projection table \| error. `content` and `meta` ride as **JSON strings** — decode with `util.json_decode` before field access |
+| `document.update(doc_type, doc_id, content_json)` | `Document::Update.call` | projection table \| error. `content` and `meta` ride as JSON strings, like `document.get` |
 | `document.delete(doc_type, doc_id)` | `Document::Delete.call` | `true` \| error |
-| `document.list(doc_type, [filters], [sort], [page], [per_page])` | `Document::List.call` | `{items={...}, total=N}` \| error |
+| `document.list(doc_type, [filters], [sort], [page], [per_page])` | `Document::List.call` | `{items={...}, total=N}` \| error. Each item is a projection table whose `content`/`meta` ride as JSON strings |
 
 All `document.*` functions raise Lua errors on failure — use `pcall` to handle failures gracefully. The create binding shares the flat-create guards of `Document::Create`: a `member_of` child without parent linkage is refused with the same message the REST route raises, and a body `id` key (not a declared field) is refused as a reserved key.
 
 A refusal carries its native HTTP status through the script boundary: when a helper returns a `Facet::ServiceError` and the script does not recover through `pcall`, the driving service (named action, create/update/delete hook) answers with that status — the flat-create guard answers 422 with its guard text, an unknown list filter 422, a missing update target 404. A script bug with no recorded refusal (a typo, a call to an undefined function) still unwinds as a runtime error and surfaces as 500.
+
+**Read the projection table through `util.json_decode`.** The `content` (and `meta`) fields of every projection table are JSON **strings**, not tables. Lua indexes a string field to `nil` without an error, so a guard written against the table shape looks correct and silently never fires (F03-N1):
+
+```lua
+-- Wrong: cur.content is a JSON string, so cur.content.status is nil —
+-- the guard never fires and the write passes.
+local cur = document.get("ord.Order", id)
+if cur.content.status == "closed" then error("closed") end
+
+-- Right: decode first.
+local cur = document.get("ord.Order", id)
+local content = util.json_decode(cur.content)
+if content.status == "closed" then error("closed") end
+```
 
 ---
 
@@ -446,7 +460,6 @@ Facet::Document::Delete.call(
   doc_type : String,
   doc_id : String,
   auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
-  reason : String? = nil,
 ) : Result | Error
 ```
 
@@ -520,7 +533,7 @@ Mirrors `Delete#cascade_delete_children`: only `children:` entries whose target 
 
 ## Document::FilterCompiler (`src/document/filter_compiler.cr`)
 
-Shared compiler for the document filter grammar. It takes a doctype definition and a raw filter hash, and returns the WHERE-clause fragments plus their bound parameters. `Document::List` calls it as its only filter-compile step; the partition step, the datetime UTC normalization, and every clause family live here so all callers compile filters the same way.
+Entry point of the document filter grammar. It takes a doctype definition and a raw filter hash, validates the hash loud (the 403/422 contracts below), and delegates the compile to `Util::PredicateCompiler` — the shared core that also serves the RBAC scope surfaces. `Document::List` calls it as its only filter-compile step, so every caller compiles filters the same way; the partition step, the datetime UTC normalization, and every clause family live in the core (see [`filter-set.md`](filter-set.md)).
 
 ### Public API
 
@@ -542,23 +555,25 @@ Facet::Document::FilterCompiler.compile(
 
 ### Clause families (compile order)
 
-The order fixes placeholder numbering. The clauses AND-compose, so the order does not change semantics.
+The order fixes placeholder numbering. The clauses AND-compose, so the order does not change semantics. All builders live in `Util::PredicateCompiler` (the delegated type-aware families call `Util::FilterClauses`).
 
 | # | Family | Trigger | SQL builder |
 |---|---|---|---|
 | 1 | Range | `period` / `dateperiod` field with `eq` / `contains` / `overlaps` / `within` | `Util::FilterClauses.range_clauses` |
-| 2 | System column | filter field in `SYSTEM_TIMESTAMP_FIELDS` (`id`, `created_at`, `updated_at`, `deleted_at`) | private `build_system_clauses` |
-| 3 | Typed comparison | `gt`/`gte`/`lt`/`lte`/`between`/`in` on `integer` / `duration`, plus `eq`/`ne` when the field declares `equality`/`comparison`; `gt`/`gte`/`lt`/`lte`/`between`/`in` on `boolean` | `Util::FilterClauses.typed_clauses` |
-| 4 | Money | `eq`/`gt`/`gte`/`lt`/`lte`/`between`/`currency` on `money` | `Util::FilterClauses.money_clauses` |
-| 5 | Container | `eq`/`contains`/`overlaps` on `array` | `Util::FilterClauses.container_clauses` |
-| 6 | Scalar | everything else on known fields | `Util::FilterSet` (text extraction) |
-| 7 | Search | bare `search` key (a suffixed `search__*` form is `FALSE` — not a grammar production) | private `add_search_filter` (term accent-folded before escaping) |
+| 2 | System column | filter field in `SYSTEM_TIMESTAMP_FIELDS` (`id`, `created_at`, `updated_at`, `deleted_at`) | core `build_system_clauses` |
+| 3 | Actor column | filter field in `SYSTEM_ACTOR_FIELDS` (`created_by`, `last_updated_by`) | core `build_actor_clauses` |
+| 4 | Typed comparison | `gt`/`gte`/`lt`/`lte`/`between`/`in` on `integer` / `duration`, plus `eq`/`ne` when the field declares `equality`/`comparison`; `gt`/`gte`/`lt`/`lte`/`between`/`in` on `boolean` | `Util::FilterClauses.typed_clauses` |
+| 5 | Money | `eq`/`gt`/`gte`/`lt`/`lte`/`between`/`currency` on `money` | `Util::FilterClauses.money_clauses` |
+| 6 | Container | `eq`/`contains`/`overlaps` on `array` / collection-reference fields | core container emitters (`?` element tests / `@>`) |
+| 7 | Reference | `eq`/`ne`/`in` on `reference` fields | core forms emitters (dual-form bare/qualified binds) |
+| 8 | Scalar | everything else on known fields | core forms emitters (text extraction) |
+| 9 | Search | bare `search` key (a suffixed `search__*` form is `FALSE` — not a grammar production) | core `add_search_filter` (term accent-folded before escaping) |
 
 ### Behaviour contracts
 
 - **Hidden fields are refused (S4)** — before any type validation, `validate_filters!` runs a visibility gate (`invisible_field_error`): a filter on a field the active role cannot see (`RBAC::ReadEnforcer.field_visible?` false) raises `FilterGrammarError` with reason `invisible_filter_field`. `Document::List` and `Document::Export` answer it with `403` (the same answer as the aggregate gate), never the `422` that names a type contract. System columns and `search` carry no tags and stay visible. An internal integrity filter (`skip_capability_check` / `skip_visibility_check`) stays exempt.
 - **Unknown fields raise** — `compile` first runs `validate_filters!`: a filter on a field not declared in the definition (and not a system column or `search`) raises `Util::FilterClauses::FilterGrammarError` (reason `unknown_filter_field`), which callers turn into a 422. An operator the field family does not serve raises the same error with reason `unsupported_filter_operator`.
-- **Malformed array values raise** — an array-valued operator (`__in`, `__between`, the range intervals, money `__between`, system `id__between` / timestamp `__between`) that receives a non-array value raises `FilterGrammarError` (reason `malformed_filter_value`) before any SQL runs (B-41). Shapes the up-front check does not cover — wrong array arity, an empty or over-100-entry `__in` array — still degrade to `FALSE` inside the clause builders, and direct `Util::FilterClauses` / `Util::FilterSet` callers (e.g. the RBAC scope SQL) keep the degrade-to-`FALSE` contract. Money stays the other exception (see above).
+- **Malformed array values raise** — an array-valued operator (`__in`, `__between`, the range intervals, money `__between`, system `id__between` / timestamp `__between`) that receives a non-array value raises `FilterGrammarError` (reason `malformed_filter_value`) before any SQL runs (B-41). Shapes the up-front check does not cover — wrong array arity, an empty or over-100-entry `__in` array — still degrade to `FALSE` inside the clause builders, and direct `Util::FilterClauses` callers (e.g. the RBAC scope SQL) keep the degrade-to-`FALSE` contract. Money stays the other exception (see above).
 - **Datetime normalization** — values on `datetime` fields and the `created_at` / `updated_at` / `deleted_at` system columns convert to UTC RFC-3339 through `Util::TimeHelper.resolve_bound` before binding (see AGENTS.md → Time / Timezone).
 - **Relative dates** — a filter value in the relative-date grammar resolves against the request clock before binding: `[+|-]<n><unit>…` with units `y` (calendar year), `mo` (calendar month), `w`, `d`, `h`, `m` (minute), `s`. A leading `-` is in the past, `+` or no sign in the future; the sign applies to every component. Months and years are calendar steps with a day clamp (`-1mo` from Mar 31 is Feb 28); weeks and below are fixed-length. `m` is a **minute** and `mo` a **month**. On a `datetime` field or a system timestamp the bound is the exact instant; on a `date` field it truncates to the UTC calendar day. `__lte` widens a relative bound to the end of its day and `__gt` narrows it to the start, so `created_at__lte=-7d` covers the whole seventh day back; `__gte`, `__lt` and `__between` stay exact. A relative value carrying `h`, `m` or `s` against a `date` field raises `FilterGrammarError` (reason `relative_date_time_unit`) — a calendar date has no clock. A string that only looks like a relative date (`-1x`) falls through to the ISO-8601 path and answers no-match, like any malformed value. Range bounds (`period` / `dateperiod`) resolve the same way, with a `dateperiod` bound truncated to its day.
 - A `period` / `dateperiod` filter with a non-range operator (e.g. `__gte`) drops silently.

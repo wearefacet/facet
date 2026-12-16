@@ -1,0 +1,119 @@
+---
+content:
+  icon: list-assets
+  color: "#0d9488"
+  domain: assets
+  fields:
+    title:
+      type: string
+      title: Title
+      unique: false
+      filters:
+      - equality
+      - text_search
+      required: true
+      operators:
+      - eq
+      - match
+      - starts_with
+      collection: false
+      description: What the item is, in a few words.
+    status:
+      type: enum
+      title: Status
+      unique: false
+      values:
+      - key: to_do
+        color: "#64748b"
+      - key: in_progress
+        color: "#b45309"
+      - key: done
+        color: "#15803d"
+      default: to_do
+      filters:
+      - equality
+      required: false
+      operators:
+      - eq
+      - in
+      collection: false
+      description: Where the item stands. The kanban board groups by this field.
+    assignee:
+      type: reference
+      title: Assignee
+      unique: false
+      doctype: iam.Account
+      filters:
+      - equality
+      required: false
+      operators:
+      - eq
+      - ne
+      - in
+      collection: false
+      description: The account responsible for the item.
+    due_date:
+      type: date
+      title: Due date
+      unique: false
+      filters:
+      - equality
+      - comparison
+      required: false
+      operators:
+      - eq
+      - ne
+      - gt
+      - gte
+      - lt
+      - lte
+      - between
+      collection: false
+      description: The calendar day the item must be done by.
+    priority:
+      type: enum
+      title: Priority
+      unique: false
+      values:
+      - key: low
+        color: "#64748b"
+      - key: normal
+        color: "#2563eb"
+      - key: high
+        color: "#dc2626"
+      default: normal
+      filters:
+      - equality
+      required: false
+      operators:
+      - eq
+      - in
+      collection: false
+      description: How urgent the item is.
+    description:
+      type: longtext
+      title: Description
+      unique: false
+      required: false
+      collection: false
+      description: Details, links, and acceptance notes. Markdown.
+  search: "{{ title }} {{ description }}"
+  actions: {}
+  doctype: Item
+  sidecars:
+    comments:
+      column: target
+      doctype: core.Comment
+    attachments:
+      column: target
+      doctype: core.Attachment
+  identifier:
+    genonly: false
+    template: ITEM-{year}-####
+  description: An entry on the asset register — what it is, who owns it, and when
+    it is due.
+  display_name: "{{ title }}"
+  aggregate_root: true
+  schema_version: 1
+meta:
+  parent_id: assets

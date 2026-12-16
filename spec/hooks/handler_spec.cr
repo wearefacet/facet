@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "../spec_helper"
+require "log/spec"
 require "../../src/hooks"
 require "../../src/event/message"
 
@@ -262,7 +263,50 @@ module Facet::Hooks
       end
     end
 
-    # ── Unknown source doctype → no-op ────────────────────────────────
+    # ── Grant gate (G3) ──────────────────────────────────────
+
+    it "does not fire a foreign-source hook without a grant and warns once per hook and source domain" do
+      with_db do |db|
+        restore_seeded_baseline(db)
+        seed_contract_source(db, "accountancy", "c-1")
+        clear_grants(db)
+        upsert_domain_with_hook(db, "sales", [event_hook_entry("h", HOOK_THAT_WRITES_MARKER, "accountancy", "Contract")])
+        seed_note_doctype(db)
+
+        registry = Registry.new
+        registry.build(db)
+        handler = Handler.new(registry)
+
+        backend = ::Log::MemoryBackend.new
+        ::Log.builder.bind("facet.hooks.handler", :warn, backend)
+        begin
+          handler.call(hooks_source_message("accountancy", "Contract", "updated", "c-1"))
+          handler.call(hooks_source_message("accountancy", "Contract", "updated", "c-1"))
+
+          # The gate refuses both fires: no marker Note lands, and the
+          # refusal is one WARN, not silence and not one line per fire.
+          note_bodies(db, "sales").should be_empty
+          warns = backend.entries.select { |e| e.severity.warn? && e.message =~ /no active grant/ }
+          warns.size.should eq(1)
+          warns.first.message.should contain("'h'")
+          warns.first.message.should contain("'sales'")
+          warns.first.message.should contain("'accountancy'")
+
+          # A registry rebuild (a grant or domain change marks it stale)
+          # re-arms the warning for the still-gated hook.
+          registry.mark_stale
+          registry.build(db)
+          handler.call(hooks_source_message("accountancy", "Contract", "updated", "c-1"))
+
+          warns = backend.entries.select { |e| e.severity.warn? && e.message =~ /no active grant/ }
+          warns.size.should eq(2)
+        ensure
+          ::Log.builder.unbind("facet.hooks.handler", :warn, backend)
+        end
+      end
+    end
+
+    # ── Unknown source doctype → no-op ─────────────────────────────
 
     it "does nothing when no hook matches the source doctype" do
       with_db do |db|

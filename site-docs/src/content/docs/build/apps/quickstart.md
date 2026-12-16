@@ -6,7 +6,7 @@ audience: [developer]
 features: [APP-01, APP-02, APP-09]
 sidebar:
   order: 2
-verified_at: eee55a2
+verified_at: 6da9242
 ---
 
 Brightwater's warehouse wants a small web app: today's bookings, with a
@@ -56,6 +56,11 @@ The command signs you in (the same OAuth flow as `login`), asks whether to
 store an API key, and writes the key to `.facet.local.json`. It needs a
 `facet.config.json` for the target — `init` writes one, or `connect` asks for
 the URL once. Keep the key and the URL in variables:
+
+> Working where no browser lives — a container, an SSH session, an agent
+> sandbox? Use `connect --device --no-wait --json`, approve on any device,
+> then `connect --device --resume --yes`. The recipes are in the
+> [CLI reference](/reference/cli-npm/).
 
 ```sh
 RAVI_KEY=$(pnpx @facetapp/cli apikey)

@@ -436,3 +436,43 @@
 		</div>
 	{/snippet}
 </Story>
+
+<!-- F05-N1: auto-provision with an empty allowlist is dead configuration —
+	the email branch needs an allowlisted domain. The dialog refuses the pair
+	before the round-trip; the backend enforces the same rule. -->
+<Story
+	name="SaveRefusesAutoProvisionWithoutDomains"
+	play={async ({ canvasElement }) => {
+		createSpy.mockClear();
+		const canvas = within(canvasElement);
+		await instance.openCreate();
+		const dialog = canvas.getByRole('dialog');
+		await userEvent.type(within(dialog).getByLabelText(m.configure_oidc_field_name()), 'dead-jit');
+		await userEvent.type(
+			within(dialog).getByLabelText(m.configure_oidc_field_issuer()),
+			'https://id.example.com'
+		);
+		await userEvent.type(
+			within(dialog).getByLabelText(m.configure_oidc_field_client_id()),
+			'cid-1'
+		);
+		// Auto-provision on, domains left empty.
+		await userEvent.click(within(dialog).getByLabelText(m.configure_oidc_field_auto_provision()));
+		await userEvent.click(within(dialog).getByRole('button', { name: m.common_save() }));
+		// The dialog refuses locally: the error shows under the domains
+		// field and no create round-trip runs.
+		await waitFor(() =>
+			expect(
+				within(dialog).getByText(m.configure_oidc_auto_provision_needs_domains())
+			).toBeVisible()
+		);
+		await expect(createSpy).not.toHaveBeenCalled();
+		await expect(dialog).toBeVisible();
+	}}
+>
+	{#snippet template()}
+		<div style="min-height: 320px; padding: 16px;">
+			<OidcProviders rows={[]} bind:this={instance} {...wiring()} />
+		</div>
+	{/snippet}
+</Story>

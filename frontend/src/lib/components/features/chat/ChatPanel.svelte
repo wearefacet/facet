@@ -10,6 +10,7 @@
 	import ChatInput from './ChatInput.svelte';
 	import ConversationList from './ConversationList.svelte';
 	import AssistantWelcome from './AssistantWelcome.svelte';
+	import WelcomeRecentChats from './WelcomeRecentChats.svelte';
 	import UsageMeter from './UsageMeter.svelte';
 	import { MapPin, MessageSquarePlus, PanelLeftOpen } from '@lucide/svelte';
 	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
@@ -43,6 +44,11 @@
 		readAssistantDraft,
 		writeAssistantDraft
 	} from '$lib/components/features/chat/assistantWindowState.js';
+	import {
+		assistantContextSignature,
+		readAssistantLastConversation,
+		writeAssistantLastConversation
+	} from './assistantLastConversation.js';
 
 	/**
 	 * Reusable chat core — the full body of an assistant surface: conversation
@@ -281,6 +287,45 @@
 	});
 
 	/**
+	 * Session restore — the docked panel unmounts on every shell change (the
+	 * live routes host the docked column in `AppShell`, Configure in its own
+	 * layout), and this component state dies with the unmount. Re-open the
+	 * conversation the user was reading, from the module-level session
+	 * memory. A stored id that no longer resolves (a deleted conversation) is
+	 * forgotten; a transport error keeps it so the next mount retries. A
+	 * selection made while the fetch runs wins — the restore never fights
+	 * the user.
+	 *
+	 * Keyed on the context signature, not object identity: hosts rebuild the
+	 * context object on every re-render (a rail drag re-renders the mount),
+	 * and only a real context change may re-run the restore.
+	 */
+	let restoreSeq = 0;
+	let lastRestoredKey: string | null = null;
+	$effect(() => {
+		const key = assistantContextSignature(context);
+		if (key === lastRestoredKey) return;
+		lastRestoredKey = key;
+		const storedId = readAssistantLastConversation(context);
+		if (!storedId) return;
+		const seq = ++restoreSeq;
+		driver
+			.getConversation(storedId)
+			.then((conv) => {
+				if (seq !== restoreSeq) return;
+				if (!conv) {
+					writeAssistantLastConversation(context, null);
+					return;
+				}
+				if (conversation) return;
+				void handleSelect(conv);
+			})
+			.catch(() => {
+				// Transient failure — the memory stays, the next mount retries.
+			});
+	});
+
+	/**
 	 * Draft persistence — two effects, both restoring and saving the composer
 	 * text per conversation in `sessionStorage`:
 	 *
@@ -403,6 +448,10 @@
 		// belongs to an older selection is discarded.
 		const seq = ++selectSeq;
 		conversation = selected;
+		// Session memory: the docked panel remounts on every shell change (the
+		// live routes and Configure each host their own column), so the
+		// remounted panel can re-open this conversation.
+		writeAssistantLastConversation(context, selected.id);
 		error = null;
 		const s = sessionOf(selected.id);
 
@@ -508,6 +557,9 @@
 		orphanLocked = false;
 		currentTurnToken = null;
 		conversation = null;
+		// An intentional welcome — forget the conversation so a remount (shell
+		// change) does not drag it back.
+		writeAssistantLastConversation(context, null);
 		error = null;
 	}
 
@@ -518,6 +570,9 @@
 		try {
 			const created = await createConversation();
 			conversation = created;
+			// Same session memory as handleSelect — the lazy creation from the
+			// welcome state is a selection too.
+			writeAssistantLastConversation(context, created.id);
 			sessionOf(created.id); // seed the empty session
 			sessionsVersion++;
 			error = null;
@@ -946,7 +1001,11 @@
 										inputText = text;
 										composer?.focus();
 									}}
-								/>
+								>
+									{#snippet recent()}
+										<WelcomeRecentChats {driver} {context} onselect={handleSelect} />
+									{/snippet}
+								</AssistantWelcome>
 							{/if}
 						{:else}
 							<ChatThread {daymark}>

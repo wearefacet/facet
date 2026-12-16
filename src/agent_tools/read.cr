@@ -101,7 +101,7 @@ module Facet
           ),
           Registry::Entry.new(
             name: "get_document",
-            description: "Read one document by id. Returns {data, meta} with the document content and system metadata; meta.display_name carries the computed human label (null when the doctype declares no display_name template — fall back to the name/title/label content fields). Pass 'expand' (reference field names) to get a 'resolved' map next to data with the referenced documents. Pass 'fields' to project the content to the named fields. A deleted document or one outside the role's scope returns NotFound.",
+            description: "Read one document by its stored id — the meta.id a list row carries (a short id is refused with the full id to pass). Returns {data, meta} with the document content and system metadata; meta.display_name carries the computed human label (null when the doctype declares no display_name template — fall back to the name/title/label content fields). Pass 'expand' (reference field names) to get a 'resolved' map next to data with the referenced documents. Pass 'fields' to project the content to the named fields. A deleted document or one outside the role's scope returns NotFound.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {
@@ -253,6 +253,9 @@ module Facet
             raise NotFound.new("Document #{domain}.#{doctype}##{doc_id} not found (deleted)",
               data: JSON.parse(%({"reason": "not_found", "deleted": true})))
           end
+          # A dotted stored id passed in its short form is a caller mistake
+          # worth naming — probe before the non-disclosing NotFound.
+          AgentTools.reject_short_doc_id(ctx.db, ctx.auth_context, domain, doctype, doc_id) if result.status == 404
           raise NotFound.new("Document #{domain}.#{doctype}##{doc_id} not found",
             data: JSON.parse(%({"reason": "not_found"})))
         end

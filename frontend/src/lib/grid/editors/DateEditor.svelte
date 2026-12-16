@@ -53,7 +53,7 @@
 
 	/** Mount action — the year segment takes the focus, ready to type. */
 	function focusFirstSegment(node: HTMLElement): void {
-		node.querySelector<HTMLInputElement>('input')?.focus();
+		node.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
 	}
 </script>
 

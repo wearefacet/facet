@@ -12,6 +12,7 @@ require "../rbac/write_enforcer"
 require "../replication/backfill_job"
 require "../util/script_helpers"
 require "./ahead_migration_job"
+require "./reproject_cancel"
 require "./reproject_job"
 
 module Facet
@@ -34,8 +35,10 @@ module Facet
     # Mutating routes refuse preview sessions (`422`) and require CSRF.
     #
     # Both job kinds run once (`max_attempts: 1`) with the queue's long
-    # lease horizon; an enqueue for a doctype that already carries a
-    # `pending` or `running` row of the same kind answers `409`. Execution
+    # lease horizon. A re-project enqueue **replaces** a live one instead
+    # of deduping: the new run's cancel key (`ReprojectCancel`, short-TTL
+    # Redis) makes any older reproject job stop, so an operator never
+    # waits out a stale run. The other kinds keep the `409` dedupe. Execution
     # acts as the system — the job does not re-run the gate; the
     # requester's identity rides the payload for the jobs-table display
     # only.
@@ -73,7 +76,8 @@ module Facet
 
       # Shared enqueue path for both maintenance kinds. Gate order: CSRF,
       # preview refusal, definition existence (`404`), write gate (`403`),
-      # dedupe (`409`), then the `202` enqueue body.
+      # dedupe (`409`, reproject excepted — it cancels and replaces), then
+      # the `202` enqueue body.
       private def self.handle_enqueue(env, kind : String)
         return unless HTTP::Helpers.require_csrf(env, api_key_bypass: true)
 
@@ -86,10 +90,14 @@ module Facet
         domain = parts[0]
         doc_type = parts[1]
 
+        reproject = kind == ReprojectJob::KIND
         checked = Database.with_db(:read_only) do |db|
           gate = enqueue_gate(db, qualified, auth)
           next gate if gate.is_a?(Facet::ServiceError)
           next no_replicate_fields(qualified) if kind == Replication::BackfillJob::KIND && !replicated_fields?(db, qualified)
+          # A re-project enqueue replaces a live run (see the module doc);
+          # no dedupe. The cancel signal below stops the older job.
+          next false if reproject
           job_enqueued?(db, kind, domain, doc_type)
         end
         case checked
@@ -98,6 +106,18 @@ module Facet
         end
 
         payload = build_payload(auth, domain, doc_type)
+        if reproject
+          # The new run owns the doctype's cancel key: any live or queued
+          # reproject job with a different run id stops at its next check.
+          # `definition_state` pins the definition the run may write from —
+          # a publish between enqueue and start aborts the stale job.
+          run_id = Util::ScriptHelpers.ulid
+          definition_state = Database.with_db(:read_only) do |db|
+            DefinitionStore.fetch_state(db, qualified)
+          end
+          ReprojectCancel.signal(qualified, run_id)
+          payload = merge_payload(payload, run_id, definition_state)
+        end
         job_id = enqueue_job(kind, payload)
 
         HTTP::Helpers.write_json(env, 202, {
@@ -204,6 +224,19 @@ module Facet
         end
 
         JSON.parse(payload.to_json)
+      end
+
+      # Adds the reproject run bookkeeping to the enqueue payload:
+      # `run_id` (the cancel-key owner) and `definition_state` (the
+      # definition version at enqueue — a mismatch at start aborts the
+      # run). `definition_state` may be nil when the definition row cannot
+      # be read (deleted between gates) — the run then adopts whatever is
+      # current at start.
+      private def self.merge_payload(payload : JSON::Any, run_id : String, definition_state : String?) : JSON::Any
+        fields = payload.as_h.dup
+        fields["run_id"] = JSON::Any.new(run_id)
+        fields["definition_state"] = JSON::Any.new(definition_state) if definition_state
+        JSON.parse(fields.to_json)
       end
 
       # ── Status counts ───────────────────────────────────────────────────

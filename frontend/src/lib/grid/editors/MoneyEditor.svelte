@@ -55,7 +55,7 @@
 		void tick().then(() => {
 			const input = rootEl?.querySelector<HTMLInputElement>('.money-amount');
 			if (!input) return;
-			input.focus();
+			input.focus({ preventScroll: true });
 			if (seed == null) {
 				input.select();
 				return;

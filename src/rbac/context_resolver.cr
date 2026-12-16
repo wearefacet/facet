@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "log"
 require "pg"
 require "../util/identifier"
 require "../util/filter_clauses"
@@ -24,6 +25,8 @@ module Facet
     # This is a trusted-bypass component — it reads raw projections,
     # never calling into RBAC-enforced read paths.
     module ContextResolver
+      Log = ::Log.for("facet.rbac.context_resolver")
+
       # A type alias for the memo cache: domain → set_name → resolved values.
       Memo = Hash(String, Hash(String, Array(String)))
 
@@ -83,9 +86,11 @@ module Facet
           ScopePredicateSql.field_expr(predicate.field, "Context set where field")
         end
 
-        # The target doctype definition is only needed by the type-aware
-        # clause builders (comparison / range / currency operators); fetch
-        # it lazily so equality-only context sets skip the lookup.
+        # The target doctype definition is needed by the type-aware clause
+        # builders (comparison / range / currency operators, and the JSONB
+        # container shape detection for `Eq`/`Ne` on array or
+        # collection-reference fields); fetch it lazily so pattern-only
+        # context sets skip the lookup.
         from_definition = fetch_from_definition(db, domain_name, from_doctype, predicates)
 
         # Compile every predicate through the shared scope → SQL compiler,
@@ -170,8 +175,25 @@ module Facet
           from = h["from"]?.try(&.as_s) || raise ArgumentError.new("Context set '#{name}' missing 'from'")
           select_field = h["select"]?.try(&.as_s) || raise ArgumentError.new("Context set '#{name}' missing 'select'")
           where_raw = h["where"]?.try(&.as_h) || {} of String => JSON::Any
-          where_map = where_raw.each_with_object({} of String => String) do |(k, v), wh|
-            wh[k] = v.as_s
+          where_map = where_raw.each_with_object({} of String => ScopeWhereValue) do |(k, v), wh|
+            if s = v.as_s?
+              wh[k] = s
+            elsif arr = v.as_a?
+              # An `in` array of literal strings; non-string entries have
+              # no literal meaning and drop (authoring refuses them). The
+              # drop only narrows the resolved set, but a stored definition
+              # written before the validator existed must say so in the
+              # log — a silently smaller set is hard to debug downstream.
+              strings = arr.compact_map(&.as_s?)
+              if strings.size != arr.size
+                Log.warn do
+                  "Context set '#{name}': the in value for '#{k}' dropped #{arr.size - strings.size} non-string #{arr.size - strings.size == 1 ? "entry" : "entries"} (authoring refuses them); fix the stored definition"
+                end
+              end
+              wh[k] = strings
+            else
+              raise ArgumentError.new("Context set '#{name}': where value for '#{k}' must be a string or an array of strings")
+            end
           end
           acc[name] = ContextSet.new(name: name, from: from, where: where_map, select_field: select_field)
         end
@@ -198,9 +220,13 @@ module Facet
       # ── Private ────────────────────────────────────────────────
 
       # Fetches the `from` doctype definition when any predicate needs the
-      # type-aware clause builders (comparison / range / currency
-      # operators). Returns `nil` for equality-only predicate lists, so
-      # those context sets skip the lookup.
+      # type-aware clause builders. Comparison / range / currency operators
+      # always do; `Eq`/`Ne` do too, because a predicate on an `array` or
+      # collection-reference field routes to the JSONB container builders,
+      # which need the definition to detect the field shape; `in` needs it
+      # for the stored-form expansion of its entries. Returns `nil`
+      # only when every predicate is a pattern operator, so those context
+      # sets skip the (cached) lookup.
       private def self.fetch_from_definition(
         db : DB::Connection,
         domain_name : String,
@@ -209,8 +235,8 @@ module Facet
       ) : Doctype::DoctypeDefinition?
         needs_definition = predicates.any? do |predicate|
           op = predicate.operator
-          op.gt? || op.gte? || op.lt? || op.lte? || op.between? ||
-            op.range? || op.currency?
+          op.eq? || op.ne? || op.gt? || op.gte? || op.lt? || op.lte? ||
+            op.between? || op.range? || op.currency? || op.in?
         end
         return nil unless needs_definition
         Doctype::DefinitionStore.fetch(db, "#{domain_name}.#{from_doctype}")

@@ -188,7 +188,7 @@ module Facet
         # Gate b: visible_tags coverage. Re-evaluates the tags for the
         # snapshot view_tag (the field's tags at upload time) AND the live
         # tags resolved from the current doctype definition.
-        visible_tags = visible_tags_for(auth_context)
+        visible_tags = visible_tags_for(auth_context, owner.domain, owner.doc_type)
         return false unless tags_cover?(visible_tags, owner.view_tag)
 
         # Live tags — resolve the field_path against the doctype definition.
@@ -217,11 +217,14 @@ module Facet
         tags_cover?(visible_tags, live_tags)
       end
 
-      # Returns the visible_tags set for a non-system principal. The
-      # system bypass path returns earlier — this is only reached from
-      # within the view-tag gate, where `principal` is `Real`.
+      # Returns the effective visible_tags set for a non-system principal
+      # against one doctype. The system bypass path returns earlier — this
+      # is only reached from within the view-tag gate, where `principal` is
+      # `Real`.
       private def self.visible_tags_for(
         auth_context : ::Facet::RBAC::AuthContext,
+        domain : String,
+        doc_type : String,
       ) : Set(String)
         principal = auth_context.principal
         case principal
@@ -231,7 +234,7 @@ module Facet
           # closed for every tag check.
           ::Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS
         when ::Facet::RBAC::Principal::Real
-          principal.active_role.visible_tags
+          principal.active_role.tags_for(domain, [doc_type])
         else
           ::Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS
         end

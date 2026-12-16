@@ -32,6 +32,12 @@ module Facet
       # Maximum length of a stored `search` corpus, in characters.
       MAX_LENGTH = 256
 
+      # Stages an already computed corpus value (or nil for empty) on the
+      # transaction-local GUC.
+      def self.stage(db : DB::Connection, value : String?) : Nil
+        db.exec("SELECT set_config($1, $2, true)", GUC_NAME, value || "")
+      end
+
       # Sets the search corpus GUC within the current transaction. Call
       # this immediately before inserting a mutation row. `display_name` is
       # the document's already-resolved display label — the fallback corpus
@@ -43,8 +49,7 @@ module Facet
         display_name : String?,
         resolver : Templating::ReferenceResolver = DisplayName::DatabaseReferenceResolver.new(db),
       ) : Nil
-        value = compute(definition, content, resolver, display_name) || ""
-        db.exec("SELECT set_config($1, $2, true)", GUC_NAME, value)
+        stage(db, compute(definition, content, resolver, display_name))
       end
 
       # Computes the search corpus. With a template, the rendered corpus

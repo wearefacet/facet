@@ -6,7 +6,7 @@ audience: [admin]
 features: [IAM-03, PLT-02]
 verified_at: eee55a2
 sidebar:
-  order: 7
+  order: 8
 ---
 
 Un mot de passe volé ne doit pas ouvrir la liste des clients de Brightwater.

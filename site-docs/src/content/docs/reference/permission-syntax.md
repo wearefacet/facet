@@ -6,7 +6,7 @@ audience: [admin, developer]
 features: [RBC-01, RBC-03, RBC-06]
 sidebar:
   order: 15
-verified_at: c5e1886
+verified_at: 35d690ca
 ---
 
 You author a role and need to know exactly what each permission line grants.
@@ -143,7 +143,7 @@ declares the named scope `unresolved`; `TicketReply` declares `mine`.
 {
   "name": "support_agent",
   "level": 20,
-  "visible_tags": ["default"],
+  "visible_tags": {"*.*": ["default"]},
   "permissions": [
     { "action": "read",   "on": "helpdesk.Ticket" },
     { "action": "read",   "on": "helpdesk.TicketReply" },
@@ -176,16 +176,18 @@ A holder of this role can:
 - Update a closed ticket — the `unresolved` scope misses.
 - Read or write anything outside `helpdesk.Ticket` and
   `helpdesk.TicketReply` — any other doctype answers `403`.
-- See fields tagged beyond `default` — `visible_tags` is
-  `["default"]`.
+- See fields tagged beyond `default` — the `visible_tags` map grants
+  only the `default` tag, on every doctype.
 
 ## Field visibility
 
-Field visibility is not part of a permission line. The role carries one
-`visible_tags` array; each field carries `tags`. A field is visible
-when all of its tags sit in the role's tags. The default role tags are
-`["default"]`; the wildcard tag `["*"]` sees every field. A write into
-an invisible field answers `403`. See
+Field visibility is not part of a permission line. The role carries a
+`visible_tags` map keyed by doctype path; each field carries `tags`. Facet
+unions the tags of every entry that matches the doctype being read — `*.*`
+always matches, a `domain.*` or `domain.Doctype` key widens the grant. A
+field is visible when all of its tags sit in that union. An absent or empty
+map reads as the default `{"*.*": ["default"]}`; the wildcard tag `*` sees
+every field. A write into an invisible field answers `403`. See
 [Field visibility with tags](/admin/people/hidden-fields/).
 
 ## Related

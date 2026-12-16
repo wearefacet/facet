@@ -2,7 +2,7 @@
 
 The listing surface shows the documents of one doctype as a table. It is the
 page at `/{domain}/{doctype}`. `ListView` owns the saved-view tab strip and
-picks the surface (table, calendar, kanban). `Table` owns the rows, the
+picks the surface (table, calendar, kanban, grid). `Table` owns the rows, the
 manual sort, the manual filters, and the pagination. The filter bar itself is
 a separate component — see [`filter-bar.md`](filter-bar.md).
 

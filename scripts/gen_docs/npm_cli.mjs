@@ -30,7 +30,7 @@ const PAGE_PATHS = {
   fr: path.join(REPO_ROOT, 'site-docs', 'src', 'content', 'docs', 'fr', 'reference', 'cli-npm.md'),
 };
 // The commit where the page content was last verified; both locales pin it.
-const VERIFIED_AT = 'eccc9f8';
+const VERIFIED_AT = '6da9242';
 // French prose for the fr page.
 const ov = JSON.parse(fs.readFileSync(new URL('./fr_overlay/cli-npm.json', import.meta.url), 'utf8'));
 

@@ -2,6 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
+	import * as m from '$lib/paraglide/messages';
 	import Input from '$lib/components/primitives/forms/Input.svelte';
 	import { getDocContent, fieldDefFor } from '$lib/template-resolve';
 	import { joinFieldErrors } from '$lib/doctype/fieldErrors.js';
@@ -104,7 +105,32 @@
 	// the 422 field error lands in the same slot; this is the early,
 	// non-silent half of the gate.
 	let urlCommitError = $state<string | null>(null);
-	const error = $derived(urlCommitError ?? joinFieldErrors(fieldErrors, fieldTop));
+
+	// ── `any` values edit as JSON text (F10-N2) ──────────────────────────
+	//
+	// A non-scalar `any` value — an object or an array — edits as the JSON
+	// text the read pipeline shows (`plainTextValue` in `cellKind.ts`),
+	// never the DOM's `[object Object]`. The values bag keeps the stored
+	// structure: the input shows its serialized form, and the change commit
+	// parses the text back. Text equal to the serialized original commits
+	// nothing — the bag keeps the original object, so an untouched save
+	// stays byte-identical. Text that fails to parse commits nothing too:
+	// the last valid structure stays bound and the field error names the
+	// problem (the StructuredInput contract — raw text never reaches the
+	// wire). This control has no validity channel to the form owner, so the
+	// backend 422 stays the save gate.
+	const fieldIsAny = $derived(fieldType === 'any');
+	let anyCommitError = $state<string | null>(null);
+	// Serialized JSON for a non-scalar value; `null` for every scalar shape
+	// (string, number, boolean, null) — those keep the plain-text edit.
+	const anyDisplayText = $derived.by<string | null>(() => {
+		if (!fieldIsAny || !values) return null;
+		const v = values[template.field];
+		return v !== null && typeof v === 'object' ? JSON.stringify(v) : null;
+	});
+	const error = $derived(
+		anyCommitError ?? urlCommitError ?? joinFieldErrors(fieldErrors, fieldTop)
+	);
 
 	function commitUrlValue(): void {
 		if (!fieldIsUrl || !values) return;
@@ -122,6 +148,38 @@
 			return;
 		}
 		if (fixed !== v) values[template.field] = fixed;
+	}
+
+	/**
+	 * Commit one `any` JSON edit (change — blur or Enter).
+	 *
+	 * Text untouched from the serialized stored value commits nothing: the
+	 * bag keeps the original object, never a re-serialized copy. Empty text
+	 * commits the `''` cleared sentinel, the blank contract every scalar
+	 * uses. Valid JSON parses into the bag (a parsed `null` becomes the
+	 * same sentinel). Invalid JSON binds nothing — the last valid structure
+	 * stays, the error shows, and the raw text stays in the field for
+	 * repair.
+	 */
+	function commitAnyValue(text: string): void {
+		if (!fieldIsAny || !values) return;
+		const current = values[template.field];
+		if (current !== null && typeof current === 'object' && text === JSON.stringify(current)) {
+			anyCommitError = null;
+			return;
+		}
+		if (text === '') {
+			values[template.field] = '';
+			anyCommitError = null;
+			return;
+		}
+		try {
+			const parsed: unknown = JSON.parse(text);
+			values[template.field] = parsed === null ? '' : parsed;
+			anyCommitError = null;
+		} catch {
+			anyCommitError = m.doc_structured_invalid_json();
+		}
 	}
 </script>
 
@@ -142,15 +200,26 @@
 			oninput={(e: Event) => {
 				// Mirror the keystroke into the bag immediately: the prefix and the
 				// URL-completion verdict read the bag during render, and `change`
-				// fires only on commit (blur / Enter), too late for both.
+				// fires only on commit (blur / Enter), too late for both. A JSON
+				// edit (a non-scalar `any` value) binds nothing mid-draft — the
+				// draft text stays in the input and the bag keeps the last valid
+				// structure, so a save during the draft cannot commit raw text.
+				if (anyDisplayText !== null) {
+					anyCommitError = null;
+					return;
+				}
 				if (values) values[template.field] = (e.currentTarget as HTMLInputElement).value;
 				urlCommitError = null;
 			}}
 			onchange={(e: Event) => {
-				if (values) values[template.field] = (e.currentTarget as HTMLInputElement).value;
+				if (values) {
+					const text = (e.currentTarget as HTMLInputElement).value;
+					if (anyDisplayText !== null) commitAnyValue(text);
+					else values[template.field] = text;
+				}
 				commitUrlValue();
 			}}
-			value={values[template.field] as string}
+			value={anyDisplayText ?? (values[template.field] as string)}
 		/>
 	{:else}
 		<div class="dvt-input-text-readonly">

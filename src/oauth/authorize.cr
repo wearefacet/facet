@@ -75,7 +75,8 @@ module Facet
         description : String?,
         redirect_uris : Array(String),
         allowed_origins : Array(String),
-        status : String
+        status : String,
+        client_type : String
 
       # A role the account holds that is usable with this app + its resolved
       # effective scope. The account elects one on the consent screen.
@@ -148,13 +149,14 @@ module Facet
         value
       end
 
-      # Loads the `app.App` projection by `client_id` and validates the
-      # redirect_uri against the registered list — exact match, plus the
-      # `*` loopback-port rule (`OAuth::RedirectUri.match?`). Raises
-      # `InvalidRequest` if the app is missing, not `active`, or the
-      # redirect_uri is not registered.
-      def self.load_app(db : DB::Connection, params : Params) : App
-        row = db.query_one?(
+      # ── App loading ─────────────────────────────────────────────────
+
+      # Loads the raw `app.App` projection row for one client_id. Shared
+      # row loader behind `load_app` (authorize surface) and
+      # `find_active_app` (device surface and token tail). Returns nil
+      # when no live row matches.
+      private def self.app_row(db : DB::Connection, client_id : String) : NamedTuple(id: String, content: JSON::Any)?
+        db.query_one?(
           <<-SQL,
             SELECT id, content
             FROM projections
@@ -162,10 +164,19 @@ module Facet
               AND content->>'client_id' = $1
               AND deleted_at IS NULL
           SQL
-          params.client_id,
+          client_id,
         ) do |rs|
           {id: rs.read(String), content: rs.read(JSON::Any)}
         end
+      end
+
+      # Loads the `app.App` projection by `client_id` and validates the
+      # redirect_uri against the registered list — exact match, plus the
+      # `*` loopback-port rule (`OAuth::RedirectUri.match?`). Raises
+      # `InvalidRequest` if the app is missing, not `active`, or the
+      # redirect_uri is not registered.
+      def self.load_app(db : DB::Connection, params : Params) : App
+        row = app_row(db, params.client_id)
         # No echo of the submitted value beyond the error code: the value is
         # untrusted input. The description names the mistake instead — the
         # document id is not the client_id — and points at the surface that
@@ -200,6 +211,35 @@ module Facet
           redirect_uris: redirect_uris,
           allowed_origins: string_array(content["allowed_origins"]?),
           status: status,
+          client_type: content["client_type"]?.try(&.as_s?) || "public",
+        )
+      end
+
+      # Loads the `app.App` projection by `client_id` and checks
+      # `status == "active"`. Returns nil when the client_id matches no
+      # live row or the app is not active — the caller owns the failure
+      # shape: the authorize endpoint raises its RFC error, the device
+      # endpoints fold every failure into one non-disclosing answer. No
+      # redirect-uri validation — the device flow carries none, and the
+      # token tail re-checks only the live app state.
+      def self.find_active_app(db : DB::Connection, client_id : String) : App?
+        row = app_row(db, client_id)
+        return nil unless row
+
+        content = row[:content].as_h
+        status = content["status"]?.try(&.as_s?) || "draft"
+        return nil unless status == "active"
+
+        App.new(
+          id: row[:id],
+          client_id: client_id,
+          slug: content["slug"]?.try(&.as_s?) || "",
+          display_name: content["name"]?.try(&.as_s?) || "",
+          description: content["description"]?.try(&.as_s?),
+          redirect_uris: string_array(content["redirect_uris"]?),
+          allowed_origins: string_array(content["allowed_origins"]?),
+          status: status,
+          client_type: content["client_type"]?.try(&.as_s?) || "public",
         )
       end
 
@@ -219,6 +259,27 @@ module Facet
         params : Params,
       ) : ConsentScreen
         app = load_app(db, params)
+        usable = usable_roles_for_app(db, account_id, app)
+
+        ConsentScreen.new(
+          app: app,
+          roles: usable,
+          params: params,
+          requested_scope: params.scope,
+        )
+      end
+
+      # Resolves every role the account holds that is usable with the
+      # app's current grant set, each with its resolved `EffectiveScope`.
+      # Shared by the browser consent screen (`build_consent`) and the
+      # device-flow lookup — both surfaces must present the same
+      # candidates, so the computation lives in one place. Raises
+      # `InvalidRequest` for an unknown account.
+      def self.usable_roles_for_app(
+        db : DB::Connection,
+        account_id : String,
+        app : App,
+      ) : Array(UsableRole)
         app_scope = RBAC::AppScope.from_content(app.id,
           JSON.parse(%({"grants": #{content_grants_or_empty(db, app.id)}})))
 
@@ -240,13 +301,30 @@ module Facet
             effective_scope: effective,
           )
         end
+        usable
+      end
 
-        ConsentScreen.new(
-          app: app,
-          roles: usable,
-          params: params,
-          requested_scope: params.scope,
-        )
+      # The device grant's election check: true when the account holds the
+      # elected role, the role projection is live, and the role is usable
+      # against the app's current grant set — the same rules
+      # `issue_code` enforces on the authorize surface.
+      #
+      # The predicate form (no exceptions) fits the device approve
+      # endpoint: it has no redirect to offer, so the redirect-eligible
+      # `AccessDenied` split of the authorize branch does not apply. Every
+      # failure maps to one `422 invalid_role` answer.
+      def self.device_election_valid?(db : DB::Connection, account_id : String, app : App, elected_role : String) : Bool
+        account = IAM::Helpers.find_account_by_id(db, account_id)
+        return false unless account
+        return false unless account[:roles].includes?(elected_role)
+
+        role_content = IAM::Helpers.find_role_content(db, elected_role)
+        return false unless role_content
+
+        app_scope = RBAC::AppScope.from_content(app.id,
+          JSON.parse(%({"grants": #{content_grants_or_empty(db, app.id)}})))
+        active_role = RBAC::ActiveRole.from_projection_content(role_content)
+        RBAC::GrantResolver.role_usable?(app_scope, active_role)
       end
 
       # ── Code issuance (POST /OAuth/authorize) ───────────────────
@@ -389,7 +467,13 @@ module Facet
           # or hand-built resource URL. Answer `invalid_request` so the client
           # can fix the value. `access_denied` stays for a real role the
           # account does not hold.
-          role_content = IAM::Helpers.find_role_content(db, role)
+          # `find_role_content` demands the qualified projection id and fails
+          # loudly on any other shape, so a value without the `iam.Roles.`
+          # prefix skips the lookup and falls into the B-201 answer below.
+          role_content =
+            if role.starts_with?("iam.Roles.")
+              IAM::Helpers.find_role_content(db, role)
+            end
           unless role_content
             # B-201: the 400 names the required shape — bare role names are
             # ambiguous across domains, the parameter always carries the

@@ -35,7 +35,7 @@ Paramètres système peut changer celles qui dépendent d’une clé.
 | --- | --- | --- | --- |
 | Taille de page des listes | 100 par défaut, 1,000 au maximum | `MAX_ITEMS` | `src/http/list_request.cr:28-29,95` |
 | Paramètre de liste inconnu | réponse `422` | — (admission stricte) | `src/http/list_request.cr:476` |
-| Valeurs d’un filtre `__in` | 100 au maximum | `MAX_IN_VALUES` | `src/util/filter_set.cr:43`, `src/document/filter_compiler.cr:773` |
+| Valeurs d’un filtre `__in` | 100 au maximum | `MAX_IN_VALUES` | `src/util/filter_set.cr:19`, `src/util/predicate_compiler.cr:619` |
 | Plafond des agrégats comptés | 1,000 | `COUNT_CAP` | `src/http/responders.cr:604` |
 | Plafond des sous-listes d’artefacts (grants, références) | 500 | `Artifact::Admin::SUB_LIST_CAP` | `src/artifact/admin.cr:84` |
 | Résultats de recherche par doctype | 5 | `MAX_PER_DOCTYPE` | `src/search/query.cr:20` |

@@ -34,15 +34,16 @@ require "json"
 #   iteration bills separately. `request_count` records how many provider
 #   calls were made.
 # - `HappyNoUsage`: like `Happy`, but the final chunk carries no `usage`
-#   object — the wire shape of an OpenAI-compatible provider that never
-#   receives `stream_options: {include_usage: true}`. The turn succeeds;
-#   the ledger must bill the anti-siphon estimate.
+#   object — the wire shape of a provider that reports no usage on the
+#   stream (one that ignores `stream_options`, or the assistant key off).
+#   The turn succeeds; the ledger must bill the anti-siphon estimate.
 # - `Truncated`: streams content deltas then closes the connection
 #   without a finish_reason chunk or a [DONE] sentinel — the provider
-#   died mid-turn.
+#   died mid-turn. agent-cr surfaces the shape as a `StreamError` raised
+#   after the provider accepted the request.
 # A hard mid-stream drop — the socket closes before the chunked body is
 # terminated, so the client's chunk decoder raises mid-frame and agent-cr
-# wraps it as a ConnectionError — cannot be produced by an HTTP::Server
+# wraps it as a `StreamError` — cannot be produced by an HTTP::Server
 # handler (closing the response still writes the chunked terminator, which
 # the client reads as a clean stream end). That shape lives in
 # `HardDropServer` below.
@@ -423,12 +424,12 @@ end
 # A raw TCP server that reproduces the genuine hard provider drop: it
 # answers one streamed SSE chunk, then closes the socket before the
 # chunked body is terminated. The client's chunk decoder hits a mid-frame
-# EOF and raises ("End of file reached"); agent-cr wraps it as a
-# ConnectionError, and its request loop rolls the history back to the turn
-# boundary — the wire shape of a provider container restart mid-stream
-# (B-373). An HTTP::Server handler cannot produce this: closing the
-# response still writes the chunked terminator, which the client reads as
-# a clean stream end.
+# EOF and raises ("End of file reached"); agent-cr surfaces it as a
+# `StreamError`, and its request loop rolls the history back to the turn
+# boundary (no reply was committed) — the wire shape of a provider
+# container restart mid-stream (B-373). An HTTP::Server handler cannot
+# produce this: closing the response still writes the chunked terminator,
+# which the client reads as a clean stream end.
 class HardDropServer
   getter port : Int32
   @server : TCPServer
@@ -495,7 +496,11 @@ end
 # the second request — after the tool loop — drops the socket mid-frame
 # before any content chunk. No content or reasoning chunk ever reaches the
 # client, so `streamed_content`/`streamed_reasoning` stay empty, but the
-# tool result is already in `agent.history` (NS-17).
+# committed assistant + tool-result pair is already in `agent.history`
+# (NS-17) — agent-cr 0.3 keeps it, because a reply exists and the failure
+# only kills the in-flight call. agent-cr retries the dropped call
+# (transient, no output yet) and re-drops each time, so the failure
+# surfaces after `max_retries`.
 class ToolDropServer
   getter port : Int32
   @server : TCPServer
@@ -1093,12 +1098,15 @@ describe Facet::Assistant::Stream::Session do
           turns = Facet::Assistant::Turn.list(db, conversation_id)
           turn = turns.first
           turn.status.should eq("error")
-          # NS-17: a drop after a tool-call turn keeps the committed history.
-          # The row must not be the empty "failed before output" shape.
+          # NS-17: a drop after a tool-call turn keeps the committed pair —
+          # the assistant tool_calls message and its result. The row must
+          # not be the empty "failed before output" shape, and the pair is
+          # a valid provider prefix the next ask continues from.
           response = turn.response_messages.as_a
-          response.should_not be_empty
-          response.last["role"].as_s.should eq("assistant")
-          response.last["tool_calls"].as_a.should_not be_empty
+          response.size.should eq(2)
+          response.first["role"].as_s.should eq("assistant")
+          response.first["tool_calls"].as_a.should_not be_empty
+          response.last["role"].as_s.should eq("tool")
         end
       ensure
         server.close

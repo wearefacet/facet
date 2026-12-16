@@ -9,8 +9,9 @@ module Facet
 
         # Two contents are identical when their canonical JSON forms
         # match. The canonical form strips key ordering so an unnecessary
-        # diff is never produced.
-        private def self.content_identical?(a : JSON::Any, b : JSON::Any) : Bool
+        # diff is never produced. The package upgrade's drift check
+        # compares live vs packaged content through it too.
+        def self.content_identical?(a : JSON::Any, b : JSON::Any) : Bool
           canonical_json(a) == canonical_json(b)
         end
 

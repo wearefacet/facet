@@ -81,8 +81,9 @@ module Facet::RBAC
           clauses, params = ReadEnforcer.list_where_clauses(db, "core", "DocType", b123_editor_ctx)
           clauses.size.should eq(1)
           sql = clauses.first
-          # The scoped clause narrows to the edited domain...
-          sql.should contain("content->>'domain' = ANY(string_to_array($1, ','))")
+          # The scoped clause narrows to the edited domain (the resolved
+          # set has one value, so the membership collapses to equality)...
+          sql.should contain("content->>'domain' = $1")
           # ...and the metadata clause keeps the granted definition.
           sql.should contain("id = $2")
           params.should eq(["crm", "hr.Request"])
@@ -103,8 +104,9 @@ module Facet::RBAC
           clauses, params = ReadEnforcer.list_where_clauses(db, "core", "Domain", b123_domain_ctx)
           clauses.size.should eq(1)
           sql = clauses.first
-          # The `$domain_editor` scope on core.Domain matches the row id.
-          sql.should contain("id = ANY(string_to_array($1, ','))")
+          # The `$domain_editor` scope on core.Domain matches the row id
+          # (one resolved value → plain equality on the row's own id).
+          sql.should contain("id = $1")
           # The metadata clause keeps the domain the document grant lives in.
           sql.should contain("id = $2")
           params.should eq(["crm", "hr"])

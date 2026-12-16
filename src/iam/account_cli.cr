@@ -68,9 +68,14 @@ module Facet
       end
 
       # Parses the `accounts:create` argument list. Returns nil (with the
-      # error printed) when the arguments are unusable.
+      # error printed) when the arguments are unusable. The documented
+      # grammar carries one positional (the email) — the role rides `--role`.
+      # A bare trailing role would be swallowed silently and the account
+      # would land with no roles (the first login then falls to the
+      # anonymous role), so extra positionals are refused loudly (F06-N6).
       private def self.parse_create_args(args : Array(String)) : CreateOptions?
-        email : String? = nil
+        positionals = [] of String
+        post_dash = [] of String
         name : String? = nil
         role : String? = nil
         bad_option : String? = nil
@@ -93,7 +98,10 @@ module Facet
 
           parser.invalid_option { |opt| bad_option = opt }
           parser.missing_option { |opt| bad_option = opt }
-          parser.unknown_args { |pos| email = pos.first? }
+          parser.unknown_args do |pos, after_dash|
+            positionals = pos
+            post_dash = after_dash
+          end
         end
 
         if bad_option
@@ -102,9 +110,24 @@ module Facet
           return nil
         end
 
+        if stray = post_dash.first?
+          puts "Error: unexpected argument '#{stray}' after '--'."
+          puts "Usage: facet accounts:create <email> [--name <display name>] [--role <role>]"
+          return nil
+        end
+
+        if positionals.size > 1
+          puts "Error: unexpected argument '#{positionals[1]}'."
+          puts "The email is the only positional argument. Pass the role with --role."
+          puts "Usage: facet accounts:create <email> [--name <display name>] [--role <role>]"
+          return nil
+        end
+        email = positionals.first?
+
         # The parser writes into captured locals, so rebind to plain
         # locals before the nil checks — Crystal cannot narrow a captured
-        # variable's type.
+        # variable's type. `email` is already a plain local: it is read
+        # from `positionals` after the parse, not inside the block.
         clean_email = email.try(&.strip) || ""
         if clean_email.empty?
           puts "Error: an email address is required."

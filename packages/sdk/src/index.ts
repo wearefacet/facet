@@ -52,6 +52,20 @@ export type {
 } from './client.js';
 export { can, scopeAliases } from './me.js';
 export type { AssistantCapability, CanAnswer, Me, MeAccount } from './me.js';
+export type {
+	Discovery,
+	DiscoveryAction,
+	DiscoveryActionArg,
+	DiscoveryApp,
+	DiscoveryChild,
+	DiscoveryDoctype,
+	DiscoveryField,
+	DiscoveryGrant,
+	DiscoveryGrantAction,
+	DiscoveryOptions,
+	DiscoveryScope,
+	DiscoverySidecar
+} from './discovery.js';
 export { ARTIFACT_URN_PREFIX } from './artifacts.js';
 export type {
 	ArtifactGrant,

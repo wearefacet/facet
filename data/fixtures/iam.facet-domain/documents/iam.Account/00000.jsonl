@@ -1,0 +1,4 @@
+{"id":"account_eng_dao","content":{"email":"dao.chen@facet.local","roles":["iam.Roles.editor"],"status":"active","mfa_enabled":false,"name":"Dao Chen"},"meta":{}}
+{"id":"account_growth_sam","content":{"email":"sam.rivers@facet.local","roles":["iam.Roles.editor"],"status":"active","mfa_enabled":false,"name":"Sam Rivers"},"meta":{}}
+{"id":"account_pm_alex","content":{"email":"alex.okafor@facet.local","roles":["iam.Roles.editor"],"status":"active","mfa_enabled":false,"name":"Alex Okafor"},"meta":{}}
+{"id":"account_recruiter_kim","content":{"email":"kim.nguyen@facet.local","roles":["iam.Roles.admin"],"status":"active","mfa_enabled":false,"name":"Kim Nguyen"},"meta":{}}

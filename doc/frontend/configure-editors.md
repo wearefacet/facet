@@ -39,6 +39,7 @@ import flow.
 | `src/lib/components/features/configure/domainSecurity.ts` + `.spec.ts` | Context-set helpers: `contextSetRowsFromMap`, `composeContextSets`                                                                                            |
 | `src/lib/components/features/configure/domainGrants.ts` + `.spec.ts`   | Pure grant model: wire types (`DomainGrantContent`, `GrantTicket`), resource working-copy rows (`resourceRowsFrom` / `composeResourceRows` / `resourceRowsError`), `grantDomainId`, `ticketPullsUntagged`, `tagsInUse` |
 | `src/lib/doctype/keys.ts` + `.spec.ts`                                 | `sanitizeKeyInput` (lowercase, strip, leading-letter rule) and `nextUniqueKey` — shared by both editors' key inputs                                         |
+| `src/lib/doctype/editorDirty.ts` + `.spec.ts`                          | Working-copy dirty check (`doctypeEditorDirty`) and the save-body builder (`buildDoctypeSaveBody`) shared by the save path and the unsaved-edits gate      |
 | `src/lib/doctype/iconPicker.svelte.ts` + `.spec.ts`                    | `createIconPicker()` — paged icon search state machine (seq guard, scroll threshold)                                                                        |
 | `src/lib/components/primitives/surfaces/DangerZone.svelte` + story     | Type-to-confirm destructive zone shared by both editors                                                                                                     |
 
@@ -48,10 +49,23 @@ import flow.
   (`parseDoctypeDef(structuredClone(raw))`) and never resyncs; save serializes
   it back with `serializeDoctypeDef`, round-tripping keys the editor does not
   surface.
+- **The unsaved-edits gate guards the working copy.** `doctypeEditorDirty`
+  compares the save body against the record the editor was seeded from. A
+  change that the serializer normalizes away stays clean. While the copy is
+  dirty, the shared `unsavedEdits` gate asks before an in-app departure and
+  arms the `beforeunload` dialog. A Builder tab switch keeps the copy, so it
+  does not ask. Delete and create-draft navigate without a prompt because they
+  already committed.
 - Tab components receive the parent's proxy arrays and mutate **entries** in
   place; add/delete and cross-entry concerns stay in the parent through
   callbacks. Selection is tracked by object reference so a key rename does not
   lose it (read the pushed row back through the proxy after `sort`).
+- **Add field lands on the new field's config.** `addField` selects the fresh
+  field, writes the `?field=` deep link (the same write a row click does), and
+  calls the field editor's `focusKey()` export — the Key input takes focus with
+  its text selected, so typing renames the field without an extra click. The
+  field list keeps the selected row in view (`scrollIntoView`, `nearest`):
+  the A-Z sort can place the new row away from the pointer.
 - `color`/`icon`/`label`/`plural_label`/`script` are coerced to `''` on the
   working-copy build — `ColorInput`/`CodeEditor` declare `$bindable` fallbacks
   and Svelte 5 rejects `bind:value={undefined}` (props_invalid_value).

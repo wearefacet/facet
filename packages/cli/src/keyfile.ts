@@ -12,8 +12,8 @@ import { errorMessage } from './util.js';
 export interface StoredKey {
 	/** The raw bearer token, `fct_` followed by 26 characters. */
 	key: string;
-	/** The key's row id on the instance. */
-	id: string;
+	/** The key's row id on the instance; `null` when the row is unknown. */
+	id: string | null;
 	/** The display prefix the instance keeps — enough to recognize the key. */
 	display_prefix: string;
 	/** The qualified role id the key is pinned to, for example `iam.Roles.editor`. */
@@ -115,7 +115,8 @@ function parseStoredKey(value: unknown, file: string, instance: string): StoredK
 	}
 	const doc = value as Record<string, unknown>;
 	const key = requireString(doc, 'key', file, instance);
-	const id = requireString(doc, 'id', file, instance);
+	const idField = doc['id'];
+	const id = idField === null ? null : requireString(doc, 'id', file, instance);
 	const displayPrefix = requireString(doc, 'display_prefix', file, instance);
 	const role = requireString(doc, 'role', file, instance);
 

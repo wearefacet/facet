@@ -55,11 +55,6 @@ backend -> redis
 -->
 *Deux processus applicatifs sans état derrière un frontal ; l’état réside dans PostgreSQL et Redis.*
 
-<div class="d2-diagram">
-<img class="d2-diagram__img d2-diagram__light" src="/diagrams/5a512ccc-light.svg" alt="Request flow from the browser through the edge to the app processes and the state stores" loading="lazy" />
-<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/5a512ccc-dark.svg" alt="Request flow from the browser through the edge to the app processes and the state stores" loading="lazy" />
-</div>
-
 | Service | Image | Exposé au réseau ? |
 | --- | --- | --- |
 | `postgres` | `pgvector/pgvector:0.8.0-pg17` | Non |

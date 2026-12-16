@@ -1,8 +1,8 @@
 # Portable Domains
 
-**Files:** `src/domain/portable.cr`, `src/domain/portable/archive.cr` (require root), `src/domain/portable/archive/` (`bundle.cr`, `writer.cr`, `reader.cr`, `yaml_encode.cr`), `src/domain/portable/export.cr`, `src/domain/portable/secret_stripper.cr`, `src/domain/portable/import.cr`, `src/domain/portable/cli.cr`, `src/util/yaml_json.cr`, `src/main.cr`
+**Files:** `src/domain/portable.cr`, `src/domain/portable/archive.cr` (require root), `src/domain/portable/archive/` (`bundle.cr`, `writer.cr`, `reader.cr`, `document_source.cr`, `stream_writer.cr`, `yaml_encode.cr`), `src/domain/portable/export.cr`, `src/domain/portable/secret_stripper.cr`, `src/domain/portable/import.cr`, `src/domain/portable/bulk_documents.cr`, `src/domain/portable/cli.cr`, `src/util/yaml_json.cr`, `src/main.cr`
 
-A portable-domain bundle is a self-contained snapshot of a domain's **definition** — the `core.Domain` document, every `core.DocType` definition in that domain, every owned `core.DocumentView`, and every **general** `core.CollectionView`. It is the interchange format for moving a domain's schema between Facet instances (e.g. staging → production, or vendoring a domain definition out of a repo).
+A portable-domain bundle is a self-contained snapshot of a domain's **definition** — the `core.Domain` document, every `core.DocType` definition in that domain, every owned `core.DocumentView`, every **general** `core.CollectionView`, and every `iam.RoleTemplate` whose permission lines govern the source domain. It is the interchange format for moving a domain's schema between Facet instances (e.g. staging → production, or vendoring a domain definition out of a repo).
 
 An opt-in `--with-documents` mode additionally captures every non-deleted document of every user doctype in the source domain. Document data is opt-in by design so the default export stays a definition-only interchange; a domain bundle with documents is the interchange format the dev fixtures move under (see *Document data* below).
 
@@ -29,12 +29,24 @@ Document **data** (live projections) and personal collection views are **not por
 │       │   └── {kind}.yml
 │       └── collection_views/
 │       └── {slug}.yml
+├── role_templates/                  # only when the export captured any
+│   └── {name}.yml                    # { content: …, meta: … } — one iam.RoleTemplate row
 └── documents/                       # only when the bundle was exported with --with-documents
     └── {qualified-doctype}/
-        └── {doc_id}.yml              # { content: …, meta: … } — one file per document
+        └── {NNNNN}.jsonl             # JSONL shard — one document object per line, at most 10,000 lines
 ```
 
-Every entry file is YAML. Long scalar strings (notably a doctype's embedded Lua `script`) render as YAML block scalars or escaped literals, so a doctype definition is reviewable in place rather than as a single-line JSON blob. Definition scripts are **externalized**: a doctype's lifecycle `script` is written to a co-located `doctypes/{QualifiedDoctype}.lua` sidecar and referenced with `script: !read_file {QualifiedDoctype}.lua`; each domain hook's `script` is written to a `hooks/{i}-{hook_id}.lua` sidecar and referenced with `script: !read_file hooks/{i}-{hook_id}.lua`. The reader (`Util::YamlInclude`) expands these references back to the file contents on import, so the round-trip is lossless. Document and view content stays inline — only definition scripts externalize. The `.tar.gz` form is a gzip of the directory tree; the `.zip` form carries the same tree as flat zip entries (pure stdlib — no external binary).
+Every definition entry file is YAML. Long scalar strings (notably a doctype's embedded Lua `script`) render as YAML block scalars or escaped literals, so a doctype definition is reviewable in place rather than as a single-line JSON blob. Definition scripts are **externalized**: a doctype's lifecycle `script` is written to a co-located `doctypes/{QualifiedDoctype}.lua` sidecar and referenced with `script: !read_file {QualifiedDoctype}.lua`; each domain hook's `script` is written to a `hooks/{i}-{hook_id}.lua` sidecar and referenced with `script: !read_file hooks/{i}-{hook_id}.lua`. The reader (`Util::YamlInclude`) expands these references back to the file contents on import, so the round-trip is lossless. Definition and view content stays inline — only definition scripts externalize. The `.tar.gz` form is a gzip of the directory tree; the `.zip` form carries the same tree as flat zip entries (pure stdlib — no external binary).
+
+### Document shards
+
+Documents do not travel as one file per document — a large domain would put millions of files in the tree, which breaks the zip entry cap and the export itself. They travel as **JSONL shards**: one `documents/{qualified-doctype}/{NNNNN}.jsonl` file per 10,000 documents (shard number starting at `00000`), one JSON object per line, lines ordered by document id:
+
+```
+{"id": "crm.Company.1", "content": { … }, "meta": { … }}
+```
+
+The shard layout is an additive change — `format_version` stays `2`. The reader decides per doctype directory by file extension: `*.jsonl` means shards; `*.yml` (or `*.json` on a v1 bundle) means the old one-file-per-document layout. A directory that holds both kinds is refused with an `Archive::Error` that names the directory. The writer always emits shards when documents are present. A document line carries the file and the 1-based line number with it, so a bad line refuses with `documents/{qualified}/00000.jsonl:line 42` — the same file-and-line contract the YAML entry reader holds.
 
 ### `bundle.yml`
 
@@ -70,8 +82,15 @@ meta: {}
 
 | Version | Layout | Notes |
 |---|---|---|
-| `1` | Entry files written as JSON (`domain.json`, `doctypes/*.json`, `views/.../*.json`). `bundle.yml`'s string fields were double-encoded via `String#to_json`. | Read by the current reader for backward compatibility — a v1 bundle on disk still loads, but a fresh export always emits v2. |
+| `1` | Entry files written as JSON (`domain.json`, `doctypes/*.json`, `views/.../*.json`, `documents/{Qualified}/{doc_id}.json` — one file per document). `bundle.yml`'s string fields were double-encoded via `String#to_json`. | Read by the current reader for backward compatibility — a v1 bundle on disk still loads, but a fresh export always emits v2. |
 | `2` (current) | Entry files are YAML (`*.yml`). `bundle.yml` emits scalars via the hand-rolled formatter (no document markers, minimal quoting). | The reader dispatches the entry decoder by `format_version` (YAML for v2+, JSON for v1). |
+
+Two additive changes kept `format_version` at `2`:
+
+- The `role_templates/` section. A bundle without the directory reads as an empty template set, and a reader that predates the section does not read the directory at all, so bundles still exchange in both directions without a bump.
+- The **JSONL document shards**. A reader older than the shard layout looks only for `*.yml` files under `documents/`, so it silently imports **zero documents** from a sharded bundle. This is accepted: documents travel only through the CLI (the HTTP surface refuses document bundles), and an operator runs the same Facet release on both sides. **Sharded documents need Facet 0.2.7 or later on the importing instance** — the release that introduced the layout.
+
+The per-file YAML document layout stays readable forever — a doctype directory with `*.yml` entries imports as it always did.
 
 ---
 
@@ -82,24 +101,28 @@ Two commands — both bypass RBAC (`AuthContext.system`), like every other CLI s
 ```
 facet domain:export <domain>[,domain,...] [--output PATH | --output-dir DIR] [--with-documents] [--omit-secrets]
 facet domain:import <path>[,path,...] [--into <domain>[,domain,...]] [--merge]
+                     [--chunk-size N] [--resume] [--drop-on-failure]
 ```
 
 | Flag | Applies to | Default | Notes |
 |---|---|---|---|
-| `--output PATH` | `export` | `./{domain}.facet-domain` | Single-domain shortcut. Rejects multiple domains. A path ending in `.tar.gz` / `.tgz` produces a tarball; any other path is a directory tree. Mutually exclusive with `--output-dir`. |
+| `--output PATH` | `export` | `./{domain}.facet-domain` | Single-domain shortcut. Rejects multiple domains. A path ending in `.tar.gz` / `.tgz` produces a tarball; `.zip` produces a zip archive (refused when the tree would pass the zip caps — see *Container handling*); any other path is a directory tree. Mutually exclusive with `--output-dir`. **A `--with-documents` export should write a tarball or a directory** — the zip caps bite at 65,535 files, and a sharded tree holds one shard file per 10,000 documents plus the definition entries. |
 | `--output-dir DIR` | `export` | current directory | Fan-out for multi-domain exports: one bundle per domain, written to `DIR/{domain}.facet-domain`. The directory is created if absent. Mutually exclusive with `--output`. |
-| `--with-documents` | `export` | off | Also captures every non-deleted document of every user doctype in the source domain. Definition doctypes (`core.*`) are never captured as documents — they are already carried as definition entries. The bundle then carries a `documents/` section. Applies to every domain in the batch. |
-| `--omit-secrets` | `export` | off (secrets are exported) | Nulls every `secret` marker in the captured documents (`SecretStripper`), so the bundle imports on an instance that does not hold the slots. **The secret state is lost: the fields import unset.** Without the flag a bundle that carries a set secret refuses on import (see *Secret-leaf gate on bundled documents*). Applies to every domain in the batch. |
+| `--with-documents` | `export` | off | Also captures every non-deleted document of every user doctype in the source domain. Definition doctypes (`core.*`) are never captured as documents — they are already carried as definition entries. The bundle then carries a `documents/` section. Applies to every domain in the batch. The export runs through `Export.stream`: one snapshot transaction, keyset reads, and each row written to its JSONL shard as soon as the database yields it — the CLI's memory stays flat at any row count. |
+| `--omit-secrets` | `export` | off (secrets are exported) | Nulls every `secret` marker in the captured documents (`SecretStripper`, per row on the streaming path), so the bundle imports on an instance that does not hold the slots. **The secret state is lost: the fields import unset.** Without the flag a bundle that carries a set secret refuses on import (see *Secret-leaf gate on bundled documents*). Applies to every domain in the batch. |
 | `--into DOMAINS` | `import` | bundle's `source_domain` | Renames each bundle during import — orthogonal to `--merge`. Single value when one path is given; comma-separated list aligned with multiple paths when several bundles are imported at once (counts must align). A single `--into` value combined with multiple paths is rejected. |
 | `--merge` | `import` | off | Allows importing onto an existing domain, subject to the version gate; creates the domain when it does not exist yet (same as the default fresh-create branch). Applies to every domain in the batch. Without `--merge`, the import refuses if any target domain already exists. |
+| `--chunk-size N` | `import` | `5000` | Rows per committed chunk of a document bulk import (the fresh `--with-documents` path). Each chunk commits in its own transaction. |
+| `--resume` | `import` | off | Continues a failed document bulk import: the standing definitions are kept and Phase B skips the ids that already committed (one `id = ANY` query per chunk, not per row). Implies merge semantics for the existing-domain check. |
+| `--drop-on-failure` | `import` | off | Drops the target domain when a document bulk import fails in Phase B. **This is not a rollback**: the dropped domain's rows stay in the append-only `mutations` log (see `Domain::Drop`). The CLI prints the residue note after the drop. |
 
 ### Batch semantics
 
-Multi-domain exports and imports run sequentially. The chain stops on the first failure — partial state for an export is acceptable (the operator deletes the half-written directory and re-runs), but a partial multi-domain import leaves the earlier domains imported and the operator must `db_reset` to retry. Each summary line is prefixed with `[domain]` so the operator can see which domain broke the chain in one stream.
+Multi-domain exports and imports run sequentially. The chain stops on the first failure — partial state for an export is acceptable (the operator deletes the half-written directory and re-runs; a streaming export discards its own partial tree, and a failed zip/tarball write leaves no archive on disk), but a partial multi-domain import leaves the earlier domains imported and the operator must `db_reset` to retry. Each summary line is prefixed with `[domain]` so the operator can see which domain broke the chain in one stream.
 
 Events are flushed once at the end of a multi-domain import (after every domain succeeded). The import CLI installs an `Event::InProcessManager` — a one-shot run has no subscribers, so the enqueued events are dropped and no Redis connection is needed. The post-commit display_name backfill runs per-domain inside its own `Import.call`.
 
-The output of `facet domain:check`'s `domain:export` summary line lists doctype, document-view, and collection-view counts; the import summary lists created / updated / unchanged counts (split by branch).
+The `domain:export` summary line lists the doctype, document-view, and collection-view counts, plus the role-template count when the bundle captured any. The import summary lists the created / updated / unchanged counts (split by branch), and adds the role-template counters and the re-merged-roles count when the bundle carried templates.
 
 ---
 
@@ -137,11 +160,11 @@ The bundle parses synchronously before any job row exists: a body over `artifact
 
 ### `domain_export` job
 
-`Portable::ExportJob < Jobs::Handler`, kind `domain_export`, `max_attempts: 1`, the queue's long lease horizon (`jobs.long_lease_ttl_s`). The payload carries `{domain, account_id, role_id?, app_id?, api_key_id?}` — `role_id` is the qualified `iam.Roles` reference (`CallerContext.role_reference`, the form the execution-time rebuild resolves). Each run: the read gate re-runs, `Portable::Export.call` builds the in-memory bundle (definition-only), `Archive.write` produces `{domain}.facet-domain.zip`, the bytes store as an artifact owned by the requesting account, the temp file is deleted, and the job result records `{artifact_id, doctype_count, document_view_count, collection_view_count, format: "zip"}`. Retrieval surfaces: the download URL in the notification, and the artifact gateway through the `_account` owner row (identity match; an operator holding `download *.*` binds its grant to the same row). Retention does not change — the artifact still prunes with the dangling-sweep window.
+`Portable::ExportJob < Jobs::Handler`, kind `domain_export`, `max_attempts: 1`, the queue's long lease horizon (`jobs.long_lease_ttl_s`). The payload carries `{domain, account_id, role_id?, app_id?, api_key_id?}` — `role_id` is the qualified `iam.Roles` reference (`CallerContext.role_reference`, the form the execution-time rebuild resolves). Each run: the read gate re-runs, `Portable::Export.call` builds the in-memory bundle (definition-only), `Archive.write` produces `{domain}.facet-domain.zip`, the bytes store as an artifact owned by the requesting account, the temp file is deleted, and the job result records `{artifact_id, doctype_count, document_view_count, collection_view_count, role_template_count, format: "zip"}`. Retrieval surfaces: the download URL in the notification, and the artifact gateway through the `_account` owner row (identity match; an operator holding `download *.*` binds its grant to the same row). Retention does not change — the artifact still prunes with the dangling-sweep window.
 
 ### `domain_import` job
 
-`Portable::ImportJob < Jobs::Handler`, kind `domain_import`, `max_attempts: 1`, the same lease horizon. The payload carries `{bundle_artifact_id, source_domain, into, merge, account_id, role_id?, app_id?, api_key_id?}`. Each run: the stored bytes spool to a temp file, `Archive.read` parses the container (zip or tarball, by magic bytes), the documents-section guard and the write gate re-run, and `Portable::Import.call` applies the whole bundle in its one outer transaction. The success result is the import counters (`{domain, created, doctypes_created, …, documents_created}` — always `0` documents). Expected failures (unreadable bundle, documents section, denied gate, authoring-gate rejection, version-gate rejection, `409` conflict) return a `Failed` result. When the refusal carries structured `ValidationError`s (a schema, authoring, or version gate), the status route surfaces them in a top-level `details` array — one entry per broken field (`{field?, message, code?}`) — beside `error`; the same list rides the `domain_import_failed` event and the notification. The internal `expected` marker stays inside the job row: the status route drops it, so the caller-facing `result` is null on a failure. The wait mode maps an expected failure to `422`; a crash-class failure (vanished artifact, database error) answers `500`.
+`Portable::ImportJob < Jobs::Handler`, kind `domain_import`, `max_attempts: 1`, the same lease horizon. The payload carries `{bundle_artifact_id, source_domain, into, merge, account_id, role_id?, app_id?, api_key_id?}`. Each run: the stored bytes spool to a temp file, `Archive.read` parses the container (zip or tarball, by magic bytes), the documents-section guard and the write gate re-run, and `Portable::Import.call` applies the whole bundle in its one outer transaction. The success result is the import counters (`{domain, created, doctypes_created, …, documents_created, role_templates_created, role_templates_updated, role_templates_unchanged, roles_remerged}` — always `0` documents). Expected failures (unreadable bundle, documents section, denied gate, authoring-gate rejection, version-gate rejection, `409` conflict) return a `Failed` result. When the refusal carries structured `ValidationError`s (a schema, authoring, or version gate), the status route surfaces them in a top-level `details` array — one entry per broken field (`{field?, message, code?}`) — beside `error`; the same list rides the `domain_import_failed` event and the notification. The internal `expected` marker stays inside the job row: the status route drops it, so the caller-facing `result` is null on a failure. The wait mode maps an expected failure to `422`; a crash-class failure (vanished artifact, database error) answers `500`.
 
 ### Completion events and notification
 
@@ -151,23 +174,45 @@ Every terminal outcome publishes one event on the `core.Domain` stream — `doma
 
 ## Service API
 
-All three modules are top-level singletons whose entry points return `Result | Facet::ServiceError`.
+All modules are top-level singletons whose entry points return `Result | Facet::ServiceError`.
 
 ### `Domain::Portable::Export`
 
 | Method | Returns | Notes |
 |---|---|---|
-| `Export.call(db, source_domain, *, with_documents = false, omit_secrets = false)` | `Export::Result \| Facet::ServiceError` | Builds the in-memory `Archive::Bundle`. Refuses a `draft = true` domain with a `422`. Returns `404` when the source domain does not exist. When `with_documents: true` is set, every non-deleted document of every user doctype in the source domain is captured into `bundle.documents`; the `core` domain is never captured as documents. When `omit_secrets: true` is also set, every `secret` marker in a captured document is replaced with `null` (`SecretStripper`) — the secret state is lost and the fields import unset. |
+| `Export.call(db, source_domain, *, with_documents = false, omit_secrets = false)` | `Export::Result \| Facet::ServiceError` | Builds the in-memory `Archive::Bundle`. Refuses a `draft = true` domain with a `422`. Returns `404` when the source domain does not exist. Every `iam.RoleTemplate` whose permission lines govern the source domain is captured into `bundle.role_templates` (see *Role templates* below). When `with_documents: true` is set, every non-deleted document of every user doctype in the source domain is captured into `bundle.documents`; the `core` domain is never captured as documents. When `omit_secrets: true` is also set, every `secret` marker in a captured document is replaced with `null` (`SecretStripper`) — the secret state is lost and the fields import unset. |
+| `Export.stream(db, source_domain, *, omit_secrets = false, writer)` | `Export::Result \| Facet::ServiceError` | The streaming `--with-documents` export — the CLI's path. The whole capture runs in **one `REPEATABLE READ, READ ONLY` transaction**, so every doctype read sees the same point in time (a document row and a row it references cannot disagree). Each doctype's documents stream in id-keyset batches (`STREAM_BATCH_SIZE = 1000` per batch) and each row goes to the writer's shard sink as it is read; `omit_secrets` strips per row. Memory stays flat at any row count. The definitions section writes first; a refusal before the first row leaves the writer untouched. The caller owns the writer lifecycle: `close` on success (finalizes the container), `discard` on any failure (removes everything the writer created — no partial bundle stays on disk). |
 
-`Export::Result` carries the `bundle` plus the four summary counts (`doctype_count`, `document_view_count`, `collection_view_count`, `document_count`) so the CLI can print without re-querying.
+`Export::Result` carries the `bundle` plus the five summary counts (`doctype_count`, `document_view_count`, `collection_view_count`, `document_count`, `role_template_count`) so the CLI can print without re-querying.
 
 ### `Domain::Portable::Import`
 
 | Method | Returns | Notes |
 |---|---|---|
-| `Import.call(db, bundle, *, merge = false, into = nil)` | `Import::Result \| Facet::ServiceError` | Applies the bundle to the database. The whole import runs in **one outer transaction** — any rejection rolls back every mutation produced so far. The import runs the write door's structural validation on every bundled document row (F09-01 — defaults, normalization, required/unknown/type checks), the same authoring validation the document pipeline runs on `iam.Roles`, `core.DomainGrant`, `app.App`, and `core.Domain` rows (B-277), the same battery on every bundled doctype definition (B-302 — see Authoring gate on bundled definitions), and the hard replication invariants — a row that fails one of them rejects the whole import with a `422` that names the doctype and the row. |
+| `Import.call(db, bundle, *, merge = false, into = nil, identity = nil, override_drift = false, package_mode = false, bulk_documents = false, resume = false, chunk_size = 5000, merge_document_cap = nil)` | `Import::Result \| Facet::ServiceError` | Applies the bundle to the database. `bulk_documents: true` (the CLI's `--with-documents` import) routes a document bundle through the two-phase bulk path (`BulkDocuments`) on a fresh target, or resumes one with `resume: true`; a merge with documents stays on the single-transaction per-row path, capped at `merge_document_cap` or `import_export.max_import_rows` (default 100,000) with a `422` that points at a fresh import. The single-transaction import runs the write door's structural validation on every bundled document row (F09-01 — defaults, normalization, required/unknown/type checks), the same authoring validation the document pipeline runs on `iam.Roles`, `core.DomainGrant`, `app.App`, and `core.Domain` rows (B-277), the same battery on every bundled doctype definition (B-302 — see Authoring gate on bundled definitions), and the hard replication invariants — a row that fails one of them rejects the whole import with a `422` that names the doctype and the row. `identity` pins an explicit package lineage on the bundle's role templates (`Import::PackageIdentity`, `package` + `version`) — `nil` derives it from the bundle. `override_drift: true` overrides the role-template drift refusal (`422 template_modified`) — the dev watcher's sync passes it because the folder is the authority; the CLI and HTTP paths keep it strict. |
 
-`Import::Result` carries the resolved `domain` name, a `created` flag (true on fresh import, false on merge), and per-type created / updated / unchanged / deleted counters (plus `documents_created` when the bundle carried documents).
+`Import::Result` carries the resolved `domain` name, a `created` flag (true on fresh import, false on merge), per-type created / updated / unchanged / deleted counters (plus `documents_created` when the bundle carried documents), the role-template counters (`role_templates_created`, `role_templates_updated`, `role_templates_unchanged`, `roles_remerged`), and `grant_tickets`.
+
+### `Domain::Portable::BulkDocuments`
+
+The two-phase bulk import of a bundle's documents — the CLI's `--with-documents` path on a fresh target. See *Bulk document import* below for the phases.
+
+| Method | Returns | Notes |
+|---|---|---|
+| `BulkDocuments.call(db, bundle, target_domain, *, resume = false, existing = false, chunk_size = 5000)` | `Import::Result \| BulkDocuments::Failure` | Runs Phase A (definitions + validation, one transaction) and Phase B (chunked writes). Raises nothing — the failure is the returned value, the same output contract `Import.call` holds. `existing: true` (a resume) skips the definition pass and validates against the standing definitions. `Failure` is a `ServiceError` subclass that additionally carries `last_committed` (`qualified`, `doc_id`, `source_label`) — the point a `--resume` continues from. |
+
+### `Domain::Portable::Archive::DocumentSource`
+
+The reader-side abstraction over a bundle's `documents/` section. The bundle holds the definitions eager and the documents behind a source, so a document bundle never loads its rows into memory. One file per form under `src/domain/portable/archive/document_source.cr`:
+
+| Implementation | Reads | Notes |
+|---|---|---|
+| `DocumentSource::Directory` | a bundle directory tree | `*.jsonl` shards stream line by line; `*.yml`/`*.json` per-file entries read one at a time. A doctype directory holding both kinds is refused eagerly, at open. A tarball extracts to scratch and reads through this class; `close` removes the scratch. |
+| `DocumentSource::Zip` | a `.zip` bundle in place | Per-entry random access through the zip central directory — no scratch extraction. The layout check is lazy: it runs on the first access to the `documents` group. |
+| `DocumentSource::Memory` | an in-memory hash | The form `Domain::Publish`, `Package::Install`, and `Package::Upgrade` hold — callers that need the hash materialize it through `to_hash`. |
+| `DocumentSource::Empty` | nothing | The definition-only bundle. |
+
+The shared API is `each_doctype` → `each_document(qualified) { \|DocumentEntry\| }`, plus `present?`, `size` (materializing count), and `to_hash`. `DocumentSource.read_shard` decodes a JSONL shard and raises `Archive::Error` naming the shard and the 1-based line number on a malformed line. `DocumentSource::ShardWriter` is the write side: it appends `documents/{qualified}/{NNNNN}.jsonl` shards of at most `SHARD_LINES = 10,000` lines.
 
 ### `Domain::Portable::Archive`
 
@@ -188,11 +233,13 @@ Entry parsing goes through `Util::YamlInclude` (the `!read_file` tag driver), th
 
 ### Container handling
 
-**Zip** — produced and consumed by the stdlib `Compress::Zip` (no external binary, no new shard). The writer builds the directory tree in a tempdir, adds every file as a flat entry under its relative path, then removes the tempdir. The reader extracts into a tempdir and validates every entry name before any byte lands on disk: a name that is empty, absolute, or carries a `..` segment aborts the whole read — an archive arriving over HTTP is untrusted input. The reader locates the `bundle.yml` (one or two levels deep — a single top-level wrapper directory is supported), then delegates to the directory reader. CRC32 checksums verify on extraction.
+**Zip** — produced and consumed by the stdlib `Compress::Zip` (no external binary, no new shard). The writer builds the directory tree in a tempdir, adds every file as a flat entry under its relative path, then removes the tempdir. The reader reads a `.zip` in place — the `documents/` section reads per entry through the zip central directory, with no scratch extraction. Entry names validate before any byte lands on disk: a name that is empty, absolute, or carries a `..` segment aborts the whole read — an archive arriving over HTTP is untrusted input. The reader locates the `bundle.yml` (one or two levels deep — a single top-level wrapper directory is supported), then delegates to the directory reader. CRC32 checksums verify on read.
 
-**Tarball** — produced and consumed by shelling out to the system `tar` binary (`Process.run("tar", ["-czf", …])` for write, `tar -xzf` for read). Facet assumes a Unix-like environment — no shard is added for tarball support. The writer builds the directory tree in a tempdir (`File.tempname` under `Dir.tempdir`), invokes `tar -czf` from that directory so archive entries are relative, then removes the tempdir. The reader extracts into a tempdir, locates the `bundle.yml`, then delegates to the directory reader.
+**The zip caps.** The stdlib zip writer has no zip64: the central directory counts entries in a `UInt16` and carries `UInt32` offsets, so the format breaks at 65,536 entries (the stdlib raises past the cap only after writing the local headers, which leaves a corrupt file) and at 4 GiB. The writer therefore refuses **before** it writes any byte of the archive: `Archive.zip_max_entries` (default 65,535) and `Archive.zip_max_bytes` (default 4 GiB) are checked against the finished tree at finalize, and an overrun raises an `Archive::Error` that names tar.gz as the way out (`facet domain:export --output <path>.tar.gz`). No file stays on disk. A writer exception at any point also removes the partial `.zip`. Both caps are class properties, so a spec can inject a small cap. **A document export should write tar.gz or a directory** — the sharded layout keeps the entry count at one shard file per 10,000 documents, but the 4 GiB cap still bounds a zip bundle's total size.
 
-The HTTP surface produces and accepts zip; the import route also accepts tarballs (detected by magic bytes). The CLI keeps writing tarballs and directories; the fixture bundles are directories.
+**Tarball** — produced and consumed by shelling out to the system `tar` binary (`Process.run("tar", ["-czf", …])` for write, `tar -xzf` for read). Facet assumes a Unix-like environment — no shard is added for tarball support. The writer builds the directory tree in a tempdir (`File.tempname` under `Dir.tempdir`), invokes `tar -czf` from that directory so archive entries are relative, then removes the tempdir; a failed run removes the partial tarball. The reader extracts into a tempdir, locates the `bundle.yml`, then delegates to the directory reader (which streams the document shards from the scratch tree); `close` removes the scratch.
+
+The HTTP surface produces and accepts zip; the import route also accepts tarballs (detected by magic bytes). The CLI writes tarballs and directories for `--with-documents` exports (zip only for definition-only bundles that fit the caps); the fixture bundles are directories.
 
 ---
 
@@ -205,7 +252,66 @@ The HTTP surface produces and accepts zip; the import route also accepts tarball
 | `core.DocumentView` (every non-deleted child of each doctype, joined via `meta.parent_id`) | yes | Keyed by qualified doctype, enumerated by `kind`. Children are always definition-owned — there is no personal DocumentView. |
 | `core.CollectionView` — **general** (owner-less) | yes | Personal views (`owner_id` present) are excluded — they are user data. See [`doc/backend/collection-view.md`](collection-view.md) → General vs Personal. |
 | `core.CollectionView` — personal | no | User data; never exported, never deleted by merge. |
-| Document data (any user doctype's live documents) | **opt-in** (`--with-documents`) | Default off. When enabled, every non-deleted document of every user doctype in the source domain is carried under `documents/{qualified}/{doc_id}.yml`. The `core` domain is never captured as documents — those rows are already carried as definition entries. |
+| `iam.RoleTemplate` (every template whose `permissions[].on` lines govern the source domain) | yes | Captured under `role_templates/{name}.yml` — see *Role templates* below for the selection rule and the import gate. When the source domain is `iam` itself, template rows are excluded from `documents/` — the dedicated section carries them. |
+| Document data (any user doctype's live documents) | **opt-in** (`--with-documents`) | Default off. When enabled, every non-deleted document of every user doctype in the source domain is carried under `documents/{qualified}/{NNNNN}.jsonl` — JSONL shards of at most 10,000 documents each (see *Document shards*). The `core` domain is never captured as documents — those rows are already carried as definition entries. |
+
+---
+
+## Role templates
+
+A bundle carries every `iam.RoleTemplate` whose permission lines govern the source domain. Templates are instance-global rights definitions, so they travel with the domain they govern and land in the target's `iam` domain on import — independent of `--into`. Composed roles and accounts stay instance-local; the receiving admin composes roles from the imported templates (see [`rbac.md`](rbac.md) → Role templates and composition).
+
+### Export selection
+
+A template qualifies when at least one `permissions[].on` path names the source domain — a leading-segment match with the same path grammar `Domain::Check.check_template_paths` walks (`crm.Deal`, `crm.Deal.Child`, `crm.*`). A template whose only lines are `*.*` does **not** qualify: an `*.*` line is instance-level (an admin template), not a right that governs one domain. Rows export ordered by id for a stable bundle, `meta.parent_id` is dropped (aggregate roots have none), and the stored `content` is carried verbatim — including any existing `source` stamp; the importing side decides what to do with it.
+
+### The package-lineage gate
+
+The import applies the `role_templates/` section in **both** branches (fresh and `--merge`) — templates are instance-global, so the branch split that governs doctypes does not apply. The pass runs after the doctypes land (the authoring gate resolves scope aliases against registered doctypes — the same ordering constraint the iam fixture bundle follows: `production` before `iam`) and before the documents pass.
+
+For each `role_templates/{name}.yml`:
+
+| Target `iam.RoleTemplate.<name>` | Behaviour |
+|---|---|
+| Absent | **Create.** Stamp `source` (below). |
+| Present, `source.package` = bundle package, content identical | **No-op.** No mutation, no event. |
+| Present, same package, content differs, stored hash version stale | **Refuse `422 template_modified`.** The template was hand-edited in the app since the last import; a merge would silently overwrite the edit. The operator discards the edit, or detaches and deletes the template by hand. |
+| Present, same package, content differs (no drift) | **Merge.** Update the content, refresh `source.version`, then propagate (below). |
+| Present, no `source` | **Refuse `422`.** The name is held by a hand-authored template; the admin detaches, renames, or deletes it first. |
+| Present, `source.package` different | **Refuse `422`.** Forked or colliding lineage; a human decides. |
+
+The comparison is content, not the stored version string: the import strips `source` from both sides, normalizes the bundled content through the live `iam.RoleTemplate` definition (defaults + `Document::Normalize`), and compares canonical JSON. A re-import of the same bundle is therefore a content no-op. A template that leaves the bundle stays on the target — the import never deletes; deletion stays manual, and `409 template_in_use` keeps protecting referenced rows.
+
+Refusals use the established error convention and name the bundle file: `Bundle document 'iam.RoleTemplate.sales_rep' from role_templates/sales_rep.yml: …`. The whole import rolls back — no partial template set.
+
+### Version hash and drift self-check
+
+The default `source.version` is the first 12 hex chars of the SHA-256 of the canonical JSON of the content minus `source`. Same content gives the same version, so a re-export needs no hand-bumping, and the stored hash doubles as the hand-edit detector: the drift self-check reads the stored version only when it is hash-shaped (`[0-9a-f]{12}`). A non-hash version (for example a caller-supplied semver stamp through the explicit identity below) skips the self-check — that path owns its drift through its own fingerprints.
+
+### Stamp semantics
+
+- The identity comes from the bundle by default: `source = {package: bundle.source_domain, version: <content hash>}`. The package is the **bundle's** `source_domain`, read before `--into` renaming — the lineage is the bundle, not the landing name.
+- `Import.call` accepts an explicit identity (`identity: PackageIdentity`, `package` + `version`); the caller's values then land verbatim. Every other rule of the gate — lineage refusal, no-op, propagation, never-delete — stays the same.
+- Create stamps `source`. A merge refreshes `source.version` and keeps `source.package` — the original lineage never changes.
+- A `source` carried inside the bundle is **always ignored** — stripped before the hash and the compare, never written. Lineage is decided by the bundle that lands the row, never by a value riding in it.
+
+### Rewrite under `--into`
+
+When the import renames the domain, every `permissions[].on` path, every `permissions[].except[]` path, and every `visible_tags` map key whose leading segment names the source domain is rewritten to the target — the shared `rewrite_leading_segment` primitive. `except[]` carries doctype paths exactly like `on` does. Without the rewrite the imported templates would govern a domain name that no longer exists, and every line would go dangling (`Domain::Check` warns `dangling_template_path`).
+
+### Row gates and propagation
+
+A template row goes through the same battery a bundled document row goes through: the authoring gate (`validate_document_authoring!` runs `RBAC::Validator.validate_permissions_for` for the `iam.RoleTemplate` branch exactly as for `iam.Roles`), the schema pass, the unique-constraint check (`name` is unique), and the projection-GUC staging. `visible_tags` values get only the advisory warn-level tag check (`validate_tags`) — not part of the hard gate.
+
+On a merge, after the template mutation lands, the import calls `Document::RoleTemplatePropagation.call` inside the import transaction: every live role whose `template_refs` contains the template re-merges in the same transaction, each role write carrying `cause_parent` → the template mutation → the import (root cause `role_template_import`), so the audit chain reads "this role changed because the bundle landed". The propagation runs under `RBAC::AuthContext.system` — the bypass tier the CLI already operates under; an import-driven re-merge must not fail because the operator's own level sits below the template ceiling.
+
+### Counters
+
+`Import::Result` carries `role_templates_created`, `role_templates_updated`, `role_templates_unchanged`, and `roles_remerged`. The CLI import summary prints them, the HTTP import job result carries them, and the watcher summary picks them up.
+
+### The dev watcher
+
+The watcher calls the same `Import.call` with `override_drift: true` — in the dev loop the folder is the authority, so a template hand-edited in the app is overwritten by the folder content and re-merged on the next sync. The refusal stays strict on the CLI and HTTP paths. See [`dev-domain-watcher.md`](dev-domain-watcher.md) → Role templates.
 
 ---
 
@@ -213,21 +319,29 @@ The HTTP surface produces and accepts zip; the import route also accepts tarball
 
 ### Atomicity
 
-`Import.call` wraps every mutation in **one outer transaction** (`Database.with_transaction(db, ignore_if_set: true)`). Any `ImportError` raised inside aborts the transaction; no partial state remains. The caller receives a `ServiceError` (422 or 409) with the rejection reason.
+The single-transaction path: `Import.call` wraps every mutation in **one outer transaction** (`Database.with_transaction(db, ignore_if_set: true)`). Any `ImportError` raised inside aborts the transaction; no partial state remains. The caller receives a `ServiceError` (422 or 409) with the rejection reason. This is the merge path, and the path `Domain::Publish`, `Package::Install`, and `Package::Upgrade` share — those callers need all-or-nothing and their bundles are bounded.
+
+The fresh `--with-documents` CLI import does **not** use one transaction — a million-row import would pin the WAL and locks for hours. It uses the two-phase bulk path (see *Bulk document import* below): Phase A (definitions + validation) is all-or-nothing, Phase B commits in chunks, and a Phase B failure leaves the rows committed so far standing. A fresh bulk import is therefore not all-or-nothing across the documents; only Phase A is. `--drop-on-failure` tears the domain down instead of resuming, but the dropped domain's mutation rows stay in the append-only log — that residue is accepted and documented, not hidden.
 
 ### Schema validation on bundled documents
 
-A bundled document lands through `Mutation::Client.create`, so the import runs the write door's structural pass itself (F09-01): `Document::ApplyDefaults`, `Document::Normalize`, then `Document::Validation` — required fields, unknown and server-owned keys, and every field type check (enum membership included). The reference-existence check is skipped: a domain may be imported in several parts, so a row may name a target that lands in a later bundle (see Cross-domain references). A row that fails the structural pass aborts the import with a `422` naming the row and the bundle file; nothing lands.
+A bundled document lands through `Mutation::Client.create`, so the import runs the write door's structural pass itself (F09-01): `Document::ApplyDefaults`, `Document::Normalize`, then `Document::Validation` — required fields, unknown and server-owned keys, and every field type check (enum membership included). The import runs the pass as a system write (`allow_system_writes: true`), so a snapshot may carry the server-owned values the stored content holds: read-only, replicated, and computed (`data`) fields land verbatim (the Lua compute pass re-runs on the next normal mutation). A caller write through the REST door keeps every refusal. The reference-existence check is skipped: a domain may be imported in several parts, so a row may name a target that lands in a later bundle (see Cross-domain references). A row that fails the structural pass aborts the import with a `422` naming the row and the bundle file; nothing lands.
 
 ### Unique constraints on bundled documents
 
-Every document row the import creates is also checked with `Document::UniqueConstraint` against the target's live rows (and earlier rows of the same batch) inside the import transaction. A violation aborts the import with a `422` naming the bundle file (`documents/<qualified>/<doc_id>.yml`) and the field; no colliding row lands. A non-colliding merge still succeeds.
+**Single-transaction path.** Every document row the import creates is also checked with `Document::UniqueConstraint` against the target's live rows (and earlier rows of the same batch) inside the import transaction. A violation aborts the import with a `422` naming the bundle file (`documents/<qualified>/<doc_id>.yml`) and the field; no colliding row lands. A non-colliding merge still succeeds.
+
+**Bulk path.** Phase A detects a duplicate value *inside the bundle* before any write: an in-memory set of value hashes per unique field (top-level fields and object properties — the paths the index planner covers) refuses the second occurrence with the field, the row, and the shard line, and rolls the definitions back with it. Phase B drops the per-row existence probe (a fresh domain holds nothing) and the per-row unique probe — the partial unique index (`unique_btree` on `content->>'field' WHERE domain = … AND doc_type = … AND deleted_at IS NULL`) is the real enforcer. A `23505` from a chunk maps back to the bundle file, line, and field: the probe replays the failed chunk one row at a time inside one transaction that always rolls back — a savepoint per row, the first failing row names the failure, and nothing the probe writes commits (a transient database failure that re-runs clean surfaces unchanged).
 
 ### Authoring gate on bundled definitions
 
 Before the import persists a bundled definition it runs the authoring battery the REST door runs on a `Doctype::Create` save (B-302): `Doctype::Validation.validate`, `ScriptValidator.validate`, `DraftTargetCheck.validate`, and `RBAC::Validator.validate_named_scopes_for`. The gate covers both persist paths — the fresh branch and the merge branch's missing-doctype create. On the merge branch's version-gated update the schema and script checks already ran inside `validate_version_gate!`; the draft-target and named-scope checks run there too. A bundled definition the authoring API would refuse therefore never lands: the first violation aborts the import with a `422` naming the qualified doctype id, and the transaction rolls back. Imported domains are never drafts (a draft bundle is rejected before any write), so the strict validators run unconditionally.
 
 An empty `script` is "no script": the direct `ScriptValidator` pass only runs when the script is non-empty, mirroring `Doctype::Validation`'s empty-script branch. A definition that declares `actions` or `migrations` with an empty script is still refused — `Doctype::Validation.validate` rejects it with "actions are declared but no script is defined".
+
+### Bundle identity gate on bundled definitions
+
+A bundled definition must agree with its container file. The `doctypes/{Qualified}.yml` file name is the doctype's identity — the import keys the landed row, its views, and its documents on it — while the definition's own `domain` and `doctype` fields ride in the content. The import refuses (`422`) a definition whose qualified name does not match the file name: a file renamed without a content update would land a row whose id and content disagree. The REST door derives the id from the content, so no re-save can repair the state, and every content-keyed reader (doctype catalogue, doctype registry) stops matching the id-keyed rows — an app's grants tab then shows nothing granted while the consent summary still names the target. The import stamps the declared `domain` to the target domain before the check, so only the `doctype` field can drift here; a package build catches domain drift too, at `Package::Archive.validate` (see [`packages.md`](packages.md)).
 
 ### Secret-leaf gate on bundled documents
 
@@ -304,15 +418,31 @@ The doctype and view-child writes are raw mutations, so they stage the projectio
 
 `Index::Manager.sync` runs synchronously in the CLI (`Facet::Index::Manager.synchronous = true` at the top of `CLI.run_export` / `run_import`).
 
-All import-authored mutations use the actioner id `"system:import"` so they are distinguishable from `system:publish` and `system:migration` in the audit log.
+All import-authored mutations use the actioner id `"system:import"` by default so they are distinguishable from `system:publish` and `system:migration` in the audit log. The package installer and upgrade pass their own stamp — `system:package` — through `Import.call`'s `actioner_id`, so the writes a package install or upgrade lands stay distinguishable from a plain import (see [`packages.md`](packages.md) → Install service).
 
 ---
 
 ## Document data
 
-When the bundle was exported with `--with-documents`, every document of every user doctype in the source domain is replayed on the target as a `Mutation::Client.create`. The `core` domain is never captured as documents — its definition rows (`core.Domain`, `core.DocType`, `core.DocumentView`, `core.CollectionView`) are already carried as definition entries.
+When the bundle was exported with `--with-documents`, every document of every user doctype in the source domain is replayed on the target as a `create` mutation with `actioner_id = "system:import"`. The `core` domain is never captured as documents — its definition rows (`core.Domain`, `core.DocType`, `core.DocumentView`, `core.CollectionView`) are already carried as definition entries.
 
-### Document write path
+### Bulk document import (fresh CLI import)
+
+The CLI's `--with-documents` import on a **fresh target** routes the documents through `Domain::Portable::BulkDocuments` — a two-phase path that keeps memory flat and transactions short at any row count (1M rows is the design target, 10M the stretch):
+
+**Phase A — validate, no document writes.** One transaction applies the definitions (the same fresh-branch pass the plain import runs: domain, doctypes, views, role templates, indexes) and then streams every bundled row through the gate battery: `--into` rewrite, defaults/normalize/`Document::Validation` (`validate_document_schema!`), the authoring gate, the secret-leaf shape check, and in-bundle duplicate detection per unique field (an in-memory set of value hashes — about 8 bytes per value per unique field, acceptable at 10M rows). Phase A writes no document. The first refusal raises, rolls the definitions back with it, and the caller receives the same error shape as the plain path: file, line, field, `details`. The transaction commits only once every row has passed — a refusal here is truly all-or-nothing.
+
+**Phase B — write in chunks.** Every `--chunk-size` rows (default 5,000) commit through one set-based statement: a single `INSERT INTO mutations SELECT … FROM unnest(...)` per chunk (see *Set-based ingest* below). The per-row work before the write runs the same gates again (deterministic — the same battery Phase A ran), plus `Replication::SyncPull` (replica values) and `Secrets::Adoption`; the reference labels resolve in one batched query per target doctype per chunk (a recording render collects the tokens, one query fetches the labels — never one query per row). A fresh domain holds nothing, so there is no per-row existence probe.
+
+A chunk commits on its own, so the longest transaction a bulk import pins is one chunk (about a second at the default 5,000 rows), not the whole import. Events: per-document creates enqueue no events on either path — the bulk path keeps it that way. Each committed chunk logs its duration at debug level, so an operator can observe the longest pinned transaction.
+
+**Failure in Phase B** (a `23505` race, a database error, a crash): the domain stays, with the rows committed so far. The CLI prints the last committed row (file, line, qualified id) and exits non-zero. `domain:import --resume` re-runs Phase A against the standing definitions, then Phase B skips the already-committed ids one chunk at a time (one `SELECT id … WHERE id = ANY($1)` per chunk, not per row) — the end state equals a clean run. `--drop-on-failure` calls `Domain::Drop` instead; the dropped domain's mutation rows stay in the log (see *Atomicity*).
+
+**Merge branch and every other caller** (`Domain::Publish`, `Package::Install`, `Package::Upgrade`) stay on the single-transaction per-row path — those flows need all-or-nothing. A merge import that carries documents is capped at `import_export.max_import_rows` (default 100,000); above the cap it refuses with a `422` pointing at a fresh import.
+
+`scripts/bench-portable-documents.cr` measures the path end to end against the dev database: it seeds a `benchsrc` domain with N Items (a unique string field) and N Notes (a reference field read by the `display_name` template, an owned child), streams an export, bulk-imports it into `benchdst`, and reports wall time, rows/s, the process peak RSS, and the peak single-chunk transaction duration. Run it before and after any change to the bulk path.
+
+### Document write path (single-transaction path)
 
 For each bundled document the import:
 
@@ -338,11 +468,23 @@ References to doctypes outside the bundle (e.g. an `iam.*` reference inside an `
 
 ### Post-commit display_name and search backfill
 
-A doctype whose `display_name` template contains at least one `$<field>` token naming a `reference` field may have stored the type-label fallback at write time if the referenced doctype was created later in the same transaction. After a successful document import, the import recomputes `display_name` for every such doctype and UPDATEs rows whose stored value drifted — `Domain::Portable::Import#refresh_reference_display_names` mirrors the post-commit backfill `Document::Create` would have run if every reference target already existed. When the doctype declares no `search` template, the same UPDATE also refreshes the `search` corpus from the new label — the fallback corpus is the folded `display_name` (see [`search.md`](search.md) → The searchability flag). A doctype with a `search` template keeps its stored corpus; the import does not re-render templated corpora on this path. Only runs when at least one document was created; a definition-only import never enters this branch.
+A doctype whose `display_name` template contains at least one `$<field>` token naming a `reference` field may have stored the type-label fallback at write time if the referenced doctype was created later in the same transaction. After a successful document import, the import recomputes `display_name` for every such doctype and UPDATEs rows whose stored value drifted — `Domain::Portable::Import#refresh_reference_display_names` mirrors the post-commit backfill `Document::Create` would have run if every reference target already existed. When the doctype declares no `search` template, the same UPDATE also refreshes the `search` corpus from the new label — the fallback corpus is the folded `display_name` (see [`search.md`](search.md) → Which doctypes join search). A doctype with a `search` template keeps its stored corpus; the import does not re-render templated corpora on this path. Only runs when at least one document was created; a definition-only import never enters this branch.
+
+The scan reads the doctype's rows in keyset batches (`BACKFILL_BATCH = 5,000` rows per batch, ordered by id), so a million-row doctype never loads its corpus into memory. Each batch runs the same two-pass render the bulk writer uses per chunk: a recording pass collects the reference tokens, one query per target doctype fetches the stored labels, and the second render computes the final values. A batch that changes no row issues no UPDATE.
+
+### Set-based ingest
+
+Migration `0017_bulk_projection_columns.sql` gives `mutations` three nullable columns — `projection_search text`, `projection_links jsonb`, `projection_display_name varchar(255)`. The projection create trigger (`projection_from_create`) prefers a non-null column value and falls back to the transaction GUCs when the column is NULL, so every existing writer (HTTP writes, the per-row import path, compaction snapshots, rollbacks — everything that stages `harness.mutation_*` GUCs) keeps its behavior unchanged. Three typed columns over a jsonb sidecar key: the trigger's reads stay direct (no jsonb extraction on the hot path), the NULL sentinel is explicit, and `display_name` reuses the projections column width (255) for the same truncation guarantee. The bulk writer is the only writer that fills the columns.
+
+The columns remove the coupling that pinned the bulk import to one statement per row: the trigger reads `display_name`/`search`/`links` from transaction-local GUCs, and a GUC cannot vary per row inside one multi-row INSERT. With the values carried per row, Phase B writes each chunk as a single `INSERT INTO mutations SELECT … FROM unnest($4::text[], …)` — the mutation rows build from per-row arrays in the driver, and PostgreSQL expands them in one round trip. The set-based path does not use `harness.bypass_projection_triggers` to write projections directly: the trigger stays the only projection writer, so the two paths cannot drift. (A `COPY`-into-staging variant was measured at the same per-row cost as `unnest` and was not taken.)
+
+The columns are intentionally nullable and carry no default — a row with all three NULL is an ordinary GUC-staged mutation. The projections a chunk produces are byte-identical to the per-row path's (a spec asserts this for the bench doctypes, timestamps aside). One consequence of the set-based form: the chunk's rows share one `emitted_at`, because `now()` is transaction-scoped — the same value the per-row path produced inside one chunk transaction.
 
 ### Idempotency
 
 Document creation on import is idempotent: a row whose `(domain, doc_type, id)` already exists on the target (non-deleted) is skipped. Re-importing an identical bundle with `--merge` produces no new mutations. Document updates on merge are **out of scope** — the operator should `db_reset` and re-import to refresh data.
+
+On the bulk path the same rule drives `--resume`: Phase B skips the ids that already committed (one batched query per chunk) and writes only the missing rows. A failed bulk import plus `--resume` ends in the same state as a clean run. The bulk path needs no per-row existence check on a fresh target — nothing can exist there until Phase B writes it.
 
 ---
 
@@ -368,4 +510,6 @@ A **document row** is checked for schema shape but not for reference existence, 
 - [`collection-view.md`](collection-view.md) — General vs Personal CollectionView distinction drives what the bundle captures.
 - [`doctype-system.md`](doctype-system.md) — The version gate and `$force` semantics mirror `Doctype::Update`'s behaviour.
 - [`cli.md`](cli.md) — `domain:export` and `domain:import` CLI entry points.
+- [`rbac.md`](rbac.md) — Role templates and composition; the `source` lineage stamp the bundle import writes.
+- [`dev-domain-watcher.md`](dev-domain-watcher.md) — The dev watcher syncs folder bundles, role templates included, through the same `Import.call`.
 - [`shared/fixtures.md`](../shared/fixtures.md) — The `data/fixtures/` directory IS this bundle format; `scripts/import-fixtures` runs `domain:import` across every fixture bundle in dependency order (`production` before `iam` — the import authoring gate validates bundled role scopes against registered doctypes).

@@ -1,0 +1,24 @@
+{
+  "name": "all_collapses",
+  "description": "An unrestricted line collapses the folded group to unrestricted.",
+  "templates": [
+    {
+      "permissions": [
+        { "action": "read", "on": "crm.Deal", "scope": ["$mine"] }
+      ],
+      "visible_tags": { "*.*": ["default"] }
+    },
+    {
+      "permissions": [
+        { "action": "read", "on": "crm.Deal" }
+      ],
+      "visible_tags": { "*.*": ["default"] }
+    }
+  ],
+  "expected": {
+    "permissions": [
+      { "action": "read", "on": "crm.Deal" }
+    ],
+    "visible_tags": { "*.*": ["default"] }
+  }
+}

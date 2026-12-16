@@ -168,8 +168,10 @@ module Facet
       # readable by the caller.
       #
       # A refused lookup (no read grant on the target doctype) and an empty
-      # result answer the same `reference_filter_mismatch` code: an
-      # unreadable target must be indistinguishable from a missing one.
+      # result answer the same `reference_filter_mismatch` code and the same
+      # union message: an unreadable target must be indistinguishable from
+      # a missing one. The message names all three causes (absent, outside
+      # the filter, not visible) and never says which applies.
       private def self.check_single_reference(
         db : DB::Connection,
         field_name : String,
@@ -199,23 +201,27 @@ module Facet
 
         case result
         in Facet::ServiceError
-          # A refused lookup is a non-disclosing miss: the message never
-          # mentions permissions, so the answer matches the empty-result
-          # branch below.
-          errors << ValidationError.new(
-            field: error_path,
-            message: "referenced document '#{ref_id}' in #{target_domain}.#{target_doctype} does not exist or does not match the required filter",
-            code: "reference_filter_mismatch",
-          )
+          # A refused lookup is a non-disclosing miss: the union message
+          # names visibility beside the other causes, but never says which
+          # one applies — the answer matches the empty-result branch below.
+          errors << reference_mismatch(error_path, ref_id, target_domain, target_doctype)
         in Document::List::Result
           if result.items.empty?
-            errors << ValidationError.new(
-              field: error_path,
-              message: "referenced document '#{ref_id}' in #{target_domain}.#{target_doctype} does not exist or does not match the required filter",
-              code: "reference_filter_mismatch",
-            )
+            errors << reference_mismatch(error_path, ref_id, target_domain, target_doctype)
           end
         end
+      end
+
+      # Builds the one union message both miss branches emit: the value may
+      # be absent, may sit outside the declared filter, or may be invisible
+      # to the caller's grants. Naming all three keeps the no-leak property
+      # in both branches with one string — the code never says which applies.
+      private def self.reference_mismatch(error_path : String, ref_id : String, target_domain : String, target_doctype : String) : ValidationError
+        ValidationError.new(
+          field: error_path,
+          message: "referenced document '#{ref_id}' in #{target_domain}.#{target_doctype} does not exist, does not match the required filter, or is not visible with your grants",
+          code: "reference_filter_mismatch",
+        )
       end
 
       # Runs one `id__eq` + declared-filter lookup against the target doctype.

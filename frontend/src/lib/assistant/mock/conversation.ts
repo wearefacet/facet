@@ -27,7 +27,8 @@ export class MockConversationStore {
 			cache_key: ulid(),
 			system_prompt: 'You are a helpful assistant.',
 			context: input.context ?? {},
-			enabled_tools: input.enabled_tools ?? [],
+			// The tool set is server-owned — the mock mounts none.
+			enabled_tools: [],
 			created_at: now,
 			updated_at: now,
 			archived_at: null,

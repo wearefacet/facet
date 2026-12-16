@@ -6,7 +6,7 @@ audience: [admin]
 features: [IAM-06, RBC-01, RBC-02, RBC-04, RBC-05, FE-11]
 sidebar:
   order: 5
-verified_at: eccc9f8
+verified_at: 35d690ca
 ---
 
 A new hire joins the Brightwater warehouse: Pat Mardell. He needs the
@@ -92,8 +92,8 @@ The role already exists in the Brightwater example (tutorial 2 or
 | `clients.Company`, `clients.Contact` | read |
 | `core.Comment`, `core.Attachment` | read, create, update, delete |
 
-And one absence that carries the tutorial: `visible_tags` lists `default`
-but not `finance`.
+And one absence that carries the tutorial: the role's `visible_tags` map
+grants `default` but not `finance`.
 
 ## 3. See the field tag work
 

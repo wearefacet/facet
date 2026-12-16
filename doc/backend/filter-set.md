@@ -1,80 +1,70 @@
-# FilterSet
+# Filter grammar — keys, values, and clause emission
 
-`Facet::Util::FilterSet` composes SQL WHERE-clause fragments from a hash of filter keys with operator suffixes (e.g. `"age__gte"`, `"name__match"`). It is designed to be composable: multiple `FilterSet` instances can be combined with `+` to produce an AND-joined SQL fragment.
-
-This is a **query-level utility** — it translates user-facing filter expressions into PostgreSQL `content->>'field'` comparisons. It has no knowledge of doctype schemas or field types.
+The filter grammar turns user-facing filter expressions (and RBAC scope predicates) into PostgreSQL WHERE fragments over the `projections` table. One core owns the clause emission; this doc describes the key vocabulary (`Util::FilterSet`), the compiler that emits the clauses (`Util::PredicateCompiler`), and the type-aware builders the compiler delegates to (`Util::FilterClauses`).
 
 ## Source Files
 
-- `src/util/filter_set.cr` — the schema-agnostic text-operator builder
-- `src/util/filter_clauses.cr` — the type-aware clause builders (`Util::FilterClauses`), shared with the RBAC scope SQL surface
+- `src/util/filter_set.cr` — the filter-key grammar: the `field__op` split and the `__in` entry bound
+- `src/util/predicate_compiler.cr` — the unified predicate compiler (`Util::PredicateCompiler`): the resolved-value model, the clause emitters, the bucket router, the system/actor clause builders, the datetime UTC normalization, and the authoring admission tables (`allowed_operators`, `serves?`)
+- `src/util/filter_clauses.cr` — the type-aware clause builders (`Util::FilterClauses`): range, typed, money, container, and reference builders, shared with the RBAC scope surface
 - `src/util/like_escape.cr` — the shared LIKE/ILIKE pattern escaper (`Util::LikeEscape`)
 
-## Public API
+## The filter key (`Util::FilterSet`)
 
-### Constructor
-
-```crystal
-FilterSet.new(filters : Hash(String, JSON::Any))
-```
-
-Each key in the hash is a field name optionally followed by `__<operator>` (e.g. `"salary__gte"`). Values are escaped as PG literals and compared as text.
-
-### Instance Methods
+Every filter target is a field name optionally followed by `__<operator>` (e.g. `"salary__gte"`). A bare key means `eq`.
 
 | Method | Returns | Description |
 |---|---|---|
-| `#empty?` | `Bool` | `true` when no filters were provided |
-| `#to_sql` | `String` | Combined SQL fragment (AND-joined), or `""` when empty |
-| `#clauses` | `Array(String)` | Individual clause strings |
-| `#+(other : FilterSet)` | `FilterSet` | Returns a new set with clauses of both sets AND-joined |
-
-### Class Methods
-
-| Method | Returns | Description |
-|---|---|---|
-| `.build_clause(key, value)` | `String` | Builds a single SQL WHERE clause from a key-value pair |
-| `.escape_literal(value)` | `String` | Escapes a `JSON::Any` value as a PostgreSQL literal |
 | `.parse_filter_key(key)` | `{String, String}` | Splits `"field__op"` into `{"field", "op"}` (defaults to `"eq"`) |
+| `MAX_IN_VALUES` | `Int32` | `100` — the maximum number of entries one `__in` value may carry |
 
-### Supported Operators
+That is the whole module. Clause emission used to live here; it moved to `Util::PredicateCompiler`, so every surface (the document filter grammar, the RBAC scope paths, context-set resolution) compiles through one emitter set.
+
+## The unified compiler (`Util::PredicateCompiler`)
+
+Two public entries:
+
+- `compile_user_filters(definition, filters, offset, parent_id)` — the user filter hash, compiled in strict mode: a malformed money filter raises `Util::FilterClauses::MoneyFilterError` (the service layer surfaces a 422), everything else degrades to an always-false (`FALSE`) clause. `Document::FilterCompiler` validates loud first (unknown field, unserved operator, invisible field, wrong value shape → 422/403), then delegates here.
+- `compile_predicates(predicates, definition, offset, strict: false)` — the resolved-predicate model that the RBAC scope surfaces feed in trusted mode: a malformed value degrades to `FALSE` instead of raising.
+
+The resolved-value model: one predicate carries a canonical field, an operator, and a value of one of four kinds — **forms** (one or more logical values, each a list of stored binds; a reference id matches bare and qualified, `$self` matches both principal forms, a context set is one logical value per resolved entry), **null** (`eq` reads `IS NULL`, `ne` reads `IS NOT NULL`), **unsatisfiable** (`FALSE` under every operator), or **raw** (an unexpanded value for the delegated type-aware builders). A forms predicate can carry the **numeric marker**: the resolver sets it for a data value (a literal, an `in` array, or a set) on an `integer` / `duration` field, and the emitter binds it against `jsonb_as_numeric` with `::numeric` casts — the same shapes the typed bucket compiles on the user surface. Identity values are never marked.
+
+Clause families, in compile order (the order fixes placeholder numbering; the clauses AND-compose):
+
+1. range (`period` / `dateperiod` GiST LHS)
+2. system columns (`id`, `created_at`, `updated_at`, `deleted_at`)
+3. actor columns (`created_by`, `last_updated_by`)
+4. typed comparisons (`integer` / `duration` / `boolean` via `jsonb_as_numeric` / `jsonb_as_boolean`)
+5. money (`facet_money_value_as_numeric` + `__currency`)
+6. container (`array` / collection-reference JSONB containment)
+7. reference (dual-form bare/qualified matches)
+8. plain scalars (text extraction)
+9. `search` (trigram ILIKE over the accent-folded corpus; bare key only)
+10. `parent_id` (the reserved `meta->>'parent_id'` linkage)
+
+Membership binds are chunked: one `= ANY(ARRAY[...])` group carries at most 1000 binds (`MEMBERSHIP_CHUNK`); a longer value list splits into OR-combined groups, so a large context set stays inside the driver's parameter ceiling.
+
+### Text and pattern operators (`__eq`, `__ne`, `__match`, `__starts_with`, `__in`)
 
 | Suffix | SQL Output | Example |
 |---|---|---|
-| *(none)* / `__eq` | `content->>'field' = 'val'` | `name=Alice` |
-| `__ne` | `content->>'field' IS DISTINCT FROM 'val'` | `status__ne=archived` |
-| `__gt` | (see Typed comparison operators) | `age__gt=25` |
-| `__gte` | (see Typed comparison operators) | `age__gte=18` |
-| `__lt` | (see Typed comparison operators) | `age__lt=65` |
-| `__lte` | (see Typed comparison operators) | `age__lte=100` |
-| `__match` | `content->>'field' ILIKE '%' || $n || '%' ESCAPE '\\'` | `name__match=smith` |
-| `__starts_with` | `content->>'field' ILIKE $n || '%' ESCAPE '\\'` | `name__starts_with=Al` |
-| `__between` | (see Typed comparison operators) | `age__between=[18,65]` |
+| *(none)* / `__eq` | `content->>'field' = $n` | `name=Alice` |
+| `__ne` | `content->>'field' IS DISTINCT FROM $n` | `status__ne=archived` |
 | `__in` | `content->>'field' = ANY(ARRAY[$n, $n+1, …])` | `status__in=[open,won]` |
+| `__match` | `content->>'field' ILIKE '%' \|\| $n \|\| '%' ESCAPE '\'` | `name__match=smith` |
+| `__starts_with` | `content->>'field' ILIKE $n \|\| '%' ESCAPE '\'` | `name__starts_with=Al` |
 
-The text-based operators (`__eq`, `__ne`) are correct as text comparison for text-typed fields — stored JSON values extract to text via `->>`, and string/boolean/enum/date equality survives the round-trip. On `integer` / `duration` fields they route through the typed builder when the field declares `equality` / `comparison` (see below), so the `btree_numeric` index stays usable.
+On `integer` / `duration` fields `__eq` / `__ne` route through the typed builder when the field declares `equality` / `comparison` (see below), so the `btree_numeric` index stays usable. Without that declaration they stay on the text path, so a unique integer field keeps its text `unique_btree`.
 
-### Membership operator (`__in`)
+`Util::FilterSet::MAX_IN_VALUES` (100) bounds the array: a longer array degrades to `FALSE` at compile time (the REST backstop), while the agent surfaces raise `InvalidParams` naming the bound before any SQL runs. An empty array degrades to `FALSE` — no value in an empty set matches. On `enum` fields the entries are the stored enum keys, matched as exact text.
 
-`__in` filters by a set: the value is a JSON array, and the clause is `content->>'field' = ANY(ARRAY[$n, $n+1, …])` — one bind parameter per entry. On `integer` / `duration` fields the typed builder intercepts it with the same cast helper as the comparison operators (`jsonb_as_numeric(content->'field') = ANY(ARRAY[$n::numeric, …])`). `__in` serves the system `id`, scalar, and typed fields only — money, container (array), range, and reference fields reject it in the tool-layer validation sets (fail loud rather than serve a half-right form). On `enum` fields the entries are the stored enum keys, matched as exact text.
+### Pattern escaping
 
-`Util::FilterSet::MAX_IN_VALUES` (100) bounds the array: a longer array degrades to `FALSE` at compile time (the REST backstop), while the agent surfaces raise `InvalidParams` naming the bound before any SQL runs. An empty array degrades to `FALSE` — no value in an empty set matches.
-
-### Pattern operators (`__match`, `__starts_with`) and LIKE escaping
-
-`__match` is a **contains-substring** match (`%term%`) and `__starts_with` is a **prefix** match (`term%`); both are case-insensitive. The bound value passes through `Util::LikeEscape.escape`, which escapes the PostgreSQL LIKE/ILIKE special characters (`\`, `%`, `_`), and the SQL fragment carries an explicit `ESCAPE '\'` clause. A `%` or `_` in the caller's value is therefore matched **literally**, never as a wildcard:
-
-```crystal
-set = FilterSet.new({"name__match" => JSON::Any.new("50%off")})
-# SQL: content->>'name' ILIKE '%' || $1 || '%' ESCAPE '\'
-# Bound value: "50\%off"
-```
-
-The same escape contract applies to every ILIKE surface in the codebase: `Document::List`'s search filter (the `search` operator — it folds the term through `Util::DiacriticFold` **before** escaping, since folding never creates a metacharacter), `Document::List`'s `id__match` system-column branch, and `Assistant::Conversation`'s text-column `__match`.
+`__match` is a **contains-substring** match (`%term%`) and `__starts_with` is a **prefix** match (`term%`); both are case-insensitive. The bound value passes through `Util::LikeEscape.escape`, which escapes the PostgreSQL LIKE/ILIKE special characters (`\`, `%`, `_`), and the SQL fragment carries an explicit `ESCAPE '\'` clause. A `%` or `_` in the caller's value is therefore matched **literally**, never as a wildcard — a filter for `50%off` binds the escaped form `50\%off`. The same escape contract applies to every ILIKE surface in the codebase: the search filter (which folds the term through `Util::DiacriticFold` **before** escaping, since folding never creates a metacharacter), the `id__match` system-column branch, and the scope pattern emitters (one escaped bind per resolved context-set value).
 
 ### Typed comparison operators (`__eq`, `__ne`, `__gt`, `__gte`, `__lt`, `__lte`, `__between`, `__in`)
 
-For `integer` / `duration` fields, `__gt`, `__gte`, `__lt`, `__lte`, `__between`, and `__in` are **not** handled by `FilterSet`; `__eq` / `__ne` join them when the field declares an `equality` / `comparison` capability (the `btree_numeric` index exists). Without that declaration they stay on the text path, so a unique integer field keeps its text `unique_btree`. For `boolean` fields, the ordering operators (`__gt`, `__gte`, `__lt`, `__lte`, `__between`, `__in`) are typed; `__eq` / `__ne` stay on the text path because the boolean index is a plain btree on `content->>'field'`. `Util::FilterClauses.typed_clauses` intercepts the typed operators and reads the JSONB value directly via IMMUTABLE cast helpers selected from the doctype field's declared type:
+For `integer` / `duration` fields, `__gt`, `__gte`, `__lt`, `__lte`, `__between`, and `__in` are typed; `__eq` / `__ne` join them when the field declares an `equality` / `comparison` capability (the `btree_numeric` index exists). For `boolean` fields, the ordering operators are typed; `__eq` / `__ne` stay on the text path because the boolean index is a plain btree on `content->>'field'`. `Util::FilterClauses.typed_clauses` intercepts the typed operators and reads the JSONB value directly via IMMUTABLE cast helpers selected from the doctype field's declared type:
 
 | Field type | LHS expression |
 |---|---|
@@ -83,15 +73,13 @@ For `integer` / `duration` fields, `__gt`, `__gte`, `__lt`, `__lte`, `__between`
 
 The bound value is coerced to the matching SQL type on the parameter side (`$n::numeric` / `$n::boolean`), so a query-string string value (`age__gt=20`, parsed as `JSON::Any(String)`) and a JSON-body numeric value (`age__gt: 20`, parsed as `JSON::Any(Int64)`) compile to the same numeric comparison. On the list path a non-array `__between` value raises before the builder runs (`Document::FilterCompiler` shape validation, reason `malformed_filter_value`); inside the builder — and for direct `Util::FilterClauses` callers — a non-array or wrong-arity `__between` still degrades to `FALSE` rather than raising.
 
-For text-typed fields (`string`, `date`, `datetime`, `enum`, …) these operators remain in `FilterSet` — text comparison is correct for them (datetime is stored as tz-normalized RFC-3339, which is lexicographically sortable).
+For text-typed fields (`string`, `date`, `datetime`, `enum`, …) these operators remain text comparisons — text comparison is correct for them (datetime is stored as tz-normalized RFC-3339, which is lexicographically sortable).
 
 The per-type operator ceilings (`Doctype.supported_operators` in `src/doctype/filter_capability.cr`) are the single source both the clause routing and the derived `operators` metadata intersect with: `FieldDefinition#operators` and `Doctype::DerivedOperators` never stamp an operator outside the field type's ceiling, so the frontend filter bar cannot offer an operator this compiler would answer `unsupported_filter_operator` (`comparison` fans out to `ne` on a money field, but the money builder does not serve it — the metadata drops it).
 
-`FilterSet` is deliberately schema-agnostic (per its documented contract) — it has no knowledge of doctype field types, only of field names + URL suffixes. Type-aware intercept happens at the query layer (`Document::List`) where the definition is available.
-
 ### Money operators (`__eq`, `__gt`, `__gte`, `__lt`, `__lte`, `__between`, `__currency`)
 
-`money` fields are also **not** handled by `FilterSet` — `Util::FilterClauses.money_clauses` intercepts every money operator and routes through the IMMUTABLE `facet_money_value_as_numeric(content->'field')` helper for value comparisons, plus `content#>>'{field,currency}'` for the `__currency` operator.
+`money` fields route through `Util::FilterClauses.money_clauses` and the IMMUTABLE `facet_money_value_as_numeric(content->'field')` helper for value comparisons, plus `content#>>'{field,currency}'` for the `__currency` operator. The RBAC scope path shares the builder — a scope `eq` literal on a money field compiles to the same numeric value-member clause as the user filter.
 
 | Operator | Value form | SQL output |
 |---|---|---|
@@ -99,15 +87,11 @@ The per-type operator ceilings (`Doctype.supported_operators` in `src/doctype/fi
 | `__between` | `["<CCY> <a>", "<CCY> <b>"]` (shared CCY) | `facet_money_value_as_numeric(content->'field') BETWEEN $n::numeric AND $n+1::numeric` (+ optional currency predicate) |
 | `__currency` | `"<CCY>"` | `content#>>'{field,currency}' = $n` |
 
-The filter value grammar accepts a currency-prefixed `"<CCY> <amount>"` form (parsed by `Util::MoneyFilterValue`) that adds a same-row currency predicate, or a bare `"<amount>"` form that compares numerically across all currencies. Unknown currency tickers or malformed amounts raise `Util::FilterClauses::MoneyFilterError` which `List.call` surfaces as a 422. Mixed-currency `__between` bounds are also rejected with 422 (cross-currency ranges are ambiguous as a filter).
-
-`FilterSet` is deliberately schema-agnostic (per its documented contract) — money operator expansion lives at the query layer (`Document::List`) where the definition is in scope. See [`util-money.md`](util-money.md) for the money data shape and [`index-management.md`](index-management.md#money-indexes-money) for the supporting composite indexes.
+The filter value grammar accepts a currency-prefixed `"<CCY> <amount>"` form (parsed by `Util::MoneyFilterValue`) that adds a same-row currency predicate, or a bare `"<amount>"` form that compares numerically across all currencies. Unknown currency tickers or malformed amounts raise `Util::FilterClauses::MoneyFilterError` which `List.call` surfaces as a 422 (trusted mode degrades to `FALSE`). Mixed-currency `__between` bounds are also rejected with 422 (cross-currency ranges are ambiguous as a filter). See [`util-money.md`](util-money.md) for the money data shape and [`index-management.md`](index-management.md#money-indexes-money) for the supporting composite indexes.
 
 ### Range operators (`__contains`, `__overlaps`, `__within`)
 
-These operators apply **only** to `period` and `dateperiod` fields and are **not** handled by `FilterSet` itself. Their clauses are built by `Util::FilterClauses.range_clauses`, which takes the doctype definition, identifies range-type fields, and expands the LHS into the matching `facet_tstzrange(content#>>'{field,start}', content#>>'{field,end}')` / `facet_daterange(...)` expression so the GiST range index is used.
-
-`FilterSet` is deliberately schema-agnostic (per its documented contract) — it has no knowledge of doctype field types, only of field names + URL suffixes. Range operator expansion happens at the query layer (`Document::List`) where the definition is available.
+These operators apply **only** to `period` and `dateperiod` fields. Their clauses are built by `Util::FilterClauses.range_clauses`, which takes the doctype definition, identifies range-type fields, and expands the LHS into the matching `facet_tstzrange(content#>>'{field,start}', content#>>'{field,end}')` / `facet_daterange(...)` expression so the GiST range index is used.
 
 | Suffix | SQL Output | Index |
 |---|---|---|
@@ -119,29 +103,14 @@ These operators apply **only** to `period` and `dateperiod` fields and are **not
 
 The LHS uses the IMMUTABLE wrapper functions (`facet_tstzrange` / `facet_daterange`) so the WHERE expression matches the GiST index expression byte-for-byte — PostgreSQL's planner matches on the parsed expression tree, so using the raw `tstzrange(...)` constructor in the WHERE clause would NOT use the index.
 
-## Composition
+### JSONB container fields (`array`, collection references)
 
-Two `FilterSet` instances can be AND-combined:
+An `array` field, or a `reference` field with `collection: true`, stores a JSONB array — `content->>'field'` serializes the whole array into one text blob, so the container emitters bind element tests and `@>` arrays from the value's stored forms instead: `Eq`/`Overlaps` → per-element `content->'field' ? $n` tests OR-combined; `Contains` → `content->'field' @> $n::jsonb` (a whole-array user value binds as one array form, byte-identical to the pre-unification shape); `$null` with `eq` → `content->'field' IS NULL`; every other operator → `FALSE`. See [`rbac.md`](rbac.md) for the scope-side container rules (collection references serve `eq` only).
 
-```crystal
-user_filters = FilterSet.new({"status__eq" => "active"})
-scope_filters = FilterSet.new({"org_id__eq" => "acme_corp"})
-combined = user_filters + scope_filters
-combined.to_sql # => "content->>'status' = 'active' AND content->>'org_id' = 'acme_corp'"
-```
+### Authoring admission (one owner for the operator tables)
 
-This is the pattern for combining user-supplied filters with RBAC scope restrictions.
+`Util::PredicateCompiler.allowed_operators(definition, field)` returns the operator suffixes the grammar serves for a field — the derived set from the field's declared `filters` capabilities (plus the `in`/`ne` ride-alongs on `eq`) intersected with the type's runtime ceiling. `Document::FilterCompiler` and `RBAC::Validator` both ask it, so the user surface and scope authoring refuse the same operator set. `serves?(definition, field, operator, shape)` is the value-side admission matrix the scope validator asks per value shape (literal, `$self`/`$organizational_unit`, context set, `$null`, `in` array) — authoring admits exactly what the runtime compiles.
 
 ## Usage in Document::List
 
-`Document::List` partitions the incoming filter hash (see `partition_filters`) by routing:
-- range operators on `period` / `dateperiod` fields to `Util::FilterClauses.range_clauses`,
-- typed comparison operators on `integer` / `duration` fields (`__eq` / `__ne` only when the field declares `equality` / `comparison`) and the ordering operators on `boolean` fields to `Util::FilterClauses.typed_clauses`,
-- every money operator on `money` fields (including the money-specific `__currency`) to `Util::FilterClauses.money_clauses`,
-- system-column filters (`id`, `created_at`, `updated_at`) to `build_system_clauses`,
-- everything else (text-based `__eq` / `__ne` / `__match` / `__starts_with`, and comparison ops on text-typed fields) to `FilterSet`.
-
-```crystal
-filter_set = Util::FilterSet.new(scalar_filters, offset: all_params.size)
-where_clauses << filter_set.to_sql unless filter_set.empty?
-```
+`Document::List` calls `Document::FilterCompiler.compile(definition, filters, offset)` as its only filter-compile step. That validates the raw hash loud (unknown field → 422, unserved operator → 422, invisible field → 403, wrong value shape → 422) and delegates to `Util::PredicateCompiler.compile_user_filters`, which runs the partition, the datetime UTC normalization, and every clause family above. The reserved `parent_id` filter (extracted by `List`) compiles as the `meta->>'parent_id'` equality. See [`document.md`](document.md) for the list pipeline and [`rbac.md`](rbac.md) for the scope surface.

@@ -318,6 +318,14 @@ module Facet
         p.is_a?(Principal::Preview) ? p.preview_domain : nil
       end
 
+      # True when the principal dispatches under an app credential (app
+      # token, app-owned API key): an effective scope is attached, and every
+      # authorization answer must sit inside it. Sessions, user API keys,
+      # and MCP principals answer false.
+      def app_scoped? : Bool
+        !@app_grant.nil?
+      end
+
       # ── Authorization query (pure, no I/O) ─────────────────────────────
 
       # Layer-1 app-grant pre-check. Pure: no DB, no doctype store.

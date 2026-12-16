@@ -5,28 +5,27 @@ Plans are temporary. A plan retires into the docs it produced.
 | Plan                                                                        | Topic                                          |
 | --------------------------------------------------------------------------- | ---------------------------------------------- |
 | [`artifact-variants.md`](artifact-variants.md)                              | Artifact variants — backend-generated renditions in the flat `artifacts` table (draft — decisions D1–D9 in §8) |
-| [`container-release.md`](container-release.md)                              | Container release — backend changes, images, GHCR pipeline (Phases 0–7 green; Phase 8 first release run open — see the progress file) |
 | [`db-per-domain-placement.md`](db-per-domain-placement.md)                  | Per-domain database placement (phase target 2)  |
 | [`docker-install.md`](docker-install.md)                            | One-command Docker install (dev machines)       |
 | [`domain-restore.md`](domain-restore.md)                            | Restore a dropped domain — `Domain::Restore` feasibility study (draft — seven open decisions in §8) |
-| [`documentation/`](documentation/)                                  | Documentation website — whole-doc plan split into dispatchable work packages (see [`documentation/README.md`](documentation/README.md)) |
 | [`longtext-mermaid.md`](longtext-mermaid.md)                                | Mermaid diagrams in longtext markdown (planned — the skill corpus already documents the behaviour) |
+| [`marketplace-v1.md`](marketplace-v1.md)                            | Marketplace v1 — installable packages (shipped in `0.2.7` — see the status line) |
 | [`passkey-mfa-channel.md`](passkey-mfa-channel.md)                          | Passkey (WebAuthn) as an MFA channel — feasibility study, five open decisions in §8 |
-| [`qa-bugs/`](qa-bugs/)                                                     | QA bug verification — one file per finding of the 2026-12-04 F-series full re-run against `0.2.6` (see [`qa-bugs/INDEX.md`](qa-bugs/INDEX.md)) |
-| [`role-templates.md`](role-templates.md)                    | Role templates — compose a role from reusable concern bundles; rights + scope merge at authoring time, drift check for compliance (draft — seven open decisions in §8) |
-| [`structure-readability.md`](structure-readability.md)                      | Source structure readability refactor          |
-| [`test-baseline-restore.md`](test-baseline-restore.md)                      | Per-example test baseline restore — snapshot instead of re-seed (draft — precursors implemented, see §8) |
+| [`portable-domains.md`](portable-domains.md)                        | Bulk documents in portable-domain import/export (implemented in `0.2.7`) |
+| [`unified-predicate-compiler.md`](unified-predicate-compiler.md)    | One predicate compiler — collection filters, RBAC scopes, and context sets (implemented in `0.2.7` — retired into [`backend/filter-set.md`](../backend/filter-set.md) and [`backend/rbac.md`](../backend/rbac.md)) |
 
 Retired plans (implemented 2026-10/11, removed 2026-11-07): webhook SSRF rules → [`backend/webhook.md`](../backend/webhook.md); reference chips → [`frontend/markdown-editor.md`](../frontend/markdown-editor.md); `@facetapp/sdk` / `@facetapp/chat` → [`packages/`](../packages/); B-83 tool-trace, Run 35 F03 fixes — shipped, no doc.
 
-The code quality and dedup pass (implemented 2026-09-28, removed 2026-11-17) produced shared helpers that the concern docs describe: `HTTP::Helpers.require_csrf` and the `HTTP::Helpers`/`HTTP::Gates` split (`backend/http-layer.md`), and `Doctype::DefinitionGate` with its version gate (`backend/doctype-system.md`). Its three undecided items carry on with new evidence in [`structure-readability.md`](structure-readability.md) §10.
+The code quality and dedup pass (implemented 2026-09-28, removed 2026-11-17) produced shared helpers that the concern docs describe: `HTTP::Helpers.require_csrf` and the `HTTP::Helpers`/`HTTP::Gates` split (`backend/http-layer.md`), and `Doctype::DefinitionGate` with its version gate (`backend/doctype-system.md`).
 
 The markdown inline-references plan (implemented and green 2026-10-31, removed 2026-11-08) retired into [`frontend/markdown-editor.md`](../frontend/markdown-editor.md), [`frontend/sidecar-panel.md`](../frontend/sidecar-panel.md), [`backend/notifications.md`](../backend/notifications.md), [`backend/links.md`](../backend/links.md), and [`backend/search.md`](../backend/search.md). One open question survives it: should a mention grant the mentioned account read access to the host document? Today the `comment_mention` notification fires regardless of host read access, and its title carries the host display name — the plan's decision D3 accepted the leak.
 
+The documentation-website plan (implemented, removed 2026-12-06) retired into [`documentation.md`](../documentation.md) and [`site-docs.md`](../site-docs.md); the site itself lives in `site-docs/`.
+
 The QA verification plans (the F-series naive sweeps of 2026-11-17 through 2026-11-20, and the 2026-11-30 `quality-assurance` issue re-verification) retired on 2026-12-02: each finding now lives on its `quality-assurance.Issue` triage comments, and the implemented fixes retired into the concern docs (`backend/domain-grants.md`, `backend/replication.md`, `frontend/access-accounts.md`).
 
-The release-readiness audit findings live in [`audit/summary.md`](audit/summary.md).
-
-The agent-experience findings and their per-finding verification live in [`debug/agent-experience-findings-verification.md`](debug/agent-experience-findings-verification.md).
+The 2026-12-08 F-series full re-run against `0.2.7` (six findings, fixed 2026-12-11) retired on 2026-12-11: the fixes retired into [`backend/import-export.md`](../backend/import-export.md), [`backend/search.md`](../backend/search.md), [`backend/http-layer.md`](../backend/http-layer.md), [`backend/doctype-system.md`](../backend/doctype-system.md), [`frontend/document-view.md`](../frontend/document-view.md), and [`backend/rbac.md`](../backend/rbac.md). One open defect survives it: the drain-window GET 409s are a true write race — parallel reads of a schema-lagged document both run the snapshot migration, the `FOR UPDATE` runs in autocommit, and the losers collide on `idx_mutations_doc_id_idx` (`Document::Read`, `Document::List`).
 
 The E2E program plans are implemented; the harness and the scenario suite they produced are documented in [`e2e/README.md`](../../e2e/README.md).
+
+The agent-friendly auth plan (implemented 2026-12-14, no file — the brief lived outside the repo) retired into [`backend/oauth.md`](../backend/oauth.md) → Device authorization grant, [`backend/cli.md`](../backend/cli.md) → `keys:create`, [`backend/iam.md`](../backend/iam.md), and [`packages/cli.md`](../packages/cli.md); the user-facing recipes live in [`packages/cli/README.md`](../../packages/cli/README.md) → Using the CLI from an agent.

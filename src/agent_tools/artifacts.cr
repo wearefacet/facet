@@ -48,7 +48,7 @@ module Facet
         [
           Registry::Entry.new(
             name: "request_artifact_upload",
-            description: "Get a one-time signed upload URL for a file artifact. The URL is single-use and expires in about 5 minutes — upload immediately after minting. POST multipart/form-data to upload_url with exactly one part named 'file' carrying the raw bytes (send the file as the part body; do not base64-encode it, do not send JSON). Send the request WITHOUT an Authorization header — the URL signature is the credential, and a bearer token (for example an MCP token) is rejected by the REST auth gate. A successful upload answers 201 {id, filename, mime_type, size, sha256}; 403 with a 'reason' body means the URL expired or was already used — call this tool again for a fresh URL. Then link the returned id into a document with create_document or update_document: as the value of a 'file' field, or as a '[filename](urn:facet:artifact:<id>)' link inside a longtext field. After saving, verify the reference landed with list_artifact_refs — an unlinked upload is swept by prune after the retention window. 'size_bytes' (optional) is checked against the server cap up front so an oversized file fails before any bytes move.",
+            description: "Get a one-time signed upload URL for a file artifact. The URL is single-use and expires in about 5 minutes — upload immediately after minting. POST multipart/form-data to upload_url with exactly one part named 'file' carrying the raw bytes (send the file as the part body; do not base64-encode it, do not send JSON). Send the request WITHOUT an Authorization header — the URL signature is the credential, and a bearer token (for example an MCP token) is rejected by the REST auth gate. The id in the upload_url path is meta.grant_id — a one-time upload grant, not an artifact id; get_artifact answers NotFound for it. A successful upload answers 201 {id, filename, mime_type, size, sha256} — that id is the artifact id; take it from there. 403 with a 'reason' body means the URL expired or was already used — call this tool again for a fresh URL. Then link the artifact id into a document with create_document or update_document: as the value of a 'file' field, or as a '[filename](urn:facet:artifact:<id>)' link inside a longtext field. After saving, verify the reference landed with list_artifact_refs — an unlinked upload is swept by prune after the retention window. 'size_bytes' (optional) is checked against the server cap up front so an oversized file fails before any bytes move.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {
@@ -115,6 +115,9 @@ module Facet
           "meta" => JSON::Any.new({
             "expires_at" => JSON::Any.new(minted.expires_at.to_rfc3339),
             "max_bytes"  => JSON::Any.new(max),
+            # The one-time capability the URL path carries — not an artifact
+            # id. The artifact id exists only after the POST answers 201.
+            "grant_id" => JSON::Any.new(minted.uid),
           } of String => JSON::Any),
         })
       end

@@ -72,11 +72,13 @@ module Facet
       Log = ::Log.for("facet.import_export.import_job")
 
       # Executes one claimed import row. Expected failures (a failing row)
-      # return a `Failed` result and emit `import_failed`. A crash-class
-      # failure (missing artifacts, unknown doctype, a database error)
-      # raises `Jobs::JobError` / propagates — the worker turns it into a
-      # terminal `Failed` result via the handler contract, and the
-      # transaction's rollback already removed every row.
+      # return a `Failed` result and emit `import_failed` — a database-level
+      # unique-index violation on a row write joins this path, mapped to the
+      # structured row shape. A crash-class failure (missing artifacts,
+      # unknown doctype, any other database error) raises `Jobs::JobError` /
+      # propagates — the worker turns it into a terminal `Failed` result via
+      # the handler contract, and the transaction's rollback already removed
+      # every row.
       def execute(job : Jobs::Job) : Jobs::Handler::Result
         payload = Payload.from_json(job.payload.to_json)
 

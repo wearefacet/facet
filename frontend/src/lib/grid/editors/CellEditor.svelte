@@ -9,14 +9,15 @@
 	cell takes the mousedown, the shell commits the live draft (or cancels
 	an unparseable one), so a stray click never eats the typed text.
 
-	The `longtext` and the datetime-range editors float above the cell; the
-	rest fill the cell box. The grid mounts one shell per open editor and
-	drives the write through `oncommit`.
+	The `longtext` and the datetime-family editors float above the cell in
+	a portalled frame — the grid's scroll box would cut them on a short
+	grid — the rest fill the cell box. The grid mounts one shell per open
+	editor and drives the write through `oncommit`.
 -->
 
 <script lang="ts">
 	import type { CellEditorProps, CommitMove } from './types.js';
-	import { placeFloater } from '../floatPlacement.js';
+	import { portalFloater } from '../floatPlacement.js';
 	import TextEditor from './TextEditor.svelte';
 	import LongTextEditor from './LongTextEditor.svelte';
 	import IntegerEditor from './IntegerEditor.svelte';
@@ -73,6 +74,20 @@
 	const wide = $derived(
 		field.type === 'datetime' || field.type === 'period' || field.type === 'dateperiod'
 	);
+
+	/** The floating frames portal to the document body — a short grid's
+	 *  scroll box would cut them, and a bottom cell cannot flip: the room
+	 *  above holds only the header. The frame covers its anchor cell (the
+	 *  editor replaces the cell); the narrow ones take the cell's width,
+	 *  the wide ones keep their max-content width. The placement is
+	 *  synchronous: the frame must leave the cell before the editor's own
+	 *  focus action runs, or the focused input pokes past the scroller's
+	 *  bottom on a last-row cell and the focus scroll trips the
+	 *  close-on-scroll contract before the editor shows. The in-cell
+	 *  editors place nothing — they fill the cell box exactly. */
+	const floaterSpec = $derived(
+		floating ? { cover: true, matchAnchorWidth: !wide, immediate: true } : { active: false }
+	);
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -84,7 +99,7 @@
 	class="cell-editor"
 	class:floating
 	class:wide
-	use:placeFloater
+	use:portalFloater={floaterSpec}
 	onmousedown={(e) => e.stopPropagation()}
 >
 	{#if field.type === 'longtext'}
@@ -210,18 +225,5 @@
 		right: auto;
 		width: max-content;
 		max-width: min(92vw, 560px);
-	}
-
-	/* The flip classes come from the placeFloater action at runtime — they
-	   never appear in this template, so the selectors target them through
-	   `:global` (a plain class selector would be pruned as unused). */
-	.cell-editor.floating:global(.open-up) {
-		top: auto;
-		bottom: calc(100% + 1px);
-	}
-
-	.cell-editor.floating.wide:global(.open-right) {
-		left: auto;
-		right: 0;
 	}
 </style>

@@ -3,7 +3,8 @@
     level: 100
     name: admin
     description: "Full administrative access to all resources."
-    visible_tags: ["*"]
+    visible_tags:
+      "*.*": ["*"]
     connectivity: [mcp, webhook, api, assistant]
     permissions:
       - action: "*"
@@ -24,7 +25,8 @@
       definition (domain document, doctypes, views) only for domains the
       account is a domain editor of, and may discard the drafts it edits.
       Any editor can draft a new domain; the creator becomes its editor.
-    visible_tags: [default]
+    visible_tags:
+      "*.*": [default]
     connectivity: [api, assistant]
     permissions:
       # Content plane — everything except the definition surfaces and the
@@ -118,7 +120,8 @@
     level: 20
     name: viewer
     description: "Read-only access to all resources. Webhook reads are ownership-scoped: a viewer sees only webhooks their own account created."
-    visible_tags: [default]
+    visible_tags:
+      "*.*": [default]
     connectivity: [mcp, webhook, api, assistant]
     permissions:
       - action: read
@@ -133,7 +136,8 @@
     name: comment_author
     connectivity: [mcp, webhook, api, assistant]
     description: "Author-scoped read/update/delete on core.Comment via the $mine named scope, through the flat /api/core/Comment endpoint. Flat create is blocked for sidecar doctypes; commenting on a host document requires a nested grant on the host-scoped path (e.g. create crm.Task.Comment), which host create grants imply by prefix matching."
-    visible_tags: [default]
+    visible_tags:
+      "*.*": [default]
     permissions:
       - action: read
         "on": core.Comment
@@ -150,7 +154,8 @@
     name: attachment_owner
     connectivity: [mcp, webhook, api, assistant]
     description: "Uploader-scoped read/update/delete on core.Attachment via the $mine named scope, through the flat /api/core/Attachment endpoint. Flat create is blocked for sidecar doctypes; attaching a file to a host document requires a nested grant on the host-scoped path (e.g. create hr.Employee.Attachment), which host create grants imply by prefix matching."
-    visible_tags: [default]
+    visible_tags:
+      "*.*": [default]
     permissions:
       - action: read
         "on": core.Attachment
@@ -166,7 +171,8 @@
     level: 0
     name: anonymous
     description: "Unauthenticated API callers. A request that carries no credential runs under this role, so its read grants are the public API surface. Edit the grants like any other role; deleting the role re-disables unauthenticated access (401)."
-    visible_tags: [default]
+    visible_tags:
+      "*.*": [default]
     connectivity: []
     permissions:
       - action: read

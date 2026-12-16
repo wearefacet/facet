@@ -439,13 +439,10 @@ module Facet
         # the bare `search` filter is pulled out and re-added as a search /
         # display_name / id contains probe so the picker keeps working there.
         fallback_filters, search_fallback = extract_search_fallback(definition, filters)
-        filter_clauses, filter_params = FilterCompiler.compile(definition, fallback_filters, offset: all_params.size, skip_capability_check: skip_filter_capability_check, auth_context: auth_context, skip_visibility_check: skip_authorization)
+        filter_clauses, filter_params = FilterCompiler.compile(definition, fallback_filters, offset: all_params.size, skip_capability_check: skip_filter_capability_check, auth_context: auth_context, skip_visibility_check: skip_authorization, parent_id: parent_id)
         where_clauses.concat(filter_clauses)
         all_params.concat(filter_params)
         add_search_fallback_clause(where_clauses, all_params, search_fallback)
-
-        # Add parent_id filter
-        add_parent_filter(where_clauses, all_params, parent_id)
 
         {where_clauses.join(" AND "), all_params}
       end
@@ -590,18 +587,6 @@ module Facet
         value
       end
 
-      # Adds a parent_id filter clause if provided.
-      private def self.add_parent_filter(
-        where_clauses : Array(String),
-        all_params : Array(::DB::Any),
-        parent_id : String?,
-      ) : Nil
-        return if parent_id.nil?
-
-        where_clauses << "meta->>'parent_id' = $#{all_params.size + 1}"
-        all_params << parent_id
-      end
-
       # The 422 for a sort entry the doctype definition cannot serve — an
       # unknown field, or a field whose type is not sortable. Mirrors
       # `filter_error`: the structured detail lets clients branch on the
@@ -661,7 +646,7 @@ module Facet
               return sort_error("unknown_sort_field", col, "Unknown sort field '#{col}'")
             end
 
-            unless skip_authorization || RBAC::ReadEnforcer.field_visible?(auth_context, field_def)
+            unless skip_authorization || RBAC::ReadEnforcer.field_visible?(auth_context, definition, field_def)
               return Facet::ServiceError.new(403, "field '#{col}' is not visible to the active role")
             end
 

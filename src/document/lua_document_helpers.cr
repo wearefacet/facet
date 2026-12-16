@@ -574,7 +574,8 @@ module Facet
         LibLua.pushinteger(state, proj.version.to_i64)
         LibLua.setfield(state, -2, "version")
 
-        # content pushed as JSON string; Lua code can parse with json.decode()
+        # content pushed as JSON string; Lua code decodes it with
+        # util.json_decode (F03-N1 — a bare field read sees nil, no error)
         LibLua.pushstring(state, proj.content.to_json)
         LibLua.setfield(state, -2, "content")
 

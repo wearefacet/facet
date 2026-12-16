@@ -11,6 +11,8 @@
 // See `doc/backend/rbac.md` for the permission grammar and scope semantics.
 
 import { humanizeRoleName } from '$lib/authorization/roleMembership.js';
+import type { RoleDerivedFrom, RoleTemplateContent } from '$lib/iam/content.js';
+import type { VisibleTagsMap } from '$lib/iam/roleTags.js';
 
 // ── Wire format ───────────────────────────────────────────────────────────
 
@@ -47,12 +49,26 @@ export interface PermissionRaw {
 export interface RoleContent {
 	name: string;
 	description?: string;
-	visible_tags?: string[];
+	/** Per-doctype field-tag visibility (map form; legacy array normalised on read). */
+	visible_tags?: VisibleTagsMap;
 	/** Programmatic channels the role may open (mcp / webhook / api / assistant). */
 	connectivity?: string[];
 	/** Assistant token cap per account over a rolling 30-day window; null = unlimited. */
 	assistant_token_budget?: number | null;
 	permissions: PermissionRaw[];
+	/** Ordered template names the role follows. Non-empty ⇒ composed. */
+	template_refs?: string[];
+	/** Server-written provenance after a detach (custom roles only). */
+	derived_from?: RoleDerivedFrom | null;
+}
+
+/**
+ * A role-template list item as the editors read it. The list drivers only
+ * guarantee `id` and `mid` on `meta`; the editors read `data` alone.
+ */
+export interface TemplateListItem {
+	data: RoleTemplateContent;
+	meta: { id: string; mid?: string };
 }
 
 // ── Doctype registry ─────────────────────────────────────────────────────
@@ -74,7 +90,14 @@ export interface DoctypeDef {
 	children?: Record<string, { doctype: string; collection?: boolean }>;
 	fields?: Record<
 		string,
-		{ type: string; title?: string; description?: string; operators?: string[] }
+		{
+			type: string;
+			title?: string;
+			description?: string;
+			operators?: string[];
+			/** Sensitivity tags gating this field's visibility (default: `default`). */
+			tags?: string[];
+		}
 	>;
 	/**
 	 * Named scopes declared on this doctype (`definition.content.scopes`).
@@ -386,6 +409,18 @@ export function emptyRow(): DoctypeActionState {
 }
 
 /**
+ * True when the row carries at least one action with a non-empty scope set —
+ * the matrix's "granted" test for the Show-granted-only filter.
+ */
+export function grantPasses(
+	_node: DoctypeNode,
+	row: Partial<Record<string, ScopeValue[]>> | undefined
+): boolean {
+	if (!row) return false;
+	return Object.entries(row).some(([, val]) => Array.isArray(val) && val.length > 0);
+}
+
+/**
  * Normalise a raw scope value from a wire permission into the editor's
  * array model.
  *
@@ -425,7 +460,9 @@ function normalizeScope(raw: ScopeValue | ScopeValue[] | undefined): ScopeValue[
  * emits them again. This keeps the seeded roles' wildcard grants and their
  * carve-outs alive through an edit (B-350).
  */
-export function loadState(role: RoleContent | undefined): EditorState {
+export function loadState(
+	role: RoleContent | { permissions?: PermissionRaw[] } | undefined
+): EditorState {
 	const state: EditorState = {};
 	if (!role?.permissions) return state;
 
@@ -728,3 +765,23 @@ export function filterTree(domains: DomainTree[], query: string): DomainTree[] {
 	}
 	return out;
 }
+
+// ── Role templates (ported to ./roleTemplates.ts) ───────────────────────
+
+// The template-merge helpers live in `./roleTemplates.js` (mergeTemplates,
+// diffPermissionLines, impliedBy) with the origin maps the editor renders.
+// Re-exported here so callers can import from the model module the plan
+// named. The backend twin is `RBAC::TemplateMerge`
+// (spec/fixtures/rbac/template_merge/).
+export {
+	mergeTemplates,
+	diffPermissionLines,
+	impliedBy,
+	effectiveScopeOf,
+	templateDotColor,
+	UNRESTRICTED,
+	type MergedTemplates,
+	type TemplateContentLike,
+	type LineOrigins,
+	type TagOrigins
+} from './roleTemplates.js';

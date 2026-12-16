@@ -20,8 +20,16 @@ A fixture bundle is a directory `data/fixtures/{domain}.facet-domain/` with this
   views/{qualified}/
     document_views/{kind}.yml      # { content, meta } — core.DocumentView children (one per kind)
     collection_views/{slug}.yml    # { content, meta } — general core.CollectionView children
-  documents/{qualified}/{doc_id}.yml  # { content, meta } — one per user document
+  documents/{qualified}/{NNNNN}.jsonl  # JSONL shards — one document object per line, at most 10,000 lines
 ```
+
+Documents travel as **JSONL shards** — the same layout `facet domain:export --with-documents` writes. One shard file per 10,000 documents (`00000.jsonl`, `00001.jsonl`, …), one JSON object per line, lines ordered by document id:
+
+```
+{"id": "crm.Company.1", "content": { … }, "meta": { … }}
+```
+
+The shard id is the line's `id` field (there is no filename to derive it from). A doctype directory that carries both shards and per-file `*.yml` entries is refused.
 
 ### Entry file shape
 
@@ -34,15 +42,17 @@ Every `*.yml` entry file (except `bundle.yml`) is a YAML mapping with two keys:
 
 ### Document ids
 
-The bundle does **not** embed the document id inside the entry's `content` or `meta`. Instead, the id is the **filename stem** of the entry file:
+Definition entries keep the id in the **filename stem**; document shards carry the id in the JSON line:
 
 | Entry path | Document id |
 |---|---|
-| `documents/{Qualified}/{doc_id}.yml` | `{doc_id}` |
+| `documents/{Qualified}/{NNNNN}.jsonl` line | the line's `id` field (e.g. `crm.Company.1`) |
 | `doctypes/{Qualified}.yml` | `{Qualified}` |
 | `views/{Q}/collection_views/{slug}.yml` | `{slug}` (the full id — export sanitises the slug from the id) |
 | `views/{Q}/document_views/{kind}.yml` | `{Q}.document_view.{kind}` (reconstructed — the bundle stores only `kind`) |
 | `domain.yml` | the bundle's `{source_domain}` name |
+
+The bundle does **not** embed a definition entry's id inside the entry's `content` or `meta` — the filename stem carries it. A document shard line carries its id in the line itself, which is what lets 10,000 documents share one shard file.
 
 `DocumentView` ids follow the `{parentQualifiedId}.document_view.{kind}` convention so the frontend mock driver can resolve them as composition children by id-prefix (`{parentId}.document_view.`).
 
@@ -153,7 +163,7 @@ Every bundle carries these `core.*` documents as part of its domain definition �
 
 ### Frontend (Storybook / component tests)
 
-The frontend reads fixture bundles directly — no copy is made into a separate mock store. The mock data source's loader parses `data/fixtures/*.facet-domain/`, reconstructs document ids from the entry-file paths (see [Document ids](#document-ids)), and registers every doctype definition + document in an in-memory driver. Production frontend code never touches fixtures; only the mock data source (used by Storybook and Vitest component specs) does.
+The frontend reads fixture bundles directly — no copy is made into a separate mock store. The mock data source's loader parses `data/fixtures/*.facet-domain/` (document shards included — both the JSONL shard lines and the legacy per-file entries), reconstructs document ids per [Document ids](#document-ids), and registers every doctype definition + document in an in-memory driver. Production frontend code never touches fixtures; only the mock data source (used by Storybook and Vitest component specs) does.
 
 ```ts
 import { createMockDriver } from '$lib/datasource/mock-seed.js';
@@ -181,8 +191,8 @@ require "../support/fixture_helper"
 defn = load_fixture_definition("hr", "Candidate")
 defn.fields.keys # => ["full_name", "email", "status", ...]
 
-# Load every document of a fixture doctype. Each entry's id is taken
-# from the bundle filename stem (the content does not embed it).
+# Load every document of a fixture doctype. Shard lines carry the id in
+# the line's `id` field; a legacy per-file entry takes the filename stem.
 docs = load_fixture_documents("hr", "Candidate")
 docs.first[:id]      # => "cand_01HZX9Q2"
 docs.first[:content] # => JSON string

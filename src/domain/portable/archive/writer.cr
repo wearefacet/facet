@@ -14,10 +14,23 @@ module Facet
       module Archive
         # ── Writers ────────────────────────────────────────────────────────
 
+        # The zip format's hard limits, enforced before any byte of the
+        # archive is written. The stdlib `Compress::Zip::Writer` has no
+        # zip64: the central directory counts entries in a `UInt16` and
+        # carries `UInt32` offsets, so a 65,536th entry overflows *after*
+        # the local headers are written and leaves a corrupt file behind.
+        # Both are class properties so a spec can inject a small cap.
+        class_property zip_max_entries : Int32 = 65_535
+        class_property zip_max_bytes : UInt64 = 4_294_967_296
+
         # Writes the bundle to `path`. A path ending in `.zip` produces a
         # zip archive; `.tar.gz` (or `.tgz`) produces a tarball; any other
         # path is treated as a directory and created if absent. Returns
         # the absolute path written.
+        #
+        # Documents emit as JSONL shards (`documents/{qualified}/NNNNN.jsonl`),
+        # streamed out of the bundle's `DocumentSource` — the writer never
+        # materialises a document set in memory.
         def self.write(bundle : Bundle, path : String) : String
           if zip?(path) && !Dir.exists?(path)
             write_zip(bundle, path)
@@ -33,17 +46,29 @@ module Facet
         private def self.write_directory(bundle : Bundle, path : String) : Nil
           Dir.mkdir_p(path)
           sanity_check_directory(path)
+          write_definitions_to_dir(bundle, path)
+          write_documents_to_dir(bundle, path)
+        end
 
-          File.write(File.join(path, "bundle.yml"), bundle_yml(bundle))
-          write_entry(File.join(path, "domain.yml"), bundle.domain, Externalize.domain_policy(bundle.domain.content))
+        # Writes the definition section — everything except `documents/` —
+        # into an existing directory: `bundle.yml`, `domain.yml`,
+        # `doctypes/`, `views/`, and `role_templates/` (only when the
+        # export captured any — a bundle without the directory reads as an
+        # empty set on import). Shared by the directory writer and the
+        # streaming writer (`Archive::StreamWriter`). Public for that
+        # caller; it is not a standalone entry point — documents are the
+        # caller's responsibility.
+        def self.write_definitions_to_dir(bundle : Bundle, dir : String) : Nil
+          File.write(File.join(dir, "bundle.yml"), bundle_yml(bundle))
+          write_entry(File.join(dir, "domain.yml"), bundle.domain, Externalize.domain_policy(bundle.domain.content))
 
-          dir = File.join(path, "doctypes")
-          Dir.mkdir_p(dir)
+          dt_dir = File.join(dir, "doctypes")
+          Dir.mkdir_p(dt_dir)
           bundle.doctypes.each do |entry|
-            write_entry(File.join(dir, "#{entry[:doctype]}.yml"), entry[:entry], Externalize.doctype_policy(entry[:doctype]))
+            write_entry(File.join(dt_dir, "#{entry[:doctype]}.yml"), entry[:entry], Externalize.doctype_policy(entry[:doctype]))
           end
 
-          views = File.join(path, "views")
+          views = File.join(dir, "views")
           Dir.mkdir_p(views)
           bundle.document_views.each do |qualified, dviews|
             view_dir = File.join(views, qualified, "document_views")
@@ -61,13 +86,26 @@ module Facet
             end
           end
 
-          documents_dir = File.join(path, "documents")
-          bundle.documents.each do |qualified, docs|
-            next if docs.empty?
-            doc_dir = File.join(documents_dir, qualified)
-            Dir.mkdir_p(doc_dir)
-            docs.each do |doc|
-              write_entry(File.join(doc_dir, "#{document_slug(doc.id)}.yml"), doc.entry)
+          return if bundle.role_templates.empty?
+          role_templates_dir = File.join(dir, "role_templates")
+          Dir.mkdir_p(role_templates_dir)
+          bundle.role_templates.each do |rt|
+            write_entry(File.join(role_templates_dir, "#{rt.name}.yml"), rt.entry)
+          end
+        end
+
+        # Streams the bundle's documents into `dir/documents/` as JSONL
+        # shards, one doctype directory at a time. Rows flow out of the
+        # bundle's `DocumentSource` one at a time — memory stays flat at
+        # any row count.
+        private def self.write_documents_to_dir(bundle : Bundle, dir : String) : Nil
+          documents_dir = File.join(dir, "documents")
+          bundle.documents.each_doctype do |qualified|
+            shards = DocumentSource::ShardWriter.new(File.join(documents_dir, qualified))
+            begin
+              bundle.documents.each_document(qualified) { |doc| shards.write(doc) }
+            ensure
+              shards.close
             end
           end
         end
@@ -75,7 +113,8 @@ module Facet
         # Writes the bundle to a temp directory, then invokes the system
         # `tar` binary to produce a gzip tarball at `path`. The temp
         # directory is removed on completion. Unix-only by design (see
-        # `doc/backend/portable-domains.md` → Tarball handling).
+        # `doc/backend/portable-domains.md` → Tarball handling). A failed
+        # tar run removes the partial tarball.
         private def self.write_tarball(bundle : Bundle, path : String) : Nil
           parent = File.dirname(File.expand_path(path))
           Dir.mkdir_p(parent)
@@ -83,12 +122,13 @@ module Facet
           scratch = File.tempname("facet-domain-bundle")
           Dir.mkdir_p(scratch)
           begin
-            write_directory(bundle, scratch)
+            write_definitions_to_dir(bundle, scratch)
+            write_documents_to_dir(bundle, scratch)
 
             # `tar` runs in `scratch` so archive entries are relative.
             # `-czf` gzip-compresses; the destination is an absolute
             # path so the chdir does not change where the file lands.
-            run_tar(["-czf", File.expand_path(path), "."], scratch, "tar")
+            finalize_tar_tree(scratch, path)
           ensure
             FileUtils.rm_r(scratch) if Dir.exists?(scratch)
           end
@@ -100,6 +140,12 @@ module Facet
         # to the tree root. Pure stdlib (`Compress::Zip::Writer`) — the
         # HTTP surface needs no external binary. The temp directory is
         # removed on completion.
+        #
+        # The entry count and the tree size are checked against the zip
+        # caps *before* the archive is opened — the stdlib writer overflows
+        # past 65,535 entries only after writing local headers, which
+        # leaves a corrupt file. A writer exception removes the partial
+        # archive, so a failed run never leaves a `.zip` on disk.
         private def self.write_zip(bundle : Bundle, path : String) : Nil
           parent = File.dirname(File.expand_path(path))
           Dir.mkdir_p(parent)
@@ -107,16 +153,63 @@ module Facet
           scratch = File.tempname("facet-domain-bundle")
           Dir.mkdir_p(scratch)
           begin
-            write_directory(bundle, scratch)
+            write_definitions_to_dir(bundle, scratch)
+            write_documents_to_dir(bundle, scratch)
 
+            finalize_zip_tree(scratch, path)
+          ensure
+            FileUtils.rm_r(scratch) if Dir.exists?(scratch)
+          end
+        end
+
+        # Builds a zip archive at `path` from a finished bundle tree — the
+        # caps check, the archive write, and the partial-file cleanup in
+        # one step. Public for the streaming writer's finalize step.
+        def self.finalize_zip_tree(tree : String, path : String) : Nil
+          files = tree_files(tree)
+          enforce_zip_caps(files.size, files.sum { |f| File.size(f).to_u64 }, path)
+
+          begin
             Compress::Zip::Writer.open(path) do |zip|
-              tree_files(scratch).each do |file|
-                relative = file[(scratch.size + 1)..]
+              files.each do |file|
+                relative = file[(tree.size + 1)..]
                 zip.add(relative, File.open(file))
               end
             end
-          ensure
-            FileUtils.rm_r(scratch) if Dir.exists?(scratch)
+          rescue ex
+            File.delete?(path)
+            raise ex
+          end
+        end
+
+        # Builds a tarball at `path` from a finished bundle tree, removing
+        # the partial tarball when the run fails. Public for the streaming
+        # writer's finalize step.
+        def self.finalize_tar_tree(tree : String, path : String) : Nil
+          begin
+            run_tar(["-czf", File.expand_path(path), "."], tree, "tar")
+          rescue ex
+            File.delete?(path)
+            raise ex
+          end
+        end
+
+        # Refuses a zip output whose entry count or estimated size exceeds
+        # the format's limits — tar.gz carries no such caps, so the error
+        # names it as the way out. Runs before the archive is opened, so a
+        # refusal leaves no file on disk.
+        private def self.enforce_zip_caps(entry_count : Int32, total_bytes : UInt64, path : String) : Nil
+          if entry_count > zip_max_entries
+            raise Error.new(
+              "#{path} would hold #{entry_count} entries; the zip format caps at #{zip_max_entries}. " \
+              "Write a tar.gz bundle instead (facet domain:export --output <path>.tar.gz)."
+            )
+          end
+          if total_bytes > zip_max_bytes
+            raise Error.new(
+              "#{path} would hold #{total_bytes} bytes; the zip format caps at 4 GiB. " \
+              "Write a tar.gz bundle instead (facet domain:export --output <path>.tar.gz)."
+            )
           end
         end
 
@@ -128,8 +221,9 @@ module Facet
 
         # Refuses to write into an existing directory that does not look
         # like a bundle. A stale directory from an interrupted run is fine
-        # (no trailing guardrails prevent that).
-        private def self.sanity_check_directory(path : String) : Nil
+        # (no trailing guardrails prevent that). Public for the streaming
+        # writer, which applies the same guard to its directory output.
+        def self.sanity_check_directory(path : String) : Nil
           return unless Dir.exists?(path)
           # An empty directory is acceptable. Anything that looks like a
           # bundle (has `bundle.yml`) is acceptable (overwrite). A

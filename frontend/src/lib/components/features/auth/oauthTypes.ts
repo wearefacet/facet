@@ -93,6 +93,25 @@ export interface MCPScreen {
 	requested_scope: string | null;
 }
 
+/**
+ * `POST /OAuth/device/lookup` — 200 payload. The `app` and `roles` blocks
+ * reuse the authorize serializers; the device flow carries no authorize
+ * query, so there is no `state` and no `requested_scope`. The requester
+ * fields disclose the device that started the sign-in — the approval page
+ * shows them in its warning block. Mirrors `serialize_device_lookup` in
+ * `src/oauth/routes.cr`.
+ */
+export interface DeviceLookup {
+	app: ConsentApp;
+	roles: UsableRole[];
+	/** IP the device sign-in request came from, when the backend captured it. */
+	requester_ip: string | null;
+	/** User-Agent of the device sign-in request, when the backend captured it. */
+	requester_ua: string | null;
+	/** RFC-3339 instant the pending user code expires. */
+	expires_at: string;
+}
+
 /** `POST /OAuth/authorize` — 200 success body. Issued to the component caller. */
 export interface IssuedCode {
 	redirect_uri: string;

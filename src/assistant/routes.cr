@@ -152,13 +152,23 @@ module Facet
         # The backend owns the model, endpoint, and system prompt — they come
         # from the effective runtime settings. The prompt is captured at
         # create and stays on the conversation row; the connection resolves
-        # live at every turn start. The frontend is a pure consumer and can
-        # only supply `context` and `enabled_tools`
+        # live at every turn start. The tool set is server-owned too: the
+        # frontend is a pure consumer and can only supply `context` and
+        # `language`
         session_id = Util::ScriptHelpers.ulid
         cache_key = Util::ScriptHelpers.ulid
 
         context_json = field_as_json_string(parsed, "context") || "{}"
-        enabled_tools_json = field_as_json_string(parsed, "enabled_tools") || "[]"
+
+        # The tool set is server-owned: the kind decides it (the generic
+        # kind mounts the shared catalogue), and a client that names its
+        # own tools would only store names no registrar would honor. Reject
+        # the field instead of silently ignoring it.
+        if parsed["enabled_tools"]?
+          Facet::HTTP::Helpers.error_response(env, 422,
+            "The tool set is server-owned — 'enabled_tools' is not accepted on this route; the conversation kind mounts its own tools")
+          return
+        end
 
         # The user's current language tag, baked into the prompt as the
         # `## Language` directive after the setting text.
@@ -192,7 +202,10 @@ module Facet
             cache_key: cache_key,
             system_prompt: system_prompt,
             context: context_json,
-            enabled_tools: enabled_tools_json,
+            # The generic kind mounts the shared catalogue at stream time;
+            # store its names so the read surface reports the live tool set
+            # and `Agent#load` re-enables them on resume.
+            enabled_tools: Catalogue.tool_names.to_json,
           )
         end
 
@@ -561,7 +574,11 @@ module Facet
       end
 
       # Builds the tool registrar for the conversation kind: the builder,
-      # the workspace, and the app surface each register their own tool set.
+      # the workspace, and the app surface each register their own tool
+      # set, and the generic kind mounts the shared catalogue under the
+      # caller's auth context — an assistant without tools is useless, and
+      # the create route refuses a body `enabled_tools` (the set is
+      # server-owned).
       private def self.build_tool_registrar(db, builder_context, workspace_context, app_context, auth_ctx)
         if builder_ctx = builder_context
           ->(agent : Agent) { DomainBuilder::Registrar.register(agent, db, builder_ctx) }
@@ -570,15 +587,15 @@ module Facet
         elsif app_context
           ->(agent : Agent) { App::Registrar.register(agent, auth_ctx) }
         else
-          ->(_agent : Agent) { }
+          ->(agent : Agent) { Catalogue.register(agent, auth_ctx) }
         end
       end
 
       # UI tools are registered per conversation kind, so their raw
       # arguments are only forwarded there: the builder surfaces
       # `preview_view` / `go_to_page`, the workspace surface
-      # `navigate` / `show_documents`. The app kind mounts no UI tools —
-      # its set stays empty.
+      # `navigate` / `show_documents`. The app and generic kinds mount no
+      # UI tools — their sets stay empty (no chat UI renders the arguments).
       private def self.ui_tool_names(builder_context, workspace_context) : Set(String)
         if builder_context
           DomainBuilder::Registrar::UI_TOOL_NAMES.to_set

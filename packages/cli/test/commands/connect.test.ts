@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configPath } from '../../src/config.js';
+import { configPath, ConfigError } from '../../src/config.js';
 import { readStoredKey } from '../../src/keyfile.js';
 import { runConnect, API_KEY_NAME } from '../../src/commands/connect.js';
 
@@ -118,6 +118,77 @@ describe('connect', () => {
 		expect(createApiKey).not.toHaveBeenCalled();
 		expect(readStoredKey(root, INSTANCE)).toBeUndefined();
 		expect(logs.join('\n')).toContain('Left no API key');
+	});
+
+	it('stores the key with --yes and never prompts', async () => {
+		await runConnect(root, undefined, { login, apiFactory, yes: true });
+
+		expect(createApiKey).toHaveBeenCalledWith(API_KEY_NAME, SESSION.role);
+		expect(readStoredKey(root, INSTANCE)?.key).toBe(CREATED.key);
+	});
+
+	it('signs in only with --no-key and never prompts', async () => {
+		await runConnect(root, undefined, { login, apiFactory, noKey: true });
+
+		expect(login).toHaveBeenCalled();
+		expect(createApiKey).not.toHaveBeenCalled();
+		expect(readStoredKey(root, INSTANCE)).toBeUndefined();
+		expect(logs.join('\n')).toContain('Left no API key');
+	});
+
+	it('refuses --yes together with --no-key before any sign-in', async () => {
+		await expect(
+			runConnect(root, undefined, { login, apiFactory, yes: true, noKey: true })
+		).rejects.toThrow(/--yes and --no-key cannot be combined/);
+		expect(login).not.toHaveBeenCalled();
+	});
+
+	it('prints one JSON object and never the raw key with --json', async () => {
+		await runConnect(root, undefined, { login, apiFactory, yes: true, json: true });
+
+		const printed = logs.filter((line) => line.startsWith('{'));
+		expect(printed).toHaveLength(1);
+		const payload = JSON.parse(printed[0]) as Record<string, unknown>;
+		expect(payload).toEqual({
+			instance: INSTANCE,
+			account: SESSION.account,
+			role: SESSION.role,
+			key_id: CREATED.id,
+			display_prefix: CREATED.display_prefix,
+			expires_at: null,
+			stored: '.facet.local.json'
+		});
+		expect(logs.join('\n')).not.toContain(CREATED.key);
+	});
+
+	it('names the key with --name', async () => {
+		await runConnect(root, undefined, {
+			login,
+			apiFactory,
+			yes: true,
+			name: 'deploy-bot'
+		});
+
+		expect(createApiKey).toHaveBeenCalledWith('deploy-bot', SESSION.role);
+	});
+
+	it('connects to --url when the folder has no config', async () => {
+		rmSync(configPath(root));
+
+		await runConnect(root, undefined, { login, apiFactory, yes: true, url: INSTANCE });
+
+		expect(login).toHaveBeenCalledWith({ instanceUrl: INSTANCE });
+		expect(readStoredKey(root, INSTANCE)?.key).toBe(CREATED.key);
+	});
+
+	it('refuses --url when a config exists, with or without --target', async () => {
+		await expect(
+			runConnect(root, undefined, { login, apiFactory, yes: true, url: INSTANCE })
+		).rejects.toThrow(/--url/);
+		await expect(
+			runConnect(root, 'staging', { login, apiFactory, yes: true, url: INSTANCE })
+		).rejects.toThrow(ConfigError);
+		expect(login).not.toHaveBeenCalled();
 	});
 
 	it('connects against a targets-only config, as a dev stack writes it', async () => {

@@ -1023,9 +1023,10 @@ describe "AgentTools::Read" do
 
     it "contributes nothing from a doctype with no search template" do
       with_db do |db|
-        # The search template is the opt-in: a doctype without one stores a
-        # NULL search column and never matches, even when a row holds the
-        # term in a plain string field.
+        # With no `search` template the write path stages the folded
+        # display_name as the corpus (B-115). This doctype declares no
+        # display_name template either, so the corpus is NULL and the row
+        # never matches — even when a plain string field holds the term.
         domain, doctype = build_agg_doctype(db, "mcpsearch", %({"name": {"type": "string", "required": true}}))
         create_doc_via_service(db, domain, doctype, %({"name": "FindMe"}))
         ctx = build_context(db, "iam.Roles.viewer")

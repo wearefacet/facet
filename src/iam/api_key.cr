@@ -48,6 +48,31 @@ module Facet
       # Human-label cap for `name`.
       NAME_MAX_LENGTH = 100
 
+      # The name error, or nil when the name passes. Shared by the HTTP
+      # route and the `keys:create` CLI — both surfaces must refuse the
+      # same names with the same words.
+      def self.name_error(name : String) : String?
+        if name.empty? || name.size > NAME_MAX_LENGTH
+          return "'name' must be between 1 and #{NAME_MAX_LENGTH} characters"
+        end
+        nil
+      end
+
+      # Normalizes the optional expiry and returns its error, or nil when
+      # the value passes. `raw` must already be a UTC RFC-3339 string (the
+      # caller normalizes first), matching the HTTP route's validation
+      # order: shape first, then a strict future check.
+      def self.expiry_error(expires_at : String?) : String?
+        return nil if expires_at.nil?
+        expires_time = Time.parse_iso8601(expires_at)
+        if expires_time <= Time.utc
+          return "'expires_at' must be in the future"
+        end
+        nil
+      rescue Time::Format::Error
+        "'expires_at' is not a valid ISO-8601 datetime"
+      end
+
       # One `last_used_at` write per minute per key — an automated client
       # would otherwise turn every request into a write path.
       LAST_USED_THROTTLE = "1 minute"
@@ -140,6 +165,61 @@ module Facet
         )
 
         Created.new(id: id, key: token, display_prefix: prefix, expires_at: expires_at)
+      end
+
+      # ── Issue (shared service) ────────────────────────────────────────
+
+      # Creates a key after every service-level check the HTTP route
+      # applies: the role reference is qualified, the account holds the
+      # role, the role exists, and the role's connectivity carries the
+      # `api` channel. Returns the created key, or the `ServiceError` with
+      # the exact message the route prints — the CLI surface
+      # (`facet keys:create`) serves the same refusals with the same words.
+      #
+      # `source` rides the `api_key_created` audit event so the log can
+      # tell an HTTP self-service key from one a shell minted:
+      # `http` (the route) or `cli` (`keys:create`). A person with shell
+      # access to the backend container already controls the database, so
+      # this command needs no extra guard — the checks and the audit trail
+      # are the control.
+      def self.issue(
+        db : DB::Connection,
+        account_id : String,
+        role : String,
+        name : String,
+        expires_at : String? = nil,
+        source : String = "http",
+      ) : Created | Facet::ServiceError
+        # Shape first: a bare name is a syntax problem, whatever the caller holds.
+        unless role.starts_with?("iam.Roles.")
+          return Facet::ServiceError.new(422,
+            "role must be a fully-qualified role reference (iam.Roles.{name})")
+        end
+
+        account = Helpers.find_account_by_id(db, account_id)
+        unless account && account[:roles].includes?(role)
+          return Facet::ServiceError.new(422,
+            "Role '#{role}' is not assigned to this account — assign it first, then create the key")
+        end
+
+        role_content = Helpers.find_role_content(db, role)
+        unless role_content
+          return Facet::ServiceError.new(422, "Role '#{role}' does not exist")
+        end
+
+        # The pinned role must open the `api` channel (connectivity).
+        # Fail closed: a role without the field carries no channels.
+        channels = role_content["connectivity"]?.try(&.as_a?)
+        api_ok = channels.try(&.any?(&.as_s?.try(&.==("api")))) == true
+        unless api_ok
+          return Facet::ServiceError.new(422,
+            "The role's connectivity excludes the 'api' channel — enable it on the role first")
+        end
+
+        created = generate(db, account_id, role, name, expires_at)
+        Helpers.write_login_event(db, account_id, "api_key_created",
+          "Name=#{name} Role=#{role} Prefix=#{created.display_prefix} Source=#{source}")
+        created
       end
 
       # ── Verify ─────────────────────────────────────────────────────────

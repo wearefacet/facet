@@ -14,10 +14,12 @@ module Facet
     # - field types match (string → string, integer → integer, etc.)
     # - enum fields have values from the defined set
     # - no unknown fields are present
-    # - no caller write touches a `read_only` or `replicated` field
-    #   (skipped with `check_readonly: false` — the create pipeline runs
-    #   that gate on the raw caller body, before defaults are applied;
-    #   see `readonly_write_errors` and B-349)
+    # - no caller write touches a `read_only`, `replicated` or computed
+    #   (`data`) field (the read-only/replicated gate is skipped with
+    #   `check_readonly: false` — the create pipeline runs that gate on the
+    #   raw caller body, before defaults are applied; see
+    #   `readonly_write_errors` and B-349. All three gates bypass for a
+    #   system write, `allow_system_writes: true`)
     #
     # References are *not* resolved here (they require a registry).
     # Children are not validated here — they are separate documents.
@@ -96,8 +98,9 @@ module Facet
       # When `allow_system_writes` is `true` (a system-driven caller such
       # as the replication handler), the `replicated?` and `read_only?`
       # write gates are bypassed so the system caller can write replica
-      # and read-only fields directly. Other type / unknown-field checks
-      # still apply.
+      # and read-only fields directly. The computed-field (`data`) input
+      # refusal bypasses the same way — it is the third caller-write gate.
+      # Other type / unknown-field checks still apply.
       def self.validate_update(
         patch : JSON::Any,
         definition : Doctype::DoctypeDefinition,
@@ -159,7 +162,7 @@ module Facet
         check_reserved_fields(doc_keys, errors)
         check_server_owned_fields(doc_keys, defn_keys, errors)
         check_unknown_fields(doc_hash, doc_keys, defn_keys, errors)
-        check_field_types(doc_hash, doc_keys, definition, errors)
+        check_field_types(doc_hash, doc_keys, definition, errors, allow_system_writes)
 
         errors
       end
@@ -244,7 +247,19 @@ module Facet
         end
       end
 
-      private def check_field_types(doc_hash : Hash(String, JSON::Any), doc_keys : Set(String), definition : Doctype::DoctypeDefinition, errors : Array(ValidationError)) : Nil
+      # Type pass. The computed-field input refusal (`data` type) is a
+      # caller-write gate, the same family as `readonly_write_errors`: the
+      # value is server-owned (the Lua compute pass writes it), so a
+      # system writer (`allow_system_writes`) may carry it — a snapshot
+      # import lands the stored computed value verbatim. Every other type
+      # check applies regardless of the flag.
+      private def check_field_types(
+        doc_hash : Hash(String, JSON::Any),
+        doc_keys : Set(String),
+        definition : Doctype::DoctypeDefinition,
+        errors : Array(ValidationError),
+        allow_system_writes : Bool = false,
+      ) : Nil
         doc_keys.each do |field_name|
           field = definition.fields[field_name]?
           next if field.nil?
@@ -267,6 +282,9 @@ module Facet
           end
 
           if field_type = field.type
+            # The `data` type's validate does nothing but refuse caller
+            # input, so the whole call is skipped for a system writer.
+            next if allow_system_writes && field_type.type_name == "data"
             field_type.validate(value, field, field_name, errors)
           else
             errors << ValidationError.new(

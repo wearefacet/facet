@@ -71,9 +71,12 @@ module Facet
           return nil
         end
 
+        # A truncated `YYYY-MM` value raises `IndexError`, not
+        # `Time::Format::Error` — catch both so the bound degrades to a
+        # validation error instead of a 500.
         begin
           Time.parse_iso8601(str)
-        rescue Time::Format::Error
+        rescue Time::Format::Error | IndexError
           errors << ValidationError.new(
             field: "#{path}.#{bound}",
             message: "is not a valid ISO 8601 datetime: '#{str}'",

@@ -29,6 +29,7 @@ private def binding_definition
       "tags": {"type": "array", "items": {"type": "string"}},
       "scores": {"type": "array", "items": {"type": "integer"}},
       "owners": {"type": "array", "items": {"type": "reference", "doctype": "iam.Account"}},
+      "watchers": {"type": "array", "items": {"doctype": "iam.Account"}},
       "members": {"type": "array", "items": {"type": "object", "properties": {
         "name": {"type": "string"}
       }}},
@@ -595,6 +596,75 @@ module Facet::Doctype
       issues.first.severity.should eq(:error)
       issues.first.message.should contain("items are 'reference'")
       issues.first.message.should contain("use an 'input' node")
+    end
+
+    it "accepts an auto input node bound to a reference-item array (F10-N1)" do
+      # The one container the auto `input` node binds: the node carries
+      # the field's collection shape and renders the reference list
+      # editor. Both item spellings qualify — an explicit `reference`
+      # type and a bare `doctype` (an implicit reference).
+      template = JSON.parse(%({
+        "type": "col",
+        "children": [
+          { "type": "input", "field": "owners" },
+          { "type": "input", "field": "watchers" }
+        ]
+      }))
+      ViewTemplateValidator.validate(template, binding_definition).should be_empty
+    end
+
+    it "errors on an input-reference node bound to a reference-item array (F10-N1)" do
+      # The specialized node keeps the container rejection — the auto
+      # `input` node is the binding for this shape.
+      template = JSON.parse(%({
+        "type": "col",
+        "children": [
+          { "type": "input-reference", "field": "owners", "label": "Owners" }
+        ]
+      }))
+      issues = ViewTemplateValidator.validate(template, binding_definition)
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:error)
+      issues.first.message.should contain("'input-reference' node cannot bind 'owners'")
+    end
+
+    it "errors on a scalar input bound to a reference-item array and names the input repair (F10-N1)" do
+      template = JSON.parse(%({
+        "type": "col",
+        "children": [
+          { "type": "input-text", "field": "owners", "label": "Owners" }
+        ]
+      }))
+      issues = ViewTemplateValidator.validate(template, binding_definition)
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:error)
+      issues.first.message.should contain("use an 'input' node — it renders the reference picker list")
+    end
+
+    it "errors on an auto input node bound to a plain string array (input-list stays the node)" do
+      template = JSON.parse(%({
+        "type": "col",
+        "children": [
+          { "type": "input", "field": "tags" }
+        ]
+      }))
+      issues = ViewTemplateValidator.validate(template, binding_definition)
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:error)
+      issues.first.message.should contain("use an 'input-list' node for string arrays")
+    end
+
+    it "covers a reference-item array through the auto input binding (the /check field-coverage path)" do
+      # The Doctype::Check coverage warning reads `covered_fields`; the
+      # auto `input` binding must count, or the warning stays
+      # unsatisfiable for a reference-item array.
+      template = JSON.parse(%({
+        "type": "col",
+        "children": [
+          { "type": "input", "field": "owners" }
+        ]
+      }))
+      ViewTemplateValidator.covered_fields(template, binding_definition).should contain("owners")
     end
 
     it "warns on input-list bound to a non-array or to object-item arrays" do

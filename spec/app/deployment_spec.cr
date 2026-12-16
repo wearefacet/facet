@@ -113,7 +113,7 @@ def create_deploy_service_role(db) : String
     Facet::Mutation::Client.create(
       db, "iam", "Roles",
       doc_id: role_id,
-      content: %({"name": "deploy_svc", "description": "Deploy-capable service role for backend-app specs.", "visible_tags": ["default"], "connectivity": ["mcp", "webhook", "api", "assistant"], "permissions": [{"action": "read", "on": "app.App"}, {"action": "create", "on": "app.App"}, {"action": "update", "on": "app.App"}, {"action": "delete", "on": "app.App"}, {"action": "deploy", "on": "app.App"}, {"action": "read", "on": "app.Deployment"}]}),
+      content: %({"name": "deploy_svc", "description": "Deploy-capable service role for backend-app specs.", "visible_tags": {"*.*": ["default"]}, "connectivity": ["mcp", "webhook", "api", "assistant"], "permissions": [{"action": "read", "on": "app.App"}, {"action": "create", "on": "app.App"}, {"action": "update", "on": "app.App"}, {"action": "delete", "on": "app.App"}, {"action": "deploy", "on": "app.App"}, {"action": "read", "on": "app.Deployment"}]}),
       actioner_id: "system",
     )
   end

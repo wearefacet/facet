@@ -101,6 +101,10 @@ module Facet
           # The token endpoint is PKCE-protected; it carries its own code
           # verifier + redirect_uri binding. No session required.
           "/OAuth/token" => true,
+          # RFC 8628 device authorization grant. The CLI holds no session
+          # — that is the point of the endpoint. It validates the client
+          # (active app, allowed slug) and rate limits per IP.
+          "/OAuth/device_authorization" => true,
           # RFC 7591 dynamic client registration for MCP clients. The client
           # holds no session before this call — that is the point of the
           # endpoint. Rate limited per IP; see `OAuth::Register`.

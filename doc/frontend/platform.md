@@ -10,11 +10,14 @@ The page tracks the managed indexes behind `GET /Api/Indexes` — one row per ph
 
 The page owns filter and pagination state and delegates rendering to `IndexesTable`. Index DDL runs in background fibers, so the table is a snapshot — the Refresh button re-fetches on demand. Each load carries a request sequence number, so a slow response can never overwrite a newer one (per-keystroke text filters interleave fetches).
 
+A failed row (`status: 'error'`) carries a Retry action. The button calls `POST /Api/Indexes/:id/retry` through `retryIndex` — the backend claims the row synchronously (`status` flips to `pending`, racing requests answer `409`) and runs the rebuild in a background fiber, so the request never blocks on the DDL. After a success the page reloads, and the row reads `Pending` until the fiber settles it `active` or back to `error`; the Refresh button re-fetches on demand while it runs. A refused enqueue (`409`, `404`) shows in its own banner above the table, distinct from a load error; `403` renders the page's no-permission message.
+
 ### Data layer (`IndexesSource.ts`)
 
 | Export | Description |
 |---|---|
 | `listIndexes(params, fetchFn?)` | `GET /Api/Indexes` via `apiFetch`; returns `IndexListResponse`. |
+| `retryIndex(id, fetchFn?)` | `POST /Api/Indexes/:id/retry` via `apiFetch`; returns the claimed row (`status: 'pending'`). Throws `IndexesError` with the HTTP status (`409` not retryable, `403` denied, `404` unknown id). |
 | `buildIndexesQuery(params)` | Builds the query string (`page`, `items`, `sort` joined by `,`, `filters[key]`). |
 | `IndexesError` | `Error` carrying the HTTP `status`, so the page renders `403` distinctly. |
 | `IndexesFetch` | Fetcher type; injectable for tests. |
@@ -23,7 +26,7 @@ The page owns filter and pagination state and delegates rendering to `IndexesTab
 
 ### Table
 
-Columns: Domain, Doctype, Field, Type, Index name, Status (badge), Error, Updated. Identifiers and codes render in the mono face (`--font-mono`). The status badge pairs a weak tint with the matching full-colour ink: `active` → `--ok`, `pending` → `--info`, `error` → `--danger`, `dropped` → neutral (`--sunken` / `--text-2`). The error cell truncates with the full message on hover (`title`).
+Columns: Domain, Doctype, Field, Type, Index name, Status (badge), Error, Updated, Actions. Identifiers and codes render in the mono face (`--font-mono`). The status badge pairs a weak tint with the matching full-colour ink: `active` → `--ok`, `pending` → `--info`, `error` → `--danger`, `dropped` → neutral (`--sunken` / `--text-2`). The error cell truncates with the full message on hover (`title`). The Actions cell serves the Retry button on `error` rows only; the button disables while that row's enqueue is in flight (`retryingId`), and its accessible name pins it to the row's index so two failed rows stay distinguishable.
 
 A persistent notice above the table explains that a field declaring no `filters:` capability derives no index and so never appears in the list — the surface counterpart of the doctype editor's per-field "Not filterable" note.
 
@@ -33,8 +36,8 @@ A persistent notice above the table explains that a field declaring no `filters:
 
 ### Testing
 
-- `IndexesSource.spec.ts` — pure-logic Vitest (`server` project): query building, response parsing, error mapping.
-- `IndexesTable.stories.svelte` — component tests via play functions: rows and status badges, skipped-field notice, empty state, filter interaction (status `Select`, text inputs), `more`-driven pagination, refresh button, error banner.
+- `IndexesSource.spec.ts` — pure-logic Vitest (`server` project): query building, response parsing, error mapping, `retryIndex` request shape and error mapping.
+- `IndexesTable.stories.svelte` — component tests via play functions: rows and status badges, skipped-field notice, empty state, filter interaction (status `Select`, text inputs), `more`-driven pagination, refresh button, error banner, Retry action on the failed row (and only there), retry in-flight disabled state.
 
 ## Artifact management page (`/Configure/platform/artifacts`)
 

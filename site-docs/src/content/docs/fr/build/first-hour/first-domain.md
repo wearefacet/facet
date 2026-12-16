@@ -67,8 +67,8 @@ Cliquez sur « Créer le brouillon ».
 Le brouillon s’ouvre sur sa vue d’ensemble. L’en-tête montre « Equipment »,
 un identifiant temporaire qui commence par `_` (par exemple
 `_06h1gc0yjgkj`), et un badge « brouillon ». La barre d’onglets lit Vue
-d’ensemble / Doctypes / Éditeurs / Grants / Vérification. Tout ce que vous
-construisez maintenant reste dans cette zone de travail privée.
+d’ensemble / Doctypes / Hooks / Éditeurs / Grants / Vérification. Tout ce
+que vous construisez maintenant reste dans cette zone de travail privée.
 
 :::note
 **Avez-vous un modèle connecté ?** L’assistant de construction de domaine peut
@@ -217,13 +217,13 @@ liste « Remarques » en dessous rassemble les valeurs par défaut
 informatives — un modèle de recherche manquant, les types de vue standard.
 Aucune ne demande d’action.
 
-Une erreur revient souvent sur un domaine neuf : un doctype sans modèle de
-libellé ni modèle de recherche. Le rapport dit « No display_name and no search
-template: the cross-doctype search endpoint skips the doctype… ». S’il en
-nomme un des vôtres, ouvrez l’onglet « Général » de ce doctype, réglez le
-« Modèle de libellé », enregistrez, puis cliquez sur « Actualiser » dans
-l’onglet « Vérification ». Quand il ne reste rien, la boîte de publication
-confirme : « Aucun problème détecté. Prêt à publier. »
+Une erreur revient souvent sur un domaine neuf : un doctype sans modèle de
+libellé ni modèle de recherche. Le rapport dit « No display_name and no search
+template: the doctype has no search corpus and no label… ». S’il en nomme un
+des vôtres, ouvrez l’onglet « Général » de ce doctype, réglez le « Modèle de
+libellé », enregistrez, puis cliquez sur « Actualiser » dans l’onglet
+« Vérification ». Quand il ne reste rien, la boîte de publication confirme :
+« Aucun problème détecté. Prêt à publier. »
 
 ## 7. Publiez
 
@@ -293,7 +293,8 @@ crée le brouillon du domaine réel pour vous.
 
 L’erreur « Ce nom de champ est réservé et ne peut pas être utilisé » nomme une
 clé que Facet utilise en interne (`state`, `id`, `version`, `links`, et les
-horodatages système). Choisissez une autre clé et gardez le nom visible dans
+horodatages système). Le message s’affiche dans le bandeau d’enregistrement,
+à côté du nom du champ. Choisissez une autre clé et gardez le nom visible dans
 le « Titre » — c’est ce que fait l’exemple avec `status` / `State`.
 
 ### La liste « Regrouper par » n’a pas de champ

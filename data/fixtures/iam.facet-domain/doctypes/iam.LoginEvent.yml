@@ -54,6 +54,7 @@ content:
       - mfa_disabled
       - consent_granted
       - layer1_denied
+      - field_write_denied
       - api_key_created
       - api_key_revoked
       - session_revoked

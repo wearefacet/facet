@@ -22,6 +22,8 @@ All paths are relative to `packages/sdk/`:
 | `src/auth/oauth.ts` | `oauthBrowser`: PKCE sign-in, callback exchange, single-flight refresh with the `slow_down` floor |
 | `src/auth/storage.ts` | `TokenStorage` / `FlowStore`; the browser default keeps the access token in memory and the refresh token in `localStorage` |
 | `src/realtime.ts` | `facet.realtime()`: one lazy socket to `/Ws`, subscriptions, reconnect, close-code mapping |
+| `src/me.ts` | `can` / `scopeAliases`: client-side matchers over the `/Api/iam/me` permission manifest |
+| `src/discovery.ts` | Types of `GET /Api/iam/apps/:slug/discovery` — the app's data cross-section |
 | `src/artifacts.ts` | `facet.artifacts`: upload, metadata, grants, revoke, download gateway |
 | `src/multipart.ts` | File-part naming shared by uploads and file fields |
 | `src/lsn.ts` | Read-replica consistency: parse/format a WAL position, `LsnTracker` (one per client) keeps the highest seen and sends `X-Facet-Min-LSN` |
@@ -48,12 +50,14 @@ auth/oauth.ts ──> auth/storage.ts (tokens + sign-in flow state)
 - `auth/oauth.ts` resolves the client id through the public `client-info` route. It builds the authorize URL with PKCE S256 and exchanges the callback code. The refresh runs single-flight: concurrent 401s join one call. A `429 slow_down` answer waits the 10-second floor and retries once. The consent screen elects the role — no `role` parameter exists on this surface.
 - `realtime.ts` multiplexes all subscriptions over one lazy socket. The credential rides the handshake per transport: subprotocol entries `["facet-ws-v1", accessToken]` on the browser transport, where the server accepts an app JWT or a static `fct_` key. An injected header-capable constructor carries an `Authorization` header instead — Node 20 has no global WebSocket — and a static `fct_` key is accepted there too. The token is pulled from the `TokenProvider` at every dial. On a drop the handle reconnects with a capped backoff (1 s × 1.5 to 10 s, reset on a successful open). It re-sends every active subscription, then fires the reconnect handlers. Close codes are signals: `4401` refreshes the token once and reconnects; a failed refresh raises `AuthError`. `4403` raises `AuthError` with no retry. In-band error frames (`{error, path}`) reject the matching `subscribe()` promise; the socket stays open. The server sends no subscribe acknowledgement, so the promise settles on the first attributable server message — a matching data frame resolves it. Frames are hints: the handle passes `{channel, event, payload, headers}` to the handler and caches nothing.
 - `artifacts.ts` uploads one multipart `file` part to the standalone route and projects the answer to `{id, filename}`. `grant` mints an ephemeral signed URL; the server derives the TTL from the media type — no client-side TTL. `publish` mints a permanent grant against the provenance row the caller names (`owner_id` is a server requirement). `download` follows the gateway `302` and returns the bytes. `downloadUrl` builds the `?app=` gateway URL with no network call.
+- `facet.discovery(slug, { role? })` fetches the app's data cross-section (see [`../backend/app-system.md`](../backend/app-system.md) → Discovery). It keeps its own ETag store per client — independent of the opt-in `cache` option — because the endpoint answers `Cache-Control: private, no-cache`: every call revalidates with `If-None-Match`, and a `304` serves the stored body, so a client that calls discovery on every boot pays one conditional GET. A refused call raises `NotFoundError`.
 
 ## Backend contract
 
 | Call | Backend surface |
 | ---- | ---- |
 | Documents, queries, actions, children, sidecars | `/Api/:domain/:doctype` list/create/read/update/delete, `…/:id/:segment` sub-collections, `…/:id/:action` |
+| Discovery | `GET /Api/iam/apps/:slug/discovery` (`?role=`); strong `ETag`, `304` revalidation, `Cache-Control: private, no-cache` |
 | History, rollback, restore, backrefs | `GET …/:id/history`, `POST …/:id/rollback`, `POST …/:id/restore`, `GET …/:id/backrefs` |
 | ETag validators | strong `ETag` on single-document and collection GETs; `If-None-Match` → `304` |
 | Tombstones | `410` with `display_name` + `deleted_at` in the body |

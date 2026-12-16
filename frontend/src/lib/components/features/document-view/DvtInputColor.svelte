@@ -16,6 +16,7 @@
 		values,
 		fieldErrors: _fieldErrors,
 		def,
+		onvaliditychange,
 		...rest
 	}: {
 		/** The input-color template node. */
@@ -27,6 +28,10 @@
 		fieldErrors?: FieldErrorMap;
 		/** Doctype definition — used to detect field type for view-mode rendering. */
 		def?: DoctypeDef;
+		/** Parse-validity flips from the color editor — forwarded to the host
+		 *  form gate (the B-118 pattern): `false` marks typed text the form
+		 *  must not save. */
+		onvaliditychange?: (ok: boolean) => void;
 	} = $props();
 
 	const content = $derived(getDocContent(document));
@@ -49,11 +54,14 @@
 <div class="dvt-input-color" {...rest}>
 	{#if values}
 		<!-- Two-way binding, not `value` + `onchange`: the field must publish the
-		     committed hex back into the form bag, or Save sends the old value. -->
+		     committed hex back into the form bag, or Save sends the old value.
+		     The validity channel rides alongside: invalid text blocks the save
+		     through the host gate (F02-N1). -->
 		<ColorInput
 			label={template.label}
 			placeholder={template.placeholder}
 			bind:value={values[template.field] as string}
+			{onvaliditychange}
 		/>
 	{:else}
 		<div class="dvt-input-color-readonly">

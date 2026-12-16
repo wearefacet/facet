@@ -158,7 +158,8 @@ export function startCallbackServer(): Promise<CallbackHandle> {
 							deliver = undefined;
 							reject(
 								new LoginError(
-									'Timed out waiting for the browser sign-in. Open the authorize URL in a browser that can reach the instance, then start again.'
+									'Timed out waiting for the browser sign-in. Open the authorize URL in a browser that can reach the instance, then start again. ' +
+										'If the browser runs on another machine, use: facet-cli connect --device'
 								)
 							);
 						}, LOGIN_TIMEOUT_MS);
@@ -210,7 +211,11 @@ export async function exchangeCode(
 	if (!response.ok) {
 		throw new LoginError(await oauthFailure(response));
 	}
+	return parseIssuance(response);
+}
 
+/** Validates the token endpoint's success body. Shared by both grants. */
+async function parseIssuance(response: Response): Promise<TokenIssuance> {
 	const payload = (await response.json().catch(() => null)) as Partial<TokenIssuance> | null;
 	if (
 		payload === null ||
@@ -231,7 +236,7 @@ export async function exchangeCode(
 }
 
 /** Reads the OAuth error name out of a failed token response. */
-async function oauthFailure(response: Response): Promise<string> {
+async function oauthFailure(response: Response, label = 'token exchange'): Promise<string> {
 	let detail = `HTTP ${response.status}`;
 	try {
 		const body = (await response.json()) as { error?: unknown; error_description?: unknown };
@@ -244,7 +249,7 @@ async function oauthFailure(response: Response): Promise<string> {
 	} catch {
 		// Keep the plain status line.
 	}
-	return `The token exchange failed (${detail}).`;
+	return `The ${label} failed (${detail}).`;
 }
 
 interface MeResponse {
@@ -356,18 +361,317 @@ export async function login(options: LoginOptions): Promise<StoredSession> {
 			fetchImpl
 		);
 
-		const me = await readMe(instanceUrl, issued.access_token, fetchImpl);
-		const session: StoredSession = {
-			access_token: issued.access_token,
-			refresh_token: issued.refresh_token,
-			client_id: client.client_id,
-			account: me.account.id,
-			role: me.active_role,
-			expires_at: new Date(Date.now() + issued.expires_in * 1000).toISOString()
-		};
-		writeSession(instanceUrl, session);
-		return session;
+		return finishLogin(instanceUrl, client.client_id, issued, fetchImpl);
 	} finally {
 		server.close();
 	}
+}
+
+/** Validates the fresh tokens once and stores the session for the instance. */
+export async function finishLogin(
+	instanceUrl: string,
+	clientId: string,
+	issued: TokenIssuance,
+	fetchImpl: typeof fetch
+): Promise<StoredSession> {
+	const me = await readMe(instanceUrl, issued.access_token, fetchImpl);
+	const session: StoredSession = {
+		access_token: issued.access_token,
+		refresh_token: issued.refresh_token,
+		client_id: clientId,
+		account: me.account.id,
+		role: me.active_role,
+		expires_at: new Date(Date.now() + issued.expires_in * 1000).toISOString()
+	};
+	writeSession(instanceUrl, session);
+	return session;
+}
+
+// ── Device authorization grant (RFC 8628) ─────────────────────────────
+
+/**
+ * True when the run asked for the device flow — through `--device` or the
+ * `FACET_LOGIN_FLOW=device` environment variable (for agent harnesses that
+ * wrap the CLI).
+ */
+export function wantsDeviceFlow(flag: boolean | undefined): boolean {
+	return flag === true || process.env['FACET_LOGIN_FLOW'] === 'device';
+}
+
+/** What `POST /OAuth/device_authorization` answers (RFC 8628 §3.2). */
+export interface DeviceAuthorization {
+	device_code: string;
+	user_code: string;
+	verification_uri: string;
+	verification_uri_complete: string;
+	expires_in: number;
+	interval: number;
+}
+
+/**
+ * Starts a device sign-in: asks the instance for the device and user code
+ * pair. Public endpoint — no session exists yet.
+ */
+export async function requestDeviceAuthorization(
+	instanceUrl: string,
+	clientId: string,
+	fetchImpl: typeof fetch = fetch
+): Promise<DeviceAuthorization> {
+	let response: Response;
+	try {
+		response = await fetchImpl(new URL('/OAuth/device_authorization', instanceUrl), {
+			method: 'POST',
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({ client_id: clientId })
+		});
+	} catch (error) {
+		throw new LoginError(
+			`Cannot reach ${instanceUrl} to start the device sign-in: ${errorMessage(error)}`
+		);
+	}
+	if (!response.ok) {
+		throw new LoginError(await oauthFailure(response, 'device sign-in request'));
+	}
+
+	const payload = (await response.json().catch(() => null)) as Partial<DeviceAuthorization> | null;
+	if (
+		payload === null ||
+		typeof payload.device_code !== 'string' ||
+		payload.device_code === '' ||
+		typeof payload.user_code !== 'string' ||
+		payload.user_code === '' ||
+		typeof payload.verification_uri !== 'string' ||
+		typeof payload.verification_uri_complete !== 'string' ||
+		typeof payload.expires_in !== 'number' ||
+		payload.expires_in <= 0 ||
+		typeof payload.interval !== 'number' ||
+		payload.interval <= 0
+	) {
+		throw new LoginError('The device authorization endpoint returned an unusable response.');
+	}
+	return {
+		device_code: payload.device_code,
+		user_code: payload.user_code,
+		verification_uri: payload.verification_uri,
+		verification_uri_complete: payload.verification_uri_complete,
+		expires_in: payload.expires_in,
+		interval: payload.interval
+	};
+}
+
+/** Resolves the client registration and starts the device sign-in. */
+export async function startDeviceLogin(
+	instanceUrl: string,
+	fetchImpl: typeof fetch = fetch
+): Promise<{ clientId: string; device: DeviceAuthorization }> {
+	const client = await resolveClientInfo(instanceUrl, fetchImpl);
+	const device = await requestDeviceAuthorization(instanceUrl, client.client_id, fetchImpl);
+	return { clientId: client.client_id, device };
+}
+
+/** Prints the sign-in instructions. Stderr by default — stdout stays parseable. */
+export function printDeviceInstructions(
+	device: DeviceAuthorization,
+	log: (line: string) => void = (line) => console.error(line)
+): void {
+	log(`To sign in, open:  ${device.verification_uri_complete}`);
+	log(`Or open ${device.verification_uri} and enter the code: ${device.user_code}`);
+	const minutes = Math.max(1, Math.round(device.expires_in / 60));
+	log(`The code expires in ${minutes} minutes.`);
+}
+
+/** One poll of the token endpoint for the device grant. */
+export type DevicePollOutcome =
+	| { kind: 'approved'; issued: TokenIssuance }
+	| { kind: 'pending' }
+	| { kind: 'slow_down' }
+	| { kind: 'denied' }
+	| { kind: 'expired' };
+
+const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
+
+/**
+ * Polls the token endpoint once. The RFC 8628 control errors
+ * (`authorization_pending`, `slow_down`, `access_denied`, `expired_token`)
+ * come back as outcomes; any other failure raises.
+ */
+export async function pollDeviceToken(
+	instanceUrl: string,
+	params: { deviceCode: string; clientId: string },
+	fetchImpl: typeof fetch = fetch
+): Promise<DevicePollOutcome> {
+	let response: Response;
+	try {
+		response = await fetchImpl(new URL('/OAuth/token', instanceUrl), {
+			method: 'POST',
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({
+				grant_type: DEVICE_GRANT,
+				device_code: params.deviceCode,
+				client_id: params.clientId
+			})
+		});
+	} catch (error) {
+		throw new LoginError(`Cannot reach ${instanceUrl} to poll the sign-in: ${errorMessage(error)}`);
+	}
+	if (response.ok) {
+		return { kind: 'approved', issued: await parseIssuance(response) };
+	}
+
+	let errorName = '';
+	try {
+		const body = (await response.json()) as { error?: unknown };
+		if (typeof body.error === 'string') {
+			errorName = body.error;
+		}
+	} catch {
+		// Fall through to the failure branch below.
+	}
+	switch (errorName) {
+		case 'authorization_pending':
+			return { kind: 'pending' };
+		case 'slow_down':
+			return { kind: 'slow_down' };
+		case 'access_denied':
+			return { kind: 'denied' };
+		case 'expired_token':
+			return { kind: 'expired' };
+		default:
+			throw new LoginError(await oauthFailure(response, 'device sign-in'));
+	}
+}
+
+export interface AwaitDeviceParams {
+	deviceCode: string;
+	clientId: string;
+	/** Seconds between polls; `slow_down` raises it by 5. */
+	intervalS: number;
+	/** Wall-clock ms instant the device code expires. */
+	expiresAtMs: number;
+}
+
+export interface AwaitDeviceOptions {
+	fetchImpl?: typeof fetch;
+	/** Test seam. */
+	sleep?: (ms: number) => Promise<void>;
+	/** Wall-clock ms deadline; default: the code's expiry. */
+	deadlineMs?: number;
+}
+
+export type AwaitDeviceOutcome =
+	| { kind: 'approved'; issued: TokenIssuance }
+	| { kind: 'denied' }
+	| { kind: 'expired' }
+	| { kind: 'timeout' };
+
+/** Waits for one wall-clock ms. Injectable so tests never really wait. */
+function defaultSleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Polls until approval, denial, expiry, or the caller's deadline. A
+ * `slow_down` answer widens the interval by 5 s (RFC 8628 §3.5).
+ */
+export async function awaitDeviceApproval(
+	instanceUrl: string,
+	params: AwaitDeviceParams,
+	options: AwaitDeviceOptions = {}
+): Promise<AwaitDeviceOutcome> {
+	const fetchImpl = options.fetchImpl ?? fetch;
+	const sleep = options.sleep ?? defaultSleep;
+	const deadline = options.deadlineMs ?? params.expiresAtMs;
+	let intervalMs = params.intervalS * 1000;
+
+	for (;;) {
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) {
+			return { kind: 'timeout' };
+		}
+		await sleep(Math.min(intervalMs, remaining));
+		const outcome = await pollDeviceToken(
+			instanceUrl,
+			{ deviceCode: params.deviceCode, clientId: params.clientId },
+			fetchImpl
+		);
+		switch (outcome.kind) {
+			case 'approved':
+				return { kind: 'approved', issued: outcome.issued };
+			case 'denied':
+				return { kind: 'denied' };
+			case 'expired':
+				return { kind: 'expired' };
+			case 'slow_down':
+				intervalMs += 5_000;
+				break;
+			case 'pending':
+				break;
+		}
+	}
+}
+
+/** Raised when a `--resume` run is still waiting for the human's approval. */
+export class DevicePendingError extends Error {
+	constructor() {
+		super('Still waiting for approval. Run the same command again.');
+		this.name = 'DevicePendingError';
+	}
+}
+
+export interface LoginDeviceOptions {
+	instanceUrl: string;
+	fetchImpl?: typeof fetch;
+	openBrowser?: (url: string) => Promise<void>;
+	sleep?: (ms: number) => Promise<void>;
+	/** Where the instructions go; stderr by default. */
+	log?: (line: string) => void;
+}
+
+/**
+ * Runs the blocking device sign-in: start, print the instructions, try to
+ * open the verification URL, and poll until the human decides. A broken
+ * browser helper never blocks the flow — the printed URL is the door.
+ */
+export async function loginDevice(options: LoginDeviceOptions): Promise<StoredSession> {
+	const instanceUrl = options.instanceUrl;
+	const fetchImpl = options.fetchImpl ?? fetch;
+	const log = options.log ?? ((line: string) => console.error(line));
+
+	const { clientId, device } = await startDeviceLogin(instanceUrl, fetchImpl);
+	printDeviceInstructions(device, log);
+	try {
+		await (options.openBrowser ?? openBrowser)(device.verification_uri_complete);
+	} catch {
+		log('Cannot open a browser automatically.');
+	}
+
+	const outcome = await awaitDeviceApproval(
+		instanceUrl,
+		{
+			deviceCode: device.device_code,
+			clientId,
+			intervalS: device.interval,
+			expiresAtMs: Date.now() + device.expires_in * 1000
+		},
+		{ fetchImpl, sleep: options.sleep }
+	);
+	return deviceSession(instanceUrl, clientId, outcome, fetchImpl);
+}
+
+/** Turns a poll outcome into a stored session, or raises the matching error. */
+export async function deviceSession(
+	instanceUrl: string,
+	clientId: string,
+	outcome: AwaitDeviceOutcome,
+	fetchImpl: typeof fetch = fetch
+): Promise<StoredSession> {
+	if (outcome.kind === 'timeout' || outcome.kind === 'expired') {
+		throw new LoginError(
+			'The sign-in code expired before approval. Start again with "facet-cli connect --device".'
+		);
+	}
+	if (outcome.kind === 'denied') {
+		throw new LoginError('The sign-in request was denied on the approval page.');
+	}
+	return finishLogin(instanceUrl, clientId, outcome.issued, fetchImpl);
 }

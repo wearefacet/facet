@@ -150,8 +150,13 @@ for scenario in $scenarios; do
     continue
   fi
 
+  # The suite pre-cleans with `down -v`, so every stack starts on an empty
+  # database. Force the baseline chain for this boot only: the entrypoint
+  # keeps the database by default, and an empty stack has no seed and no
+  # fixture bundles. `env` scopes the flag to this command, so a later
+  # compose call in this shell keeps the database.
   if ! run_bounded "stack boot (${stack})" "$E2E_BOOT_TIMEOUT" \
-    docker compose -f "$compose_file" up -d --build --wait; then
+    env E2E_RESET=1 docker compose -f "$compose_file" up -d --build --wait; then
     echo "==> stack ${stack} did not become healthy — dumping backend logs"
     docker compose -f "$compose_file" logs --no-color backend 2>/dev/null | tail -80 || true
     echo "==> scenario ${scenario} BOOT-FAILED"

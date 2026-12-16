@@ -87,6 +87,14 @@ may read. A caller with one read grant sees every live domain and doctype.
 Every `list_documents` / `get_document` call still runs through
 `ReadEnforcer`, so the metadata never widens access to a row.
 
+`get_schema` and the app discovery endpoint share one serializer,
+`Doctype::SchemaJson` (`src/doctype/schema_json.cr`). The MCP tool calls it
+with no filter — the wire shape is frozen, unfiltered, and every definition
+appears. The discovery endpoint passes the role's field mask (visible tags)
+and the granted named actions as filters, so its payload is the same shape
+cut to what the caller's role may see and do. See
+[`app-system.md`](app-system.md) → Discovery.
+
 Response caps: `items` is clamped to `mcp.max_result_rows` at query time; the
 serialized envelope is checked against `mcp.max_response_bytes` — an
 oversized result is cut, with `meta.truncated: true` and a `next_cursor`

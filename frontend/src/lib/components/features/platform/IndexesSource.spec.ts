@@ -5,10 +5,11 @@ import { describe, it, expect, vi } from 'vitest';
 import {
 	buildIndexesQuery,
 	listIndexes,
+	retryIndex,
 	IndexesError,
 	type IndexListParams
 } from './IndexesSource.js';
-import type { IndexListResponse } from './IndexesSource.js';
+import type { IndexListResponse, IndexRow } from './IndexesSource.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -39,6 +40,19 @@ const SAMPLE_LIST: IndexListResponse = {
 		}
 	],
 	meta: { count: 1, more: false }
+};
+
+const CLAIMED_ROW: IndexRow = {
+	id: '01IDX2',
+	domain: 'hr',
+	doc_type: 'Employee',
+	field_name: 'salary',
+	index_type: 'btree_numeric',
+	index_name: 'idx_env_hr_77aa22bb',
+	status: 'pending',
+	error_message: null,
+	created_at: '2026-01-12T10:00:00Z',
+	updated_at: '2026-01-12T10:00:30Z'
 };
 
 // ── buildIndexesQuery ─────────────────────────────────────────────────────
@@ -113,5 +127,40 @@ describe('IndexesError', () => {
 		const err = new IndexesError(403, 'Forbidden');
 		expect(err.status).toBe(403);
 		expect(err.message).toBe('Forbidden');
+	});
+});
+
+// ── retryIndex ──────────────────────────────────────────────────────────
+
+describe('retryIndex', () => {
+	it('POSTs to /Api/Indexes/:id/retry and returns the claimed row', async () => {
+		const fetchFn = vi.fn(async (input: string, init?: RequestInit) => {
+			expect(input).toBe('/Api/Indexes/01IDX2/retry');
+			expect(init?.method).toBe('POST');
+			return jsonResponse({ data: CLAIMED_ROW }, 202);
+		}) as unknown as typeof fetch;
+
+		const row = await retryIndex('01IDX2', fetchFn);
+		expect(row).toEqual(CLAIMED_ROW);
+	});
+
+	it('URL-encodes the row id', async () => {
+		const fetchFn = fetchStub({ data: CLAIMED_ROW }, 202);
+		await retryIndex('01ID X/2', fetchFn);
+		expect(fetchFn).toHaveBeenCalledWith('/Api/Indexes/01ID%20X%2F2/retry', { method: 'POST' });
+	});
+
+	it('throws an IndexesError with the backend message on 409', async () => {
+		const fetchFn = fetchStub({ error: "Index is not retryable in status 'active'" }, 409);
+		await expect(retryIndex('01IDX1', fetchFn)).rejects.toMatchObject({
+			name: 'IndexesError',
+			status: 409,
+			message: "Index is not retryable in status 'active'"
+		});
+	});
+
+	it('falls back to statusText when the error body has no message', async () => {
+		const fetchFn = fetchStub({}, 404);
+		await expect(retryIndex('01IDX1', fetchFn)).rejects.toMatchObject({ status: 404 });
 	});
 });

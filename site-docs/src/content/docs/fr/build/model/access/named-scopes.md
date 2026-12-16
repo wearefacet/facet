@@ -68,12 +68,16 @@ Les valeurs de `where` suivent une seule grammaire :
 | `"$my_teams"` | Les valeurs d’un ensemble de contexte que le domaine déclare, résolues à chaque requête. Un ensemble vide ou non résoluble ne retient aucune ligne. |
 | `"$organizational_unit"` | Le chemin d’unité organisationnelle du compte appelant. |
 
-Un nom de champ peut porter un opérateur, comme les filtres de liste :
-`priority__gte`, `title__match`, `price__between`. Un nom nu signifie
-égalité. Un champ n’accepte que les opérateurs que ses capacités `filters`
-déclarées permettent. Deux clés réservées lisent les colonnes système :
-`$parent_id` (le lien parent) et `$doc_id` (l’id de la ligne), toutes deux
-en égalité ou non-égalité seulement.
+Un nom de champ peut porter un opérateur, comme les filtres de liste :
+`priority__gte`, `title__match`, `price__lte`. Un nom nu signifie
+égalité. L’ensemble des opérateurs d’un champ vient de ses capacités
+`filters` déclarées. `in` et `ne` accompagnent `eq`, et le type du champ
+plafonne cet ensemble. Un champ sans capacité `filters` déclarée n’accepte
+que l’égalité. L’opérateur `in` prend un tableau de chaînes littérales —
+100 au plus — et retient les lignes dont la valeur stockée en fait partie.
+Deux clés réservées lisent les colonnes système : `$parent_id` (le lien
+parent) et `$doc_id` (l’id de la ligne), toutes deux en égalité ou
+non-égalité seulement.
 
 Facet valide la déclaration quand vous enregistrez le doctype : chaque
 champ doit exister, et tout `$name` autre que `$self`, `$null` et

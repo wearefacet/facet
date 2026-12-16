@@ -158,7 +158,8 @@ export function sortableFields(fields: FieldDef[]): FieldDef[] {
  *
  * Plain boolean fields seed with `editable: true`, mirroring the backend
  * seed rule (`CollectionView::Defaults`): state flags toggle directly in
- * the table. `read_only` / `write_only` booleans stay read-only.
+ * the table. `read_only` / `write_only` / replicated booleans stay
+ * read-only.
  */
 export function defaultColumns(fields: FieldDef[], parentDef?: FieldDef): CollectionViewColumn[] {
 	const cols: CollectionViewColumn[] = fields
@@ -166,7 +167,8 @@ export function defaultColumns(fields: FieldDef[], parentDef?: FieldDef): Collec
 		.slice(0, 4)
 		.map((f) => {
 			const col: CollectionViewColumn = { key: f.key, label: f.title ?? f.key };
-			if (f.type === 'boolean' && !f.read_only && !f.write_only) col.editable = true;
+			if (f.type === 'boolean' && !f.read_only && !f.write_only && !f.replicate)
+				col.editable = true;
 			return col;
 		});
 	if (parentDef) cols.push({ key: parentDef.key, label: parentDef.title ?? parentDef.key });
@@ -242,7 +244,8 @@ export function colorByFields(fields: FieldDef[], discriminator: string): FieldD
  * per declared enum value, or the True/False pair for a boolean. Each lane
  * filters `field__eq`, so the field must serve the `eq` operator (the
  * backend's `equality` capability); a capability-less field would answer
- * every lane fetch with `422 unsupported_filter_operator`.
+ * every lane fetch with `422 unsupported_filter_operator`. A replicated
+ * field never qualifies: the lane move's write would answer 422.
  */
 export function groupableFields(fields: FieldDef[]): FieldDef[] {
 	return fields.filter(
@@ -250,6 +253,7 @@ export function groupableFields(fields: FieldDef[]): FieldDef[] {
 			(f.type === 'enum' || f.type === 'boolean') &&
 			!f.read_only &&
 			!f.write_only &&
+			!f.replicate &&
 			hasOperator(f, 'eq')
 	);
 }

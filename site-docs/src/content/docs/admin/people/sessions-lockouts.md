@@ -6,7 +6,7 @@ audience: [admin]
 features: [IAM-01, IAM-02, IAM-10, IAM-11]
 verified_at: eee55a2
 sidebar:
-  order: 9
+  order: 10
 ---
 
 A laptop is stolen at Brightwater. Ravi's two questions: how long does a

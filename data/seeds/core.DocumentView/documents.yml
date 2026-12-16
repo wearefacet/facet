@@ -339,14 +339,6 @@
           - type: input
             field: assistant_token_budget
             helper: "Max assistant tokens per account over a rolling 30-day window for accounts this role enables. The largest budget across held enabling roles applies. Empty = unlimited."
-      - type: section
-        label: Visibility
-        children:
-        - type: input-list
-          field: visible_tags
-          label: Visible Tags
-          placeholder: default
-          helper: "Field-level read visibility: a field is emitted only when all of its view tags are listed here. Use ['*'] for full visibility."
 - id: iam.Roles.view
   meta: { parent_id: iam.Roles }
   content:
@@ -416,10 +408,12 @@
           - type: section
             label: Visibility
             children:
-            - type: array
+            - type: dict
               field: visible_tags
               children:
-              - type: capsule
+              - type: field
+                value: $key
+              - type: field
                 value: $value
           - type: record-meta
             history: true

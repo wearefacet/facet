@@ -62,8 +62,9 @@ Click **Create draft**.
 
 The draft opens on its Overview. The header shows **Equipment**, a
 temporary id that starts with `_` (for example `_06h1gc0yjgkj`), and a
-**DRAFT** badge. The tab strip reads Overview / Doctypes / Editors /
-Grants / Check. Everything you build now stays in this private work area.
+**DRAFT** badge. The tab strip reads Overview / Doctypes / Hooks /
+Editors / Grants / Check. Everything you build now stays in this private
+work area.
 
 :::note
 **Do you have a model connected?** The domain-builder assistant can
@@ -149,8 +150,8 @@ Two notes:
 - The **Default ★ marks the default** select under the value chips picks
   the value a new document starts with. Pick `reported`.
 - The key `status` with the title `State` is deliberate. `state` is a
-  reserved name, and the save refuses it with *"is a reserved field name
-  and cannot be used"*. The reserved names include `state`, `id`,
+  reserved name, and the save refuses it with *“This field name is
+  reserved and cannot be used.”* The reserved names include `state`, `id`,
   `version`, and `links`.
 
 Set the **Label template** to `{{ item }}` — a ticket displays the item it
@@ -206,11 +207,10 @@ standard view kinds. None of them needs action.
 
 One error a fresh domain often carries: a doctype with no label template
 and no search template. The report says *"No display_name and no search
-template: the cross-doctype search endpoint skips the doctype…"*. If it
-names one of yours, open that doctype's **General** tab, set the **Label
-template**, save, and click **Refresh** on the Check tab. When nothing is
-left, the publish dialog confirms: "No problems detected. Ready to
-publish."
+template: the doctype has no search corpus and no label…"*. If it names one
+of yours, open that doctype's **General** tab, set the **Label template**,
+save, and click **Refresh** on the Check tab. When nothing is left, the
+publish dialog confirms: "No problems detected. Ready to publish."
 
 ## 7. Publish
 
@@ -275,9 +275,10 @@ and use **Edit existing** — Facet drafts the live domain for you.
 
 ### The save refuses a field name
 
-The error *"is a reserved field name and cannot be used"* names a key Facet
-uses internally (`state`, `id`, `version`, `links`, and the system
-timestamps). Pick another key and keep the visible name in the **Title** —
+The error *“This field name is reserved and cannot be used.”* names a key
+Facet uses internally (`state`, `id`, `version`, `links`, and the system
+timestamps). The message rides the save banner, next to the field's name.
+Pick another key and keep the visible name in the **Title** —
 that is what the example does with `status` / `State`.
 
 ### The Group by list has no field
@@ -322,7 +323,7 @@ Field edits are local until the header **Save**. The flash message
   every category the report can name.
 - [Field types](/build/model/data/field-types/) — the type system in full.
 - [Collection views](/build/model/views/lists-boards-calendars/) — table,
-  kanban, and calendar views beyond the starter.
+  kanban, calendar, and grid views beyond the starter.
 - [How drafts work](/build/model/in-app/how-drafts-work/)
 - [Field types](/reference/field-types/)
 ## Next

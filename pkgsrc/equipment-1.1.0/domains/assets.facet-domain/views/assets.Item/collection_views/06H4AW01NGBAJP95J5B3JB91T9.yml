@@ -1,0 +1,14 @@
+---
+content:
+  name: Calendar
+  config:
+    calendar:
+      fields:
+      - priority
+      - assignee
+      date_field: due_date
+      discriminator: due_date
+  surface: calendar
+meta:
+  parent_id: assets.Item
+  schema_version: 1

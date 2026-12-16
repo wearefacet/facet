@@ -60,11 +60,13 @@ You can run a full Facet stack without installing Crystal, Node, or PostgreSQL �
 
 - **Build the images**: `make docker_images` (wraps `docker build -f docker/backend.Dockerfile` + `frontend.Dockerfile`). The backend image holds a whole-program Crystal `--release` compile — budget **3–6 minutes cold** on a 4-core host; a warm rebuild (shard layers cached) stays under a minute.
 - **Run the production-shaped stack with its checks**: `make docker_smoke` (`docker/smoke.sh` over `docker/compose.smoke.yml`).
-- **Run the seeded e2e stack as a dev instance**: the e2e compose stack (`e2e/compose.yml`) boots PostgreSQL + Redis + backend + frontend + Caddy, and its backend entrypoint runs `db_reset seed:dev` plus the CRM, production and iam bundle imports before serving — a populated instance in one boot. `e2e/run-suite.sh smoke` uses it for a full scenario; to keep one up for exploration, start it by hand:
+- **Run the seeded e2e stack as a dev instance**: the e2e compose stack (`e2e/compose.yml`) boots PostgreSQL + Redis + backend + frontend + Caddy. Start it with `E2E_RESET=1` so the backend entrypoint runs `db_reset seed:dev` plus the CRM, production and iam bundle imports before serving — a populated instance in one boot. `e2e/run-suite.sh smoke` uses it for a full scenario; to keep one up for exploration, start it by hand:
 
   ```sh
-  COMPOSE_PROJECT_NAME=facet-e2e-dev docker compose -f e2e/compose.yml up --build
+  E2E_RESET=1 COMPOSE_PROJECT_NAME=facet-e2e-dev docker compose -f e2e/compose.yml up --build
   ```
+
+  Compose reads `E2E_RESET` when it creates the container. A container created with `E2E_RESET=1` re-runs the chain on every restart; recreate the backend without the flag to keep the data. A fresh stack started without the flag stays empty.
 
   The stack publishes **no ports** — its origins are TLS vhosts (`https://facet.localhost:3443`, hosted apps under `*.apps.localhost`) served by the stack's Caddy inside the compose network. Reach it from inside that network (for example `docker compose exec backend curl -k https://caddy/…`), or add a published port for the Caddy service in a local compose override file (`docker compose -f e2e/compose.yml -f my-override.yml up`). The stack's data is throwaway; its config keys are fixed dev/e2e literals.
 

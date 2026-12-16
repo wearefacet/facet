@@ -1,0 +1,4 @@
+{"id":"production.Project.1.task.1","content":{"title":"Spike: event store candidates","status":"done","assignee":"iam.Account.account_eng_dao","estimate_hours":8},"meta":{"parent_id":"production.Project.1"}}
+{"id":"production.Project.1.task.2","content":{"title":"Backfill historical ledger entries","status":"in_progress","assignee":"iam.Account.account_eng_dao","estimate_hours":24},"meta":{"parent_id":"production.Project.1"}}
+{"id":"production.Project.3.task.1","content":{"title":"Audit current onboarding drop-off","status":"done","assignee":"iam.Account.account_growth_sam","estimate_hours":6},"meta":{"parent_id":"production.Project.3"}}
+{"id":"production.Project.3.task.2","content":{"title":"Ship new welcome screen","status":"in_progress","assignee":"iam.Account.account_growth_sam","estimate_hours":12},"meta":{"parent_id":"production.Project.3"}}

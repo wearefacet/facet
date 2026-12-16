@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, it, expect } from 'vitest';
-import { toBannerError } from './bannerError.js';
+import { bannerDetails, toBannerError } from './bannerError.js';
 import { DataSourceError, type ValidationError } from './types.js';
 
 describe('toBannerError', () => {
@@ -69,5 +69,27 @@ describe('toBannerError', () => {
 			'set — This field is not defined on the doctype.',
 			'unrelated failure'
 		]);
+	});
+});
+
+describe('bannerDetails', () => {
+	// The editors read the raw 422 body through `apiFetch` (no DataSource
+	// between), so they format the body's `details[]` through this helper —
+	// the same lines `toBannerError` renders.
+	it('formats a raw body details array into field-prefixed lines', () => {
+		const details: ValidationError[] = [
+			{
+				field: 'partner_ref',
+				message: 'references need a target doctype',
+				code: 'unqualified_reference'
+			}
+		];
+		expect(bannerDetails(details)).toEqual(['partner_ref — references need a target doctype']);
+	});
+
+	it('returns no lines for a missing or empty details array', () => {
+		expect(bannerDetails(undefined)).toEqual([]);
+		expect(bannerDetails(null)).toEqual([]);
+		expect(bannerDetails([])).toEqual([]);
 	});
 });

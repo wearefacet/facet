@@ -29,9 +29,23 @@ module Facet
     DOMAIN_IMPORT_COMPLETED = "domain_import_completed"
     DOMAIN_IMPORT_FAILED    = "domain_import_failed"
 
+    # The six job-lifecycle event names of the marketplace-package concern.
+    # Same contract as the domain import events: past tense, published on
+    # the `core` stream with the job id as the document id, opt-in for
+    # webhooks.
+    PACKAGE_INSTALL_COMPLETED   = "package_install_completed"
+    PACKAGE_INSTALL_FAILED      = "package_install_failed"
+    PACKAGE_UPGRADE_COMPLETED   = "package_upgrade_completed"
+    PACKAGE_UPGRADE_FAILED      = "package_upgrade_failed"
+    PACKAGE_UNINSTALL_COMPLETED = "package_uninstall_completed"
+    PACKAGE_UNINSTALL_FAILED    = "package_uninstall_failed"
+
     JOB_LIFECYCLE_EVENTS = Set{EXPORT_COMPLETED, EXPORT_FAILED, IMPORT_COMPLETED, IMPORT_FAILED,
                                DOMAIN_EXPORT_COMPLETED, DOMAIN_EXPORT_FAILED,
-                               DOMAIN_IMPORT_COMPLETED, DOMAIN_IMPORT_FAILED}
+                               DOMAIN_IMPORT_COMPLETED, DOMAIN_IMPORT_FAILED,
+                               PACKAGE_INSTALL_COMPLETED, PACKAGE_INSTALL_FAILED,
+                               PACKAGE_UPGRADE_COMPLETED, PACKAGE_UPGRADE_FAILED,
+                               PACKAGE_UNINSTALL_COMPLETED, PACKAGE_UNINSTALL_FAILED}
     # The aggregate child-change event. Published keyed to the **parent**
     # document (headers doc_type/doc_id = parent; payload top-level `id` =
     # parent id — the webhook/hook source-resolution contract) whenever an

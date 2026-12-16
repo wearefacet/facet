@@ -46,6 +46,7 @@ private def authoring_bundle(
   domain : String,
   documents : Hash(String, Array(Facet::Domain::Portable::Archive::DocumentEntry)),
   domain_content : String = AUTHORING_DOMAIN_CONTENT,
+  role_templates : Array(Facet::Domain::Portable::Archive::RoleTemplateEntry) = [] of Facet::Domain::Portable::Archive::RoleTemplateEntry,
 ) : Facet::Domain::Portable::Archive::Bundle
   Facet::Domain::Portable::Archive::Bundle.new(
     source_domain: domain,
@@ -56,6 +57,7 @@ private def authoring_bundle(
     document_views: {} of String => Array({kind: String, entry: Facet::Domain::Portable::Archive::Entry}),
     collection_views: {} of String => Array(Facet::Domain::Portable::Archive::CollectionView),
     documents: documents,
+    role_templates: role_templates,
   )
 end
 
@@ -79,7 +81,7 @@ AUTHORING_VALID_ROLE = %({
     {"on": "iam.Account", "action": "read"},
     {"on": "*.*", "action": "read", "except": ["core.Domain", "core.DocType"]}
   ],
-  "visible_tags": ["default"]
+  "visible_tags": {"*.*": ["default"]}
 })
 
 # The B-277 row shape: a permission line with no `on` (what YAML 1.1 makes
@@ -91,7 +93,7 @@ AUTHORING_ROLE_MISSING_ON = %({
     {"on": "iam.Account", "action": "read"},
     {"action": "delete", "scope": ["$mine"]}
   ],
-  "visible_tags": ["default"]
+  "visible_tags": {"*.*": ["default"]}
 })
 
 # A scoped row whose target doctype is not registered — the same
@@ -102,7 +104,7 @@ AUTHORING_ROLE_UNKNOWN_SCOPE = %({
   "permissions": [
     {"on": "authcheck.Widget", "action": "read", "scope": ["$mine"]}
   ],
-  "visible_tags": ["default"]
+  "visible_tags": {"*.*": ["default"]}
 })
 
 # An app whose grants all parse and name concrete targets.
@@ -158,6 +160,29 @@ AUTHORING_DOMAIN_INCOMPLETE_CONTEXT_SET = %({
   "context_sets": {
     "incomplete": {"where": {"account": "$self"}}
   }
+})
+
+# A bundled role template whose permission rows all pass the gate.
+AUTHORING_VALID_TEMPLATE = %({
+  "name": "authored_ok",
+  "label": "Authored OK",
+  "description": "A bundled template that passes the battery.",
+  "permissions": [
+    {"on": "iam.Account", "action": "read"}
+  ],
+  "visible_tags": {"*.*": ["default"]}
+})
+
+# The template row shape the gate refuses: a permission line with no
+# `on` — the same malformed line the `iam.Roles` branch refuses.
+AUTHORING_TEMPLATE_MISSING_ON = %({
+  "name": "authored_broken",
+  "label": "Authored Broken",
+  "description": "A bundled template the battery refuses.",
+  "permissions": [
+    {"action": "read"}
+  ],
+  "visible_tags": {"*.*": ["default"]}
 })
 
 describe "Domain::Portable import authoring gate (B-277)" do
@@ -331,6 +356,60 @@ describe "Domain::Portable import authoring gate (B-277)" do
       err.status.should eq(422)
       err.message.should contain("core.Domain 'authcheck'")
       err.message.should contain("missing 'from'")
+    end
+  end
+
+  it "refuses a bundled role template whose permission line is missing 'on' (422, names the row and the file)" do
+    with_db do |db|
+      authoring_reseed_core(db)
+
+      rt = Facet::Domain::Portable::Archive::RoleTemplateEntry.new(
+        "authored_broken",
+        authoring_entry(AUTHORING_TEMPLATE_MISSING_ON),
+      )
+      bundle = authoring_bundle("authcheck",
+        {} of String => Array(Facet::Domain::Portable::Archive::DocumentEntry),
+        role_templates: [rt])
+
+      result = Facet::Domain::Portable::Import.call(db, bundle)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("iam.RoleTemplate.authored_broken")
+      err.message.should contain("role_templates/authored_broken.yml")
+      err.message.should contain("RBAC permission validation failed")
+      err.message.should contain("Permission missing 'on'")
+
+      # All-or-nothing: the template row rolled back with the domain.
+      db.query_one(
+        "SELECT count(*) FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND id = 'iam.RoleTemplate.authored_broken'",
+        as: Int64
+      ).should eq(0)
+    end
+  end
+
+  it "imports a valid bundled role template (no false rejection)" do
+    with_db do |db|
+      authoring_reseed_core(db)
+
+      rt = Facet::Domain::Portable::Archive::RoleTemplateEntry.new(
+        "authored_ok",
+        authoring_entry(AUTHORING_VALID_TEMPLATE),
+      )
+      bundle = authoring_bundle("authcheck",
+        {} of String => Array(Facet::Domain::Portable::Archive::DocumentEntry),
+        role_templates: [rt])
+
+      result = Facet::Domain::Portable::Import.call(db, bundle)
+      result.should be_a(Facet::Domain::Portable::Import::Result)
+      result.as(Facet::Domain::Portable::Import::Result).role_templates_created.should eq(1)
+
+      row = db.query_one(
+        "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND id = 'iam.RoleTemplate.authored_ok'",
+        as: JSON::Any
+      )
+      row["permissions"][0]["on"].as_s.should eq("iam.Account")
+      row["source"]["package"].as_s.should eq("authcheck")
     end
   end
 end

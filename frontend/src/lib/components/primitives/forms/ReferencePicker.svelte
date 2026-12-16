@@ -123,6 +123,9 @@
 	// the forced-sync effect below owns all subsequent updates.
 	let selectedType: string | null = $state(doctype ?? null);
 	let selectedRec: { id: string; label: string; deleted?: boolean } | null = $state(null);
+	/** The chip an edit started from — restored when the menu closes with no
+	 *  pick, so an abandoned search never drops the stored reference. */
+	let restoreRec: { id: string; label: string; deleted?: boolean } | null = $state(null);
 	let query = $state('');
 	let results: { id: string; label: string }[] = $state([]);
 	let typeOpen = $state(false);
@@ -303,9 +306,10 @@
 	$effect(() => {
 		if (selectedRec && selectedType) {
 			value = selectedRec.id;
-		} else if (!selectedRec && startInSearch == null) {
-			// Search-edit start keeps the stored token in the binding — only
-			// a pick (or the normal chip flow's edit start) clears it.
+		} else if (!selectedRec && startInSearch == null && !restoreRec) {
+			// An edit in progress (`restoreRec`) keeps the stored token in the
+			// binding — only a pick, the clear button, or the empty flow writes
+			// it. Search-edit start (`startInSearch`) keeps it too.
 			value = '';
 		}
 	});
@@ -398,11 +402,18 @@
 	function closeMenus(): void {
 		typeOpen = false;
 		recOpen = false;
+		// An abandoned edit restores the stored chip — the binding never lost
+		// it. A late hydration that already set `selectedRec` wins.
+		if (restoreRec) {
+			if (!selectedRec) selectedRec = restoreRec;
+			restoreRec = null;
+		}
 	}
 
 	function chooseType(q: string): void {
 		if (q !== selectedType) {
 			selectedRec = null;
+			restoreRec = null;
 			query = '';
 			results = [];
 			active = 0;
@@ -426,6 +437,7 @@
 			return;
 		}
 		selectedRec = rec;
+		restoreRec = null;
 		recOpen = false;
 		// The chip replaces the input — carry the focus with it so the
 		// keyboard flow survives the pick (Enter re-opens, Tab moves on)
@@ -435,7 +447,11 @@
 		});
 	}
 
-	function startEdit(): void {
+	/** Drop the chip and open the record search. `keep` holds the chip to
+	 *  restore when the menu closes with no pick — the chip's edit flow keeps
+	 *  it; the clear button drops it for good. */
+	function beginSearch(keep: { id: string; label: string; deleted?: boolean } | null): void {
+		restoreRec = keep;
 		selectedRec = null;
 		query = '';
 		results = [];
@@ -443,6 +459,17 @@
 		const input = document.getElementById(inputId ?? '') as HTMLInputElement | null;
 		input?.focus();
 		recOpen = true;
+	}
+
+	/** The chip's edit flow — the stored token stays in the binding until a
+	 *  pick replaces it; an abandoned search restores the chip. */
+	function startEdit(): void {
+		beginSearch(selectedRec);
+	}
+
+	/** The ✕ button — drop the stored reference and open the search. */
+	function clearSelection(): void {
+		beginSearch(null);
 	}
 
 	// ── Search (debounced + seq guard to drop stale responses) ───────────────
@@ -509,9 +536,11 @@
 	 *  hands over when the user types on the stored chip (the spreadsheet's
 	 *  type-to-replace) or opens on `startInSearch`. The chip clears, the
 	 *  menu opens, the query is the given text (`''` browses all records).
-	 *  The binding keeps the stored token until a pick replaces it. */
+	 *  The binding keeps the stored token until a pick replaces it — an
+	 *  abandoned search restores the chip (`closeMenus`). */
 	export function startSearch(q: string): void {
 		untrack(() => {
+			restoreRec = selectedRec;
 			selectedRec = null;
 			query = q;
 			results = [];
@@ -722,7 +751,7 @@
 							title={m.common_clear()}
 							onclick={(e) => {
 								e.stopPropagation();
-								startEdit();
+								clearSelection();
 							}}
 							aria-label={m.doc_ref_clear_aria()}>✕</button
 						>

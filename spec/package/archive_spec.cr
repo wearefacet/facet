@@ -1,0 +1,558 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright (c) 2026 Amplitude Solutions Ltd
+
+require "../spec_helper"
+
+require "json"
+require "yaml"
+require "file_utils"
+
+require "../../src/domain/portable/archive"
+require "../../src/package/archive"
+
+module Facet
+  module Package
+    # A unique directory under `Dir.tempdir`, removed when the block
+    # exits.
+    def self.with_pkg_tempdir(& : String ->)
+      path = File.join(Dir.tempdir, "facet-package-#{Random::Secure.hex(8)}")
+      Dir.mkdir_p(path)
+      begin
+        yield path
+      ensure
+        FileUtils.rm_r(path) if Dir.exists?(path)
+      end
+    end
+
+    # Swaps the config singleton for one with a small `packages.max_bytes`
+    # and restores the original after — the unpack cap in `Archive.read_zip`
+    # derives from it.
+    def self.with_package_cap(max_bytes : Int64, &) : Nil
+      original = Facet::Config.instance
+      Facet::Config.instance = Facet::Config.new(
+        artifact_grant_secret: "test-secret",
+        packages: Facet::Config::PackagesConfig.new(max_bytes: max_bytes),
+      )
+      yield
+    ensure
+      Facet::Config.instance = original if original
+    end
+
+    # Writes a minimal but complete `format_version: 2` domain bundle
+    # for `domain` — the shape `facet domain:export` produces.
+    def self.write_domain_bundle(root : String, domain : String) : Nil
+      bundle_dir = File.join(root, "domains", "#{domain}.facet-domain")
+      Dir.mkdir_p(File.join(bundle_dir, "doctypes"))
+      Dir.mkdir_p(File.join(bundle_dir, "views", "#{domain}.Widget", "document_views"))
+
+      File.write(File.join(bundle_dir, "bundle.yml"),
+        "format_version: 2\nsource_domain: #{domain}\nexported_at: \"2026-01-01T00:00:00Z\"\nfacet_version: 0.2.7\n")
+      File.write(File.join(bundle_dir, "domain.yml"),
+        "content:\n  description: test domain\n  color: \"#abc\"\nmeta: {}\n")
+      File.write(File.join(bundle_dir, "doctypes", "#{domain}.Widget.yml"),
+        "content:\n  doctype: Widget\n  domain: #{domain}\n  fields: {}\nmeta:\n  parent_id: #{domain}\n")
+      File.write(File.join(bundle_dir, "views", "#{domain}.Widget", "document_views", "view.yml"),
+        "content:\n  parent_doctype: #{domain}.Widget\n  kind: view\n  template: {}\nmeta:\n  parent_id: #{domain}.Widget\n")
+    end
+
+    # Writes a complete package source directory for `crm-b2b` 1.2.0.
+    def self.write_package_source(root : String) : Nil
+      File.write(File.join(root, "package.yml"), <<-YAML
+        format: 1
+        name: crm-b2b
+        version: 1.2.0
+        title: CRM for B2B
+        summary: Companies, contacts, deals, pipeline.
+        publisher: amplitude
+        license: Apache-2.0
+        facet: ">=0.2.0"
+        provides:
+          domains: [crm]
+          role_templates: [crm_sales]
+          apps: [pipeline-board]
+        requires:
+          domains: [iam]
+        YAML
+      )
+
+      write_domain_bundle(root, "crm")
+
+      Dir.mkdir_p(File.join(root, "role_templates"))
+      File.write(File.join(root, "role_templates", "crm_sales.yml"),
+        "content:\n  label: CRM Sales\n  level: 3\n  permissions: []\nmeta: {}\n")
+
+      Dir.mkdir_p(File.join(root, "roles"))
+      File.write(File.join(root, "roles", "sales.yml"),
+        "name: sales\nlabel: Sales\nlevel: 3\ntemplate_refs: [crm_sales]\n")
+
+      app_dir = File.join(root, "apps", "pipeline-board")
+      Dir.mkdir_p(File.join(app_dir, "dist"))
+      File.write(File.join(app_dir, "app.yml"), "title: Pipeline Board\ngrants: []\n")
+      File.write(File.join(app_dir, "dist", "index.html"), "<html></html>\n")
+
+      Dir.mkdir_p(File.join(root, "seed", "crm.Widget"))
+      File.write(File.join(root, "seed", "crm.Widget", "stage1.yml"),
+        "content:\n  label: New\nmeta: {}\n")
+    end
+
+    # Builds the `.facet-pkg` for `root`'s package source and returns
+    # its path.
+    def self.build_package(root : String, name : String = "crm-b2b-1.2.0.facet-pkg") : String
+      scratch = File.join(root, "stage-#{Random::Secure.hex(4)}")
+      Dir.mkdir_p(scratch)
+      Archive.stage(root, scratch)
+      Checksums.write(scratch)
+      pkg = Archive.write_zip(scratch, File.join(root, name))
+      FileUtils.rm_r(scratch)
+      pkg
+    end
+  end
+end
+
+module Facet
+  module Package
+    describe Archive do
+      describe ".read_directory" do
+        it "reads every section of a package source tree" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+
+            envelope = Archive.read_directory(root, verify_checksums: false)
+            envelope.manifest.name.should eq("crm-b2b")
+            envelope.domains.size.should eq(1)
+            envelope.domains.first.name.should eq("crm")
+            envelope.domains.first.bundle.source_domain.should eq("crm")
+            envelope.domains.first.bundle.doctypes.map(&.[:doctype]).should eq(["crm.Widget"])
+            envelope.role_templates.map(&.name).should eq(["crm_sales"])
+            envelope.roles.map(&.name).should eq(["sales"])
+            envelope.apps.map(&.slug).should eq(["pipeline-board"])
+            envelope.apps.first.dist.keys.should eq(["index.html"])
+            envelope.seed.keys.should eq(["crm.Widget"])
+            envelope.seed["crm.Widget"].first.id.should eq("stage1")
+            envelope.readme.should be_nil
+          end
+        end
+
+        it "reads README.md when present" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "README.md"), "# CRM for B2B\n")
+
+            envelope = Archive.read_directory(root, verify_checksums: false)
+            envelope.readme.should eq("# CRM for B2B\n")
+          end
+        end
+
+        it "refuses a stray file under domains/" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "domains", "notes.txt"), "x")
+
+            expect_raises(Package::Error, /domains\/notes\.txt: unexpected entry/) do
+              Archive.read_directory(root, verify_checksums: false)
+            end
+          end
+        end
+
+        it "refuses a broken domain bundle and names the file" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "domains", "crm.facet-domain", "bundle.yml"), "format_version: 9\n")
+
+            expect_raises(Package::Error, /format_version/) do
+              Archive.read_directory(root, verify_checksums: false)
+            end
+          end
+        end
+
+        it "refuses an app directory without app.yml" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            Dir.mkdir_p(File.join(root, "apps", "broken"))
+
+            expect_raises(Package::Error, /apps\/broken: app\.yml is missing/) do
+              Archive.read_directory(root, verify_checksums: false)
+            end
+          end
+        end
+
+        it "names the file when a section entry has a YAML error" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "roles", "sales.yml"), "label: [unclosed\n")
+
+            expect_raises(Package::Error, /roles\/sales\.yml: line \d+/) do
+              Archive.read_directory(root, verify_checksums: false)
+            end
+          end
+        end
+
+        it "honours verify_checksums: true on a built tree" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            Checksums.write(root)
+
+            Archive.read_directory(root, verify_checksums: true) # must not raise
+          end
+        end
+
+        it "reads dist dotfiles that CHECKSUMS covers" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            dot = File.join(root, "apps", "pipeline-board", "dist", ".well-known")
+            Dir.mkdir_p(dot)
+            File.write(File.join(dot, "apple-app-site-association"), "{}\n")
+            Checksums.write(root)
+
+            envelope = Archive.read_directory(root, verify_checksums: true)
+            envelope.apps.first.dist.keys.should eq([".well-known/apple-app-site-association", "index.html"])
+          end
+        end
+
+        it "refuses a built tree whose checksums no longer match" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            Checksums.write(root)
+            File.write(File.join(root, "roles", "sales.yml"), "label: edited\nlevel: 3\ntemplate_refs: [crm_sales]\n")
+
+            expect_raises(Package::Error, /checksum mismatch: roles\/sales\.yml/) do
+              Archive.read_directory(root, verify_checksums: true)
+            end
+          end
+        end
+      end
+
+      describe ".read" do
+        it "round-trips a built .facet-pkg zip" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            pkg = Package.build_package(root)
+
+            envelope = Archive.read(pkg)
+            envelope.manifest.name.should eq("crm-b2b")
+            envelope.domains.first.bundle.doctypes.size.should eq(1)
+            envelope.role_templates.map(&.name).should eq(["crm_sales"])
+            envelope.apps.first.dist.keys.should eq(["index.html"])
+            envelope.seed["crm.Widget"].size.should eq(1)
+          end
+        end
+
+        it "carries dist dotfiles through the built zip round trip" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            dot = File.join(root, "apps", "pipeline-board", "dist", ".well-known")
+            Dir.mkdir_p(dot)
+            File.write(File.join(dot, "apple-app-site-association"), "{}\n")
+            pkg = Package.build_package(root)
+
+            # The read verifies CHECKSUMS first: the dotfile must be both
+            # inside the zip and listed on the sheet for this to pass.
+            envelope = Archive.read(pkg)
+            envelope.apps.first.dist[".well-known/apple-app-site-association"].should eq("{}\n".to_slice)
+          end
+        end
+
+        it "refuses a zip whose unpacked size exceeds the cap" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1024) do
+              pkg = File.join(root, "bomb.facet-pkg")
+              Compress::Zip::Writer.open(pkg) do |zip|
+                # 20 KiB of a single byte compresses to almost nothing —
+                # the zip is small, its unpacked total is not.
+                zip.add("big.yml", IO::Memory.new("a" * 20_480))
+              end
+
+              expect_raises(Package::Error, /unpacked size exceeds the cap/) do
+                Archive.read(pkg)
+              end
+            end
+          end
+        end
+
+        it "refuses a zip whose files each fit the cap but whose total passes it" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1024) do
+              pkg = File.join(root, "sliced.facet-pkg")
+              Compress::Zip::Writer.open(pkg) do |zip|
+                # Three files of 4 KiB: each one stays well under the
+                # cap (10 × 1024), only their sum passes it.
+                3.times do |i|
+                  zip.add("part-#{i}.yml", IO::Memory.new("a" * 4096))
+                end
+              end
+
+              expect_raises(Package::Error, /total unpacked size exceeds the cap/) do
+                Archive.read(pkg)
+              end
+            end
+          end
+        end
+
+        it "extracts a zip whose total unpacked size sits just under the cap" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            pkg = Package.build_package(root)
+
+            # The package zip we built tells the truth about its sizes:
+            # the sum is the exact total read_zip will write.
+            total = Compress::Zip::File.open(pkg) do |zip|
+              zip.entries.sum(&.uncompressed_size.to_i64)
+            end
+            # The cap is max_bytes × 10; this factor leaves the total
+            # under the cap by less than ten bytes — the pass side of
+            # the boundary.
+            Package.with_package_cap(total // 10 + 1) do
+              envelope = Archive.read(pkg)
+              envelope.manifest.name.should eq("crm-b2b")
+            end
+          end
+        end
+
+        it "refuses a zip with a path-traversal entry name" do
+          Package.with_pkg_tempdir do |root|
+            pkg = File.join(root, "evil.facet-pkg")
+            Compress::Zip::Writer.open(pkg) do |zip|
+              zip.add("../escape.yml", IO::Memory.new("x"))
+            end
+
+            expect_raises(Package::Error, /Unsafe zip entry name/) do
+              Archive.read(pkg)
+            end
+          end
+        end
+
+        it "refuses a zip without package.yml" do
+          Package.with_pkg_tempdir do |root|
+            pkg = File.join(root, "empty.facet-pkg")
+            Compress::Zip::Writer.open(pkg) do |zip|
+              zip.add("nothing.txt", IO::Memory.new("x"))
+            end
+
+            expect_raises(Package::Error, /No package\.yml found/) do
+              Archive.read(pkg)
+            end
+          end
+        end
+
+        it "refuses a missing path" do
+          expect_raises(Package::Error, /does not exist/) do
+            Archive.read("/nonexistent/pkg.facet-pkg")
+          end
+        end
+      end
+
+      describe ".stage" do
+        it "copies the layout and reports stray source entries" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "notes.txt"), "not part of the package")
+
+            target = File.join(root, "staged")
+            ignored = Archive.stage(root, target)
+
+            File.file?(File.join(target, "package.yml")).should be_true
+            File.file?(File.join(target, "domains", "crm.facet-domain", "bundle.yml")).should be_true
+            File.file?(File.join(target, "apps", "pipeline-board", "dist", "index.html")).should be_true
+            File.file?(File.join(target, "seed", "crm.Widget", "stage1.yml")).should be_true
+            File.file?(File.join(target, "notes.txt")).should be_false
+            ignored.should contain("notes.txt")
+          end
+        end
+      end
+
+      describe ".validate" do
+        it "accepts a consistent package" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            Archive.validate(envelope).should be_empty
+          end
+        end
+
+        it "reports a provides domain with no bundle directory" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            FileUtils.rm_r(File.join(root, "domains", "crm.facet-domain"))
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("domains/crm.facet-domain is missing")
+          end
+        end
+
+        it "reports an unbundled domain directory" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            Package.write_domain_bundle(root, "extra")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("domains/extra.facet-domain is present but not listed")
+          end
+        end
+
+        it "reports a bundle whose source_domain disagrees with its slot" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            bundle_dir = File.join(root, "domains", "crm.facet-domain")
+            content = File.read(File.join(bundle_dir, "bundle.yml"))
+            File.write(File.join(bundle_dir, "bundle.yml"), content.gsub("source_domain: crm", "source_domain: other"))
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("bundle source_domain is 'other'")
+          end
+        end
+
+        it "reports a role template file missing from provides" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            content = File.read(File.join(root, "package.yml"))
+            File.write(File.join(root, "package.yml"), content.gsub("role_templates: [crm_sales]", "role_templates: []"))
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("role_templates/crm_sales.yml is present but not listed")
+          end
+        end
+
+        it "reports a suggested role referencing an unprovided template" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "roles", "sales.yml"),
+              "label: Sales\nlevel: 3\ntemplate_refs: [missing_template]\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("references 'missing_template', which the package does not provide")
+          end
+        end
+
+        it "reports a suggested role with a missing level" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "roles", "sales.yml"), "label: Sales\ntemplate_refs: [crm_sales]\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("roles/sales.yml: level must be an integer")
+          end
+        end
+
+        it "reports an app without a dist build" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.delete(File.join(root, "apps", "pipeline-board", "dist", "index.html"))
+            Dir.delete(File.join(root, "apps", "pipeline-board", "dist"))
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("apps/pipeline-board/dist")
+          end
+        end
+
+        it "reports a doctype file whose definition disagrees with its file name" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "domains", "crm.facet-domain", "doctypes", "crm.Item.yml"),
+              "content:\n  doctype: Task\n  domain: crm\n  fields: {}\nmeta:\n  parent_id: crm\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("doctypes/crm.Item: the definition declares doctype 'crm.Task'")
+          end
+        end
+
+        it "reports a doctype file whose definition declares a foreign domain" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "domains", "crm.facet-domain", "doctypes", "crm.Widget.yml"),
+              "content:\n  doctype: Widget\n  domain: elsewhere\n  fields: {}\nmeta:\n  parent_id: crm\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("declares domain 'elsewhere'")
+          end
+        end
+
+        it "reports an app grant to an undeclared doctype of a provided domain" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
+              "title: Pipeline Board\ngrants:\n- target: crm.Nosuch\n  actions:\n  - name: read\n    required: true\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("grants target 'crm.Nosuch', but the 'crm' bundle does not declare this doctype")
+          end
+        end
+
+        it "reports an app grant to a domain the package neither provides nor requires" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
+              "title: Pipeline Board\ngrants:\n- target: ops.Setting\n  actions:\n  - name: read\n    required: true\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("grants target 'ops.Setting', which the package does not provide or require")
+          end
+        end
+
+        it "accepts an app grant to a declared doctype and to a required domain" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
+              "title: Pipeline Board\ngrants:\n- target: crm.Widget\n  actions:\n  - name: read\n    required: true\n")
+            # The manifest requires iam, so a grant naming it resolves
+            # against the installing instance — the build cannot, and
+            # must not refuse it.
+            File.write(File.join(root, "apps", "pipeline-board", "app.yml"),
+              "title: Pipeline Board\ngrants:\n- target: crm.Widget\n  actions:\n  - name: read\n    required: true\n- target: iam.Account\n  actions:\n  - name: read\n    required: true\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.select(&.starts_with?("apps/")).should be_empty
+          end
+        end
+
+        it "reports seed rows for a domain the package does not provide" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            Dir.mkdir_p(File.join(root, "seed", "iam.Setting"))
+            File.write(File.join(root, "seed", "iam.Setting", "s.yml"), "content: {}\nmeta: {}\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.join("\n").should contain("seeds domain 'iam', which the package does not provide")
+          end
+        end
+
+        it "reports several problems at once" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            FileUtils.rm_r(File.join(root, "domains", "crm.facet-domain"))
+            FileUtils.rm_r(File.join(root, "apps", "pipeline-board", "dist"))
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.size.should be >= 2
+          end
+        end
+
+        it "accepts a doctype file that agrees with its definition" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            File.write(File.join(root, "domains", "crm.facet-domain", "doctypes", "crm.Item.yml"),
+              "content:\n  doctype: Item\n  domain: crm\n  fields: {}\nmeta:\n  parent_id: crm\n")
+            envelope = Archive.read_directory(root, verify_checksums: false)
+
+            problems = Archive.validate(envelope)
+            problems.select(&.starts_with?("domains/")).should be_empty
+          end
+        end
+      end
+    end
+  end
+end

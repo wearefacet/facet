@@ -6,7 +6,7 @@ audience: [admin, author]
 features: [RBC-01, RBC-07]
 verified_at: eee55a2
 sidebar:
-  order: 6
+  order: 7
 ---
 
 Nadia pilote le travail client de Brightwater comme *Manager*, niveau 60.

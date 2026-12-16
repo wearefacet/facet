@@ -9,6 +9,8 @@ require "../config"
 require "../mutation/client"
 require "../event"
 require "../http/helpers"
+require "../http/caching"
+require "../app/discovery_cache"
 require "../fiber_state"
 require "../assistant/access"
 require "../assistant/app/gate"
@@ -41,6 +43,7 @@ module Facet
         register_profile_routes
         register_api_key_routes
         register_account_admin_routes
+        register_role_template_routes
         register_mfa_routes
         register_password_routes
         register_session_admin_routes
@@ -189,6 +192,9 @@ module Facet
         get "/Api/iam/apps" do |env|
           handle_apps(env)
         end
+        get "/Api/iam/apps/:slug/discovery" do |env|
+          handle_app_discovery(env)
+        end
         get "/Api/iam/oidc/providers" do |env|
           handle_oidc_providers(env)
         end
@@ -270,6 +276,13 @@ module Facet
             # already gated on `assistant.access`). A missing role reads as
             # an empty list.
             connectivity = role_content.try(&.["connectivity"]?.try(&.as_a?).try(&.compact_map(&.as_s?))) || [] of String
+            # Whether the marketplace-package concern exists on this
+            # instance — a non-empty `packages.registry_url`. The frontend
+            # hides the Configure packages section and refuses its route
+            # guard when the flag reads false; the package routes answer
+            # `404` on the same condition. Instance-static, so no role
+            # query rides along.
+            packages_enabled = !Facet::Config.instance.packages.registry_url.empty?
             mfa_enforcement = Facet::IAM::Policy.mfa_enforcement(db)
             mfa_type = Facet::IAM::Policy.mfa_type(db)
             {
@@ -280,6 +293,7 @@ module Facet
               active_role:  active_role,
               settings:     core_settings,
               assistant:    {access: assistant_access, configured: assistant_configured, token_budget: assistant_budget, name: assistant_name},
+              packages:     {enabled: packages_enabled},
               connectivity: connectivity,
               enforcement:  mfa_enforcement,
               factor_type:  mfa_type,
@@ -306,6 +320,7 @@ module Facet
           available_roles: result[:account][:roles],
           expires_at:      result[:expires_at],
           assistant:       result[:assistant],
+          packages:        result[:packages],
           connectivity:    result[:connectivity],
           channel:         result[:channel],
         }
@@ -370,8 +385,12 @@ module Facet
         Facet::HTTP::Helpers.require_account(env) || return
         active_role = Facet::HTTP::Helpers.require_role(env) || return
 
+        # `require_role` returns the role content name (the JWT claim's
+        # bare segment, e.g. `admin`); the launcher resolves the role
+        # projection by its qualified id — the same re-qualification the
+        # discovery route's `principal_role_ref` applies.
         apps = Database.with_db(:read_only) do |db|
-          Facet::IAM::AppLauncher.launcher_apps(db, active_role)
+          Facet::IAM::AppLauncher.launcher_apps(db, "iam.Roles.#{active_role}")
         end
 
         payload = apps.map do |a|
@@ -386,6 +405,171 @@ module Facet
         end
 
         Facet::HTTP::Helpers.write_json(env, 200, payload)
+      end
+
+      # ── GET /Api/iam/apps/:slug/discovery ───────────────────────────────
+      #
+      # The app's data cross-section: the effective manifest (grant ∩ role),
+      # the declared grants with their per-role activity, and the doctype
+      # definitions the effective scope reaches, field-masked to the role's
+      # visible tags. An agent calls it at build time with a user
+      # credential; the app calls it at run time with its own credential —
+      # for the same role the two answers are byte-identical.
+      #
+      # The gate is the launcher predicate (plan D1): a caller that can open
+      # the app can discover it — no `read` right on `app.App` is needed.
+      # An unknown slug, a non-active app, and an app the role cannot open
+      # all answer the same `404` (D4, non-disclosing). An app-scoped
+      # caller (an app token, an app-owned API key) may only ask for its
+      # own app — another slug answers `404` (D5) — and `?role=` answers
+      # `422` because the credential pins the role (D5). `?role=` for
+      # everyone else must name an assigned role, else `422` (D3).
+      #
+      # The payload is a pure function of `(app, role)`, so the bytes come
+      # from `App::DiscoveryCache` (invalidated by the app, role, and
+      # doctype fanouts, bounded by `cache.staleness_ttl_s`). The gate runs
+      # **before** the ETag comparison — a role that lost access gets `404`,
+      # never `304`. A hit answers `200` with a strong ETag computed from
+      # the body, `Cache-Control: private, no-cache` (the answer depends on
+      # the credential), and `Vary: Authorization, Cookie`; a matching
+      # `If-None-Match` answers `304` with no body.
+      private def self.handle_app_discovery(env) : Nil
+        caller = require_caller(env) || return
+        slug = Facet::HTTP::Helpers.require_path_param(env, "slug") || return
+        requested_role = env.params.query["role"]?
+        context = caller[:context]
+
+        targets = if app_id_ctx = context.app_id
+                    app_scoped_targets(env, app_id_ctx, principal_role_ref(context), slug, requested_role)
+                  else
+                    user_targets(env, caller, slug, requested_role)
+                  end
+        return if targets.nil?
+        app_id, role_ref = targets
+
+        # The gate and the build are one cache step: a refused caller (the
+        # role cannot open the app, the app is not active, the scope is
+        # empty) answers 404 from a cached non-usable entry, and the
+        # gate-before-ETag rule holds — the comparison below only runs once
+        # a usable entry came back. The rebuild runs on the primary: a
+        # change notification publishes once the write commits, so a
+        # rebuild against a lagging replica could cache the old payload and
+        # pin it behind a 304 until the staleness timeout.
+        entry = Facet::App::DiscoveryCache.fetch(app_id, role_ref) do
+          Database.with_db(:read_write) do |db|
+            Facet::App::DiscoveryCache.build_entry(db, app_id, role_ref)
+          end
+        end
+        return discovery_not_found(env) unless entry.usable
+
+        write_discovery_response(env, entry)
+      end
+
+      # The qualified role reference of a real principal — the same form
+      # `find_role_content` and the cache key speak. Only called for
+      # principals that carry an app id, which are always Real.
+      private def self.principal_role_ref(context : Facet::RBAC::AuthContext) : String
+        principal = context.principal.as(Facet::RBAC::Principal::Real)
+        "iam.Roles.#{principal.active_role.role_id}"
+      end
+
+      # Resolves the discovery targets for an app-scoped caller (D5): the
+      # role is pinned by the credential, `?role=` is refused, and the slug
+      # must name the credential's own app. Writes the error response and
+      # returns nil on refusal.
+      private def self.app_scoped_targets(
+        env,
+        app_id : String,
+        role_ref : String,
+        slug : String,
+        requested_role : String?,
+      ) : {String, String}?
+        unless requested_role.nil?
+          Facet::HTTP::Helpers.error_response(env, 422, "Role not assignable to an app credential")
+          return nil
+        end
+
+        row = Database.with_db(:read_only) do |db|
+          db.query_one?(<<-SQL, app_id, as: JSON::Any)
+            SELECT content FROM projections
+            WHERE id = $1 AND domain = 'app' AND doc_type = 'App' AND deleted_at IS NULL
+          SQL
+        end
+        if row.nil? || row.as_h["slug"]?.try(&.as_s?) != slug
+          discovery_not_found(env)
+          return nil
+        end
+        {app_id, role_ref}
+      end
+
+      # Resolves the discovery targets for a user caller (D3): the active
+      # role, or `?role=` out of the account's assigned roles — the
+      # assignment check is per account, so it runs on every request,
+      # outside the cache. Then loads the app by slug with the launcher's
+      # active-only rule. Writes the error response and returns nil on
+      # refusal.
+      private def self.user_targets(
+        env,
+        caller : NamedTuple(account_id: String, role_name: String, channel: String, token_role: String?, context: Facet::RBAC::AuthContext),
+        slug : String,
+        requested_role : String?,
+      ) : {String, String}?
+        role_ref = Database.with_db(:read_only) do |db|
+          account = Facet::IAM::Helpers.find_account_by_id(db, caller[:account_id])
+          next nil if account.nil?
+
+          if requested_role
+            next nil unless account[:roles].includes?(requested_role)
+            # An assigned role must also resolve to a live projection — a
+            # role deleted after assignment answers the same 422, the shape
+            # `Refresh` enforces at role switch. The check stays outside the
+            # cache: it reads the account's own row, one projection read.
+            next nil if Facet::IAM::Helpers.find_role_content(db, requested_role).nil?
+            requested_role
+          else
+            active_role = caller[:token_role] ||
+                          resolve_active_role_ref(db, account[:roles], caller[:role_name])
+            next nil if active_role.nil?
+            active_role
+          end
+        end
+        if role_ref.nil?
+          Facet::HTTP::Helpers.error_response(env, 422, "Role not assigned")
+          return nil
+        end
+
+        app_row = Database.with_db(:read_only) do |db|
+          Facet::IAM::AppLauncher.find_active_by_slug(db, slug)
+        end
+        if app_row.nil?
+          discovery_not_found(env)
+          return nil
+        end
+        {app_row[0], role_ref}
+      end
+
+      # Writes the discovery answer with its revalidation headers. A
+      # matching `If-None-Match` answers 304 with no body; the gate already
+      # ran, so the ETag comparison can never resurrect a refused caller.
+      private def self.write_discovery_response(env, entry : Facet::App::DiscoveryCache::Entry) : Nil
+        tag = entry.etag
+        env.response.headers["ETag"] = "\"#{tag}\""
+        env.response.headers["Cache-Control"] = "private, no-cache"
+        env.response.headers["Vary"] = "Authorization, Cookie"
+        if Facet::HTTP::Caching.not_modified?(env, tag)
+          env.response.status_code = 304
+          return
+        end
+        Facet::HTTP::Helpers.write_json(env, 200, entry.body)
+      end
+
+      # The non-disclosing 404 every discovery refusal shares: unknown slug,
+      # non-active app, an app the role cannot open, an empty effective
+      # scope, an app-scoped caller asking for another app. The body names
+      # nothing (plan D4) and carries `Cache-Control: no-store` like every
+      # error, so a proxy never holds the refusal.
+      private def self.discovery_not_found(env) : Nil
+        Facet::HTTP::Helpers.error_response(env, 404, "Not found")
       end
 
       # ── GET /Api/iam/oidc/providers ────────────────────────────
@@ -448,14 +632,15 @@ module Facet
 
       # Validates the create-key payload. Writes the 422 error and returns
       # `nil` when validation fails. Returns the name, the role, and the
-      # normalized expiry.
+      # normalized expiry. The name and expiry rules live on
+      # `ApiKey.name_error` / `ApiKey.expiry_error` so the CLI surface
+      # (`keys:create`) refuses exactly the same values.
       private def self.validate_key_params(env, parsed : Hash(String, JSON::Any)) : NamedTuple(name: String, role: String, expires_at: String?)?
         name = require_field(env, parsed, "name") || return nil
         role = require_field(env, parsed, "role") || return nil
 
-        if name.empty? || name.size > Facet::IAM::ApiKey::NAME_MAX_LENGTH
-          Facet::HTTP::Helpers.error_response(env, 422,
-            "'name' must be between 1 and #{Facet::IAM::ApiKey::NAME_MAX_LENGTH} characters")
+        if message = Facet::IAM::ApiKey.name_error(name)
+          Facet::HTTP::Helpers.error_response(env, 422, message)
           return nil
         end
 
@@ -469,10 +654,8 @@ module Facet
               "'expires_at' is not a valid ISO-8601 datetime")
             return nil
           end
-          expires_time = Time.parse_iso8601(normalized)
-          if expires_time <= Time.utc
-            Facet::HTTP::Helpers.error_response(env, 422,
-              "'expires_at' must be in the future")
+          if message = Facet::IAM::ApiKey.expiry_error(normalized)
+            Facet::HTTP::Helpers.error_response(env, 422, message)
             return nil
           end
           expires_at = normalized
@@ -481,42 +664,14 @@ module Facet
         {name: name, role: role, expires_at: expires_at}
       end
 
-      # Creates the key in one database scope. Returns the created key, or
-      # the service error naming the real cause: a role reference that is not
-      # qualified, a role the account does not hold, a role that does not
-      # exist, or a role whose connectivity excludes the `api` channel.
+      # Creates the key through the shared service (`ApiKey.issue`), which
+      # returns the created key or the service error naming the real cause:
+      # a role reference that is not qualified, a role the account does not
+      # hold, a role that does not exist, or a role whose connectivity
+      # excludes the `api` channel.
       private def self.create_key_result(account_id : String, role : String, name : String, expires_at : String?) : Facet::IAM::ApiKey::Created | Facet::ServiceError
         Database.with_db do |db|
-          # Shape first: a bare name is a syntax problem, whatever the caller holds.
-          unless role.starts_with?("iam.Roles.")
-            next Facet::ServiceError.new(422,
-              "role must be a fully-qualified role reference (iam.Roles.{name})")
-          end
-
-          account = Facet::IAM::Helpers.find_account_by_id(db, account_id)
-          unless account && account[:roles].includes?(role)
-            next Facet::ServiceError.new(422,
-              "Role '#{role}' is not assigned to this account — assign it first, then create the key")
-          end
-
-          role_content = Facet::IAM::Helpers.find_role_content(db, role)
-          unless role_content
-            next Facet::ServiceError.new(422, "Role '#{role}' does not exist")
-          end
-
-          # The pinned role must open the `api` channel (connectivity).
-          # Fail closed: a role without the field carries no channels.
-          channels = role_content["connectivity"]?.try(&.as_a?)
-          api_ok = channels.try(&.any?(&.as_s?.try(&.==("api")))) == true
-          unless api_ok
-            next Facet::ServiceError.new(422,
-              "The role's connectivity excludes the 'api' channel — enable it on the role first")
-          end
-
-          created = Facet::IAM::ApiKey.generate(db, account_id, role, name, expires_at)
-          Facet::IAM::Helpers.write_login_event(db, account_id, "api_key_created",
-            "Name=#{name} Role=#{role} Prefix=#{created.display_prefix}")
-          created
+          Facet::IAM::ApiKey.issue(db, account_id, role, name, expires_at, source: "http")
         end
       end
 
@@ -681,6 +836,53 @@ module Facet
             resend_available_at: s.resend_available_at,
           }
         end})
+      end
+
+      # ── Role templates ─────────────────────────────────────────────────
+
+      private def self.register_role_template_routes : Nil
+        post "/Api/iam/RoleTemplate/:name/impact" do |env|
+          handle_role_template_impact(env)
+        end
+      end
+
+      # ── POST /Api/iam/RoleTemplate/:name/impact ──────────────────────
+      #
+      # Dry-run impact of a proposed template content on every composed
+      # role that references it. No write. The body is the same partial
+      # write the save PATCH takes: it resolves over the stored template
+      # with the write plane's merge-patch semantics (missing = unchanged,
+      # `null` removes), so the preview reports exactly the change the
+      # save would land — a permissions-only proposal never reports the
+      # tags removed. The caller needs `update iam.RoleTemplate`, and the
+      # save's ceiling gate applies: a template referenced by a composed
+      # role above the caller level answers `403` — the preview is the
+      # save's pre-step, so it never shows content the caller could not
+      # write.
+      private def self.handle_role_template_impact(env) : Nil
+        context = authorize(env, "update", "iam.RoleTemplate") || return
+        name = env.params.url["name"]?
+        return Facet::HTTP::Helpers.error_response(env, 422, "Missing template name") if name.nil? || name.empty?
+
+        body = Facet::HTTP::Helpers.require_body(env)
+        return Facet::HTTP::Helpers.error_response(env, 422, "Request body is required") if body.nil?
+        parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
+        patch = JSON::Any.new(parsed)
+
+        result = Database.with_db(:read_only) do |db|
+          denial = Facet::RBAC::RoleAuthority.impact_denial(db, name, context)
+          if denial
+            Facet::HTTP::Helpers.error_response(env, denial.status, denial.message, denial.details, denial.meta)
+            next nil
+          end
+          stored = Facet::RBAC::RoleComposition.load_template(db, name) ||
+                   JSON::Any.new({} of String => JSON::Any)
+          proposed = Facet::Document::Update.merge_patch(stored, patch)
+          Facet::RBAC::RoleTemplateImpact.call(db, name, proposed)
+        end
+        return if result.nil?
+
+        Facet::HTTP::Helpers.write_json(env, 200, result)
       end
 
       # ── MFA ────────────────────────────────────────────────────────────

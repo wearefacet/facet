@@ -2,57 +2,29 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 /**
- * Placement for the grid's inline floaters and its portalled pickers.
+ * Placement for the grid's portalled panels.
  *
- * `placeFloater` — the inline panels (the floating editor frame, the cell's
- * failure label). The panels scroll with the grid (the spreadsheet rule;
- * nothing portals), so each one must fit the scroll container's visible box
- * instead of colliding with its edges. The action runs once at mount — the
- * moment the panel takes its natural spot below (and rightward of) its
- * anchor — and flips it before the first paint: upward when the box would
- * cut its bottom and the room above holds the whole panel, right-aligned
- * when the box would cut its right. `open-up` / `open-right` carry the
- * flip; each panel's own stylesheet defines what they mean, targeted
- * through `:global` — the classes never appear in a template.
- *
- * `portalFloater` — the pickers whose list must never clip (the enum
- * listbox, the reference picker's record menu). The action moves the panel
- * to `document.body` — outside the grid's scroll box — and places it once
- * against its anchor in viewport coordinates: below the anchor when the
- * panel fits under it, above when it fits over it, otherwise on the roomier
- * side with the height capped to the space available; horizontally shifted
- * into the viewport. Editors close on grid scroll and window resize (the
- * grid's own contract), so the placement is one-shot — there is no
- * repositioning while the panel is open. Hidden panels (the reference
- * picker toggles a class) re-place when `active` flips true.
+ * `portalFloater` — every panel that must never clip against the grid's
+ * scroll box: the enum listbox, the reference picker's record menu, the
+ * money input's currency menu, the cell's failure label, and the floating
+ * editor frames (the `longtext` and the datetime-family editors). The
+ * action moves the panel to `document.body` — outside the grid's scroll
+ * box — and places it once against its anchor in viewport coordinates. A
+ * drop panel (a menu, a list, the failure label) sits below the anchor
+ * when the panel fits under it, above when it fits over it, otherwise on
+ * the roomier side with the height capped to the space available. A cover
+ * panel (an editor frame) sits on the anchor's top-left — it replaces the
+ * cell — and flips to growing upward from the anchor's bottom when the
+ * viewport has no room below. Both shift into the viewport horizontally.
+ * Editors close on grid scroll and window resize (the grid's own
+ * contract), so the placement is one-shot — there is no repositioning
+ * while the panel is open. Hidden panels (the reference picker toggles a
+ * class) re-place when `active` flips true.
  */
-
-/** A cut smaller than this reads as a sliver — not worth the jump. */
-const FLIP_OVERFLOW_MIN = 16;
-
-export function placeFloater(node: HTMLElement): void {
-	const scroller = node.closest('.grid-scroll');
-	if (!scroller) return;
-	const nr = node.getBoundingClientRect();
-	const sr = scroller.getBoundingClientRect();
-	// Cut at the box's bottom: flip above when the room above the anchor
-	// (the node's natural top sits just under it) holds the whole panel.
-	if (
-		nr.bottom - sr.bottom > FLIP_OVERFLOW_MIN &&
-		nr.top - sr.top > nr.height + FLIP_OVERFLOW_MIN
-	) {
-		node.classList.add('open-up');
-	}
-	// Cut at the box's right: right-align — the panel then grows leftward
-	// from the anchor's right edge, which the box already shows.
-	if (nr.right - sr.right > FLIP_OVERFLOW_MIN) {
-		node.classList.add('open-right');
-	}
-}
 
 /** Viewport margin the portalled panel keeps from the window edges. */
 const VIEWPORT_MARGIN = 8;
-/** Gap between the anchor and the panel. */
+/** Gap between the anchor and a drop panel. */
 const ANCHOR_GAP = 4;
 /** The smallest usable capped height — below it the panel is unusable. */
 const MIN_PANEL_HEIGHT = 120;
@@ -68,6 +40,16 @@ export interface PortalFloaterSpec {
 	 *  record menu, which in flow spans its field and at body level would
 	 *  otherwise stretch to the viewport. */
 	matchAnchorWidth?: boolean;
+	/** Cover the anchor instead of dropping beside it — the editor frame's
+	 *  placement: the panel's top-left sits on the anchor's top-left (it
+	 *  replaces the cell), so it grows from the anchor's top, flips back
+	 *  from the anchor's bottom, and no anchor gap applies. */
+	cover?: boolean;
+	/** Place synchronously at mount instead of one frame out — the editor
+	 *  frame: its inputs take the focus during mount, and a focused element
+	 *  poking past the scroller's bottom would scroll the grid and trip the
+	 *  close-on-scroll contract before the deferred placement landed. */
+	immediate?: boolean;
 }
 
 export function portalFloater(
@@ -86,14 +68,21 @@ export function portalFloater(
 	let anchor: HTMLElement | null = spec.anchor ?? parent;
 	let active = spec.active ?? true;
 	let matchWidth = spec.matchAnchorWidth ?? false;
+	let cover = spec.cover ?? false;
+	let immediate = spec.immediate ?? false;
 	let frame: number | null = null;
 
 	function place(): void {
 		if (!anchor || !anchor.isConnected) return;
 		node.style.margin = '0';
 		node.style.position = 'fixed';
+		// A host whose stylesheet stretches the panel with an inset (the
+		// editor frame's `inset: auto 0 auto 0`) would fight the fixed
+		// coordinates — the inline pair takes the far edges back.
+		node.style.right = 'auto';
+		node.style.bottom = 'auto';
 		node.style.visibility = 'hidden';
-		document.body.appendChild(node);
+		const refocus = moveKeepingFocus();
 		const a = anchor.getBoundingClientRect();
 		// The width applies before the measurements — the record menu spans
 		// its anchor in flow, and the clamp math reads the applied width.
@@ -104,20 +93,26 @@ export function portalFloater(
 		const naturalH = node.offsetHeight;
 		const vh = window.innerHeight;
 		const vw = window.innerWidth;
-		const spaceBelow = vh - a.bottom - VIEWPORT_MARGIN;
-		const spaceAbove = a.top - VIEWPORT_MARGIN;
+		// A drop grows from the anchor's bottom edge and flips back from its
+		// top; a cover panel grows from the anchor's top edge (it replaces
+		// the cell) and flips back from its bottom.
+		const gap = cover ? 0 : ANCHOR_GAP;
+		const belowFrom = cover ? a.top : a.bottom;
+		const aboveFrom = cover ? a.bottom : a.top;
+		const spaceBelow = vh - belowFrom - VIEWPORT_MARGIN;
+		const spaceAbove = aboveFrom - VIEWPORT_MARGIN;
 		let top: number;
 		let maxH: number | null = null;
 		if (naturalH <= spaceBelow) {
-			top = a.bottom + ANCHOR_GAP;
+			top = belowFrom + gap;
 		} else if (naturalH <= spaceAbove) {
-			top = a.top - naturalH - ANCHOR_GAP;
+			top = aboveFrom - naturalH - gap;
 		} else if (spaceBelow >= spaceAbove) {
-			top = a.bottom + ANCHOR_GAP;
+			top = belowFrom + gap;
 			maxH = Math.max(spaceBelow, MIN_PANEL_HEIGHT);
 		} else {
 			maxH = Math.max(spaceAbove, MIN_PANEL_HEIGHT);
-			top = Math.max(VIEWPORT_MARGIN, a.top - maxH - ANCHOR_GAP);
+			top = Math.max(VIEWPORT_MARGIN, aboveFrom - maxH - gap);
 		}
 		let left = a.left;
 		if (left + w > vw - VIEWPORT_MARGIN) left = vw - VIEWPORT_MARGIN - w;
@@ -127,6 +122,36 @@ export function portalFloater(
 		node.style.zIndex = '60';
 		if (maxH != null) node.style.maxHeight = `${maxH}px`;
 		node.style.visibility = '';
+		// The focus comes back only once the panel renders again — focus()
+		// refuses a `visibility: hidden` element.
+		refocus?.();
+	}
+
+	/** Move the panel to the document body without dropping the focus a
+	 *  freshly mounted editor already set — reparenting blurs the active
+	 *  element, and the seeded draft would lose the keystrokes that
+	 *  follow. Returns the focus-and-selection restore, to run once the
+	 *  panel renders again (a hidden element takes no focus), or `null`
+	 *  when nothing inside held the focus. */
+	function moveKeepingFocus(): (() => void) | null {
+		const activeEl = document.activeElement;
+		if (!(activeEl instanceof HTMLElement) || !node.contains(activeEl)) {
+			document.body.appendChild(node);
+			return null;
+		}
+		const field =
+			activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement
+				? activeEl
+				: null;
+		const sel = field ? { field, start: field.selectionStart, end: field.selectionEnd } : null;
+		document.body.appendChild(node);
+		if (document.activeElement === activeEl) return null;
+		return () => {
+			activeEl.focus({ preventScroll: true });
+			if (sel && sel.start != null && sel.end != null) {
+				sel.field.setSelectionRange(sel.start, sel.end);
+			}
+		};
 	}
 
 	function schedule(): void {
@@ -137,13 +162,28 @@ export function portalFloater(
 		frame = requestAnimationFrame(place);
 	}
 
-	if (active) schedule();
+	if (active) {
+		// The immediate placement beats the child mount: the editor's inputs
+		// take the focus right after this action runs, and a focused element
+		// poking past the scroller's bottom would scroll the grid and trip
+		// the close-on-scroll contract before the deferred placement landed.
+		// The first pass measures an empty shell; the frame-out re-place
+		// measures the mounted content.
+		if (immediate) {
+			place();
+			schedule();
+		} else {
+			schedule();
+		}
+	}
 
 	return {
 		update(next: PortalFloaterSpec): void {
 			anchor = next.anchor ?? parent;
 			const nowActive = next.active ?? true;
 			matchWidth = next.matchAnchorWidth ?? matchWidth;
+			cover = next.cover ?? cover;
+			immediate = next.immediate ?? immediate;
 			const wasActive = active;
 			active = nowActive;
 			// Assign before scheduling — schedule() reads `active`, and the

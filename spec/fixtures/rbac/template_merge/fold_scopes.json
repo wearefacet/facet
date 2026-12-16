@@ -1,0 +1,24 @@
+{
+  "name": "fold_scopes",
+  "description": "Same action/on/except fold their scopes into one OR line.",
+  "templates": [
+    {
+      "permissions": [
+        { "action": "read", "on": "crm.Deal", "scope": ["$mine"] }
+      ],
+      "visible_tags": { "*.*": ["default"] }
+    },
+    {
+      "permissions": [
+        { "action": "read", "on": "crm.Deal", "scope": ["$global"] }
+      ],
+      "visible_tags": { "*.*": ["default"] }
+    }
+  ],
+  "expected": {
+    "permissions": [
+      { "action": "read", "on": "crm.Deal", "scope": ["$global", "$mine"] }
+    ],
+    "visible_tags": { "*.*": ["default"] }
+  }
+}

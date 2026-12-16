@@ -42,13 +42,14 @@ For each child whose fingerprint changed (see Change detection):
 
 1. `Portable::Archive.read` reads the child directory. A read failure logs for this child and keeps its previous state.
 2. Capture the domain's pre-sync state: the parsed definition (a corrupt definition row is skipped) and the live document count of every doctype.
-3. Teardown per the documents mode, inside the sync transaction: `preserve` runs `Domain::Scratch.dispose_definitions!` (definitions only — documents, personal views, and artifact provenance survive); `discard` runs `Domain::Scratch.dispose!` (everything). When the domain does not exist, teardown is skipped.
-4. Fresh `Portable::Import.call` re-applies the whole bundle into the now-absent domain, joining the same transaction (its `ignore_if_set` wrapper). The teardown and the import share ONE transaction: a failed import — a returned error or a raise — rolls the teardown back with it, so the domain keeps its previous state, and the events the import enqueued are discarded with the rollback. On success the transaction commits once. The document replay is idempotent — existing rows are skipped — so `preserve` keeps app-created documents and `discard` reseeds from the bundles' `documents/` trees.
+3. Teardown per the documents mode, inside the sync transaction: `preserve` runs `Domain::Scratch.dispose_definitions!` (definitions only — documents, personal views, and artifact provenance survive); `discard` runs `Domain::Scratch.dispose!` (everything). When the domain does not exist, teardown is skipped. The teardown drops the domain's indexes with plain `DROP INDEX` (AccessExclusive on the shared `projections` table) inside this transaction, so the whole cycle holds the DDL gate (`Index::Manager.with_ddl_gate_session`), acquired **before** the transaction opens: in-flight background DDL fibers finish before the gate is granted, and the fibers the import spawns poll-wait app-side until the commit releases the gate. Without the gate, a `CREATE INDEX CONCURRENTLY` fiber left mid-build by a previous cycle deadlocks every teardown unit (40P01), the cycle rolls back, and the next save repeats the storm.
+4. Fresh `Portable::Import.call` re-applies the whole bundle into the now-absent domain, joining the same transaction (its `ignore_if_set` wrapper), with `override_drift: true` — in the dev loop the folder is the authority, so the import's role-template drift refusal (`422 template_modified`) is overridden (see Role templates below). The teardown and the import share ONE transaction: a failed import — a returned error or a raise — rolls the teardown back with it, so the domain keeps its previous state, and the events the import enqueued are discarded with the rollback. On success the transaction commits once. The document replay is idempotent — existing rows are skipped — so `preserve` keeps app-created documents and `discard` reseeds from the bundles' `documents/` trees.
 5. Removed-doctype data tombstone: a doctype that left the bundle has its live rows tombstoned **after** the commit, in both modes — the idempotent replay would otherwise re-create rows from a stale `documents/` tree.
-6. `Event::Publisher.flush` — a background task must flush itself.
-7. Structure warnings (`preserve`): every doctype whose fields changed in any data-shape way (additive included) or whose derived surface (`search` paths, `display_name` template) changed, while carrying live documents, warns with the kept document count. Composition-only (`children` / `member_of`) and actions-only edits stay silent — no derived column depends on them.
-8. Post-sync diagnostics: `Domain::Check.call` runs and a one-line warning names the issue count and the first message (a clean domain logs nothing). In `preserve`, every warned doctype then runs `Doctype::Reproject`, so the kept rows' derived columns (`search` / `links` / `display_name`) match the new definitions. Diagnostics never fail the cycle — a failure is logged and skipped.
-9. A one-line summary names the domain and the import counters.
+6. Grant self-acceptance: the pass activates the inactive `core.DomainGrant` tickets the synced domain's own outbound edges name (replicate fields and event hooks — the same scan `Grants::PublishTickets.file` runs), through the same write the activate route performs, each activation queueing the mirror-row backfill (QB-07). The import filed every ticket inactive (a system actor), and an inactive ticket is fail-closed everywhere — the replication binding drops and the replicas stay null — so in the dev loop, where the folder is the authority and the same developer authors both sides, the cycle self-serves the producer's acceptance instead of stalling on a manual activation. A ticket that is absent or already active touches nothing, so the pass is idempotent across cycles. A deliberate deactivation does not survive the next sync of a bundle that still declares the edge. A failure logs and never fails the cycle.
+7. `Event::Publisher.flush` — a background task must flush itself.
+8. Structure warnings (`preserve`): every doctype whose fields changed in any data-shape way (additive included) or whose derived surface (`search` paths, `display_name` template) changed, while carrying live documents, warns with the kept document count. Composition-only (`children` / `member_of`) and actions-only edits stay silent — no derived column depends on them.
+9. Post-sync diagnostics: `Domain::Check.call` runs and a one-line warning names the issue count and the first message (a clean domain logs nothing). In `preserve`, every warned doctype then runs `Doctype::Reproject`, so the kept rows' derived columns (`search` / `links` / `display_name`) match the new definitions — the run rewrites only those columns and writes no per-document history (see [`doctype-system.md`](doctype-system.md) → Doctype::Reproject). Diagnostics never fail the cycle — a failure is logged and skipped.
+10. A one-line summary names the domain and the import counters.
 
 Every mutation the sync writes carries the `system:import` actioner id (`Portable::Import::ACTIONER_ID`), so the mutation log stays the full history of the dev loop.
 
@@ -117,6 +118,20 @@ When a cycle fails at the import step (schema validation), the watcher logs the 
 | `preserve` (default) | `Scratch.dispose_definitions!` — definitions only | App-created documents, personal collection views, artifact provenance | Bundled documents fill only missing rows |
 | `discard` | `Scratch.dispose!` — everything | Nothing; every cycle rebuilds from the bundle | Every bundled document replays fresh |
 
+### Role templates
+
+A bundle may carry a `role_templates/` section (see [`portable-domains.md`](portable-domains.md) → Role templates). The sync lands the templates in the `iam` domain with the bundle's `source_domain` as the lineage package:
+
+| Folder event | Sync behaviour |
+|---|---|
+| Bundle with templates synced for the first time | Templates created in `iam`, stamped with the bundle's lineage |
+| Next sync, templates unchanged | No-op — no mutation spam on every poll |
+| Template file edited | The sync merges the template; the propagation re-merges every composed role inside the same teardown+import transaction, and the post-sync `Event::Publisher.flush` evicts the live role caches — a file save updates live roles |
+| Template hand-edited in the app | The next sync overrides the drift refusal — the folder is the authority, the same consent line that lets every cycle replace definitions |
+| Template removed from the bundle | Left in place (the import never deletes); `Domain::Check` keeps it visible |
+
+The watcher tears down the **managed domain only** — `iam` is never touched, so templates and role compositions survive every cycle in both documents modes. A failed propagated write rolls the whole cycle back; the domain keeps its previous state.
+
 ## Change detection
 
 Each child has a fingerprint: the SHA-256 over the ordered `(relative_path, size, content)` tuple of every file under the child, recursed. The fingerprint is content-addressed, so a save that lands inside the same mtime tick as the previous poll (coarse filesystem clocks) still produces a new fingerprint — change detection never depends on clock granularity. A child cycles when:
@@ -145,6 +160,7 @@ A failed cycle still records the fingerprint: a validation error waits for the n
 ## Relationship to other concerns
 
 - [`portable-domains.md`](portable-domains.md) — the bundle format, the fresh-import mechanics, and the `system:import` actioner the sync writes under.
+- [`domain-grants.md`](domain-grants.md) — the tickets the import files and the self-acceptance pass that activates them in the dev loop (sync cycle step 6).
 - [`draft-domains.md`](draft-domains.md) — `Domain::Scratch.dispose!` / `dispose_definitions!` are shared with the draft publish path (the watcher owns the dev-mode policy).
 - [`doctype-system.md`](doctype-system.md) — `Doctype::Reproject` and `Doctype::Structure`, used by the preserve-mode diagnostics.
 - [`config.md`](config.md) — `Facet::Config` loading; the `dev:` records and `load_dev` live in `src/dev/config.cr`.

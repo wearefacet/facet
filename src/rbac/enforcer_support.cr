@@ -179,9 +179,7 @@ module Facet
         scoped = [] of Permission
 
         path.each_with_index do |level_doctype, idx|
-          matching = role.permissions.select do |perm|
-            perm.matches_action?(action) && level_match?(perm, domain, level_doctype)
-          end
+          matching = level_matches(role.permissions, action, domain, level_doctype)
 
           return GateResult.new(Gate::Denied) if matching.empty?
           next if matching.any?(&.unrestricted?)
@@ -197,6 +195,26 @@ module Facet
           GateResult.new(Gate::Allowed)
         else
           GateResult.new(Gate::Scoped, leaf_perms)
+        end
+      end
+
+      # True when every level of a document-child `path` carries at least one
+      # line for `action` that matches that level — the same per-level
+      # arithmetic `chain_gate` applies on its deny branch. Pure permission
+      # arithmetic: no database, no auth context. App discovery runs it
+      # against the role's own lines when it walks composition children, so
+      # the payload's doctype set cannot drift from what enforcement allows.
+      # A level whose only lines are scoped still counts as reached — row
+      # scoping narrows rows, it never class-denies.
+      def self.chain_reaches?(permissions : Array(Permission), action : String, domain : String, path : Array(String)) : Bool
+        path.all? { |level_doctype| !level_matches(permissions, action, domain, level_doctype).empty? }
+      end
+
+      # The role lines that grant `action` at one composition level: exact
+      # level matching (`level_match?`), carve-outs already subtracted.
+      private def self.level_matches(permissions : Array(Permission), action : String, domain : String, level_doctype : String) : Array(Permission)
+        permissions.select do |perm|
+          perm.matches_action?(action) && level_match?(perm, domain, level_doctype)
         end
       end
 

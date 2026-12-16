@@ -150,9 +150,10 @@ export function mergeLaneFilters(
  *
  * Returns `{ field, value }` only when the lane filter is exactly one
  * `field__eq` entry and the field exists, is writable (not `read_only` /
- * `write_only`), and is not computed (`data`). Otherwise returns `null` —
- * an expression lane such as `value__lte` has no single value a move can
- * write, so it would not accept drops. Values-mode lanes always carry a
+ * `write_only`, not replicated — a server-copied value answers 422), and is
+ * not computed (`data`). Otherwise returns `null` — an expression lane such
+ * as `value__lte` has no single value a move can write, so it would not
+ * accept drops. Values-mode lanes always carry a
  * write target.
  *
  * A boolean lane's wire value (`'true'` / `'false'`) coerces to a real
@@ -171,7 +172,7 @@ export function laneWriteTarget(
 	const fieldKey = key.slice(0, idx);
 	const field = fields.find((f) => f.key === fieldKey);
 	if (!field) return null;
-	if (field.read_only || field.write_only || field.type === 'data') return null;
+	if (field.read_only || field.write_only || field.replicate || field.type === 'data') return null;
 	if (field.type === 'boolean' && (value === 'true' || value === 'false')) {
 		return { field: fieldKey, value: value === 'true' };
 	}

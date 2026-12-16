@@ -378,3 +378,185 @@ describe "QUERY /Api/Indexes" do
     JSON.parse(resp.body)["error"].as_s.should contain("QUERY does not accept query parameters")
   end
 end
+
+# Registers a one-field doctype definition as a `core.DocType` projection
+# so the retry endpoint's re-check classifies the row's index as still
+# desired (or, when *field* is not the row's field, as no longer desired).
+# Same shape as the helper in `retry_cli_spec.cr`.
+private def idx_retry_register_definition(db, domain : String, doctype : String, field : String) : Nil
+  definition = Facet::Doctype::DoctypeDefinition.new(
+    doctype: doctype,
+    domain: domain,
+    fields: {
+      field => Facet::Doctype::FieldDefinition.new(
+        type: Facet::Doctype::FieldType.parse("string"),
+        filters: [Facet::Doctype::FilterCapability::Equality],
+      ),
+    }
+  )
+
+  Facet::Database.with_transaction(db) do |txn|
+    Facet::Mutation::Client.create(
+      txn, "core", "DocType",
+      doc_id: "#{domain}.#{doctype}",
+      content: definition.to_json,
+      actioner_id: "spec",
+    )
+  end
+  Facet::Doctype::DefinitionStore.invalidate("#{domain}.#{doctype}")
+end
+
+# Inserts one `doctype_indexes` fixture row for the retry-endpoint specs and
+# returns its id. `stale_minutes` backdates `updated_at` past the claim's
+# staleness bound, so a `pending` row reads as a dead fiber's leftover.
+private def idx_retry_insert(db, doc_type : String, field : String, status : String, index_name : String, error_message : String? = nil, stale_minutes : Int32? = nil) : String
+  updated_at = stale_minutes ? "now() - make_interval(mins => #{stale_minutes})" : "now()"
+  db.exec(
+    "INSERT INTO doctype_indexes (domain, doc_type, field_name, index_type, index_name, status, error_message, updated_at) " \
+    "VALUES ($1, $2, $3, $4, $5, $6, $7, #{updated_at})",
+    IDX_DOMAIN, doc_type, field, "btree", index_name, status, error_message,
+  )
+  db.query_one("SELECT id FROM doctype_indexes WHERE index_name = $1", index_name, as: String)
+end
+
+# Reads the status pair of one fixture row.
+private def idx_retry_row_status(index_name : String) : {String, String?}
+  with_db do |db|
+    db.query_one(
+      "SELECT status, error_message FROM doctype_indexes WHERE index_name = $1",
+      index_name,
+      as: {String, String?},
+    )
+  end
+end
+
+describe "POST /Api/Indexes/:id/retry" do
+  before_each do
+    with_db do |db|
+      db.exec("DELETE FROM doctype_indexes WHERE domain = $1", IDX_DOMAIN)
+    end
+  end
+
+  it "claims an error row, rebuilds the index in the background, and settles it active" do
+    with_db do |db|
+      idx_retry_register_definition(db, IDX_DOMAIN, "LRetryOK", "email")
+      index_name = Facet::Index::Naming.index_name(IDX_DOMAIN, "LRetryOK", "email", "btree")
+      row_id = idx_retry_insert(db, "LRetryOK", "email", "error", index_name, "boom")
+
+      resp = call_api(HTTP::Request.new("POST", "/Api/Indexes/#{row_id}/retry"))
+      assert_http_status(resp, 202)
+
+      # The claim is synchronous: the response already carries the row in
+      # its claimed state, so the UI can reflect the enqueue without a
+      # refetch.
+      body = JSON.parse(resp.body)
+      body["data"]["status"].as_s.should eq("pending")
+      body["data"]["error_message"].as_s?.should be_nil
+
+      drained = Facet::Index::Manager.wait_for_pending_fibers
+      drained.should be_true
+
+      status, error_message = idx_retry_row_status(index_name)
+      status.should eq("active")
+      error_message.should be_nil
+
+      valid = db.query_one(
+        "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1",
+        index_name,
+        as: Bool,
+      )
+      valid.should be_true
+    end
+  end
+
+  it "claims a stale pending row (past the staleness bound)" do
+    with_db do |db|
+      idx_retry_register_definition(db, IDX_DOMAIN, "LRetryStale", "email")
+      index_name = Facet::Index::Naming.index_name(IDX_DOMAIN, "LRetryStale", "email", "btree")
+      row_id = idx_retry_insert(db, "LRetryStale", "email", "pending", index_name, stale_minutes: 11)
+
+      resp = call_api(HTTP::Request.new("POST", "/Api/Indexes/#{row_id}/retry"))
+      assert_http_status(resp, 202)
+
+      Facet::Index::Manager.wait_for_pending_fibers.should be_true
+      status, _ = idx_retry_row_status(index_name)
+      status.should eq("active")
+    end
+  end
+
+  it "refuses a fresh pending row with 409 (a live DDL fiber owns it)" do
+    with_db do |db|
+      index_name = Facet::Index::Naming.index_name(IDX_DOMAIN, "LRetryFresh", "email", "btree")
+      row_id = idx_retry_insert(db, "LRetryFresh", "email", "pending", index_name)
+
+      resp = call_api(HTTP::Request.new("POST", "/Api/Indexes/#{row_id}/retry"))
+      assert_http_status(resp, 409)
+      JSON.parse(resp.body)["error"].as_s.should contain("not retryable in status 'pending'")
+    end
+  end
+
+  it "refuses an active row with 409 without touching the doctype definition" do
+    with_db do |db|
+      index_name = Facet::Index::Naming.index_name(IDX_DOMAIN, "LRetryActive", "email", "btree")
+      row_id = idx_retry_insert(db, "LRetryActive", "email", "active", index_name)
+
+      resp = call_api(HTTP::Request.new("POST", "/Api/Indexes/#{row_id}/retry"))
+      assert_http_status(resp, 409)
+      JSON.parse(resp.body)["error"].as_s.should contain("not retryable in status 'active'")
+    end
+  end
+
+  it "answers 404 for an unknown row id" do
+    resp = call_api(HTTP::Request.new("POST", "/Api/Indexes/01HZZZZZZZZZZZZZZZZZZZZZZZ/retry"))
+    assert_http_status(resp, 404)
+    JSON.parse(resp.body)["error"].as_s.should contain("not found")
+  end
+
+  it "refuses a row whose doctype has no definition and leaves it untouched" do
+    with_db do |db|
+      index_name = Facet::Index::Naming.index_name(IDX_DOMAIN, "LRetryOrphan", "email", "btree")
+      row_id = idx_retry_insert(db, "LRetryOrphan", "email", "error", index_name, "boom")
+
+      resp = call_api(HTTP::Request.new("POST", "/Api/Indexes/#{row_id}/retry"))
+      assert_http_status(resp, 409)
+      JSON.parse(resp.body)["error"].as_s.should contain("unreadable")
+
+      status, error_message = idx_retry_row_status(index_name)
+      status.should eq("error")
+      error_message.should eq("boom")
+    end
+  end
+
+  it "drops the index when the field left the doctype definition" do
+    with_db do |db|
+      # The definition carries a different field, so the row's index is no
+      # longer desired — the retry schedules a removal, not a rebuild.
+      idx_retry_register_definition(db, IDX_DOMAIN, "LRetryGone", "other")
+      index_name = Facet::Index::Naming.index_name(IDX_DOMAIN, "LRetryGone", "email", "btree")
+      db.exec(Facet::Index::Naming.create_index_sql(IDX_DOMAIN, "LRetryGone", "email", "btree", concurrent: false))
+      row_id = idx_retry_insert(db, "LRetryGone", "email", "error", index_name, "boom")
+
+      resp = call_api(HTTP::Request.new("POST", "/Api/Indexes/#{row_id}/retry"))
+      assert_http_status(resp, 202)
+
+      Facet::Index::Manager.wait_for_pending_fibers.should be_true
+
+      status, _ = idx_retry_row_status(index_name)
+      status.should eq("dropped")
+
+      gone = db.query_one("SELECT coalesce(to_regclass($1)::text, '')", "projections.#{index_name}", as: String)
+      gone.should be_empty
+    end
+  end
+
+  it "answers 403 for a denied caller" do
+    resp = call_api_as(HTTP::Request.new("POST", "/Api/Indexes/01HZZZZZZZZZZZZZZZZZZZZZZZ/retry"), Facet::RBAC::AuthContext.denied)
+    assert_http_status(resp, 403)
+  end
+
+  it "answers 403 without the CSRF header" do
+    resp = call_api_raw(HTTP::Request.new("POST", "/Api/Indexes/01HZZZZZZZZZZZZZZZZZZZZZZZ/retry"))
+    assert_http_status(resp, 403)
+    JSON.parse(resp.body)["error"].as_s.should contain("CSRF")
+  end
+end

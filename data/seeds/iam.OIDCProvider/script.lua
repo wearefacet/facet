@@ -50,6 +50,19 @@ local function normalize_domains(ctx, domains)
   end
 end
 
+-- Auto-provisioning is reachable only through the email branch, which is
+-- entered only for an allowlisted domain. An empty allowlist therefore
+-- makes auto_provision dead configuration — the login always denies — so
+-- the pair is refused on save.
+local function check_auto_provision_domains(ctx, auto_provision, domains)
+  if auto_provision ~= true then
+    return
+  end
+  if type(domains) ~= "table" or #domains == 0 then
+    ctx.error("auto_provision requires at least one email domain — an empty allowlist allows link-based login only")
+  end
+end
+
 function export.create(ctx)
   local name = ctx.root.name
   if type(name) ~= "string" or not string.match(name, "^[a-z0-9-]+$") then
@@ -76,13 +89,15 @@ function export.create(ctx)
 
   local domains = array_of_strings(ctx, "domains", ctx.root.domains)
   normalize_domains(ctx, domains)
+  check_auto_provision_domains(ctx, ctx.root.auto_provision, domains)
 
   -- JIT provisioning resolves its roles at login time: the provider's
   -- default_role when set, else the instance baseline
   -- (iam.oidc.provision_roles on core.SystemSettings). A provider without
   -- either cannot provision — the flow denies with a clear audit reason —
   -- but that is a runtime condition this hook cannot see, so no
-  -- save-time coupling is enforced here.
+  -- save-time coupling between auto_provision and default_role is
+  -- enforced here.
 
   -- Scopes default to the OIDC standard trio — when absent or empty. A
   -- shape error was already recorded when the value was present but
@@ -121,6 +136,15 @@ function export.update(ctx)
   -- Note: no save-time coupling between auto_provision and default_role.
   -- See the create hook above — the role baseline resolves at login time
   -- from the provider document or the instance setting.
+
+  -- Cross-field rule: refuse a save that touches either field when the
+  -- merged state would carry auto_provision with an empty allowlist. A
+  -- save that touches neither field is left alone, so a provider stored
+  -- before this rule can still be edited (for example to switch
+  -- auto_provision off).
+  if ctx.patch and (ctx.patch.auto_provision ~= nil or ctx.patch.domains ~= nil) then
+    check_auto_provision_domains(ctx, ctx.root.auto_provision, ctx.root.domains)
+  end
 
   if ctx.patch and ctx.patch.scopes ~= nil then
     local scopes = array_of_strings(ctx, "scopes", ctx.patch.scopes)

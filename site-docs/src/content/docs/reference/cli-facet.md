@@ -34,14 +34,21 @@ Every other command takes only its dash options, and the chain continues after t
 | `domain:export` | Export a domain definition to a directory or .tar.gz (run standalone to pass options) | consumes its own options |
 | `domain:import` | Import a domain definition from a directory or .tar.gz (run standalone to pass options) | consumes its own options |
 | `index:retry` | Retry failed index creations (run standalone to pass options) | consumes its own options |
+| `keys:create` | Issue a user-owned API key for an account (run standalone to pass email and options) | consumes its own options |
 | `migrate` | Run database migrations | — |
 | `migrate:down` | Revert applied migrations (run standalone to pass a target) | consumes its own options |
+| `package:build` | Assemble a .facet-pkg package from a package source directory (run standalone to pass options) | consumes its own options |
+| `package:install` | Install a .facet-pkg package (or its directory) into the database (run standalone to pass options) | consumes its own options |
+| `package:sign` | Sign a .facet-pkg with an Ed25519 key — writes <archive>.sig (run standalone to pass options) | consumes its own options |
+| `package:uninstall` | Uninstall a package by name (run standalone to pass options) | consumes its own options |
+| `package:upgrade` | Upgrade an installed package from a .facet-pkg (or its directory) (run standalone to pass options) | consumes its own options |
 | `roles:add` | Assign a role to an account (run standalone to pass account and role) | consumes its own options |
 | `roles:list` | List roles (id, name) | — |
 | `seed:admin` | Create the first admin with a generated one-time password (run standalone to pass the email) | consumes its own options |
 | `seed:core` | Seed core doctypes and the currency registry (idempotent, non-destructive) | — |
 | `seed:dev` | Seed the dev admin (admin@example.tld / admin, refused when APP_ENV=production) | — |
 | `server` | Start the HTTP server (default; long-running, must be last in a chain) | — |
+| `version` | Print the Facet version | — |
 
 ## Related
 

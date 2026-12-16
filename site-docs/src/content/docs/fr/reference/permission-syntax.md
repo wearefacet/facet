@@ -6,7 +6,7 @@ audience: [admin, developer]
 features: [RBC-01, RBC-03, RBC-06]
 sidebar:
   order: 15
-verified_at: eee55a2
+verified_at: 35d690ca
 ---
 
 Vous rédigez un rôle et devez savoir exactement ce que chaque ligne de
@@ -140,7 +140,7 @@ périmètre nommé `unresolved` ; `helpdesk.Ticket.Comment` déclare `mine`.
 {
   "name": "support_agent",
   "level": 20,
-  "visible_tags": ["default"],
+  "visible_tags": {"*.*": ["default"]},
   "permissions": [
     { "action": "read",   "on": "helpdesk.Ticket" },
     { "action": "create", "on": "helpdesk.Ticket" },
@@ -170,16 +170,19 @@ Le porteur de ce rôle peut :
 - Mettre à jour un ticket fermé — le périmètre `unresolved` ne correspond pas.
 - Lire ou écrire quoi que ce soit hors de `helpdesk.Ticket` et de ses
   enfants — tout autre doctype répond `403`.
-- Voir les champs étiquetés au-delà de `default` — `visible_tags` vaut
-  `["default"]`.
+- Voir les champs étiquetés au-delà de `default` — la carte `visible_tags`
+  n’accorde que l’étiquette `default`, sur chaque doctype.
 
 ## Visibilité des champs
 
 La visibilité des champs ne fait pas partie d’une ligne de permission. Le rôle
-porte un tableau `visible_tags` ; chaque champ porte `tags`. Un champ est
-visible quand toutes ses étiquettes figurent dans les étiquettes du rôle. Les
-étiquettes par défaut d’un rôle sont `["default"]` ; l’étiquette joker `["*"]`
-voit tous les champs. Une écriture dans un champ invisible répond `403`. Voir
+porte une carte `visible_tags` indexée par chemin de doctype ; chaque champ
+porte `tags`. Facet réunit les étiquettes de chaque entrée qui correspond au
+doctype lu — `*.*` correspond toujours, et une clé `domain.*` ou
+`domain.Doctype` élargit l’octroi. Un champ est visible quand toutes ses
+étiquettes figurent dans cette réunion. Une carte absente ou vide vaut par
+défaut `{"*.*": ["default"]}` ; l’étiquette joker `*` voit tous les champs.
+Une écriture dans un champ invisible répond `403`. Voir
 [Visibilité des champs par étiquettes](/fr/admin/people/hidden-fields/).
 
 ## Voir aussi

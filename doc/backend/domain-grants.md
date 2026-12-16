@@ -29,7 +29,7 @@ before any gate honours it.
 | D5 | Acceptance is the producer's right, all-or-nothing per grant. | The `resources` list is one bundle — no per-doctype or per-tag acceptance. Mechanically the right stays a doctype-global named action; the audit log records every transition. |
 | D6 | Publish merges resources but never widens silently. A merge that widens an **active** grant drops it to `active: false` — unless the publisher holds the acceptance right (D11). | A changed contract needs re-acceptance; silent widening would bypass the producer's consent. A re-publish with no resource change touches nothing. A deactivated grant stays deactivated. |
 | D7 | Same-domain edges need no grant, everywhere (replication, hooks, Lua reads). | A domain reading itself is not a sharing decision. |
-| D8 | No retrospective sweep on deactivate or tag narrowing. **Activation queues a mirror-row backfill** (QB-07). | Deactivation and tag narrowing leave already-copied values in place. Activation fills the other direction: rows written while the grant was inactive keep `replica: null`, so activating the grant enqueues one `replication_backfill` job per consumer doctype that replicates from the producer (`Replication::ActivationBackfill`, called from the `activate` route and from publish when a ticket lands active). The backfill is convergent — it writes only the rows still stale, and a re-run costs one scan. A doctype already carrying a `pending`/`running` backfill row is skipped. The flag `jobs.auto_backfill_on_grant` (default `true`) turns the automatic enqueue off. The event-driven recovery remains the other path: the grant fanout marks the replication registry stale, the rebuilt binding survives the coverage re-check, and the next source event (or a `via`-field change, G2) fills the replica. A first binding for a consumer domain also creates its replication stream group starting at `0`, whose replay fills replicas from history. The miss is not silent: `SyncPull` logs a WARN when the grant gate refuses, and the registry build logs its own WARN when it drops the binding. |
+| D8 | No retrospective sweep on deactivate or tag narrowing. **Activation queues a mirror-row backfill** (QB-07). | Deactivation and tag narrowing leave already-copied values in place. Activation fills the other direction: rows written while the grant was inactive keep `replica: null`, so activating the grant enqueues one `replication_backfill` job per consumer doctype that replicates from the producer (`Replication::ActivationBackfill`, called from the `activate` route, from publish when a ticket lands active, and from the dev watcher's self-acceptance pass). The backfill is convergent — it writes only the rows still stale, and a re-run costs one scan. A doctype already carrying a `pending`/`running` backfill row is skipped. The flag `jobs.auto_backfill_on_grant` (default `true`) turns the automatic enqueue off. The event-driven recovery remains the other path: the grant fanout marks the replication registry stale, the rebuilt binding survives the coverage re-check, and the next source event (or a `via`-field change, G2) fills the replica. A first binding for a consumer domain also creates its replication stream group starting at `0`, whose replay fills replicas from history. The miss is not silent: `SyncPull` logs a WARN when the grant gate refuses, and the registry build logs its own WARN when it drops the binding. |
 | D9 | Cross-domain reference reads through the document API stay RBAC-only. | Unchanged scope; UI reads of referenced foreign documents are governed by role permissions, not grants. |
 | D10 | Tags are free-form strings, not a closed enum. | Producers invent labels as their model grows; no code change per new label. A diagnostic flags grant tags that no producer field carries. |
 | D11 | Publish files tickets active when the publisher holds `activate` on `core.DomainGrant`; otherwise inactive. | Admin publishers self-serve — no follow-up activation to forget. The right is doctype-global, so a holder could file and then activate anyway; collapsing the steps changes nothing RBAC-wise. The audit log attributes the active filing to the publisher. |
@@ -96,7 +96,7 @@ is bounded by `cache.staleness_ttl_s`.
 |---|---|---|
 | G1 Registry build | `src/replication/registry.cr` | A cross-domain binding survives only when `Grants::Registry.covers?` holds for the source field's tags. |
 | G2 Write-time pull | `src/replication/sync_pull.cr` | Before pulling an initial value across domains, re-check `covers?`; no coverage → the replica stays null. |
-| G3 Hook delivery | `src/hooks/handler.cr`, `src/hooks/executor.cr` | A hook whose source domain is foreign fires only when `active?` holds; `ctx.event.content` passes through `project` first. Same-domain events keep full content. |
+| G3 Hook delivery | `src/hooks/handler.cr`, `src/hooks/executor.cr` | A hook whose source domain is foreign fires only when `active?` holds; `ctx.event.content` passes through `project` first. Same-domain events keep full content. A refused fire logs one WARN per hook and source domain — the registry rebuild after a grant or domain change re-arms it. |
 | G4 Lua cross-domain reads | `src/document/lua_document_helpers.cr` | `document.get` / `document.list` with a qualified `domain.Doctype`: no active grant → Lua error (catchable with `pcall`; uncaught, the hook/action surfaces 422 with the denial message); active grant → content projected through `project`. |
 
 Same-domain edges skip every gate (D7).
@@ -182,6 +182,17 @@ the target already carries widens nothing and touches no grant.
 prints one line per ticket with its state. An imported edge stays inert
 until the producer activates the ticket — the same state a publish without
 the acceptance right leaves.
+
+**Dev-watcher exception.** The dev domain watcher runs the import in a
+closed loop where the folder is the authority and the same developer
+authors both sides of every edge, so the acceptance ceremony has no one to
+perform it: the sync cycle activates the tickets the synced domain's own
+edges name right after the import commits (`Grants::PublishTickets.activate_dev_tickets` —
+the same edge scan, the same write the activate route runs, the same
+backfill enqueue), and every cycle re-asserts it idempotently. The
+production doors — the CLI and HTTP import — keep filing, and leaving,
+tickets inactive. See [`dev-domain-watcher.md`](dev-domain-watcher.md) →
+Sync cycle.
 
 ## Diagnostics
 

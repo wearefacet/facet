@@ -10,6 +10,9 @@
 // Source pages are edited in place. The script is idempotent: it re-renders a
 // diagram only when its SVG files are missing or older than the house style
 // (diagram-theme.mjs), and it deletes an SVG that no page references any more.
+// When an embedded source is edited after its last render, the <img> still
+// carries the old id; the build re-derives the id from the source and rewrites
+// the block, so the edited diagram re-renders under its true id.
 //
 // A fence that does not compile fails the build, with the page and the line,
 // so a typo never ships as a raw code block.
@@ -95,6 +98,28 @@ function embeddedSources(text) {
 	return sources;
 }
 
+// A rendered block keys its SVG files off the id in the <img>, not off a
+// re-hash of the embedded source. If the source is edited without a rebuild,
+// the id goes stale and the block would keep shipping the old diagram. Re-
+// derive the id from each embedded source and rewrite the block when they
+// disagree — the next ensureRendered pass renders the new id and the sweep
+// below deletes the orphaned files.
+function reconcileEmbeddedIds(text, counters) {
+	const renames = new Map();
+	for (const re of [EMBEDDED_MD, EMBEDDED_MDX]) {
+		for (const match of text.matchAll(re)) {
+			const fresh = diagramId(match[1]);
+			if (fresh !== match[2]) renames.set(match[2], fresh);
+		}
+	}
+	if (renames.size === 0) return text;
+	for (const [stale, fresh] of renames) {
+		text = text.replaceAll(`/diagrams/${stale}-`, `/diagrams/${fresh}-`);
+	}
+	counters.reconciled += renames.size;
+	return text;
+}
+
 // `.mdx` pages cannot carry the HTML-comment form; migrate any block an
 // older build wrote before the extension-aware form existed.
 function migrateMdxBlocks(page, text) {
@@ -169,6 +194,12 @@ async function processPage(page, counters) {
 		text = migrated;
 		counters.migrated = (counters.migrated ?? 0) + 1;
 	}
+	const reconciled = reconcileEmbeddedIds(text, counters);
+	if (reconciled !== text) {
+		writeFileSync(path, reconciled);
+		text = reconciled;
+	}
+
 	const lines = text.split('\n');
 	const output = [];
 	const used = referencedIds(text);
@@ -212,7 +243,7 @@ async function processPage(page, counters) {
 async function main() {
 	mkdirSync(OUTPUT_DIR, { recursive: true });
 	const pages = collectPages(DOCS_DIR);
-	const counters = { rendered: 0, removed: 0 };
+	const counters = { rendered: 0, removed: 0, reconciled: 0 };
 	const referenced = new Set();
 
 	for (const page of pages) {
@@ -229,7 +260,8 @@ async function main() {
 
 	console.log(
 		`diagrams: ${referenced.size} diagrams on ${pages.length} pages — ` +
-			`${counters.rendered} rendered, ${counters.removed} stale files removed.`,
+			`${counters.rendered} rendered, ${counters.reconciled} ids reconciled, ` +
+			`${counters.removed} stale files removed.`,
 	);
 }
 

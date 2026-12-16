@@ -4,14 +4,16 @@
 require "log"
 require "../../oauth/origin_cache"
 require "../../app/hosting"
+require "../../app/discovery_cache"
 require "./pattern_subscriber"
 
 module Facet
   module Event
     module Subscriber
       # Process-wide Redis Pub/Sub listener that invalidates the OAuth
-      # `OriginCache` and the app-host dispatch cache (`App::Hosting::HostCache`)
-      # when an `app.App` mutation is published.
+      # `OriginCache`, the app-host dispatch cache (`App::Hosting::HostCache`),
+      # and that app's `App::DiscoveryCache` entries when an `app.App`
+      # mutation is published.
       #
       # A single long-lived `PSUBSCRIBE fanout:app.App:*` connection. On
       # every message it calls `OAuth::OriginCache.mark_stale` — the next
@@ -46,12 +48,17 @@ module Facet
 
         # Channel-keyed eviction only — the payload is never inspected. Any
         # mutation (create/update/delete) on `app.App` invalidates the origin
-        # cache and the app-host dispatch cache, which is the correct
-        # coarse-grained behavior: an app can set or move its `host` and the
-        # dispatcher picks it up on the next request without a restart.
+        # cache, the app-host dispatch cache, and that app's discovery-cache
+        # entries, which is the correct coarse-grained behavior: an app can
+        # set or move its `host`, change its grants (the discovery payload
+        # follows), and the dispatcher picks both up on the next request
+        # without a restart.
         def handle_message(channel : String, message : String) : Nil
           Facet::OAuth::OriginCache.mark_stale
           Facet::App::Hosting::HostCache.mark_stale
+          if app_id = channel.rpartition(':').[2]?
+            Facet::App::DiscoveryCache.invalidate_app(app_id) unless app_id.empty?
+          end
           Log.debug { "Invalidated OAuth origin + app host caches (channel=#{channel})" }
         end
       end

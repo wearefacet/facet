@@ -689,4 +689,119 @@ describe "AuthContext app-grant enforcement" do
       end
     end
   end
+
+  describe "metadata plane (definition visibility)" do
+    # Phase 4 of the discovery plan: an app-scoped caller's definition
+    # reach is the effective scope itself. The admin-pinned role below
+    # must not widen `core.DocType` / `core.Domain` answers past the
+    # grant, and no `core.DocType` grant entry is needed.
+    it "serves the granted definition row and refuses the rest" do
+      with_db do |db|
+        make_doc(db, "crm", "Contact")
+        make_doc(db, "hr", "Employee")
+
+        r = rbac_role([rbac_perm("read", "*.*")])
+        grant = effective_scope(
+          %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
+          r,
+        )
+        ctx = app_ctx("svc_meta", r, grant)
+
+        Facet::RBAC::ReadEnforcer.authorized?(db, "core", "DocType", "crm.Contact", ctx).should be_true
+        Facet::RBAC::ReadEnforcer.authorized?(db, "core", "DocType", "hr.Employee", ctx).should be_false
+      end
+    end
+
+    it "lists only the granted definitions and domains" do
+      with_db do |db|
+        make_doc(db, "crm", "Contact")
+        make_doc(db, "hr", "Employee")
+
+        r = rbac_role([rbac_perm("read", "*.*")])
+        grant = effective_scope(
+          %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
+          r,
+        )
+        ctx = app_ctx("svc_meta", r, grant)
+
+        listed = Facet::Document::List.call(
+          db, "core", "DocType",
+          filters: {} of String => JSON::Any,
+          sort: ["id"],
+          page: 1,
+          items_per_page: 100,
+          auth_context: ctx,
+        )
+        listed.as(Facet::Document::List::Result).items.map(&.id).should eq(["crm.Contact"])
+
+        domains = Facet::Document::List.call(
+          db, "core", "Domain",
+          filters: {} of String => JSON::Any,
+          sort: ["id"],
+          page: 1,
+          items_per_page: 100,
+          auth_context: ctx,
+        )
+        domains.as(Facet::Document::List::Result).items.map(&.id).should eq(["crm"])
+      end
+    end
+
+    it "gates a nested metadata parent row through the metadata gate" do
+      with_db do |db|
+        make_doc(db, "crm", "Contact")
+        make_doc(db, "hr", "Employee")
+
+        r = rbac_role([rbac_perm("read", "*.*")])
+        grant = effective_scope(
+          %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
+          r,
+        )
+        ctx = app_ctx("svc_meta", r, grant)
+
+        Facet::RBAC::ReadEnforcer.parent_authorized?(db, "core", "DocType", "crm.Contact", ctx).should be_true
+        Facet::RBAC::ReadEnforcer.parent_authorized?(db, "core", "DocType", "hr.Employee", ctx).should be_false
+      end
+    end
+
+    it "serves the definition-plane children of a granted doctype" do
+      with_db do |db|
+        make_doc(db, "crm", "Contact")
+        make_doc(db, "hr", "Employee")
+
+        r = rbac_role([rbac_perm("read", "crm.Contact")])
+        grant = effective_scope(
+          %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
+          r,
+        )
+        ctx = app_ctx("svc_meta", r, grant)
+
+        Facet::RBAC::ReadEnforcer.authorized?(
+          db, "core", "DocType", "view_1", ctx,
+          authorize_path: ["DocType", "CollectionView"], authorize_root_id: "crm.Contact",
+        ).should be_true
+        Facet::RBAC::ReadEnforcer.authorized?(
+          db, "core", "DocType", "view_2", ctx,
+          authorize_path: ["DocType", "CollectionView"], authorize_root_id: "hr.Employee",
+        ).should be_false
+      end
+    end
+
+    it "answers field aggregates from the metadata gate" do
+      with_db do |db|
+        make_doc(db, "crm", "Contact")
+
+        r = rbac_role([rbac_perm("read", "*.*")])
+        grant = effective_scope(
+          %([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]),
+          r,
+        )
+        ctx = app_ctx("svc_meta", r, grant)
+        Facet::RBAC::ReadEnforcer.read_denied?("core", "DocType", ctx).should be_false
+
+        empty = effective_scope(%([]), r)
+        empty_ctx = app_ctx("svc_meta", r, empty)
+        Facet::RBAC::ReadEnforcer.read_denied?("core", "DocType", empty_ctx).should be_true
+      end
+    end
+  end
 end

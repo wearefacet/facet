@@ -502,7 +502,7 @@ module Facet
         return if grid_writable_field?(defn, key)
         errors << ValidationError.new(
           field: "config.columns.#{index}.editable",
-          message: "column '#{key}' cannot be editable in the grid — the field is computed, read_only, write_only, or of a type the cell editors do not cover",
+          message: "column '#{key}' cannot be editable in the grid — the field is computed, read_only, write_only, replicated, or of a type the cell editors do not cover",
           code: "unsupported_field",
         )
       end
@@ -894,12 +894,15 @@ module Facet
       end
 
       # The grid edit rule: the field type is one the cell editors cover and
-      # the schema does not lock it. System timestamps never resolve here —
-      # they render as columns but never edit.
+      # the schema does not lock it — `read_only`, `write_only`, or a
+      # replicated field (the replication system owns the value; a caller
+      # write answers 422). System timestamps never resolve here — they
+      # render as columns but never edit.
       private def self.grid_writable_field?(defn : Doctype::DoctypeDefinition, key : String) : Bool
         field = defn.fields[key]?
         return false unless field
         return false if field.read_only? || field.write_only?
+        return false if field.replicated?
         type_name = field.type.try(&.type_name)
         return false unless type_name
         GRID_WRITABLE_FIELD_TYPES.includes?(type_name)
@@ -964,11 +967,13 @@ module Facet
       end
 
       # The kanban values rule: a writable enum or boolean field that serves
-      # `eq` (every lane filters `field__eq`).
+      # `eq` (every lane filters `field__eq`). A replicated field never
+      # qualifies — the lane move's write would answer 422.
       private def self.groupable_field?(defn : Doctype::DoctypeDefinition, key : String) : Bool
         field = defn.fields[key]?
         return false unless field
-        return false if field.read_only? || field.write_only
+        return false if field.read_only? || field.write_only?
+        return false if field.replicated?
         type_name = field.type.try(&.type_name)
         return false unless type_name && KANBAN_GROUP_BY_TYPES.includes?(type_name)
 

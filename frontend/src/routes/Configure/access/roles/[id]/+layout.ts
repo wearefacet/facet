@@ -5,15 +5,16 @@ import { redirect } from '@sveltejs/kit';
 import type { LayoutLoad } from './$types';
 
 /**
- * Role detail layout load. The brief routes always include a tab
- * (`/roles/:id/details`, `/roles/:id/members`, or `/roles/:id/grants`).
- * A bare `/roles/:id` is ambiguous and has no content of its own; redirect
- * to `details` (the default tab) before rendering.
+ * Role page load. The role page itself lives at the bare
+ * `/Configure/access/roles/{id}`; the former tab children
+ * (`/details`, `/members`, `/grants`) retired there. Any URL below the
+ * role page that is not the bare path is a legacy deep link — redirect it
+ * to the role page so old bookmarks and shared links keep working.
  */
 export const load: LayoutLoad = ({ url, params }) => {
 	const last = url.pathname.split('/').filter(Boolean).pop();
-	if (last === params.id) {
-		throw redirect(307, `/Configure/access/roles/${params.id}/details`);
+	if (last !== params.id) {
+		throw redirect(307, `/Configure/access/roles/${params.id}`);
 	}
 	return {};
 };

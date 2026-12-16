@@ -32,10 +32,17 @@ export const WRITABLE_FIELD_TYPES: ReadonlySet<FieldType> = new Set([
 ]);
 
 /**
- * Field-level writability — the type gate plus the schema flags. The grid
- * also gates per column (`editable: false`) and per row (the 403 lock);
- * the system timestamp columns never edit.
+ * Field-level writability — the type gate plus the schema flags. A
+ * replicated field is a server-copied value (the replication system pulls
+ * it from the source document), so a caller write answers 422 — it never
+ * edits. The grid also gates per column (`editable: false`) and per row
+ * (the 403 lock); the system timestamp columns never edit.
  */
 export function isWritableField(fieldDef: FieldDef): boolean {
-	return WRITABLE_FIELD_TYPES.has(fieldDef.type) && !fieldDef.read_only && !fieldDef.write_only;
+	return (
+		WRITABLE_FIELD_TYPES.has(fieldDef.type) &&
+		!fieldDef.read_only &&
+		!fieldDef.write_only &&
+		!fieldDef.replicate
+	);
 }

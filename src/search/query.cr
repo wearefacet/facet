@@ -51,15 +51,18 @@ module Facet
     # domains are grouped by their routed database (`Database.group_by_database`),
     # the statement runs once per group, and the groups merge and re-rank here.
     #
-    # One statement per database: for every contributing doctype — the caller
-    # holds a read grant and the definition declares a non-empty `search`
-    # template — one OR-joined branch over `projections`, ranked by trigram
-    # similarity and capped per doctype. Composition children resolve their
-    # aggregate root inside the same statement (a recursive CTE over
-    # `meta->>'parent_id'`), and the root's own read scope is enforced there:
-    # a root the caller cannot read, a deleted root, or a broken chain drops
-    # the hit. Scope fragments come from `RBAC::ReadEnforcer.list_where_clauses`
-    # with placeholder indices threaded across branches and bind parameters.
+    # One statement per database: for every contributing doctype — the
+    # caller holds a read grant — one OR-joined branch over `projections`,
+    # ranked by trigram similarity and capped per doctype. A doctype with
+    # no `search` template contributes too: its staged corpus is the
+    # folded display_name (the write-path fallback, B-115), the same rows
+    # the bare `search` list filter matches. Composition children resolve
+    # their aggregate root inside the same statement (a recursive CTE over
+    # `meta->>'parent_id'`), and the root's own read scope is enforced
+    # there: a root the caller cannot read, a deleted root, or a broken
+    # chain drops the hit. Scope fragments come from
+    # `RBAC::ReadEnforcer.list_where_clauses` with placeholder indices
+    # threaded across branches and bind parameters.
     module Query
       # Searches one domain. Returns nil when the URL domain does not exist
       # (the route answers a non-disclosing 404), the hits otherwise.
@@ -134,10 +137,13 @@ module Facet
         doctype : String,
         definition : Doctype::DoctypeDefinition
 
-      # Enumerates the live doctypes whose owning domain passes the block,
-      # the caller holds a read grant on, and whose definition declares a
-      # non-empty `search` template. Runs on the control-plane database
-      # that hosts the `core.DocType` rows.
+      # Enumerates the live doctypes whose owning domain passes the block
+      # and the caller holds a read grant on. Every readable doctype
+      # contributes: one with a `search` template matches its rendered
+      # corpus, one without matches the staged fallback corpus — the folded
+      # display_name (B-115), the same rows the bare `search` list filter
+      # finds. Runs on the control-plane database that hosts the
+      # `core.DocType` rows.
       private def self.collect(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
@@ -163,8 +169,6 @@ module Facet
           next unless readable?(auth_context, owner, doctype)
           definition = Doctype::DefinitionStore.fetch(db, id)
           next if definition.nil?
-          search = definition.search
-          next if search.nil? || search.empty?
           contributions << Contribution.new(owner, doctype, definition)
         end
         contributions

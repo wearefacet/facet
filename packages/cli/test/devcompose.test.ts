@@ -131,17 +131,12 @@ describe('devcompose', () => {
 		expect(parsed['app']).toBeUndefined();
 	});
 
-	it('gitignores the env and local key files', () => {
-		const ignore = renderGitignore('domains');
+	it('gitignores the env and local key files, never the doctype folder', () => {
+		const ignore = renderGitignore();
 		expect(ignore).toContain('.env');
 		expect(ignore).toContain('.facet.local.json');
 		expect(ignore).toContain('.facet-stack.json');
-		expect(ignore).toContain('domains/');
-	});
-
-	it('ignores only the watched folder that exists', () => {
-		expect(renderGitignore()).not.toContain('domains/');
-		expect(renderGitignore('my-doctypes')).toContain('my-doctypes/');
+		expect(ignore).not.toContain('domains/');
 	});
 
 	describe('compose project name', () => {

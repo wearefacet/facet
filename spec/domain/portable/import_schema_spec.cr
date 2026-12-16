@@ -202,6 +202,41 @@ describe "Domain::Portable import schema gate (F09-01)" do
     end
   end
 
+  # Regression: an export with `--with-documents` captures the stored
+  # content verbatim, and a `data` field always carries its computed value
+  # once the source's Lua compute pass has run. The import is a system
+  # write (`allow_system_writes: true`), so the snapshot lands the value —
+  # the first version of the schema gate refused every such row with "is
+  # computed (data) and should not be set".
+  it "lands a bundled row that carries a computed (data) value" do
+    with_db do |db|
+      schema_reseed_core(db)
+
+      computed_def = %({
+        "doctype": "Widget",
+        "domain": "schemasrc",
+        "schema_version": 1,
+        "search": "{{ name }}",
+        "fields": {
+          "name": {"type": "string", "required": true},
+          "progress": {"type": "data", "compute": "widget_progress"}
+        },
+        "script": "local export = {}\\nfunction export.compute_widget_progress(ctx) return ctx.root.progress or '' end\\nreturn export"
+      })
+      bundle = schema_bundle("schemasrc", computed_def,
+        schema_document("schemasrc.Widget", "schemasrc.Widget.computed", %({"name": "W", "progress": "stored-computed"})))
+
+      result = Facet::Domain::Portable::Import.call(db, bundle)
+      result.should be_a(Facet::Domain::Portable::Import::Result)
+      result.as(Facet::Domain::Portable::Import::Result).documents_created.should eq(1)
+
+      db.query_one(
+        "SELECT content->>'progress' FROM projections WHERE domain = 'schemasrc' AND doc_type = 'Widget' AND id = 'schemasrc.Widget.computed'",
+        as: String
+      ).should eq("stored-computed")
+    end
+  end
+
   it "imports a row whose reference target has not landed yet (multi-part import stays legal)" do
     with_db do |db|
       schema_reseed_core(db)

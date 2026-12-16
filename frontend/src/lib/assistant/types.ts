@@ -39,8 +39,6 @@ export interface Conversation {
 export interface CreateConversationInput {
 	/** Free-form context describing what the conversation is for. */
 	context?: Record<string, unknown>;
-	/** Names of tools the agent may call (defaults to empty on backend). */
-	enabled_tools?: string[];
 	/**
 	 * BCP-47 tag of the user's current language. The backend bakes it into
 	 * the system prompt as a `## Language` directive. The driver injects the
@@ -121,6 +119,8 @@ export interface AgentMessage {
 	name?: string;
 	/** Assistant messages may carry model reasoning content (the "thought" block). */
 	reasoning?: string;
+	/** Tool messages: agent-cr flags a failed result (raised callback, argument rejection, skipped call). */
+	is_error?: boolean;
 }
 
 /** `Agent::Usage` snapshot — mirrors the persisted jsonb shape. */

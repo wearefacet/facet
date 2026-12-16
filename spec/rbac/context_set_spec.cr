@@ -13,7 +13,7 @@ module Facet::RBAC
         cs = ContextSet.new(
           name: "my_teams",
           from: "TeamMembership",
-          where: {"account" => "$self"},
+          where: {"account" => "$self"} of String => String | Array(String),
           select_field: "team",
         )
         cs.name.should eq("my_teams")
@@ -30,7 +30,7 @@ module Facet::RBAC
         cs = ContextSet.new(
           name: "my_teams",
           from: "TeamMembership",
-          where: {"account" => "$self"},
+          where: {"account" => "$self"} of String => String | Array(String),
           select_field: "team",
         )
         cs.dependencies.should be_empty
@@ -40,7 +40,7 @@ module Facet::RBAC
         cs = ContextSet.new(
           name: "my_projects",
           from: "Project",
-          where: {"team" => "$my_teams"},
+          where: {"team" => "$my_teams"} of String => String | Array(String),
           select_field: "id",
         )
         cs.dependencies.should eq(["my_teams"])
@@ -50,7 +50,7 @@ module Facet::RBAC
         cs = ContextSet.new(
           name: "complex",
           from: "Task",
-          where: {"team" => "$my_teams", "project" => "$my_projects"},
+          where: {"team" => "$my_teams", "project" => "$my_projects"} of String => String | Array(String),
           select_field: "id",
         )
         cs.dependencies.should eq(["my_teams", "my_projects"])
@@ -60,7 +60,7 @@ module Facet::RBAC
         cs = ContextSet.new(
           name: "mixed",
           from: "Task",
-          where: {"account" => "$self", "team" => "$my_teams"},
+          where: {"account" => "$self", "team" => "$my_teams"} of String => String | Array(String),
           select_field: "id",
         )
         cs.dependencies.should eq(["my_teams"])
@@ -74,7 +74,7 @@ module Facet::RBAC
         cs = ContextSet.new(
           name: "my_teams",
           from: "TeamMembership",
-          where: {"account" => "$self"},
+          where: {"account" => "$self"} of String => String | Array(String),
           select_field: "team",
         )
         cs.to_s.should contain("ContextSet")

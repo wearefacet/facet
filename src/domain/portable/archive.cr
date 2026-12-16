@@ -6,7 +6,13 @@
 # One concept per file:
 #
 # - `bundle` — the bundle model, the format constants, and the entry records.
-# - `writer` — the directory, tarball, and zip writers, with the YAML emitter.
+# - `document_source` — the streaming, lazy access to the `documents/`
+#   section: per-file and JSONL shard layouts, directory and zip
+#   implementations, the shard decoder and shard writer.
+# - `writer` — the directory, tarball, and zip writers, with the YAML emitter
+#   and the zip-format caps.
+# - `stream_writer` — the streaming bundle writer the export streams rows
+#   through (definition section up front, one shard sink per doctype).
 # - `reader` — the directory, tarball, and zip readers, with the archive IO
 #   and slug helpers.
 # - `yaml_encode` — the YAML to JSON conversion call point, backed by
@@ -15,6 +21,8 @@
 # See `doc/backend/portable-domains.md`.
 
 require "./archive/bundle"
+require "./archive/document_source"
 require "./archive/writer"
+require "./archive/stream_writer"
 require "./archive/reader"
 require "./archive/yaml_encode"

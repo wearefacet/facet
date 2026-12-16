@@ -17,7 +17,10 @@
 # `Document::Update` call `Currency::Registry.ensure_fresh` on every write,
 # and a TTL window older than the last seed registration would let that call
 # rebuild the registry from the example's truncated projections — emptying
-# it for every later money spec.
+# it for every later money spec. Restores the seed registration on exit for
+# the same reason: a block that outlives its bound and writes a document
+# rebuilds the registry from the truncated table, and the restored config
+# (`staleness_ttl_s: 0`) would never rebuild it back.
 def with_cache_ttl(seconds : Int32, &) : Nil
   original = Facet::Config.instance
   Facet::Config.instance = Facet::Config.new(
@@ -32,4 +35,5 @@ def with_cache_ttl(seconds : Int32, &) : Nil
   yield
 ensure
   Facet::Config.instance = original if original
+  register_seed_currencies
 end

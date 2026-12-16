@@ -1,0 +1,39 @@
+---
+content:
+  kind: form
+  template:
+    type: col
+    children:
+    - type: section
+      label: Item
+      children:
+      - type: input
+        field: title
+        placeholder: What is it?
+    - type: section
+      label: Planning
+      children:
+      - type: row
+        layout: repeat(3, minmax(160px, 1fr))
+        children:
+        - type: input
+          field: status
+        - type: input
+          field: priority
+        - type: input
+          field: due_date
+    - type: section
+      label: Details
+      children:
+      - type: input
+        field: description
+        placeholder: Notes, links, acceptance criteria…
+    - type: section
+      label: Assignment
+      children:
+      - type: input
+        field: assignee
+  parent_doctype: assets.Item
+meta:
+  parent_id: assets.Item
+  schema_version: 1

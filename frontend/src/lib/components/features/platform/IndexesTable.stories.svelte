@@ -76,6 +76,7 @@
 	const filterSpy = fn();
 	const pageSpy = fn();
 	const refreshSpy = fn();
+	const retrySpy = fn();
 </script>
 
 <Story
@@ -233,6 +234,57 @@
 	{#snippet template()}
 		<div style="min-height: 480px; padding: 16px;">
 			<IndexesTable items={[]} error="Backend unreachable" meta={null} page={1} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="RetryActionOnFailedRow"
+	play={async () => {
+		retrySpy.mockClear();
+		const canvas = within(document.body);
+		// Only the failed row carries the action; the accessible name pins it
+		// to the row's index (the visible label is the shared 'Retry' text).
+		const btn = await waitFor(() => {
+			const el = canvas.getByRole('button', { name: 'Retry index build for idx_env_crm_55aa11bb' });
+			expect(el).toBeVisible();
+			return el;
+		});
+		await expect(
+			canvas.queryByRole('button', { name: 'Retry index build for idx_env_hr_01a2b3c4' })
+		).toBeNull();
+		await userEvent.click(btn);
+		await expect(retrySpy).toHaveBeenCalledTimes(1);
+		await expect(retrySpy).toHaveBeenCalledWith(SEED[2]);
+	}}
+>
+	{#snippet template()}
+		<div style="min-height: 480px; padding: 16px;">
+			<IndexesTable items={SEED} meta={{ count: 4, more: false }} page={1} onRetry={retrySpy} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="RetryInFlightDisablesButton"
+	play={async () => {
+		const canvas = within(document.body);
+		const btn = await waitFor(() =>
+			canvas.getByRole('button', { name: 'Retry index build for idx_env_crm_55aa11bb' })
+		);
+		// The row's own enqueue is in flight — the button cannot double-fire.
+		await expect(btn).toBeDisabled();
+	}}
+>
+	{#snippet template()}
+		<div style="min-height: 480px; padding: 16px;">
+			<IndexesTable
+				items={SEED}
+				meta={{ count: 4, more: false }}
+				page={1}
+				retryingId="01IDX3"
+				onRetry={retrySpy}
+			/>
 		</div>
 	{/snippet}
 </Story>

@@ -176,6 +176,7 @@ const buildSidebar = [
 		collapsed('Read and write data', [
 			'build/apps/data/rest-api',
 			'build/apps/data/sdk',
+			'build/apps/data/schema',
 			'build/apps/data/search',
 			'build/apps/data/realtime',
 			'build/apps/data/files',
@@ -229,6 +230,7 @@ const adminSidebar = [
 		'admin/people/accounts',
 		'admin/people/roles-and-permissions',
 		'admin/people/assign-roles',
+		'admin/people/role-templates',
 		'admin/people/row-scopes',
 		'admin/people/hidden-fields',
 		'admin/people/who-can-change-roles',
@@ -236,7 +238,7 @@ const adminSidebar = [
 		'admin/people/sso',
 		'admin/people/sessions-lockouts',
 	]),
-	collapsed('Apps and machine access', ['admin/apps-access/app-grants', 'admin/apps-access/api-keys']),
+	collapsed('Apps and machine access', ['admin/apps-access/app-grants', 'admin/apps-access/api-keys', 'admin/apps-access/packages']),
 	collapsed('History and audit', [
 		'admin/history/audit',
 		'admin/history/roll-back',

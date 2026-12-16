@@ -119,6 +119,17 @@ module Facet
       captured.first
     end
 
+    # The exporter installed by the last `init` call: `"null"` for the
+    # NullExporter, `"otlp:<endpoint>"` for the OTLP HTTP exporter. Boot logs
+    # this value, never the environment variable — an unreachable endpoint
+    # downgrades to the NullExporter, and the log must name the real sink.
+    @@installed_exporter : String = "null"
+
+    # The exporter that `init` installed. See `@@installed_exporter`.
+    def self.installed_exporter : String
+      @@installed_exporter
+    end
+
     # Configures OpenTelemetry with environment-driven settings.
     # Falls back to NullExporter when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset,
     # and also when it is set but the endpoint is unreachable — a refused
@@ -130,6 +141,7 @@ module Facet
     # acceptable; a deployment that loses its event pipeline is not, so an
     # unreachable endpoint downgrades to NullExporter with one WARN.
     def self.init : Nil
+      @@installed_exporter = "null"
       OpenTelemetry.configure do |c|
         c.service_name = "facet"
 
@@ -139,6 +151,7 @@ module Facet
             c.exporter = OpenTelemetry::BatchExporter.new(
               OpenTelemetry::HTTPExporter.new(endpoint: uri)
             )
+            @@installed_exporter = "otlp:#{endpoint}"
           else
             Log.warn do
               "OTEL_EXPORTER_OTLP_ENDPOINT #{endpoint} is unreachable — " \

@@ -77,7 +77,7 @@ module Facet
           end
           field_def = definition.fields[field]?
           return Facet::ServiceError.new(422, "Unknown field: #{field}") if field_def.nil?
-          unless RBAC::ReadEnforcer.field_visible?(auth_context, field_def)
+          unless RBAC::ReadEnforcer.field_visible?(auth_context, definition, field_def)
             return Facet::ServiceError.new(403, "field '#{field}' is not visible to the active role")
           end
           type_name = field_def.type.try(&.type_name)
@@ -144,7 +144,7 @@ module Facet
 
           field_def = definition.fields[field]?
           return nil if field_def.nil?
-          return nil if RBAC::ReadEnforcer.field_visible?(auth_context, field_def)
+          return nil if RBAC::ReadEnforcer.field_visible?(auth_context, definition, field_def)
 
           Facet::ServiceError.new(403, "field '#{field}' is not visible to the active role")
         end

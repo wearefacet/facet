@@ -1113,6 +1113,48 @@ module Facet
       end
     end
 
+    describe "assistant include_usage" do
+      # The provider request asks for `stream_options.include_usage` by
+      # default; an operator turns it off for a provider that rejects the
+      # field. `!= false` keeps the explicit `false` settable — a plain
+      # `|| true` collapse would read it back as `true`.
+      it "defaults to true when the key is absent" do
+        cfg = Config.from_yaml_node(build_yaml_config(<<-YAML
+          assistant:
+            model: "gpt-4o"
+          YAML
+        ))
+        cfg.assistant.include_usage?.should be_true
+      end
+
+      it "keeps an explicit false" do
+        cfg = Config.from_yaml_node(build_yaml_config(<<-YAML
+          assistant:
+            include_usage: false
+          YAML
+        ))
+        cfg.assistant.include_usage?.should be_false
+      end
+
+      it "keeps an explicit true" do
+        cfg = Config.from_yaml_node(build_yaml_config(<<-YAML
+          assistant:
+            include_usage: true
+          YAML
+        ))
+        cfg.assistant.include_usage?.should be_true
+      end
+
+      it "keeps an explicit false" do
+        cfg = Config.from_yaml_node(build_yaml_config(<<-YAML
+          assistant:
+            include_usage: false
+          YAML
+        ))
+        cfg.assistant.include_usage?.should be_false
+      end
+    end
+
     describe "empty sub-sections" do
       it "treats empty iam sub-sections like absent ones" do
         cfg = Config.from_yaml_node(build_yaml_config("iam:\n  jwt:\n  mfa:\n  auth:"))

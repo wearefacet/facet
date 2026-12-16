@@ -136,13 +136,14 @@ interface does:
 
 - **No `display_name`.** Labels fall back to the first non-empty of the
   `name`, `title`, or `label` fields, then to the raw document id.
-- **No `search` template.** The search text is the folded label. The bare
-  `search` filter on the list route still matches it, but the cross-doctype
-  search skips the doctype.
-- **Neither key.** An aggregate root in this state is invisible to every
-  search surface. The check raises an error, and Facet refuses to create or
-  publish the doctype. An owned child is exempt — it is reached through its
-  parent, and the check reports an info notice.
+- **No `search` template.** The search text is the folded label. Both the
+  bare `search` filter on the list route and the cross-doctype search match
+  it.
+- **Neither key.** An aggregate root in this state has no search text and
+  no label, so search can only reach its rows by document id. The check
+  raises an error, and Facet refuses to create or publish the doctype. An
+  owned child is exempt — it is reached through its parent, and the check
+  reports an info notice.
 
 ## Troubleshooting
 

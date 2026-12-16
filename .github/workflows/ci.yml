@@ -26,6 +26,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The seed-upgrade spec reads the previous release's corpus from the
+          # latest `v*` tag — a shallow checkout carries no tags.
+          fetch-depth: 0
       - name: Refresh apt package lists
         # install-crystal apt-installs Crystal's system libraries. The runner
         # image's cached lists can 404 after a point release supersedes them.
@@ -134,6 +138,10 @@ jobs:
           --health-retries 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The seed-upgrade spec reads the previous release's corpus from the
+          # latest `v*` tag — a shallow checkout carries no tags.
+          fetch-depth: 0
       - name: Refresh apt package lists
         # install-crystal apt-installs Crystal's system libraries. The runner
         # image's cached lists can 404 after a point release supersedes them.
@@ -247,3 +255,55 @@ jobs:
         run: crystal run scripts/gen_openapi.cr
       - name: Fail on drift
         run: git diff --exit-code doc/api/openapi.json
+
+  docs-drift:
+    # The generated reference pages under site-docs must match their sources
+    # of truth. This job runs the DB-free Crystal generators and fails when a
+    # change landed without regenerating (the same contract as openapi-drift).
+    # The npm-CLI generator (scripts/gen_docs/npm_cli.mjs) is deliberately
+    # not wired here: it needs a built packages/cli/dist, which is a build
+    # artifact, and the release pipeline builds the docs image instead.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refresh apt package lists
+        run: sudo apt-get update
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: 1.21.0
+      - name: Install Lua headers
+        # The route modules link the `lua` shard at build time.
+        run: sudo apt-get install -y --no-install-recommends liblua5.4-dev
+      - name: Cache shards
+        uses: actions/cache@v4
+        with:
+          path: |
+            lib
+            ~/.cache/shards
+          key: shards-${{ hashFiles('shard.lock') }}
+      - name: Install shards
+        run: shards install
+      - name: Regenerate the Crystal-generated reference pages
+        run: |
+          crystal run scripts/gen_docs/cli.cr
+          crystal run scripts/gen_docs/field_types.cr
+          crystal run scripts/gen_docs/filter_operators.cr
+          crystal run scripts/gen_docs/doctype_schema.cr
+          crystal run scripts/gen_docs/dvt_schema.cr
+          crystal run scripts/gen_docs/lua.cr
+          crystal run scripts/gen_docs/agent_tools.cr
+          crystal run scripts/gen_docs/system_settings.cr
+          crystal run scripts/gen_docs/config_keys.cr
+          crystal run scripts/gen_docs/account_settings.cr
+          crystal run scripts/gen_docs/health_metrics.cr
+      - name: Regenerate the feature index
+        run: node scripts/gen_docs/feature_index.mjs
+      - name: Vendor the OpenAPI file the REST page embeds
+        run: cp doc/api/openapi.json site-docs/public/api/openapi.json
+      - name: Fail on drift
+        run: |
+          git diff --exit-code \
+            site-docs/src/content/docs/reference \
+            site-docs/src/content/docs/fr/reference \
+            site-docs/public/api/openapi.json

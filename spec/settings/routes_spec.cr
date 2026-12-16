@@ -12,7 +12,7 @@ require "json"
 # Initialize HTTP handler chain once (idempotent across spec files)
 HTTPTest.init
 
-private def auth_cookie_header(account_id : String, role : String = "admin") : HTTP::Headers
+private def auth_cookie_header(account_id : String, role : String = "iam.Roles.admin") : HTTP::Headers
   pem_key = Facet::IAM::TokenEmitter.signing_key
   payload, _exp = Facet::IAM::JWT.build_access_payload(account_id, "fake-sid", role)
   token = Facet::IAM::JWT.sign(payload, pem_key, "facet-1")

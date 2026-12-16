@@ -32,15 +32,19 @@ private def create_job_doc(db : DB::Connection, domain : String, doctype : Strin
   result.as(Facet::Document::Create::Result).projection.id
 end
 
-private def create_role_for(db, role_id : String, permissions : Array(JSON::Any)) : Nil
+# Creates one role under its named-id projection id `iam.Roles.<name>` —
+# the id `Document::Create` derives from `name`, and the only form
+# `IAM::Helpers.find_role_content` resolves. The raw `Mutation::Client`
+# bypasses the named-id rule, so the id is stamped here.
+private def create_role_for(db, name : String, permissions : Array(JSON::Any)) : Nil
   content = JSON::Any.new({
-    "name"         => JSON::Any.new(role_id),
+    "name"         => JSON::Any.new(name),
     "level"        => JSON::Any.new(20_i64),
     "permissions"  => JSON::Any.new(permissions),
     "visible_tags" => JSON::Any.new(["default"].map { |t| JSON::Any.new(t) }),
   })
   Facet::Mutation::Client.create(db, "iam", "Roles",
-    doc_id: role_id, content: content.to_json, actioner_id: "system")
+    doc_id: "iam.Roles.#{name}", content: content.to_json, actioner_id: "system")
 end
 
 # Replaces the role's permission list in place (raw diff, same convention
@@ -203,7 +207,7 @@ describe Facet::Document::ExportJob do
         create_job_doc(db, domain, dt, %({"label": "x"}))
 
         create_role_for(db, "exp_job_own_role", [permission_json("read", "#{domain}.#{dt}")])
-        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_own_acct", "exp_job_own_role")
+        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_own_acct", "iam.Roles.exp_job_own_role")
         run_export_job(db, job_id)
 
         artifact_id = artifact_id_of(db, job_id)
@@ -220,7 +224,7 @@ describe Facet::Document::ExportJob do
 
         # The requester reads their own export through the artifact access
         # check; another account does not.
-        role_content = Facet::IAM::Helpers.find_role_content(db, "exp_job_own_role").not_nil!
+        role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.exp_job_own_role").not_nil!
         owner = Facet::RBAC::AuthContext.authenticated(
           "exp_job_own_acct",
           Facet::RBAC::ActiveRole.from_projection_content(role_content),
@@ -326,11 +330,11 @@ describe Facet::Document::ExportJob do
         # would have produced an empty export.
         create_role_for(db, "exp_job_scope_role", [] of JSON::Any)
 
-        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_rb_owner", "exp_job_scope_role")
+        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_rb_owner", "iam.Roles.exp_job_scope_role")
 
         # Grant the scoped read before executing: the recompile at
         # execution time must pick it up.
-        set_role_permissions(db, "exp_job_scope_role", [permission_json("read", "#{domain}.#{dt}", "$mine")])
+        set_role_permissions(db, "iam.Roles.exp_job_scope_role", [permission_json("read", "#{domain}.#{dt}", "$mine")])
 
         run_export_job(db, job_id)
 

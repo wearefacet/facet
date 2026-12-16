@@ -17,6 +17,7 @@ require "./mutation/config"
 require "./dev/config"
 require "./webhook/config"
 require "./jobs/config"
+require "./package/config"
 require "./write_limiter"
 
 module Facet
@@ -65,6 +66,7 @@ module Facet
     getter localization : LocalizationConfig
     getter write_limiter : Facet::WriteLimiter::Config
     getter notifications : NotificationsConfig
+    getter packages : PackagesConfig
 
     # Addresses of the reverse proxies that face this server (the optional
     # top-level `trusted_proxies:` list, default empty). The client-IP
@@ -425,6 +427,7 @@ module Facet
                    @localization : LocalizationConfig = LocalizationConfig.new,
                    @write_limiter : Facet::WriteLimiter::Config = Facet::WriteLimiter::Config.new,
                    @notifications : NotificationsConfig = NotificationsConfig.new,
+                   @packages : PackagesConfig = PackagesConfig.new,
                    @trusted_proxies : Array(String) = [] of String,)
       if !@domains.included.empty? && !@domains.excluded.empty?
         raise "Domains config error: 'included' and 'excluded' are mutually exclusive. " \
@@ -526,6 +529,7 @@ module Facet
       localization_config = load_localization(raw)
       write_limiter_config = load_write_limiter(raw)
       notifications_config = load_notifications(raw)
+      packages_config = load_packages(raw)
       trusted_proxies = load_trusted_proxies(raw)
 
       config = new(
@@ -560,6 +564,7 @@ module Facet
         localization: localization_config,
         write_limiter: write_limiter_config,
         notifications: notifications_config,
+        packages: packages_config,
         trusted_proxies: trusted_proxies,
       )
 

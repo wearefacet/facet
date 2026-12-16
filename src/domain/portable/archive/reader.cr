@@ -29,8 +29,18 @@ module Facet
           end
         end
 
-        # Reads a bundle from a directory tree.
-        private def self.read_directory(path : String) : Bundle
+        # Reads a bundle from a directory tree. `scratch_root` is set when
+        # the tree came out of a tarball extraction — the directory
+        # `DocumentSource` then removes the scratch on `close`, so the temp
+        # tree lives exactly as long as the bundle. `documents_override`
+        # replaces the on-disk `documents/` section entirely (the zip
+        # reader's in-archive source).
+        private def self.read_directory(
+          path : String,
+          *,
+          scratch_root : String? = nil,
+          documents_override : DocumentSource? = nil,
+        ) : Bundle
           meta, format_version = parse_bundle_yml(File.join(path, "bundle.yml"))
           source_domain = meta["source_domain"].as_s
           exported_at = meta["exported_at"].as_s
@@ -55,17 +65,33 @@ module Facet
             traverse_views(views, document_views, collection_views, format_version)
           end
 
-          documents = {} of String => Array(DocumentEntry)
-          documents_root = File.join(path, "documents")
-          if Dir.exists?(documents_root)
-            traverse_documents(documents_root, documents, format_version)
+          documents : DocumentSource = documents_override || begin
+            documents_root = File.join(path, "documents")
+            if Dir.exists?(documents_root)
+              DocumentSource::Directory.new(documents_root, format_version, scratch_root)
+            else
+              DocumentSource::Empty.new
+            end
           end
 
-          Bundle.new(source_domain, exported_at, facet_version, domain, doctypes, document_views, collection_views, documents)
+          role_templates = [] of RoleTemplateEntry
+          role_templates_root = File.join(path, "role_templates")
+          if Dir.exists?(role_templates_root)
+            Dir.glob(File.join(role_templates_root, "*#{entry_ext}")).sort!.each do |f|
+              name = File.basename(f, entry_ext)
+              role_templates << RoleTemplateEntry.new(name, read_entry(f, format_version))
+            end
+          end
+
+          Bundle.new(source_domain, exported_at, facet_version, domain, doctypes, document_views, collection_views, documents, role_templates)
         end
 
         # Reads a bundle from a `.tar.gz` by extracting it into a temp
-        # directory and delegating to `read_directory`.
+        # directory and delegating to `read_directory`. On success the
+        # scratch tree belongs to the bundle's directory `DocumentSource` —
+        # `Bundle#close` removes it. On failure this method removes it
+        # itself, so a refused bundle leaves nothing behind.
+
         private def self.read_tarball(path : String) : Bundle
           scratch = File.tempname("facet-domain-bundle-extract")
           Dir.mkdir_p(scratch)
@@ -73,18 +99,22 @@ module Facet
             run_tar(["-xzf", File.expand_path(path)], scratch, "tar extract")
 
             root = find_bundle_root(scratch)
-            read_directory(root)
-          ensure
+            read_directory(root, scratch_root: scratch)
+          rescue ex
             FileUtils.rm_r(scratch) if Dir.exists?(scratch)
+            raise ex
           end
         end
 
-        # Reads a zip archive by extracting every entry into a temp
-        # directory and delegating to `read_directory`. Entry names are
-        # validated before any byte lands on disk: a name that would
-        # escape the extraction root (absolute, or carrying a `..`
-        # segment) aborts the whole read — an archive arriving over HTTP
-        # is untrusted input.
+        # Reads a zip archive. Only the definitions land on disk: the
+        # `documents/*` entries are skipped (the `!read_file` jail needs
+        # real files, and documents never carry sidecars), and the document
+        # rows are read straight out of the archive through the
+        # `DocumentSource::Zip` random-access handle — no scratch tree of
+        # document files at any row count. Definition entries are validated
+        # before any byte lands on disk: a name that would escape the
+        # extraction root (absolute, or carrying a `..` segment) aborts the
+        # whole read — an archive arriving over HTTP is untrusted input.
         private def self.read_zip(path : String) : Bundle
           scratch = File.tempname("facet-domain-bundle-extract")
           Dir.mkdir_p(scratch)
@@ -92,6 +122,7 @@ module Facet
             Compress::Zip::File.open(path) do |zip|
               zip.entries.each do |entry|
                 name = safe_entry_name(entry.filename)
+                next if name.starts_with?("documents/")
                 target = File.join(scratch, name)
                 if entry.dir?
                   Dir.mkdir_p(target)
@@ -105,7 +136,12 @@ module Facet
             end
 
             root = find_bundle_root(scratch)
-            read_directory(root)
+            # Re-parse the metadata so the documents source picks the
+            # per-file entry decoder the bundle's format version calls for
+            # (YAML for v2+, JSON for the legacy v1).
+            _, format_version = parse_bundle_yml(File.join(root, "bundle.yml"))
+            documents = DocumentSource::Zip.new(path, format_version)
+            read_directory(root, documents_override: documents)
           rescue ex : Compress::Zip::Error
             raise Error.new("Unreadable zip archive: #{ex.message}")
           ensure
@@ -161,29 +197,7 @@ module Facet
           end
         end
 
-        # Walks the `documents/` tree and populates the `documents` map.
-        # Each `documents/{qualified}/{doc_id}.yml` file becomes a
-        # `DocumentEntry` keyed by qualified doctype id. The on-disk
-        # `doc_id` slug is recovered by stripping the entry extension —
-        # the original id is preserved as long as it contains no path-
-        # separator characters (the writer sanitises through
-        # `document_slug`, which is reversible for the slug grammar).
-        private def self.traverse_documents(
-          documents_root : String,
-          documents : Hash(String, Array(DocumentEntry)),
-          format_version : Int32,
-        ) : Nil
-          entry_ext = entry_extension(format_version)
-          Dir.glob(File.join(documents_root, "*")).sort!.each do |qualified_dir|
-            next unless Dir.exists?(qualified_dir)
-            qualified = File.basename(qualified_dir)
-            arr = documents[qualified] ||= [] of DocumentEntry
-            Dir.glob(File.join(qualified_dir, "*#{entry_ext}")).sort!.each do |f|
-              doc_id = File.basename(f, entry_ext)
-              arr << DocumentEntry.new(doc_id, read_entry(f, format_version))
-            end
-          end
-        end
+        # ── Entry readers ─────────────────────────────────────────────────
 
         # Searches `scratch` (one or two levels deep) for a `bundle.yml`
         # and returns its containing directory. Raises if none is found.
@@ -264,19 +278,25 @@ module Facet
           end
         end
 
-        # Reads a YAML entry file (`content: …\nmeta: …`). Crystal's
-        # `YAML.parse` returns `YAML::Any`, but the rest of the portable-
-        # domain code works in `JSON::Any`. Round-tripping through JSON
-        # preserves value types (Int64 → Int64, etc.) for the
+        # Reads a YAML entry file (`content: …\nmeta: …`) into an `Entry`.
+        # Crystal's `YAML.parse` returns `YAML::Any`, but the rest of the
+        # portable-domain code works in `JSON::Any`. Round-tripping through
+        # JSON preserves value types (Int64 → Int64, etc.) for the
         # `content_identical?` canonical comparison.
         #
-        # Parsing goes through `Util::YamlInclude.parse_file`, which resolves the
-        # `!read_file <relative-path>` directive against the entry file's own
-        # directory. The expansion is jail-restricted to that directory and its
-        # descendants (no `..` traversal, no absolute paths, no symlinks pointing
-        # outside), so a fixture YAML cannot reach outside its own folder. See
-        # `src/util/yaml_include.cr`.
-        private def self.read_entry_yaml(path : String) : Entry
+        # Parsing goes through `Util::YamlInclude.parse_file`, which resolves
+        # the `!read_file <relative-path>` directive against the entry file's
+        # own directory. The expansion is jail-restricted to that directory
+        # and its descendants (no `..` traversal, no absolute paths, no
+        # symlinks pointing outside), so a fixture YAML cannot reach outside
+        # its own folder. See `src/util/yaml_include.cr`.
+        #
+        # The IO form serves the zip `DocumentSource` — an entry read
+        # straight out of the archive has no disk path, so errors carry the
+        # `display_path` (`{zip}!documents/{qualified}/{file}`) instead.
+        # IO-based parsing has no jail: a zip entry cannot name a sidecar
+        # file, so the reader rejects the `!read_file` tag outright.
+        def self.read_entry_yaml(path : String) : Entry
           parsed = begin
             Facet::Util::YamlInclude.parse_file(path, [Facet::Util::YamlTag::ReadFileTag.new])
           rescue ex : YAML::ParseException
@@ -290,6 +310,27 @@ module Facet
             # render a clean line instead of a backtrace (B-26 residual).
             raise Error.new(ex.message || "#{path}: unreadable entry")
           end
+          entry_from_yaml(parsed, path)
+        end
+
+        def self.read_entry_yaml(io : IO, display_path : String) : Entry
+          parsed = begin
+            raw = io.gets_to_end
+            Facet::Util::YamlInclude.parse_string(raw, [Facet::Util::YamlTag::ReadFileTag.new], source_file: display_path)
+          rescue ex : YAML::ParseException
+            raise Error.new("#{display_path}: line #{ex.line_number}: #{ex.message}")
+          rescue ex : Facet::Util::YamlInclude::IncludeError
+            # An entry read straight out of an archive has no file context:
+            # a `!read_file` reference inside it is refused (the handler's
+            # own error), same contract as on disk.
+            raise Error.new(ex.message || "#{display_path}: unreadable entry")
+          end
+          entry_from_yaml(parsed, display_path)
+        end
+
+        # Shared shape pass behind both `read_entry_yaml` forms: a YAML
+        # mapping into the `{content, meta}` entry.
+        private def self.entry_from_yaml(parsed : YAML::Any, display_path : String) : Entry
           hash = parsed.as_h?
           content_any = hash && hash["content"]?
           meta_any = hash && hash["meta"]?
@@ -299,7 +340,7 @@ module Facet
         end
 
         # Reads a v1 legacy `{"content", "meta"}` JSON entry file.
-        private def self.read_entry_json(path : String) : Entry
+        def self.read_entry_json(path : String) : Entry
           raw = begin
             JSON.parse(File.read(path)).as_h
           rescue ex : JSON::ParseException
@@ -307,6 +348,19 @@ module Facet
           rescue File::NotFoundError
             raise Error.new("#{path}: file does not exist")
           end
+          entry_from_json_hash(raw)
+        end
+
+        def self.read_entry_json(io : IO, display_path : String) : Entry
+          begin
+            raw = JSON.parse(io).as_h
+          rescue ex : JSON::ParseException
+            raise Error.new("#{display_path}: line #{ex.line_number}: #{ex.message}")
+          end
+          entry_from_json_hash(raw)
+        end
+
+        private def self.entry_from_json_hash(raw : Hash(String, JSON::Any)) : Entry
           content = raw["content"]? || JSON::Any.new(nil)
           meta = raw["meta"]? || JSON::Any.new(nil)
           Entry.new(content, meta)
@@ -366,17 +420,6 @@ module Facet
           end
           base = (name && !name.empty?) ? name : "view"
           base.downcase.gsub(/[^a-z0-9]+/, '_').gsub(/^_|_$/, "")
-        end
-
-        # Constructs a slug for a document's on-disk filename. Mirrors the
-        # `collection_view_slug` policy: sanitise anything that is not
-        # `[A-Za-z0-9_.-]` to `_` so the file name round-trips through
-        # `File.basename`. The import recovers the original id from the
-        # slug — this is reversible only when the source id stays inside
-        # the slug grammar. Dev fixture ids (`crm.Company.1`, `exp_a1`,
-        # `iam.Account.account_admin`) all qualify.
-        def self.document_slug(id : String) : String
-          id.gsub(/[^A-Za-z0-9_.-]/, '_')
         end
       end
     end

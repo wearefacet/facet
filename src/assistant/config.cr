@@ -47,6 +47,14 @@ module Facet
       # requests them.
       getter? auto_execute_tools : Bool
 
+      # Whether the provider request asks for a usage report
+      # (`stream_options.include_usage`). On by default: OpenAI, Ollama,
+      # vLLM and compatible providers report no token counts on a stream
+      # unless asked. Turn off for a provider that rejects the field —
+      # billing then falls back to the anti-siphon estimate for any turn
+      # the provider reports nothing on.
+      getter? include_usage : Bool
+
       # TTL (seconds) for Redis-backed cancel keys. A streaming turn's
       # cancel token is published to a Pub/Sub channel and also set as a
       # Redis key with this TTL so late subscribers observe the cancel.
@@ -83,6 +91,7 @@ module Facet
         @max_tokens : Int32? = nil,
         @temperature : Float64? = nil,
         @auto_execute_tools : Bool = true,
+        @include_usage : Bool = true,
         @cancel_ttl_seconds : Int32 = 15,
         @turn_timeout_seconds : Int32 = 900,
         @turn_sweep_cron : String = "*/5 * * * *",
@@ -101,7 +110,8 @@ module Facet
           max_history: @max_history,
           max_tokens: @max_tokens,
           temperature: @temperature,
-          auto_execute_tools: @auto_execute_tools
+          auto_execute_tools: @auto_execute_tools,
+          include_usage: @include_usage
         )
       end
 
@@ -133,7 +143,10 @@ module Facet
           max_history: raw["max_history"]?.try(&.as_i?),
           max_tokens: raw["max_tokens"]?.try(&.as_i?),
           temperature: raw["temperature"]?.try(&.as_f?),
-          auto_execute_tools: raw["auto_execute_tools"]?.try(&.as_bool?) || true,
+          auto_execute_tools: raw["auto_execute_tools"]?.try(&.as_bool?) != false,
+          # `!= false` keeps an explicit `false` settable — a plain `|| true`
+          # collapse would read it back as `true`.
+          include_usage: raw["include_usage"]?.try(&.as_bool?) != false,
           cancel_ttl_seconds: raw["cancel_ttl_seconds"]?.try(&.as_i) || 15,
           turn_timeout_seconds: raw["turn_timeout_seconds"]?.try(&.as_i) || 900,
           turn_sweep_cron: raw["turn_sweep_cron"]?.try(&.as_s?) || "*/5 * * * *",

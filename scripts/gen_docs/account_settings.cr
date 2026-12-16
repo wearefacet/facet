@@ -42,6 +42,7 @@ PURPOSES = {
   "core.pinned_collection_views" => "Collection views the account pins in doctype listings.",
   "core.show_welcome"            => "Replays the first-run welcome tour when true; the tour writes false when dismissed.",
   "notifications.in_app"         => "Gates the client-side notification delivery: bell, badge, and live subscription.",
+  "notifications.email"          => "Email delivery mode for notification emails: digest batches them hourly, instant sends one per notification, off sends nothing.",
 }
 
 private def generate : Nil

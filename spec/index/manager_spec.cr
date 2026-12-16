@@ -64,6 +64,21 @@ private def caps_for_scalar(chars : Array(Facet::Doctype::FilterCapability), ran
   chars << Facet::Doctype::FilterCapability::TextSearch if has.call("match")
 end
 
+# Counts granted advisory locks that make up the DDL gate's single-bigint
+# key. `pg_locks` stores the key split into `classid` (high 32 bits) and
+# `objid` (low 32 bits, `objsubid` 1) — the full key does not fit `objid`'s
+# oid type. `session: false` counts across all backends (leak checks).
+private def ddl_gate_lock_count(db, session : Bool = true)
+  key = Facet::Index::Manager::DDL_LOCK_KEY
+  db.query_one(
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted " \
+    "AND classid = $1::oid AND objid = $2::oid AND objsubid = 1 " \
+    "AND (NOT $3 OR pid = pg_backend_pid())",
+    (key >> 32) & 0xFFFFFFFF, key & 0xFFFFFFFF, session,
+    as: Int64,
+  )
+end
+
 describe Facet::Index::Manager do
   describe ".sync" do
     it "inserts rows into doctype_indexes and synchronously builds the index" do
@@ -436,6 +451,53 @@ describe Facet::Index::Manager do
       max_seen.get.should eq(1)
     end
 
+    # The session-scope gate wraps whole transactions that run managed DDL
+    # inline (the disposal paths). Inside the block the advisory lock must
+    # be visible on the session; after the block it must be gone — a leaked
+    # session lock would stall every later DDL unit for the connection's
+    # lifetime in the pool.
+    it "holds the gate for the block and releases it afterwards" do
+      with_db do |db|
+        ddl_gate_lock_count(db).should eq(0)
+        Facet::Index::Manager.with_ddl_gate_session(db) do
+          ddl_gate_lock_count(db).should eq(1)
+        end
+        ddl_gate_lock_count(db).should eq(0)
+      end
+    end
+
+    # A nested session wrap on the same connection (a transaction opener
+    # under an outer wrapper that already holds the gate — e.g. `Drop.call`
+    # inside the drop route) must stack: PG counts one grant per
+    # acquisition, and the inner unlock removes only the inner grant.
+    it "stacks on the same connection and survives a nested wrap" do
+      with_db do |db|
+        Facet::Index::Manager.with_ddl_gate_session(db) do
+          # pg_locks shows one row per lock key, so the stacked re-acquisition
+          # (an inner wrap under an outer holder — e.g. `Drop.call` inside the
+          # drop route) does not add a row; the release count is what stacks:
+          # the inner unlock must not free the outer hold.
+          Facet::Index::Manager.with_ddl_gate_session(db) do
+            ddl_gate_lock_count(db).should eq(1)
+          end
+          ddl_gate_lock_count(db).should eq(1)
+        end
+        ddl_gate_lock_count(db).should eq(0)
+      end
+    end
+
+    it "releases the gate when the block raises" do
+      with_db do |db|
+        expect_raises(Exception, "boom") do
+          Facet::Index::Manager.with_ddl_gate_session(db) do
+            raise Exception.new("boom")
+          end
+        end
+
+        ddl_gate_lock_count(db).should eq(0)
+      end
+    end
+
     it "re-raises non-deadlock PG errors without retrying" do
       with_db do |db|
         expect_raises(PQ::PQError) do
@@ -508,6 +570,31 @@ describe Facet::Index::Manager do
           end
         ensure
           db.exec("SET deadlock_timeout = '1s'")
+        end
+      end
+    end
+  end
+
+  # The server process installs an interactive `statement_timeout` on every
+  # pooled connection (`database.statement_timeout_ms`, applied by the
+  # `Database.init` setup hook). A `CREATE INDEX CONCURRENTLY` can wait for
+  # long concurrent transactions in its snapshot-wait phase, so the budget
+  # would kill the build mid-flight (57014). Each DDL unit lifts the
+  # timeout for its run and restores the captured value afterwards.
+  describe "statement_timeout" do
+    it "lifts the timeout for the DDL unit and restores it afterwards" do
+      with_db do |db|
+        previous = db.query_one("SELECT current_setting('statement_timeout')", as: String)
+        begin
+          db.exec("SET statement_timeout = '100ms'")
+
+          # Without the lift, a 300 ms statement would die at 100 ms with
+          # `canceling statement due to statement timeout` (57014).
+          Facet::Index::Manager.exec_ddl_with_deadlock_retry(db, "SELECT pg_sleep(0.3)")
+
+          db.query_one("SELECT current_setting('statement_timeout')", as: String).should eq("100ms")
+        ensure
+          db.exec("SELECT set_config('statement_timeout', $1, false)", previous)
         end
       end
     end

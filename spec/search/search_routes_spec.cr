@@ -15,9 +15,11 @@ HTTPTest.init
 # HTTP contract of the cross-doctype search endpoint
 # (`GET|QUERY /Api/:domain/search` and `GET|QUERY /Api/search`).
 #
-# The endpoint reads live doctype definitions, joins one ranked branch per
-# contributing doctype (read grant + non-empty `search` template), and
-# resolves composition children to their aggregate root. Every document in
+# The endpoint reads live doctype definitions and joins one ranked branch
+# per contributing doctype (read grant; the corpus is the rendered `search`
+# template, or the staged folded display_name fallback for a template-less
+# doctype, B-115), and resolves composition children to their aggregate
+# root. Every document in
 # these specs is created through the normal mutation API, so the `search`
 # corpus is computed by the real projection trigger. Doctypes and domains
 # get unique names per example — the fiber-local definition cache persists
@@ -215,19 +217,47 @@ describe "Search endpoint — transport pair" do
   end
 end
 
-# ── D3 — the search template is the searchability flag ────────────────────
+# ── B-115 — template-less doctypes match the staged fallback corpus ──────
 
-describe "Search endpoint — template gate" do
-  it "gives a template-less doctype no branch" do
+describe "Search endpoint — template-less doctypes" do
+  it "matches a template-less doctype through its staged folded display_name (B-115)" do
     domain = "d#{unique_suffix}"
     doctype = "T#{unique_suffix}"
     with_db { |db| ensure_domain(db, domain) }
     bare = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true,
               "display_name": "{{ name }}", "fields": {"name": {"type": "string"}}})
     create_doctype_expect_ok(bare)
-    create_search_doc(domain, doctype, "Findme Unique")
+    doc_id = create_search_doc(domain, doctype, "Findme Unique")
 
+    # No `search` template: the write path stages the folded display_name
+    # as the corpus (B-115), the same rows the bare `search` list filter
+    # matches — the palette agrees with the list filter.
     resp = get_search("/Api/#{domain}/search?q=findme")
+    assert_http_status(resp, 200)
+    hits = parse_body(resp)["data"].as_a.flat_map(&.["hits"].as_a)
+    hits.size.should eq(1)
+    hits.first["id"].as_s.should eq(doc_id)
+    hits.first["display_name"].as_s.should eq("Findme Unique")
+  end
+
+  it "gives a child with no corpus and no label no match" do
+    domain = "d#{unique_suffix}"
+    root_dt = "R#{unique_suffix}"
+    child_dt = "C#{unique_suffix}"
+    with_db { |db| ensure_domain(db, domain) }
+    create_doctype_expect_ok(build_doctype(domain, root_dt, %(, "children": {"items": {"doctype": "#{child_dt}", "collection": true}})))
+    # A child may declare neither template (the B-296 label gate exempts
+    # children): the corpus and the label both stay NULL, so the branch
+    # matches nothing — the same rows the bare `search` list filter can
+    # only reach by document id.
+    bare_child = %({"doctype": "#{child_dt}", "domain": "#{domain}", "aggregate_root": false,
+                    "member_of": "#{root_dt}", "fields": {"label": {"type": "string"}}})
+    create_doctype_expect_ok(bare_child)
+
+    root_id = create_search_doc(domain, root_dt, "Quiet Root")
+    create_search_child(domain, child_dt, "Invisible Unique", root_id)
+
+    resp = get_search("/Api/#{domain}/search?q=invisible")
     assert_http_status(resp, 200)
     parse_body(resp)["data"].as_a.size.should eq(0)
   end
@@ -359,7 +389,8 @@ describe "Search endpoint — child to root" do
     leaf_dt = "L#{unique_suffix}"
     with_db { |db| ensure_domain(db, domain) }
     create_doctype_expect_ok(build_doctype(domain, root_dt, %(, "children": {"mids": {"doctype": "#{mid_dt}", "collection": true}})))
-    # The intermediate carries no search template — it joins only the walk.
+    # The intermediate carries no search template — its corpus is the
+    # folded display_name (B-115), and it also joins the walk.
     create_doctype_expect_ok(build_child_doctype(domain, mid_dt, root_dt, with_search: false, extra: %(, "children": {"leaves": {"doctype": "#{leaf_dt}", "collection": true}})))
     create_doctype_expect_ok(build_child_doctype(domain, leaf_dt, mid_dt))
 

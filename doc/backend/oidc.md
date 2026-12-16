@@ -52,9 +52,9 @@ stays off until an admin configures one.
 | `issuer` | string, required | Lua via `util.valid_issuer_url`: absolute https URL, or plain http on a loopback host (`localhost`, `*.localhost`, `127.0.0.1`, `::1`) — the dev/e2e mock-IdP carve-out (B-329). |
 | `client_id` | string, required | OIDC client id at the IdP. |
 | `client_secret` | `secret`, mode `sealed`, required | Top-level field. Staged through `POST /Api/secrets/stage`, adopted in the mutation; content carries only the marker. Revealed once per token exchange (`Secrets.reveal` against `iam.OIDCProvider.{id}`); never in `search` or `display_name`. A missing or unreadable slot denies the login (fail closed). |
-| `domains` | array of string | Email-domain allowlist. Lua: lowercase, non-empty entries. Empty = link-based login only. |
+| `domains` | array of string | Email-domain allowlist. Lua: lowercase, non-empty entries. Empty = link-based login only, so it cannot be combined with `auto_provision`. |
 | `default_role` | reference → `iam.Roles` | Role for JIT-provisioned accounts of this provider. Optional: when absent, provisioned accounts receive the instance-wide `iam.oidc.provision_roles` baseline (`core.SystemSettings`); with neither, JIT provisioning denies. Applies at creation only. |
-| `auto_provision` | boolean, default `false` | |
+| `auto_provision` | boolean, default `false` | When true, an unknown verified identity with an allowlisted email gets an account provisioned. Requires at least one `domains` entry. |
 | `scopes` | array of string | Create hook defaults to `[openid, email, profile]` when absent. |
 | `enabled` | boolean, default `true` | Per-provider switch. The registry and the login-page listing serve enabled providers only. |
 
@@ -89,11 +89,20 @@ malformed provider answers `422` at save time:
   there (B-329).
 - `domains` / `scopes` entries must be non-empty strings; domains
   lowercase at write time.
+- `auto_provision` with an empty `domains` list is refused. The email
+  branch is entered only for an allowlisted domain, so the pair is dead
+  configuration.
 
 There is no save-time coupling between `auto_provision` and `default_role`:
 the role set resolves at login time (provider role, else the instance
 baseline), and a provider with neither denies JIT provisioning with a
 clear audit reason.
+
+There **is** a save-time coupling between `auto_provision` and `domains`.
+The create hook refuses the pair. The update hook refuses a save that
+touches either field when the merged state would carry it. A save that
+touches neither field is left alone, so a provider stored before this
+rule can still be edited (for example to switch `auto_provision` off).
 
 ---
 
@@ -158,6 +167,10 @@ with `$1` = `[{"provider": "…", "subject": "…"}]`.
 | 4 | Everything else | `oidc_denied` audit event, generic browser error |
 
 Step 2 also rejects service accounts — a machine identity must not federate.
+
+An email-branch denial names its cause in the audit reason: the email
+claim is missing, the email is not verified, or the domain is not
+allowlisted. The browser still sees the one generic error.
 
 **JIT roles.** The provisioned account's role set resolves in two steps:
 the provider's `default_role` when set, else the instance-wide

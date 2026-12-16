@@ -172,6 +172,7 @@ Récupérez de nouveau les pages qui enseignent ce doctype.
 ## Voir aussi
 
 - [Construire des domaines avec un agent de code](/fr/build/model/in-files/with-a-coding-agent/) — la moitié domaine : fichiers, watcher, boucle de vérification.
+- [Lire le schéma de l’app](/build/apps/data/schema/) — le point de terminaison de découverte que la commande `discover` enveloppe.
 - [Utiliser l’API REST](/fr/build/apps/data/rest-api/) — la page que les agents récupèrent le plus.
 - [Le SDK TypeScript (`@facetapp/sdk`)](/fr/build/apps/data/sdk/) — des appels typés que l’agent peut copier.
 - [Ce que les agents peuvent faire](/fr/build/apps/agents/agent-tools/) — le catalogue pour les agents à l’exécution.

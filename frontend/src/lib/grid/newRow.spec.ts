@@ -52,6 +52,18 @@ describe('newRowDefaults', () => {
 		];
 		expect(newRowDefaults(columns, fields)).toEqual({});
 	});
+
+	it('skips replicated fields — the server copies their value', () => {
+		const columns = [col('title'), col('client_name')];
+		const fields = [
+			field('title'),
+			field('client_name', {
+				default: 'fallback',
+				replicate: { via: 'client', field: 'name' }
+			})
+		];
+		expect(newRowDefaults(columns, fields)).toEqual({});
+	});
 });
 
 describe('missingRequired', () => {
@@ -80,6 +92,16 @@ describe('missingRequired', () => {
 		// title is required but read-only (the grid cannot write it); status
 		// is optional; notes is required with a satisfied default.
 		expect(missingRequired({}, columns, fields)).toEqual([]);
+	});
+
+	it('skips a required replicated field — the server fills it', () => {
+		const fields = [
+			field('client_name', {
+				required: true,
+				replicate: { via: 'client', field: 'name' }
+			})
+		];
+		expect(missingRequired({}, [col('client_name')], fields)).toEqual([]);
 	});
 
 	it('ignores required fields no column shows', () => {

@@ -4,7 +4,7 @@ description: Écrivez un rôle en lignes de permission, réglez son niveau, ses 
 type: how-to
 audience: [admin, author]
 features: [RBC-01, RBC-07]
-verified_at: eee55a2
+verified_at: 35d690ca
 sidebar:
   order: 2
 ---
@@ -45,7 +45,7 @@ qualifiée `iam.Roles.<name>`, par exemple `iam.Roles.editor`.
 | `name` | Le nom de rôle unique. Il forme l’id du document et est immuable. |
 | `level` | Entier obligatoire de 0 à 100. Il ordonne les rôles par autorité. |
 | `permissions` | Les lignes de permission. |
-| `visible_tags` | Les étiquettes de champs que le rôle peut voir. Par défaut `["default"]` ; `["*"]` voit tout. |
+| `visible_tags` | La carte par doctype des étiquettes de champs que le rôle peut voir. Par défaut `{"*.*": ["default"]}` ; l’étiquette `*` voit tout. |
 | `connectivity` | Les canaux programmatiques, voir ci-dessous. |
 | `description` | Du texte libre pour les humains. |
 
@@ -231,7 +231,7 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
   -d '{
     "name": "regional_reader",
     "level": 10,
-    "visible_tags": ["default"],
+    "visible_tags": {"*.*": ["default"]},
     "permissions": [
       {"action": "read", "on": "fin.Invoice"},
       {"action": "read", "on": "hr.Employee", "scope": ["$mine"]}
@@ -270,6 +270,8 @@ Vérifiez `visible_tags` sur son rôle — voir
 
 - [Affecter les rôles et l’élection](/fr/admin/people/assign-roles/) —
   placer des rôles sur les comptes.
+- [Composer ses rôles avec des modèles](/fr/admin/people/role-templates/) —
+  garder les droits partagés à un seul endroit.
 - [Les périmètres de lignes](/fr/admin/people/row-scopes/) — resserrer une
   ligne sur des lignes précises.
 - [Visibilité des champs par étiquettes](/fr/admin/people/hidden-fields/) —

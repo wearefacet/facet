@@ -38,10 +38,19 @@ function formatLine(error: ValidationError): string {
 	return error.field ? `${error.field} — ${text}` : text;
 }
 
+/**
+ * Banner-ready detail lines for a raw 422 body's `details[]` (the backend
+ * `ValidationError[]`). Call sites that read the error body directly (the
+ * editors' `apiFetch` saves, with no DataSource between) share the same
+ * `field — rendered message` shape `toBannerError` produces.
+ */
+export function bannerDetails(details?: ValidationError[] | null): string[] {
+	return (details ?? []).map(formatLine);
+}
+
 export function toBannerError(err: unknown): BannerError {
 	if (err instanceof DataSourceError) {
-		const details = (err.details ?? []).map(formatLine);
-		return { message: err.message, details };
+		return { message: err.message, details: bannerDetails(err.details) };
 	}
 	return {
 		message: errorMessage(err),

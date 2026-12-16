@@ -89,6 +89,22 @@ export interface DeployResult {
 	files: number;
 }
 
+/** Options of `FacetApi.discovery`. */
+export interface DiscoveryCallOptions {
+	/** A role the account holds, other than the session's active one. */
+	role?: string;
+	/** A validator from an earlier answer; the call revalidates it. */
+	etag?: string;
+}
+
+/** One discovery answer with the validator the instance stamped it with. */
+export interface DiscoveryResult {
+	/** The response's `ETag` header, or `null` when the instance sent none. */
+	etag: string | null;
+	/** The parsed payload: app, role, permissions, scopes, grants, doctypes. */
+	body: unknown;
+}
+
 export interface RawRequestOptions {
 	method?: 'GET' | 'POST' | 'PATCH';
 	/** Bearer token; omitted on public endpoints. */
@@ -231,6 +247,12 @@ export interface FacetApi {
 	setActiveDeployment(appId: string, deploymentId: string): Promise<DocumentEnvelope<AppContent>>;
 	/** Uploads a prepared multipart body as a new deployment. */
 	deploy(appId: string, body: RequestBody, contentType: string): Promise<DeployResult>;
+	/**
+	 * Fetches the app's data cross-section for one slug. Sends `If-None-Match`
+	 * when `etag` is given; answers `null` on a `304` — the caller's copy is
+	 * current and nothing is written.
+	 */
+	discovery(slug: string, options?: DiscoveryCallOptions): Promise<DiscoveryResult | null>;
 }
 
 /**
@@ -239,6 +261,16 @@ export interface FacetApi {
  * one refresh and one retry; a 401 after that raises the re-login error.
  */
 export function createApi(instanceUrl: string, fetchImpl: typeof fetch = fetch): FacetApi {
+	/** The discovery request path for one slug, with the optional role query. */
+	function discoveryPath(slug: string, role?: string): string {
+		const query = new URLSearchParams();
+		if (role !== undefined) {
+			query.set('role', role);
+		}
+		const qs = query.toString();
+		return `/Api/iam/apps/${encodeURIComponent(slug)}/discovery${qs === '' ? '' : `?${qs}`}`;
+	}
+
 	async function request<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
 		const resolved = await currentToken(instanceUrl, fetchImpl);
 		try {
@@ -326,6 +358,64 @@ export function createApi(instanceUrl: string, fetchImpl: typeof fetch = fetch):
 				body,
 				contentType
 			});
+		},
+		discovery: async (slug, options = {}) => {
+			const url = new URL(discoveryPath(slug, options.role), instanceUrl);
+			const resolved = await currentToken(instanceUrl, fetchImpl);
+
+			const send = async (token: string): Promise<Response> => {
+				const headers: Record<string, string> = {
+					accept: 'application/json',
+					authorization: `Bearer ${token}`
+				};
+				if (options.etag !== undefined) {
+					headers['if-none-match'] = options.etag;
+				}
+				try {
+					return await fetchImpl(url, { method: 'GET', headers });
+				} catch (error) {
+					throw new ApiError(
+						`Cannot reach ${instanceUrl}: ${errorMessage(error)}`,
+						0,
+						'network_error'
+					);
+				}
+			};
+
+			// The same one-refresh contract `request` applies, kept local because
+			// a `304` must pass through — `requestJson` maps every non-2xx to an
+			// `ApiError`, and a 304 is a valid answer here, not a failure.
+			let response = await send(resolved.token);
+			if (response.status === 401 && resolved.source !== 'env') {
+				const fresh = await refreshSession(instanceUrl, fetchImpl);
+				response = await send(fresh.access_token);
+				if (response.status === 401) {
+					throw new AuthError(
+						`The session for ${instanceUrl} is no longer valid. ` +
+							`Run "pnpx @facetapp/cli login" to sign in again.`
+					);
+				}
+			}
+			if (response.status === 304) {
+				return null;
+			}
+			if (!response.ok) {
+				throw await apiErrorFrom(response, url);
+			}
+			const text = await response.text();
+			try {
+				const etag = response.headers.get('etag');
+				return {
+					etag: etag !== null && etag !== '' ? etag : null,
+					body: JSON.parse(text) as unknown
+				};
+			} catch {
+				throw new ApiError(
+					`${url.pathname} returned a body that is not JSON.`,
+					response.status,
+					'bad_response'
+				);
+			}
 		}
 	};
 }

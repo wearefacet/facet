@@ -102,9 +102,12 @@ describe "AgentTools::Artifacts" do
         meta["max_bytes"].as_i64.should eq(Facet::Config.instance.artifact.max_upload_bytes)
         meta["expires_at"].as_s.should_not be_empty
 
+        # The grant id is the one-time capability the URL path carries —
+        # never an artifact id (get_artifact answers NotFound for it).
+        uri = URI.parse(data["upload_url"].as_s)
+        meta["grant_id"].as_s.should eq(uri.path.sub("/A/upload/", ""))
         # The URL round-trips through consume and carries the minting
         # principal.
-        uri = URI.parse(data["upload_url"].as_s)
         cap = Facet::Artifact::UploadGrants.consume(
           uri.path.sub("/A/upload/", ""), uri.query_params["exp"]?, uri.query_params["sig"]?,
         ).as(Facet::Artifact::UploadGrants::Capability)

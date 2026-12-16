@@ -346,7 +346,7 @@ module Facet
         result = Database.with_db(:read_only) { |db| Facet::Document::Read.call(db, domain, doc_type, doc_id, HTTP::Helpers.auth_context(env)) }
         case result
         in Facet::Document::Read::Result
-          doc_tag = result.projection.state
+          doc_tag = HTTP::Helpers.document_tag(result.projection.state, result.definition_state)
           if HTTP::Helpers.not_modified?(env, doc_tag)
             env.response.headers["X-Document-Migrated"] = result.migrated.to_s
             return HTTP::Helpers.write_not_modified(env, doc_tag)

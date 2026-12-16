@@ -78,6 +78,36 @@ def watcher_seed_domain(db, domain, doctypes = ["Widget"])
   end
 end
 
+# Seeds a live domain whose doctype carries the given fields JSON — the
+# same raw-mutation shape `watcher_seed_domain` uses, with a caller-chosen
+# field set so a bundle can carry a replicate edge.
+def watcher_seed_edge_domain(db, domain : String, doctype : String, fields : String, search_field : String = "name") : Nil
+  Facet::Mutation::Client.create(
+    db, "core", "Domain",
+    doc_id: domain,
+    content: %({"description": "watch #{domain}", "color": "#123456"}),
+    actioner_id: "system:test",
+  )
+  Facet::Mutation::Client.create(
+    db, "core", "DocType",
+    doc_id: "#{domain}.#{doctype}",
+    content: %({"doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1, "aggregate_root": true, "search": "{{ #{search_field} }}", "fields": #{fields}}),
+    meta: %({"parent_id": "#{domain}"}),
+    actioner_id: "system:test",
+  )
+end
+
+# The grant under `producer` admitting `consumer`, or `nil`. Matches both
+# consumer_domain shapes the filing writes (qualified) and a hand-authored
+# grant (bare).
+def watcher_grant_for(db, producer : String, consumer : String) : JSON::Any?
+  db.query_one?(
+    "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
+    "AND deleted_at IS NULL AND meta->>'parent_id' = $1 " \
+    "AND content->>'consumer_domain' IN ($2, 'core.Domain.' || $2)",
+    producer, consumer, as: JSON::Any)
+end
+
 # Creates a document through the app path (direct mutation write) with a
 # caller-chosen id, so examples can assert on it precisely.
 def watcher_create_doc(db, domain, doctype, doc_id, content)
@@ -86,6 +116,21 @@ def watcher_create_doc(db, domain, doctype, doc_id, content)
     doc_id: doc_id,
     content: content,
     actioner_id: "system:test",
+  )
+end
+
+# Counts granted advisory locks that make up the DDL gate's single-bigint
+# key, database-wide. `pg_locks` stores the key split into `classid` (high
+# 32 bits) and `objid` (low 32 bits, `objsubid` 1) — the full key does not
+# fit `objid`'s oid type.
+def ddl_gate_lock_count(db, session : Bool = true)
+  key = Facet::Index::Manager::DDL_LOCK_KEY
+  db.query_one(
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted " \
+    "AND classid = $1::oid AND objid = $2::oid AND objsubid = 1 " \
+    "AND (NOT $3 OR pid = pg_backend_pid())",
+    (key >> 32) & 0xFFFFFFFF, key & 0xFFFFFFFF, session,
+    as: Int64,
   )
 end
 
@@ -122,10 +167,36 @@ def watcher_mutations(db, domain, doc_type, doc_id) : Int64
     domain, doc_type, doc_id, as: Int64)
 end
 
-def watcher_reproject_mutations(db, domain, doc_type, doc_id) : Int64
+# Writes a `role_templates/{name}.yml` entry into an exported bundle
+# folder. JSON is valid YAML, so the entry body can be a JSON literal —
+# the reader round-trips it like any entry file.
+def watcher_write_template(bundle_path : String, name : String, on_path : String, action : String = "read") : Nil
+  Dir.mkdir_p(File.join(bundle_path, "role_templates"))
+  File.write(File.join(bundle_path, "role_templates", "#{name}.yml"), %({
+    "content": {
+      "name": #{name.to_json},
+      "label": #{name.to_json},
+      "description": "template #{name}",
+      "permissions": [{"action": #{action.to_json}, "on": #{on_path.to_json}}],
+      "visible_tags": {"*.*": ["default"]}
+    },
+    "meta": {}
+  }))
+end
+
+# The live stored content of `iam.RoleTemplate.<name>`, or `nil`.
+def watcher_template_row(db, name : String) : JSON::Any?
+  db.query_one?("SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND id = $1 AND deleted_at IS NULL", "iam.RoleTemplate.#{name}", as: JSON::Any)
+end
+
+def watcher_reproject_touches(db, qualified_doctype) : Int64
   db.query_one(
-    "SELECT count(*) FROM mutations WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND actioner_id = 'system:reproject'",
-    domain, doc_type, doc_id, as: Int64)
+    "SELECT count(*) FROM mutations WHERE domain = 'core' AND doc_type = 'DocType' AND doc_id = $1 AND actioner_id = 'system:reproject'",
+    qualified_doctype, as: Int64)
+end
+
+def watcher_search_for(db, doc_id) : String?
+  db.query_one("SELECT search FROM projections WHERE id = $1", doc_id, as: String?)
 end
 
 def watcher_live?(db, domain, doc_type, id) : Bool
@@ -229,6 +300,67 @@ module Facet
 
             watcher_live?(db, "core", "Domain", "aorders").should be_false
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("watch root '#{root}' is gone")) }.should be_true
+          end
+        end
+      end
+
+      # The sync cycle runs the teardown's inline `DROP INDEX` inside its
+      # transaction. Without the DDL gate held across that transaction, a
+      # background CREATE INDEX CONCURRENTLY fiber mid-build on `projections`
+      # turns every teardown unit into a 40P01 deadlock (the dev-loop storm:
+      # each unit retried three times, the cycle rolled back, the next save
+      # repeated it). Two observable invariants guard the fix: the cycle's
+      # connection holds the gate's session advisory lock while the cycle
+      # runs, and the gate is fully released once the cycle returns — a
+      # leaked session lock would stall every later DDL unit for that
+      # pooled connection's lifetime.
+      it "holds the DDL gate while a cycle runs and releases it after" do
+        with_watch_root do |root|
+          Facet::Database.with_db do |db|
+            watcher_reseed_core(db)
+            watcher_seed_domain(db, "aorders")
+            watcher_write_bundle(db, "aorders", root)
+            Facet::Domain::Scratch.dispose!(db, "aorders")
+
+            probe = db_open
+            probe_conn = probe.checkout
+            begin
+              watcher = watcher_build(root)
+
+              # The probe polls `pg_locks` from a standalone connection while
+              # the cycle runs on this fiber. The gate window spans the whole
+              # cycle (acquired before the sync transaction, released after
+              # the post-commit steps), and the probe samples every
+              # millisecond while this fiber blocks on the cycle's own
+              # database statements — the window cannot be missed.
+              held_seen = Channel(Bool).new(1)
+              spawn do
+                seen = false
+                500.times do
+                  if ddl_gate_lock_count(probe_conn, session: false) > 0
+                    seen = true
+                    break
+                  end
+                  sleep 1.millisecond
+                end
+                held_seen.send(seen)
+              end
+
+              # Two ticks: the first observes the fingerprint (the debounce),
+              # the second cycles the child and runs the gated sync
+              # transaction.
+              watcher.sync_now
+              watcher.sync_now
+
+              held_seen.receive.should be_true
+
+              # No grant of the gate key remains anywhere — the session
+              # wrap released on every connection, including the cycle's.
+              ddl_gate_lock_count(probe_conn, session: false).should eq(0)
+            ensure
+              probe_conn.close
+              probe.close
+            end
           end
         end
       end
@@ -560,6 +692,68 @@ module Facet
       end
     end
 
+    describe "grant self-acceptance" do
+      it "activates the ticket the synced domain's replicate edge files" do
+        with_watch_root do |root|
+          Facet::Database.with_db do |db|
+            watcher_reseed_core(db)
+            producer = "gprod-#{unique_suffix}"
+            consumer = "guse-#{unique_suffix}"
+
+            # Producer: a plain doctype with a `name` field (the source).
+            watcher_seed_edge_domain(db, producer, "Thing", %({"name": {"type": "string"}}))
+            # Consumer: a doctype whose replica pulls Thing.name — the
+            # cross-domain edge the import files a ticket for.
+            watcher_seed_edge_domain(db, consumer, "Haul", %({
+              "ref": {"type": "reference", "doctype": "#{producer}.Thing"},
+              "ref_name": {"type": "string", "replicate": {"via": "ref", "field": "name"}}
+            }), search_field: "ref_name")
+            watcher_write_bundle(db, producer, root)
+            watcher_write_bundle(db, consumer, root)
+            Facet::Domain::Scratch.dispose!(db, producer)
+            Facet::Domain::Scratch.dispose!(db, consumer)
+
+            watcher = watcher_build(root)
+            watcher.sync_now
+            watcher.sync_now
+
+            # The import filed the ticket inactive (system actor) and the
+            # same cycle's self-acceptance pass activated it — the dev loop
+            # never stalls on a manual activation.
+            grant = watcher_grant_for(db, producer, consumer)
+            grant.should_not be_nil
+            grant.not_nil!.as_h["active"].as_bool.should be_true
+
+            # The activation queued the mirror-row backfill (QB-07).
+            rows = db.query_all(
+              "SELECT status FROM background_jobs WHERE kind = 'replication_backfill' " \
+              "AND payload->>'domain' = $1 AND payload->>'doc_type' = 'Haul'",
+              consumer, as: String)
+            rows.should eq(["pending"])
+
+            # Idempotent: a re-sync of the same bundle touches nothing —
+            # the grant keeps one create (filing) and one update
+            # (activation) in the mutation log.
+            grant_id = db.query_one(
+              "SELECT id FROM projections WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
+              "AND deleted_at IS NULL AND meta->>'parent_id' = $1 " \
+              "AND content->>'consumer_domain' IN ($2, 'core.Domain.' || $2)",
+              producer, consumer, as: String)
+            watcher_touch_file(File.join(root, consumer, "bundle.yml"), File.read(File.join(root, consumer, "bundle.yml")) + "\n")
+            watcher.sync_now
+            watcher.sync_now
+
+            watcher_grant_for(db, producer, consumer).not_nil!.as_h["active"].as_bool.should be_true
+            updates = db.query_one(
+              "SELECT count(*) FROM mutations WHERE domain = 'core' AND doc_type = 'DomainGrant' " \
+              "AND doc_id = $1 AND action = 'update'",
+              grant_id, as: Int64)
+            updates.should eq(1)
+          end
+        end
+      end
+    end
+
     describe "post-sync diagnostics" do
       it "logs a check summary after a cycle with a known reference issue" do
         with_watch_root do |root|
@@ -618,8 +812,17 @@ module Facet
               "content:\n  doctype: Widget\n  domain: aorders\n  schema_version: 2\n  search: \"{{ display_name }}\"\n  fields:\n    other:\n      type: string\nmeta:\n  parent_id: aorders\n")
             watcher_polls(watcher)
 
-            watcher_reproject_mutations(db, "aorders", "Widget", "seed1").should eq(1)
-            watcher_reproject_mutations(db, "aorders", "Extra", "extra1").should eq(0)
+            # The re-project is projection maintenance: no mutation row
+            # lands on the document. The kept row's derived columns are
+            # rewritten in place — search now renders `display_name`, which
+            # this doctype does not define, so the corpus goes NULL. The
+            # untouched doctype's row keeps its corpus, and only the
+            # re-projected definition row carries the per-run snapshot
+            # touch.
+            watcher_search_for(db, "seed1").should be_nil
+            watcher_search_for(db, "extra1").should eq("seeded")
+            watcher_reproject_touches(db, "aorders.Widget").should eq(1)
+            watcher_reproject_touches(db, "aorders.Extra").should eq(0)
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("reprojected 'aorders.Widget'")) }.should be_true
           end
         end
@@ -645,7 +848,11 @@ module Facet
               "content:\n  doctype: Widget\n  domain: aorders\n  schema_version: 1\n  fields:\n    name:\n      type: string\n  search: \"{{ name }} {{ name }}\"\nmeta:\n  parent_id: aorders\n")
             watcher_polls(watcher)
 
-            watcher_reproject_mutations(db, "aorders", "Widget", "seed1").should eq(1)
+            # The re-project rewrites the corpus in place — the doubled
+            # template renders `seeded seeded` — and no mutation row lands
+            # on the document; the definition row carries the per-run touch.
+            watcher_search_for(db, "seed1").should eq("seeded seeded")
+            watcher_reproject_touches(db, "aorders.Widget").should eq(1)
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("aorders.Widget' changed structure or derived surface")) }.should be_true
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("reprojected 'aorders.Widget'")) }.should be_true
           end
@@ -671,7 +878,8 @@ module Facet
             watcher_polls(watcher)
 
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("changed structure")) }.should be_false
-            watcher_reproject_mutations(db, "aorders", "Widget", "seed1").should eq(0)
+            watcher_search_for(db, "seed1").should eq("seeded")
+            watcher_reproject_touches(db, "aorders.Widget").should eq(0)
           end
         end
       end
@@ -694,7 +902,8 @@ module Facet
             watcher_polls(watcher)
 
             WATCHER_LOGS.any? { |e| e.message.try(&.includes?("changed structure")) }.should be_false
-            watcher_reproject_mutations(db, "aorders", "Widget", "seed1").should eq(0)
+            watcher_search_for(db, "seed1").should eq("seeded")
+            watcher_reproject_touches(db, "aorders.Widget").should eq(0)
           end
         end
       end
@@ -786,6 +995,141 @@ module Facet
 
           watcher.stop
           assert_eventually { !watcher.running? }
+        end
+      end
+    end
+  end
+
+  describe "role templates in the sync cycle" do
+    it "creates the bundled template in iam, stamped with the folder bundle's source_domain" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+
+          watcher_live?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep").should be_true
+          row = watcher_template_row(db, "sales_rep").not_nil!
+          row["source"]["package"].as_s.should eq("wrt")
+          row["source"]["version"].as_s.should match(/\A[0-9a-f]{12}\z/)
+          row["permissions"][0]["on"].as_s.should eq("wrt.Widget")
+        end
+      end
+    end
+
+    it "re-syncs an unchanged template as a no-op — no mutation spam on every poll" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+          before = db.query_one("SELECT count(*) FROM mutations WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND doc_id = 'iam.RoleTemplate.sales_rep'", as: Int64)
+
+          watcher_polls(watcher, 3)
+          db.query_one("SELECT count(*) FROM mutations WHERE domain = 'iam' AND doc_type = 'RoleTemplate' AND doc_id = 'iam.RoleTemplate.sales_rep'", as: Int64).should eq(before)
+        end
+      end
+    end
+
+    it "merges a template file edit and re-merges the composed roles in the same cycle" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+
+          # The composed role follows the template before it lands; the
+          # propagation on the merge cycle re-derives its rights.
+          Facet::Mutation::Client.create(
+            db, "iam", "Roles",
+            doc_id: "iam.Roles.closer",
+            content: %({"name": "closer", "level": 20, "template_refs": ["sales_rep"], "permissions": []}),
+            actioner_id: "system:test",
+          )
+
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+          watcher_live?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep").should be_true
+
+          # The file edit: the line's action widens from read to update.
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget", action: "update")
+          watcher_polls(watcher)
+
+          row = watcher_template_row(db, "sales_rep").not_nil!
+          row["permissions"][0]["action"].as_s.should eq("update")
+
+          role = Facet::Mutation::Client.fetch_content(db, "iam", "Roles", "iam.Roles.closer")
+          role["permissions"][0]["action"].as_s.should eq("update")
+          role["permissions"][0]["on"].as_s.should eq("wrt.Widget")
+          role_cause = db.query_one("SELECT cause_name FROM mutations WHERE domain = 'iam' AND doc_type = 'Roles' AND doc_id = 'iam.Roles.closer' ORDER BY idx DESC LIMIT 1", as: String)
+          role_cause.should eq("role_template_propagation")
+        end
+      end
+    end
+
+    it "overrides a template hand-edited in the app — the folder is the authority" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+
+          # Hand-edit in the app: the stored content drifts from the
+          # last import's version hash.
+          stored = watcher_template_row(db, "sales_rep").not_nil!
+          edited = stored.as_h.dup
+          edited["description"] = JSON::Any.new("hand edit")
+          diff = Facet::Mutation::JsonDiff.diff(stored, JSON::Any.new(edited))
+          Facet::Mutation::Client.update(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep",
+            diff_json: diff.to_json, actioner_id: "system:test")
+
+          # Any file change cycles the child; the sync then merges the
+          # folder content over the hand edit.
+          watcher_touch_file(File.join(a_path, "domain.yml"),
+            "content:\n  description: \"edited\"\n  color: \"#654321\"\n")
+          watcher_polls(watcher)
+
+          row = watcher_template_row(db, "sales_rep").not_nil!
+          row["description"].as_s.should eq("template sales_rep")
+        end
+      end
+    end
+
+    it "keeps a template removed from the bundle (never delete)" do
+      with_watch_root do |root|
+        Facet::Database.with_db do |db|
+          watcher_reseed_core(db)
+          watcher_seed_domain(db, "wrt")
+          a_path = watcher_write_bundle(db, "wrt", root)
+          watcher_write_template(a_path, "sales_rep", "wrt.Widget")
+          Facet::Domain::Scratch.dispose!(db, "wrt")
+
+          watcher = watcher_build(root)
+          watcher_polls(watcher)
+          watcher_live?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep").should be_true
+
+          File.delete(File.join(a_path, "role_templates", "sales_rep.yml"))
+          watcher_polls(watcher)
+
+          watcher_live?(db, "iam", "RoleTemplate", "iam.RoleTemplate.sales_rep").should be_true
         end
       end
     end

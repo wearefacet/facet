@@ -37,6 +37,8 @@ export OTEL_RESOURCE_ATTRIBUTES=environment=production
 
 When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, `init` first opens a TCP connection to the endpoint's host and port (2 s connect timeout). A connect failure — a refused port, a host that does not resolve, or a firewalled sink that drops packets (the connect times out) — downgrades the exporter to `NullExporter` with one WARN on `facet.telemetry`. The deployment loses telemetry, never its event pipeline (an unreachable sink left live can raise into the event-consumer fibers through the exporter queue). A firewalled sink therefore loses telemetry too: the probe cannot tell a firewall from a dead sink. The probe tests the TCP handshake only — a sink that accepts connections keeps the exporter, however slow it is after that. No other exception is caught: the probe cannot classify it, so it fails the boot.
 
+`Facet::Telemetry.installed_exporter` reports the exporter that `init` installed: `null` for the `NullExporter`, `otlp:<endpoint>` for the OTLP HTTP exporter. The boot INFO line logs this value, so an endpoint that downgraded to `NullExporter` logs `null`, not the dead endpoint.
+
 The test suite also calls `Facet::Telemetry.init` before the template database is provisioned, ensuring the `NullExporter` is active during tests (no telemetry is sent from test runs).
 
 ## HTTP middleware

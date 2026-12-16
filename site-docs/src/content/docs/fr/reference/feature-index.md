@@ -9,7 +9,7 @@ verified_at: eccc9f8
 
 > Généré depuis `site-docs/inventory.yml` par `make gen-docs-feature-index`. Ne modifiez pas ce fichier à la main.
 
-Cette page relie chaque identifiant de fonctionnalité de l'inventaire (159 fonctionnalités dans 10 domaines) aux pages de documentation qui le couvrent. Le contrôle de couverture du build demande à chaque identifiant d'apparaître sur au moins une page ou de figurer sur la liste d'exclusion de `site-docs/coverage-exclude.yml`. Un tiret signifie qu'aucune page ne cite encore l'identifiant.
+Cette page relie chaque identifiant de fonctionnalité de l'inventaire (170 fonctionnalités dans 11 domaines) aux pages de documentation qui le couvrent. Le contrôle de couverture du build demande à chaque identifiant d'apparaître sur au moins une page ou de figurer sur la liste d'exclusion de `site-docs/coverage-exclude.yml`. Un tiret signifie qu'aucune page ne cite encore l'identifiant.
 
 ## AI — assistants, agent tools, MCP
 
@@ -43,6 +43,7 @@ Cette page relie chaque identifiant de fonctionnalité de l'inventaire (159 fonc
 | APP-10 | TypeScript SDK | [Le SDK TypeScript](/fr/build/apps/data/sdk/), [Livrez votre première app](/fr/build/first-hour/first-app/) |
 | APP-11 | Chat embed | [Intégrer l’assistant à votre app](/fr/build/apps/host/embed-assistant/) |
 | APP-12 | Dashboard app launcher | [Le tableau de bord](/fr/use/first-day/dashboard/) |
+| APP-13 | App discovery endpoint | [Lire le schéma de l’app](/fr/build/apps/data/schema/) |
 
 ## AUD — mutation log, audit, rollback
 
@@ -219,6 +220,21 @@ Cette page relie chaque identifiant de fonctionnalité de l'inventaire (159 fonc
 | RBC-10 | Auth contexts | [Assistant et permissions](/fr/admin/under-the-hood/ai-and-permissions/), [Pourquoi un seul rôle à la fois](/fr/admin/under-the-hood/one-role-at-a-time/), [Sécurité et gouvernance](/fr/discover/security/) |
 | RBC-11 | Permission manifest | [Dimensionner l’UI avec le manifeste](/fr/build/apps/connect/permission-manifest/), [Sécurité et gouvernance](/fr/discover/security/) |
 | RBC-12 | Role connectivity channels | [Sécurité et gouvernance](/fr/discover/security/) |
+| RBC-13 | Role templates and composition | [Composer ses rôles avec des modèles](/fr/admin/people/role-templates/), [Sécurité et gouvernance](/fr/discover/security/) |
+
+## PKG — marketplace packages
+
+| ID | Fonctionnalité | Pages |
+| --- | --- | --- |
+| PKG-01 | Package format and manifest | [Installer des paquets](/fr/admin/apps-access/packages/) |
+| PKG-02 | Package install | [Installer des paquets](/fr/admin/apps-access/packages/) |
+| PKG-03 | Package upgrade and drift | [Installer des paquets](/fr/admin/apps-access/packages/) |
+| PKG-04 | Package uninstall | [Installer des paquets](/fr/admin/apps-access/packages/) |
+| PKG-05 | Package signing and trust | [Installer des paquets](/fr/admin/apps-access/packages/) |
+| PKG-06 | Package registry and catalog | [Installer des paquets](/fr/admin/apps-access/packages/) |
+| PKG-07 | Package CLI commands | [Installer des paquets](/fr/admin/apps-access/packages/) |
+| PKG-08 | Marketplace UI | [Installer des paquets](/fr/admin/apps-access/packages/) |
+| PKG-09 | Installed package record | [Installer des paquets](/fr/admin/apps-access/packages/) |
 
 ## Voir aussi
 

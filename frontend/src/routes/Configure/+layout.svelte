@@ -16,11 +16,13 @@
 		Users,
 		UserCog,
 		KeyRound,
+		LayoutTemplate,
 		AppWindow,
 		ListTree,
 		Paperclip,
 		Settings2,
 		Wrench,
+		Package,
 		ArrowLeft
 	} from '@lucide/svelte';
 	import { Tooltip } from 'bits-ui';
@@ -37,6 +39,7 @@
 	} from '$lib/assistantOpen.svelte';
 	import { navRail, setNavCollapsed } from '$lib/navState.svelte';
 	import { isPreviewActive } from '$lib/previewSession.svelte';
+	import { humanizeRoleName, roleDocIdToName } from '$lib/authorization/roleMembership.js';
 	import {
 		readAssistantDockWidth,
 		writeAssistantDockWidth
@@ -99,7 +102,9 @@
 		| '/Configure/access/roles'
 		| '/Configure/access/assignments'
 		| '/Configure/access/accounts'
+		| '/Configure/access/templates'
 		| '/Configure/currencies'
+		| '/Configure/packages'
 		| '/Configure/audit'
 		| '/Configure/platform/indexes'
 		| '/Configure/platform/maintenance'
@@ -156,6 +161,17 @@
 				items: [{ label: m.configure_apps_title(), route: '/Configure/apps', icon: AppWindow }]
 			},
 			{
+				id: 'packages',
+				label: m.configure_section_packages(),
+				items: [
+					{
+						label: m.configure_packages_nav(),
+						route: '/Configure/packages',
+						icon: Package
+					}
+				]
+			},
+			{
 				id: 'access',
 				label: m.configure_section_access(),
 				items: [
@@ -169,7 +185,22 @@
 						label: m.configure_accounts_title(),
 						route: '/Configure/access/accounts',
 						icon: UserCog
-					}
+					},
+					// Role templates are readable on their own grant, not on the
+					// section's `update iam.Roles` key: the roles page gates its
+					// Templates header link on exactly this read (its degraded banner
+					// names it), and the backend list re-checks the grant. An ungated
+					// row would render the page's error banner for a steward role the
+					// section key lets in without the template read.
+					...(can('iam.RoleTemplate', 'read')
+						? [
+								{
+									label: m.configure_templates_title(),
+									route: '/Configure/access/templates' as const,
+									icon: LayoutTemplate
+								}
+							]
+						: [])
 				]
 			},
 			{
@@ -254,10 +285,20 @@
 		}
 		const segs = pathname.split('/').filter(Boolean);
 		if (segs.length <= 1) return [{ label: 'Configure' }];
-		return segs.map((seg, i) => ({
+		const crumbs: Crumb[] = segs.map((seg, i) => ({
 			label: seg.charAt(0).toUpperCase() + seg.slice(1),
 			href: i < segs.length - 1 ? '/' + segs.slice(0, i + 1).join('/') : undefined
 		}));
+		// The role page carries the role document id (`iam.Roles.{name}`) as
+		// the last URL segment. The crumb resolves to the same humanized label
+		// the role page header shows; the raw id rides the title attribute so
+		// it stays copyable (the rule the app shell's crumb builder applies to
+		// document ids).
+		if (segs.length === 4 && segs[1] === 'access' && segs[2] === 'roles') {
+			const id = segs[3];
+			crumbs[3] = { label: humanizeRoleName(roleDocIdToName(id)), title: id };
+		}
+		return crumbs;
 	}
 
 	function navigate(route: ConfigureNavRoute) {
@@ -299,6 +340,14 @@
 				icon: 'app-window'
 			});
 		}
+		if (allowedSectionIds.has('packages')) {
+			routes.push({
+				id: 'packages',
+				label: m.configure_packages_nav(),
+				route: '/Configure/packages',
+				icon: 'package'
+			});
+		}
 		if (allowedSectionIds.has('access')) {
 			routes.push(
 				{
@@ -320,6 +369,16 @@
 					icon: 'user-cog'
 				}
 			);
+			// The templates twin keeps the sidebar row's own gate (see the
+			// access section above): the template read, not the section key.
+			if (can('iam.RoleTemplate', 'read')) {
+				routes.push({
+					id: 'templates',
+					label: m.configure_templates_title(),
+					route: '/Configure/access/templates',
+					icon: 'layout-template'
+				});
+			}
 		}
 		if (allowedSectionIds.has('audit')) {
 			routes.push({

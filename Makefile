@@ -42,7 +42,14 @@ SRCS := $(shell find src lib -name '*.cr' 2>/dev/null)
 # embedded file.
 SRC_ASSETS := $(shell find src -type f ! -name '*.cr' 2>/dev/null)
 EMBEDDED := $(shell find db/migrations db/lua data/seeds -type f 2>/dev/null) shard.yml
-DEPS := $(SRCS) $(SRC_ASSETS) $(EMBEDDED) shard.lock
+# The embedded directories join the dependency set as well: a file's
+# deletion never shows in the remaining prerequisites' mtimes (the list
+# above is read when make starts), so a migration removed from disk would
+# otherwise keep riding a binary built while it still existed. A directory
+# mtime updates on create/delete/rename of its entries — content edits are
+# already covered by the file prerequisites.
+EMBEDDED_DIRS := db/migrations db/lua data/seeds
+DEPS := $(SRCS) $(SRC_ASSETS) $(EMBEDDED) $(EMBEDDED_DIRS) shard.lock
 
 .DEFAULT_GOAL := help
 
@@ -53,6 +60,13 @@ FAIL_FAST ?= --fail-fast
 # By default, specs are run with enough debugging information for reading backtrace
 # Do not add `--debug` flag unless you want to use gdb. It creates large memory usage.
 SPEC_FLAGS ?=
+
+# Wall-clock cap for one spec run, in seconds. The suite finishes in about
+# five minutes on a dev machine; a run that outlives the cap is a hang (an
+# unresolved lock cycle), not a slow test — the cap turns it into a failed
+# target instead of a stuck terminal. Override on a slower box:
+# `make test TEST_TIMEOUT=600`.
+TEST_TIMEOUT ?= 400
 
 # Link flag that stops the ELF version-index overflow in the huge spec binary.
 # Crystal links every executable with `-rdynamic`, exporting all symbols; GNU ld
@@ -93,7 +107,13 @@ help: ## Show this help
 # does) leaves that footprint in place for the whole suite. Building first
 # lets the compiler exit and free everything before the examples start.
 test: license_check test_db_up $(SPEC_BIN) ## Run the Crystal spec suite (fail-fast; header check + test database first)
-	$(SPEC_BIN) $(FAIL_FAST) $(SPEC_FLAGS)
+	@status=0; timeout --kill-after=15s $(TEST_TIMEOUT)s $(SPEC_BIN) $(FAIL_FAST) $(SPEC_FLAGS) || status=$$?; \
+	if [ $$status -eq 124 ] || [ $$status -eq 137 ]; then \
+		echo "make test: spec run exceeded $(TEST_TIMEOUT)s and was killed (exit $$status)."; \
+		echo "This is a hang, not a test failure. Re-run one spec file to isolate it."; \
+		exit $$status; \
+	fi; \
+	exit $$status
 
 # Compile the spec suite into a binary (skipped when no source changed).
 # Faster iteration: build once, then re-run selections with no compile step.
@@ -155,8 +175,9 @@ docker_smoke: ## Run the smoke stack and its checks against the local images (do
 # One target per generated page under site-docs/src/content/docs/reference/.
 # Generator scripts live in scripts/gen_docs/ and state their source of
 # truth in a header comment. Never hand-edit a generated page; fix the
-# generator. `make gen-docs` runs every target; the release workflow runs
-# it before the site build (see doc/site-docs.md → Reference generators).
+# generator. `make gen-docs` runs every target; CI's docs-drift job
+# (.github/workflows/ci.yml) re-runs the DB-free generators and fails on
+# drift (see doc/site-docs.md → Reference generators).
 
 gen-docs: gen-docs-rest-api gen-docs-cli gen-docs-field-types gen-docs-filter-operators gen-docs-npm-cli gen-docs-doctype-schema gen-docs-dvt-schema gen-docs-lua gen-docs-agent-tools gen-docs-system-settings gen-docs-config-keys gen-docs-account-settings gen-docs-health-metrics gen-docs-feature-index ## Regenerate every reference page for the docs site
 

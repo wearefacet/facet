@@ -9,6 +9,16 @@ require "../../src/mutation/client"
 require "../../src/document"
 require "../support/rbac_helper"
 
+# App-scoped context for the metadata-gate specs: resolves the grants
+# literal against the role exactly as token issuance does, then attaches
+# the scope.
+private def meta_app_ctx(grants_json : String, r : Facet::RBAC::ActiveRole) : Facet::RBAC::AuthContext
+  content = JSON.parse(%({"grants": #{grants_json}}))
+  app = Facet::RBAC::AppScope.from_content("app_meta", content)
+  grant = Facet::RBAC::GrantResolver.resolve(app, r)
+  Facet::RBAC::AuthContext.app_scoped("acc_meta", r, grant, "app_meta")
+end
+
 # ── Specs ────────────────────────────────────────────────────────────
 
 module Facet::RBAC
@@ -645,6 +655,101 @@ module Facet::RBAC
       it "answers false for a nested-path-only role" do
         ctx = AuthContext.authenticated("acc_meta", rbac_role([rbac_perm("read", "hr.Employee.Comment")]))
         MetadataGate.collection_reachable?("DocType", ctx).should be_false
+      end
+    end
+
+    # App-scoped callers answer from the effective scope: the entries
+    # become synthetic role-shaped lines, so the user's role (admin below)
+    # cannot widen the answer past the grant surface.
+    describe ".list_clause (app-scoped)" do
+      it "serves only the granted doctype — an admin role cannot widen it" do
+        r = rbac_role([rbac_perm("read", "*.*")])
+        ctx = meta_app_ctx(%([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]), r)
+
+        clauses, params = MetadataGate.list_clause("DocType", ctx, 1)
+        clauses.first.should eq("(id = $1)")
+        params.should eq(["crm.Contact"])
+
+        clauses, params = MetadataGate.list_clause("Domain", ctx, 1)
+        clauses.first.should eq("(id = $1)")
+        params.should eq(["crm"])
+      end
+
+      it "unlocks nothing for a grant on the structural doctype itself" do
+        r = rbac_role([rbac_perm("read", "*.*")])
+        ctx = meta_app_ctx(%([{"target": "core.DocType", "actions": [{"name": "read", "required": true}]}]), r)
+        clauses, params = MetadataGate.list_clause("DocType", ctx, 1)
+        clauses.should eq(["1=0"])
+        params.should be_empty
+      end
+
+      it "carves a wildcard entry's folded excepts out of the domain-wide clause" do
+        perm = Permission.new(
+          action: "read", domain: "*", path: ["*"],
+          except: ["crm.Secret", "hr.Employee"],
+        )
+        r = rbac_role([perm])
+        ctx = meta_app_ctx(%([{"target": "crm.*", "actions": [{"name": "read", "required": true}]}]), r)
+        clauses, params = MetadataGate.list_clause("DocType", ctx, 1)
+        clauses.first.should contain("split_part(id, '.', 1) = $1")
+        clauses.first.should contain("id != $2")
+        params.should eq(["crm", "crm.Secret"])
+      end
+
+      it "fails closed on an empty effective scope" do
+        r = rbac_role([rbac_perm("read", "*.*")])
+        ctx = meta_app_ctx(%([]), r)
+        clauses, params = MetadataGate.list_clause("DocType", ctx, 1)
+        clauses.should eq(["1=0"])
+        params.should be_empty
+      end
+    end
+
+    describe ".row_readable? (app-scoped)" do
+      it "serves granted rows and refuses the rest" do
+        r = rbac_role([rbac_perm("read", "*.*")])
+        ctx = meta_app_ctx(%([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]), r)
+        MetadataGate.row_readable?("DocType", "crm.Contact", ctx).should be_true
+        MetadataGate.row_readable?("DocType", "hr.Employee", ctx).should be_false
+        MetadataGate.row_readable?("Domain", "crm", ctx).should be_true
+        MetadataGate.row_readable?("Domain", "hr", ctx).should be_false
+      end
+
+      it "respects the folded except carve-out" do
+        perm = Permission.new(
+          action: "read", domain: "*", path: ["*"],
+          except: ["crm.Secret"],
+        )
+        r = rbac_role([perm])
+        ctx = meta_app_ctx(%([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]), r)
+        MetadataGate.row_readable?("DocType", "crm.Secret", ctx).should be_false
+      end
+    end
+
+    describe ".collection_reachable? (app-scoped)" do
+      it "answers false for a named-action-only grant" do
+        r = rbac_role([rbac_perm("approve", "crm.Contact")])
+        ctx = meta_app_ctx(%([{"target": "crm.Contact", "actions": [{"name": "approve", "required": true}]}]), r)
+        MetadataGate.collection_reachable?("DocType", ctx).should be_false
+      end
+
+      it "answers true for a reserved-action entry and false for a nested-only grant" do
+        r = rbac_role([rbac_perm("read", "crm.Contact")])
+        ctx = meta_app_ctx(%([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]), r)
+        MetadataGate.collection_reachable?("DocType", ctx).should be_true
+
+        nested = rbac_role([rbac_perm("read", "crm.Contact.Comment")])
+        nested_ctx = meta_app_ctx(%([{"target": "crm.Contact.Comment", "actions": [{"name": "read", "required": true}]}]), nested)
+        MetadataGate.collection_reachable?("DocType", nested_ctx).should be_false
+      end
+    end
+
+    describe ".definition_child_readable? (app-scoped)" do
+      it "serves the configuration of a granted doctype without a core grant" do
+        r = rbac_role([rbac_perm("read", "crm.Contact")])
+        ctx = meta_app_ctx(%([{"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}]), r)
+        MetadataGate.definition_child_readable?(["DocType", "CollectionView"], "crm.Contact", ctx).should be_true
+        MetadataGate.definition_child_readable?(["DocType", "DocumentView"], "hr.Employee", ctx).should be_false
       end
     end
   end

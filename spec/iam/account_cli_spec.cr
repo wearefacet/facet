@@ -217,5 +217,41 @@ describe Facet::IAM::AccountCLI do
         code.should eq(1)
       end
     end
+
+    # F06-N6: a bare positional role used to be swallowed silently and the
+    # account landed with no roles (first login fell to the anonymous
+    # role). The grammar gives the role to `--role` only; a stray
+    # positional is refused and nothing is created.
+    it "refuses a bare positional role" do
+      with_db do |db|
+        code = 0
+        silence_stdout do
+          code = Facet::IAM::AccountCLI.create_account(["new@example.com", "editor"])
+        end
+        code.should eq(1)
+
+        count = db.query_one(
+          "SELECT count(*) FROM projections WHERE domain = 'iam' AND doc_type = 'Account' AND deleted_at IS NULL",
+          as: Int64
+        )
+        count.should eq(0)
+      end
+    end
+
+    it "refuses an extra positional after the options" do
+      with_db do |db|
+        code = 0
+        silence_stdout do
+          code = Facet::IAM::AccountCLI.create_account(["new@example.com", "--role", "editor", "extra"])
+        end
+        code.should eq(1)
+
+        count = db.query_one(
+          "SELECT count(*) FROM projections WHERE domain = 'iam' AND doc_type = 'Account' AND deleted_at IS NULL",
+          as: Int64
+        )
+        count.should eq(0)
+      end
+    end
   end
 end

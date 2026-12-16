@@ -208,9 +208,10 @@
 		// The list shows only this account's workspace conversations — the
 		// builder row and the other account's workspace row stay hidden. These
 		// rows were seeded without turns, so they keep the kind label (no
-		// auto-title exists yet).
+		// auto-title exists yet). Two surfaces show each row: the rail and the
+		// welcome page's recent-conversations section.
 		await waitFor(async () => {
-			await expect(within(win).getAllByText('workspace conversation').length).toBe(2);
+			await expect(within(win).getAllByText('workspace conversation').length).toBe(4);
 		});
 		await expect(within(win).queryAllByText('domain-builder conversation').length).toBe(0);
 

@@ -10,6 +10,8 @@ require "../../src/http/server"
 require "../support/http_helper"
 require "../support/http_helpers"
 require "../support/iam_helper"
+require "../support/app_helper"
+require "../support/oauth_helper"
 
 HTTPTest.init
 
@@ -160,6 +162,28 @@ describe "IAM route identity comes from the verified context (S1)" do
         headers: forged_cookie_headers(token, "victim@example.com")))
 
       assert_http_status(resp, 200)
+    end
+  end
+
+  it "GET /Api/iam/apps resolves the caller's role by its qualified id" do
+    with_db do |db|
+      seed_app_doctypes(db)
+      create_test_app(db, "portal",
+        display_name: "CRM Portal",
+        grants: [oauth_grant("core.DocType", [oauth_action("read", required: true)])],
+      )
+      create_test_account(db, email: "launcher@example.com", password: "pw-pw-pw",
+        roles: ["iam.Roles.admin"], default_role: "iam.Roles.admin")
+
+      token = login_token("launcher@example.com", "pw-pw-pw")
+      resp = call_api(HTTP::Request.new("GET", "/Api/iam/apps",
+        headers: bearer_headers(token)))
+
+      assert_http_status(resp, 200)
+      apps = JSON.parse(resp.body).as_a
+      portal = apps.find(&.["slug"].as_s.starts_with?("portal-"))
+      portal.should_not be_nil
+      portal.not_nil!["usable"].as_bool.should be_true
     end
   end
 end

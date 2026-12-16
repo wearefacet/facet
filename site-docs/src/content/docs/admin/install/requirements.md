@@ -64,11 +64,6 @@ backend -> redis
 -->
 *Two stateless app processes behind one edge; the state lives in PostgreSQL and Redis.*
 
-<div class="d2-diagram">
-<img class="d2-diagram__img d2-diagram__light" src="/diagrams/5a512ccc-light.svg" alt="Request flow from the browser through the edge to the app processes and the state stores" loading="lazy" />
-<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/5a512ccc-dark.svg" alt="Request flow from the browser through the edge to the app processes and the state stores" loading="lazy" />
-</div>
-
 | Service | Image | Faces the network? |
 | --- | --- | --- |
 | `postgres` | `pgvector/pgvector:0.8.0-pg17` | No |

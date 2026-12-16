@@ -1,0 +1,3 @@
+{"id":"exp_a1","content":{"end":null,"desc":"Owns the ledger platform. Drove migration to event-sourced core.","type":"full_time","start":"2022-03-01","title":"Staff Engineer","company":"Monzo","current":true,"location":"London"},"meta":{"parent_id":"cand_01HZX9Q2"}}
+{"id":"exp_a2","content":{"end":"2022-02-15","desc":"Dispatch optimisation services.","type":"full_time","start":"2018-06-01","title":"Senior Backend Engineer","company":"Deliveroo","current":false,"location":"London"},"meta":{"parent_id":"cand_01HZX9Q2"}}
+{"id":"exp_a3","content":{"end":"2018-05-31","desc":null,"type":"contract","start":"2017-01-01","title":"Contractor","company":"Freelance","current":false,"location":null},"meta":{"parent_id":"cand_01HZX9Q2"}}

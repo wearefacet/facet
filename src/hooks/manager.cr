@@ -147,11 +147,13 @@ module Facet
       end
 
       # Subscribes the handler to every (owning_domain, source_doctype)
-      # pair in the registry. Called before `event_manager.start`.
+      # pair in the registry. Called before `event_manager.start`. The
+      # owning domain is passed to the handler so a message read by one
+      # domain's subscriber runs only that domain's hooks.
       protected def register_subscriptions : Nil
         subscription_pairs.each do |owning_domain, source_resource|
           @event_manager.subscribe_resource_stream(owning_domain, source_resource) do |msg|
-            @handler.call(msg)
+            @handler.call(msg, owning_domain)
           end
         end
       end
@@ -240,7 +242,7 @@ module Facet
         # add callback.
         channels.each do |channel|
           @event_manager.register_stream_subscription(owning_domain, resource_type_of(channel)) do |msg|
-            @handler.call(msg)
+            @handler.call(msg, owning_domain)
           end
         end
 
@@ -315,7 +317,7 @@ module Facet
         ->(added : Array(String)) do
           added.each do |channel|
             @event_manager.register_stream_subscription(owning_domain, resource_type_of(channel)) do |msg|
-              @handler.call(msg)
+              @handler.call(msg, owning_domain)
             end
           end
         end

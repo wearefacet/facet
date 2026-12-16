@@ -412,8 +412,9 @@ export async function publishDraft(
  *
  * On a full reload (F5), the preview token is restored from the cookie by
  * `hooks.server.ts`, which attaches it to `event.locals.previewSession`;
- * `+layout.server.ts` forwards it to `+layout.ts`, which re-injects it via
- * `setPreviewSession` before any SSR `apiFetch` call.
+ * `handleFetch` overlays the Bearer on document-API fetches for the page
+ * load. The in-memory store itself is browser-only — the client re-hydrates
+ * it from `sessionStorage`/cookie at module init.
  *
  * Returns a string error message on failure (for inline display in the
  * BuilderModeBar / a dialog), or `null` on success.

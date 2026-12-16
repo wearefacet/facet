@@ -35,6 +35,7 @@
 		saveEnrollContext,
 		shouldPromptEnrollment
 	} from '$lib/loginFlow';
+	import { isSafeReturnTarget } from '$lib/loginRedirect';
 
 	/**
 	 * Held-login state machine.
@@ -159,7 +160,9 @@
 		// `/Login` as a `redirectTo` query param (stateless, since the server
 		// hook has no access to browser storage). Return them there now.
 		const target = page.url.searchParams.get('redirectTo');
-		if (target && target.startsWith('/') && !target.startsWith('/Login')) {
+		// The shared guard (`loginRedirect.ts`): root-relative, never
+		// protocol-relative (`//host` would navigate off-site), never `/Login`.
+		if (target && isSafeReturnTarget(target)) {
 			// Full-page navigation on purpose: the target may be a backend-owned
 			// path (the OAuth bounce lands on `/OAuth/authorize`), which no
 			// SvelteKit route serves — the client-side router would request a

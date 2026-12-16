@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Command } from 'commander';
 import { createProgram } from '../src/index.js';
+import { PromptError } from '../src/commands/context.js';
 
 const PACKAGE_VERSION = JSON.parse(
 	readFileSync(new URL('../package.json', import.meta.url), 'utf8')
@@ -12,6 +13,7 @@ const PACKAGE_VERSION = JSON.parse(
 
 vi.mock('../src/commands/init.js', () => ({ runInit: vi.fn() }));
 vi.mock('../src/commands/setup-dev.js', () => ({ runSetupDev: vi.fn() }));
+vi.mock('../src/commands/dev-key.js', () => ({ runDevKey: vi.fn() }));
 vi.mock('../src/commands/dev-status.js', () => ({ runDevStatus: vi.fn() }));
 vi.mock('../src/commands/dev-stop.js', () => ({ runDevStop: vi.fn() }));
 vi.mock('../src/commands/connect.js', () => ({ runConnect: vi.fn() }));
@@ -20,12 +22,14 @@ vi.mock('../src/commands/host.js', () => ({ runHost: vi.fn() }));
 vi.mock('../src/commands/login.js', () => ({ runLogin: vi.fn() }));
 vi.mock('../src/commands/logout.js', () => ({ runLogout: vi.fn() }));
 vi.mock('../src/commands/whoami.js', () => ({ runWhoami: vi.fn() }));
+vi.mock('../src/commands/discover.js', () => ({ runDiscover: vi.fn() }));
 vi.mock('../src/commands/deploy.js', () => ({ runDeploy: vi.fn() }));
 vi.mock('../src/commands/releases.js', () => ({ runReleases: vi.fn() }));
 vi.mock('../src/commands/rollback.js', () => ({ runRollback: vi.fn() }));
 
 import { runInit } from '../src/commands/init.js';
 import { runSetupDev } from '../src/commands/setup-dev.js';
+import { runDevKey } from '../src/commands/dev-key.js';
 import { runDevStatus } from '../src/commands/dev-status.js';
 import { runDevStop } from '../src/commands/dev-stop.js';
 import { runConnect } from '../src/commands/connect.js';
@@ -34,6 +38,7 @@ import { runHost } from '../src/commands/host.js';
 import { runLogin } from '../src/commands/login.js';
 import { runLogout } from '../src/commands/logout.js';
 import { runWhoami } from '../src/commands/whoami.js';
+import { runDiscover } from '../src/commands/discover.js';
 import { runDeploy } from '../src/commands/deploy.js';
 import { runReleases } from '../src/commands/releases.js';
 import { runRollback } from '../src/commands/rollback.js';
@@ -42,6 +47,7 @@ const COMMANDS = [
 	'init',
 	'dev:install',
 	'setup-dev',
+	'dev:key',
 	'dev:status',
 	'dev:stop',
 	'connect',
@@ -50,6 +56,7 @@ const COMMANDS = [
 	'login',
 	'logout',
 	'whoami',
+	'discover',
 	'deploy',
 	'releases',
 	'rollback'
@@ -78,7 +85,7 @@ async function run(...args: string[]): Promise<void> {
 }
 
 describe('cli program', () => {
-	it('registers the ten commands in order', () => {
+	it('registers the commands in order', () => {
 		const program = createProgram();
 		expect(program.commands.map((command) => command.name())).toEqual([...COMMANDS]);
 	});
@@ -123,6 +130,14 @@ describe('cli program', () => {
 	it('hides the deprecated setup-dev alias from help', () => {
 		const alias = findCommand(createProgram(), 'setup-dev');
 		expect(alias._hidden).toBe(true);
+	});
+
+	it('declares the discover flags', () => {
+		const flags = findCommand(createProgram(), 'discover').options.map((option) => option.flags);
+		expect(flags).toContain('--target <name>');
+		expect(flags).toContain('--app <slug>');
+		expect(flags).toContain('--role <id>');
+		expect(flags).toContain('--out <file>');
 	});
 
 	it('declares the dev:status and dev:stop flags', () => {
@@ -216,7 +231,12 @@ describe('cli program', () => {
 			await run('login', '--target', 'staging');
 			await run('logout');
 			await run('whoami');
-			expect(runLogin).toHaveBeenCalledWith(process.cwd(), 'staging');
+			expect(runLogin).toHaveBeenCalledWith(process.cwd(), 'staging', {
+				device: false,
+				noWait: false,
+				resume: false,
+				timeout: undefined
+			});
 			expect(runLogout).toHaveBeenCalledWith(process.cwd(), undefined);
 			expect(runWhoami).toHaveBeenCalledWith(process.cwd(), undefined);
 		});
@@ -225,14 +245,36 @@ describe('cli program', () => {
 			await run('connect', '--target', 'prod');
 			await run('apikey');
 			await run('host', '--target', 'prod');
-			expect(runConnect).toHaveBeenCalledWith(process.cwd(), 'prod', { role: undefined });
+			expect(runConnect).toHaveBeenCalledWith(process.cwd(), 'prod', {
+				role: undefined,
+				yes: false,
+				noKey: false,
+				name: undefined,
+				url: undefined,
+				json: false,
+				device: false,
+				noWait: false,
+				resume: false,
+				timeout: undefined
+			});
 			expect(runApikey).toHaveBeenCalledWith(process.cwd(), undefined);
 			expect(runHost).toHaveBeenCalledWith(process.cwd(), 'prod');
 		});
 
 		it('routes the connect --role flag to its runner', async () => {
 			await run('connect', '--target', 'prod', '--role', 'warehouse');
-			expect(runConnect).toHaveBeenCalledWith(process.cwd(), 'prod', { role: 'warehouse' });
+			expect(runConnect).toHaveBeenCalledWith(process.cwd(), 'prod', {
+				role: 'warehouse',
+				yes: false,
+				noKey: false,
+				name: undefined,
+				url: undefined,
+				json: false,
+				device: false,
+				noWait: false,
+				resume: false,
+				timeout: undefined
+			});
 		});
 
 		it('routes dev:install and its flags to its runner', async () => {
@@ -288,6 +330,14 @@ describe('cli program', () => {
 			expect(runDevStop).toHaveBeenCalledWith({ dir: '/tmp/x', remove: true });
 		});
 
+		it('routes dev:key and its flags to its runner', async () => {
+			await run('dev:key');
+			expect(runDevKey).toHaveBeenCalledWith({ dir: undefined, force: undefined, role: undefined });
+
+			await run('dev:key', '--dir', '/tmp/x', '--force', '--role', 'editor');
+			expect(runDevKey).toHaveBeenCalledWith({ dir: '/tmp/x', force: true, role: 'editor' });
+		});
+
 		it('prints command failures to stderr and fails the run', async () => {
 			const errors: unknown[] = [];
 			vi.spyOn(console, 'error').mockImplementation((message) => errors.push(message));
@@ -298,6 +348,20 @@ describe('cli program', () => {
 			expect(errors).toHaveLength(1);
 			expect(String(errors[0])).toContain('error: no session');
 			expect(process.exitCode).toBe(1);
+		});
+
+		it('maps a refused prompt to exit code 2', async () => {
+			const errors: unknown[] = [];
+			vi.spyOn(console, 'error').mockImplementation((message) => errors.push(message));
+			vi.mocked(runConnect).mockRejectedValueOnce(
+				new PromptError('Store an API key for this project?', 'Pass --yes or --no-key.')
+			);
+
+			await run('connect');
+
+			expect(errors).toHaveLength(1);
+			expect(String(errors[0])).toContain('Pass --yes or --no-key');
+			expect(process.exitCode).toBe(2);
 		});
 	});
 });

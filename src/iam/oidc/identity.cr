@@ -177,8 +177,15 @@ module Facet
           return step1 if step1
 
           email = claims.email.try(&.strip.downcase)
-          return email_branch_denial(provider) unless email && claims.email_verified &&
-                                                      domain_allowed?(provider, email)
+          if email.nil? || email.empty?
+            return Denied.new(reason: "Email claim missing (provider=#{provider.name})")
+          end
+          unless claims.email_verified
+            return Denied.new(reason: "Email claim is not verified (provider=#{provider.name})")
+          end
+          unless domain_allowed?(provider, email)
+            return Denied.new(reason: "Email domain is not allowlisted (provider=#{provider.name})")
+          end
 
           resolve_by_email(db, provider, claims, email, retries)
         end
@@ -225,13 +232,6 @@ module Facet
           return provision(db, provider, claims, email, retries) if provider.auto_provision
 
           Denied.new(reason: "Unknown identity and auto-provisioning is disabled " \
-                             "(provider=#{provider.name})")
-        end
-
-        private def self.email_branch_denial(
-          provider : Provider,
-        ) : Denied
-          Denied.new(reason: "Email missing, unverified, or its domain is not allowlisted " \
                              "(provider=#{provider.name})")
         end
 

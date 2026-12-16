@@ -4,8 +4,9 @@
 <!--
 	The longtext editor — a floating textarea over the cell. Enter inserts a
 	new line; ⌘↵ / Ctrl↵ commits and moves down. Tab commits and moves
-	right; Escape cancels. The floating frame (the shell's `.floating`) gives
-	the text room over the rows below.
+	right; Escape cancels. The floating frame (the shell's `.floating`)
+	portals to the document body, so the text keeps its room over the rows
+	below even on a short grid — the scroll box would cut it.
 -->
 
 <script lang="ts">
@@ -23,7 +24,7 @@
 	const ariaLabel = $derived(label ?? field.title ?? field.key);
 
 	function focusEnd(node: HTMLTextAreaElement): void {
-		node.focus();
+		node.focus({ preventScroll: true });
 		const n = node.value.length;
 		node.setSelectionRange(n, n);
 	}

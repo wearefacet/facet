@@ -4,6 +4,7 @@
 // See https://svelte.dev/docs/kit/types#app.d.ts
 // for information about these interfaces
 import type { PermissionManifest, ScopeManifest } from '$lib/navModel';
+import type { VisibleTagsMap } from '$lib/iam/roleTags';
 
 declare global {
 	namespace App {
@@ -15,10 +16,10 @@ declare global {
 			permissions: PermissionManifest | null;
 			scopes: ScopeManifest | null;
 			/** The active role's `visible_tags` (B-176) — forwarded from
-			 * `GET /Api/iam/me`. Null when not hydrated (unauthenticated, an
-			 * older payload, or a missing role projection); the field-visibility
-			 * filter then applies nothing. */
-			visibleTags: string[] | null;
+			 * `GET /Api/iam/me` in the per-doctype map form. Null when not
+			 * hydrated (unauthenticated, an older payload, or a missing role
+			 * projection); the field-visibility filter then applies nothing. */
+			visibleTags: VisibleTagsMap | null;
 			expiresAt: number | null;
 			/**
 			 * Whether any held role enables the workspace assistant
@@ -44,6 +45,15 @@ declare global {
 			 */
 			assistantName: string | null;
 			/**
+			 * Whether the marketplace-packages concern is configured on this
+			 * installation (`packages.enabled` from `GET /Api/iam/me` — a
+			 * `packages.registry_url` is set). Gates the Configure packages
+			 * section (sidebar, palette, landing) and its route guard; the
+			 * backend package routes answer `404` on the same condition.
+			 * Fail closed on an older payload without the key.
+			 */
+			packagesEnabled: boolean;
+			/**
 			 * The active role's connectivity channels (`connectivity` from
 			 * `GET /Api/iam/me` — the per-role programmatic-channel list:
 			 * `mcp`, `webhook`, `api`, `assistant`). The frontend hides the
@@ -56,8 +66,8 @@ declare global {
 			 * Preview-session mirror read from the `facet.preview-session` cookie.
 			 * Present on a full reload of a live URL during preview; null when no
 			 * preview is active. Forwarded by `+layout.server.ts` to the universal
-			 * `+layout.ts`, which re-injects it into `previewSession.svelte` so SSR
-			 * `apiFetch` calls overlay the Bearer token.
+			 * `+layout.ts` (SSR nav preview mirror) and consumed by `handleFetch`,
+			 * which overlays the Bearer token on document-API fetches.
 			 */
 			previewSession: PreviewSessionCookie | null;
 		}

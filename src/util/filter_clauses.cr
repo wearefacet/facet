@@ -145,98 +145,16 @@ module Facet
         field_def.reference?
       end
 
-      # Builds SQL where-clause fragments for scalar filters on `reference`
-      # fields (`__eq` / `__ne` / `__in`).
-      #
-      # A reference field stores the qualified target id
-      # (`{domain}.{Doctype}.{id}`) while clients naturally hold the bare
-      # `projections.id` (that is what `meta.id` returns and what
-      # `canonical_doc_id` accepts on single-document routes). Matching the
-      # stored text directly would force every client to re-qualify, so the
-      # clause accepts both forms: a `__eq` matches `(bare) OR (qualified)`,
-      # a `__ne` is the negation of the same pair, and a `__in` matches any
-      # id of the array in either form. Collection references
-      # (`collection: true`) stay on the container path.
-      def self.reference_clauses(
-        reference_filters : Hash(String, JSON::Any),
-        definition : Doctype::DoctypeDefinition,
-        base_offset : Int32,
-      ) : {Array(String), Array(::DB::Any)}
-        clauses = [] of String
-        params = [] of ::DB::Any
-
-        reference_filters.each do |key, value|
-          field, op_suffix = Util::FilterSet.parse_filter_key(key)
-          field_def = definition.fields[field]?
-          next if field_def.nil?
-
-          target = field_def.qualified_doctype
-
-          if op_suffix == "in"
-            clause, vals = reference_in_clause(field, target, value, base_offset + params.size)
-            clauses << clause
-            params.concat(vals)
-            next
-          end
-
-          given = value.as_s?
-          next if given.nil? || given.empty?
-
-          binds = reference_binds(target, given)
-          lhs = "content->>'#{field}'"
-          placeholders = binds.map do |bind|
-            i = base_offset + params.size + 1
-            params << bind
-            "$#{i}"
-          end
-          if op_suffix == "eq"
-            comparisons = placeholders.map { |p| "#{lhs} = #{p}" }
-            clauses << "(#{comparisons.join(" OR ")})"
-          else
-            comparisons = placeholders.map { |p| "#{lhs} IS DISTINCT FROM #{p}" }
-            clauses << "(#{comparisons.join(" AND ")})"
-          end
-        end
-
-        {clauses, params}
-      end
-
-      # Builds one `reference__in` clause: `= ANY(ARRAY[...])` over the
-      # stored text, every id bound in both its bare and its qualified form.
-      # A malformed array (non-array, empty, over the bound) degrades to
-      # `FALSE`, the same contract as `FilterSet#build_in_clause`.
-      private def self.reference_in_clause(
-        field : String,
-        target : String?,
-        value : JSON::Any,
-        offset : Int32,
-      ) : {String, Array(::DB::Any)}
-        arr = value.as_a?
-        if arr.nil? || arr.empty? || arr.size > Util::FilterSet::MAX_IN_VALUES
-          return {"FALSE", [] of ::DB::Any}
-        end
-        binds = [] of String
-        arr.each do |entry|
-          given = entry.as_s?
-          next if given.nil? || given.empty?
-          reference_binds(target, given).each { |bind| binds << bind unless binds.includes?(bind) }
-        end
-        return {"FALSE", [] of ::DB::Any} if binds.empty?
-
-        params = [] of ::DB::Any
-        placeholders = binds.map do |bind|
-          params << bind
-          "$#{offset + params.size}"
-        end
-        {"content->>'#{field}' = ANY(ARRAY[#{placeholders.join(", ")}])", params}
-      end
-
       # The stored-form binds one reference id matches. A caller-supplied
       # qualified form normalizes down to the bare id; the clause re-qualifies
       # with the field's own target doctype, so both the bare and the qualified
       # stored text match. A polymorphic target (no declared doctype) has no
       # prefix to derive and keeps the caller's value alone.
-      private def self.reference_binds(target : String?, given : String) : Array(String)
+      #
+      # Public: shared with `Util::PredicateCompiler`, whose resolved-value
+      # model expands reference and collection values into their stored
+      # forms with the same tolerance.
+      def self.reference_binds(target : String?, given : String) : Array(String)
         return [given] if target.nil?
         prefix = "#{target}."
         bare = given.starts_with?(prefix) ? given[prefix.size..] : given
@@ -290,62 +208,6 @@ module Facet
           next if clause.nil?
           clauses << clause
           params.concat(vals)
-        end
-
-        {clauses, params}
-      end
-
-      # Builds SQL where-clause fragments for filters on `array` container
-      # fields. The LHS is `content->'field'` (JSONB-direct, not the
-      # `content->>'field'` text-extract), matched by the `gin_jsonb` index.
-      #
-      # Operator semantics:
-      # - `tags__contains: "foo"`         → `content->'tags' @> $n::jsonb` with bound `'["foo"]'`.
-      # - `tags__eq: "foo"`                → alias of `tags__contains` (single-element).
-      # - `tags__overlaps: ["a","b"]`     → `content->'tags' && $n::jsonb` with bound `'["a","b"]'`.
-      # - `tags__contains: ["a","b"]`     → multi-element contains: `content->'tags' @> $n::jsonb` ("tags contains all of these").
-      #
-      # The bound value is always a JSON-encoded array string, parameterised
-      # so the field name (validated as an identifier upstream by `FilterSet`
-      # / known-fields routing) is the only interpolated token. Malformed
-      # filter values (non-string / non-array) degrade to `FALSE` rather
-      # than raising — same contract as `range_clauses` / `money_clauses`.
-      def self.container_clauses(
-        container_filters : Hash(String, JSON::Any),
-        definition : Doctype::DoctypeDefinition,
-        base_offset : Int32,
-      ) : {Array(String), Array(::DB::Any)}
-        clauses = [] of String
-        params = [] of ::DB::Any
-
-        container_filters.each do |key, value|
-          field, op_suffix = Util::FilterSet.parse_filter_key(key)
-          next unless container_field?(definition, field)
-
-          json_arr = container_bound_array(value)
-          if json_arr.nil?
-            clauses << "FALSE"
-            next
-          end
-
-          n = base_offset + params.size + 1
-          case op_suffix
-          when "eq", "contains"
-            # `__eq` is a single-element alias of `__contains`: the stored
-            # array must contain the given element (or all of the given
-            # elements for the multi-element form).
-            clauses << "content->'#{field}' @> $#{n}::jsonb"
-            params << json_arr
-          when "overlaps"
-            # `&&` — the stored array shares at least one element with the
-            # bound array.
-            clauses << "content->'#{field}' && $#{n}::jsonb"
-            params << json_arr
-          else
-            # Operator not handled here — drop (the routing layer already
-            # restricted the suffix set, but stay defensive).
-            next
-          end
         end
 
         {clauses, params}
@@ -658,54 +520,6 @@ module Facet
 
         resolved = Util::TimeHelper.apply_relative(raw)
         range_kind == "daterange" ? resolved.to_s("%F") : resolved.to_rfc3339
-      end
-
-      # Coerces a raw filter value to a JSON-encoded array string for
-      # binding as `::jsonb`. Accepts:
-      # - a single scalar (string / number / bool) → `[value]`.
-      # - an array of scalars                         → the array verbatim.
-      # Returns `nil` to signal "degrade to FALSE" for shapes that have no
-      # meaningful containment semantics (objects / `nil` / nested arrays).
-      private def self.container_bound_array(value : JSON::Any) : String?
-        case raw = value.raw
-        when String, Int64, Float64, Bool
-          encode_json_array([value])
-        when Array(JSON::Any)
-          # Reject nested arrays and objects — `@>` / `&&` over a
-          # heterogeneous array would silently match on JSONB structure
-          # rather than element membership, which is not what array-string
-          # `membership` promises. Degrade to FALSE instead.
-          return nil unless raw.all? { |item| scalar_json_any?(item) }
-          encode_json_array(raw)
-        else
-          nil
-        end
-      end
-
-      # Encodes an array of `JSON::Any` scalars as a JSON array string for
-      # binding as `::jsonb`. Uses `JSON::Any#to_json` on each element so
-      # the per-value serializer handles the concrete type (string / int /
-      # float / bool / nil) — `JSON::Builder#scalar` does not accept the
-      # `Int` union so we route through the typed `JSON::Any` path.
-      private def self.encode_json_array(values : Array(JSON::Any)) : String
-        JSON.build do |json|
-          json.array do
-            values.each(&.to_json(json))
-          end
-        end
-      end
-
-      # Returns true when a `JSON::Any` holds a bindable scalar (string,
-      # number, bool, or `nil`). Used by `container_bound_array` to
-      # reject nested containers before binding them as a `gin_jsonb`
-      # containment operand.
-      private def self.scalar_json_any?(value : JSON::Any) : Bool
-        case value.raw
-        when String, Int64, Float64, Bool, Nil
-          true
-        else
-          false
-        end
       end
     end
   end

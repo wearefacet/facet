@@ -318,6 +318,16 @@ describe Facet::Domain::Portable::Routes do
       body_json(response)["error"].as_s.should contain("maximum allowed size")
     end
 
+    it "deletes the spooled upload on the 413 answer" do
+      install_portable_enqueue_only_manager
+      before = Dir.glob(File.join(Dir.tempdir, "facet-domain-import*")).size
+      cap = Facet::Config.instance.artifact.max_upload_bytes
+      # Well past the hard ceiling: the spool stops draining and answers 413.
+      oversized = Bytes.new(cap.to_i * 2 + 1, 0x61_u8)
+      post_domain_import(oversized).status_code.should eq(413)
+      Dir.glob(File.join(Dir.tempdir, "facet-domain-import*")).size.should eq(before)
+    end
+
     it "answers 422 for a bundle carrying document data" do
       install_portable_enqueue_only_manager
       with_db do |db|
@@ -563,7 +573,7 @@ describe Facet::Domain::Portable::Routes do
           Facet::Mutation::Client.create(
             db, "iam", "Roles",
             doc_id: "iam.Roles.portable_route_real",
-            content: %({"name": "portable_route_real", "visible_tags": ["default"], "permissions": [{"action": "read", "on": "core.Domain"}]}),
+            content: %({"name": "portable_route_real", "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "read", "on": "core.Domain"}]}),
             actioner_id: "system",
           ).should be_a(String)
           role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.portable_route_real").not_nil!

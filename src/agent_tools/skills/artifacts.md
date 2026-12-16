@@ -16,14 +16,17 @@ does the transfer.
 1. **Mint.** `request_artifact_upload` with `filename` (and `size_bytes`
    when you know it — an oversized file is refused here before any byte
    moves). The result carries `upload_url`, `method: "POST"`, and
-   `field: "file"`, plus `meta.expires_at` and `meta.max_bytes`.
+   `field: "file"`, plus `meta.expires_at` and `meta.max_bytes`. The id
+   inside the `upload_url` path is `meta.grant_id` — a one-time upload
+   grant, **not** an artifact id; `get_artifact` answers NotFound for it.
 2. **Upload.** Immediately POST `multipart/form-data` to `upload_url`
    with exactly one part named `file` holding the raw bytes — and **no
    Authorization header**. The URL signature is the credential; a bearer
    token (for example your MCP token) is rejected by the REST auth gate
    before the route runs. The URL is
    **single-use** and expires in about 5 minutes — upload right away.
-   A `201` body answers `{id, filename, mime_type, size, sha256}`.
+   A `201` body answers `{id, filename, mime_type, size, sha256}` — that
+   `id` is the artifact id, and it exists only from this answer on.
 3. **Link.** Put the returned `id` into a document with
    `create_document` or `update_document`: as the value of a `file`
    field, or as a `[filename](urn:facet:artifact:<id>)` link inside a

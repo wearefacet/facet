@@ -4,6 +4,7 @@
 <script lang="ts">
 	import { Select } from 'bits-ui';
 	import { ALL_SCOPE, NONE_SCOPE, type ScopeValue } from './rbacModel.js';
+	import { templateDotColor } from './roleTemplates.js';
 	import * as m from '$lib/paraglide/messages';
 
 	/**
@@ -16,7 +17,10 @@
 		options,
 		selected = $bindable([]),
 		onchange,
-		placeholder = m.common_none()
+		placeholder = m.common_none(),
+		intercept = null,
+		dots = null,
+		cellTitle = ''
 	}: {
 		/** Named-scope aliases declared on this doctype. Empty when none declared. */
 		options: ScopeOption[];
@@ -25,6 +29,14 @@
 		/** Fires with the new selection on every change. */
 		onchange?: (next: ScopeValue[]) => void;
 		placeholder?: string;
+		/** When set, the trigger renders as a plain button that fires it —
+		 * the host is intercepting edits (a composed role opens its detach
+		 * bar) and the dropdown must not open. */
+		intercept?: (() => void) | null;
+		/** Template names whose dots render inside the trigger (composed mode). */
+		dots?: string[] | null;
+		/** The trigger's tooltip (the origin explanation). */
+		cellTitle?: string;
 	} = $props();
 
 	// Bits UI's multi-select keeps `value` as `string[]`. Sentinels
@@ -97,56 +109,86 @@
 </script>
 
 <div class="scope-select" data-status={status}>
-	<Select.Root type="multiple" bind:value onValueChange={handleChange}>
-		<Select.Trigger class="scope-select-trigger">
+	{#if intercept}
+		<!-- Intercepting host: a plain button with the trigger's classes —
+		     same look, no dropdown, every click reports to the host. -->
+		<button
+			type="button"
+			class="scope-select-trigger"
+			title={cellTitle}
+			onclick={() => intercept()}
+		>
 			<span class="scope-select-field" class:is-placeholder={isEmpty}>
 				{displayText}
 			</span>
+			{#if dots}
+				{#each dots as name (name)}
+					<span class="scope-dot" style="background: {templateDotColor(name)}" aria-hidden="true"
+					></span>
+				{/each}
+			{/if}
 			<span class="scope-select-chevron" aria-hidden="true">▼</span>
-		</Select.Trigger>
-		<Select.Portal>
-			<Select.Content class="scope-select-dropdown" align="start" sideOffset={4}>
-				<Select.Viewport>
-					<!-- None: clears every selection. -->
-					<Select.Item value={NONE_SCOPE} class="scope-select-item">
-						{#snippet children({ highlighted, selected: itemSelected })}
-							<span class="scope-select-item-label" class:highlighted class:selected={itemSelected}>
-								{m.common_none()}
-							</span>
-						{/snippet}
-					</Select.Item>
-					<!-- All: explicit unrestricted (collapses other selections). -->
-					<Select.Item value={ALL_SCOPE} class="scope-select-item">
-						{#snippet children({ highlighted, selected: itemSelected })}
-							<span class="scope-select-item-label" class:highlighted class:selected={itemSelected}>
-								{m.audit_filter_all_option()}
-							</span>
-						{/snippet}
-					</Select.Item>
-					{#if options.length > 0}
-						<Select.Group>
-							<Select.GroupHeading class="scope-select-group-heading">
-								{m.admin_custom_scopes_group()}
-							</Select.GroupHeading>
-							{#each options as opt (opt.value)}
-								<Select.Item value={opt.value} class="scope-select-item">
-									{#snippet children({ selected: itemSelected, highlighted })}
-										<span
-											class="scope-select-item-label"
-											class:highlighted
-											class:selected={itemSelected}
-										>
-											{opt.label}
-										</span>
-									{/snippet}
-								</Select.Item>
-							{/each}
-						</Select.Group>
-					{/if}
-				</Select.Viewport>
-			</Select.Content>
-		</Select.Portal>
-	</Select.Root>
+		</button>
+	{:else}
+		<Select.Root type="multiple" bind:value onValueChange={handleChange}>
+			<Select.Trigger class="scope-select-trigger">
+				<span class="scope-select-field" class:is-placeholder={isEmpty}>
+					{displayText}
+				</span>
+				<span class="scope-select-chevron" aria-hidden="true">▼</span>
+			</Select.Trigger>
+			<Select.Portal>
+				<Select.Content class="scope-select-dropdown" align="start" sideOffset={4}>
+					<Select.Viewport>
+						<!-- None: clears every selection. -->
+						<Select.Item value={NONE_SCOPE} class="scope-select-item">
+							{#snippet children({ highlighted, selected: itemSelected })}
+								<span
+									class="scope-select-item-label"
+									class:highlighted
+									class:selected={itemSelected}
+								>
+									{m.common_none()}
+								</span>
+							{/snippet}
+						</Select.Item>
+						<!-- All: explicit unrestricted (collapses other selections). -->
+						<Select.Item value={ALL_SCOPE} class="scope-select-item">
+							{#snippet children({ highlighted, selected: itemSelected })}
+								<span
+									class="scope-select-item-label"
+									class:highlighted
+									class:selected={itemSelected}
+								>
+									{m.audit_filter_all_option()}
+								</span>
+							{/snippet}
+						</Select.Item>
+						{#if options.length > 0}
+							<Select.Group>
+								<Select.GroupHeading class="scope-select-group-heading">
+									{m.admin_custom_scopes_group()}
+								</Select.GroupHeading>
+								{#each options as opt (opt.value)}
+									<Select.Item value={opt.value} class="scope-select-item">
+										{#snippet children({ selected: itemSelected, highlighted })}
+											<span
+												class="scope-select-item-label"
+												class:highlighted
+												class:selected={itemSelected}
+											>
+												{opt.label}
+											</span>
+										{/snippet}
+									</Select.Item>
+								{/each}
+							</Select.Group>
+						{/if}
+					</Select.Viewport>
+				</Select.Content>
+			</Select.Portal>
+		</Select.Root>
+	{/if}
 </div>
 
 <style>
@@ -199,6 +241,17 @@
 		color: var(--text-3);
 		pointer-events: none;
 		line-height: 1;
+	}
+
+	/* Origin dots inside the trigger (composed mode). The chevron stays
+	   absolutely positioned, so the dots sit after the text and before the
+	   padding-right gap. */
+	.scope-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		flex: none;
+		margin-left: 3px;
 	}
 
 	:global(.scope-select-dropdown) {

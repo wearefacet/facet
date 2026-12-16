@@ -259,7 +259,13 @@
 	// no widget at all before, and the dictionary one submitted raw text the
 	// backend always rejected.
 	const fallbackFields = $derived.by<FieldDef[]>(() =>
-		def.fields.filter((f) => f.type !== 'data' && !f.read_only && !f.replicate && fieldVisible(f))
+		def.fields.filter(
+			(f) =>
+				f.type !== 'data' &&
+				!f.read_only &&
+				!f.replicate &&
+				fieldVisible(f, `${def.domain}.${def.doctype}`)
+		)
 	);
 
 	/** Build the `input-secret` node the fallback form feeds to `DvtInputSecret`. */
@@ -349,6 +355,18 @@
 	function setStructuredValidity(key: string, ok: boolean): void {
 		if (ok) delete structuredInvalid[key];
 		else structuredInvalid[key] = true;
+	}
+
+	// Parse validity of the form's color fields, reported by each ColorInput
+	// (F02-N1, the B-118 pattern). A key present here marks typed text the
+	// widget cannot parse — the bag still holds the last valid color, so a
+	// save would silently send stale content; handleSave gates on this map
+	// like the structured one.
+	let colorInvalid = $state<Record<string, boolean>>({});
+
+	function setColorValidity(key: string, ok: boolean): void {
+		if (ok) delete colorInvalid[key];
+		else colorInvalid[key] = true;
 	}
 
 	// ── Unsaved-changes gate (QB-2026-11-30-06, Option A) ─────────────────
@@ -539,7 +557,48 @@
 	}
 
 	function fallbackFieldError(fieldKey: string): string | undefined {
-		return urlBlurErrors[fieldKey] ?? fieldError(fieldKey);
+		return anyBlurErrors[fieldKey] ?? urlBlurErrors[fieldKey] ?? fieldError(fieldKey);
+	}
+
+	// F10-N2: the fallback form's plain text input edits a non-scalar `any`
+	// field as JSON text — the same contract the template path's `DvtInputText`
+	// applies. The input shows the serialized structure; the change commit
+	// parses the text back into the bag. Text equal to the serialized stored
+	// value commits nothing (an untouched save keeps the original object), and
+	// text that fails to parse binds nothing: the last valid structure stays,
+	// the field error names the problem, and `setStructuredValidity` gates the
+	// form-wide save like the other structured fields (B-118).
+	let anyBlurErrors = $state<Record<string, string>>({});
+
+	/** JSON text for a bag value that is an object or array; `null` for every
+	 * scalar shape — those keep the plain-text edit. */
+	function anyDisplayText(fieldKey: string): string | null {
+		const v = values[fieldKey];
+		return v !== null && typeof v === 'object' ? JSON.stringify(v) : null;
+	}
+
+	function commitFallbackAny(fieldKey: string, text: string): void {
+		const current = values[fieldKey];
+		if (current !== null && typeof current === 'object' && text === JSON.stringify(current)) {
+			delete anyBlurErrors[fieldKey];
+			setStructuredValidity(fieldKey, true);
+			return;
+		}
+		if (text === '') {
+			values[fieldKey] = '';
+			delete anyBlurErrors[fieldKey];
+			setStructuredValidity(fieldKey, true);
+			return;
+		}
+		try {
+			const parsed: unknown = JSON.parse(text);
+			values[fieldKey] = parsed === null ? '' : parsed;
+			delete anyBlurErrors[fieldKey];
+			setStructuredValidity(fieldKey, true);
+		} catch {
+			anyBlurErrors[fieldKey] = m.doc_structured_invalid_json();
+			setStructuredValidity(fieldKey, false);
+		}
 	}
 
 	/** Navigate after a successful save — back to `?from=` when present
@@ -578,6 +637,7 @@
 		errorMsg = null;
 		fieldErrors = {};
 		urlBlurErrors = {};
+		anyBlurErrors = {};
 		generalErrors = [];
 		// Client-side gate (B-118): a structured field whose text does not
 		// parse must not reach the wire. Block the save; each offending
@@ -585,6 +645,15 @@
 		// block for a field the header button may have scrolled away.
 		if (Object.keys(structuredInvalid).length > 0) {
 			errorMsg = m.doc_form_structured_invalid();
+			return;
+		}
+		// Same gate for the color fields (F02-N1): the banner names the
+		// offending fields; each widget keeps its field error visible.
+		if (Object.keys(colorInvalid).length > 0) {
+			const names = Object.keys(colorInvalid).map(
+				(key) => def.fields.find((f) => f.key === key)?.title ?? humanize(key)
+			);
+			errorMsg = m.doc_form_color_invalid({ fields: names.join(', ') });
 			return;
 		}
 		saving = true;
@@ -1011,6 +1080,7 @@
 					{def}
 					{fieldErrors}
 					{registerFieldStage}
+					onfieldvalidity={setColorValidity}
 					{driver}
 				/>
 			{:else}
@@ -1108,6 +1178,7 @@
 								placeholder="#RRGGBB"
 								value={(values[field.key] as string) ?? ''}
 								onchange={(next) => (values[field.key] = next)}
+								onvaliditychange={(ok) => setColorValidity(field.key, ok)}
 							/>
 						{:else if field.type === 'reference' && field.collection}
 							<!-- Collection reference — stores a JSON array of qualified ids,
@@ -1187,6 +1258,23 @@
 								{driver}
 								error={fieldError(field.key)}
 								bind:value={values[field.key] as string}
+							/>
+						{:else if field.type === 'any' && anyDisplayText(field.key) !== null}
+							<!-- A non-scalar `any` value edits as JSON text (F10-N2) — the
+							     same contract the template path's `DvtInputText` applies.
+							     No bind: the input shows the serialized structure,
+							     oninput keeps the draft out of the bag, and the change
+							     commit parses the text back. -->
+							<Input
+								label={field.title ?? humanize(field.key)}
+								required={field.required}
+								error={fallbackFieldError(field.key)}
+								oninput={() => {
+									if (anyDisplayText(field.key) !== null) delete anyBlurErrors[field.key];
+								}}
+								onchange={(e) =>
+									commitFallbackAny(field.key, (e.currentTarget as HTMLInputElement).value)}
+								value={anyDisplayText(field.key) ?? (values[field.key] as string)}
 							/>
 						{:else}
 							<Input

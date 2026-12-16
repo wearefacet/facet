@@ -49,14 +49,15 @@
 		await userEvent.clear(input);
 		await userEvent.type(input, 'zzz');
 
-		// Blur rejects the text: it snaps back to the last valid value and the
-		// error is announced. Escape closes the popover; the message stays.
+		// Blur keeps the invalid text in the box (F02-N1) — the error is
+		// announced and the host gate holds the save. Escape closes the
+		// popover; the message stays at the trigger level.
 		await userEvent.tab();
 		await userEvent.keyboard('{Escape}');
-		await expect(input).toHaveValue('#5B8DEF');
+		await expect(input).toHaveValue('zzz');
 		await expect(canvas.getByRole('alert')).toHaveTextContent(m.doc_color_hex_error());
 
-		// Refocus clears the message; a valid entry commits and keeps it clear.
+		// A valid entry commits, replaces the text and clears the message.
 		await userEvent.click(input);
 		await userEvent.clear(input);
 		await userEvent.type(input, '3A6B9C');
@@ -120,6 +121,52 @@
 		await expect(swatch.getAttribute('style')).toContain('rgb(51, 102, 204)');
 	}}
 />
+
+<!-- F02-N1: the host form gates the save on this widget's parse validity, so
+	the flips must reach it — false while the text does not parse, true again
+	on a fix, and blank text counts as valid (an abandoned edit). -->
+<Story
+	name="ReportsValidityFlipsToTheHost"
+	args={{
+		label: 'Accent',
+		value: '#5B8DEF',
+		onchange: fn(),
+		onvaliditychange: fn()
+	}}
+	play={async ({ canvasElement, args }) => {
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox') as HTMLInputElement;
+
+		// Invalid typing flips the report to false…
+		await userEvent.click(input);
+		await userEvent.clear(input);
+		await userEvent.type(input, 'zzz');
+		await waitFor(() => expect(args.onvaliditychange).toHaveBeenLastCalledWith(false));
+
+		// …a fix flips it back…
+		await userEvent.clear(input);
+		await userEvent.type(input, '3A6B9C');
+		await waitFor(() => expect(args.onvaliditychange).toHaveBeenLastCalledWith(true));
+
+		// …and blank text is valid — an abandoned edit, not a failure; the
+		// blur restores the committed value so the box never diverges.
+		await userEvent.clear(input);
+		await waitFor(() => expect(args.onvaliditychange).toHaveBeenLastCalledWith(true));
+		await userEvent.tab();
+		await expect(input).toHaveValue('#3A6B9C');
+	}}
+>
+	{#snippet template(args)}
+		<div style="min-height: 220px; padding: 24px">
+			<ColorInput
+				label={args.label}
+				value={args.value}
+				onchange={args.onchange}
+				onvaliditychange={args.onvaliditychange}
+			/>
+		</div>
+	{/snippet}
+</Story>
 
 <Story
 	name="PickReturnsFocus"

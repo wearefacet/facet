@@ -46,7 +46,11 @@ module Facet
           principal = auth.principal.as(RBAC::Principal::Real)
           role = principal.active_role
           actor["role_id"] = role.role_id
-          actor["visible_tags"] = role.visible_tags.to_a.map(&.as(Lua::Engine::Value))
+          visible_tags = {} of String => Lua::Engine::Value
+          role.visible_tags.to_h.each do |key, tags|
+            visible_tags[key] = tags.map(&.as(Lua::Engine::Value))
+          end
+          actor["visible_tags"] = visible_tags
 
           # The `app.App` projection id when the caller is app-scoped (a
           # service account acting for an app, through an app-owned key or

@@ -22,14 +22,21 @@
 		type ChildDef,
 		type ArgDef
 	} from '$lib/doctype/types.js';
-	import { serializeDoctypeDef } from '$lib/doctype/serialize.js';
 	import { parseExportedSymbols } from '$lib/doctype/lua-symbols.js';
-	import { goto } from '$app/navigation';
+	import {
+		buildDoctypeSaveBody,
+		doctypeEditorDirty,
+		normalizeWorkingCopy
+	} from '$lib/doctype/editorDirty.js';
+	import { goto, onNavigate } from '$app/navigation';
+	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { apiFetch } from '$lib/session.svelte';
+	import { confirm } from '$lib/confirm.svelte';
+	import { clearUnsavedEditsGate, setUnsavedEditsGate } from '$lib/unsavedEdits.js';
 	import { setSearchParams } from '$lib/utils/searchParams.js';
 	import { createSaveFlash } from '$lib/utils/saveFlash.svelte.js';
-	import { errorMessage } from '$lib/datasource/bannerError.js';
+	import { bannerDetails, errorMessage } from '$lib/datasource/bannerError.js';
 	import { tagsInUse } from './domainGrants.js';
 	import { VIEW_KINDS, type ViewKind } from '$lib/doctype/previewDocument.js';
 	import type { TemplateNode } from '$lib/template-types.js';
@@ -117,14 +124,10 @@
 			// The result is adopted as raw state: the field editor writes into its
 			// fields in place, and the writes must stay owned by this component.
 			const parsed = $state(parseDoctypeDef(structuredClone(raw)));
-			parsed.color ??= '';
-			parsed.icon ??= '';
-			parsed.label ??= '';
-			parsed.plural_label ??= '';
-			parsed.script ??= '';
-			// The migrations section mutates the map in place; an empty map is
-			// valid (the serializer drops it from the save body).
-			parsed.migrations ??= {};
+			// Coalesce the optional strings to '' so the bindable inputs never see
+			// `undefined` (see `normalizeWorkingCopy`). The dirty check applies the
+			// same rule to its baseline, so an untouched copy stays clean.
+			normalizeWorkingCopy(parsed);
 			// The document templates live in dedicated state: `display_name` is
 			// not part of the typed `DoctypeDef`, and an empty input must save
 			// as an absent key (see handleSave).
@@ -199,14 +202,90 @@
 	let displayNameTemplate = $state('');
 	let searchTemplate = $state('');
 
-	// ── Check notices (General tab) ──────────────────────────
+	// ── Unsaved-edits gate ────────────────────────────────────────────────
+	// The working copy persists only on an explicit Save. The shared gate
+	// guards two departures: an in-app route change asks before it drops the
+	// edits, and the module's `beforeunload` handler arms the browser's leave
+	// dialog for close and refresh. A Builder tab switch keeps the working
+	// copy (same component, same doctype), so it never prompts.
+	const dirty = $derived.by(() => {
+		if (!doctypeDef || !rawDefPreserved) return false;
+		return doctypeEditorDirty(doctypeDef, rawDefPreserved, displayNameTemplate, searchTemplate);
+	});
+	const unsavedGate = () => dirty;
+
+	// Registering from the component body (not an `$effect`) keeps the gate
+	// inert during server rendering; the module's identity check makes the
+	// cleanup harmless on the server.
+	setUnsavedEditsGate(unsavedGate);
+	$effect(() => () => clearUnsavedEditsGate(unsavedGate));
+
+	/** A Builder tab switch keeps the working copy, so it must not prompt. */
+	function staysOnSameDoctype(to: URL): boolean {
+		const current = page.url.pathname.split('/').filter(Boolean);
+		const next = to.pathname.split('/').filter(Boolean);
+		return (
+			current[0] === 'Builder' &&
+			next[0] === 'Builder' &&
+			current[1] === next[1] &&
+			current[2] === next[2]
+		);
+	}
+
+	async function confirmLeave(): Promise<boolean> {
+		return confirm({
+			title: m.doc_form_unsaved_title(),
+			message: m.doc_form_unsaved_leave(),
+			confirmLabel: m.builder_discard_button(),
+			cancelLabel: m.common_cancel(),
+			variant: 'danger'
+		});
+	}
+
+	// The href of a departure the user already confirmed. The re-issued `goto`
+	// below passes the guard once, so the confirm never loops.
+	let bypassPath: string | null = null;
+
+	/** Navigate after an action that already committed (delete, create draft):
+	 *  the working copy is moot, so the unsaved-edits guard must not prompt. */
+	async function navigateWithoutPrompt(target: string): Promise<void> {
+		bypassPath = target;
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- target is a resolved pathname built by `resolve`.
+		await goto(target);
+	}
+
+	// Every in-app departure — the sidebar, the domain layout, the browser
+	// Back button — passes here before it starts. SvelteKit can only cancel a
+	// navigation inside `onNavigate`, so a confirmed departure is re-issued.
+	onNavigate(async (nav) => {
+		const to = nav.to?.url;
+		if (!to) return;
+		const path = to.pathname + to.search;
+		if (bypassPath !== null && path === bypassPath) {
+			bypassPath = null;
+			return;
+		}
+		if (!dirty) return;
+		if (to.pathname === page.url.pathname && to.search === page.url.search) return;
+		if (staysOnSameDoctype(to)) return;
+		if (!(await confirmLeave())) return;
+		bypassPath = path;
+		// A confirmed departure is re-issued as a `goto`, not replayed as the
+		// original type: replaying a `popstate` from an `onNavigate` callback
+		// loops on the history entry it is trying to leave.
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the target is the href SvelteKit already resolved for this navigation.
+		void goto(to.href);
+	});
+
+	// ── Check notices (General tab) ──────────────────────
 	// `GET /Api/core/DocType/:id/check` is the authoring diagnostics
 	// endpoint (backend `Doctype::Check`). Its informational defaults
 	// notices tell the author what a missing template costs at runtime —
-	// a doctype with no `search` template stays out of the cross-doctype
-	// search endpoint. They render next to the template inputs they
-	// describe. The call is diagnostic: any failure (403 on a published
-	// doctype without update rights, 404, network) shows nothing.
+	// a doctype with no `search` template searches through its folded
+	// display label (the staged fallback corpus). They render next to the
+	// template inputs they describe. The call is diagnostic: any failure
+	// (403 on a published doctype without update rights, 404, network)
+	// shows nothing.
 	interface DoctypeCheckIssue {
 		severity: 'info' | 'warning' | 'error';
 		category: string;
@@ -281,6 +360,9 @@
 		doctypeDef?.fields.find((f) => f === selectedFieldRef)
 	);
 
+	// The mounted field editor, so `addField` can hand focus to its Key input.
+	let fieldEditor: { focusKey: () => Promise<void> } | undefined = $state(undefined);
+
 	// Sync selection from the `?field=` query param when it changes (e.g. on
 	// initial deep-link load or browser navigation). The query param stores the
 	// field key; we resolve it to the object reference for reactive tracking.
@@ -352,6 +434,12 @@
 		// Read back through the proxy so the stored proxy identity matches
 		// the reference held in selectedFieldRef (avoids state_proxy_equality_mismatch).
 		selectedFieldRef = doctypeDef.fields.find((f) => f.key === key);
+		// Land on the new field's configuration page: the URL carries the field
+		// key exactly as a row click does, and the Key input takes focus with
+		// its text selected (the sort can place the row away from the pointer,
+		// so the highlight alone is not a reliable cue).
+		setSearchParams({ field: key });
+		void fieldEditor?.focusKey();
 	}
 
 	function deleteField() {
@@ -458,7 +546,7 @@
 				doctypeDefinitions?: Map<string, Record<string, unknown>>;
 			};
 			reg.doctypeDefinitions?.delete(qualifiedName);
-			await goto(
+			await navigateWithoutPrompt(
 				resolve('/Builder/[draftDomain]/(editor)/doctypes', { draftDomain: doctypeDef.domain })
 			);
 		} catch (err) {
@@ -494,7 +582,7 @@
 			}
 			const newDraft = await res.json();
 			const newDraftId = newDraft.id ?? newDraft.meta?.id;
-			await goto(
+			await navigateWithoutPrompt(
 				resolve('/Builder/[draftDomain]/[doctype]/[[tab]]', {
 					draftDomain: newDraftId,
 					doctype: encodeURIComponent(doctypeLabel),
@@ -512,7 +600,7 @@
 	//
 	// Persists the working copy via `PUT /Api/core/DocType/:id` (the endpoint
 	// is shared with the assistant's `update_doctype` tool). The body is the
-	// full doctype definition; `serializeDoctypeDef` rebuilds the JSON shape
+	// full doctype definition; `buildDoctypeSaveBody` rebuilds the JSON shape
 	// the backend expects and passes through keys the editor cannot edit so a
 	// save does not silently clobber existing config.
 	//
@@ -539,16 +627,15 @@
 		flash.saving();
 		try {
 			const { apiFetch } = await import('$lib/session.svelte');
-			const body = serializeDoctypeDef(doctypeDef, rawDefPreserved ?? {});
-			// Template keys ride the save body explicitly: a filled input writes
-			// the template, an empty one deletes the key. Absent is the backend's
-			// empty state (round-trip spec; `''` would store an empty template).
-			// A whitespace-only input counts as empty. The trim guards the
-			// emptiness only — the stored template keeps the typed form.
-			if (displayNameTemplate.trim()) body.display_name = displayNameTemplate;
-			else delete body.display_name;
-			if (searchTemplate.trim()) body.search = searchTemplate;
-			else delete body.search;
+			// The template keys ride the body explicitly: a filled input writes the
+			// template, an empty one deletes the key (absent is the backend's empty
+			// state; `''` would store an empty template).
+			const body = buildDoctypeSaveBody(
+				doctypeDef,
+				rawDefPreserved ?? {},
+				displayNameTemplate,
+				searchTemplate
+			);
 			// Published-domain save: same-version live guard forbids a carried
 			// migrations map. The Builder (draft domains) skips that guard, so
 			// the strip applies to the readonly path only.
@@ -561,17 +648,30 @@
 			if (!res.ok) {
 				const errBody = await res.json().catch(() => ({}));
 				const message = errBody.error ?? m.builder_draft_failed_status({ status: res.status });
-				flash.failed(message);
+				// The server's 422 `details[]` (field + exact repair) rides the
+				// flash so the header banner can render it — the button flash
+				// alone carries only the laconic headline.
+				flash.failed(message, bannerDetails(errBody.details));
 				return;
 			}
 			// A no-op save is a success: the backend answers 200 with the
 			// unchanged projection, so the neutral "Saved" flash comes from
 			// the normal path below.
-			patchCachedRegistryEntry(
-				readonly && rawDefPreserved?.migrations
-					? { ...body, migrations: rawDefPreserved.migrations }
-					: body
-			);
+			// A plain deep copy: `body` can carry reactive proxies from the
+			// preserved record, and `structuredClone` refuses a proxy. The JSON
+			// round-trip reads through the proxy and yields plain data.
+			const savedBody = JSON.parse(
+				JSON.stringify(
+					readonly && rawDefPreserved?.migrations
+						? { ...body, migrations: rawDefPreserved.migrations }
+						: body
+				)
+			) as Record<string, unknown>;
+			patchCachedRegistryEntry(savedBody);
+			// The saved body is the new baseline: the working copy now matches it,
+			// so the unsaved-edits gate reports clean until the next edit. The
+			// registry map is not reactive, so the seeding effect does not re-run.
+			rawDefPreserved = savedBody;
 			flash.saved();
 			// A save can add or remove a template — the notices refresh so a
 			// fixed one disappears at once.
@@ -646,6 +746,7 @@
 							onadd={addField}
 						/>
 						<DoctypeFieldEditor
+							bind:this={fieldEditor}
 							field={selectedField}
 							allFields={doctypeDef?.fields ?? []}
 							tagSuggestions={domainTagSuggestions}

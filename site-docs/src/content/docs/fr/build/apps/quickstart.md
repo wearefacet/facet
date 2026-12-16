@@ -6,7 +6,7 @@ audience: [developer]
 features: [APP-01, APP-02, APP-09]
 sidebar:
   order: 2
-verified_at: eee55a2
+verified_at: 6da9242
 ---
 
 L’entrepôt de Brightwater veut une petite app web : les réservations du
@@ -62,7 +62,13 @@ La commande vous connecte (le même flux OAuth que `login`), demande s’il
 faut stocker une clé API, et écrit la clé dans `.facet.local.json`. Elle a
 besoin d’un `facet.config.json` pour la cible — `init` en écrit un, ou
 `connect` demande l’URL une fois. Gardez la clé et l’URL dans des
-variables :
+variables :
+
+> Vous travaillez là où aucun navigateur n’existe — un conteneur, une
+> session SSH, un bac à sable d’agent ? Utilisez `connect --device
+> --no-wait --json`, approuvez sur n’importe quel appareil, puis
+> `connect --device --resume --yes`. Les recettes sont dans la
+> [référence CLI](/fr/reference/cli-npm/).
 
 ```sh
 RAVI_KEY=$(pnpx @facetapp/cli apikey)

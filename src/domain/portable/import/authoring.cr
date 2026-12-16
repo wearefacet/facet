@@ -29,8 +29,9 @@ module Facet
         # the caller's transaction rolls the whole import back — the
         # payload is never redacted or rewritten, because `mutations` is
         # the replay source. Returns the adopted content (unchanged on a
-        # passing bundle).
-        private def self.validate_secret_gate!(
+        # passing bundle). Public: the bulk documents path runs the same
+        # gate in its write phase.
+        def self.validate_secret_gate!(
           txn : DB::Connection,
           defn : Doctype::DoctypeDefinition,
           target_qualified : String,
@@ -39,19 +40,37 @@ module Facet
           source_file : String?,
           actioner_id : String,
         ) : JSON::Any
-          domain, _, doc_type = target_qualified.partition('.')
+          validate_secret_shapes!(defn, target_qualified, doc_id, content, source_file)
 
+          domain, _, doc_type = target_qualified.partition('.')
+          begin
+            Secrets::Adoption.call(txn, defn, content, domain, doc_type, doc_id, actioner_id)
+          rescue e : Secrets::Adoption::AdoptionError
+            where = source_file ? " from #{source_file}" : ""
+            raise ImportError.new(
+              e.error.status,
+              "Bundle document '#{target_qualified}##{doc_id}'#{where}: secret adoption failed: #{e.error.message}",
+            )
+          end
+        end
+
+        # The shape half of the secret-leaf gate, without the adoption —
+        # the type-layer check (`SecretType#validate`) on every secret
+        # placement the definition allows. Public: the bulk documents
+        # path runs it in both phases (Phase A refuses a bad shape before
+        # anything is written; Phase B re-checks before its insert), while
+        # adoption stays in the write phase only — a bundle carries no
+        # secret material, so a fresh import adopts nothing.
+        def self.validate_secret_shapes!(
+          defn : Doctype::DoctypeDefinition,
+          target_qualified : String,
+          doc_id : String,
+          content : JSON::Any,
+          source_file : String?,
+        ) : Nil
           errors = [] of Facet::ValidationError
           collect_secret_leaf_errors(defn, content, errors)
           raise_row_error!(target_qualified, doc_id, source_file, "Secret field validation failed", errors)
-
-          Secrets::Adoption.call(txn, defn, content, domain, doc_type, doc_id, actioner_id)
-        rescue e : Secrets::Adoption::AdoptionError
-          where = source_file ? " from #{source_file}" : ""
-          raise ImportError.new(
-            e.error.status,
-            "Bundle document '#{target_qualified}##{doc_id}'#{where}: secret adoption failed: #{e.error.message}",
-          )
         end
 
         # Collects the shape errors of every secret leaf — the same check
@@ -91,12 +110,13 @@ module Facet
           field.type.try(&.validate(value, field, path, errors))
         end
 
-        # Runs the authoring gate for the bundled `core.Domain` row — the
         # Runs the authoring gate for one bundled document row. Raises
         # `ImportError` (422) when the row fails; the message names the
         # doctype, the row id, and the first failing line. Runs before the
         # unique-constraint check — the same order `Document::Create` uses.
-        private def self.validate_document_authoring!(
+        # Public: the bulk documents path runs the same gate in both of
+        # its phases.
+        def self.validate_document_authoring!(
           txn : DB::Connection,
           target_qualified : String,
           doc_id : String,
@@ -107,6 +127,19 @@ module Facet
           domain, _, doc_type = target_qualified.partition('.')
 
           if {domain, doc_type} == {"iam", "Roles"}
+            perms_raw = content["permissions"]?.try(&.as_a) || [] of JSON::Any
+            errors = RBAC::Validator.validate_permissions_for(perms_raw, txn)
+            raise_row_error!(target_qualified, doc_id, source_file, "RBAC permission validation failed", errors)
+            return
+          end
+
+          # A bundled role template runs the same permission battery an
+          # `iam.Roles` row runs: the line shape, the named-scope aliases,
+          # and the target doctypes all resolve against the live
+          # registrations. Runs on the bundle's `role_templates/` rows
+          # (the import's dedicated pass) and on any `iam.RoleTemplate`
+          # document row a bundle carries.
+          if {domain, doc_type} == {"iam", "RoleTemplate"}
             perms_raw = content["permissions"]?.try(&.as_a) || [] of JSON::Any
             errors = RBAC::Validator.validate_permissions_for(perms_raw, txn)
             raise_row_error!(target_qualified, doc_id, source_file, "RBAC permission validation failed", errors)

@@ -72,6 +72,17 @@ module Facet
           errors.any? { |e| e.field == "tenure.start" && e.message.includes?("not a valid ISO 8601 datetime") }.should be_true
         end
 
+        it "rejects a truncated YYYY-MM bound with a validation error (no crash)" do
+          # `Time.parse_iso8601` raises IndexError on `YYYY-MM`; the bound
+          # must degrade to the normal validation error, never a 500.
+          errors = [] of Facet::ValidationError
+          value = JSON.parse(%({"start":"2026-01","end":"2026-06"}))
+          subject.validate(value, fd, "tenure", errors)
+          errors.size.should eq(2)
+          errors.any? { |e| e.field == "tenure.start" && e.message.includes?("not a valid ISO 8601 datetime") }.should be_true
+          errors.any? { |e| e.field == "tenure.end" && e.message.includes?("not a valid ISO 8601 datetime") }.should be_true
+        end
+
         it "rejects integer values for start" do
           errors = [] of Facet::ValidationError
           value = JSON.parse(%({"start":42,"end":"2026-02-01T00:00:00Z"}))
@@ -96,6 +107,14 @@ module Facet
 
         it "returns the value unchanged when a bound is unparseable" do
           value = JSON.parse(%({"start":"not-a-date","end":"2026-02-01T00:00:00Z"}))
+          result = subject.normalize(value, fd)
+          result.should eq(value)
+        end
+
+        it "returns the value unchanged when a bound is a truncated YYYY-MM string" do
+          # The normalize pass skips the unparseable bound; `validate` then
+          # surfaces the normal ISO 8601 error.
+          value = JSON.parse(%({"start":"2026-01","end":"2026-06"}))
           result = subject.normalize(value, fd)
           result.should eq(value)
         end

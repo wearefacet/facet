@@ -44,9 +44,19 @@ module Facet
     # the qualified `{domain}.{Doctype}` it describes, and a domain row's
     # id IS the domain. No database access, no row content. Preview
     # principals never reach this gate (the `PreviewEnforcer` owns draft
-    # domains); the Layer-1 app-grant ceiling applies on the metadata path
-    # itself, so an app identity reads structural metadata only when its
-    # grant permits `read` on `core.DocType` / `core.Domain`.
+    # domains).
+    #
+    # An app-scoped caller (app token, app-owned API key) answers from its
+    # effective scope alone: each `EffectiveScope::Entry` becomes
+    # role-shaped lines (one per reserved action, the carve-out fold
+    # applied) and the user's role lines are not consulted. A grant on a
+    # doctype therefore implies read on the definition it describes — the
+    # B-86 rule applied to grants — and nothing outside the grant surface
+    # is reachable, however broad the pinned role is. The Layer-1
+    # `read core.DocType` ceiling does not apply to app callers: the
+    # synthetic lines already fail closed when the scope is empty, so a
+    # `core.DocType` grant entry is unnecessary (and unlocks nothing — a
+    # line on the structural doctypes themselves is definition-plane).
     module MetadataGate
       # The reserved actions the "any grant" check accepts. Named actions
       # do not qualify: a role holding only a named action cannot render
@@ -151,9 +161,75 @@ module Facet
       end
 
       # The permission lines that qualify for the "any grant" rule.
+      #
+      # An app-scoped caller answers from its effective scope
+      # (`effective_lines` — already restricted to the reserved actions);
+      # every other caller answers from the active role. Structural
+      # targets are filtered on both paths.
       private def self.reserved_lines(auth_context : AuthContext) : Array(Permission)
-        permissions(auth_context).select do |p|
-          reserved_line?(p) && !structural_target?(p)
+        if lines = effective_lines(auth_context)
+          return lines.reject { |p| structural_target?(p) }
+        end
+        permissions(auth_context).select { |p| reserved_line?(p) && !structural_target?(p) }
+      end
+
+      # `nil` when the caller is not app-scoped; the effective scope's
+      # synthetic lines otherwise — empty when the scope is empty, which
+      # fails closed. The grant ∩ role entries arrive concrete
+      # (de-wildcarded), so each becomes the role-shaped line the clause
+      # builders below already consume.
+      private def self.effective_lines(auth_context : AuthContext) : Array(Permission)?
+        grant = auth_context.app_grant
+        return nil if grant.nil?
+        return [] of Permission if grant.empty?
+
+        lines = [] of Permission
+        grant.entries.each { |entry| lines.concat(entry_lines(entry)) }
+        lines
+      end
+
+      # One line per reserved action the entry grants, with the matching
+      # role lines' `except` lists folded to their intersection per action
+      # — the same fold `App::Discovery.surviving_actions` applies. A fold
+      # that covers the entry's own path kills the action: every role line
+      # that grants it carves the entry away, so enforcement denies it too.
+      private def self.entry_lines(entry : EffectiveScope::Entry) : Array(Permission)
+        lines = [] of Permission
+        RESERVED_ACTIONS.each do |action|
+          next unless entry.actions.includes?(action)
+          matching = entry.permissions.select(&.matches_action?(action))
+          next if matching.empty?
+
+          folded = matching.map(&.except_paths).reduce { |acc, list| acc & list }.uniq
+          next if except_covers?(folded, entry.domain, entry.path)
+
+          lines << Permission.new(
+            action: action,
+            domain: entry.domain,
+            path: entry_line_path(entry),
+            except: folded,
+          )
+        end
+        lines
+      end
+
+      # The entry path in role-line shape: the domain-wide ceiling entry
+      # (`["*"]` — a wildcard grant collapsed with a wildcard or a
+      # domain-wide role line) maps to the bare-domain line (empty path);
+      # concrete paths pass through unchanged.
+      private def self.entry_line_path(entry : EffectiveScope::Entry) : Array(String)
+        entry.path == [Permission::WILDCARD_DOCTYPE] ? [] of String : entry.path
+      end
+
+      # Mirror of `Permission#matches_except?` against the entry's own
+      # coordinates: a folded carve-out covers the target when its domain
+      # equals the target's and its path is a prefix of the target path.
+      private def self.except_covers?(folded : Array(String), domain : String, path : Array(String)) : Bool
+        folded.any? do |entry|
+          parts = entry.split('.')
+          parts[0] == domain &&
+            parts[1..].size <= path.size &&
+            parts[1..].zip(path).all? { |a, b| a == b }
         end
       end
 
@@ -173,7 +249,15 @@ module Facet
 
       # Layer-1 ceiling on the metadata path itself. A `nil` grant passes
       # (the single-nil-test contract); a present grant must permit read.
+      #
+      # An app-scoped caller skips the boolean ceiling: the effective scope
+      # decides every answer through the synthetic lines (empty — fail
+      # closed — when the grant resolves to nothing). Requiring
+      # `read core.DocType` on the grant would force a pointless entry, and
+      # the role-line reach it unlocked is exactly the widening this gate
+      # removes for app callers.
       private def self.ceiling_allows?(auth_context : AuthContext, doc_type : String) : Bool
+        return true if auth_context.app_scoped?
         auth_context.app_grant_permits?("read", "core", [doc_type])
       end
 

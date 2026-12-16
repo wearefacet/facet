@@ -6,7 +6,7 @@ audience: [admin, author]
 features: [RBC-05, DOM-12]
 verified_at: eee55a2
 sidebar:
-  order: 4
+  order: 5
 ---
 
 Tom vend à cinq des dix clients de Brightwater. Son collègue vend aux
@@ -89,11 +89,14 @@ sur une ligne de permission. La grammaire de `where` :
 | `"$organizational_unit"` | Le chemin en arborescence du compte agissant, par exemple `/engineering/backend/`. |
 
 Une clé `where` peut porter un suffixe d’opérateur, comme les filtres de
-liste : `priority__gte`, `title__starts_with`, `price__between`. Une clé nue
-signifie égal. Un champ accepte exactement les opérateurs que ses capacités
-`filters` déclarées permettent. Deux clés réservées existent : `$parent_id`
-lit le lien parent, et `$doc_id` lit l’id de la ligne. Toutes deux ne
-prennent que `eq` ou `ne`.
+liste : `priority__gte`, `title__starts_with`, `price__lte`. Une clé nue
+signifie égal. L’ensemble des opérateurs d’un champ vient de ses capacités
+`filters` déclarées. `in` et `ne` accompagnent `eq`, et le type du champ
+plafonne cet ensemble. Un champ sans capacité `filters` déclarée n’accepte
+que l’égalité. L’opérateur `in` prend un tableau de chaînes littérales —
+100 au plus — et retient les lignes dont la valeur stockée en fait partie.
+Deux clés réservées existent : `$parent_id` lit le lien parent, et
+`$doc_id` lit l’id de la ligne. Toutes deux ne prennent que `eq` ou `ne`.
 
 ### Ce que dit une ligne de permission
 

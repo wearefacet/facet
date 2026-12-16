@@ -2,8 +2,10 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "digest/sha256"
+require "db"
 require "./list_request"
 require "../rbac"
+require "../doctype/definition_store"
 
 module Facet
   module HTTP
@@ -13,42 +15,78 @@ module Facet
     #
     # - **Single-document reads** (`GET /Api/:domain/:doctype/:id` and
     #   nested child reads under `/Api/:domain/:doctype/:id/:rel/...`):
-    #   the ETag is the projection's `state` (the ULID of the last
-    #   mutation applied). It strictly identifies the served content —
-    #   any mutation (create/update/delete/rollback) produces a new
-    #   `state`, so a stale client `If-None-Match` never yields a
-    #   phantom 304. The top-level route emits it inline; nested child
-    #   reads inherit it from the `Document::Read::Result` branch of
-    #   `write_result`.
+    #   the ETag is `document_tag` — the projection's `state` (the ULID
+    #   of the last mutation applied) joined with the doctype definition
+    #   row's `state` by `:`. It strictly identifies the served content:
+    #   any mutation produces a new `state`, so a stale client
+    #   `If-None-Match` never yields a phantom 304, and the definition
+    #   component rotates every document's validator when the definition
+    #   row is re-touched — a derived-column back-fill (`Doctype::Reproject`)
+    #   changes the response body (`meta.display_name`) without touching
+    #   the document, so the validator cannot depend on document
+    #   mutations alone. The top-level route emits it inline; nested
+    #   child reads inherit it from the `Document::Read::Result` branch
+    #   of `write_result`.
     #
     # - **Collection reads** (top-level `GET /Api/:domain/:doctype`,
     #   nested child lists `GET .../:id/:rel`, and sidecar lists
     #   `GET .../:id/:sidecar`): the ETag is composed of three parts
     #   joined by `:`:
     #     `<role_fingerprint>:<request_digest>:<version_tag>`
-    #   where `version_tag` is `max(updated_at)` over the rows that back
-    #   the listing (live + tombstoned — so deletes bump it), scoped to
-    #   the whole doctype at the top level, to one parent's children on a
+    #   where `version_tag` is the `GREATEST` of the definition row's
+    #   `updated_at` and `max(updated_at)` over the rows that back the
+    #   listing (live + tombstoned — so deletes bump it), scoped to the
+    #   whole doctype at the top level, to one parent's children on a
     #   child list, and to one host's sidecars on a sidecar list. The
-    #   role fingerprint prevents a scope/permission change (same
-    #   `max(updated_at)`) from serving a stale body, and the request
-    #   digest ensures different request parameters do not coalesce. On a
-    #   child list the only caller-supplied parameter is `aggregate`
-    #   (page/items/sort/filters are fixed), so the digest is built from a
-    #   minimal `ListRequest` carrying just that value; on a sidecar list
-    #   every parameter is fixed by the path, so the digest slot holds the
-    #   constant marker `sidecar`. Because the heavy items query is
-    #   short-circuited on a 304, collection routes need not run the
-    #   items query at all on cache hits — the only DB cost on a hit is
-    #   the O(log n) `max(updated_at)` lookup served by
-    #   `idx_projections_doctype_updated_at` (top level) or
-    #   `idx_projections_parent_updated_at` (child lists).
+    #   definition row participates for the same reason the single-document
+    #   validator carries the definition `state`: a reproject run touches
+    #   the definition row once, and every collection cache of the
+    #   doctype revalidates. The role fingerprint prevents a
+    #   scope/permission change (same `max(updated_at)`) from serving a
+    #   stale body, and the request digest ensures different request
+    #   parameters do not coalesce. On a child list the only
+    #   caller-supplied parameter is `aggregate` (page/items/sort/filters
+    #   are fixed), so the digest is built from a minimal `ListRequest`
+    #   carrying just that value; on a sidecar list every parameter is
+    #   fixed by the path, so the digest slot holds the constant marker
+    #   `sidecar`. Because the heavy items query is short-circuited on a
+    #   304, collection routes need not run the items query at all on
+    #   cache hits — the only DB cost on a hit is the O(log n)
+    #   `max(updated_at)` lookup plus one primary-key read of the
+    #   definition row.
     module Caching
       extend self
 
       # Sets the response `ETag` header.Quotes the tag per RFC 7232.
       def set_etag_header(env, tag : String) : Nil
         env.response.headers["ETag"] = "\"#{tag}\""
+      end
+
+      # Builds the single-document validator: the projection `state` joined
+      # with the doctype definition row's `state`. The second component is
+      # what lets a derived-column back-fill rotate every document's
+      # validator with one definition-row touch; a nil definition state
+      # (definition row missing) degrades to the bare document state.
+      def document_tag(state : String, definition_state : String?) : String
+        definition_state ? "#{state}:#{definition_state}" : state
+      end
+
+      # The single-document validator for a write response — the same
+      # composed tag the next GET of the document emits, so a client that
+      # stores the write's ETag gets a 304 on its next read. A nil `db`
+      # (a caller without a presentation connection) opens a read-only one:
+      # one pooled checkout for one indexed row, the same cost
+      # `present_content` already pays on the nil path. A missing
+      # definition row degrades to the bare `state`, which still never
+      # yields a phantom 304 — it only misses one revalidation.
+      def write_document_tag(db : DB::Connection?, projection : Facet::Mutation::Client::Projection) : String
+        doctype_id = "#{projection.domain}.#{projection.doc_type}"
+        definition_state = if db
+                             Facet::Doctype::DefinitionStore.fetch_state(db, doctype_id)
+                           else
+                             Database.with_db(:read_only) { |ro| Facet::Doctype::DefinitionStore.fetch_state(ro, doctype_id) }
+                           end
+        document_tag(projection.state, definition_state)
       end
 
       # Sets the `X-Facet-LSN` response header from the fiber's commit WAL

@@ -80,7 +80,7 @@ module Facet
         expires_at : Int64,
         permissions : Hash(String, Array(String))?,
         scopes : Hash(String, Hash(String, Array(String)))?,
-        visible_tags : Array(String)?,
+        visible_tags : Hash(String, Array(String))?,
         cookie : Bool
 
       # Emits tokens for a successful authentication.
@@ -96,7 +96,7 @@ module Facet
         session_id : String,
         refresh_id : String,
         scopes : Hash(String, Hash(String, Array(String)))? = nil,
-        visible_tags : Array(String)? = nil,
+        visible_tags : Hash(String, Array(String))? = nil,
       ) : Result
         # Build the JWT access token
         payload, expires_at = JWT.build_access_payload(account_id, session_id, active_role)

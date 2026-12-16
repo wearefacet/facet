@@ -1,0 +1,53 @@
+---
+content:
+  kind: view
+  template:
+    type: col
+    children:
+    - type: grid
+      layout: 3 1
+      children:
+      - type: col
+        children:
+        - type: title
+          level: 1
+          value: $title
+        - type: row
+          layout: auto auto 1fr
+          children:
+          - type: capsule
+            value: $status
+          - type: capsule
+            value: $priority
+        - type: hr
+        - type: section
+          label: Details
+          children:
+          - type: markdown
+            field: description
+        - type: section
+          label: Planning
+          children:
+          - type: field
+            label: Status
+            value: $status
+          - type: field
+            label: Priority
+            value: $priority
+          - type: field
+            label: Due date
+            value: $due_date
+      - type: sidebar
+        children:
+        - type: section
+          label: Assignment
+          children:
+          - type: field
+            label: Assignee
+            value: $assignee
+        - type: record-meta
+          history: true
+  parent_doctype: assets.Item
+meta:
+  parent_id: assets.Item
+  schema_version: 1

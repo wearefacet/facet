@@ -31,8 +31,6 @@ export interface Conversation {
 export interface CreateConversationInput {
 	/** Free-form context describing what the conversation is for. */
 	context?: Record<string, unknown>;
-	/** Names of tools the agent may call (defaults to empty on backend). */
-	enabled_tools?: string[];
 	/**
 	 * BCP-47 tag of the user's current language. The backend bakes it into
 	 * the system prompt as a `## Language` directive. The caller supplies

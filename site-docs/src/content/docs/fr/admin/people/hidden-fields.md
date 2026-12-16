@@ -4,9 +4,9 @@ description: "Étiquetez les champs sensibles pour que seuls les rôles choisis 
 type: how-to
 audience: [admin, author]
 features: [RBC-04, AUD-03]
-verified_at: eee55a2
+verified_at: 35d690ca
 sidebar:
-  order: 5
+  order: 6
 ---
 
 Lucía dirige l’entrepôt de Brightwater. Elle lit des articles toute la
@@ -17,7 +17,7 @@ détient pas, et le champ est absent de tout ce qu’elle voit. Pas grisé, pas
 à zéro — absent, dans l’application comme dans l’API.
 
 Une **étiquette de champ** est une étiquette de sensibilité sur un champ. Un
-rôle déclare quelles étiquettes il peut voir dans sa liste `visible_tags`.
+rôle déclare quelles étiquettes il peut voir dans sa carte `visible_tags`.
 Facet cache tout autre champ en lecture, refuse d’écrire dans les champs
 cachés, et retire leurs valeurs du journal d’audit. La règle refuse par
 défaut : une étiquette qu’aucun rôle n’accorde cache le champ à tout le
@@ -59,12 +59,12 @@ Un champ sans `tags` porte l’étiquette `default`.
 ```json
 {
   "name": "manager",
-  "visible_tags": ["default", "finance"]
+  "visible_tags": {"*.*": ["default", "finance"]}
 }
 ```
 
 Un rôle qui ne doit pas voir le champ garde les `visible_tags` par défaut de
-`["default"]`. Chez Brightwater, `manager` liste `finance` ; `sales` et
+`{"*.*": ["default"]}`. Chez Brightwater, `manager` accorde `finance` ; `sales` et
 `warehouse` non.
 
 ### 3. Vérifier ce que voit chaque rôle
@@ -83,19 +83,30 @@ Tom lit le même article avec le rôle *Sales* :
 
 Il n’y a pas de clé `purchase_price` dans la réponse de Tom, pas un null.
 
-| Appelant           | `visible_tags`            | Lit `purchase_price`                    |
-| ------------------ | ------------------------- | ---------------------------------------- |
-| Nadia · manager    | `["default", "finance"]`  | oui, avec sa valeur                      |
-| Tom · sales        | `["default"]`             | le champ est absent de la réponse        |
-| Lucía · warehouse  | `["default"]`             | le champ est absent de la réponse        |
+| Appelant          | `visible_tags`                    | Lit `purchase_price`              |
+| ----------------- | --------------------------------- | --------------------------------- |
+| Nadia · manager   | `{"*.*": ["default", "finance"]}` | oui, avec sa valeur               |
+| Tom · sales       | `{"*.*": ["default"]}`            | le champ est absent de la réponse |
+| Lucía · warehouse | `{"*.*": ["default"]}`            | le champ est absent de la réponse |
 
 ## Explication
 
 ### La règle de visibilité
 
 Un champ est visible quand chacune de ses étiquettes se trouve dans les
-`visible_tags` du rôle. La liste joker `["*"]` voit chaque champ. Tout le
-reste est en refus par défaut.
+étiquettes que le rôle accorde pour le doctype lu. La carte `visible_tags`
+est un objet indexé par chemin de doctype :
+
+```json
+{"*.*": ["default"], "fin.Invoice": ["default", "finance"]}
+```
+
+La clé `*.*` couvre chaque doctype ; `domain.*` couvre un domaine ;
+`domain.Doctype` couvre un doctype. Facet réunit les étiquettes de chaque
+entrée qui correspond à la lecture, donc une entrée précise élargit
+l’octroi de `*.*` — elle ne le remplace jamais. L’étiquette `*` voit tous
+les champs. Un doctype qu’aucune entrée ne couvre cache tous les champs :
+la règle est en refus par défaut.
 
 ### Le masquage en lecture
 

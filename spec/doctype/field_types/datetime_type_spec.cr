@@ -50,6 +50,14 @@ module Facet
           subject.validate(JSON::Any.new("2025-01-15"), fd, "created", errors)
           errors.first.message.should contain("not a valid ISO 8601 datetime")
         end
+
+        it "rejects a truncated YYYY-MM value with a validation error (no crash)" do
+          # `Time.parse_iso8601` raises IndexError on `YYYY-MM`; the value
+          # must degrade to the normal validation error, never a 500.
+          errors = [] of Facet::ValidationError
+          subject.validate(JSON::Any.new("2026-01"), fd, "created", errors)
+          errors.first.message.should contain("not a valid ISO 8601 datetime")
+        end
       end
 
       describe "#normalize" do
@@ -64,6 +72,13 @@ module Facet
         it "returns the value unchanged for an unparseable string" do
           result = subject.normalize(JSON::Any.new("not-a-date"), fd)
           result.raw.should eq("not-a-date")
+        end
+
+        it "returns the value unchanged for a truncated YYYY-MM string" do
+          # The normalize pass skips the unparseable value; `validate` then
+          # surfaces the normal ISO 8601 error.
+          result = subject.normalize(JSON::Any.new("2026-01"), fd)
+          result.raw.should eq("2026-01")
         end
 
         it "leaves a UTC ISO‑8601 value as UTC RFC‑3339" do

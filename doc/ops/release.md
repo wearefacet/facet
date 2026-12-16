@@ -73,6 +73,8 @@ grep -n 'badge/version-' README.md
 
 All three must name the same `X.Y.Z` before `git tag vX.Y.Z`.
 
+The seed-corpus gate must also pass: `crystal spec spec/doctype/seed_upgrade_spec.cr`. It compares the corpus against the latest `v*` tag and fails when a seed would fail the boot reconcile on an upgraded database. A shallow clone needs `git fetch --tags` first.
+
 ## Push one tag per push
 
 GitHub creates no push event when a single push carries more than three tags. A batch push of four or more tags starts no workflow — the tags land, but `docker.yml` never runs. Push the project tag on its own:

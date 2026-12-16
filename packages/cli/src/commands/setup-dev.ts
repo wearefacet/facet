@@ -7,6 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import {
 	composeProjectName,
+	GITIGNORE_HEADER,
 	instanceUrl,
 	parseStackMarker,
 	renderCaddyfile,
@@ -20,7 +21,8 @@ import {
 	type StackMarker
 } from '../devcompose.js';
 import { generateJwtSigningKey, generateSecret } from '../util.js';
-import { confirm, confirmDefaultYes, prompt, type PromptFn } from './context.js';
+import { confirm, prompt, type PromptFn } from './context.js';
+import { mintDevKey, REMOTE_HINT, type CaptureRunner } from './dev-key.js';
 
 /** Raised for every failure the user can act on. */
 export class SetupError extends Error {
@@ -63,6 +65,8 @@ export interface SetupDevOptions {
 	yes?: boolean;
 	/** Test seams. */
 	runner?: Runner;
+	/** Capturing runner for the key mint; injectable so tests never spawn. */
+	captureRunner?: CaptureRunner;
 	/** Probes whether a TCP port is free; injectable so tests never bind. */
 	portFree?: (port: number) => Promise<boolean>;
 	/** Replaces the connect step; receives the instance URL. */
@@ -98,7 +102,7 @@ const LEGACY_PROJECT_NAME = 'facet-dev';
  * Takes a folder to a running dev instance, and repairs an existing one:
  * writes the GHCR stack (compose, dev config, `.env`, Caddyfile, facet
  * config), initializes git, converges the containers, seeds the known dev
- * admin once, and fetches the user's API key.
+ * admin once, and mints the dev API key through the backend container.
  *
  * Re-running is safe. Secrets are read from the existing `.env` (Postgres
  * bakes the password into its volume at first init), and the seed is guarded
@@ -218,27 +222,29 @@ export async function runSetupDev(options: SetupDevOptions = {}): Promise<void> 
 	// ── Report ───────────────────────────────────────────────────────────
 	printSummary(input, answers);
 
-	// ── API key ──────────────────────────────────────────────────────────
+	// ── API key ──────────────────────────────────────────────────────────────
 	if (options.noKey === true) {
-		console.log('Skipped the API key. Run "facet-cli connect" to fetch one later.');
+		console.log('Skipped the API key. Run "facet-cli dev:key" to fetch one later.');
+		console.log(REMOTE_HINT);
 		return;
 	}
-	if (!options.yes && !(await confirm('Fetch an API key now?', ask))) {
-		console.log('Skipped the API key. Run "facet-cli connect" to fetch one later.');
+	if (
+		!options.yes &&
+		!(await confirm(
+			'Fetch an API key now?',
+			ask,
+			'Pass --yes to fetch one, or --no-key to skip it.'
+		))
+	) {
+		console.log('Skipped the API key. Run "facet-cli dev:key" to fetch one later.');
+		console.log(REMOTE_HINT);
 		return;
 	}
 	const url = instanceUrl(input);
-	await (options.connect ?? ((u: string) => defaultConnect(root, u)))(url);
-}
-
-/** The default connect step: the real `connect` command against the fresh instance. */
-async function defaultConnect(root: string, _url: string): Promise<void> {
-	const { runConnect } = await import('./connect.js');
-	// The generated facet.config.json already targets the instance; connect
-	// resolves it through the default target.
-	await runConnect(root, undefined, {
-		promptFn: async () => 'y'
-	});
+	await (
+		options.connect ??
+		((u: string) => mintDevKey({ root, instanceUrl: u, runner: options.captureRunner }))
+	)(url);
 }
 
 function requireDocker(runner: Runner, cwd: string): void {
@@ -433,7 +439,32 @@ function prepareGit(root: string, runner: Runner, watchFolder?: string): void {
 	}
 	const gitignore = path.join(root, '.gitignore');
 	if (!existsSync(gitignore)) {
-		writeFileSync(gitignore, renderGitignore(watchFolder));
+		writeFileSync(gitignore, renderGitignore());
+	}
+	unignoreWatchFolder(gitignore, watchFolder);
+}
+
+/**
+ * Older releases wrote the watch folder into the generated `.gitignore`,
+ * which hid the authored bundles from git. Drop that line from files the CLI
+ * generated (the header marks them); a hand-written `.gitignore` is never
+ * touched.
+ */
+function unignoreWatchFolder(file: string, watchFolder?: string): void {
+	if (watchFolder === undefined || !existsSync(file)) {
+		return;
+	}
+	const content = readFileSync(file, 'utf8');
+	if (!content.startsWith(GITIGNORE_HEADER)) {
+		return;
+	}
+	const line = `${watchFolder}/`;
+	const repaired = content
+		.split('\n')
+		.filter((entry) => entry.trim() !== line)
+		.join('\n');
+	if (repaired !== content) {
+		writeFileSync(file, repaired);
 	}
 }
 

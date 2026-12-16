@@ -34,7 +34,7 @@ Each shell mounts its own palette with its own command list; the guards keep exa
 | Shell | Mount | Commands |
 | --- | --- | --- |
 | Root `+layout.svelte` (live + Builder) | `{#if authenticated && !isConfigureRoute && !isConsentRoute}` | page jumps — Builder, Configure, Apps, System settings, My settings, API keys, Webhooks (each keeps the gate its sidebar twin applies), then toggle sidebar, keyboard shortcuts, assistant (gated on an assistant surface) |
-| `Configure/+layout.svelte` | always (Configure shell) | the section navigations + exit to live; the platform rows (settings, indexes, artifacts) render for wildcard-read roles, settings also gated on its doctype read |
+| `Configure/+layout.svelte` | always (Configure shell) | the section navigations + exit to live; the platform rows (settings, indexes, artifacts) render for wildcard-read roles, settings also gated on its doctype read; the access block's Role templates row is gated on `read iam.RoleTemplate` |
 
 Both shells pass `onsearch={() => paletteOpen = true}` to their `Topbar` trigger — the trigger stays a button, no inline results in the bar.
 

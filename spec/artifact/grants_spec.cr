@@ -308,7 +308,7 @@ describe Facet::Artifact::Grants do
         } of String => Facet::Doctype::FieldDefinition,
         actions: actions,
         scopes: {
-          "mine" => Facet::Doctype::NamedScope.new(name: "mine", where: {"owner" => "$self"}),
+          "mine" => Facet::Doctype::NamedScope.new(name: "mine", where: {"owner" => "$self"} of String => String | Array(String)),
         },
         script: PUBLISH_SCRIPT,
       )

@@ -45,6 +45,16 @@ describe Facet::Util::TimeHelper do
         Facet::Util::TimeHelper.to_utc_rfc3339(value).should be_nil
       end
     end
+
+    it "returns nil for a truncated partial-ISO value (IndexError)" do
+      # `Time.parse_iso8601` raises `IndexError` — not `Time::Format::Error`
+      # — on a `YYYY-MM` value: the parser reads past the end of the short
+      # string. Every truncated shape must degrade to nil so the caller
+      # answers 422, never 500.
+      ["2026", "2026-01", "2026-01-01T"].each do |value|
+        Facet::Util::TimeHelper.to_utc_rfc3339(value).should be_nil
+      end
+    end
   end
 
   # `m` is a minute and `mo` a month — the grammar's one collision point.

@@ -10,8 +10,8 @@ import { test, expect, type APIRequestContext } from '@playwright/test';
  * The scenario creates its own domain and doctype over the authoring API
  * (`POST /Api/core/Domain` then `POST /Api/core/DocType`), tags one field
  * `confidential`, then mints a non-admin account holding the seeded
- * `editor` role (`visible_tags: ["default"]` — the tag-down caller). The
- * five guards the file pins:
+ * `editor` role (`visible_tags: {"*.*": ["default"]}` — the tag-down
+ * caller). The five guards the file pins:
  *
  * 1. masked GET — `Document::Read` (`RBAC::ReadEnforcer.mask_content`);
  * 2. masked write response — `write_document_result` → `Document::Presenter`
@@ -270,10 +270,11 @@ test('containment: the tagged-down caller sees and writes only visible fields', 
 			EDITOR_ROLE_REF
 		);
 
-		// The editor role is tagged down to `default` (`iam.Roles.editor`
-		// baseline): the pinned precondition every guard below depends on.
+		// The editor role is tagged down to `default` on every doctype
+		// (`iam.Roles.editor` baseline): the pinned precondition every guard
+		// below depends on. `visible_tags` is a map keyed by doctype path.
 		const role = await getJson(request, `/Api/iam/Roles/${EDITOR_ROLE_REF}`, 'the editor role');
-		expect(role.data.visible_tags).toEqual(['default']);
+		expect(role.data.visible_tags).toEqual({ '*.*': ['default'] });
 
 		editorContext = await browser.newContext({ storageState: { cookies: [], origins: [] } });
 		const editorPage = await editorContext.newPage();

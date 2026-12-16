@@ -45,6 +45,30 @@ module Facet
 
       record Result, domain : String
 
+      # Whether a draft branched from `domain_id` is live — a draft
+      # `core.Domain` whose `source_domain` names it. The guard rail
+      # `call` enforces, and the package uninstall's plan and enqueue
+      # route re-run so an open draft refuses synchronously
+      # (PKG-DETERMINISM-01) instead of failing the job mid-teardown.
+      def self.open_branched_draft?(db : DB::Connection, domain_id : String) : Bool
+        !db.query_one?(
+          "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' " \
+          "AND content->>'source_domain' = $1 AND content->>'draft' = 'true' " \
+          "AND deleted_at IS NULL",
+          domain_id,
+          as: Int32,
+        ).nil?
+      end
+
+      # The 409 the branched-draft guard rail answers — shared so every
+      # phase names the refusal with the same words.
+      def self.draft_refusal(domain_id : String) : Facet::ServiceError
+        Facet::ServiceError.new(
+          409,
+          "A draft branched from domain '#{domain_id}' still exists — discard it first"
+        )
+      end
+
       def self.call(
         db : DB::Connection,
         domain_id : String,
@@ -72,23 +96,20 @@ module Facet
         #    dropping the source under an open draft would orphan it
         #    (its `source_domain` would name a dead domain). Same predicate
         #    as `Draft.create_from`'s one-draft-per-source check.
-        draft = db.query_one?(
-          "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' " \
-          "AND content->>'source_domain' = $1 AND content->>'draft' = 'true' " \
-          "AND deleted_at IS NULL",
-          domain_id,
-          as: Int32,
-        )
-        if draft
-          return Facet::ServiceError.new(
-            409,
-            "A draft branched from domain '#{domain_id}' still exists — discard it first"
-          )
+        if open_branched_draft?(db, domain_id)
+          return draft_refusal(domain_id)
         end
 
         # 4. Teardown. Wrapped with `ignore_if_set: true` so the
         #    transaction-local GUCs survive when the caller already holds a
         #    transaction (the HTTP route wraps every handler).
+        #    The teardown's inline `DROP INDEX` runs inside whatever
+        #    transaction opens here or above, so the transaction opener
+        #    must hold the DDL gate across it, acquired before the
+        #    transaction opens (`Index::Manager.with_ddl_gate_session`) —
+        #    the drop route and `Package::Uninstall.call` do; without the
+        #    gate, a background CREATE INDEX CONCURRENTLY fiber mid-build
+        #    on `projections` turns every unit into a 40P01 deadlock.
         mut_id = Database.with_transaction(db, ignore_if_set: true) do |txn|
           # `core.Domain` has no doctype definition here — stage empty
           # links/search/display-name GUCs (see `ProjectionGucs.clear_all`).

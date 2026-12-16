@@ -4,7 +4,7 @@ description: Create API keys for machines, pin each to one account and role, and
 type: how-to
 audience: [admin, developer]
 features: [IAM-09]
-verified_at: eee55a2
+verified_at: 6da9242
 sidebar:
   order: 1
 ---
@@ -158,6 +158,38 @@ Verification adds one gate — the app must be live and active — and the reque
 runs with the app's grant and the pinned role at the same time, so the
 effective reach is the overlap. See [Control what apps can reach](/admin/apps-access/app-grants/)
 for the grant model.
+
+### Signing the CLI in without a local browser
+
+`facet-cli connect` normally signs in through your browser. When the CLI runs
+where no browser lives — a container, an SSH session, a job runner — use the
+device flow: `facet-cli connect --device`. The CLI shows a URL and an
+8-character code. You open the URL on any device, type the code, pick the
+role, and approve. The browser needs no network path to the CLI host.
+
+Read the approval page with care. It shows the IP address and the browser
+identifier of the machine that started the request. Approve only when you
+started the sign-in yourself. The request dies after 10 minutes, and one
+approval works once.
+
+Both outcomes land in the login-event log as
+`device_authorization_approved` and `device_authorization_denied`, with the
+requester IP. The session the CLI receives is a normal app session: it shows
+in your sessions list, and you can revoke it there.
+
+### Minting a key with a shell
+
+An operator with a shell in the backend container can mint a key without any
+browser:
+
+```sh
+facet keys:create operator@example.tld --role iam.Roles.editor
+```
+
+The command applies the same rules as the create route — the account must be
+active, the role assigned, the `api` channel present — and writes
+`api_key_created` to the audit log with `Source=cli`. It prints the raw key
+once. See the CLI reference for the full option list.
 
 ## Troubleshooting
 

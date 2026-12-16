@@ -1,0 +1,5 @@
+{"id":"crm.CompanyMembership.1","content":{"role":"primary","contact":"crm.Contact.1","start_date":"2023-01-15"},"meta":{"parent_id":"crm.Company.1"}}
+{"id":"crm.CompanyMembership.2","content":{"role":"secondary","contact":"crm.Contact.2","start_date":"2023-03-01"},"meta":{"parent_id":"crm.Company.1"}}
+{"id":"crm.CompanyMembership.3","content":{"role":"primary","contact":"crm.Contact.3","start_date":"2022-11-10"},"meta":{"parent_id":"crm.Company.2"}}
+{"id":"crm.CompanyMembership.4","content":{"role":"observer","contact":"crm.Contact.1","start_date":"2024-02-01"},"meta":{"parent_id":"crm.Company.2"}}
+{"id":"crm.CompanyMembership.5","content":{"role":"primary","contact":"crm.Contact.2","start_date":"2024-04-20"},"meta":{"parent_id":"crm.Company.3"}}

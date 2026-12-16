@@ -4,9 +4,9 @@ description: Tag sensitive fields so only the roles you choose can read them —
 type: how-to
 audience: [admin, author]
 features: [RBC-04, AUD-03]
-verified_at: eee55a2
+verified_at: 35d690ca
 sidebar:
-  order: 5
+  order: 6
 ---
 
 Lucía leads the Brightwater warehouse. She reads every item all day — she
@@ -16,7 +16,7 @@ item cost. The `purchase_price` field carries the `finance` tag, her
 sees. Not greyed out, not zero — absent, in the app and in the API alike.
 
 A **field tag** is a sensitivity label on a field. A role declares which tags
-it may see with its `visible_tags` list. Facet hides every other field on
+it may see with its `visible_tags` map. Facet hides every other field on
 reads, refuses writes into hidden fields, and removes their values from the
 audit log. The rule fails closed: a tag that no role grants hides the field
 from everyone.
@@ -54,13 +54,13 @@ A field without `tags` carries the tag `default`.
 ```json
 {
   "name": "manager",
-  "visible_tags": ["default", "finance"]
+  "visible_tags": {"*.*": ["default", "finance"]}
 }
 ```
 
 A role that must not see the field keeps the default `visible_tags` of
-`["default"]`. At Brightwater, `manager` lists `finance`; `sales` and
-`warehouse` do not.
+`{"*.*": ["default"]}`. At Brightwater, `manager` grants `finance`; `sales`
+and `warehouse` do not.
 
 ### 3. Check what each role sees
 
@@ -80,17 +80,27 @@ There is no `purchase_price` key in Tom's response, not a null.
 
 | Caller | `visible_tags` | Reads `purchase_price` |
 | --- | --- | --- |
-| Nadia · manager | `["default", "finance"]` | yes, with its value |
-| Tom · sales | `["default"]` | the field is absent from the response |
-| Lucía · warehouse | `["default"]` | the field is absent from the response |
+| Nadia · manager | `{"*.*": ["default", "finance"]}` | yes, with its value |
+| Tom · sales | `{"*.*": ["default"]}` | the field is absent from the response |
+| Lucía · warehouse | `{"*.*": ["default"]}` | the field is absent from the response |
 
 ## Explanation
 
 ### The visibility rule
 
-A field is visible when every one of its tags sits in the role's
-`visible_tags`. The wildcard list `["*"]` sees every field. Everything else
-fails closed.
+A field is visible when every one of its tags sits in the tags the role
+grants for the doctype being read. The `visible_tags` map is an object keyed
+by doctype path:
+
+```json
+{"*.*": ["default"], "fin.Invoice": ["default", "finance"]}
+```
+
+The key `*.*` covers every doctype; `domain.*` covers one domain;
+`domain.Doctype` covers one doctype. Facet unions the tags of every entry
+that matches the read, so a specific entry widens the `*.*` grant — it never
+replaces it. The `*` tag sees every field. A doctype that no entry covers
+hides every field: the rule fails closed.
 
 ### Read masking
 

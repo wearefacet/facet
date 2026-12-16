@@ -7,6 +7,7 @@ require "./assistant/conversation"
 require "./assistant/turn"
 require "./assistant/resume"
 require "./assistant/tools"
+require "./assistant/catalogue"
 require "./assistant/access"
 require "./assistant/custom_prompt"
 require "./assistant/language"
@@ -37,6 +38,7 @@ module Facet
   # - `assistant/turn.cr` — `Turn` storage service.
   # - `assistant/resume.cr` — `Resume` service (reconstruct an `Agent` from stored rows).
   # - `assistant/tools.cr` — shared tool envelope (`ok` / `error` / `tool_mutation`).
+  # - `assistant/catalogue.cr` — `Catalogue` the shared delegated document-tool set.
   # - `assistant/access.cr` — availability gate (`Assistant::Access`).
   # - `assistant/custom_prompt.cr` — the operator's custom-instructions block.
   # - `assistant/language.cr` — the user-language directive block.

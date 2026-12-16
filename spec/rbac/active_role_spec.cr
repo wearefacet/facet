@@ -20,7 +20,7 @@ module Facet::RBAC
         }))
         role = ActiveRole.from_projection_content(content)
         role.role_id.should eq("editor")
-        role.visible_tags.should eq(Set{"default", "internal"})
+        role.tags_for("crm", ["Project"]).should eq(Set{"default", "internal"})
         role.permissions.size.should eq(2)
         role.permissions[0].action.should eq("read")
         role.permissions[1].action.should eq("update")
@@ -29,7 +29,7 @@ module Facet::RBAC
       it "defaults visible_tags to DEFAULT_VISIBLE_TAGS when missing" do
         content = JSON.parse(%({"name": "minimal", "permissions": []}))
         role = ActiveRole.from_projection_content(content)
-        role.visible_tags.should eq(ActiveRole::DEFAULT_VISIBLE_TAGS)
+        role.tags_for("crm", ["Project"]).should eq(ActiveRole::DEFAULT_VISIBLE_TAGS)
       end
 
       it "defaults permissions to empty when missing" do

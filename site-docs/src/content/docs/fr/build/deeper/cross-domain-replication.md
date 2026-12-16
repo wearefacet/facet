@@ -92,8 +92,8 @@ write -> reentrant
 reentrant -> skip
 -->
 <div class="d2-diagram">
-<img class="d2-diagram__img d2-diagram__light" src="/diagrams/f1eb9af1-light.svg" alt="Source document changes" loading="lazy" />
-<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/f1eb9af1-dark.svg" alt="Source document changes" loading="lazy" />
+<img class="d2-diagram__img d2-diagram__light" src="/diagrams/dc32efd4-light.svg" alt="Source document changes" loading="lazy" />
+<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/dc32efd4-dark.svg" alt="Source document changes" loading="lazy" />
 </div>
 
 ### Fonctionnement de la copie

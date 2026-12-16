@@ -1,0 +1,24 @@
+---
+content:
+  name: All Items
+  config:
+    columns:
+    - key: title
+      label: Title
+      width: 320px
+    - key: status
+      label: Status
+      width: 120px
+    - key: priority
+      label: Priority
+      width: 110px
+    - key: due_date
+      label: Due date
+      width: 130px
+    - key: assignee
+      label: Assignee
+      width: 160px
+  surface: table
+meta:
+  parent_id: assets.Item
+  schema_version: 1

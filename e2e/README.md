@@ -4,7 +4,7 @@ The pre-release gate proves the whole product on a real stack: browser, Caddy, b
 
 Fast feedback lives elsewhere: Crystal specs (`make test`) and Storybook play functions + the Vitest `server` project under `frontend/`. This suite runs rarely, in minutes, against throwaway stacks.
 
-**Also the quickest "real stack with data" a developer can boot.** The backend entrypoint runs `db_reset seed:dev` plus the CRM, production and iam bundle imports before serving, so one `e2e/run-suite.sh smoke` (or a manual `docker compose -f e2e/compose.yml up` — see `CONTRIBUTING.md` → Running the product in Docker) gives a populated instance: seeded admin `admin@example.tld` / `admin`, the iam fixture accounts, CRM and production doctypes and fixture documents, TLS vhosts through the stack's Caddy. Nothing is published to the host — the origins resolve inside the compose network.
+**Also the quickest "real stack with data" a developer can boot.** `e2e/run-suite.sh` boots the stack with `E2E_RESET=1`, so the backend entrypoint runs `db_reset seed:dev` plus the CRM, production and iam bundle imports before serving. One `e2e/run-suite.sh smoke` (or a manual `E2E_RESET=1 docker compose -f e2e/compose.yml up -d --build --wait` — see `CONTRIBUTING.md` → Running the product in Docker) gives a populated instance: seeded admin `admin@example.tld` / `admin`, the iam fixture accounts, CRM and production doctypes and fixture documents, TLS vhosts through the stack's Caddy. Nothing is published to the host — the origins resolve inside the compose network.
 
 ## Principles
 
@@ -22,7 +22,7 @@ e2e/run-suite.sh          # every scenario listed in scenarios.txt
 
 The driver loops over the scenario names in `scenarios.txt`. Per scenario it:
 
-1. boots a fresh compose project (`facet-e2e-<scenario>`): PostgreSQL (pgvector) + Redis + backend (`db_reset seed:dev` + CRM + production + iam bundle imports, then `facet server`) + frontend (`vite preview`) + Caddy (TLS :3443),
+1. boots a fresh compose project (`facet-e2e-<scenario>`): PostgreSQL (pgvector) + Redis + backend (`E2E_RESET=1`: `db_reset seed:dev` + CRM + production + iam bundle imports, then `facet server`) + frontend (`vite preview`) + Caddy (TLS :3443),
 2. waits for every service healthcheck,
 3. runs the scenario's Playwright project inside the runner container (the `setup` dependency project logs in through the real UI first and saves the admin `storageState`),
 4. tears the stack down (`compose down -v` — the network is left clean) and writes artifacts to `artifacts/<scenario>/`.
@@ -61,7 +61,7 @@ The guard runs `timeout --foreground`, so the wrapped command stays in the shell
 | `stack/config.e2e.yml.tmpl` | The `APP_ENV=e2e` config the backend entrypoint renders (fixed key literals — see below) |
 | `stack/node-runtime-shims.cjs` | Stack-scoped Node fixes (see below) |
 | `docker/*.Dockerfile` | Backend (multi-stage Crystal), frontend (`vite preview`), runner (`mcr…/playwright`) images |
-| `docker/backend-entrypoint.sh` | Renders `config.e2e.yml`, runs the baseline chain, execs the server |
+| `docker/backend-entrypoint.sh` | Renders `config.e2e.yml`, runs the baseline chain only with `E2E_RESET=1`, execs the server |
 | `stack/runner-entrypoint.sh` | Waits for Caddy's root CA, then execs Playwright/CLI |
 | `artifacts/` | Traces, videos, HTML report — per scenario (git-ignored) |
 | `.auth/` | storageState inside the runner (git-ignored) |
@@ -77,7 +77,7 @@ A new scenario file **must** be listed in `scenarios.txt` — the config guard f
 - **No secret env plumbing.** The grant secret and the secrets master key are fixed literals in `stack/config.e2e.yml.tmpl` — the stacks carry throwaway data, so (like the dev literals in `config.dev.yml`) the keys ship checked in with do-not-use-in-production comments. They differ from the dev values so an e2e key never unlocks dev data.
 - **Traces, videos and the HTML report** always land in `artifacts/<scenario>/` — the suite runs rarely, so capture everything; upload from CI on failure.
 - **`docker compose run` with a different `-f` set recreates the stack.** The recreation runs without the override's published port. The host loses `:3443` until the next `up`.
-- **Restarting the backend container wipes the scenario.** The entrypoint runs `db_reset seed:dev` + the CRM, production and iam imports on **every** start — `docker compose restart backend` resets the database to the baseline and any mid-scenario state is gone. Rebuild the stack instead (`run-suite.sh`), or scope manual restarts to scenarios that tolerate a reset.
+- **A backend restart keeps the database.** The entrypoint runs the baseline chain (`db_reset seed:dev` + the CRM, production and iam imports) only when `E2E_RESET=1` is set. Without it the server starts against the database as it stands, so `docker compose restart backend` keeps every mid-scenario arrangement. Compose bakes the value into the container at creation and `restart` does not re-read the host environment, so the container must have been created without `E2E_RESET=1`. `run-suite.sh` sets `E2E_RESET=1` for every scenario stack, because it pre-cleans with `down -v` and each stack must start from the baseline. To force a reset on a running stack, recreate the backend container with the variable set: `E2E_RESET=1 docker compose -f e2e/compose.yml up -d --force-recreate backend`. A fresh stack booted without `E2E_RESET=1` stays empty — no seed, no imports.
 - **The login page hydrates slowly.** A naive Playwright submit can silently reload `/Login`. Wait for hydration before you submit.
 
 ## OIDC mock issuer recipe

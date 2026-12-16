@@ -15,10 +15,13 @@
  * `input-text` (every input component has a read-only branch and the
  * validator rejects unknown fields at authoring time). Container and
  * computed fields never fall back — the backend validator rejects those
- * bindings outright, and the component renders a diagnostic.
+ * bindings outright, and the component renders a diagnostic. One exemption
+ * (F10-N1): an `array` whose items are references binds the auto node and
+ * dispatches to `input-reference`, the same control the fallback form
+ * renders for the shape.
  */
 
-import { humanize } from './types.js';
+import { humanize, isReferenceItem } from './types.js';
 import type { FieldDef } from './types.js';
 import type {
 	InputAutoNode,
@@ -60,7 +63,8 @@ export type AutoInputResolution =
 	| { kind: 'node'; node: AutoInputNode }
 	| { kind: 'not-editable'; reason: AutoNotEditableReason };
 
-/** Field types the auto `input` never edits (the backend validator agrees). */
+/** Field types the auto `input` refuses (a reference-item `array` is exempt
+ * — see `resolveAutoInput`; the backend validator agrees). */
 const NOT_EDITABLE: ReadonlySet<string> = new Set(['array', 'object', 'dictionary', 'data']);
 
 /** Derived label: template override, then the field's title, then the humanized key. */
@@ -93,10 +97,15 @@ export function resolveAutoInput(
 	const required = derivedRequired(node, fieldDef);
 
 	if (fieldDef && NOT_EDITABLE.has(fieldDef.type)) {
-		return {
-			kind: 'not-editable',
-			reason: fieldDef.type as AutoNotEditableReason
-		};
+		// F10-N1: an `array` whose items are references is the one container
+		// the auto node edits — the reference-list editor binding. Every other
+		// container keeps the refusal.
+		if (!(fieldDef.type === 'array' && isReferenceItem(fieldDef.items))) {
+			return {
+				kind: 'not-editable',
+				reason: fieldDef.type as AutoNotEditableReason
+			};
+		}
 	}
 
 	const type = fieldDef?.type;
@@ -141,7 +150,10 @@ export function resolveAutoInput(
 			};
 		case 'reference':
 		case 'child':
-			// The component derives the target doctype from the definition.
+		case 'array':
+			// The component derives the target doctype from the definition — on
+			// the field for a reference, on the item for a reference-item array
+			// (F10-N1: the one container shape the auto node binds).
 			return { kind: 'node', node: { type: 'input-reference', ...base } };
 		case 'money':
 			return { kind: 'node', node: { type: 'input-money', ...base } };
@@ -155,7 +167,8 @@ export function resolveAutoInput(
 			// Scalars, `any`, and the no-definition fallback: a text input.
 			// `integer`/`duration` sub-type to `number`, `url`/`phone` to their
 			// keyboards — the same sub-typing the validator's affinity table
-			// already assigns to `input-text`.
+			// already assigns to `input-text`. A non-scalar `any` value edits
+			// as JSON text in that control and parses back on commit (F10-N2).
 			let inputType: InputTextNode['inputType'];
 			if (type === 'integer' || type === 'duration') inputType = 'number';
 			else if (type === 'url') inputType = 'url';

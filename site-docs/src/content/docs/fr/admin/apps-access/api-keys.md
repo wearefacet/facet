@@ -4,7 +4,7 @@ description: Créez des clés d’API pour vos machines, épinglez chacune à un
 type: how-to
 audience: [admin, developer]
 features: [IAM-09]
-verified_at: eee55a2
+verified_at: 6da9242
 sidebar:
   order: 1
 ---
@@ -159,9 +159,45 @@ des connexions : `api_key_created` et `api_key_revoked`. Voir
 Une ligne de clé peut porter un `app_id`. Facet émet de telles clés pour
 les apps backend. La vérification ajoute un garde-fou — l’app doit être
 vivante et active — et la requête tourne en même temps avec le grant
-de l’app et le rôle épinglé ; la portée effective est donc l’intersection.
+de l’app et le rôle épinglé ; la portée effective est donc l’intersection.
 Voir [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/)
 pour le modèle de grants.
+
+### Connecter le CLI sans navigateur local
+
+`facet-cli connect` se connecte normalement par votre navigateur. Quand le
+CLI tourne là où aucun navigateur n’existe — un conteneur, une session SSH,
+un runner de tâches — utilisez le flux device : `facet-cli connect
+--device`. Le CLI affiche une URL et un code de 8 caractères. Vous ouvrez
+l’URL sur n’importe quel appareil, tapez le code, choisissez le rôle et
+approuvez. Le navigateur n’a besoin d’aucun chemin réseau vers la machine
+du CLI.
+
+Lisez la page d’approbation avec attention. Elle montre l’adresse IP et
+l’identifiant de navigateur de la machine qui a lancé la demande.
+Approuvez seulement si vous avez vous-même initié cette connexion. La
+demande expire après 10 minutes, et une approbation ne sert qu’une fois.
+
+Les deux issues arrivent dans le journal des connexions comme
+`device_authorization_approved` et `device_authorization_denied`, avec
+l’IP du demandeur. La session que reçoit le CLI est une session d’app
+normale : elle apparaît dans votre liste de sessions, et vous pouvez la
+révoquer là.
+
+### Forger une clé avec un shell
+
+Un opérateur avec un shell dans le conteneur backend peut forger une clé
+sans aucun navigateur :
+
+```sh
+facet keys:create operator@example.tld --role iam.Roles.editor
+```
+
+La commande applique les mêmes règles que la route de création — le compte
+doit être actif, le rôle affecté, le canal `api` présent — et écrit
+`api_key_created` dans le journal d’audit avec `Source=cli`. Elle affiche
+la clé brute une seule fois. Voir la référence CLI pour la liste complète
+des options.
 
 ## Dépannage
 

@@ -3,7 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, userEvent, within } from 'storybook/test';
+	import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 	import DvtInputColor from './DvtInputColor.svelte';
 	import { sessionBag } from './session-bag.svelte.js';
 	import type { DocumentResponse, DocumentMeta } from '$lib/datasource/types';
@@ -138,6 +138,49 @@
 	{#snippet template(args)}
 		<div class="dvt-story-frame">
 			<DvtInputColor template={args.template} document={args.document} def={args.def} />
+		</div>
+	{/snippet}
+</Story>
+
+<!-- F02-N1: the validity channel rides through to ColorInput, so the host
+	form can gate the save on the template path too — false while the text
+does not parse, true again on a fix. -->
+<Story
+	name="ForwardsValidityFlips"
+	play={async ({ canvasElement, args }) => {
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox') as HTMLInputElement;
+
+		// Invalid text reports false through the forwarded channel…
+		await userEvent.click(input);
+		await userEvent.clear(input);
+		await userEvent.type(input, 'zzz');
+		await waitFor(() => expect(args.onvaliditychange).toHaveBeenLastCalledWith(false));
+
+		// …a valid hex reports true.
+		await userEvent.clear(input);
+		await userEvent.type(input, '#123456');
+		await waitFor(() => expect(args.onvaliditychange).toHaveBeenLastCalledWith(true));
+	}}
+	args={{
+		template: {
+			type: 'input-color',
+			field: 'color',
+			label: 'Display Color'
+		} satisfies InputColorNode,
+		document: doc({ color: '#5B8DEF' }),
+		values: { color: '#5B8DEF' },
+		onvaliditychange: fn()
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DvtInputColor
+				template={args.template}
+				document={args.document}
+				values={sessionBag(args.values)}
+				onvaliditychange={args.onvaliditychange}
+			/>
 		</div>
 	{/snippet}
 </Story>

@@ -16,7 +16,9 @@
 #   views/{qualified}/
 #     document_views/{kind}.yml      # { content, meta } — core.DocumentView children
 #     collection_views/{slug}.yml    # { content, meta } — core.CollectionView children
-#   documents/{qualified}/{doc_id}.yml  # { content, meta } — one per user document
+#   documents/{qualified}/
+#     00000.jsonl                    # JSONL shards — one {"id", "content", "meta"} object per line
+#     {doc_id}.yml                   # legacy per-file entries — one document per file
 #
 # Seeds keep the legacy per-doctype directory format:
 #   data/seeds/{domain}.{Doctype}/
@@ -26,6 +28,7 @@
 
 require "json"
 require "yaml"
+require "../../src/domain/portable/archive"
 require "../../src/util/yaml_include"
 
 # Resolves the project root relative to this file's location.
@@ -128,28 +131,31 @@ def load_fixture_definition(domain : String, doctype : String) : Facet::Doctype:
   Facet::Doctype::DoctypeDefinition.from_json(content_json)
 end
 
-# Reads and parses every user document of a fixture doctype. Each document
-# lives at `documents/{Qualified}/{doc_id}.yml`; the document id is the
-# filename stem (the bundle does not embed the id in the entry's content or
-# meta). Returns `[]` when the doctype has no documents directory.
+# Reads and parses every user document of a fixture doctype. Documents
+# travel as JSONL shards (`documents/{Qualified}/NNNNN.jsonl`, one
+# `{"id", "content", "meta"}` object per line — the id is the line's `id`
+# field); legacy per-file entries (`{doc_id}.yml`, id in the filename stem)
+# stay readable. Both layouts go through the production reader
+# (`DocumentSource::Directory`), which also refuses a doctype directory
+# mixing the two. Returns `[]` when the doctype has no documents directory.
 def load_fixture_documents(domain : String, doctype : String) : Array(NamedTuple(id: String, content: String))
   qualified = "#{domain}.#{doctype}"
-  docs_dir = File.join(fixture_bundle_path(domain), "documents", qualified)
-  return [] of NamedTuple(id: String, content: String) unless Dir.exists?(docs_dir)
+  bundle = fixture_bundle_path(domain)
+  return [] of NamedTuple(id: String, content: String) unless Dir.exists?(File.join(bundle, "documents", qualified))
 
-  paths = Dir.children(docs_dir)
-    .select { |name| name.ends_with?(".yml") || name.ends_with?(".yaml") }
-    .sort!
-    .map { |name| File.join(docs_dir, name) }
-
-  paths.map do |path|
-    entry = parse_bundle_entry(path)
-    doc_id = File.basename(path, File.extname(path))
-    {
-      id:      doc_id,
-      content: entry["content"]?.try(&.to_json) || "{}",
+  source = Facet::Domain::Portable::Archive::DocumentSource::Directory.new(
+    File.join(bundle, "documents"),
+    Facet::Domain::Portable::Archive::FORMAT_VERSION
+  )
+  out = [] of NamedTuple(id: String, content: String)
+  source.each_document(qualified) do |doc|
+    out << {
+      id:      doc.id,
+      content: doc.entry.content.nil? ? "{}" : doc.entry.content.to_json,
     }
   end
+  source.close
+  out
 end
 
 # Reads every `core.Domain` fixture document across all bundles. Each

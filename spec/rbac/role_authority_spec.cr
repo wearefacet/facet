@@ -17,7 +17,7 @@ private def authority_caller_ctx(level : Int32, perms : Array(String) = ["*|*.*"
     action, on = p.split("|", 2)
     %( {"action": "#{action}", "on": "#{on}"} )
   end
-  role_content = %({"name": "caller_role", "level": #{level}, "visible_tags": ["default", "hr"], "connectivity": [], "permissions": [#{lines.join(", ")}]})
+  role_content = %({"name": "caller_role", "level": #{level}, "visible_tags": {"*.*": ["default", "hr"]}, "connectivity": [], "permissions": [#{lines.join(", ")}]})
   role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
   Facet::RBAC::AuthContext.authenticated("caller-#{level}", role)
 end
@@ -258,7 +258,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       # viewer carries [default]; the caller carries [default, hr]. The
       # "finance" tag is in neither union → denied.
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
-        %({"visible_tags": ["default", "finance"]}), ctx)
+        %({"visible_tags": {"*.*": ["default", "finance"]}}), ctx)
       result.should be_a(Facet::ServiceError)
       err = result.as(Facet::ServiceError)
       err.status.should eq(403)
@@ -274,11 +274,11 @@ describe "RBAC::RoleAuthority on CRUD" do
       # Same shape as the denial above, but the caller's visible_tags
       # carry the wildcard: the union contains everything, so the write
       # lands (the admin escape hatch in tag_errors).
-      role_content = %({"name": "wildcard_caller", "level": 30, "visible_tags": ["*"], "permissions": [{"action": "update", "on": "*.*"}]})
+      role_content = %({"name": "wildcard_caller", "level": 30, "visible_tags": {"*.*": ["*"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
       ctx = Facet::RBAC::AuthContext.authenticated("wildcard-caller", role)
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
-        %({"visible_tags": ["default", "finance"]}), ctx)
+        %({"visible_tags": {"*.*": ["default", "finance"]}}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
   end
@@ -288,7 +288,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       authority_seed_roles(db)
       ctx = authority_caller_ctx(30, ["update|*.*"])
       result = authority_update(db, "iam", "Roles", "iam.Roles.viewer",
-        %({"visible_tags": ["default", "hr"]}), ctx)
+        %({"visible_tags": {"*.*": ["default", "hr"]}}), ctx)
       result.should be_a(Facet::Document::Update::Result)
     end
   end
@@ -321,7 +321,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       Facet::Document::Update.call(db, "iam", "Roles", "iam.Roles.viewer",
         %({"connectivity": ["assistant"], "assistant_token_budget": 500}), Facet::RBAC::AuthContext.system)
 
-      role_content = %({"name": "budget_caller", "level": 30, "connectivity": ["assistant"], "assistant_token_budget": 100, "visible_tags": ["default"], "permissions": [{"action": "update", "on": "*.*"}]})
+      role_content = %({"name": "budget_caller", "level": 30, "connectivity": ["assistant"], "assistant_token_budget": 100, "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
       ctx = Facet::RBAC::AuthContext.authenticated("budget-caller", role)
 
@@ -344,7 +344,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       # Caller: enabled, unlimited budget. Previous viewer: disabled.
       # A resulting enabled+unlimited write is implied by the caller alone
       # here — flip the shapes: caller disabled, previous enabled with 50.
-      role_content = %({"name": "no_access_caller", "level": 30, "connectivity": [], "assistant_token_budget": null, "visible_tags": ["default"], "permissions": [{"action": "update", "on": "*.*"}]})
+      role_content = %({"name": "no_access_caller", "level": 30, "connectivity": [], "assistant_token_budget": null, "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
       ctx = Facet::RBAC::AuthContext.authenticated("no-access-caller", role)
 
@@ -394,7 +394,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       account = authority_create_account(db, "dual@example.test", ["iam.Roles.admin"], Facet::RBAC::AuthContext.system)
       account_id = account.as(Facet::Document::Create::Result).projection.id
 
-      viewer_content = %({"name": "viewer", "level": 20, "visible_tags": ["default"], "permissions": [{"action": "read", "on": "*.*", "except": ["core.SystemSettings", "iam.OIDCProvider"]}]})
+      viewer_content = %({"name": "viewer", "level": 20, "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "read", "on": "*.*", "except": ["core.SystemSettings", "iam.OIDCProvider"]}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(viewer_content))
       ctx = Facet::RBAC::AuthContext.authenticated(account_id, role)
 
@@ -404,7 +404,7 @@ describe "RBAC::RoleAuthority on CRUD" do
       result.as(Facet::ServiceError).status.should eq(403)
 
       # Even with the write grant, viewer's level (20) cannot assign admin.
-      writer_content = %({"name": "viewer_writer", "level": 20, "visible_tags": ["default"], "permissions": [{"action": "update", "on": "*.*"}]})
+      writer_content = %({"name": "viewer_writer", "level": 20, "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       writer = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(writer_content))
       writer_ctx = Facet::RBAC::AuthContext.authenticated(account_id, writer)
       result2 = authority_update(db, "iam", "Account", account_id, %({"roles": ["iam.Roles.admin"]}), writer_ctx)
@@ -435,7 +435,7 @@ describe "RBAC::RoleAuthority on CRUD" do
   it "denies a Real write when the elected role carries no level (fail closed)" do
     with_db do |db|
       authority_seed_roles(db)
-      role_content = %({"name": "levelless", "visible_tags": ["default"], "permissions": [{"action": "update", "on": "*.*"}]})
+      role_content = %({"name": "levelless", "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "update", "on": "*.*"}]})
       role = Facet::RBAC::ActiveRole.from_projection_content(JSON.parse(role_content))
       ctx = Facet::RBAC::AuthContext.authenticated("levelless-caller", role)
 
@@ -601,6 +601,75 @@ describe "RBAC::RoleAuthority on CRUD" do
         %({"assistant_token_budget": 201}), ctx)
       above.should be_a(Facet::ServiceError)
       above.as(Facet::ServiceError).status.should eq(403)
+    end
+  end
+
+  # ── iam.RoleTemplate impact dry-run ──────────────────────────────────
+
+  it "gates the template impact dry-run on the template ceiling" do
+    with_db do |db|
+      authority_seed_roles(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      authority_create(db, "iam", "RoleTemplate",
+        %({"name": "sales_rep", "label": "sales_rep", "description": "concern sales_rep", "permissions": [{"action": "read", "on": "core.Domain"}], "visible_tags": {"*.*": ["default"]}}), sys
+      ).should be_a(Facet::Document::Create::Result)
+      authority_create(db, "iam", "Roles",
+        %({"name": "senior_sales", "level": 60, "description": "role senior_sales", "template_refs": ["sales_rep"]}), sys
+      ).should be_a(Facet::Document::Create::Result)
+
+      # Below the ceiling: the same refusal the save produces.
+      below = authority_caller_ctx(40, ["update|iam.RoleTemplate"])
+      denial = Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", below)
+      denial.should be_a(Facet::ServiceError)
+      err = denial.as(Facet::ServiceError)
+      err.status.should eq(403)
+      err.details.not_nil!.first.message.should eq(
+        "template is referenced by a role at level 60, above the caller level (40)")
+
+      # At the ceiling the preview goes through.
+      at_ceiling = authority_caller_ctx(60, ["update|iam.RoleTemplate"])
+      Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", at_ceiling).should be_nil
+
+      # The system bypass skips the gate exactly as the write plane does.
+      Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", sys).should be_nil
+    end
+  end
+
+  it "lets the impact dry-run through when no composed role references the template" do
+    with_db do |db|
+      authority_seed_roles(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      authority_create(db, "iam", "RoleTemplate",
+        %({"name": "lonely", "label": "lonely", "description": "concern lonely", "permissions": [{"action": "read", "on": "core.Domain"}], "visible_tags": {"*.*": ["default"]}}), sys
+      ).should be_a(Facet::Document::Create::Result)
+
+      # An unreferenced template has ceiling 0 — any grant holder passes.
+      low = authority_caller_ctx(10, ["update|iam.RoleTemplate"])
+      Facet::RBAC::RoleAuthority.impact_denial(db, "lonely", low).should be_nil
+    end
+  end
+
+  it "gates the impact dry-run on a qualified stored ref too" do
+    with_db do |db|
+      authority_seed_roles(db)
+      sys = Facet::RBAC::AuthContext.system
+
+      authority_create(db, "iam", "RoleTemplate",
+        %({"name": "sales_rep", "label": "sales_rep", "description": "concern sales_rep", "permissions": [{"action": "read", "on": "core.Domain"}], "visible_tags": {"*.*": ["default"]}}), sys
+      ).should be_a(Facet::Document::Create::Result)
+      # A ref is stored verbatim as the client sent it; a caller that
+      # names the qualified document id stores that form.
+      Facet::Mutation::Client.create(db, "iam", "Roles",
+        doc_id: "iam.Roles.senior_qualified",
+        content: %({"name": "senior_qualified", "level": 60, "template_refs": ["iam.RoleTemplate.sales_rep"]}),
+        actioner_id: "system")
+
+      below = authority_caller_ctx(40, ["update|iam.RoleTemplate"])
+      denial = Facet::RBAC::RoleAuthority.impact_denial(db, "sales_rep", below)
+      denial.should be_a(Facet::ServiceError)
+      denial.as(Facet::ServiceError).status.should eq(403)
     end
   end
 end

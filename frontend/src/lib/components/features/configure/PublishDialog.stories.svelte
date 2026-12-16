@@ -520,6 +520,8 @@
 		await waitFor(() =>
 			expect(body.getByText(/A live domain named `orders` already exists/)).toBeVisible()
 		);
+		// The server's own refusal renders verbatim under the framed line.
+		expect(body.getByText("Target name 'orders' is already in use")).toBeVisible();
 		await expect(conflictPublishCalls).toEqual([['_demo', 'orders', false]]);
 
 		// Going back keeps the typed name in the form.

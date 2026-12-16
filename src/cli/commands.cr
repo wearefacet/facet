@@ -38,6 +38,12 @@ module Facet
           run_server
           0
         end,
+        # FACET_VERSION is embedded at compile time from `shard.yml` —
+        # the constant is declared in `src/domain/portable/export.cr`.
+        command("version", "Print the Facet version", false) do |_trailing|
+          puts FACET_VERSION
+          0
+        end,
         command("migrate", "Run database migrations", false) do |_trailing|
           Facet::Database.init
           Facet::Migrate.run
@@ -91,6 +97,9 @@ module Facet
         command("accounts:create", "Create an account and print a one-time password (run standalone to pass email and options)", true) do |trailing|
           create_account(trailing)
         end,
+        command("keys:create", "Issue a user-owned API key for an account (run standalone to pass email and options)", true) do |trailing|
+          create_key(trailing)
+        end,
         command("roles:list", "List roles (id, name)", false) do |_trailing|
           list_roles
         end,
@@ -111,6 +120,21 @@ module Facet
         end,
         command("domain:import", "Import a domain definition from a directory or .tar.gz (run standalone to pass options)", true) do |trailing|
           Facet::Domain::Portable::CLI.run_import(trailing)
+        end,
+        command("package:build", "Assemble a .facet-pkg package from a package source directory (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_build(trailing)
+        end,
+        command("package:install", "Install a .facet-pkg package (or its directory) into the database (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_install(trailing)
+        end,
+        command("package:sign", "Sign a .facet-pkg with an Ed25519 key — writes <archive>.sig (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_sign(trailing)
+        end,
+        command("package:upgrade", "Upgrade an installed package from a .facet-pkg (or its directory) (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_upgrade(trailing)
+        end,
+        command("package:uninstall", "Uninstall a package by name (run standalone to pass options)", true) do |trailing|
+          Facet::Package::CLI.run_uninstall(trailing)
         end,
         command("doctype:reproject", "Re-project a doctype's search/links/display_name columns for every live document", true) do |trailing|
           Facet::Doctype::ReprojectCLI.run(trailing)
@@ -260,6 +284,14 @@ module Facet
     private def self.create_account(trailing : Array(String)) : Int32
       Facet::Database.init
       code = Facet::IAM::AccountCLI.create_account(trailing)
+      Facet::Database.close
+      code
+    end
+
+    # Issues an API key. Owns the database pool lifecycle.
+    private def self.create_key(trailing : Array(String)) : Int32
+      Facet::Database.init
+      code = Facet::IAM::KeysCLI.create_key(trailing)
       Facet::Database.close
       code
     end

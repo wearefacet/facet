@@ -92,6 +92,24 @@ export async function listIndexes(
 	return (await res.json()) as IndexListResponse;
 }
 
+/**
+ * Enqueue an asynchronous rebuild of one failed (or stale-pending) index —
+ * `POST /Api/Indexes/:id/retry`. The backend claims the row synchronously
+ * (`status = 'pending'`, racing requests answer `409`) and runs the DDL in a
+ * background fiber, so the response never blocks on the build. Returns the
+ * claimed row; throws {@link IndexesError} with the HTTP status on failure
+ * (`409` when the row is not retryable, `403` without wildcard read).
+ */
+export async function retryIndex(id: string, fetchFn: IndexesFetch = apiFetch): Promise<IndexRow> {
+	const res = await fetchFn(`/Api/Indexes/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+	if (!res.ok) {
+		const message = await parseErrorMessage(res);
+		throw new IndexesError(res.status, message);
+	}
+	const body = (await res.json()) as { data: IndexRow };
+	return body.data;
+}
+
 /** Extract a backend error message, falling back to a status-based default. */
 async function parseErrorMessage(res: Response): Promise<string> {
 	try {

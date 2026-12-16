@@ -61,6 +61,12 @@ services:
     environment:
       APP_ENV: e2e
       DATABASE_URL: postgres://facet:facet@postgres:5432/facet
+      # E2E_RESET=1 runs the baseline chain (db_reset seed:dev + the CRM,
+      # production and iam bundle imports) before the server starts. The
+      # default keeps the database: a backend restart keeps its data, and a
+      # fresh stack stays empty until the chain runs. The variable passes
+      # through from the host environment.
+      E2E_RESET: ${E2E_RESET:-0}
     tmpfs:
       - /data:size=1g
     depends_on:

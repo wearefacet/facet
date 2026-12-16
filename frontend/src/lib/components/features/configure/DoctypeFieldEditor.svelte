@@ -2,6 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
+	import { tick } from 'svelte';
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import { defaultFilterCapabilities } from '$lib/doctype/capabilities.js';
 	import { sanitizeKeyInput } from '$lib/doctype/keys.js';
@@ -89,6 +90,21 @@
 		const _savedAt = savedAt;
 		keyText = committed;
 	});
+
+	// The wrapper around the Key input, so `focusKey` can reach the native
+	// element (the Input primitive owns it).
+	let keySlotEl = $state<HTMLElement | undefined>(undefined);
+
+	/** Focus the Key input with its text selected — the parent calls this right
+	 *  after adding a field, so typing replaces the generated key at once. The
+	 *  tick lets the editor render the newly selected field first; a call when
+	 *  no field is selected stays a no-op. */
+	export async function focusKey(): Promise<void> {
+		await tick();
+		const input = keySlotEl?.querySelector<HTMLInputElement>('input');
+		input?.focus();
+		input?.select();
+	}
 
 	// Duplicate-key error derived from the input text, so the inline error
 	// appears at once, before the parent has re-rendered.
@@ -265,7 +281,7 @@
 		<div class="fsec">
 			<h4>{m.configure_doctypes_general_title()}</h4>
 			<div class="grid2">
-				<div class="f">
+				<div class="f" bind:this={keySlotEl}>
 					<Input
 						label={m.configure_doctypes_key_label()}
 						value={keyText}

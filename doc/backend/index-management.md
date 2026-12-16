@@ -161,7 +161,8 @@ This keeps each index small (scoped to one doctype) and excludes tombstoned docu
 
 | Method | Route | Auth | Description |
 |---|---|---|---|
-| `GET` / `QUERY` | `/Api/Indexes` | Wildcard `read` on `*.*` (same rule as the global audit log) | Lists the `doctype_indexes` tracking rows — one row per managed index with its lifecycle status. Paginated (`page`, `items`, capped `meta.count` at 1000, `more`). Filter transport: `filters[field__op]=value` — on GET as query parameters (e.g. `GET /Api/Indexes?filters[domain__eq]=hr&filters[status__eq]=error`), on QUERY as the `filters` object of the JSON body (`{"filters": {"doc_type__match": "invoice"}}`). Filterable fields: `domain`, `doc_type`, `status`, `field_name`; supported operators: `eq`, `ne` (`IS DISTINCT FROM`), `match` (case-insensitive substring). Admission is strict on both transports. A query parameter or body key outside the list grammar answers `422 Unknown parameter '<key>'`. An unknown filter field answers `422` with code `unknown_filter_field`; the message names the filterable set. A filterable field with an operator outside the served set answers `422` with code `unsupported_filter_operator`; the message names the allowed set. A bare filter key (no `__`) has no operator suffix and reads as `eq`. Sortable (whitelist: `domain`, `doc_type`, `field_name`, `index_type`, `status`, `created_at`, `updated_at`; default `-updated_at`). Read-only — DDL stays with `Index::Manager` and the `index:retry` CLI. The QUERY form takes the parameters from a JSON body only |
+| `GET` / `QUERY` | `/Api/Indexes` | Wildcard `read` on `*.*` (same rule as the global audit log) | Lists the `doctype_indexes` tracking rows — one row per managed index with its lifecycle status. Paginated (`page`, `items`, capped `meta.count` at 1000, `more`). Filter transport: `filters[field__op]=value` — on GET as query parameters (e.g. `GET /Api/Indexes?filters[domain__eq]=hr&filters[status__eq]=error`), on QUERY as the `filters` object of the JSON body (`{"filters": {"doc_type__match": "invoice"}}`). Filterable fields: `domain`, `doc_type`, `status`, `field_name`; supported operators: `eq`, `ne` (`IS DISTINCT FROM`), `match` (case-insensitive substring). Admission is strict on both transports. A query parameter or body key outside the list grammar answers `422 Unknown parameter '<key>'`. An unknown filter field answers `422` with code `unknown_filter_field`; the message names the filterable set. A filterable field with an operator outside the served set answers `422` with code `unsupported_filter_operator`; the message names the allowed set. A bare filter key (no `__`) has no operator suffix and reads as `eq`. Sortable (whitelist: `domain`, `doc_type`, `field_name`, `index_type`, `status`, `created_at`, `updated_at`; default `-updated_at`). The QUERY form takes the parameters from a JSON body only |
+| `POST` | `/Api/Indexes/:id/retry` | Wildcard `read` on `*.*` (the operator gate that owns this surface) | Enqueues an asynchronous rebuild of one tracking row — the platform indexes page's Retry action, the HTTP counterpart of `index:retry` for a single row. No body is read. Synchronous part: the row read, the retryable-status gate, the doctype-definition re-check, and the atomic claim (`status → 'pending'`, `error_message` cleared). The DDL then runs in a background fiber under the DDL gate, so the response never blocks on it. Answers `202` with the claimed row (`{ data: { ...row } }`, `status = 'pending'`) so the UI can patch the row without a refetch; `404` unknown id; `409` when the row is not retryable (`active` / `dropped`, or a `pending` row fresh enough to belong to a live DDL fiber — stale beyond 10 minutes is claimable) or when the doctype is missing / its definition unreadable (the row stays untouched); `403` for a denied caller. CSRF-gated like every mutating route |
 
 The path is a pseudo-doctype (one segment after `/Api`, like `/Api/Audit`) because indexes span every domain; `HTTP::DomainGate` passes the path through unchanged. Response rows carry `id`, `domain`, `doc_type`, `field_name`, `index_type`, `index_name`, `status`, `error_message`, `created_at`, `updated_at`. The status page that consumes it is `frontend/src/routes/Configure/platform/indexes` (see [`frontend/platform.md`](../frontend/platform.md)).
 
@@ -188,7 +189,29 @@ Index::Manager.gate_refusals
 
 # Run one DDL statement with a bounded retry on PG deadlock (40P01).
 # `drop_sql` removes the half-built index between CREATE attempts.
+# Lifts the session `statement_timeout` for the unit and restores it —
+# outside a caller's transaction only; inside one, the caller's budget
+# governs.
 Index::Manager.exec_ddl_with_deadlock_retry(db, sql, drop_sql, max_attempts: 3)
+
+# Rebuild one managed index under the DDL gate: best-effort leftover
+# removal, `CREATE INDEX CONCURRENTLY` with deadlock retry, and the
+# field's statistics object. Raises on failure — the caller owns the
+# tracking-row status transitions. Shared by `index:retry` and the HTTP
+# retry endpoint.
+Index::Manager.rebuild_index(db, domain, doc_type, field_name, index_type)
+
+# Remove one managed index under the DDL gate, with the field's
+# statistics object when no sibling index of the field still needs it
+# (`desired` carries the doctype's remaining desired set).
+Index::Manager.remove_index(db, domain, doc_type, field_name, index_type, desired)
+
+# Enqueue an asynchronous rebuild of one `doctype_indexes` row — the HTTP
+# retry endpoint's engine. Reads the row, refuses non-retryable statuses,
+# re-checks against the current definition, claims the row atomically
+# (`error`, or `pending` stale beyond 10 minutes), then runs the DDL in a
+# tracked background fiber.
+Index::Manager.enqueue_retry(db, row_id) # → RetryRequest(outcome, status)
 ```
 
 ### Flow
@@ -216,7 +239,9 @@ flowchart LR
 - A failed `CREATE INDEX CONCURRENTLY` leaves the `doctype_indexes` row in `error` status with the error message stored. A failure while **acquiring the DDL gate** (e.g. a dead connection) marks the row `error` the same way — the row never stays `pending` behind a successful caller.
 - A DDL fiber that dies before completing its batch (pool closed, checkout timeout, process kill) leaves its untouched rows `pending`. `index:retry` picks those up once they are stale (see below).
 - `DROP INDEX CONCURRENTLY` failures are also recorded but the row is still marked `dropped` to avoid blocking future syncs.
-- PG deadlock (SQLSTATE 40P01) is retried with exponential backoff before the row fails: up to 3 attempts on the runtime path, 5 in the `index:retry` command. Between CREATE attempts, any half-built index the failed attempt left behind is dropped first — a failed CIC commits its catalog row in phase one, so a bare `IF NOT EXISTS` retry would match the INVALID leftover by name and silently keep it.
+- **The HTTP retry endpoint claims its row before the DDL starts.** The claim is one conditional UPDATE — an `error` row, or a `pending` row stale beyond 10 minutes — so a fresh `pending` row (a live DDL fiber owns it) is refused with `409`, and two racing requests serialise on the row lock: the loser re-evaluates the predicate against the winner's committed `updated_at` and exactly one claim wins. A rebuild failure settles the row back to `error` with the message stored (the fiber logs it); a removal failure still settles it to `dropped`, like a failed CLI drop. A connection-level fiber death leaves the row `pending` — the staleness rule of a later retry recovers it.
+- PG deadlock (SQLSTATE 40P01) is retried with exponential backoff before the row fails: up to 3 attempts on the runtime path, 5 in the `index:retry` command and the HTTP retry endpoint. Between CREATE attempts, any half-built index the failed attempt left behind is dropped first — a failed CIC commits its phase-one catalog row, so a bare `IF NOT EXISTS` retry would match the INVALID leftover by name and silently keep an INVALID index. `Index::Manager.rebuild_index` owns that in-gate pre-drop for both retry paths.
+- **Managed DDL runs with the session `statement_timeout` lifted — but only outside a caller's transaction.** The server process installs an interactive budget on every pooled connection (`database.statement_timeout_ms`), but a `CREATE INDEX CONCURRENTLY` can legitimately wait for long concurrent transactions in its snapshot-wait phase, and the budget kills it mid-build with 57014 ("canceling statement due to statement timeout"). `exec_ddl_with_deadlock_retry` lifts the timeout to `0` for the unit and restores the captured value afterwards, so the pooled connection keeps protecting request work — the same protection the CLI entry points get by never installing a timeout. When the unit runs inside a caller's transaction (the inline disposal path), the lift is skipped: the caller's budget governs there, because an unbounded block inside someone else's transaction is unacceptable. A 57014 is never retried: it was a hard failure exactly because of this lift, and it lands the row in `error` like any other failure.
 - **A deadlock retry inside a transaction runs each attempt in a savepoint.** The inline path (domain disposal, `concurrent: false`) runs DDL in the caller's transaction, and a deadlock aborts that transaction: the next attempt would answer `25P02` ("current transaction is aborted") instead of retrying, poisoning every later statement in the caller's transaction. `exec_ddl_with_deadlock_retry` therefore bounds each attempt with a savepoint when a transaction is open (`Database.transaction_open?`), so the abort is rolled back before the retry. Outside a transaction the statement is its own unit and the retry needs no savepoint.
 
 ### Concurrency
@@ -227,3 +252,4 @@ flowchart LR
 - Ordinary DML on `projections` never conflicts with the gate — writers and readers proceed unchanged; only managed DDL becomes sequential.
 - The `UNIQUE` constraint on `(domain, doc_type, field_name, index_type)` prevents duplicate index records from concurrent sync calls.
 - The `ON CONFLICT DO NOTHING` insert strategy handles races between multiple sync invocations.
+- The HTTP retry endpoint's DDL runs in a fiber tracked by the same counter the shutdown drain waits on (`wait_for_pending_fibers`), so an in-flight enqueued retry is bounded at shutdown like any DDL fiber — an unfinished one stays `pending` for a later retry.

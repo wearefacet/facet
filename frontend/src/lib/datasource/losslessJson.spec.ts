@@ -3,7 +3,12 @@
 
 import { describe, it, expect } from 'vitest';
 
-import { parseLosslessJson } from './losslessJson.js';
+import {
+	LosslessInt,
+	encodeLosslessIntFields,
+	parseLosslessJson,
+	stringifyLosslessJson
+} from './losslessJson.js';
 
 /**
  * Unit tests for the lossless JSON parse.
@@ -130,5 +135,107 @@ describe('parseLosslessJson — invalid input', () => {
 
 	it('leaves a leading-zero literal verbatim, so the parse rejects it', () => {
 		expect(() => parseLosslessJson('[0079223372036854775808]')).toThrow(SyntaxError);
+	});
+});
+
+describe('LosslessInt', () => {
+	it('accepts canonical integer literals, signed or not', () => {
+		expect(new LosslessInt('0').literal).toBe('0');
+		expect(new LosslessInt('9007199254740993').literal).toBe('9007199254740993');
+		expect(new LosslessInt('-9223372036854775808').literal).toBe('-9223372036854775808');
+	});
+
+	it('refuses every non-canonical spelling', () => {
+		expect(() => new LosslessInt('007')).toThrow();
+		expect(() => new LosslessInt('1.5')).toThrow();
+		expect(() => new LosslessInt('1e3')).toThrow();
+		expect(() => new LosslessInt('+1')).toThrow();
+		expect(() => new LosslessInt('--1')).toThrow();
+		expect(() => new LosslessInt('')).toThrow();
+		expect(() => new LosslessInt('abc')).toThrow();
+	});
+});
+
+describe('stringifyLosslessJson', () => {
+	it('emits a LosslessInt as a raw JSON number, never quoted', () => {
+		expect(stringifyLosslessJson({ f_int: new LosslessInt('-9223372036854775808') })).toBe(
+			'{"f_int":-9223372036854775808}'
+		);
+	});
+
+	it('keeps digit strings quoted — a text field never becomes a number', () => {
+		expect(stringifyLosslessJson({ note: '9223372036854775807' })).toBe(
+			'{"note":"9223372036854775807"}'
+		);
+	});
+
+	it('matches JSON.stringify for JSON-safe values without markers', () => {
+		const value = { a: 1, b: 'x"y\n', c: [1, 2.5, null, true, []], d: { e: 'é→' }, f: {}, g: 0 };
+		expect(stringifyLosslessJson(value)).toBe(JSON.stringify(value));
+	});
+
+	it('round-trips a marker through the lossless parse as an exact string', () => {
+		const text = stringifyLosslessJson({ v: new LosslessInt('9223372036854775807') }) as string;
+		expect(parseLosslessJson(text)).toEqual({ v: '9223372036854775807' });
+	});
+
+	it('keeps the money and period object shapes verbatim', () => {
+		const body = {
+			f_money: { value: '85000.00', currency: 'USD' },
+			f_period: { start: '2026-01-01T00:00:00Z', end: '2026-01-02T00:00:00Z' }
+		};
+		expect(stringifyLosslessJson(body)).toBe(JSON.stringify(body));
+	});
+
+	it('drops undefined object values and nulls array slots like JSON.stringify', () => {
+		expect(stringifyLosslessJson({ a: undefined, b: null })).toBe('{"b":null}');
+		expect(stringifyLosslessJson([undefined, 1])).toBe('[null,1]');
+	});
+
+	it('serializes a bare scalar at the top level', () => {
+		expect(stringifyLosslessJson(42)).toBe('42');
+		expect(stringifyLosslessJson('x')).toBe('"x"');
+		expect(stringifyLosslessJson(null)).toBe('null');
+		expect(stringifyLosslessJson(undefined)).toBeUndefined();
+	});
+});
+
+describe('encodeLosslessIntFields', () => {
+	const keys = new Set(['f_int', 'f_duration']);
+
+	it('wraps a canonical integer string under an integer-family key', () => {
+		const wire = encodeLosslessIntFields(
+			{ f_int: '-9223372036854775808', f_string: 'S-edge' },
+			keys
+		);
+		expect(wire.f_string).toBe('S-edge');
+		expect(wire.f_int).toBeInstanceOf(LosslessInt);
+		expect((wire.f_int as LosslessInt).literal).toBe('-9223372036854775808');
+	});
+
+	it('wraps a duration seconds string the same way', () => {
+		const wire = encodeLosslessIntFields({ f_duration: '9007199254740993' }, keys);
+		expect((wire.f_duration as LosslessInt).literal).toBe('9007199254740993');
+	});
+
+	it('keeps digit strings under other keys quoted', () => {
+		const wire = encodeLosslessIntFields({ note: '9223372036854775807' }, keys);
+		expect(wire.note).toBe('9223372036854775807');
+	});
+
+	it('passes numbers, null, and non-canonical text through untouched', () => {
+		const diff = { f_int: 5, f_duration: null, other: '1,234' };
+		expect(encodeLosslessIntFields(diff, keys)).toEqual(diff);
+	});
+
+	it('returns the original object when nothing wraps', () => {
+		const diff = { f_string: 'x' };
+		expect(encodeLosslessIntFields(diff, keys)).toBe(diff);
+	});
+
+	it('does not mutate the diff it wraps', () => {
+		const diff = { f_int: '9007199254740993' };
+		encodeLosslessIntFields(diff, keys);
+		expect(diff.f_int).toBe('9007199254740993');
 	});
 });

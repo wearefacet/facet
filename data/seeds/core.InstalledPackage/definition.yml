@@ -1,0 +1,101 @@
+# core.InstalledPackage — one installed marketplace package.
+#
+# The installer's record of what a package put on this instance: the
+# manifest identity, the name map it installed under, and one surfaces
+# entry per installed doctype, view, role template, and app with the
+# canonical-JSON fingerprint the upgrade service compares against to
+# detect hand edits (plan §4.4 — drift is computed on demand at upgrade
+# time, never tracked by a write-path flag). One document per package.
+#
+# The CLI install and the upgrade service are the writers; the document
+# exists so the admin UI and the upgrade plan can list what is installed
+# and what drifted. No named actions.
+doctype: InstalledPackage
+domain: core
+schema_version: 1
+aggregate_root: true
+display_name: "{{ name }} {{ package_version }}"
+description: "One marketplace package installed on this instance. Records the manifest identity (name, version, publisher), the audit trail (who installed and when, when last upgraded), the domain name map the package installed under, and one surfaces entry per installed doctype, document view, collection view, role template, and app carrying the fingerprint the upgrade service compares against to detect hand edits. Written by the package installer; see doc/backend/packages.md."
+icon: package-check
+fields:
+  name:
+    type: string
+    required: true
+    unique: true
+    title: Name
+    description: "The package name from the manifest — the stable identity across versions (e.g. 'crm-b2b'). Lowercase, starts with a letter; digits and hyphens after. The document id is core.InstalledPackage.{name}."
+    pattern: "^[a-z][a-z0-9-]*$"
+    pattern_flags: ""
+    min: 1
+    max: 64
+    filters: [equality, text_search]
+  package_version:
+    type: string
+    required: true
+    title: Package Version
+    description: "The installed release's strict semver (X.Y.Z) from the manifest. Bumped by the upgrade service; never hand-edited. Named package_version — `version` is a reserved projections column name."
+    pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    pattern_flags: ""
+    min: 5
+    max: 32
+    filters: [equality]
+  publisher:
+    type: string
+    title: Publisher
+    description: "The manifest's publisher slug (e.g. 'amplitude'). Optional: a package may omit it."
+  installed_at:
+    type: datetime
+    required: true
+    title: Installed At
+    description: "When the install ran (UTC)."
+  installed_by:
+    type: string
+    required: true
+    title: Installed By
+    description: "Who ran the install: the account id for a console install, 'system' for a CLI install."
+  upgraded_at:
+    type: datetime
+    title: Upgraded At
+    description: "When the last upgrade ran (UTC). Absent until the first upgrade."
+  domain_map:
+    type: object
+    title: Domain Map
+    description: "The name map the package installed under: keys are the manifest's provided domain names, values the names the domains actually landed under ({crm: 'crm2'} when the admin renamed a colliding domain). A package that installed under its own names maps every domain to itself."
+  surfaces:
+    type: array
+    title: Surfaces
+    description: "One entry per surface the package installed, with the fingerprint the upgrade service recomputes to detect hand edits (hash unchanged — managed, apply the upgrade; hash changed — customized, the plan lists it and v1 refuses that surface unless the admin confirms a partial upgrade). Fingerprints are the first 12 hex chars of the SHA-256 of the surface's canonical JSON — the same convention the role-template version stamp uses."
+    items:
+      type: object
+      title: Surface
+      description: "One installed surface: what kind it is, its qualified id on this instance, and the fingerprint of its content as installed."
+      properties:
+        kind:
+          type: string
+          required: true
+          title: Kind
+          description: "The surface kind: 'doctype', 'document_view', 'collection_view', 'role_template', or 'app'."
+        id:
+          type: string
+          required: true
+          title: Id
+          description: "The surface's qualified id on this instance (e.g. 'sales.Contact', 'iam.RoleTemplate.sales_rep', 'app.App.portal')."
+        fingerprint:
+          type: string
+          required: true
+          title: Fingerprint
+          description: "The 12-hex canonical-JSON content hash of the surface as the package installed it."
+  status:
+    type: enum
+    required: true
+    default: installed
+    title: Status
+    description: "Lifecycle state of the install. 'installed' — the package is at its recorded version. 'partially_upgraded' — the last upgrade applied only after the admin confirmed skipping customized surfaces. 'uninstalled' — the package was removed; the record is kept for the audit trail."
+    values:
+    - key: installed
+      color: "#008f79"
+    - key: partially_upgraded
+      color: "#d97706"
+    - key: uninstalled
+      color: "#64748b"
+    filters: [equality]

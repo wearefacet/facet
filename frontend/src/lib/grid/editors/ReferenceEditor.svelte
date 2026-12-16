@@ -69,8 +69,8 @@
 		void tick().then(() => {
 			if (seed != null) return;
 			const input = rootEl?.querySelector<HTMLInputElement>('.ref-input');
-			if (input) input.focus();
-			else rootEl?.querySelector<HTMLElement>('.ref-rec')?.focus();
+			if (input) input.focus({ preventScroll: true });
+			else rootEl?.querySelector<HTMLElement>('.ref-rec')?.focus({ preventScroll: true });
 		});
 	});
 
@@ -81,7 +81,7 @@
 
 	/** Mount action for the degrade input — focus it on open. */
 	function focusInputAction(node: HTMLInputElement): void {
-		node.focus();
+		node.focus({ preventScroll: true });
 	}
 
 	/** Capture-phase keys — the commit and cancel decisions run before the

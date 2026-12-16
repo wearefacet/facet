@@ -134,7 +134,7 @@ The coverage check enforces the rule that a feature cannot ship undocumented: ev
 
 | File | Covers |
 | --- | --- |
-| `inventory.yml` | One entry per feature ID (`id`, `name`, `area`) — 158 IDs in 10 areas (`AI`, `APP`, `AUD`, `AUT`, `DOC`, `DOM`, `FE`, `IAM`, `PLT`, `RBC`), pinned to `envelope@c2f1427e`. An entry may carry `reference-only: true` (the ID appears only on reference pages — rule R2 exempts it from coverage) or `removed: <version>` (the feature left the product — the check skips it for coverage, and a citation of it surfaces as unknown). |
+| `inventory.yml` | One entry per feature ID (`id`, `name`, `area`) — 170 IDs in 11 areas (`AI`, `APP`, `AUD`, `AUT`, `DOC`, `DOM`, `FE`, `IAM`, `PLT`, `RBC`, `PKG`), pinned to `envelope@35d690ca`. An entry may carry `reference-only: true` (the ID appears only on reference pages — rule R2 exempts it from coverage) or `removed: <version>` (the feature left the product — the check skips it for coverage, and a citation of it surfaces as unknown). |
 | `coverage-exclude.yml` | IDs exempt from the check, each with a one-line reason. DOC-08 is the example: an internal primitive with no user-facing surface. |
 | `scripts/check-coverage.mjs` | The check itself. Reads the two YAML files and every English page. |
 
@@ -142,7 +142,7 @@ The check scans `src/content/docs/**/*.md` and `.mdx`, English tree only — Fre
 
 Rule R2 scopes coverage to task pages: only a `how-to`, `tutorial` or `explanation` page establishes coverage of an ID. A `reference` or `overview` citation alone does not cover — a feature a reader can act on needs a page that acts. The check also reports:
 
-- **R5** — non-`overview` pages with an empty `features` list (a how-to that covers nothing is a smell, not an error).
+- **R5** — non-`overview` pages with an empty `features` list (a how-to that covers nothing is a smell, not an error). The `discover/` and `reference/` trees are exempt by design: the discovery pages sell the product rather than document features, and the generated or index pages carry no feature list.
 - **Missing `type`** — every page except the landing page must carry a `type`.
 - **Long titles** — `title` over 40 characters.
 
@@ -159,7 +159,7 @@ Rules:
 - Never hand-edit a generated page. Every generated page opens with a note naming its source of truth and its make target; fix the generator instead.
 - A generator writes the whole page — front-matter included — and stamps `verified_at` from `git rev-parse --short HEAD` at generation time. Output is byte-stable for one commit: running a target twice changes nothing.
 - A generator fails loudly (non-zero exit) when its source of truth has a shape it does not recognize. It never silently skips an entry.
-- The release workflow must run `make gen-docs` before the site build so the pages track the code they describe. Wiring that line belongs to the release pipeline owner; this repo holds no release CI file yet — record the line there when it exists.
+- CI keeps the generated pages honest: the `docs-drift` job in `.github/workflows/ci.yml` re-runs the DB-free Crystal generators, the feature index, and the REST vendoring, then fails on any diff under `src/content/docs/reference/` or in `public/api/openapi.json` — the same contract as the `openapi-drift` job. The npm-CLI generator stays outside CI: it refuses to run without a built `packages/cli/dist`, a build artifact — run `make gen-docs-npm-cli` locally after changing the CLI package, before committing.
 - Two generators have environment needs: `gen-docs-agent-tools` requires the dev AI settings (`.env.dev`, or the `FACET_AI_*` variables) because the tool registry loads `config.dev.yml`, and `gen-docs-npm-cli` refuses to run when `packages/cli/dist` is older than its TypeScript sources (build the package first).
 - The feature index (`gen-docs-feature-index`) reads `site-docs/inventory.yml` and every English page's `features` front-matter — the same data, parsers, and wildcard rules as `scripts/check-coverage.mjs` — so run it after the other pages change; it is last in the `make gen-docs` chain.
 

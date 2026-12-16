@@ -29,9 +29,8 @@ and falls back to the table.
   logic).
 - `frontend/src/lib/grid/filterMatch.ts` — the client-side `field__op` matcher behind the
   created row's "hidden by filter" dim (pure logic).
-- `frontend/src/lib/grid/floatPlacement.ts` — the inline floaters' flip action
-  (`placeFloater`) and the portalled pickers' one-shot viewport placement
-  (`portalFloater`).
+- `frontend/src/lib/grid/floatPlacement.ts` — the portalled panels' one-shot viewport
+  placement (`portalFloater`).
 - `frontend/src/lib/grid/writeQueue.ts` — per-row write batching, concurrency cap, and the
   action-scoped session undo/redo history.
 - `frontend/src/lib/grid/coerce.ts` — raw text → typed value for the text editors and the
@@ -79,7 +78,9 @@ change. Grid-only settings live under `config.grid`, the same nesting `calendar`
 | `editable` | `true` only on booleans; absent = read-only | A writable column is editable unless `false`. Only the opt-out persists — the editor drops a checked flag, so a stored config never carries a redundant `editable: true`. |
 
 A writable column is a schema field whose type is in `WRITABLE_FIELD_TYPES`
-(`grid/fieldTypes.ts`) and that is neither `read_only` nor `write_only`. The system
+(`grid/fieldTypes.ts`) and that is none of `read_only`, `write_only`, or
+replicated — a replicated field is a server-copied value, and a caller write
+answers 422 (see `Document::Validation`'s read-only gate). The system
 timestamps (`created_at` / `updated_at`) and actor columns (`created_by` /
 `last_updated_by` — a read-only `iam.Account` reference for a bare account ULID, the localized System label for a machine principal) render but never edit. Containers, `data`, `file`,
 `secret`, and `any` never edit — the peek drawer owns them.
@@ -214,7 +215,11 @@ toolbar pattern (search, filter chips). On top of that it adds:
   mode. Writes go through `writeQueue.ts` — one PATCH per row, concurrency cap 4, with a
   stacked session history (⌘Z undo, ⌘⇧Z / ⌘Y redo). One user gesture is one undo unit:
   a cell commit, a boolean flip, or a whole pasted block — and an undo write never
-  records itself, so ⌘Z walks the stack instead of toggling the last state. The gutter
+  records itself, so ⌘Z walks the stack instead of toggling the last state. Integer-family
+  values the lossless parse holds as exact strings (an int64 past 2^53) ride every PATCH as
+  raw JSON numbers (`encodeLosslessIntFields` keyed to the doctype's `integer`/`duration`
+  fields — see [`workflow.md`](workflow.md) → Lossless integer round-trip), so an undo or
+  redo of such a cell is accepted, never a quoted-string 422. The gutter
   cell is the row's commit status: the line number yields to a spinner while the row has
   a write in flight (a pasted block spins every touched row), and it takes the danger
   tint with the first failure's tooltip when a write fails — the number stays, so the
@@ -244,10 +249,11 @@ toolbar pattern (search, filter chips). On top of that it adds:
   create door. Removing a column clamps the frozen count to the remaining set.
 - **Column builder** — the two-pane picker with the grid sections. The available pane
   groups the remaining fields into **Editable in grid** (writable schema fields) and
-  **Read-only** (`data`, `read_only` fields, the system timestamps); `write_only` fields
+  **Read-only** (`data`, `read_only`, and replicated fields, the system timestamps); `write_only` fields
   are never offered. Each selected row carries the label input, the field key, the type
   badge, the Edit checkbox (writable fields only), the Frozen marker (rows inside the
-  frozen count), and the remove action. A key that no longer resolves to a field shows a
+  frozen count), and the remove action. A computed column shows the fx note, a
+  replicated one the replicated note; a key that no longer resolves to a field shows a
   warning note — the row stays until the author removes it.
 - **Row sort** — a field `Select` over the sortable fields plus the system timestamps, and
   an ascending/descending toggle that composes the one-entry `sort` array with the `-`
@@ -291,8 +297,12 @@ operators, and `grid.sort` entries that exist and are sortable. The frontend
   and fill is the fill handle in a later phase.
 - Undo and redo skip keys a row no longer carries (another actor or a later action
   changed them) with one error toast per press — `grid_undo_skipped` / `grid_redo_skipped`.
-- Undo of an action whose PATCH is still in flight is safe: the queue serializes per row,
-  and the straggler op's entry lands after the press — the next ⌘Z picks it up.
+- An undo or redo press first waits (`writeQueue.settle()`) for every write queued before
+  it, so the entries of a paste still in flight are all recorded when the pop runs — one
+  press pops the complete action, never a resolved-only subset. A revert or re-apply the
+  backend refuses is loud: one error toast counts the failed rows (`grid_undo_failed` /
+  `grid_redo_failed`) while the per-cell error frames keep the reason, and the group sits
+  on the redo stack, so ⌘⇧Z re-attempts it.
 - Fill down is a later phase. The always-present ghost create row and its draft ship
   (`allow_create` + the viewer's `create` grant); paste-overflow into the draft row — the
   design's paste preview — is the next phase of it.
@@ -307,20 +317,32 @@ operators, and `grid.sort` entries that exist and are sortable. The frontend
   cells paint no user-agent outline — the focused cell's ring is the one highlight. The
   UA outline would only paint while the window is focused, so it read as a stray
   highlight that vanished on screenshots.
-- The grid's floaters split in two. The inline panels — the floating editor frame (the
-  `longtext` and the datetime-family editors) — scroll with the grid and mount through
-  the `placeFloater` action (`grid/floatPlacement.ts`), which flips them before the
-  first paint when the grid's scroll box would cut them: upward when the room above
-  holds the whole panel (`open-up`), right-aligned when the box cuts its right
-  (`open-right`). The panels whose list or label must never clip — the enum listbox,
-  the reference picker's record menu (via its `portalMenus` prop), and the cell's
-  failure label — portal to the document body through the `portalFloater` action:
-  below the anchor when the panel fits, above when it fits, otherwise on the roomier
-  side with the height capped to the space; shifted into the viewport. The record menu
-  spans its anchor's width (the field's in-flow width); the enum list and the failure
-  label keep their natural width. The placement
-  is one shot — editors close on grid scroll and window resize, so nothing
-  repositions while a panel is open.
+- The grid's floaters all portal to the document body through the `portalFloater` action
+  (`grid/floatPlacement.ts`) — no panel clips against the grid's scroll box: the enum
+  listbox, the reference picker's record menu (via its `portalMenus` prop), the money
+  input's currency menu, the cell's failure label, and the floating editor frames (the
+  `longtext` and the datetime-family editors). A one-row grid has no room to flip inside
+  the scroll box — the room above the first cell holds only the header — so the frames
+  left the box with the pickers. The placement is viewport-aware and one shot — editors
+  close on grid scroll and window resize, so nothing repositions while a panel is open.
+  A drop panel (a menu, a list, the failure label) sits below the anchor when it fits
+  under it, above when it fits over it, otherwise on the roomier side with the height
+  capped to the space; shifted into the viewport. The record menu spans its anchor's
+  width (the field's in-flow width); the enum list and the failure label keep their
+  natural width. A cover panel (an editor frame) sits on the anchor cell's top-left — it
+  replaces the cell — and flips to growing upward from the cell's bottom when the
+  viewport has no room below; the `longtext` frame takes the cell's width, the datetime
+  and period frames keep their max-content width. The editor frame's placement is
+  synchronous (`immediate`) — the child editor mounts and takes the focus in the same
+  flush, and a focused input poking past the scroller's bottom on a last-row cell would
+  trip the close-on-scroll contract before a deferred placement landed; the placement
+  re-measures one frame out. The move keeps the focus and the text selection a freshly
+  mounted editor set — reparenting blurs the active element, and the seeded draft would
+  lose the keystrokes that follow — and the restore runs after the panel renders again
+  (focus refuses a `visibility: hidden` element). Every cell editor focuses with
+  `preventScroll`: the grid owns the scrolling (`ensureRowVisible`, `ensureCellVisible`),
+  and a focus reveal into the scroll box reads as a user scroll — the open editor would
+  commit and close on its own open.
 - The picker panels carry global DOM ids (`grid-enum-opt-*`, the picker's listbox ids);
   only one editor opens at a time, so the ids never collide.
 - The stories seed explicit column sets, not `defaultColumns` — the fixture loader sorts

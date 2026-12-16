@@ -226,17 +226,25 @@ describe "App::ApiKeys" do
 
       first = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
 
-      # Repoint the app at the viewer role.
+      # Repoint the app at another role that covers the grants — the
+      # issuance gate refuses a role that misses a required grant action,
+      # so the re-sync fixture needs a usable target.
+      role_id = "iam.Roles.repointed-#{unique_suffix}"
+      Facet::Mutation::Client.create(
+        db, "iam", "Roles", doc_id: role_id,
+        content: %({"name": "repointed-#{unique_suffix}", "description": "Repointed role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "*", "on": "crm.Contact"}]}),
+        actioner_id: "system",
+      )
       upd = Facet::Document::Update.call(db, "app", "App", app[:id],
-        %({"service_role_id": "iam.Roles.viewer"}), Facet::RBAC::AuthContext.system)
+        %({"service_role_id": "#{role_id}"}), Facet::RBAC::AuthContext.system)
       upd.should be_a(Facet::Document::Update::Result)
 
       second = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
-      second.role_id.should eq("iam.Roles.viewer")
+      second.role_id.should eq(role_id)
       second.service_account_id.should eq(first.service_account_id)
 
       account = Facet::IAM::Helpers.find_account_by_id(db, first.service_account_id).not_nil!
-      account[:roles].should eq(["iam.Roles.viewer"])
+      account[:roles].should eq([role_id])
     end
   end
 
@@ -298,7 +306,7 @@ describe "App::ApiKeys" do
       role_id = "iam.Roles.noapi-#{unique_suffix}"
       Facet::Mutation::Client.create(
         db, "iam", "Roles", doc_id: role_id,
-        content: %({"name": "noapi-#{unique_suffix}", "description": "Browser-only role", "visible_tags": ["default"], "connectivity": [], "permissions": [{"action": "read", "on": "*.*"}]}),
+        content: %({"name": "noapi-#{unique_suffix}", "description": "Browser-only role", "visible_tags": {"*.*": ["default"]}, "connectivity": [], "permissions": [{"action": "read", "on": "*.*"}]}),
         actioner_id: "system",
       )
       body = %({
@@ -322,21 +330,34 @@ describe "App::ApiKeys" do
   end
 
   it "refuses an auth context when the service role misses a required grant action" do
-    # The run-48 fixture: the app demands `create` (required) on crm.Contact,
-    # the pinned service role is read-only. The key verifies — the credential
-    # is fine — but the auth-context build returns nil, which the request
-    # path answers as the opaque 401. The diagnostics helper names the gap
-    # the operator sees in the WARN log; the response still names nothing.
+    # The runtime backstop: the mismatch can arise after issuance — the
+    # service role's permission lines are narrowed (or the app's grants
+    # widened) once the key already exists. The key verifies — the
+    # credential is fine — but the auth-context build returns nil, which
+    # the request path answers as the opaque 401; the WARN log names the
+    # gap, the response still names nothing. (Issuance itself now refuses
+    # a pairing that misses a required action — see the gate spec above.)
     with_db do |db|
       seed_app_key_roles(db)
-      app = create_backend_app(db)
+      create_crm_contact(db)
 
-      # Repoint the app at the read-only viewer role.
-      upd = Facet::Document::Update.call(db, "app", "App", app[:id],
-        %({"service_role_id": "iam.Roles.viewer"}), Facet::RBAC::AuthContext.system)
+      # A usable pairing: the role covers the grant's required `create`.
+      role_id = "iam.Roles.drift-#{unique_suffix}"
+      Facet::Mutation::Client.create(
+        db, "iam", "Roles", doc_id: role_id,
+        content: %({"name": "drift-#{unique_suffix}", "description": "Drift role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "create", "on": "crm.Contact"}, {"action": "read", "on": "crm.Contact"}]}),
+        actioner_id: "system",
+      )
+      app_id = create_backend_app_with_role(db, role_id, [
+        %({"target": "crm.Contact", "actions": [{"name": "create", "required": true}]}),
+      ])
+      key = Facet::App::ApiKeys.issue(db, app_id).as(Facet::App::ApiKeys::Issued)
+
+      # Drift: the role loses the required `create` line after issuance.
+      upd = Facet::Document::Update.call(db, "iam", "Roles", role_id,
+        %({"permissions": [{"action": "read", "on": "crm.Contact"}]}), Facet::RBAC::AuthContext.system)
       upd.should be_a(Facet::Document::Update::Result)
 
-      key = Facet::App::ApiKeys.issue(db, app[:id]).as(Facet::App::ApiKeys::Issued)
       verified = Facet::IAM::ApiKey.verify(db, key.key)
       verified.should_not be_nil
       v = verified.not_nil!
@@ -346,13 +367,7 @@ describe "App::ApiKeys" do
 
       Facet::RBAC::GrantResolver.role_usable?(app_scope, active_role).should be_false
       missing = Facet::RBAC::GrantResolver.missing_required_actions(app_scope, active_role)
-      missing.should contain("create on crm.Contact")
-
-      # The request path refuses at the usability gate — the WARN log names
-      # `missing` — and answers 401 without a scope. (`resolve` alone would
-      # still emit the covered `read` entry; the gate runs first.)
-      Facet::RBAC::GrantResolver.missing_required_actions(app_scope, active_role)
-        .should eq(["create on crm.Contact"])
+      missing.should eq(["create on crm.Contact"])
     end
   end
 end
@@ -465,7 +480,7 @@ describe "App API-key routes" do
       role_id = "iam.Roles.domain-wide-#{unique_suffix}"
       Facet::Mutation::Client.create(
         db, "iam", "Roles", doc_id: role_id,
-        content: %({"name": "domain-wide-#{unique_suffix}", "description": "Domain-wide role", "visible_tags": ["default"], "connectivity": ["api"], "permissions": [{"action": "*", "on": "crm"}]}),
+        content: %({"name": "domain-wide-#{unique_suffix}", "description": "Domain-wide role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "*", "on": "crm"}]}),
         actioner_id: "system",
       )
       app_id = create_backend_app_with_role(db, role_id, [
@@ -487,7 +502,7 @@ describe "App API-key routes" do
       role_id = "iam.Roles.disjoint-#{unique_suffix}"
       Facet::Mutation::Client.create(
         db, "iam", "Roles", doc_id: role_id,
-        content: %({"name": "disjoint-#{unique_suffix}", "description": "Disjoint role", "visible_tags": ["default"], "connectivity": ["api"], "permissions": [{"action": "*", "on": "hr"}]}),
+        content: %({"name": "disjoint-#{unique_suffix}", "description": "Disjoint role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "*", "on": "hr"}]}),
         actioner_id: "system",
       )
       app_id = create_backend_app_with_role(db, role_id, [
@@ -517,11 +532,68 @@ describe "App API-key routes" do
       role_id = "iam.Roles.concrete-#{unique_suffix}"
       Facet::Mutation::Client.create(
         db, "iam", "Roles", doc_id: role_id,
-        content: %({"name": "concrete-#{unique_suffix}", "description": "Concrete role", "visible_tags": ["default"], "connectivity": ["api"], "permissions": [{"action": "*", "on": "crm.Contact"}]}),
+        content: %({"name": "concrete-#{unique_suffix}", "description": "Concrete role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "*", "on": "crm.Contact"}]}),
         actioner_id: "system",
       )
       app_id = create_backend_app_with_role(db, role_id, [
         %({"target": "crm.Contact", "actions": [{"name": "read", "required": true}]}),
+      ])
+
+      issued = Facet::App::ApiKeys.issue(db, app_id)
+      issued.should be_a(Facet::App::ApiKeys::Issued)
+      issued.as(Facet::App::ApiKeys::Issued).role_id.should eq(role_id)
+    end
+  end
+
+  it "refuses issuance when the role misses a required grant action (422, names the gap)" do
+    with_db do |db|
+      seed_app_key_roles(db)
+      create_crm_contact(db)
+      # The grant declares `write` (expanded to create + update, required);
+      # the role covers only `create`. The intersection is non-empty, so the
+      # reach gate passes — but `role_usable?` would fail at every request
+      # and the key would 401 in a loop. Refuse at issuance and name the
+      # missing action.
+      role_id = "iam.Roles.create-only-#{unique_suffix}"
+      Facet::Mutation::Client.create(
+        db, "iam", "Roles", doc_id: role_id,
+        content: %({"name": "create-only-#{unique_suffix}", "description": "Create-only role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "create", "on": "crm.Contact"}]}),
+        actioner_id: "system",
+      )
+      app_id = create_backend_app_with_role(db, role_id, [
+        %({"target": "crm.Contact", "actions": [{"name": "write", "required": true}]}),
+      ])
+
+      result = Facet::App::ApiKeys.issue(db, app_id)
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("required grant actions")
+      err.message.should contain("update on crm.Contact")
+
+      # No key row exists — the refusal precedes issuance.
+      db.query_one(
+        "SELECT COUNT(*) FROM api_keys WHERE app_id = $1", app_id, as: Int64
+      ).should eq(0)
+    end
+  end
+
+  it "issues when the uncovered grant actions are optional" do
+    with_db do |db|
+      seed_app_key_roles(db)
+      create_crm_contact(db)
+      # An optional action never rejects the role (`GrantResolver
+      # .missing_required_actions` walks required declarations only): the
+      # key issues, and the uncovered action simply stays outside the
+      # effective scope.
+      role_id = "iam.Roles.opt-coverage-#{unique_suffix}"
+      Facet::Mutation::Client.create(
+        db, "iam", "Roles", doc_id: role_id,
+        content: %({"name": "opt-coverage-#{unique_suffix}", "description": "Create-only role", "visible_tags": {"*.*": ["default"]}, "connectivity": ["api"], "permissions": [{"action": "create", "on": "crm.Contact"}]}),
+        actioner_id: "system",
+      )
+      app_id = create_backend_app_with_role(db, role_id, [
+        %({"target": "crm.Contact", "actions": [{"name": "write", "required": false}]}),
       ])
 
       issued = Facet::App::ApiKeys.issue(db, app_id)

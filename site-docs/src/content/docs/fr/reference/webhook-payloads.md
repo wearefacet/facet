@@ -6,7 +6,7 @@ audience: [developer, operator]
 features: [AUT-03]
 sidebar:
   order: 7
-verified_at: 008dd880
+verified_at: a49bd82
 ---
 
 Utilisez cette page pour lire un corps de webhook et vérifier sa signature
@@ -66,7 +66,7 @@ Les champs de transport du document webhook — `url`, `secret`,
 | Mutations de document : `created`, `updated`, `deleted`, une action nommée, `migrated`, `rolled_back` | `{ "id": "<doc_id>" }` — une trame d’id de document, pas un corps de document. Récupérez le document via l’API quand vous avez besoin de son contenu. |
 | `child_changed` | `{ "id", "action", "child": {"doc_type", "doc_id"}, "parent": {"doc_type", "doc_id"} }` — la trame de changement de l’agrégat parent. |
 | `notified` | `{ "id", "notification": { ... } }` — l’enregistrement de notification : `notification_id`, `account_id`, `kind`, `title`, `body`, `data`, `actions`, `created_at`, et les pointeurs du document. |
-| Cycle de vie de job : `export_completed`, `export_failed`, `import_completed`, `import_failed`, et les quatre noms `domain_*` | `{ "id": "<job_id>", "export" \| "import": { ... } }` — le rapport du job : des comptages comme `row_count`, `created`, `updated`, `skipped`, plus `artifact_id` et `format` quand ils s’appliquent. |
+| Cycle de vie de job : `export_completed`, `export_failed`, `import_completed`, `import_failed`, et les noms `domain_*` et `package_*` | `{ "id": "<job_id>", "export" \| "import" \| "package_install": { ... } }` — le rapport du job : des comptages comme `row_count`, `created`, `updated`, `skipped`, plus `artifact_id` et `format` quand ils s’appliquent. |
 
 ### Noms d’événements
 
@@ -86,6 +86,9 @@ d’événements.
 | `child_changed` | Changements des enfants possédés de l’agrégat lié. | oui |
 | `export_completed`, `export_failed`, `import_completed`, `import_failed` | Jobs d’import/export de documents. | oui |
 | `domain_export_completed`, `domain_export_failed`, `domain_import_completed`, `domain_import_failed` | Jobs de domaine portable sur `core.Domain`. | oui |
+| `package_install_completed`, `package_install_failed` | Jobs d’installation de package marketplace sur `core.InstalledPackage`. | oui |
+| `package_upgrade_completed`, `package_upgrade_failed` | Jobs de mise à jour de package marketplace sur `core.InstalledPackage`. | oui |
+| `package_uninstall_completed`, `package_uninstall_failed` | Jobs de désinstallation de package marketplace sur `core.InstalledPackage`. | oui |
 
 Un événement opt-in ne se déclenche que si la liste `events` du webhook
 le nomme. Un webhook sans liste `events` n’en reçoit jamais.

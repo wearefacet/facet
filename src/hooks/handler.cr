@@ -27,7 +27,11 @@ module Facet
     #    + `content["id"]`.
     # 3. **Registry lookup** — find `event` hooks whose source selector
     #    matches the source doctype (`hooks_for` returns the union of
-    #    specific and domain-wide entries).
+    #    specific and domain-wide entries), then keep only the hooks owned
+    #    by the consuming domain. Every owning domain has its own consumer
+    #    group on the same source channel, so one message is read once per
+    #    owning domain; the scope makes each read run only that domain's
+    #    hooks, so each hook fires exactly once per source event.
     # 4. **Event filter** — if a hook declares `source_events`, skip it
     #    unless the event name is in the list.
     # 5. **Run** — for each matching hook, open a `Hooks::Executor` under
@@ -42,12 +46,25 @@ module Facet
     class Handler
       Log = ::Log.for("facet.hooks.handler")
 
+      # Dedupe state for the grant-gate warning — see `warn_gate_refused`.
+      # The handler is one long-lived instance shared by every subscriber
+      # fiber, so the set is mutex-guarded.
+      @gate_mutex : Mutex
+      @gate_warned : Set(Tuple(String, String, String))
+      @gate_warned_generation : UInt64
+
       def initialize(@registry : Registry)
+        @gate_mutex = Mutex.new
+        @gate_warned = Set(Tuple(String, String, String)).new
+        @gate_warned_generation = 0
       end
 
       # Entry point — invoked by the `Event::Manager` for each message on a
-      # source doctype stream.
-      def call(msg : Facet::Event::Message) : Nil
+      # source doctype stream. `consuming_domain` is the owning domain of
+      # the stream subscriber that read the message; the handler runs only
+      # the hooks that domain owns. `nil` runs every hook for the source
+      # doctype — the direct-call path outside the manager.
+      def call(msg : Facet::Event::Message, consuming_domain : String? = nil) : Nil
         # 1. Reentrancy gate.
         if reentrant?(msg)
           Log.debug { "Skipping reentrant event on #{source_descriptor(msg)}" }
@@ -58,8 +75,11 @@ module Facet
         source_doctype, source_id, event_name = resolve_source(msg)
         return if source_doctype.nil? || source_id.nil?
 
-        # 3. Registry lookup.
+        # 3. Registry lookup, scoped to the consuming domain.
         hooks = @registry.hooks_for(source_doctype)
+        if consuming_domain
+          hooks = hooks.select { |hook| hook.owning_domain == consuming_domain }
+        end
         return if hooks.empty?
 
         # 4. Event filter per hook — keep only those whose `source_events`
@@ -119,10 +139,7 @@ module Facet
         source_domain, source_doctype_unq = parse_qualified(source_doctype)
         if source_domain && source_domain != owning_domain && source_doctype_unq
           unless Grants::Registry.active?(db, owning_domain, source_domain, source_doctype_unq)
-            Log.debug do
-              "Hook '#{hook.id}' on '#{owning_domain}' skipped — no active grant " \
-              "from '#{source_domain}' on '#{source_doctype}'"
-            end
+            warn_gate_refused(owning_domain, hook, source_domain, source_doctype)
             return
           end
         end
@@ -165,6 +182,43 @@ module Facet
         end
       rescue ex : Exception
         Log.error { "Hook '#{hook.id}' on '#{owning_domain}' failed: #{ex.message}" }
+      end
+
+      # ── Grant-gate warning ──────────────────────────────────────────
+
+      # Logs one WARN per (owning domain, hook id, source domain) when the
+      # grant gate refuses a fire. Every gated fire consumes its stream
+      # entry with no other signal — the WARN is the one line the hook
+      # author sees, the same stance as `Replication::SyncPull`'s refused
+      # pull. A grant or domain change rebuilds the hooks registry; the
+      # generation bump re-arms the warning, so a grant dropped by a
+      # widening publish (D6) warns again.
+      private def warn_gate_refused(
+        owning_domain : String,
+        hook : Definition::Hook,
+        source_domain : String,
+        source_doctype : String,
+      ) : Nil
+        key = {owning_domain, hook.id, source_domain}
+        generation = @registry.generation
+        first_refusal = @gate_mutex.synchronize do
+          if @gate_warned_generation != generation
+            @gate_warned.clear
+            @gate_warned_generation = generation
+          end
+          seen = @gate_warned.includes?(key)
+          @gate_warned << key
+          !seen
+        end
+        return unless first_refusal
+
+        Log.warn do
+          "Hook '#{hook.id}' on '#{owning_domain}' skipped — no active grant " \
+          "from '#{source_domain}' on '#{source_doctype}'. Create or activate a " \
+          "core.DomainGrant under '#{source_domain}' admitting '#{owning_domain}' " \
+          "on this doctype (one warn per hook and source domain; a grant or " \
+          "domain change re-arms it)"
+        end
       end
 
       # ── Payload construction ────────────────────────────────────────

@@ -4,8 +4,10 @@
 <!--
 	The period / dateperiod editor — mounts the platform's `PeriodPicker`
 	(`mode: 'date'` for `dateperiod`, `mode: 'datetime'` for `period`) in a
-	floating frame over the cell: the picker's two bound editors need more
-	room than one 40px row. The picker's own commit rule passes through —
+	floating frame over the cell (the frame portals to the document body —
+	a short grid's scroll box would cut it): the picker's two bound editors
+	need more room than one 40px row. The picker's own commit rule passes
+	through —
 	the pair commits only complete, `''` only cleared; a partial edit never
 	wipes a set range. Tab hops between the two bounds (the form flow, where
 	native Tab walks Start then End); from the End bound — or with Enter —
@@ -73,18 +75,21 @@
 		if (e.shiftKey) {
 			if (!last.contains(target)) return false;
 			e.preventDefault();
-			first.querySelector<HTMLInputElement>('input')?.focus();
+			first.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
 			return true;
 		}
 		if (!first.contains(target)) return false;
 		e.preventDefault();
-		last.querySelector<HTMLInputElement>('input')?.focus();
+		last.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
 		return true;
 	}
 
-	/** Mount action — the Start bound's first segment takes the focus. */
+	/** Mount action — the Start bound's first segment takes the focus. The
+	 *  reveal stays off: the frame is placed in the viewport, and a focus
+	 *  scroll into the grid's scroll box would trip the close-on-scroll
+	 *  contract on a last-row cell. */
 	function focusFirstSegment(node: HTMLElement): void {
-		node.querySelector<HTMLInputElement>('input')?.focus();
+		node.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
 	}
 </script>
 

@@ -1,0 +1,13 @@
+name: Asset portal
+description: A small hosted app over the asset register - the table, board and calendar views in one place.
+grants:
+  - target: assets.Item
+    actions:
+      - name: read
+        required: true
+      - name: create
+        required: true
+      - name: update
+        required: true
+      - name: delete
+        required: true

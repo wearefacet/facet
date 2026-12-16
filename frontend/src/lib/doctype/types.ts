@@ -431,6 +431,17 @@ export function isSortableField(fieldDef: FieldDef): boolean {
 }
 
 /**
+ * Whether an array item definition declares a reference target. The served
+ * definition normalizes a `doctype`-only item to `type: 'reference'`; the
+ * bare-doctype spelling matches too (F10-N1 — the same rule the backend
+ * validator's `reference_item_array?` applies).
+ */
+export function isReferenceItem(item: FieldDef | undefined | null): boolean {
+	if (!item) return false;
+	return item.type === 'reference' || (!item.type && item.doctype !== undefined);
+}
+
+/**
  * Parse a single raw field definition record into a typed {@link FieldDef}.
  */
 export function parseFieldDef(key: string, raw: Record<string, unknown>): FieldDef {

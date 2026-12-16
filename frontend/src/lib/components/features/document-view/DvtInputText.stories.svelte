@@ -48,6 +48,49 @@
 		children: [],
 		actions: []
 	};
+
+	/** A minimal def exposing `payload`, `note`, and `count` as `any` fields —
+	 *  the F10-N2 control contract: a non-scalar value edits as JSON text,
+	 *  scalars keep the plain-text edit. */
+	const anyDef: DoctypeDef = {
+		domain: 'test',
+		doctype: 'Test',
+		schema_version: 1,
+		aggregate_root: false,
+		fields: [
+			{ key: 'payload', type: 'any', title: 'Payload' },
+			{ key: 'note', type: 'any', title: 'Note' },
+			{ key: 'count', type: 'any', title: 'Count' }
+		],
+		children: [],
+		actions: []
+	};
+
+	// The bag the current story's template created. `sessionBag` keeps args
+	// read-only, so the values the component commits are observable only
+	// through the session clone captured here at render time.
+	const lastBag: { current: Record<string, unknown> | undefined } = { current: undefined };
+	function capturedBag(
+		values: Record<string, unknown> | undefined
+	): Record<string, unknown> | undefined {
+		const bag = sessionBag(values);
+		lastBag.current = bag;
+		return bag;
+	}
+
+	/**
+	 * Set one JSON draft through the native input and fire the input/change
+	 * pair the component commits on. `userEvent.type` parses braces and
+	 * brackets as keyboard modifiers, so raw JSON text cannot go through it.
+	 */
+	function typeJson(input: Element, text: string): void {
+		const el = input as HTMLInputElement;
+		el.value = text;
+		el.dispatchEvent(new Event('input', { bubbles: true }));
+		el.dispatchEvent(new Event('change', { bubbles: true }));
+	}
+
+	const INVALID_ANY_JSON = 'Invalid JSON. Fix the syntax before you save.';
 </script>
 
 <Story
@@ -397,6 +440,190 @@
 				document={doc({ qty: '5' }, 'crm.Line.2')}
 				values={sessionBag({ qty: '5' })}
 			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="AnyObjectShowsJson"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// F10-N2: a non-scalar `any` value shows the read pipeline's JSON
+		// text, never the DOM's [object Object].
+		await expect(canvas.getByDisplayValue('{"free":[1,2]}')).toBeVisible();
+		// Untouched: the bag still holds the stored structure, so an
+		// untouched save diffs empty and patches nothing.
+		await expect(lastBag.current?.payload).toEqual({ free: [1, 2] });
+	}}
+	args={{
+		template: {
+			type: 'input-text',
+			field: 'payload',
+			label: 'Payload'
+		} satisfies InputTextNode,
+		document: doc({ payload: { free: [1, 2] } }),
+		values: { payload: { free: [1, 2] } },
+		def: anyDef
+	}}
+>
+	{#snippet template(args)}
+		{@const bag = capturedBag(args.values)}
+		<div class="dvt-story-frame">
+			<DvtInputText template={args.template} document={args.document} values={bag} def={args.def} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="AnyObjectEditCommitsParsed"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox');
+		// A valid JSON edit parses back into the bag on commit (change).
+		typeJson(input, '{"free": [3, 4]}');
+		// The field shows the compact stored form — the parsed structure, not
+		// the raw typed text.
+		await waitFor(() => {
+			expect(canvas.getByDisplayValue('{"free":[3,4]}')).toBeVisible();
+		});
+		// The bag holds the parsed object — what the form's save coerces and
+		// sends — never the raw text.
+		await expect(lastBag.current?.payload).toEqual({ free: [3, 4] });
+	}}
+	args={{
+		template: {
+			type: 'input-text',
+			field: 'payload',
+			label: 'Payload'
+		} satisfies InputTextNode,
+		document: doc({ payload: { free: [1, 2] } }),
+		values: { payload: { free: [1, 2] } },
+		def: anyDef
+	}}
+>
+	{#snippet template(args)}
+		{@const bag = capturedBag(args.values)}
+		<div class="dvt-story-frame">
+			<DvtInputText template={args.template} document={args.document} values={bag} def={args.def} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="AnyObjectRestoredTextKeepsOriginal"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox');
+		// Retype the exact serialized original: the commit keeps the stored
+		// structure — never a re-serialized copy, never a string.
+		typeJson(input, '{"free":[1,2]}');
+		await expect(canvas.queryByText(INVALID_ANY_JSON)).toBeNull();
+		await expect(canvas.getByDisplayValue('{"free":[1,2]}')).toBeVisible();
+		await expect(lastBag.current?.payload).toEqual({ free: [1, 2] });
+	}}
+	args={{
+		template: {
+			type: 'input-text',
+			field: 'payload',
+			label: 'Payload'
+		} satisfies InputTextNode,
+		document: doc({ payload: { free: [1, 2] } }),
+		values: { payload: { free: [1, 2] } },
+		def: anyDef
+	}}
+>
+	{#snippet template(args)}
+		{@const bag = capturedBag(args.values)}
+		<div class="dvt-story-frame">
+			<DvtInputText template={args.template} document={args.document} values={bag} def={args.def} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="AnyScalarsStayPlainText"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// Scalar `any` values keep today's plain-text edit: the display is
+		// the value as stored, and a typed-over commit is the raw string — no
+		// JSON gate.
+		await expect(canvas.getByDisplayValue('hello world')).toBeVisible();
+		await expect(canvas.getByDisplayValue('42')).toBeVisible();
+		const note = canvas.getByLabelText('Note');
+		await userEvent.type(note, '!');
+		await userEvent.tab();
+		await expect(canvas.getByDisplayValue('hello world!')).toBeVisible();
+		await expect(lastBag.current?.note).toBe('hello world!');
+		// The untouched numeric scalar keeps its stored shape.
+		await expect(lastBag.current?.count).toBe(42);
+	}}
+	args={{
+		template: {
+			type: 'input-text',
+			field: 'note',
+			label: 'Note'
+		} satisfies InputTextNode,
+		document: doc({ note: 'hello world', count: 42 }),
+		values: { note: 'hello world', count: 42 },
+		def: anyDef
+	}}
+>
+	{#snippet template(args)}
+		{@const bag = capturedBag(args.values)}
+		<div class="dvt-story-frame">
+			<DvtInputText
+				template={{ type: 'input-text', field: 'note', label: 'Note' } satisfies InputTextNode}
+				document={args.document}
+				values={bag}
+				def={args.def}
+			/>
+			<DvtInputText
+				template={{ type: 'input-text', field: 'count', label: 'Count' } satisfies InputTextNode}
+				document={args.document}
+				values={bag}
+				def={args.def}
+			/>
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="AnyObjectInvalidJsonKeepsValue"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const input = canvas.getByRole('textbox');
+		// Invalid JSON on commit: the raw text stays for repair, the last
+		// valid structure stays bound, and a field error names the problem.
+		typeJson(input, '{"free":[3,4');
+		// The commit verdict renders on the next flush.
+		await waitFor(() => {
+			expect(canvas.getByText(INVALID_ANY_JSON)).toBeVisible();
+		});
+		await expect(canvas.getByDisplayValue('{"free":[3,4')).toBeVisible();
+		await expect(lastBag.current?.payload).toEqual({ free: [1, 2] });
+		// Repairing the text commits the parsed structure and clears the error.
+		typeJson(input, '{"free":[3,4]}');
+		await waitFor(() => {
+			expect(canvas.queryByText(INVALID_ANY_JSON)).toBeNull();
+		});
+		await expect(canvas.getByDisplayValue('{"free":[3,4]}')).toBeVisible();
+		await expect(lastBag.current?.payload).toEqual({ free: [3, 4] });
+	}}
+	args={{
+		template: {
+			type: 'input-text',
+			field: 'payload',
+			label: 'Payload'
+		} satisfies InputTextNode,
+		document: doc({ payload: { free: [1, 2] } }),
+		values: { payload: { free: [1, 2] } },
+		def: anyDef
+	}}
+>
+	{#snippet template(args)}
+		{@const bag = capturedBag(args.values)}
+		<div class="dvt-story-frame">
+			<DvtInputText template={args.template} document={args.document} values={bag} def={args.def} />
 		</div>
 	{/snippet}
 </Story>

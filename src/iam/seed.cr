@@ -7,7 +7,6 @@ require "../database"
 require "../doctype/definition_store"
 require "../document/projection_gucs"
 require "../mutation/client"
-require "../util/script_helpers"
 require "../secrets/store"
 require "./invite"
 
@@ -40,6 +39,9 @@ module Facet
       # The bootstrap never resets an existing credential; recover access
       # through the password-reset flow instead.
       def self.seed_admin(db : DB::Connection, email : String) : Admin?
+        # The stored form: the id, the content email, and the existence
+        # lookup all use the lowercased address.
+        email = email.strip.downcase
         if existing = admin_id_by_email(db, email)
           Log.info { "Admin account already exists (id=#{existing})" }
           return nil
@@ -83,6 +85,7 @@ module Facet
       # Returns `true` if the account was created, `false` if it was updated.
       # The dev seed is refused in production — see `dev_seed_refusal`.
       def self.seed_dev_admin(db : DB::Connection, email : String = SEED_ADMIN_EMAIL, password : String = SEED_ADMIN_PASSWORD.call) : Bool
+        email = email.strip.downcase
         existing = admin_id_by_email(db, email)
 
         if existing
@@ -125,12 +128,19 @@ module Facet
       # key the password slot on it. `Mutation::Client.create` returns the
       # mutation id, which is a different ULID — keying on it would corrupt
       # the slot lookup.
+      #
+      # The document id is the lowercased email, the same rule the document
+      # pipeline applies (`Document::Create.resolve_account_id`). So
+      # `facet seed:admin` and `facet accounts:create` report the same id
+      # shape for the same doctype. The stored email takes the same form, so
+      # the id and the content agree — the pipeline's create hook does the
+      # same on the HTTP path.
       private def self.create_admin_account(db : DB::Connection, email : String, must_change_pw : Bool) : String
         ensure_domain(db, "iam")
 
-        admin_id = Util::ScriptHelpers.ulid
+        admin_id = email.strip.downcase
         content = JSON.parse({
-          "email"          => email,
+          "email"          => admin_id,
           "name"           => "Administrator",
           "status"         => "active",
           "roles"          => ["iam.Roles.admin"],

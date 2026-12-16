@@ -625,7 +625,8 @@
 	/** Whether this column's cell renders as an inline boolean toggle. */
 	function inlineEditable(col: Column<T>, field: FieldDef | null): boolean {
 		if (!col.editable || !doctype || !field) return false;
-		if (field.type !== 'boolean' || field.read_only || field.write_only) return false;
+		if (field.type !== 'boolean' || field.read_only || field.write_only || field.replicate)
+			return false;
 		return can(`${doctype.domain}.${doctype.doctype}`, 'update');
 	}
 

@@ -7,6 +7,7 @@ require "../../cli/parse"
 require "../../database"
 require "../../event"
 require "../../index"
+require "../../index/retry_cli"
 require "../../rbac"
 
 require "./archive"
@@ -58,19 +59,30 @@ module Facet
           Facet::Database.init
           Facet::Database.with_db do |db|
             options.domains.each_with_index do |domain, i|
-              result = Export.call(
-                db, domain,
-                with_documents: options.with_documents,
-                omit_secrets: options.omit_secrets,
-              )
-              case result
-              in Export::Result
-                written = Archive.write(result.bundle, paths[i])
-                print_export_summary(result, written, label: domain)
-              in Facet::ServiceError
-                # Stop on the first failure — partial export is acceptable,
-                # but the operator must see which domain broke the chain.
-                abort ServiceErrorFormat.format("Error exporting '#{domain}'", result)
+              writer = Archive::StreamWriter.new(paths[i])
+              begin
+                if options.with_documents
+                  # Documents stream row by row: the snapshot transaction
+                  # holds the bundle to one point in time, and the writer's
+                  # shard sinks never hold the document set in memory.
+                  result = Export.stream(db, domain, omit_secrets: options.omit_secrets, writer: writer)
+                else
+                  result = Export.call(db, domain)
+                end
+                case result
+                in Export::Result
+                  writer.close
+                  print_export_summary(result, paths[i], label: domain)
+                in Facet::ServiceError
+                  # Stop on the first failure — the operator must see which
+                  # domain broke the chain, and no partial bundle stays on
+                  # disk (the discard also removes the writer's scratch).
+                  writer.discard
+                  abort ServiceErrorFormat.format("Error exporting '#{domain}'", result)
+                end
+              rescue ex
+                writer.discard
+                raise ex
               end
             end
           end
@@ -79,20 +91,30 @@ module Facet
         end
 
         # `facet domain:import <path>[,path,...] [--into <domain>[,domain,...]]
-        #                       [--merge]`.
+        #                       [--merge] [--chunk-size N] [--resume]
+        #                       [--drop-on-failure]`.
         #
-        # Reads the bundle from each `path` (directory or `.tar.gz`), then
-        # applies it via `Import.call`. Multiple paths are declared
-        # comma-separated or whitespace-separated. `--into` accepts a
-        # comma-separated list when given alongside multiple paths — the
+        # Reads the bundle from each `path` (directory, `.zip`, or
+        # `.tar.gz`), then applies it via `Import.call`. Multiple paths are
+        # declared comma-separated or whitespace-separated. `--into` accepts
+        # a comma-separated list when given alongside multiple paths — the
         # counts must align (single `--into` + many paths is a usage error).
         # `--merge` is applied to every domain; a merge against a target
         # that does not exist yet falls back to a fresh create. A one-shot
         # CLI run has no event subscribers, so the manager is an
         # `InProcessManager` — the post-commit flush drops the enqueued
         # events instead of requiring Redis. First failure aborts the chain.
+        #
+        # A bundle that carries documents imports through the two-phase
+        # bulk path: a fresh target writes in `--chunk-size` chunks (each
+        # commits on its own), `--resume` continues a failed run by
+        # skipping the ids that already committed, and `--drop-on-failure`
+        # drops the target domain when the write phase fails — its rows in
+        # the append-only `mutations` log stay (the drop is not a rollback).
+        # A merge with documents stays on the single-transaction path,
+        # capped at `import_export.max_import_rows`.
         def self.run_import(args : Array(String)) : Int32
-          paths, into_list, merge = parse_import_args(args)
+          paths, into_list, merge, chunk_size, resume, drop_on_failure = parse_import_args(args)
 
           Facet::Event::Publisher.manager = Event::InProcessManager.new
           Facet::Index::Manager.synchronous = true
@@ -108,12 +130,39 @@ module Facet
                 abort "Error reading '#{path}': #{ex.message}"
               end
               into = into_list[i]?
-              result = begin
-                Import.call(db, bundle, merge: merge, into: into)
+              begin
+                result = Import.call(
+                  db, bundle,
+                  merge: merge || resume,
+                  into: into,
+                  bulk_documents: true,
+                  resume: resume,
+                  chunk_size: chunk_size,
+                )
+              rescue ex : Archive::Error
+                # The bulk path reads the document shards inside
+                # `Import.call`; a malformed line raises the reader's own
+                # error there. Same one-line contract as the read above.
+                abort "Error importing '#{path}': #{ex.message}"
               rescue ex : PQ::PQError
                 abort import_db_error(path, ex)
+              ensure
+                bundle.close
               end
               case result
+              in BulkDocuments::Failure
+                # Matched before `Facet::ServiceError` — the failure is a
+                # subclass, and the resume guidance is the point.
+                if drop_on_failure
+                  Domain::Drop.call(db, result.domain, Import::ACTIONER_ID)
+                  abort "Error importing '#{path}': #{result.message}\n" \
+                        "Dropped domain '#{result.domain}'. Its rows stay in the append-only " \
+                        "mutation log — the drop is not a rollback."
+                end
+                last = result.last_committed
+                hint = last ? " Last committed row: #{last.source_label} (#{last.qualified}##{last.doc_id})." : ""
+                abort "Error importing '#{path}': #{result.message}\n" \
+                      "The rows committed before the failure stay. Re-run with --resume to continue.#{hint}"
               in Import::Result
                 print_import_summary(result, label: import_label(bundle, into))
               in Facet::ServiceError
@@ -215,15 +264,19 @@ module Facet
         end
 
         # Parses `domain:import` arguments. Returns
-        # `{paths, into_list, merge}`. `paths` is the list of bundle paths
-        # (whitespace- and comma-separated forms are both accepted).
-        # `into_list` is `nil` per slot when `--into` was absent, an aligned
-        # list of target domain names when `--into` was passed with the
-        # same number of slots, or rejected when the count is mismatched.
-        private def self.parse_import_args(args : Array(String)) : {Array(String), Array(String?), Bool}
+        # `{paths, into_list, merge, chunk_size, resume, drop_on_failure}`.
+        # `paths` is the list of bundle paths (whitespace- and comma-
+        # separated forms are both accepted). `into_list` is `nil` per slot
+        # when `--into` was absent, an aligned list of target domain names
+        # when `--into` was passed with the same number of slots, or
+        # rejected when the count is mismatched.
+        private def self.parse_import_args(args : Array(String)) : {Array(String), Array(String?), Bool, Int32, Bool, Bool}
           into_raw : String? = nil
           merge = false
-          banner = "Usage: facet domain:import <path>[,path,...] [--into <domain>[,domain,...]] [--merge]"
+          chunk_size = 5_000
+          resume = false
+          drop_on_failure = false
+          banner = "Usage: facet domain:import <path>[,path,...] [--into <domain>[,domain,...]] [--merge] [--chunk-size N] [--resume] [--drop-on-failure]"
           positional = Facet::CLI.parse_options(args) do |parser|
             parser.banner = banner
             parser.on("--into DOMAINS", "Target domain name(s); comma-separated when multiple paths are passed (counts must align)") do |d|
@@ -231,6 +284,20 @@ module Facet
             end
             parser.on("--merge", "Allow importing over an existing domain (creates the domain when missing; the version gate applies to existing doctypes)") do
               merge = true
+            end
+            parser.on("--chunk-size N", "Rows per committed chunk of a --with-documents bulk import (default 5000)") do |n|
+              begin
+                chunk_size = n.to_i
+              rescue ArgumentError
+                abort "Error: --chunk-size must be an integer.\n#{banner}"
+              end
+              abort "Error: --chunk-size must be greater than zero.\n#{banner}" if chunk_size <= 0
+            end
+            parser.on("--resume", "Continue a failed --with-documents import: the standing definitions are kept and the already-committed document ids are skipped") do
+              resume = true
+            end
+            parser.on("--drop-on-failure", "Drop the target domain when a --with-documents import fails (its rows stay in the append-only mutation log)") do
+              drop_on_failure = true
             end
             parser.on("-h", "--help", "Show help") do
               puts parser
@@ -242,7 +309,7 @@ module Facet
             abort "Error: at least one bundle path is required.\n#{banner}"
           end
           into_list = parse_into_list(into_raw, paths.size, banner)
-          {paths, into_list, merge}
+          {paths, into_list, merge, chunk_size, resume, drop_on_failure}
         end
 
         # Resolves `--into` to a per-slot aligned list of target domain
@@ -289,6 +356,7 @@ module Facet
           puts "  doctypes:          #{result.doctype_count}"
           puts "  document views:    #{result.document_view_count}"
           puts "  collection views:  #{result.collection_view_count} (general only; personal excluded)"
+          puts "  role templates:    #{result.role_template_count}" if result.role_template_count > 0
           puts "  documents:         #{result.document_count}" if result.document_count > 0
         end
 
@@ -304,6 +372,11 @@ module Facet
             puts "  collection views:  #{result.collection_views_created} created, #{result.collection_views_updated} updated (general; target views left alone)"
           end
           puts "  documents:         #{result.documents_created} created" if result.documents_created > 0
+          if result.role_templates_created > 0 || result.role_templates_updated > 0 ||
+             result.role_templates_unchanged > 0 || result.roles_remerged > 0
+            puts "  role templates:    #{result.role_templates_created} created, #{result.role_templates_updated} updated, #{result.role_templates_unchanged} unchanged"
+            puts "  roles re-merged:   #{result.roles_remerged}" if result.roles_remerged > 0
+          end
           result.grant_tickets.each do |t|
             state = t.active ? "active" : "inactive — awaiting the producer's acceptance"
             action = t.filed ? "filed" : "merged"

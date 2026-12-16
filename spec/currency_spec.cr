@@ -46,6 +46,15 @@ module Facet
       register_seed_currencies
     end
 
+    # The examples below rebuild the registry from the (truncated) projections
+    # table, so the last one leaves it holding only its own test tickers.
+    # Restore the warm seed registration so later spec files never rebuild
+    # from a truncated projections table — the same guard
+    # `spec/event/subscriber/doctype_cache_spec.cr` carries.
+    after_each do
+      register_seed_currencies
+    end
+
     it "is stale until the first refresh" do
       Facet::Util::Currency.reset!
       Facet::Currency::Registry.mark_fresh

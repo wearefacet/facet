@@ -130,7 +130,7 @@ describe "HTTP ETag — nested child single reads" do
     Fiber.current.auth_context = Facet::RBAC::AuthContext.system
   end
 
-  it "emits an ETag header on 200, equal to the mutation ULID" do
+  it "emits an ETag header on 200, containing the mutation ULID" do
     customer_id = rest_etag_create_customer!("EtagCust1")
     contact_id = rest_etag_create_contact!(customer_id, "EtagContact1")
 
@@ -141,8 +141,7 @@ describe "HTTP ETag — nested child single reads" do
     etag.as(String).starts_with?('"').should be_true
 
     body = JSON.parse(resp.body)
-    quoted = "\"#{body["meta"]["mid"].as_s}\""
-    etag.should eq(quoted)
+    etag.as(String).should contain(body["meta"]["mid"].as_s)
   end
 
   it "returns 304 on matching If-None-Match (empty body, ETag re-emitted)" do

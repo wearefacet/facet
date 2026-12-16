@@ -6,6 +6,7 @@
 	import type { FieldDef } from '$lib/doctype/types.js';
 	import type { CollectionViewColumn } from '$lib/collectionView/types.js';
 	import { remainingFields } from '$lib/collectionView/config.js';
+	import { isWritableField } from '$lib/grid/fieldTypes.js';
 
 	/**
 	 * Table-surface column builder — the picklist of available fields next to
@@ -43,6 +44,14 @@
 
 	/** Pickable entries not yet added as columns. */
 	const remaining = $derived(remainingFields(fields, columns));
+
+	/** Whether the column's field is a writable boolean — the only field the
+	 *  inline-edit checkbox serves. A `read_only`, `write_only`, or replicated
+	 *  boolean never edits, so it never offers the checkbox. */
+	function inlineWritable(key: string): boolean {
+		const fd = fields.find((f) => f.key === key);
+		return fd !== undefined && fd.type === 'boolean' && isWritableField(fd);
+	}
 
 	/** Whether any pickable field is a plain boolean — drives the helper line. */
 	const hasBooleanFields = $derived(fields.some((f) => f.type === 'boolean'));
@@ -108,7 +117,7 @@
 								oninput={(e) => onlabel(i, (e.currentTarget as HTMLInputElement).value)}
 							/>
 							<span class="cve-col-key">{col.key}</span>
-							{#if fields.find((f) => f.key === col.key)?.type === 'boolean'}
+							{#if inlineWritable(col.key)}
 								<label class="cve-col-inline">
 									<input
 										type="checkbox"

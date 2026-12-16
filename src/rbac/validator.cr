@@ -3,6 +3,9 @@
 
 require "pg"
 require "../util/identifier"
+require "../util/filter_clauses"
+require "../util/predicate_compiler"
+require "../util/time_helper"
 require "../error"
 require "./scope_predicate"
 require "./context_set"
@@ -44,7 +47,8 @@ module Facet
     #    with any other operator it has no defined semantics.
     # 5. `$<context_set>` values support only `Eq`, `Ne`, `Match`,
     #    `StartsWith` — comparison operators on comma-joined dependency
-    #    values are ill-defined.
+    #    values are ill-defined — extended with `Contains`/`Overlaps`
+    #    when the field is an `array` container.
     #
     # ## `validate_context_set_definitions`
     # 1. The dependency DAG is acyclic.
@@ -300,17 +304,19 @@ module Facet
       # Validates the `visible_tags` and `view` tags across a role and its
       # domain's doctypes. Advisory only (warn).
       def self.validate_tags(
-        visible_tags : Array(String)?,
+        visible_tags : VisibleTags?,
         known_tags : Set(String),
         warnings : Array(String),
         context : String = "role",
       ) : Nil
         return if visible_tags.nil?
 
-        visible_tags.each do |tag|
-          next if tag == "*" || tag == "default"
-          unless known_tags.includes?(tag)
-            warnings << "#{context}: unknown tag '#{tag}' (will fail closed if unused)"
+        visible_tags.entries.each_value do |tags|
+          tags.each do |tag|
+            next if tag == "*" || tag == "default"
+            unless known_tags.includes?(tag)
+              warnings << "#{context}: unknown tag '#{tag}' (will fail closed if unused)"
+            end
           end
         end
       end
@@ -349,6 +355,12 @@ module Facet
       # `$parent_id` — the id is a string.
       DOC_ID_TOKEN = "$doc_id"
 
+      # The D4 baseline for a field that declares no `filters` capability:
+      # the compiler admits `eq`, matching the observable `Document::List`
+      # surface. Aligning with the user-path capability rule would make
+      # re-publishing deployed domains fail authoring validation.
+      SET_EQ_BASELINE = Set{"eq"}
+
       # Shared predicate validation for named scopes and context-set `where`
       # clauses. Parses each entry through `ScopePredicateParser` (the same
       # parser the enforcers use — an unknown operator suffix is a hard
@@ -371,9 +383,11 @@ module Facet
       #    and with any other operator it has no defined semantics.
       # 5. **`$<context_set>`** values support only `Eq`, `Ne`, `Match`,
       #    `StartsWith` — comparison operators on comma-joined dependency
-      #    values are ill-defined.
+      #    values are ill-defined — extended with `Contains`/`Overlaps`
+      #    when the field is an `array` container (the JSONB
+      #    any-membership surface `ScopePredicateSql` compiles).
       private def self.validate_where_predicates(
-        where : Hash(String, String),
+        where : Hash(String, ScopeWhereValue),
         context : String,
         code : String,
         errors : Array(ValidationError),
@@ -384,7 +398,7 @@ module Facet
           begin
             bare_field, op_name = Util::FilterSet.parse_filter_key(raw_key)
             operator = Doctype::Operator.parse(op_name)
-            value = ScopeValue.parse(raw_value)
+            value = ScopeValue.from_where(raw_value)
           rescue ex : ArgumentError
             errors << ValidationError.new(
               field: nil,
@@ -395,7 +409,8 @@ module Facet
           end
 
           validate_predicate_field(bare_field, operator, context, code, from_definition, errors)
-          validate_predicate_value(value, operator, raw_value, context, code, domain_context_sets, errors)
+          validate_predicate_value(value, operator, raw_value, context, code, domain_context_sets, errors,
+            bare_field: bare_field, from_definition: from_definition)
         end
       end
 
@@ -437,35 +452,42 @@ module Facet
           return
         end
 
-        allowed = field_def.operators
+        allowed = Util::PredicateCompiler.allowed_operators(from_definition, bare_field)
         # A field with no declared `filters` is equality-filterable by
-        # `Document::List` — mirror that baseline here.
-        allowed = [Doctype::Operator::Eq] if allowed.empty?
-        return if allowed.includes?(operator)
+        # `Document::List` — mirror that baseline here (D4: aligning with
+        # the user-path capability rule would make re-publishing deployed
+        # domains fail authoring validation).
+        allowed = SET_EQ_BASELINE if allowed.nil? || allowed.empty?
+        return if allowed.includes?(operator.to_s.underscore)
 
         errors << ValidationError.new(
           field: nil,
-          message: "#{context}: operator '#{operator.suffix}' on field '#{bare_field}' is not valid for the field's declared filters (allowed: #{allowed.map(&.suffix).join(", ")})",
+          message: "#{context}: operator '#{operator.suffix}' on field '#{bare_field}' is not served by the predicate compiler for this field (allowed: #{allowed.to_a.sort.map { |s| "__#{s}" }.join(", ")})",
           code: code,
         )
       end
 
       # Value side of one predicate: literal, `$self`, `$null`,
-      # `$organizational_unit`, or a `$<context_set>` declared in the
-      # domain — with the `$null`-only-with-Eq and the
-      # context-set-operator-matrix restrictions.
+      # `$organizational_unit`, a `$<context_set>`, or an `in` array. Every
+      # shape asks `Util::PredicateCompiler.serves?` whether the compiler
+      # serves the field / operator / shape triple — authoring admits
+      # exactly what the runtime compiles (divergence 5 of the plan).
       private def self.validate_predicate_value(
         value : ScopeValue,
         operator : Doctype::Operator,
-        raw_value : String,
+        raw_value : ScopeWhereValue,
         context : String,
         code : String,
         domain_context_sets : Hash(String, ContextSet),
         errors : Array(ValidationError),
+        bare_field : String = "",
+        from_definition : Doctype::DoctypeDefinition? = nil,
       ) : Nil
         case value.type
-        when ScopeValueType::Literal, ScopeValueType::Self, ScopeValueType::OrganizationalUnit
-          nil
+        when ScopeValueType::Literal
+          validate_literal_value(value, operator, raw_value, context, code, bare_field, from_definition, errors)
+        when ScopeValueType::Self, ScopeValueType::OrganizationalUnit
+          validate_identity_value(value, operator, context, code, bare_field, from_definition, errors)
         when ScopeValueType::Null
           return if operator.eq?
           errors << ValidationError.new(
@@ -474,18 +496,271 @@ module Facet
             code: code,
           )
         when ScopeValueType::ContextSet
-          unless operator.eq? || operator.ne? || operator.match? || operator.starts_with?
-            errors << ValidationError.new(
-              field: nil,
-              message: "#{context}: the value '#{raw_value}' (a context-set reference) supports only eq/ne/match/starts_with (got '#{operator.suffix}')",
-              code: code,
-            )
-          end
-          ctx_name = value.context_set_name
-          return if ctx_name.try { |n| domain_context_sets.has_key?(n) }
+          validate_context_set_value(value, operator, raw_value, context, code,
+            domain_context_sets, bare_field, from_definition, errors)
+        when ScopeValueType::Array
+          validate_in_array_value(value, operator, context, code, bare_field, from_definition, errors)
+        end
+      end
+
+      # A literal data value. Refusals, in order:
+      #
+      # - `between` — the scope grammar binds one value per predicate, and
+      #   a single-string RHS cannot express two bounds; the runtime keeps
+      #   it a no-match (trusted mode), so authoring refuses it loud.
+      # - `in` with a scalar string — the array shape owns `in`; a scalar
+      #   has no membership meaning and the runtime fails closed.
+      # - anything the compiler cannot serve for the field (`serves?`).
+      # - a relative datetime bound with a clock unit on a `date` field —
+      #   the runtime resolves it to unsatisfiable (a stored date has no
+      #   clock to keep), so authoring refuses it, mirroring the user
+      #   grammar (D5).
+      private def self.validate_literal_value(
+        value : ScopeValue,
+        operator : Doctype::Operator,
+        raw_value : ScopeWhereValue,
+        context : String,
+        code : String,
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        if operator.between?
           errors << ValidationError.new(
             field: nil,
-            message: "#{context}: where value '#{raw_value}' references context set '#{ctx_name}', which is not declared in the domain",
+            message: "#{context}: the value '#{raw_value}' with '#{operator.suffix}' is not a valid scope predicate (between needs two bounds and the scope grammar binds one value per predicate)",
+            code: code,
+          )
+          return
+        end
+        if operator.in?
+          errors << ValidationError.new(
+            field: nil,
+            message: "#{context}: the value for 'in' must be an array of strings (got the scalar '#{raw_value}')",
+            code: code,
+          )
+          return
+        end
+        unless Util::PredicateCompiler.serves?(from_definition, bare_field, operator,
+                 Util::PredicateCompiler::ScopeValueShape::Literal)
+          errors << ValidationError.new(
+            field: nil,
+            message: "#{context}: the literal value '#{raw_value}' does not support '#{operator.suffix}' on this field (a literal supports eq/ne/match/starts_with plus the field's comparison, range, and currency operators)",
+            code: code,
+          )
+          return
+        end
+        validate_numeric_literal(raw_value, context, code, bare_field, from_definition, errors)
+        validate_date_clock_bound(raw_value, context, code, bare_field, from_definition, errors)
+      end
+
+      # A literal on an `integer` / `duration` field binds through the
+      # numeric helper (`jsonb_as_numeric` + `::numeric`), so a non-numeric
+      # literal would reach PostgreSQL as `'abc'::numeric` and fail the
+      # query. Refuse it at authoring time; the runtime fails closed for a
+      # non-numeric context-set value.
+      private def self.validate_numeric_literal(
+        raw_value : ScopeWhereValue,
+        context : String,
+        code : String,
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        return unless raw_value.is_a?(String)
+        type_name = numeric_field_type(from_definition, bare_field)
+        return if type_name.nil?
+        return if Util::PredicateCompiler.numeric_literal?(raw_value)
+        errors << ValidationError.new(
+          field: nil,
+          message: "#{context}: the value '#{raw_value}' is not a valid number for the #{type_name} field '#{bare_field}'",
+          code: code,
+        )
+      end
+
+      # The field type name when it binds through the numeric helper
+      # (`integer` / `duration`), else `nil`.
+      private def self.numeric_field_type(from_definition : Doctype::DoctypeDefinition?, bare_field : String) : String?
+        type_name = from_definition.try(&.fields[bare_field]?).try(&.type.try(&.type_name))
+        return nil unless type_name == "integer" || type_name == "duration"
+        type_name
+      end
+
+      # The D5 date-field refusal: a well-formed relative datetime that
+      # carries a clock unit (`h` / `m` / `s`) cannot land on a stored
+      # `date`. Only a `date` field with a string literal reaches here.
+      private def self.validate_date_clock_bound(
+        raw_value : ScopeWhereValue,
+        context : String,
+        code : String,
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        return unless raw_value.is_a?(String)
+        type_name = from_definition.try(&.fields[bare_field]?).try(&.type.try(&.type_name))
+        return unless type_name == "date"
+        return unless Util::TimeHelper.relative?(raw_value) &&
+                      Util::TimeHelper.relative_has_time_unit?(raw_value)
+        errors << ValidationError.new(
+          field: nil,
+          message: "#{context}: the relative datetime value '#{raw_value}' carries a clock unit, which a date field cannot keep (use a day-granular relative value, for example '-7d')",
+          code: code,
+        )
+      end
+
+      # `$self` / `$organizational_unit`: identity values serve the
+      # text-scalar family only — the runtime has always answered `FALSE`
+      # for ordering operators on them (there is no stored form to order
+      # against).
+      private def self.validate_identity_value(
+        value : ScopeValue,
+        operator : Doctype::Operator,
+        context : String,
+        code : String,
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        return if Util::PredicateCompiler.serves?(from_definition, bare_field, operator,
+                    Util::PredicateCompiler::ScopeValueShape::Identity)
+        token = value.type == ScopeValueType::Self ? "$self" : "$organizational_unit"
+        errors << ValidationError.new(
+          field: nil,
+          message: "#{context}: the value '#{token}' supports only eq/ne/match/starts_with (got '#{operator.suffix}')",
+          code: code,
+        )
+      end
+
+      # The context-set value matrix, owned by the core's `serves?`:
+      # `eq`/`ne`/`match`/`starts_with` on a scalar field, `eq`/
+      # `contains`/`overlaps` on an `array` container, `eq` only on a
+      # collection reference. The set name itself must resolve to a
+      # declaration in the same domain.
+      private def self.validate_context_set_value(
+        value : ScopeValue,
+        operator : Doctype::Operator,
+        raw_value : ScopeWhereValue,
+        context : String,
+        code : String,
+        domain_context_sets : Hash(String, ContextSet),
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        unless Util::PredicateCompiler.serves?(from_definition, bare_field, operator,
+                 Util::PredicateCompiler::ScopeValueShape::SetReference)
+          errors << ValidationError.new(
+            field: nil,
+            message: "#{context}: the value '#{raw_value}' (a context-set reference) #{set_reference_phrase(from_definition, bare_field)} (got '#{operator.suffix}')",
+            code: code,
+          )
+        end
+        ctx_name = value.context_set_name
+        return if ctx_name.try { |n| domain_context_sets.has_key?(n) }
+        errors << ValidationError.new(
+          field: nil,
+          message: "#{context}: where value '#{raw_value}' references context set '#{ctx_name}', which is not declared in the domain",
+          code: code,
+        )
+      end
+
+      # The served-operator phrase for a refused context-set value, named
+      # per field family so the message states what the compiler serves.
+      private def self.set_reference_phrase(
+        from_definition : Doctype::DoctypeDefinition?,
+        bare_field : String,
+      ) : String
+        defn = from_definition
+        if defn && Util::PredicateCompiler.container_family?(bare_field, defn)
+          return "supports only eq on collection reference fields" if Util::PredicateCompiler.collection_reference?(bare_field, defn)
+          return "supports only eq/contains/overlaps on array fields"
+        end
+        "supports only eq/ne/match/starts_with"
+      end
+
+      # The `in` array value shape: valid only under the `in` operator,
+      # with at least one and at most `Util::FilterSet::MAX_IN_VALUES`
+      # literal string entries, on a field whose ceiling serves `in` (text
+      # scalars, enums, single-value references — the money, range, and
+      # container ceilings exclude it, and a collection reference serves
+      # `eq` only). A `$`-prefixed entry is refused — a set reference
+      # inside an `in` list is what `$<set>` on the same field already
+      # expresses. Entries are strings by construction (both parsers
+      # accept string arrays only); the rules below guard the operator
+      # pairing and the bounds.
+      private def self.validate_in_array_value(
+        value : ScopeValue,
+        operator : Doctype::Operator,
+        context : String,
+        code : String,
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        unless operator.in?
+          errors << ValidationError.new(
+            field: nil,
+            message: "#{context}: the array value form is only valid with in (got '#{operator.suffix}')",
+            code: code,
+          )
+          return
+        end
+
+        values = value.values
+        if values.empty?
+          errors << ValidationError.new(
+            field: nil,
+            message: "#{context}: the array value for 'in' must carry at least one entry",
+            code: code,
+          )
+        elsif values.size > Util::FilterSet::MAX_IN_VALUES
+          errors << ValidationError.new(
+            field: nil,
+            message: "#{context}: the array value for 'in' carries #{values.size} entries (at most #{Util::FilterSet::MAX_IN_VALUES} are allowed)",
+            code: code,
+          )
+        end
+
+        if values.any?(&.starts_with?("$"))
+          errors << ValidationError.new(
+            field: nil,
+            message: "#{context}: 'in' entries must be literal strings; a '$' token inside an in list is not valid (declare the set reference on the field itself)",
+            code: code,
+          )
+        end
+
+        if Util::PredicateCompiler.serves?(from_definition, bare_field, operator,
+             Util::PredicateCompiler::ScopeValueShape::InArray)
+          validate_numeric_in_entries(values, context, code, bare_field, from_definition, errors)
+          return
+        end
+        errors << ValidationError.new(
+          field: nil,
+          message: "#{context}: the array value for 'in' is not served on this field (in arrays are served on text-scalar, enum, numeric, and single-value reference fields)",
+          code: code,
+        )
+      end
+
+      # Every `in` entry on an `integer` / `duration` field binds through
+      # the numeric helper, so a non-numeric entry is a query error. Refuse
+      # it at authoring time (the runtime fails closed for context-set
+      # values).
+      private def self.validate_numeric_in_entries(
+        values : Array(String),
+        context : String,
+        code : String,
+        bare_field : String,
+        from_definition : Doctype::DoctypeDefinition?,
+        errors : Array(ValidationError),
+      ) : Nil
+        type_name = numeric_field_type(from_definition, bare_field)
+        return if type_name.nil?
+        values.each do |entry|
+          next if Util::PredicateCompiler.numeric_literal?(entry)
+          errors << ValidationError.new(
+            field: nil,
+            message: "#{context}: the 'in' entry '#{entry}' is not a valid number for the #{type_name} field '#{bare_field}'",
             code: code,
           )
         end

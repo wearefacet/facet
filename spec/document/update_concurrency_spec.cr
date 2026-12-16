@@ -123,22 +123,31 @@ end
 # lifted for the lock wait and restored before the connection goes back to
 # the pool. Called only once the racer holds the row lock, so the first
 # statement the fiber runs is guaranteed to block.
+#
+# The outcome is staged in a local and sent exactly once, at the end: the
+# channel is buffered (see the callers), so the send never blocks. A fiber
+# that stops receiving (a failed `await_waiter`) therefore still finishes and
+# returns its pooled connection instead of stranding both on the send.
 private def spawn_raced_update(
   doctype : String,
   doc_id : String,
   done : Channel(Facet::Document::Update::Result | Facet::ServiceError | Exception),
 ) : Nil
   spawn(name: "raced-update") do
-    Facet::Database.with_db do |victim|
-      victim.exec("SET statement_timeout = 0")
-      begin
-        done.send(Facet::Document::Update.call(victim, LOCK_DOMAIN, doctype, doc_id, %({"note": "late"}), Facet::RBAC::AuthContext.system))
-      ensure
-        victim.exec("SET statement_timeout = #{suite_statement_timeout_ms}")
+    outcome : Facet::Document::Update::Result | Facet::ServiceError | Exception? = nil
+    begin
+      Facet::Database.with_db do |victim|
+        victim.exec("SET statement_timeout = 0")
+        begin
+          outcome = Facet::Document::Update.call(victim, LOCK_DOMAIN, doctype, doc_id, %({"note": "late"}), Facet::RBAC::AuthContext.system)
+        ensure
+          victim.exec("SET statement_timeout = #{suite_statement_timeout_ms}")
+        end
       end
+    rescue ex
+      outcome = ex
     end
-  rescue ex
-    done.send(ex)
+    done.send(outcome.not_nil!)
   end
 end
 
@@ -181,7 +190,10 @@ describe "Document::Update concurrency" do
       doctype = register_lock_doctype(db)
       doc_id = lock_create_doc(db, doctype)
 
-      done = Channel(Facet::Document::Update::Result | Facet::ServiceError | Exception).new
+      # A buffered channel: the update fiber ships exactly one outcome and
+      # never blocks on the send, so a failed `await_waiter` cannot strand
+      # the fiber (and its pooled connection) on the send.
+      done = Channel(Facet::Document::Update::Result | Facet::ServiceError | Exception).new(1)
 
       # The racer takes the row lock BEFORE the victim starts: the victim's
       # first statement is the `FOR UPDATE` that must block.
@@ -219,7 +231,9 @@ describe "Document::Update concurrency" do
       doctype = register_lock_doctype(db)
       doc_id = lock_create_doc(db, doctype)
 
-      done = Channel(Facet::Document::Update::Result | Facet::ServiceError | Exception).new
+      # A buffered channel: the update fiber ships exactly one outcome and
+      # never blocks on the send (see `spawn_raced_update`).
+      done = Channel(Facet::Document::Update::Result | Facet::ServiceError | Exception).new(1)
 
       with_racer_lock(db, doctype, doc_id) do |racer|
         spawn_raced_update(doctype, doc_id, done)

@@ -16,6 +16,7 @@ import { filePartName } from './multipart.js';
 import type { TokenProvider } from './auth/provider.js';
 import { can as rightsCan, scopeAliases as rightsScopes } from './me.js';
 import type { AssistantCapability, CanAnswer, Me } from './me.js';
+import type { Discovery, DiscoveryOptions } from './discovery.js';
 
 // ── Response types ───────────────────────────────────────────────────────────
 
@@ -254,6 +255,19 @@ export interface FacetClient {
 	 * the app's own `assistant_enabled` flag.
 	 */
 	assistant(): Promise<AssistantCapability>;
+
+	/**
+	 * The app's data cross-section for `slug` — the effective permission
+	 * manifest, the declared grants with their per-role activity, and the
+	 * reachable doctype definitions (fields masked to the role's visible
+	 * tags, named actions cut to the granted ones). An agent reads this once
+	 * to learn what the app serves; an app calls it with its own slug.
+	 *
+	 * The answer is cached per `(slug, role)` in memory and revalidated with
+	 * `If-None-Match` — a `304` serves the stored body. A refused call (the
+	 * credential cannot open the app) raises `NotFoundError`.
+	 */
+	discovery(slug: string, options?: DiscoveryOptions): Promise<Discovery>;
 }
 
 /** One domain on a Facet instance. */
@@ -518,12 +532,15 @@ class RestDomain implements DomainHandle {
 class RestClient implements FacetClient {
 	private realtimeHandle: RealtimeHandle | undefined;
 	private mePromise: Promise<Me> | undefined;
+	/** The discovery endpoint's own ETag store — revalidate-always, per client. */
+	private readonly discoveryCache: CacheStore = memoryCache();
 
 	constructor(
 		private readonly http: Http,
 		readonly artifacts: ArtifactHandle,
 		private readonly baseUrl: string,
 		private readonly auth: TokenProvider | undefined,
+		private readonly fetchImpl: typeof fetch | undefined,
 		private readonly lsn: LsnTracker
 	) {}
 
@@ -564,6 +581,25 @@ class RestClient implements FacetClient {
 		const me = await this.whoami();
 		return me.assistant;
 	}
+
+	discovery(slug: string, options: DiscoveryOptions = {}): Promise<Discovery> {
+		const query = new URLSearchParams();
+		if (options.role !== undefined) {
+			query.set('role', options.role);
+		}
+		const qs = query.toString();
+		const path = qs ? `/Api/iam/apps/${slug}/discovery?${qs}` : `/Api/iam/apps/${slug}/discovery`;
+		// The dedicated store, not the client's optional one: the endpoint
+		// sends `Cache-Control: private, no-cache`, so the answer is always
+		// revalidated and a 304 serves the stored body.
+		return requestJson<Discovery>(this.baseUrl, path, {
+			method: 'GET',
+			auth: this.auth,
+			fetchImpl: this.fetchImpl,
+			cache: this.discoveryCache,
+			lsn: this.lsn
+		});
+	}
 }
 
 /** `true` means the default in-memory store; a store rides as-is. */
@@ -592,6 +628,13 @@ export function createFacetClient(options: FacetClientOptions): FacetClient {
 		cache,
 		lsn
 	);
-	const client = new RestClient(http, artifacts, options.baseUrl, options.auth, lsn);
+	const client = new RestClient(
+		http,
+		artifacts,
+		options.baseUrl,
+		options.auth,
+		options.fetchImpl,
+		lsn
+	);
 	return client;
 }

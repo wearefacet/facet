@@ -69,6 +69,10 @@ event:
 iam:
   jwt:
     access_token_ttl: 900
+    # Preview capability tokens (`POST /Api/core/Domain/:id/preview-session`).
+    # Longer than the access token so a review session survives past an hour;
+    # the frontend re-issues the token two minutes before expiry.
+    preview_token_ttl: 3600
     refresh_token_ttl: 1209600
     refresh_grace_window: 10
   mfa:
@@ -166,6 +170,24 @@ jobs:
 import_export:
   wait_poll_ms: 500
   wait_timeout_s: 30
+
+# ── Marketplace packages (optional) ───────────────────────────────────────
+#
+# Trust and transport for the package marketplace (doc/backend/packages.md).
+# The section is optional; every key keeps its default when absent. With
+# registry_url empty the marketplace is off: the catalog answers
+# {"enabled": false} and the registry install source refuses.
+packages:
+  # Base URL of the static, signed registry — the URL the catalog fetches
+  # index.json from. Empty (default) disables the remote catalog.
+  # registry_url: "https://packages.example.tld"
+  # Ed25519 public keys (PEM, SubjectPublicKeyInfo) the signature check
+  # accepts. Every uploaded or downloaded package must verify under one of
+  # them — list the public key of the registry you fetch from.
+  trusted_keys: []
+  # Upload cap of one package archive, in bytes. The install, plan, and
+  # upgrade routes answer 413 past it. Default 262144000 (250 MB).
+  max_bytes: 262144000
 
 # Sidecar subsystem (cross-doctype nested records). The cron is the
 # backstop for orphans the event-driven sweep missed. Optional; hourly.
