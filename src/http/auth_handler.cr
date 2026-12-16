@@ -17,6 +17,7 @@ require "../rbac/app_scope"
 require "../mutation/client"
 require "../util/crypto"
 require "../mcp"
+require "../metrics_collectors"
 
 module Facet
   module HTTP
@@ -185,9 +186,20 @@ module Facet
           end
 
           Fiber.current.auth_context = auth_context
+          AuthHandler.record_active_account(auth_context)
         end
 
         call_next(env)
+      end
+
+      # Records one authenticated account as active. Anonymous and system
+      # identities are not account activity.
+      def self.record_active_account(auth_context : RBAC::AuthContext?) : Nil
+        return unless auth_context
+        return if auth_context.system?
+        account_id = auth_context.account_id
+        return if account_id == "anonymous" || account_id == "system"
+        MetricsCollectors::ActiveAccounts.touch(account_id)
       end
 
       # Requests that bypass auth processing entirely — `call_next` runs
@@ -238,7 +250,9 @@ module Facet
         token, scheme = extract_token_and_scheme(env)
         return nil unless token
 
-        auth_context_from_token(env, token, scheme)
+        context = auth_context_from_token(env, token, scheme)
+        record_active_account(context)
+        context
       end
 
       # Builds an AuthContext from a raw token plus the transport scheme that

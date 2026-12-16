@@ -13,6 +13,7 @@
 # OCI labels only):
 #   VERSION   — the release tag (e.g. v0.1.0)
 #   REVISION  — the git commit sha
+#   FACET_GIT_COMMIT — the git commit sha exposed as facet_build_info{commit}
 
 ARG VERSION=dev
 ARG REVISION=unknown
@@ -26,6 +27,7 @@ ARG REVISION=unknown
 # not a contract: 3-6 minutes cold on a 4-core host, under a minute when
 # the shard layers are cached).
 FROM crystallang/crystal:1.21.0 AS build
+ARG FACET_GIT_COMMIT=unknown
 LABEL org.opencontainers.image.licenses="BUSL-1.1"
 RUN apt-get update \
   && apt-get install -y --no-install-recommends liblua5.4-dev \

@@ -907,6 +907,21 @@ module Facet
             output_tokens,
             estimated: estimated,
           )
+          estimated_label = estimated.to_s
+          if input_tokens > 0
+            Facet::Metrics.inc(
+              "facet_assistant_tokens_total",
+              {"direction" => "input", "estimated" => estimated_label},
+              by: input_tokens,
+            )
+          end
+          if output_tokens > 0
+            Facet::Metrics.inc(
+              "facet_assistant_tokens_total",
+              {"direction" => "output", "estimated" => estimated_label},
+              by: output_tokens,
+            )
+          end
         rescue ex : DB::Error
           Log.error { "Failed to write assistant usage row: #{ex.message}" }
         end

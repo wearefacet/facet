@@ -3,6 +3,13 @@
 
 require "mutex"
 
+# Facet's git commit, embedded at compile time from the build environment
+# (the `FACET_GIT_COMMIT` Docker build arg). `unknown` when it is absent.
+FACET_GIT_COMMIT = begin
+  value = {{ env("FACET_GIT_COMMIT") || "" }}
+  value.empty? ? "unknown" : value
+end
+
 module Facet
   # In-process metrics registry rendered on `GET /metrics` in the
   # Prometheus text exposition format 0.0.4.
@@ -72,6 +79,21 @@ module Facet
       "facet_write_throttled_total"                   => MetricMeta.new("counter", "Interactive requests refused with WriteThrottled, by request class."),
       "facet_write_mutations_total"                   => MetricMeta.new("counter", "Mutations committed through the write limiter, by request class."),
       "facet_write_inflight"                          => MetricMeta.new("gauge", "Read-write transactions in flight under the write limiter."),
+      "facet_http_request_duration_seconds"           => MetricMeta.new("histogram", "HTTP request duration in seconds, by route group. Per-process: aggregate with sum."),
+      "facet_assistant_tokens_total"                  => MetricMeta.new("counter", "Assistant tokens written to the usage ledger, by direction and estimate flag. Per-process: aggregate with sum."),
+      "facet_active_accounts"                         => MetricMeta.new("gauge", "Accounts active in the requested window. Tenant-wide: aggregate with max."),
+      "facet_artifact_bytes"                          => MetricMeta.new("gauge", "Total size in bytes of live artifacts. Tenant-wide: aggregate with max."),
+      "facet_artifacts"                               => MetricMeta.new("gauge", "Number of live artifacts. Tenant-wide: aggregate with max."),
+      "facet_build_info"                              => MetricMeta.new("gauge", "Build identity, always 1. Per-process: aggregate with sum."),
+      "facet_write_limit_rate"                        => MetricMeta.new("gauge", "Configured write limiter rate per pod, in requests per second, by class. Per-process: aggregate with sum."),
+      "facet_write_limit_burst"                       => MetricMeta.new("gauge", "Configured write limiter burst per pod, by class. Per-process: aggregate with sum."),
+      "facet_write_limit_replicas"                    => MetricMeta.new("gauge", "Configured write limiter replica count. Per-process: aggregate with sum."),
+      "facet_write_limit_max_concurrency"             => MetricMeta.new("gauge", "Configured write limiter concurrency cap per pod. Per-process: aggregate with sum."),
+      "facet_process_start_time_seconds"              => MetricMeta.new("gauge", "Unix start time of this process. Per-process: aggregate with sum."),
+      "facet_gc_heap_bytes"                           => MetricMeta.new("gauge", "Crystal GC heap size in bytes. Per-process: aggregate with sum."),
+      "facet_gc_heap_free_bytes"                      => MetricMeta.new("gauge", "Crystal GC free heap bytes. Per-process: aggregate with sum."),
+      "facet_gc_heap_max_bytes"                       => MetricMeta.new("gauge", "Effective Crystal GC heap cap in bytes, or 0 when uncapped. Per-process: aggregate with sum."),
+      "facet_metrics_collect_errors_total"            => MetricMeta.new("counter", "Scrape-time metric collector failures, by collector. Per-process: aggregate with sum."),
     }
 
     # Cumulative histogram buckets, in seconds. Prometheus-style `le`

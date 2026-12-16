@@ -371,6 +371,11 @@ Spec.before_each do
   # producing spurious 403 errors.
   Fiber.current.auth_context = nil
 
+  # Clear the metric collector caches and the active-account touch throttle.
+  # The per-example database truncate changes the artifact counts, so a
+  # cached value must never cross an example boundary.
+  Facet::MetricsCollectors.reset!
+
   # ERROR-level log capture for the HTTP debug harness (SpecLogCapture /
   # SpecHttpDebug): `run_handler` attaches the lines emitted during a
   # request to failing 5xx bodies. Re-bound every example so a mid-example
