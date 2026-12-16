@@ -3,8 +3,8 @@ title: The TypeScript SDK
 description: Query, write, and subscribe from TypeScript with the typed @facetapp/sdk client.
 type: how-to
 audience: [developer]
-features: [APP-10]
-verified_at: eee55a2
+features: [APP-10, APP-13]
+verified_at: 4c53b76d
 sidebar:
   order: 1
 ---
@@ -279,6 +279,30 @@ shows; never gate security with it. Treat a denied call's `404` or `403` as
 the authority. See
 [Gate your UI with the manifest](/build/apps/connect/permission-manifest/).
 
+## Read the app's schema
+
+`facet.discovery(slug)` fetches one app's whole data cross-section: the
+effective permission manifest, the declared grants with their per-role
+activity, and the schema of every doctype the credential reaches — fields
+masked to the role's visible tags, named actions cut to the granted ones.
+An agent reads it once to learn what an app serves; an app calls it with
+its own slug:
+
+```ts
+const discovery = await facet.discovery('brw-checkout');
+for (const [path, schema] of Object.entries(discovery.doctypes)) {
+	console.log(path, Object.keys(schema.fields));
+}
+```
+
+The client caches the answer per `(slug, role)` in memory and revalidates
+it with `If-None-Match` on every call — a `304` serves the stored body, so
+a boot-time call pays one conditional GET. Pass `{ role: 'iam.Roles.sales' }`
+to build the cross-section for a role the account holds but does not act as;
+an app-scoped credential pins its own role and must not send one. A refused
+call raises `NotFoundError`. See
+[Read the app's schema](/build/apps/data/schema/) for the payload shape.
+
 ## Files and artifacts
 
 Two ways exist to add a file. Attach it to a create or an update, or upload
@@ -442,4 +466,5 @@ discloses existence. Check `facet.can('read', 'clients.Company')` — see
 - [Live updates](/build/apps/data/realtime/) — the frame grammar behind `realtime()`.
 - [Upload and serve files](/build/apps/data/files/) — the artifact model, grants, and publishing.
 - [Gate your UI with the manifest](/build/apps/connect/permission-manifest/) — the manifest behind `whoami`.
+- [Read the app's schema](/build/apps/data/schema/) — the payload behind `facet.discovery()`.
 - Internals on GitHub: [packages/sdk/README.md](https://github.com/wearefacet/facet/blob/main/packages/sdk/README.md).

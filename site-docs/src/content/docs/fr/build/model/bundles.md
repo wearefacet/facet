@@ -6,7 +6,7 @@ audience: [author, operator]
 features: [DOM-15]
 sidebar:
   order: 4
-verified_at: eee55a2
+verified_at: 4c53b76d
 ---
 
 Un bundle est un fichier qui transporte la définition d’un domaine : le
@@ -95,6 +95,33 @@ Un lot avance domaine par domaine et s’arrête au premier échec. Un lot
 d’export peut laisser un dossier partiel — supprimez-le et relancez. Un
 lot d’import laisse les domaines précédents importés ; nettoyez les
 cibles avant de réessayer.
+
+### Les documents s’importent en deux phases
+
+Un import `--with-documents` d’une cible **vierge** suit un chemin en deux
+phases, pour qu’un gros bundle ne tienne pas une seule transaction pendant
+tout son écriture :
+
+1. **Phase A — les définitions.** Le domaine et ses définitions s’appliquent
+   et se valident en une transaction tout-ou-rien.
+2. **Phase B — les documents.** Les lignes se committent par paquets
+   (5 000 par défaut, réglable avec `--chunk-size`). Un paquet en échec nomme
+   la ligne, et les paquets d’avant restent committés.
+
+Si la phase B échoue, le message nomme la dernière ligne committée et donne
+la suite. Relancez la même commande avec `--resume` : les définitions en
+place restent, et les identifiants de documents déjà committés sont
+ignorés, si bien que la reprise converge vers l’état qu’un parcours sans
+échec aurait atteint. Préférez `--resume` ; réservez `--drop-on-failure`
+aux cas où vous voulez repartir de zéro — il supprime le domaine cible (ses
+lignes restent dans le journal des changements, en ajout seulement) et vous
+recommencez.
+
+Un import en **fusion** garde le chemin en une seule transaction et plafonne
+ses documents à `import_export.max_import_rows` (100 000 lignes par défaut)
+— utilisez une cible vierge pour un volume plus grand. L’export écrit par
+fragments de 10 000 documents par fichier, si bien que la mémoire du CLI
+reste plate quel que soit le nombre de lignes.
 
 ### 3. Lire les règles de fusion
 
@@ -199,6 +226,15 @@ migrations est toujours refusée.
 
 La cible contient déjà une ligne avec cette valeur. Nettoyez la cible,
 ou importez sans les documents en collision.
+
+**Un gros import `--with-documents` échoue en cours de route.**
+
+Les paquets d’avant l’échec restent committés, et le message nomme la
+dernière ligne committée. Ne touchez à rien sur la cible — relancez la
+même commande avec `--resume`, qui ignore les identifiants déjà committés
+et termine le reste. Repartez de zéro avec `--drop-on-failure` seulement
+si vous voulez voir le domaine cible supprimé ; la suppression garde ses
+lignes dans le journal des changements.
 
 **L’import refuse un marqueur de secret.**
 

@@ -4,7 +4,7 @@ description: Check where Facet fits, where it does not, and what you need to run
 type: explanation
 audience: [evaluator]
 features: []
-verified_at: eccc9f8
+verified_at: 4c53b76d
 sidebar:
   order: 4
 ---
@@ -61,8 +61,7 @@ Every item below can be checked in the source. Each one has a workaround. Most a
 | --- | --- |
 | **Reports and charts** | Export the data or read it through the API. A BI tool connects there, under the same role rules. |
 | **A workflow engine** | Event hooks and webhooks react to single events. Multi-step flows and approval chains across domains need an external tool. |
-| **Prebuilt business modules** (CRM, accounting, inventory, HR) | Model your own domains in the Builder; the assistant helps. |
-| **Role templates** | Define each role's permissions yourself. |
+| **Prebuilt business modules** (CRM, accounting, inventory, HR) | Model your own domains in the Builder; the assistant helps. Vendors ship whole domains as signed marketplace packages — see [Install packages](/admin/apps-access/packages/). |
 | **Passkeys** | Sign in with a password and MFA, SSO, or API keys. |
 | **A mobile app** | Use the web workspace, or build a client on the API. |
 

@@ -6,7 +6,7 @@ audience: [user]
 features: [FE-22, AI-01, AI-10, AI-11]
 sidebar:
   order: 5
-verified_at: c34885a
+verified_at: 4c53b76d
 ---
 
 Vous savez ce dont vous avez besoin — « quelles tentes sont libres en juin »
@@ -81,6 +81,12 @@ conversations archivées. Une réponse terminée porte un bouton de copie.
 Chaque conversation porte un titre. L’assistant le tire de votre premier
 message ; la commande de renommage du rail fixe un nom à vous, et un nom
 vide rétablit le titre automatique au message suivant.
+
+L’écran d’accueil — ce que vous voyez avant le premier message d’une
+nouvelle conversation — liste les cinq dernières conversations de la
+surface où vous êtes, de la plus récente à la plus ancienne. Sélectionnez-
+en une pour reprendre le fil. La liste suit les mêmes règles que le rail,
+les mêmes conversations apparaissent donc aux deux endroits.
 
 ## Ce qu’il sait faire — sous votre rôle
 

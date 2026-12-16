@@ -61,12 +61,12 @@ FAIL_FAST ?= --fail-fast
 # Do not add `--debug` flag unless you want to use gdb. It creates large memory usage.
 SPEC_FLAGS ?=
 
-# Wall-clock cap for one spec run, in seconds. The suite finishes in about
-# five minutes on a dev machine; a run that outlives the cap is a hang (an
-# unresolved lock cycle), not a slow test — the cap turns it into a failed
-# target instead of a stuck terminal. Override on a slower box:
-# `make test TEST_TIMEOUT=600`.
-TEST_TIMEOUT ?= 400
+# Wall-clock cap for one spec run, in seconds. The suite runs for five to
+# seven minutes on a dev machine; a loaded box runs slower. A run that
+# outlives the cap is a hang (an unresolved lock cycle), not a slow test —
+# the cap turns it into a failed target instead of a stuck terminal.
+# Override on a slow box: `make test TEST_TIMEOUT=900`.
+TEST_TIMEOUT ?= 600
 
 # Link flag that stops the ELF version-index overflow in the huge spec binary.
 # Crystal links every executable with `-rdynamic`, exporting all symbols; GNU ld
