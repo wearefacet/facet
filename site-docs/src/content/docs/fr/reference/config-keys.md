@@ -6,7 +6,7 @@ features: [PLT-01]
 type: reference
 sidebar:
   order: 15
-verified_at: 86d0f869
+verified_at: 4c53b76d
 ---
 
 > Généré depuis `src/config.cr` et les chargeurs de section qu’il appelle par `make gen-docs-config-keys`. Ne modifiez pas ce fichier à la main.
@@ -155,6 +155,9 @@ Les chargeurs lisent les clés ci-dessous :
 | notifications.email | `enabled` | boolean | true | Send notification emails. |
 | notifications.email | `instant_delay_s` | integer | 60 | Delay before an instant notification email, in seconds. |
 | notifications.email | `max_age_hours` | integer | 24 | Notifications older than this are dropped from the digest, in hours. |
+| packages | `max_bytes` | integer | 262144000 | Upload cap of one package archive, in bytes; the plan, install, and upgrade routes answer 413 past it. |
+| packages | `registry_url` | string | "" | Base URL of the static signed package registry; empty (the default) keeps the marketplace off. |
+| packages | `trusted_keys` | string list | [] | Ed25519 public keys in PEM form the signature check accepts beside the key built into the binary. |
 | secrets | `bcrypt_cost` | integer | 12 | Cost parameter for hash-mode payloads. |
 | secrets | `master_key` | string | required | Base64 AES-256 key for the secret store; production supplies it via !env SECRETS_MASTER_KEY. |
 | secrets | `prune_after_days` | integer | 30 | Days sealed rows are kept before the prune task deletes them. |

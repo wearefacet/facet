@@ -4,7 +4,7 @@ description: Voyez où Facet convient, où il ne convient pas, et ce qu’il fau
 type: explanation
 audience: [evaluator]
 features: []
-verified_at: eccc9f8
+verified_at: 4c53b76d
 sidebar:
   order: 4
 ---
@@ -50,8 +50,7 @@ Vous pouvez vérifier chaque point ci-dessous dans le code source. Chacun a une 
 | --- | --- |
 | **Rapports et graphiques** | Exportez les données ou lisez-les via l’API. Un outil BI s’y connecte, sous les mêmes règles de rôle. |
 | **Un moteur de workflow** | Les hooks d’événement et les webhooks réagissent à des événements isolés. Les flux en plusieurs étapes et les chaînes d’approbation entre domaines demandent un outil externe. |
-| **Modules métier préconstruits** (CRM, comptabilité, stocks, RH) | Modélisez vos propres domaines dans le Builder ; l’assistant aide. |
-| **Modèles de rôles** | Définissez vous-même les permissions de chaque rôle. |
+| **Modules métier préconstruits** (CRM, comptabilité, stocks, RH) | Modélisez vos propres domaines dans le Builder ; l’assistant aide. Des fournisseurs livrent des domaines entiers sous forme de paquets signés du marketplace — voir [Installer des paquets](/fr/admin/apps-access/packages/). |
 | **Passkeys** | Connectez-vous avec un mot de passe et la MFA, le SSO, ou des clés API. |
 | **Une app mobile** | Utilisez l’espace de travail web, ou construisez un client sur l’API. |
 

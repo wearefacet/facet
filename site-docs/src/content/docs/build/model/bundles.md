@@ -6,7 +6,7 @@ audience: [author, operator]
 features: [DOM-15]
 sidebar:
   order: 4
-verified_at: eee55a2
+verified_at: 4c53b76d
 ---
 
 A bundle is a file that carries a domain's definition: the domain itself, its
@@ -88,6 +88,30 @@ shows which domain broke a batch.
 A batch runs domain by domain and stops at the first failure. An export
 batch can leave a partial directory — delete it and re-run. An import batch
 leaves the earlier domains imported; clean the targets before you retry.
+
+### Documents import in two phases
+
+A `--with-documents` import of a **fresh** target takes a two-phase path,
+so a large bundle cannot pin one transaction for its whole write:
+
+1. **Phase A — definitions.** The domain and its definitions apply and
+   validate in one all-or-nothing transaction.
+2. **Phase B — documents.** The rows commit in chunks (default 5,000, set
+   `--chunk-size`). A chunk that fails names the row, and the chunks before
+   it stay committed.
+
+If Phase B fails, the message names the last committed row and prints the
+next step. Re-run the same command with `--resume`: the standing
+definitions stay, and the already-committed document ids are skipped, so
+the run converges to the state a clean run would have reached. Prefer
+`--resume`; use `--drop-on-failure` only when you want a clean slate — it
+drops the target domain (its rows stay in the append-only change log) and
+you start over.
+
+A **merge** import keeps the single-transaction path and caps its documents
+at `import_export.max_import_rows` (default 100,000 rows) — use a fresh
+target for a bigger move. The export streams in shards of 10,000 documents
+per file, so the CLI's memory stays flat at any row count.
 
 ### 3. Read the merge rules
 
@@ -183,6 +207,14 @@ one, and a same-version edit that carries migrations is always refused.
 
 The target already holds a row with that value. Clean the target, or import
 without the colliding documents.
+
+**A big `--with-documents` import fails midway.**
+
+The chunks before the failure stay committed, and the message names the
+last committed row. Fix nothing on the target — re-run the same command
+with `--resume`, which skips the committed ids and finishes the rest. Start
+over with `--drop-on-failure` only when you want the target domain dropped;
+the drop keeps its rows in the change log.
 
 **The import refuses a secret marker.**
 

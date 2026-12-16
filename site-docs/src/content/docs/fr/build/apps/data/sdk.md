@@ -3,8 +3,8 @@ title: Le SDK TypeScript
 description: Interrogez, écrivez et abonnez-vous depuis TypeScript avec le client typé @facetapp/sdk.
 type: how-to
 audience: [developer]
-features: [APP-10]
-verified_at: eee55a2
+features: [APP-10, APP-13]
+verified_at: 4c53b76d
 sidebar:
   order: 1
 ---
@@ -288,6 +288,31 @@ ce que l’UI affiche ; ne vous en servez jamais pour la sécurité. Considére
 le `404` ou le `403` d’un appel refusé comme la seule autorité. Voir
 [Dimensionner l’UI avec le manifeste](/fr/build/apps/connect/permission-manifest/).
 
+## Lire le schéma de l’app
+
+`facet.discovery(slug)` récupère en un appel la section de données entière
+d’une app : le manifeste de permissions effectif, les grants déclarés avec
+leur activité par rôle, et le schéma de chaque doctype que l’identifiant
+atteint — champs masqués selon les `visible_tags` du rôle, actions nommées
+limitées aux actions accordées. Un agent le lit une fois pour apprendre ce
+que l’app sert ; une app l’appelle avec son propre slug :
+
+```ts
+const discovery = await facet.discovery('brw-checkout');
+for (const [path, schema] of Object.entries(discovery.doctypes)) {
+	console.log(path, Object.keys(schema.fields));
+}
+```
+
+Le client met la réponse en cache en mémoire par `(slug, rôle)` et la
+revalide avec `If-None-Match` à chaque appel — un `304` sert le corps
+stocké, si bien qu’un appel au démarrage ne paie qu’un GET conditionnel.
+Passez `{ role: 'iam.Roles.sales' }` pour construire la section pour un
+rôle que le compte détient sans l’exercer ; un identifiant d’app épingle
+son propre rôle et ne doit pas en envoyer. Un appel refusé lève
+`NotFoundError`. Voir [Lire le schéma de l’app](/fr/build/apps/data/schema/)
+pour la forme du contenu.
+
 ## Fichiers et artefacts
 
 Deux voies existent pour ajouter un fichier. Joignez-le à une création ou à
@@ -457,4 +482,5 @@ la ligne ; un `404` ne divulgue jamais l’existence. Vérifiez
 - [Temps réel avec WebSockets](/fr/build/apps/data/realtime/) — la grammaire des frames derrière `realtime()`.
 - [Téléverser et servir des fichiers](/fr/build/apps/data/files/) — le modèle d’artefact, les grants signés et la publication.
 - [Dimensionner l’UI avec le manifeste](/fr/build/apps/connect/permission-manifest/) — le manifeste derrière `whoami`.
+- [Lire le schéma de l’app](/fr/build/apps/data/schema/) — le contenu derrière `facet.discovery()`.
 - Internes sur GitHub : [packages/sdk/README.md](https://github.com/wearefacet/facet/blob/main/packages/sdk/README.md).

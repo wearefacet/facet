@@ -6,7 +6,7 @@ audience: [user]
 features: [FE-22, AI-01, AI-10, AI-11]
 sidebar:
   order: 5
-verified_at: c34885a
+verified_at: 4c53b76d
 ---
 
 You know what you need — "which tents are free in June" — and you would
@@ -74,6 +74,11 @@ see archived ones. A finished answer carries a copy button.
 Each conversation shows a title. The assistant takes it from your first
 message; the rail's rename control sets a name of your own, and an empty
 name restores the automatic title with the next message.
+
+The welcome screen — what you see before the first message of a new chat —
+lists the five most recent conversations of the surface you are on, newest
+first. Select one to pick the thread back up. The list matches the rail's
+rules, so the same conversations appear in both places.
 
 ## What it can do — under your role
 
