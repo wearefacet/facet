@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "kemal"
+require "html"
 require "json"
 require "log"
 require "uri"
@@ -130,24 +131,42 @@ module Facet
 
         private def self.rebuild : Hash(String, String)
           rebuilt = {} of String => String
+          conflicts = Set(String).new
+          app_hosting = Facet::Config.instance.app_hosting
           Database.with_db(:read_only) do |db|
             db.query(
               <<-SQL
-                SELECT id, lower(content->>'host')
+                SELECT id, content->>'host', content->>'slug', content->>'no_asset'
                 FROM projections
                 WHERE domain = 'app' AND doc_type = 'App'
                   AND content->>'status' = 'active'
-                  AND content->>'host' IS NOT NULL
                   AND deleted_at IS NULL
               SQL
             ) do |rs|
               rs.each do
                 id = rs.read(String)
                 host = rs.read(String?)
-                next if host.nil? || host.empty?
-                rebuilt[host] = id
+                slug = rs.read(String?)
+                no_asset = rs.read(String?) == "true"
+
+                if host && !host.empty?
+                  bind_host(rebuilt, conflicts, host.downcase, id)
+                end
+
+                if !no_asset && slug && app_hosting.enabled?
+                  app_hosting.hosts_for(slug).each do |auto_host|
+                    bind_host(rebuilt, conflicts, auto_host, id)
+                  end
+                end
               end
             end
+          end
+          conflicts.each do |host|
+            rebuilt.delete(host)
+          end
+          unless conflicts.empty?
+            ambiguous = conflicts.to_a.sort.join(",")
+            Log.warn { "App host cache dropped #{conflicts.size} ambiguous host(s): #{ambiguous}" }
           end
           Log.debug { "App host cache rebuilt (#{rebuilt.size} hosts)" }
           rebuilt
@@ -155,12 +174,83 @@ module Facet
           Log.error { "App host cache rebuild failed: #{ex.message}; serving empty cache" }
           {} of String => String
         end
+
+        # Binds one host to one app. A host claimed by two different apps is
+        # ambiguous and is removed after the rebuild — fail closed rather than
+        # serve the wrong build.
+        private def self.bind_host(
+          rebuilt : Hash(String, String),
+          conflicts : Set(String),
+          host : String,
+          app_id : String,
+        ) : Nil
+          existing = rebuilt[host]?
+          if existing && existing != app_id
+            conflicts << host
+          else
+            rebuilt[host] = app_id
+          end
+        end
       end
 
       # True when `hostname` (lowercase, port-less) is one of Facet's own
       # hosts — the dispatcher must fall through before any app lookup.
       def self.facet_host?(hostname : String) : Bool
         Util::ScriptHelpers.facet_hosts.includes?(hostname)
+      end
+
+      # Browser navigations advertise `text/html` in `Accept`; API clients
+      # and asset fetches do not. Anything else (no header, `*/*`) stays JSON.
+      def self.accepts_html?(env : ::HTTP::Server::Context) : Bool
+        accept = env.request.headers["Accept"]?
+        return false unless accept
+        accept.includes?("text/html")
+      end
+
+      # Renders a small self-contained 404 page for a browser navigation.
+      # The JSON miss stays the contract for API clients; only the browser
+      # surface gets HTML.
+      def self.render_html_miss(
+        env : ::HTTP::Server::Context,
+        title : String,
+        message : String,
+      ) : Nil
+        env.response.status_code = 404
+        env.response.content_type = "text/html; charset=utf-8"
+        Facet::HTTP::Helpers.no_store(env)
+        env.response.headers["X-Content-Type-Options"] = "nosniff"
+        env.response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+        env.response.print(<<-HTML)
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>#{HTML.escape(title)}</title>
+            <style>
+              :root { color-scheme: light dark; }
+              body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+                     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+                     background: #f6f7f9; color: #1c2330; }
+              main { max-width: 34rem; padding: 2.5rem; text-align: center; }
+              .code { font-size: 0.8rem; font-weight: 700; letter-spacing: 0.12em;
+                      text-transform: uppercase; opacity: 0.55; margin: 0 0 0.75rem; }
+              h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 0.75rem; }
+              p { font-size: 0.95rem; line-height: 1.55; margin: 0; opacity: 0.78; }
+              @media (prefers-color-scheme: dark) {
+                body { background: #11151c; color: #e8ecf2; }
+              }
+            </style>
+          </head>
+          <body>
+            <main>
+              <p class="code">404</p>
+              <h1>#{HTML.escape(title)}</h1>
+              <p>#{HTML.escape(message)}</p>
+            </main>
+          </body>
+          </html>
+          HTML
       end
 
       # ── Kemal handler ──────────────────────────────────────────────────
@@ -216,21 +306,42 @@ module Facet
           end
         end
 
+        # True when `hostname` matches a configured `app_hosting.domains`
+        # wildcard template (or one of its exceptions) — the host is a
+        # valid app address, just not one with an active app answering it.
+        private def app_domain?(hostname : String) : Bool
+          Facet::Config.instance.app_hosting.matches_template?(hostname)
+        end
+
         # The 404 for a Host outside the configured facet host set. The
-        # bare body reads as "the API is missing" — a reverse proxy whose
-        # Host header does not match `host` / `base_url` gets this answer
-        # for every path, and nothing in the body says the header was
-        # rejected. The hint names the host and where the set comes from;
-        # the habitual `localhost` miss keeps its own routing hint, which
-        # names a URL that answers on the same listener.
+        # hint names the rejected host and why it does not answer: a host
+        # inside a configured app domain has no active app, while any other
+        # host is not part of Facet at all. The habitual `localhost` miss
+        # keeps its own routing hint, which names a URL that answers on the
+        # same listener.
         private def unknown_host(env, hostname : String) : Nil
+          hint = localhost_hint(hostname, env) || unknown_host_hint(hostname)
+          if Hosting.accepts_html?(env)
+            title = app_domain?(hostname) ? "No app at this address" : "Unknown host"
+            Hosting.render_html_miss(env, title: title, message: hint)
+            return
+          end
+
           env.response.status_code = 404
           env.response.content_type = "application/json"
           Facet::HTTP::Helpers.no_store(env)
-          hint = localhost_hint(hostname, env) ||
-                 "host '#{hostname}' is not in the configured host set " \
-                 "(host, base_url, artifact_base_url; see Facet::Util::ScriptHelpers.facet_hosts)"
           env.response.print({error: "Not found", hint: hint}.to_json)
+        end
+
+        private def unknown_host_hint(hostname : String) : String
+          if app_domain?(hostname)
+            "No active app answers at '#{hostname}'. Check that the app exists, " \
+            "is active, and has an active deployment."
+          else
+            "host '#{hostname}' is not in the configured host set " \
+            "(host, base_url, artifact_base_url; see Facet::Util::ScriptHelpers.facet_hosts) " \
+            "and does not match any configured app domain (app_hosting.domains)"
+          end
         end
       end
 
@@ -355,6 +466,11 @@ module Facet
       end
 
       private def self.not_found(env) : Nil
+        if accepts_html?(env)
+          render_html_miss(env, title: "Page not found", message: "This page is not available.")
+          return
+        end
+
         env.response.status_code = 404
         env.response.content_type = "application/json"
         Facet::HTTP::Helpers.no_store(env)

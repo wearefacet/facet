@@ -38,9 +38,11 @@ module Facet
     #
     # - `redirect_uri` matches the registered list exactly, except a
     #   registered entry whose port is `*` (http loopback hosts only — see
-    #   `OAuth::RedirectUri`) matches any port. A mismatch → `InvalidRequest`
-    #   rendered as an error (never redirected — see brief on the classic
-    #   code-theft vector).
+    #   `OAuth::RedirectUri`) matches any port, and an entry without a path
+    #   matches any path. A mismatch → `InvalidRequest` rendered as an error
+    #   (never redirected — see brief on the classic code-theft vector).
+    # - Automatic address entries from `app_hosting.domains` join the
+    #   registered redirect URIs for an active app that is not `no_asset`.
     # - `code_challenge_method` must be `S256`. `plain` → `InvalidRequest`.
     # - `client_id` must resolve to an `app.App` whose `status == "active"`.
     # - The authorized `role` must be `role_usable?(app, role)` — an account can
@@ -171,10 +173,11 @@ module Facet
       end
 
       # Loads the `app.App` projection by `client_id` and validates the
-      # redirect_uri against the registered list — exact match, plus the
-      # `*` loopback-port rule (`OAuth::RedirectUri.match?`). Raises
-      # `InvalidRequest` if the app is missing, not `active`, or the
-      # redirect_uri is not registered.
+      # redirect_uri against the registered list — exact match, the `*`
+      # loopback-port rule, and no-path entries (`OAuth::RedirectUri.match?`).
+      # The list includes the derived automatic addresses unless the app is
+      # `no_asset`. Raises `InvalidRequest` if the app is missing, not
+      # `active`, or the redirect_uri is not registered.
       def self.load_app(db : DB::Connection, params : Params) : App
         row = app_row(db, params.client_id)
         # No echo of the submitted value beyond the error code: the value is
@@ -194,7 +197,7 @@ module Facet
             "App is not active (status=#{status})", 403)
         end
 
-        redirect_uris = string_array(content["redirect_uris"]?)
+        redirect_uris = redirect_uris_for(content)
         unless RedirectUri.match?(redirect_uris, params.redirect_uri)
           # Never redirect on redirect_uri mismatch — the target is
           # unvalidated. Render as an error.
@@ -209,7 +212,7 @@ module Facet
           display_name: content["name"]?.try(&.as_s?) || "",
           description: content["description"]?.try(&.as_s?),
           redirect_uris: redirect_uris,
-          allowed_origins: string_array(content["allowed_origins"]?),
+          allowed_origins: effective_allowed_origins(content),
           status: status,
           client_type: content["client_type"]?.try(&.as_s?) || "public",
         )
@@ -236,11 +239,40 @@ module Facet
           slug: content["slug"]?.try(&.as_s?) || "",
           display_name: content["name"]?.try(&.as_s?) || "",
           description: content["description"]?.try(&.as_s?),
-          redirect_uris: string_array(content["redirect_uris"]?),
-          allowed_origins: string_array(content["allowed_origins"]?),
+          redirect_uris: redirect_uris_for(content),
+          allowed_origins: effective_allowed_origins(content),
           status: status,
           client_type: content["client_type"]?.try(&.as_s?) || "public",
         )
+      end
+
+      # Effective redirect URIs: the stored list plus the derived automatic
+      # address entries when app_hosting.domains is configured. The automatic
+      # entry carries no path, so it matches any callback path on the app's
+      # own derived host. `no_asset` apps have no automatic address.
+      private def self.redirect_uris_for(content : Hash(String, JSON::Any)) : Array(String)
+        uris = string_array(content["redirect_uris"]?)
+        auto_origins(content).each do |origin|
+          uris << origin unless uris.includes?(origin)
+        end
+        uris
+      end
+
+      # Effective allowed origins: stored entries plus the derived automatic
+      # origins. Mirrors `OAuth::OriginCache` and keeps the consent surface
+      # consistent with CORS.
+      private def self.effective_allowed_origins(content : Hash(String, JSON::Any)) : Array(String)
+        origins = string_array(content["allowed_origins"]?)
+        auto_origins(content).each do |origin|
+          origins << origin unless origins.includes?(origin)
+        end
+        origins
+      end
+
+      private def self.auto_origins(content : Hash(String, JSON::Any)) : Array(String)
+        return [] of String if content["no_asset"]?.try(&.as_bool?) == true
+        slug = content["slug"]?.try(&.as_s?) || ""
+        Facet::Config.instance.app_hosting.origins_for(slug)
       end
 
       # ── Consent screen (GET /OAuth/authorize) ───────────────────────

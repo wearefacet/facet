@@ -3,7 +3,7 @@
 
 <script lang="ts">
 	import * as m from '$lib/paraglide/messages';
-	import { Plus, X } from '@lucide/svelte';
+	import { Lock, Plus, X } from '@lucide/svelte';
 	import Field from './Field.svelte';
 
 	/**
@@ -35,7 +35,10 @@
 		helper,
 		error,
 		copyable = false,
-		mono = false
+		mono = false,
+		lockedValues = [],
+		lockedLabel,
+		lockedTitle
 	}: {
 		values?: string[];
 		label?: string;
@@ -46,10 +49,16 @@
 		helper?: string;
 		error?: string;
 		/** Renders each chip as a button that copies its full value, and shows
-		 * a short confirmation. Use it for values a user must verify or paste. */
+		 *  a short confirmation. Use it for values a user must verify or paste. */
 		copyable?: boolean;
 		/** Renders the chip text in the monospace face (URLs, role ids). */
 		mono?: boolean;
+		/** Non-removable chips shown before the editable values (e.g. automatic entries). */
+		lockedValues?: string[];
+		/** Small badge appended to each locked chip (e.g. "auto"). */
+		lockedLabel?: string;
+		/** Tooltip / accessible title for locked chips. */
+		lockedTitle?: string;
 	} = $props();
 
 	let draft = $state('');
@@ -127,6 +136,15 @@
 	>
 		{#snippet children(meta)}
 			<div class="sle-field" class:sle-disabled={disabled}>
+				{#each lockedValues as value (value)}
+					<span class="sle-chip sle-chip-locked" title={lockedTitle ?? value}>
+						<Lock size={10} strokeWidth={2.2} aria-hidden="true" />
+						<span class="sle-chip-text">{value}</span>
+						{#if lockedLabel}
+							<span class="sle-chip-auto">{lockedLabel}</span>
+						{/if}
+					</span>
+				{/each}
 				{#each values as value, i (value)}
 					<span class="sle-chip" class:sle-chip-mono={mono}>
 						{#if copyable}
@@ -226,6 +244,24 @@
 
 	.sle-chip-mono {
 		font-family: var(--font-mono);
+	}
+
+	.sle-chip-locked {
+		padding: 2px 8px;
+		color: var(--accent-ink);
+		background: var(--accent-weak);
+		border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+	}
+
+	.sle-chip-auto {
+		font-family: var(--font-sans);
+		font-size: 10px;
+		font-weight: 600;
+		padding: 0 5px;
+		border-radius: var(--r-sm, 4px);
+		background: color-mix(in srgb, var(--accent) 28%, transparent);
+		/* Mix with body text so the tiny badge reaches AA contrast in both themes. */
+		color: color-mix(in srgb, var(--accent-ink) 70%, var(--text));
 	}
 
 	.sle-chip-text {

@@ -9,7 +9,7 @@ The Apps configuration surface brings the `app.App` document type (a regular Fac
 - `frontend/src/routes/Configure/apps/+page.ts` + `+page.svelte` — apps list. Renders preset cards when the list is empty; one row per app otherwise.
 - `frontend/src/routes/Configure/apps/new/+layout.ts` + `+layout.svelte` — wizard shell (thin stepper); the bare `/Configure/apps/new` route redirects to `setup` via `+page.ts`. The layout load resolves the OAuth issuer base from `/.well-known/oauth-authorization-server` and the current account from the parent layout's `data.account`, threading both down as `issuerBase` and `currentAccount`.
 - `frontend/src/routes/Configure/apps/new/{setup,permissions,review,credentials}/+page.svelte` — wizard step pages.
-- `frontend/src/routes/Configure/apps/[slug]/+layout.ts` + `+layout.svelte` — detail shell (title + tab strip).
+- `frontend/src/routes/Configure/apps/[slug]/+layout.ts` + `+layout.svelte` — detail shell (header, status badge, Open app / Deploy actions, tab strip). The load resolves the owner display label from `iam.Account` (`ownerName`; falls back to the stored owner id).
 - `frontend/src/routes/Configure/apps/[slug]/{overview,grants,settings}/+page.svelte` — detail tabs; `overview/+page.ts` loads the deployment history.
 - `frontend/src/routes/Configure/apps/[slug]/deploy/+page.svelte` — deploy flow: folder / file pickers → one multipart `POST /Api/app/:id/deploy`.
 - `frontend/src/lib/app/deployments.ts` — thin client: `listDeployments` (Document API list), `activateDeployment` (PATCH `active_deployment`), `uploadDeployment` (multipart deploy route).
@@ -18,13 +18,16 @@ The Apps configuration surface brings the `app.App` document type (a regular Fac
 - `frontend/src/lib/components/features/apps/ReviewPanel.svelte` + `.stories.svelte` — wizard step 3 body: the done/blocking checklist and the consent preview. The page owns the publish call and the navigation.
 - `frontend/src/lib/components/features/apps/CredentialsSuccess.svelte` + `.stories.svelte` — wizard credentials success screen: the read-only identity card, the PKCE notice or the one-time API-key issue panel, and the client snippets. The page owns the navigation hand-off.
 - `frontend/src/lib/components/features/configure/AppGrantsEditor.svelte` + `.stories.svelte` — the shared plain-language grants picker (segmented control, nested children with inheritance, materialise-on-save).
-- `frontend/src/lib/components/features/apps/CredentialsPanel.svelte` + `.stories.svelte` — the Overview tab body: identity, service identity or origins, deployment panel, lifecycle. The route page keeps the load, the mutations, and the navigation; the panel renders from props and reports actions through callbacks.
-- `frontend/src/lib/components/features/apps/AppSettingsForm.svelte` + `.stories.svelte` — the Settings tab body: read-only identity, editable fields (one flat PATCH per section, the serving host among them), the service-role picker and API-key panel for confidential apps, and the danger zone. The form owns the draft; the page owns persistence.
+- `frontend/src/lib/components/features/apps/CredentialsPanel.svelte` + `.stories.svelte` — the Overview tab body: Live deployment card (active build, history toggle, primary address), Identity card (display name, slug, client id, client type, owner, description), Access card (grant summary, automatic/custom origin summary, launcher roles), and Lifecycle card (Activate / Disable / Re-enable). Deletion lives on Settings. The route page keeps the load, the mutations, and the navigation; the panel renders from props and reports actions through callbacks.
+- `frontend/src/lib/components/features/apps/AppSettingsForm.svelte` + `.stories.svelte` — the Settings tab body: left `ChapterNav` sections (Identity, Authentication, Address, Origins & redirects, Launcher & roles, Assistant, Danger zone). One draft, one sticky save bar, one flat minimal PATCH. Automatic origins come from `appHosting` and render as locked chips, never stored. Identity edits display name and description; slug and client id are read-only; the owner is shown read-only. Authentication owns client type and, for confidential apps, the service role and API-key panel. Address shows the automatic default addresses and the optional custom host. Danger zone owns status transitions and Delete. The form owns the draft; the page owns persistence.
 - `frontend/src/lib/components/features/apps/DeployPanel.svelte` + `.stories.svelte` — the deploy flow body: pickers, path manifest, and upload options. The page sends one multipart `POST /Api/app/:id/deploy`.
-- `frontend/src/lib/components/primitives/forms/StringListEditor.svelte` — editable chips list for `redirect_uris`, `allowed_origins`, `compatible_roles`.
+- `frontend/src/lib/components/primitives/forms/StringListEditor.svelte` — editable chips list for `redirect_uris`, `allowed_origins`, `compatible_roles`. Optional `lockedValues`, `lockedLabel`, and `lockedTitle` render non-removable leading chips (automatic origins).
 - `frontend/src/lib/app/appGrantsMapping.ts` + `.spec.ts` — pure helpers: plain-level ↔ `actions[]` mapping, inheritance resolution, clamping, materialisation, and the grouped consent summary.
-- `frontend/src/lib/app/appValidation.ts` + `.spec.ts` — pure helpers: slug derivation, origin/redirect-domain/redirect-path validation, redirect entry split/compose, sign-in address derivation, client snippet builder, app-host validation (`validateHostname`, mirrors the backend hook rule) and deployment path validation (`validateDeployPath`, mirrors the deploy route's safe-path rule).
-- `frontend/src/lib/app/appTypes.ts` — `AppContent`, `AppGrant`, `AppGrantAction`, `DoctypeCatalogueEntry`, `DeploymentContent`, `DeploymentFileEntry` types.
+- `frontend/src/lib/app/appValidation.ts` + `.spec.ts` — pure helpers: slug derivation (DNS-safe single label, max 63), origin/redirect-domain/redirect-path validation, redirect entry split/compose, sign-in address derivation, client snippet builder, app-host validation (`validateHostname`, mirrors the backend hook rule) and deployment path validation (`validateDeployPath`, mirrors the deploy route's safe-path rule).
+- `frontend/src/lib/app/appHosting.ts` + `.spec.ts` — pure helpers for automatic addresses: `isValidSlug`, `automaticHostFor`, `automaticOriginFor`, `deriveAutomaticHosts`, `deriveAutomaticOrigins`, `stripAutomaticOrigins`, `stripAutomaticHosts`, `automaticOriginsForApp`, `customHostOrigin`, `primaryAppOrigin`.
+- `frontend/src/lib/app/appSettings.ts` + `.spec.ts` — pure Settings draft and patch helpers: `AppSettingsDraft`, `settingsDraftFromApp` (strips automatic origins and redirect domains), `buildSettingsPatch` (minimal flat patch; clearing `host` or `description` sends `null`; turning `no_asset` on clears a stored host), `settingsChangedSections`.
+- `frontend/src/lib/app/appSummary.ts` + `.spec.ts` — `summarizeAppGrants` and `domainLabel` for the Overview Access card.
+- `frontend/src/lib/app/appTypes.ts` — `AppContent`, `AppGrant`, `AppGrantAction`, `AppHostingConfig`, `AppHostingDomain`, `DoctypeCatalogueEntry`, `DeploymentContent`, `DeploymentFileEntry` types.
 - `frontend/src/lib/doctypeCatalogue.ts` + `.spec.ts` — loads the live `core.DocType` rows into the catalogue entry shape the editor consumes (including `pluralLabel`, `sensitive`, `parentTarget`); doctypes of a draft domain are excluded.
 
 ## Routes
@@ -42,7 +45,9 @@ The Apps configuration surface brings the `app.App` document type (a regular Fac
 | App detail — Grants tab   | `/Configure/apps/[slug]/grants`             |
 | App detail — Settings tab | `/Configure/apps/[slug]/settings`           |
 
-Static segments (`setup`, `permissions`, `review`, `credentials`, `overview`, `grants`, `settings`) avoid colliding with the dynamic `[slug]`. The detail layout resolves `slug → id` once via `slug__eq`, then reads the document; the resolved document and doctype catalogue are passed down via layout data so tab switches do not refetch. The layout subscribes the app's live document channel (`subscribeDocumentRefresh`) and declares a matching `depends()` key, so an out-of-band mutation — a second tab, an automation, or a REST flip of `client_type` — drops the warm `documentShowCache` entry and re-runs the load instead of leaving the tab stale for the 60s TTL.
+Static segments (`setup`, `permissions`, `review`, `credentials`, `overview`, `grants`, `settings`) avoid colliding with the dynamic `[slug]`. The detail layout resolves `slug → id` once via `slug__eq`, then reads the document and resolves the owner label (`iam.Account` display name or email) when `owner_id` is set; the resolved document, owner label, and doctype catalogue are passed down via layout data so tab switches do not refetch. The layout subscribes the app's live document channel (`subscribeDocumentRefresh`) and declares a matching `depends()` key, so an out-of-band mutation — a second tab, an automation, or a REST flip of `client_type` — drops the warm `documentShowCache` entry and re-runs the load instead of leaving the tab stale for the 60s TTL.
+
+Automatic address templates arrive from the session: `GET /Api/iam/me` returns `app_hosting`, `hooks.server.ts` and the root layout loads forward it as `appHosting`, and the app detail pages pass it to the panels. The header shows the avatar initial, name, status badge, slug, client type, and owner. **Open app** is disabled until the app is active, has an active deployment, and has a primary origin (automatic or custom). **Deploy a build** is hidden for `no_asset` apps.
 
 The wizard threads the in-progress document id through the `?app=<id>` query parameter, appended after the setup step creates the draft (with `replaceState` so it does not pollute history). The draft document is the model — each step reads the current document by id, edits locally, and PATCHes on Continue. A Back navigation re-reads the persisted draft, so the wizard is always consistent with the document.
 
@@ -66,16 +71,15 @@ Clicking a preset navigates to `/Configure/apps/new/setup?preset=<preset>`.
 
 ## Deployment (Part C)
 
-Facet serves an app's static build at the app's own host; the deployment surface is backend-documented in `doc/backend/app-system.md` → Deployment serving. The frontend pieces:
+Facet serves an app's static build at its automatic address, its optional custom host, or both; the deployment surface is backend-documented in `doc/backend/app-system.md` → Deployment serving. The frontend pieces:
 
-- **Overview tab — Deployment panel.** Shown for managed apps (the app carries `host` or `active_deployment`). It shows the active build (revision, note, deployed date, file count, SPA flag, host), a history list with per-row **Activate** (activating an older revision is the rollback), and a **Deploy a build** button that opens the deploy flow. The history comes from the tab's own load (`overview/+page.ts`) via `listDeployments`; a failed read degrades to an empty history.
+- **Overview tab — Deployment panel.** Shown for every deployable app (`!no_asset`). It shows the active build (revision, note, deployed date, file count, SPA flag, primary address), a **Deploy a build** button, and a **View history** toggle that reveals non-active rows with per-row **Activate** (activating an older revision is the rollback). A `no_asset` app shows the reason instead and has no deploy button. The history comes from the tab's own load (`overview/+page.ts`) via `listDeployments`; a failed read degrades to an empty history.
 - **CLI notice.** Both the panel and the deploy flow carry a notice that deploys normally run from the **facet CLI** — not yet released — with a placeholder button to the future deployment guide (inert until the docs exist; a real `<button>`, not an `href="#"` link). The dashboard flow is the fallback until the CLI ships.
 - **Deploy flow (`deploy/+page.svelte`).** A build-folder picker (`webkitdirectory`, set imperatively via a `use:` action — non-standard attribute) and a loose-files picker feed a de-duplicated path manifest validated by `validateDeployPath`. Note, SPA fallback, and activate toggles ride in `$content`; files go as `files[<i>].file` parts. One spinner — per-file progress is out of scope. Success invalidates and returns to the detail page.
 - **Apps list badge.** The list load also reads `app.Deployment` once and maps each app to its highest deployed revision; managed apps show an `r<n>` badge. The read is optional decoration — when the Deployment doctype is unreachable the list renders without badges.
-
-- **Serving host editor.** The Settings tab's Serving section edits `host`: a text input validated client-side by `validateHostname` (the mirror of the backend hook rule; the hook stays the authority and its 422s surface through the page's error banner), a Save behind the `update` permission, and a `no_asset` interplay — the hook refuses a host on a no-asset app, so the input sits disabled with a helper naming the reason. Saving an empty input clears the field with a `null` patch value (JSON Merge Patch removal). The wizard collects no host; the Overview surface shows the saved host read-only.
-
-The wizard's "Facet serves this app" host input (origin + redirect pinning to `https://<host>`) remains unbuilt; `validateHostname` backs the Settings editor today.
+- **Automatic address and custom host editor (Settings › Address).** Automatic addresses derive from `appHosting` and the app slug (`deriveAutomaticOrigins`); each renders with copy and open actions and a badge marking the app as serving only when it is active with an active deployment and a configured template. The optional **Custom host** input carries a static `https://` prefix and validates locally with `validateHostname` (the mirror of the backend hook rule). An empty value sends `null`; a `no_asset` app disables the input and shows no automatic address. Turning `no_asset` on clears a stored host in the same patch.
+- **Origins and redirects (Settings › Origins & redirects).** Automatic origins render as locked leading chips in both the redirect-domain and allowed-origin editors; only custom entries are editable and saved. The redirect path input shows the callback URL preview. A stored automatic entry is stripped from the draft on load so a save never duplicates it.
+- **One draft, one sticky save bar.** All Settings sections share one draft (`settingsDraftFromApp`). Any edit shows the sticky bar with the unsaved count and changed section names, **Discard** resets the draft, and **Save changes** validates then sends one minimal flat PATCH (`buildSettingsPatch`). Section headings show a **Modified** marker while touched. The wizard collects no host; automatic addresses come from `app_hosting.domains`.
 
 ## AppGrantsEditor
 
@@ -150,7 +154,7 @@ Pure helpers in `appValidation.ts`:
 
 | Function                                      | Purpose                                                                               |
 | --------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `toSlug(displayName)`                         | Derives a URL-safe slug from a display name (lowercase, hyphens, `[a-z0-9-]`).        |
+| `toSlug(displayName)`                         | Derives a DNS-safe single-label slug from a display name (lowercase, hyphens, capped at 63 characters, leading/trailing hyphens stripped). |
 | `validateOrigin(value)`                       | Returns `null` if `value` is a valid bare origin (http/https, no path/query).         |
 | `validateRedirectDomain(value)`               | Returns `null` if `value` is a valid redirect domain (https, or http on localhost; `*` port on an http loopback host only; no path). |
 | `validateRedirectPath(value)`                 | Returns `null` if `value` is a valid callback path (starts with `/`, no query/fragment/whitespace/wildcard). |
@@ -163,7 +167,28 @@ Pure helpers in `appValidation.ts`:
 | `buildClientSnippet(app, issuerBase)`         | Builds the copy-pasteable TypeScript `createClient({...})` snippet.                   |
 | `grantsToScopes(grants)`                      | Converts the stored grants array into flat `domain.doctype:action` scope strings.     |
 
-The mapping and validation helpers are pure (no Svelte, no state) and are unit-tested in `appGrantsMapping.spec.ts` and `appValidation.spec.ts` (Vitest `server` project). The editor's behaviour is covered by Storybook `play` functions in `AppGrantsEditor.stories.svelte`.
+The mapping and validation helpers are pure (no Svelte, no state) and are unit-tested in `appGrantsMapping.spec.ts`, `appValidation.spec.ts`, `appHosting.spec.ts`, `appSettings.spec.ts`, and `appSummary.spec.ts` (Vitest `server` project). Component behaviour is covered by Storybook `play` functions, including `AppGrantsEditor.stories.svelte`, `CredentialsPanel.stories.svelte`, and `AppSettingsForm.stories.svelte`.
+
+### Automatic address helpers (`appHosting.ts`)
+
+| Function | Purpose |
+| --- | --- |
+| `isValidSlug(slug)` | True for a DNS-safe single label: `^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`, max 63. |
+| `automaticHostFor(domain, slug)` / `automaticOriginFor(domain, slug)` | Replace the template's `*` with the slug (null for an invalid slug or an exception). |
+| `deriveAutomaticHosts(config, slug)` / `deriveAutomaticOrigins(config, slug)` | Ordered, de-duplicated automatic hosts/origins from `app_hosting.domains`. |
+| `stripAutomaticOrigins(values, automatic)` / `stripAutomaticHosts(values, automatic)` | Remove automatic entries from a stored list before editing or saving. |
+| `automaticOriginsForApp(app, config)` | Automatic origins for an app; empty for `no_asset`. |
+| `customHostOrigin(host)` / `primaryAppOrigin(app, config)` | Origin form of a custom host; primary address (first automatic origin, else custom host; null for `no_asset`). |
+
+### Settings draft helpers (`appSettings.ts`)
+
+| Function | Purpose |
+| --- | --- |
+| `settingsDraftFromApp(app, appHosting)` | Editable draft from the loaded app, with automatic origins/domains stripped. |
+| `buildSettingsPatch(app, draft, appHosting)` | Minimal flat PATCH with only changed fields; clearing `host`/`description` sends `null`; `no_asset` on clears a stored host. |
+| `settingsChangedSections(patch)` | Settings sections touched by a patch, in page order (drives the sticky bar and Modified markers). |
+
+`summarizeAppGrants(grants)` and `domainLabel(domain)` in `appSummary.ts` power the Overview Access card (distinct doctypes, domains with counts, canonical action count).
 
 ## Doctype catalogue fields
 
@@ -191,7 +216,7 @@ Every Create / Activate / Disable / Re-enable / Delete / Save affordance is gate
 - Grants are stored and displayed in the backend's **canonical action vocabulary** (`read`/`create`/`update`/`delete`); the `write` alias is accepted on read and on API authoring but never persisted by the picker (`canonicalActions` mirrors `Grant.from_json`'s parse-time expansion). Grants authored outside the editor — API, MCP, an external builder — arrive canonical and classify like editor-written ones. Grants saved by earlier editor builds may still carry the alias; they classify identically and migrate to the canonical pair on the first edit of that entry.
 - The `scope` strings in the client snippet (`grantsToScopes`) are documentation only — the authorize endpoint does not parse the requested `scope` (`discovery.cr` ships an empty `scopes_supported`). They are canonicalised so the snippet names the actions the runtime enforcer checks.
 - The wizard shell is URL-driven; the in-progress id is in the query string, not in `sessionStorage`. Refreshing step 2+ without an `app` param is an error — the layout returns `400 No in-progress app`.
-- The `slug` input sanitises on input (lowercase, `^[a-z0-9-]+$`) using the workflow doc's plain-`<input>`-with-`oninput` pattern; `bind:value` cannot filter keystrokes. The slug auto-derives from the display name until the user clicks "Edit".
+- The `slug` input sanitises on input (lowercase, `[a-z0-9-]`, capped at 63 characters, trailing hyphens removed) using the workflow doc's plain-`<input>`-with-`oninput` pattern; `bind:value` cannot filter keystrokes. The backend `slug` field accepts a DNS-safe single label: `^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`, max 63. Existing stored apps are not migrated. The slug auto-derives from the display name until the user clicks "Edit".
 - The setup step sends `slug` on create only. A loaded draft (back-navigation from a later step, e.g. the review checklist's Edit link) renders the slug input disabled, and the Continue PATCH never carries the key — the `app.App` update hook rejects any patch that includes it (`doc/backend/app-system.md` → `slug` immutability).
 - The consent screen preview on the review step is built from the document via `summarizeGrants` (grouped verbs). Wiring it to the live `/OAuth/authorize` rendering is a follow-up.
 - The "Test sign-in" button on the credentials screen is a follow-up; v1 ships a "Discovery document" secondary link instead.

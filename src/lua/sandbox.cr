@@ -52,6 +52,7 @@ module Facet
         })
         engine.function("__util_facet_hosts", -> { ::Facet::Util::ScriptHelpers.facet_hosts })
         engine.function("__util_valid_hostname", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_hostname?(s) })
+        engine.function("__util_app_host_reserved", ->(s : String) { ::Facet::Config.instance.app_hosting.custom_host_reserved?(s) })
         engine.function("__util_valid_redirect_uri", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_redirect_uri?(s) })
         engine.function("__util_valid_https_url", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_https_url?(s) })
         engine.function("__util_valid_issuer_url", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_issuer_url?(s) })
@@ -136,6 +137,7 @@ module Facet
             clamp     = __util_clamp,
             facet_hosts    = __util_facet_hosts,
             valid_hostname = __util_valid_hostname,
+            app_host_reserved = __util_app_host_reserved,
             valid_redirect_uri = __util_valid_redirect_uri,
             valid_https_url = __util_valid_https_url,
             valid_issuer_url = __util_valid_issuer_url,
@@ -208,7 +210,7 @@ module Facet
         # ── Clean up temp globals ──
         cleanup_globals = [
           "__util_ulid", "__util_sha256", "__util_clamp",
-          "__util_facet_hosts", "__util_valid_hostname", "__util_valid_redirect_uri",
+          "__util_facet_hosts", "__util_valid_hostname", "__util_app_host_reserved", "__util_valid_redirect_uri",
           "__util_valid_https_url", "__util_valid_issuer_url", "__util_insecure_urls_allowed", "__util_safe_webhook_url",
           "__util_valid_origin",
           "__util_webhook_event_names",

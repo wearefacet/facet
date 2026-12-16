@@ -42,9 +42,13 @@ describe('appValidation — toSlug', () => {
 		expect(toSlug('--hello--')).toBe('hello');
 	});
 
-	it('caps at 64 characters', () => {
+	it('caps at 63 characters', () => {
 		const long = 'a'.repeat(200);
-		expect(toSlug(long).length).toBe(64);
+		expect(toSlug(long).length).toBe(63);
+	});
+
+	it('strips a trailing hyphen left after the cap', () => {
+		expect(toSlug(`${'a'.repeat(62)} b`)).toBe('a'.repeat(62));
 	});
 
 	it('returns empty for an all-non-alphanumeric input', () => {

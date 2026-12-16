@@ -27,6 +27,8 @@
 	let app = $derived(data.app.data);
 	let meta = $derived(data.app.meta);
 	let deployments = $derived(data.deployments);
+	let appHosting = $derived(data.appHosting ?? []);
+	let ownerName = $derived(data.ownerName ?? null);
 
 	let activatingId = $state<string | undefined>(undefined);
 	let error = $state<string | undefined>(undefined);
@@ -68,22 +70,6 @@
 			busy = false;
 		}
 	}
-
-	async function deleteApp(): Promise<void> {
-		if (!confirm(m.configure_apps_delete_confirm({ name: app.name }))) return;
-		busy = true;
-		try {
-			const apps = new DocumentDataSource<AppContent>('app', 'App');
-			await apps.doc(meta.id).delete();
-			await goto(resolve('/Configure/apps'));
-		} catch (err) {
-			const banner = toBannerError(err);
-			error = banner.message;
-			errorDetails = banner.details;
-		} finally {
-			busy = false;
-		}
-	}
 </script>
 
 <svelte:head>
@@ -103,11 +89,12 @@
 	<CredentialsPanel
 		{app}
 		{deployments}
+		{appHosting}
+		{ownerName}
 		{activatingId}
 		{busy}
 		onActivateDeployment={activate}
 		onSetStatus={setStatus}
-		onDelete={deleteApp}
 		onDeploy={() => goto(resolve('/Configure/apps/[slug]/deploy', { slug: app.slug }))}
 	/>
 </div>

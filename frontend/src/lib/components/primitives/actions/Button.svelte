@@ -23,6 +23,10 @@
 		type = 'button',
 		/** When provided with `caret`, renders a dropdown menu triggered by the caret area. */
 		menu,
+		target,
+		rel,
+		'aria-label': ariaLabel,
+		id,
 		...rest
 	}: {
 		variant?: Variant;
@@ -37,6 +41,14 @@
 		label?: string;
 		/** Native `title` tooltip forwarded to the rendered element. */
 		title?: string;
+		/** Anchor `target` forwarded when `href` is set. */
+		target?: string;
+		/** Anchor `rel` forwarded when `href` is set. */
+		rel?: string;
+		/** Accessible name forwarded to the rendered element. */
+		'aria-label'?: string;
+		/** Element id forwarded to the rendered element. */
+		id?: string;
 		children?: import('svelte').Snippet;
 		/** Icon rendered to the left of the label / children. */
 		iconLeft?: import('svelte').Snippet;
@@ -101,18 +113,31 @@
 	<DropdownMenu label={label ?? ''} items={menu || []} align="end" triggerChild={menuTrigger} />
 {:else if href}
 	<!-- svelte-ignore a11y_missing_attribute -->
-	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- href is a resolved pathname (or download URL) supplied by the caller; the rule cannot see through the prop. -->
-	<a {href} class={cls} aria-disabled={isDisabled ? 'true' : undefined} role="button" {...rest}>
+	<!-- eslint-disable svelte/no-navigation-without-resolve -- href is a resolved pathname (or download URL) supplied by the caller; the rule cannot see through the prop. -->
+	<a
+		{href}
+		class={cls}
+		aria-disabled={isDisabled ? 'true' : undefined}
+		role="button"
+		target={disabled ? undefined : target}
+		rel={target === '_blank' ? (rel ?? 'noopener noreferrer') : rel}
+		aria-label={ariaLabel}
+		{id}
+		{...rest}
+	>
 		{@render btnContent()}
 		{#if caret}
 			<span class="btn-caret" aria-hidden="true">▼</span>
 		{/if}
 	</a>
+	<!-- eslint-enable svelte/no-navigation-without-resolve -->
 {:else}
 	<button
 		{type}
+		{id}
 		class={cls}
 		{disabled}
+		aria-label={ariaLabel}
 		aria-busy={loading ? 'true' : undefined}
 		onclick={isDisabled ? undefined : onclick}
 		{...rest}

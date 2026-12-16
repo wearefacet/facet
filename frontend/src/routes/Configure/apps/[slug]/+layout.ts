@@ -56,10 +56,32 @@ export const load: LayoutLoad = async ({ params, url, fetch, depends }) => {
 
 	const { data, meta } = await apps.doc(id).show();
 
+	// Resolve the owner label for the header. The stored reference is qualified
+	// (`iam.Account.<id>`); a failed or forbidden read falls back to the raw id.
+	let ownerName: string | null = null;
+	if (data.owner_id) {
+		const ownerId = data.owner_id.startsWith('iam.Account.')
+			? data.owner_id.slice('iam.Account.'.length)
+			: data.owner_id;
+		try {
+			const owner = await new DocumentDataSource<{ email?: string; name?: string }>(
+				'iam',
+				'Account',
+				undefined,
+				fetch
+			)
+				.doc(ownerId)
+				.show();
+			ownerName = owner.data.email ?? owner.meta.display_name ?? null;
+		} catch {
+			ownerName = null;
+		}
+	}
+
 	// The doctype catalogue is shared by the Grants tab and wizard step 3.
 	// Loaded once here so tab switches do not refetch — it is the union of
 	// every doctype the active role can read on `core.DocType`.
 	const catalogue = await loadDoctypeCatalogue(fetch);
 
-	return { slug, appId: id, app: { data, meta }, tab, catalogue: catalogue.entries };
+	return { slug, appId: id, app: { data, meta }, tab, catalogue: catalogue.entries, ownerName };
 };

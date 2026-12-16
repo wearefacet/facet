@@ -5,21 +5,26 @@
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import { expect, within, userEvent, waitFor, fn } from 'storybook/test';
 	import CredentialsPanel from './CredentialsPanel.svelte';
-	import type { AppContent } from '$lib/app/appTypes';
+	import type { AppContent, AppHostingConfig } from '$lib/app/appTypes';
 	import type { DeploymentRow } from '$lib/app/deployments';
 	import type { DocumentMeta } from '$lib/datasource/types';
 	import { setPermissions } from '$lib/permissions.svelte';
+	import * as m from '$lib/paraglide/messages';
 
 	/**
 	 * Component tests for the Overview tab body. The panel renders from
 	 * props only; every action is a spy, so no backend runs. The admin
 	 * wildcard hydrates the global permission store before the first story
-	 * mounts, so the Can-gated affordances (deploy, lifecycle, delete)
-	 * render. Fixtures rebuild per story — a shared constant would leak
-	 * edits across stories.
+	 * mounts, so the Can-gated affordances (deploy, lifecycle) render.
+	 * Fixtures rebuild per story — a shared constant would leak edits across
+	 * stories.
 	 */
 
 	setPermissions({ '*.*': ['*'] });
+
+	const hosting: AppHostingConfig = [
+		{ scheme: 'https', host_pattern: '*.apps.example.test', port: null, exceptions: [] }
+	];
 
 	function appMeta(id: string): DocumentMeta {
 		return {
@@ -34,7 +39,7 @@
 		};
 	}
 
-	/** A public (PKCE) web app — the origins block applies. */
+	/** A public (PKCE) web app — only the automatic address is configured. */
 	function publicApp(): AppContent {
 		return {
 			slug: 'time-off',
@@ -44,18 +49,21 @@
 			client_type: 'public',
 			status: 'active',
 			owner_id: '01J8Z0M8Z3OWNER',
-			allowed_origins: ['https://time.example.com'],
-			redirect_uris: ['https://time.example.com/oauth/callback']
-		};
-	}
-
-	/** A backend app — the service identity block applies. */
-	function confidentialApp(): AppContent {
-		return {
-			...publicApp(),
-			client_type: 'confidential',
-			service_role_id: 'iam.Roles.app-time-off',
-			service_account_id: '01J8Z0M8Z3SVCACC'
+			allowed_origins: ['https://time-off.apps.example.test'],
+			redirect_uris: ['https://time-off.apps.example.test/oauth/callback'],
+			compatible_roles: ['iam.Roles.time-off-user'],
+			grants: [
+				{
+					target: 'crm.Contact',
+					actions: [
+						{ name: 'read', required: true },
+						{ name: 'create', required: true },
+						{ name: 'update', required: true }
+					]
+				},
+				{ target: 'crm.Company', actions: [{ name: 'read', required: true }] },
+				{ target: 'iam.Account', actions: [{ name: 'read', required: false }] }
+			]
 		};
 	}
 
@@ -71,6 +79,11 @@
 	/** A draft app — the lifecycle offers Activate, not Disable. */
 	function draftApp(): AppContent {
 		return { ...publicApp(), status: 'draft' };
+	}
+
+	/** A disabled app — the lifecycle offers Re-enable. */
+	function disabledApp(): AppContent {
+		return { ...publicApp(), status: 'disabled' };
 	}
 
 	/** One deployment history row; `fileCount` drives the files label. */
@@ -93,9 +106,10 @@
 		args[key] as unknown as AnyMock;
 
 	const baseArgs = () => ({
+		appHosting: hosting,
+		ownerName: 'Alice Admin',
 		onActivateDeployment: fn(async (_row: DeploymentRow) => {}),
 		onSetStatus: fn(async (_status: 'active' | 'disabled') => {}),
-		onDelete: fn(() => {}),
 		onDeploy: fn(() => {})
 	});
 
@@ -110,54 +124,86 @@
 	name="Default"
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
+		// The overview renders the four cards.
+		await expect(
+			canvas.getByRole('heading', { name: m.configure_apps_live_deployment_title() })
+		).toBeVisible();
+		await expect(canvas.getByRole('heading', { name: m.configure_identity_title() })).toBeVisible();
+		await expect(
+			canvas.getByRole('heading', { name: m.configure_apps_access_title() })
+		).toBeVisible();
+		await expect(
+			canvas.getByRole('heading', { name: m.configure_apps_lifecycle_title() })
+		).toBeVisible();
+
 		// Identity rows render from the document content.
 		await expect(canvas.getByText('Time Off')).toBeVisible();
 		await expect(canvas.getByText('time-off')).toBeVisible();
 		await expect(canvas.getByText('01J8Z0M8Z3Q7V4XK9P2RNW5T6H')).toBeVisible();
-		// A public app shows origins and redirects, not the service identity.
-		await expect(canvas.getByText('Origins and redirects')).toBeVisible();
-		await expect(canvas.getByText('https://time.example.com')).toBeVisible();
-		await expect(canvas.queryByText('Service identity')).toBeNull();
-		// Unmanaged: no deployment panel.
-		await expect(canvas.queryByText('Deployment')).toBeNull();
+		await expect(canvas.getByText('Alice Admin')).toBeVisible();
+		await expect(canvas.getByText('Leave requests and approvals.')).toBeVisible();
+		// The Edit link goes to Settings.
+		await expect(canvas.getByRole('link', { name: m.configure_apps_edit_link() })).toBeVisible();
+
+		// Access summarizes the grants and the automatic address.
+		const access = canvas
+			.getByRole('heading', { name: m.configure_apps_access_title() })
+			.closest('section') as HTMLElement;
+		await expect(
+			within(access).getByText(m.configure_apps_grants_doctypes_count({ count: 3 }))
+		).toBeVisible();
+		await expect(
+			within(access).getByText(m.configure_apps_grants_summary({ domains: 2, actions: 3 }))
+		).toBeVisible();
+		await expect(within(access).getByText('Crm · 2')).toBeVisible();
+		await expect(within(access).getByText('Iam · 1')).toBeVisible();
+		await expect(within(access).getByText(m.configure_apps_origins_auto_none())).toBeVisible();
+		await expect(within(access).getByText('iam.Roles.time-off-user')).toBeVisible();
+
+		// Unmanaged: the deployment card shows the empty state and the deploy action.
+		await expect(canvas.getByText(m.configure_apps_no_active_deployment())).toBeVisible();
+		await expect(
+			canvas.getByRole('button', { name: m.configure_apps_deploy_button() })
+		).toBeVisible();
+
 		// Lifecycle: an active app offers Disable.
-		await expect(canvas.getByText('active')).toBeVisible();
-		await expect(canvas.getByRole('button', { name: 'Disable' })).toBeVisible();
-		await expect(canvas.getByRole('button', { name: 'Delete app' })).toBeVisible();
+		const lifecycle = canvas
+			.getByRole('heading', { name: m.configure_apps_lifecycle_title() })
+			.closest('section') as HTMLElement;
+		await expect(within(lifecycle).getByText(m.configure_apps_status_active())).toBeVisible();
+		await expect(
+			within(lifecycle).getByRole('button', { name: m.configure_apps_disable_app_button() })
+		).toBeVisible();
+		// Deletion lives on the Settings tab.
+		await expect(
+			canvas.queryByRole('button', { name: m.configure_apps_delete_button() })
+		).toBeNull();
 	}}
 	args={{ app: publicApp(), ...baseArgs() }}
-/>
-
-<Story
-	name="ConfidentialServiceIdentity"
-	play={async ({ canvasElement }) => {
-		const canvas = within(canvasElement);
-		// A confidential app shows both blocks: the origins and redirects
-		// (it signs in through a browser) plus the service identity.
-		await expect(canvas.getByText('Service identity')).toBeVisible();
-		await expect(canvas.getByText('iam.Roles.app-time-off')).toBeVisible();
-		await expect(canvas.getByText('01J8Z0M8Z3SVCACC')).toBeVisible();
-		await expect(canvas.getByText('Origins and redirects')).toBeVisible();
-	}}
-	args={{ app: confidentialApp(), ...baseArgs() }}
 />
 
 <Story
 	name="ManagedDeploymentPanel"
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
-		await expect(canvas.getByText('Deployment')).toBeVisible();
 		// The active build shows revision, note, file count, SPA flag.
 		await expect(canvas.getByText('r2')).toBeVisible();
 		await expect(canvas.getByText('fix login bug')).toBeVisible();
-		await expect(canvas.getByText('2 files')).toBeVisible();
+		await expect(canvas.getByText(/2 files/)).toBeVisible();
 		await expect(canvas.getByText('SPA')).toBeVisible();
-		// History lists only the non-active row, with its rollback action.
-		await expect(canvas.getByText('History')).toBeVisible();
+		// The automatic address is the primary link.
+		await expect(canvas.getByText('time-off.apps.example.test')).toBeVisible();
+		// History starts closed; the toggle reveals the non-active row.
+		await expect(canvas.queryByText(m.configure_apps_history_title())).toBeNull();
+		await userEvent.click(canvas.getByRole('button', { name: m.configure_apps_view_history() }));
+		await expect(canvas.getByText(m.configure_apps_history_title())).toBeVisible();
 		await expect(canvas.getByText('r1')).toBeVisible();
-		await expect(canvas.getByRole('button', { name: 'Activate' })).toBeVisible();
-		// The deploy affordance opens the deploy flow.
-		await expect(canvas.getByRole('button', { name: 'Deploy a build' })).toBeVisible();
+		await expect(canvas.getByText('first upload')).toBeVisible();
+		await expect(canvas.getByRole('button', { name: m.configure_apps_activate() })).toBeVisible();
+		// The deploy affordance is visible.
+		await expect(
+			canvas.getByRole('button', { name: m.configure_apps_deploy_button() })
+		).toBeVisible();
 	}}
 	args={{
 		app: managedApp(),
@@ -167,11 +213,27 @@
 />
 
 <Story
+	name="CustomHostWhenNoAutomaticAddress"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// Without an app_hosting config, the custom host is the primary address.
+		await expect(canvas.getByText('time.company.tld')).toBeVisible();
+	}}
+	args={{
+		app: managedApp(),
+		deployments: [row('dep-2', 2, 'fix login bug', 2)],
+		...baseArgs(),
+		appHosting: []
+	}}
+/>
+
+<Story
 	name="ActivateHistoryRow"
 	play={async ({ canvasElement, args }) => {
 		const canvas = within(canvasElement);
-		// Roll back: the Activate button on the history row targets that row.
-		await userEvent.click(canvas.getByRole('button', { name: 'Activate' }));
+		// Roll back: history opens on click, then Activate targets that row.
+		await userEvent.click(canvas.getByRole('button', { name: m.configure_apps_view_history() }));
+		await userEvent.click(canvas.getByRole('button', { name: m.configure_apps_activate() }));
 		await waitFor(() => expect(cbMock(args, 'onActivateDeployment').mock.calls.length).toBe(1));
 		const called = cbMock(args, 'onActivateDeployment').mock.calls[0][0] as DeploymentRow;
 		await expect(called.meta.id).toBe('dep-1');
@@ -188,7 +250,8 @@
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 		// The row that activates right now cannot be activated again.
-		await expect(canvas.getByRole('button', { name: 'Activate' })).toBeDisabled();
+		await userEvent.click(canvas.getByRole('button', { name: m.configure_apps_view_history() }));
+		await expect(canvas.getByRole('button', { name: m.configure_apps_activate() })).toBeDisabled();
 	}}
 	args={{
 		app: managedApp(),
@@ -199,11 +262,16 @@
 />
 
 <Story
-	name="LifecycleTransition"
+	name="DraftOffersActivate"
 	play={async ({ canvasElement, args }) => {
 		const canvas = within(canvasElement);
-		// A draft offers Activate; clicking reports the 'active' transition.
-		await userEvent.click(canvas.getByRole('button', { name: 'Activate' }));
+		const lifecycle = canvas
+			.getByRole('heading', { name: m.configure_apps_lifecycle_title() })
+			.closest('section') as HTMLElement;
+		await expect(within(lifecycle).getByText(m.configure_apps_status_draft())).toBeVisible();
+		await userEvent.click(
+			within(lifecycle).getByRole('button', { name: m.configure_apps_activate() })
+		);
 		await waitFor(() => {
 			const calls = cbMock(args, 'onSetStatus').mock.calls;
 			expect(calls.length).toBe(1);
@@ -214,14 +282,66 @@
 />
 
 <Story
-	name="DeleteApp"
+	name="DisabledOffersReenable"
 	play={async ({ canvasElement, args }) => {
 		const canvas = within(canvasElement);
-		// The host confirms before it deletes; the panel only reports.
-		await userEvent.click(canvas.getByRole('button', { name: 'Delete app' }));
-		await waitFor(() => expect(cbMock(args, 'onDelete').mock.calls.length).toBe(1));
+		const lifecycle = canvas
+			.getByRole('heading', { name: m.configure_apps_lifecycle_title() })
+			.closest('section') as HTMLElement;
+		await expect(within(lifecycle).getByText(m.configure_apps_status_disabled())).toBeVisible();
+		await userEvent.click(
+			within(lifecycle).getByRole('button', { name: m.configure_apps_reenable() })
+		);
+		await waitFor(() => {
+			const calls = cbMock(args, 'onSetStatus').mock.calls;
+			expect(calls.length).toBe(1);
+			expect(calls[0][0]).toBe('active');
+		});
+	}}
+	args={{ app: disabledApp(), ...baseArgs() }}
+/>
+
+<Story
+	name="ActiveCanBeDisabled"
+	play={async ({ canvasElement, args }) => {
+		const canvas = within(canvasElement);
+		await userEvent.click(
+			canvas.getByRole('button', { name: m.configure_apps_disable_app_button() })
+		);
+		await waitFor(() => {
+			const calls = cbMock(args, 'onSetStatus').mock.calls;
+			expect(calls.length).toBe(1);
+			expect(calls[0][0]).toBe('disabled');
+		});
 	}}
 	args={{ app: publicApp(), ...baseArgs() }}
+/>
+
+<Story
+	name="NoDescriptionOffersEdit"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// An app without a description points the operator at Settings.
+		await expect(canvas.getByText(m.configure_apps_no_description())).toBeVisible();
+		await expect(
+			canvas.getByRole('link', { name: m.configure_apps_add_description() })
+		).toBeVisible();
+	}}
+	args={{ app: { ...publicApp(), description: undefined }, ...baseArgs() }}
+/>
+
+<Story
+	name="NoAssetAppHasNoDeployment"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// A no-asset app is never served: no deploy button, and the card
+		// explains why.
+		await expect(canvas.getByText(m.configure_apps_host_helper_no_asset())).toBeVisible();
+		await expect(
+			canvas.queryByRole('button', { name: m.configure_apps_deploy_button() })
+		).toBeNull();
+	}}
+	args={{ app: { ...publicApp(), no_asset: true }, ...baseArgs() }}
 />
 
 <Story
@@ -229,7 +349,7 @@
 	play={async ({ canvasElement, args }) => {
 		const canvas = within(canvasElement);
 		// The deploy affordance is navigation only; the host resolves the route.
-		await userEvent.click(canvas.getByRole('button', { name: 'Deploy a build' }));
+		await userEvent.click(canvas.getByRole('button', { name: m.configure_apps_deploy_button() }));
 		await waitFor(() => expect(cbMock(args, 'onDeploy').mock.calls.length).toBe(1));
 	}}
 	args={{

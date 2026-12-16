@@ -146,7 +146,8 @@
 		const clean = t.value
 			.toLowerCase()
 			.replace(/[^a-z0-9-]/g, '')
-			.slice(0, 64);
+			.slice(0, 63)
+			.replace(/-+$/g, '');
 		t.value = clean;
 		values.slug = clean;
 		values.slugManuallyEdited = true;

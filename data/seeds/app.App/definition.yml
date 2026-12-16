@@ -1,6 +1,8 @@
 doctype: App
 domain: app
-schema_version: 1
+schema_version: 2
+migrations:
+  "1": migrate_from_1
 aggregate_root: true
 display_name: "{{ name }}"
 description: "A registered external application that uses Facet as its data and identity source. An App never runs inside the Facet process and never touches the database directly. Its grants declare the ceiling of what the application may reach; effective permission is the intersection of the grant and the active role (grant ∩ role), computed per operation at the service layer."
@@ -11,11 +13,11 @@ fields:
     required: true
     unique: true
     title: Slug
-    description: "URL-safe unique identifier for the app. Immutable after creation. Lowercase alphanumeric with hyphens (e.g. 'crm-portal')."
-    pattern: "^[a-z0-9][a-z0-9-]*$"
+    description: "DNS-safe unique identifier for the app. Immutable after creation. A single lowercase DNS label: letters, digits, and inner hyphens, with no leading or trailing hyphen (e.g. 'crm-portal')."
+    pattern: "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
     pattern_flags: ""
     min: 1
-    max: 64
+    max: 63
     filters: [equality, text_search]
   name:
     type: string
@@ -73,7 +75,7 @@ fields:
     type: string
     unique: true
     title: Host
-    description: "Exact hostname Facet serves this app's active deployment at (e.g. 'hr.app.company.tld'). Optional: an app without a host is never dispatched. Bare lowercase hostname — no scheme, no port, no path, no wildcard characters — and never one of Facet's own hosts; the deployment target supplies the port at serve time. Validated by the create/update Lua hook; the dispatcher's reserved-host fall-through is the defence-in-depth backstop."
+    description: "Optional custom hostname Facet serves this app's active deployment at (e.g. 'hr.app.company.tld'). The automatic slug-derived address from app_hosting.domains keeps answering. Bare lowercase hostname — no scheme, no port, no path, no wildcard characters — never one of Facet's own hosts, and never a host reserved by a configured apps wildcard unless listed as an exception; the deployment target supplies the port at serve time. Validated by the create/update Lua hook; the dispatcher's reserved-host fall-through is the defence-in-depth backstop."
   status:
     type: enum
     title: Status

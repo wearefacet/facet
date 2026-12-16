@@ -4,6 +4,7 @@
 require "../spec_helper"
 require "json"
 require "http"
+require "yaml"
 require "../../src/http/server"
 require "../support/http_helper"
 require "../support/app_helper"
@@ -276,6 +277,56 @@ describe "app hosting dispatch" do
     # Host header and the config keys the set comes from.
     body["hint"].as_s.should contain(host)
     body["hint"].as_s.should contain("configured host set")
+  end
+
+  it "explains a miss under a configured app domain" do
+    # Warm the cache before the config swap — the miss path must not touch
+    # the database.
+    Facet::App::Hosting::HostCache.app_for_host("warm-#{unique_suffix}.example.com")
+    original = Facet::Config.instance
+    yaml = YAML.parse(%({"app_hosting": {"domains": ["https://*.apps.example.test"]}}))
+    app_hosting = Facet::App::Address.parse_config(yaml["app_hosting"]?)
+    Facet::Config.instance = Facet::Config.new(
+      host: original.host,
+      base_url: original.base_url,
+      artifact_base_url: original.artifact_base_url,
+      artifact_grant_secret: original.artifact_grant_secret,
+      cache: Facet::Config::CacheConfig.new(staleness_ttl_s: 0),
+      app_hosting: app_hosting,
+    )
+    begin
+      host = "nope-#{unique_suffix}.apps.example.test"
+
+      resp = get_with_host("/Api/bench/Invoice", host)
+      assert_http_status(resp, 404)
+      body = JSON.parse(resp.body)
+      body["error"].as_s.should eq("Not found")
+      body["hint"].as_s.should contain("No active app answers at '#{host}'")
+
+      # A browser navigation gets an HTML page with the same explanation.
+      # The handler is called directly because the shared spec harness
+      # rewrites every non-JSON 4xx body into a JSON error.
+      io = IO::Memory.new
+      response = HTTP::Server::Response.new(io)
+      context = HTTP::Server::Context.new(
+        HTTP::Request.new(
+          "GET", "/",
+          HTTP::Headers{"Host" => host, "Accept" => "text/html,application/xhtml+xml"},
+        ),
+        response,
+      )
+      Facet::App::Hosting::Handler.new.call(context)
+      response.close
+      io.rewind
+      html_resp = HTTP::Client::Response.from_io(io, decompress: false)
+      assert_http_status(html_resp, 404)
+      html_resp.headers["Content-Type"].should start_with("text/html")
+      html_resp.headers["Cache-Control"].should eq("no-store")
+      html_resp.body.should contain("No app at this address")
+      html_resp.body.should contain(host)
+    ensure
+      Facet::Config.instance = original
+    end
   end
 
   it "404s unknown hosts, unregistered paths, and inactive apps" do

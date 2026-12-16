@@ -23,6 +23,8 @@
 	let { data }: { data: LayoutData } = $props();
 	let app = $derived(data.app.data);
 	let meta = $derived(data.app.meta);
+	let appHosting = $derived(data.appHosting ?? []);
+	let ownerName = $derived(data.ownerName ?? null);
 
 	let error = $state<string | undefined>(undefined);
 	let errorDetails = $state<string[]>([]);
@@ -35,6 +37,23 @@
 		try {
 			const apps = new DocumentDataSource<AppContent>('app', 'App');
 			await apps.doc(meta.id).update(set);
+			await invalidateAll();
+		} catch (err) {
+			const banner = toBannerError(err);
+			error = banner.message;
+			errorDetails = banner.details;
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function setStatus(status: 'active' | 'disabled'): Promise<void> {
+		busy = true;
+		error = undefined;
+		errorDetails = [];
+		try {
+			const apps = new DocumentDataSource<AppContent>('app', 'App');
+			await apps.doc(meta.id).update({ status });
 			await invalidateAll();
 		} catch (err) {
 			const banner = toBannerError(err);
@@ -76,7 +95,16 @@
 		/>
 	{/if}
 
-	<AppSettingsForm {app} appId={meta.id} {busy} onSave={patch} onDelete={deleteApp} />
+	<AppSettingsForm
+		{app}
+		appId={meta.id}
+		{appHosting}
+		{ownerName}
+		{busy}
+		onSave={patch}
+		onSetStatus={setStatus}
+		onDelete={deleteApp}
+	/>
 </div>
 
 <style>

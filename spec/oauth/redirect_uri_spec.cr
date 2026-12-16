@@ -132,6 +132,27 @@ describe Facet::OAuth::RedirectUri do
       Facet::OAuth::RedirectUri.match?(registered, "http://localhost:5173/anything/goes").should be_true
     end
 
+    it "matches any path when a plain entry carries none" do
+      registered = ["https://medtech.apps.example.test"]
+      Facet::OAuth::RedirectUri.match?(registered, "https://medtech.apps.example.test/oauth/callback").should be_true
+      Facet::OAuth::RedirectUri.match?(registered, "https://medtech.apps.example.test/anything").should be_true
+      Facet::OAuth::RedirectUri.match?(registered, "https://other.apps.example.test/oauth/callback").should be_false
+      Facet::OAuth::RedirectUri.match?(registered, "http://medtech.apps.example.test/oauth/callback").should be_false
+      Facet::OAuth::RedirectUri.match?(registered, "https://medtech.apps.example.test:8443/oauth/callback").should be_false
+    end
+
+    it "pins the path when a plain entry carries one" do
+      registered = ["https://app.example.com/cb"]
+      Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com/cb").should be_true
+      Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com/other").should be_false
+    end
+
+    it "requires the same port on a plain entry" do
+      registered = ["https://app.example.com:8443/cb"]
+      Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com:8443/cb").should be_true
+      Facet::OAuth::RedirectUri.match?(registered, "https://app.example.com/cb").should be_false
+    end
+
     it "rejects a host mismatch against a wildcard entry" do
       registered = ["http://localhost:*"]
       Facet::OAuth::RedirectUri.match?(registered, "http://127.0.0.1:5173/callback").should be_false

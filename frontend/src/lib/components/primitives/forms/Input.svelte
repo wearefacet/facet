@@ -16,6 +16,7 @@
 		disabled = false,
 		readonly = false,
 		required = false,
+		id,
 		autocomplete,
 		iconLeft,
 		iconRight,
@@ -37,6 +38,8 @@
 		disabled?: boolean;
 		readonly?: boolean;
 		required?: boolean;
+		/** Explicit input id. When omitted, the id is derived from `label`. */
+		id?: string;
 		/** HTML `autocomplete` token (e.g. "username", "current-password", "one-time-code"). */
 		autocomplete?: import('svelte/elements').HTMLInputAttributes['autocomplete'];
 		/** Icon rendered inside the input field on the left side. */
@@ -83,7 +86,7 @@
 	// base id (helper/error targets), and the input. The scope keeps ids
 	// unique when the same label renders per row (B-394).
 	const inputId = $derived(
-		label ? (idScope ? `input-${idScope}-${label}` : `input-${label}`) : undefined
+		id ?? (label ? (idScope ? `input-${idScope}-${label}` : `input-${label}`) : undefined)
 	);
 </script>
 
@@ -98,7 +101,7 @@
 				style:--affix-right-w={affixRightW ? `${affixRightW}px` : undefined}
 			>
 				{#if iconLeft}
-					<span class="input-icon input-icon-left" aria-hidden="true">
+					<span class="input-icon input-icon-left">
 						{@render iconLeft()}
 					</span>
 				{:else if showPrefix}
@@ -129,7 +132,7 @@
 				/>
 
 				{#if iconRight}
-					<span class="input-icon input-icon-right" aria-hidden="true">
+					<span class="input-icon input-icon-right">
 						{@render iconRight()}
 					</span>
 				{:else if showSuffix}

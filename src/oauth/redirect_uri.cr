@@ -52,18 +52,23 @@ module Facet
       end
 
       # True when the presented redirect URI matches the registered list —
-      # exact string equality on any entry, or the `*` loopback-port rule.
+      # exact string equality on any entry, the `*` loopback-port rule, or a
+      # registered entry without a path (matches any path on the same origin).
       def self.match?(registered : Array(String), presented : String) : Bool
         return true if registered.includes?(presented)
 
         presented_parsed = Util::RedirectUri.parse(presented) || return false
         registered.any? do |entry|
           entry_parsed = Util::RedirectUri.parse(entry) || next false
-          next false unless entry_parsed.port == "*"
-          next false unless entry_parsed.scheme == "http"
-          next false unless Util::RedirectUri.loopback_host?(entry_parsed.host)
           next false unless entry_parsed.scheme == presented_parsed.scheme
           next false unless entry_parsed.host == presented_parsed.host
+
+          if entry_parsed.port == "*"
+            next false unless entry_parsed.scheme == "http"
+            next false unless Util::RedirectUri.loopback_host?(entry_parsed.host)
+          else
+            next false unless entry_parsed.port == presented_parsed.port
+          end
 
           # A registered path pins the presented path; an absent (or bare
           # root) path matches any.

@@ -12,6 +12,21 @@
  */
 
 /**
+ * One configured automatic app-address template (`app_hosting.domains`).
+ * `hostPattern` has one `*` in a hostname label; replacing it with the app
+ * slug gives the hostname. `exceptions` are exact hostnames excluded from
+ * automatic routing and allowed as custom hosts.
+ */
+export type AppHostingDomain = {
+	scheme: 'https' | 'http';
+	host_pattern: string;
+	port?: number | null;
+	exceptions?: string[];
+};
+
+export type AppHostingConfig = AppHostingDomain[];
+
+/**
  * One action declaration inside a grant. Mirrors the backend
  * `{ name, required }` object.
  *
