@@ -166,7 +166,8 @@ module Facet
                   MFA.setup(db, account_id, account[:email])
           return setup if setup.is_a?(Facet::ServiceError)
 
-          enroll_token = EnrollToken.create_enroll_token(account_id, resolved_role, cookie)
+          enroll_token = EnrollToken.create_enroll_token(account_id, resolved_role, cookie,
+            user_agent: user_agent, ip: ip)
           return EnrollmentRequired.new(
             enroll_token: enroll_token,
             secret: setup.secret,

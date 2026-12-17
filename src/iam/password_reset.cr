@@ -112,6 +112,8 @@ module Facet
         token : String,
         new_password : String,
         cookie : Bool = true,
+        user_agent : String? = nil,
+        ip : String? = nil,
       ) : Confirmed | SessionStarted | EnrollmentHeld | Facet::ServiceError
         return Facet::ServiceError.new(422, "New password must be at least 8 characters") if new_password.size < 8
 
@@ -162,7 +164,8 @@ module Facet
           # it like a login (default_role → first assigned) and falls back
           # to the anonymous role when the account holds no usable role
           # (B-120), so a roleless invitee still gets a session.
-          emitted = SessionEmit.call(db, account_id, nil, cookie)
+          emitted = SessionEmit.call(db, account_id, nil, cookie,
+            user_agent: user_agent, ip: ip)
           return emitted if emitted.is_a?(Facet::ServiceError)
 
           Helpers.write_login_event(db, account_id, "invite_accepted")

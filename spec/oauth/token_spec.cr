@@ -78,6 +78,39 @@ describe "OAuth::Token" do
     end
   end
 
+  it "stores ip and user_agent on the issued app session" do
+    with_db do |db|
+      _, client_id = create_test_app(db, "test-app",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+
+      verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+      challenge = s256_challenge(verifier)
+      params = make_authorize_params(client_id, "https://app.example.com/cb",
+        code_challenge: challenge, state: "st")
+      issued_code = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
+
+      result = Facet::OAuth::Token.call(
+        db,
+        grant_type: "authorization_code",
+        code: issued_code.code,
+        redirect_uri: "https://app.example.com/cb",
+        code_verifier: verifier,
+        client_id: client_id,
+        ip: "203.0.113.71",
+        user_agent: "Mozilla/5.0 (X11; Linux x86_64) TestBrowser/1.0",
+      )
+
+      decoded = Facet::IAM::JWT.decode(result.access_token, Facet::IAM::TokenEmitter.keys)
+      sid = decoded.payload["sid"].as_s
+      session = Facet::IAM::RedisSession.load(sid)
+      session.should_not be_nil
+      session.try(&.user_agent).should eq("Mozilla/5.0 (X11; Linux x86_64) TestBrowser/1.0")
+      session.try(&.ip).should eq("203.0.113.71")
+    end
+  end
+
   it "answers 400 invalid_request — not a 500 — when a required parameter is missing (B-24)" do
     with_db do |db|
       # Every required parameter of the authorization_code grant, one at a

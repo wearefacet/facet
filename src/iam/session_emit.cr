@@ -28,8 +28,10 @@ module Facet
       # * `cookie_requested` — whether tokens go into cookies (vs. the body).
       #   The session stores the mode, so refresh enforces the same channel
       #   later (B-278).
-      # * `user_agent`, `ip` — session metadata (available only on the
-      #   password-login path, which sees the request)
+      # * `user_agent`, `ip` — session metadata captured from the login
+      #   request (password login, OIDC callback, MFA challenge/enroll, and
+      #   password-reset first credential). OAuth token issuance records the
+      #   same pair through `RedisSession` directly.
       def self.call(
         db : DB::Connection,
         account_id : String,

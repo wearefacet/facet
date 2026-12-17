@@ -7,6 +7,7 @@
 	import { confirm } from '$lib/confirm.svelte';
 	import { roleDocIdToName, humanizeRoleName } from '$lib/authorization/roleMembership.js';
 	import { errorMessage } from '$lib/datasource/bannerError.js';
+	import { parseSessionDevice } from '$lib/iam/sessionDevice.js';
 	import {
 		listSessions as fetchSessions,
 		revokeSession as revokeSessionRequest,
@@ -89,6 +90,22 @@
 		}
 	}
 
+	// Turns the stored User-Agent into a user-facing device label. The raw
+	// header stays in the row's tooltip for anyone who needs the detail.
+	function deviceLabel(userAgent: string | null): string {
+		const device = parseSessionDevice(userAgent);
+		if (!device) return m.sessions_no_ua();
+		if (device.kind === 'desktop') return m.sessions_device_desktop({ os: device.os });
+		if (device.kind === 'tablet') {
+			return device.model
+				? m.sessions_device_tablet({ os: device.os, device: device.model })
+				: m.sessions_device_tablet_generic({ os: device.os });
+		}
+		return device.model
+			? m.sessions_device_mobile({ os: device.os, device: device.model })
+			: m.sessions_device_mobile_generic({ os: device.os });
+	}
+
 	async function handleRevokeAll() {
 		if (bulkBusy || revokingId) return;
 		const ok = await confirm({
@@ -143,7 +160,7 @@
 			<li class="session-row">
 				<div class="id-block">
 					<span class="ua" title={s.user_agent ?? undefined}>
-						{s.user_agent ?? m.sessions_no_ua()}
+						{deviceLabel(s.user_agent)}
 					</span>
 					<span class="meta-line">
 						<code class="ip">{s.ip ?? '—'}</code>

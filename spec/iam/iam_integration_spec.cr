@@ -156,6 +156,69 @@ describe "IAM HTTP Integration" do
     response.headers["Set-Cookie"]?.should_not be_nil
   end
 
+  it "POST /Api/iam/refresh records the request's user_agent and ip on the session" do
+    refresh_token = ""
+    session_id = ""
+    with_db do |db|
+      account_id = create_test_account(db)
+      sid, rid = Facet::IAM::RedisSession.create(
+        account_id: account_id,
+        active_role: "iam.Roles.admin",
+        user_agent: "OldAgent/1.0",
+        ip: "10.0.0.1",
+      )
+      session_id = sid
+      refresh_token = "#{sid}.#{rid}"
+    end
+
+    body = %({"refresh_token": #{refresh_token.to_json}})
+    headers = HTTP::Headers{
+      "X-Requested-With" => "XMLHttpRequest",
+      "User-Agent"       => "Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0",
+    }
+    request = HTTP::Request.new("POST", "/Api/iam/refresh", headers: headers, body: body)
+    request.remote_address = Socket::IPAddress.new("203.0.113.60", 50000)
+    response = call_api(request)
+    assert_http_status(response, 200)
+
+    session = Facet::IAM::RedisSession.load(session_id)
+    session.should_not be_nil
+    session.try(&.user_agent).should eq("Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0")
+    session.try(&.ip).should eq("203.0.113.60")
+  end
+
+  it "POST /Api/iam/refresh preserves stored metadata for a server-side refresh" do
+    refresh_token = ""
+    session_id = ""
+    with_db do |db|
+      account_id = create_test_account(db)
+      sid, rid = Facet::IAM::RedisSession.create(
+        account_id: account_id,
+        active_role: "iam.Roles.admin",
+        user_agent: "Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0",
+        ip: "203.0.113.60",
+      )
+      session_id = sid
+      refresh_token = "#{sid}.#{rid}"
+    end
+
+    body = %({"refresh_token": #{refresh_token.to_json}})
+    headers = HTTP::Headers{
+      "X-Requested-With"    => "XMLHttpRequest",
+      "X-Facet-SSR-Refresh" => "1",
+      "User-Agent"          => "node",
+    }
+    request = HTTP::Request.new("POST", "/Api/iam/refresh", headers: headers, body: body)
+    request.remote_address = Socket::IPAddress.new("172.18.0.2", 50000)
+    response = call_api(request)
+    assert_http_status(response, 200)
+
+    session = Facet::IAM::RedisSession.load(session_id)
+    session.should_not be_nil
+    session.try(&.user_agent).should eq("Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0")
+    session.try(&.ip).should eq("203.0.113.60")
+  end
+
   it "POST /Api/iam/refresh keeps a body-mode login refreshable with cookie: false (B-278)" do
     with_db do |db|
       create_test_account(db)
@@ -571,6 +634,31 @@ describe "IAM HTTP Integration" do
     json["active_role"].to_s.should eq(Facet::IAM::ANONYMOUS_ROLE_ID)
     json["available_roles"].as_a.should be_empty
     json["token"].to_s.should_not be_empty
+  end
+
+  it "POST /Api/iam/password-reset/confirm records user_agent and ip on the first-credential session" do
+    token = with_db do |db|
+      account_id = create_test_account(db, email: "invite-meta-route@example.com", status: "pending")
+      Facet::Secrets.clear(db, "iam.Account.#{account_id}", "password")
+      mint_reset_token(db, account_id)
+    end
+
+    body = %({"token": #{token.to_json}, "new_password": "new-password-123", "cookie": false})
+    headers = HTTP::Headers{
+      "X-Requested-With" => "XMLHttpRequest",
+      "User-Agent"       => "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Mobile/15E148 Safari/604.1",
+    }
+    request = HTTP::Request.new("POST", "/Api/iam/password-reset/confirm", headers: headers, body: body)
+    request.remote_address = Socket::IPAddress.new("203.0.113.61", 50000)
+    response = call_api(request)
+    assert_http_status(response, 200)
+
+    refresh_token = JSON.parse(response.body)["refresh_token"].as_s
+    sid = refresh_token.split('.', 2)[0]
+    session = Facet::IAM::RedisSession.load(sid)
+    session.should_not be_nil
+    session.try(&.user_agent).should eq("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) Mobile/15E148 Safari/604.1")
+    session.try(&.ip).should eq("203.0.113.61")
   end
 
   # F09-01: with Redis down, the login path (session + throttle state live

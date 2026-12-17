@@ -85,6 +85,41 @@ describe "OAuth MCP branch" do
     end
   end
 
+  it "stores ip and user_agent on the MCP session and updates them on refresh" do
+    with_db do |db|
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      params = mcp_params
+      issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
+      issued = Facet::OAuth::Token.call(
+        db,
+        grant_type: "authorization_code",
+        code: issued_code.code,
+        redirect_uri: params.redirect_uri,
+        code_verifier: "mcp_verifier",
+        client_id: "mcp-client",
+        ip: "203.0.113.72",
+        user_agent: "MCP-Client/1.0",
+      )
+
+      decoded = Facet::IAM::JWT.decode(issued.access_token, Facet::IAM::TokenEmitter.keys)
+      sid = decoded.payload["sid"].as_s
+      session = Facet::IAM::RedisSession.load(sid)
+      session.should_not be_nil
+      session.try(&.user_agent).should eq("MCP-Client/1.0")
+      session.try(&.ip).should eq("203.0.113.72")
+
+      backdate_refresh_issued_at(issued.refresh_token)
+      Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token,
+        ip: "198.51.100.72", user_agent: "MCP-Client/2.0")
+
+      updated = Facet::IAM::RedisSession.load(sid)
+      updated.should_not be_nil
+      updated.try(&.user_agent).should eq("MCP-Client/2.0")
+      updated.try(&.ip).should eq("198.51.100.72")
+    end
+  end
+
   it "rejects consent for a pinned role the account does not hold" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])

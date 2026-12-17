@@ -111,6 +111,8 @@ module Facet
         client_id : String?,
         dpop_proof : String? = nil,
         htu : String? = nil,
+        ip : String? = nil,
+        user_agent : String? = nil,
       ) : Issued
         if grant_type != "authorization_code"
           raise Error.new("unsupported_grant_type",
@@ -154,14 +156,15 @@ module Facet
         # belongs to the MCP flow and never touches app machinery (decision
         # D5). The app branch follows unchanged below.
         if record.resource
-          return call_mcp(db, record, cnf_jkt)
+          return call_mcp(db, record, cnf_jkt, ip, user_agent)
         end
 
         # The client binding was re-checked above. `issue_for_app` re-loads
         # the app, the role, and the grant — all three could have changed in
         # the 60-second window — then issues the session and the JWT. The
         # device grant reuses the same tail.
-        issue_for_app(db, record.client_id, record.account_id, record.role_id, cnf_jkt)
+        issue_for_app(db, record.client_id, record.account_id, record.role_id, cnf_jkt,
+          ip, user_agent)
       end
 
       # ── Device authorization grant (RFC 8628) ───────────────────────────
@@ -196,6 +199,8 @@ module Facet
         client_id : String?,
         dpop_proof : String? = nil,
         htu : String? = nil,
+        ip : String? = nil,
+        user_agent : String? = nil,
       ) : Issued
         client_id = require_present(client_id, "client_id")
 
@@ -230,7 +235,8 @@ module Facet
             raise Error.new("invalid_grant",
               "Device approval is missing its account or role binding", 400)
           end
-          issue_for_app(db, record.client_id, account_id, role_id, cnf_jkt)
+          issue_for_app(db, record.client_id, account_id, role_id, cnf_jkt,
+            ip, user_agent)
         else
           device_poll_pending(record, device_code)
         end
@@ -281,6 +287,8 @@ module Facet
         account_id : String,
         role_id : String,
         cnf_jkt : String?,
+        ip : String? = nil,
+        user_agent : String? = nil,
       ) : Issued
         app = Authorize.find_active_app(db, client_id)
         raise Error.new("invalid_grant", "App authorization failed", 400) unless app
@@ -323,6 +331,8 @@ module Facet
           active_role: role_id,
           app: app.id,
           client_id: client_id,
+          user_agent: user_agent,
+          ip: ip,
           dpop_jkt: cnf_jkt,
         )
         payload, _exp = IAM::JWT.build_app_payload(
@@ -350,6 +360,8 @@ module Facet
         db : DB::Connection,
         record : CodeStore::Code,
         cnf_jkt : String?,
+        ip : String? = nil,
+        user_agent : String? = nil,
       ) : Issued
         resource = record.resource
         unless resource
@@ -373,6 +385,8 @@ module Facet
         session_id, refresh_id = IAM::RedisSession.create(
           account_id: record.account_id,
           active_role: role_id,
+          user_agent: user_agent,
+          ip: ip,
           dpop_jkt: cnf_jkt,
         )
         payload, _exp = IAM::JWT.build_access_payload(

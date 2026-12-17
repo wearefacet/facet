@@ -64,6 +64,31 @@ describe Facet::IAM::Refresh do
     end
   end
 
+  it "updates user_agent and ip metadata on rotation" do
+    with_db do |db|
+      account_id = create_test_account(db)
+      session_id, refresh_id = Facet::IAM::RedisSession.create(
+        account_id: account_id,
+        active_role: "iam.Roles.admin",
+        user_agent: "OldAgent/1.0",
+        ip: "10.0.0.1",
+      )
+
+      result = Facet::IAM::Refresh.call(
+        db,
+        "#{session_id}.#{refresh_id}",
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15",
+        ip: "203.0.113.50",
+      )
+      result.should be_a(Facet::IAM::Refresh::TokensEmitted)
+
+      session = Facet::IAM::RedisSession.load(session_id)
+      session.should_not be_nil
+      session.try(&.user_agent).should eq("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15")
+      session.try(&.ip).should eq("203.0.113.50")
+    end
+  end
+
   it "changes active role when requested" do
     with_db do |db|
       ctx = create_session_and_refresh_token(db, roles: ["iam.Roles.admin", "iam.Roles.editor"], active_role: "iam.Roles.admin")

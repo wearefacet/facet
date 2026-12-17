@@ -81,7 +81,8 @@ module Facet
         end
 
         # 8. Emit the session the login withheld.
-        result = SessionEmit.call(db, account_id, token.active_role, token.cookie_requested)
+        result = SessionEmit.call(db, account_id, token.active_role, token.cookie_requested,
+          user_agent: token.user_agent, ip: token.ip)
         return result if result.is_a?(Facet::ServiceError)
 
         # 9. Mint the single-use backup codes — the enrollment completed, so

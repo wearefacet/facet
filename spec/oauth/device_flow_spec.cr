@@ -79,8 +79,13 @@ end
 
 # POST /OAuth/token for the device grant, as the CLI sends it.
 private def device_post_token(body_string : String) : HTTP::Client::Response
-  headers = HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"}
-  call_api(HTTP::Request.new("POST", "/OAuth/token", headers: headers, body: body_string))
+  headers = HTTP::Headers{
+    "Content-Type" => "application/x-www-form-urlencoded",
+    "User-Agent"   => "facet-cli/1.0",
+  }
+  request = HTTP::Request.new("POST", "/OAuth/token", headers: headers, body: body_string)
+  request.remote_address = Socket::IPAddress.new("203.0.113.73", 50000)
+  call_api(request)
 end
 
 # POST a JSON body to a device browser route with the session's bearer token.
@@ -189,6 +194,11 @@ describe "OAuth — device authorization flow (RFC 8628)" do
       decoded.payload["role"].as_s.should eq("iam.Roles.reader")
       decoded.payload["app"]?.should_not be_nil
       decoded.payload["sid"]?.should_not be_nil
+      sid = decoded.payload["sid"].as_s
+      session = Facet::IAM::RedisSession.load(sid)
+      session.should_not be_nil
+      session.try(&.user_agent).should eq("facet-cli/1.0")
+      session.try(&.ip).should eq("203.0.113.73")
 
       # 7. The token is a real app session: it reads the account and mints
       #    an API key.

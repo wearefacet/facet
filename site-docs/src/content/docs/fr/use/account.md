@@ -136,8 +136,10 @@ un programme la transmet :
 Dans **Sessions actives**, Facet liste chaque appareil ou application
 connecté sous votre identité. Chaque ligne montre l’appareil ou
 l’application, l’adresse réseau, le rôle sous lequel la session s’exécute,
-et les heures **Créé** et **Dernière utilisation**. Une ligne sans détails
-d’appareil affiche **Appareil inconnu**.
+et les heures **Créé** et **Dernière utilisation**. Facet nomme l’appareil
+à partir de son user agent de navigateur — par exemple **Ordinateur sur
+Linux** ou **Mobile Android Samsung** ; survolez le nom pour voir le user
+agent brut. Une ligne sans détails d’appareil affiche **Appareil inconnu**.
 
 **Déconnecter un appareil.** Sélectionnez **Révoquer** sur sa ligne et
 confirmez avec **Révoquer la session**. L’appareil se déconnecte à son

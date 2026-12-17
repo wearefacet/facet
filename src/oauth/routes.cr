@@ -407,6 +407,7 @@ module Facet
         client_id = body_params["client_id"]?
 
         ip = Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies)
+        user_agent = env.request.headers["User-Agent"]?
         # The counter governs interactive exchanges only (see the module
         # header above). `refresh_token` is exempt — the floor is its guard.
         if grant_type == "authorization_code" && client_id && (throttled = RateLimiter.check(client_id, ip))
@@ -428,7 +429,7 @@ module Facet
 
         begin
           issued = Database.with_db do |db|
-            dispatch_token_grant(db, grant_type, body_params, client_id, ip, dpop_proof, htu)
+            dispatch_token_grant(db, grant_type, body_params, client_id, ip, user_agent, dpop_proof, htu)
           end
           # `Token::Issued` and `Refresh::Issued` are structurally identical
           # (same fields, same JSON shape); serialize with the same helper
@@ -452,6 +453,7 @@ module Facet
         body_params : URI::Params,
         client_id : String?,
         ip : String?,
+        user_agent : String?,
         dpop_proof : String?,
         htu : String,
       ) : Token::Issued | Refresh::Issued
@@ -461,7 +463,7 @@ module Facet
           redirect_uri = body_params["redirect_uri"]?
           code_verifier = body_params["code_verifier"]?
           Token.call(db, grant_type, code, redirect_uri, code_verifier, client_id,
-            dpop_proof: dpop_proof, htu: htu)
+            dpop_proof: dpop_proof, htu: htu, ip: ip, user_agent: user_agent)
         when "refresh_token"
           refresh_token = body_params["refresh_token"]?
           if refresh_token.nil? || refresh_token.to_s.empty?
@@ -477,13 +479,13 @@ module Facet
           # the client the code was exchanged with (B-150).
           sid = refresh_token.to_s.split('.', 2)[0]?
           if sid && !sid.empty? && mcp_session?(sid)
-            Refresh.call_mcp(db, refresh_token.to_s, ip: ip, dpop_proof: dpop_proof, htu: htu)
+            Refresh.call_mcp(db, refresh_token.to_s, ip: ip, user_agent: user_agent, dpop_proof: dpop_proof, htu: htu)
           else
             Refresh.call(db, refresh_token.to_s, client_id: client_id,
-              ip: ip, dpop_proof: dpop_proof, htu: htu)
+              ip: ip, user_agent: user_agent, dpop_proof: dpop_proof, htu: htu)
           end
         when Token::DEVICE_GRANT_TYPE
-          handle_device_grant(db, body_params, client_id, dpop_proof, htu)
+          handle_device_grant(db, body_params, client_id, ip, user_agent, dpop_proof, htu)
         else
           raise Token::Error.new("unsupported_grant_type",
             "Only grant_type=authorization_code, grant_type=refresh_token, and the device_code grant are supported", 400)
@@ -716,6 +718,8 @@ module Facet
         db : DB::Connection,
         body_params : URI::Params,
         client_id : String?,
+        ip : String?,
+        user_agent : String?,
         dpop_proof : String?,
         htu : String,
       ) : Token::Issued
@@ -723,7 +727,8 @@ module Facet
         if device_code.nil? || device_code.to_s.empty?
           raise Token::Error.new("invalid_request", "Missing 'device_code'", 400)
         end
-        Token.device_grant(db, device_code.to_s, client_id, dpop_proof: dpop_proof, htu: htu)
+        Token.device_grant(db, device_code.to_s, client_id,
+          dpop_proof: dpop_proof, htu: htu, ip: ip, user_agent: user_agent)
       end
 
       # ── Helpers ────────────────────────────────────────────────────────
