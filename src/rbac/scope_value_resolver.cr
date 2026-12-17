@@ -96,11 +96,11 @@ module Facet
           forms = RBAC.principal_forms(scope_context.account_id).map { |bind| Util::PredicateCompiler::Form.new(bind) }
           Util::PredicateCompiler::ResolvedPredicate.new(field, operator, Util::PredicateCompiler::ResolvedValue.forms([forms]))
         when ScopeValueType::ContextSet
-          resolve_context_set(field, operator, sv, context_results, field_def)
+          resolve_context_set(field, operator, sv, context_results, field_def, definition)
         when ScopeValueType::Array
-          resolve_in_array(field, operator, sv, field_def)
+          resolve_in_array(field, operator, sv, field_def, definition)
         else
-          resolve_scalar_value(field, operator, sv, scope_context, field_def)
+          resolve_scalar_value(field, operator, sv, scope_context, field_def, definition)
         end
       end
 
@@ -114,12 +114,13 @@ module Facet
         sv : ScopeValue,
         context_results : Hash(String, Array(String)),
         field_def : Doctype::FieldDefinition?,
+        definition : Doctype::DoctypeDefinition?,
       ) : Util::PredicateCompiler::ResolvedPredicate
         values = context_results[sv.context_set_name]? || [] of String
         return unsatisfiable(field, operator) if values.empty?
 
         logical = values.map do |value|
-          stored_forms(field_def, value).map { |bind| Util::PredicateCompiler::Form.new(bind) }
+          bound_forms(field, value, field_def, definition).map { |bind| Util::PredicateCompiler::Form.new(bind) }
         end
         Util::PredicateCompiler::ResolvedPredicate.new(
           field, operator, Util::PredicateCompiler::ResolvedValue.forms(logical), set_value: true,
@@ -135,11 +136,12 @@ module Facet
         operator : Doctype::Operator,
         sv : ScopeValue,
         field_def : Doctype::FieldDefinition?,
+        definition : Doctype::DoctypeDefinition?,
       ) : Util::PredicateCompiler::ResolvedPredicate
         return unsatisfiable(field, operator) unless operator.in?
 
         logical = sv.values.map do |value|
-          stored_forms(field_def, value).map { |bind| Util::PredicateCompiler::Form.new(bind) }
+          bound_forms(field, value, field_def, definition).map { |bind| Util::PredicateCompiler::Form.new(bind) }
         end
         Util::PredicateCompiler::ResolvedPredicate.new(
           field, operator, Util::PredicateCompiler::ResolvedValue.forms(logical),
@@ -157,6 +159,7 @@ module Facet
         sv : ScopeValue,
         scope_context : ScopeContext,
         field_def : Doctype::FieldDefinition?,
+        definition : Doctype::DoctypeDefinition?,
       ) : Util::PredicateCompiler::ResolvedPredicate
         raw = sv.type == ScopeValueType::OrganizationalUnit ? scope_context.organizational_unit : sv.raw
 
@@ -180,7 +183,7 @@ module Facet
         normalized = Util::PredicateCompiler.normalize_scope_bound(field_type_name(field_def), raw, operator)
         return unsatisfiable(field, operator) if normalized.nil?
 
-        forms = stored_forms(field_def, normalized).map { |bind| Util::PredicateCompiler::Form.new(bind) }
+        forms = bound_forms(field, normalized, field_def, definition).map { |bind| Util::PredicateCompiler::Form.new(bind) }
         Util::PredicateCompiler::ResolvedPredicate.new(
           field, operator, Util::PredicateCompiler::ResolvedValue.forms([forms]),
           numeric: numeric_data_predicate?(field_def, operator, sv.type),
@@ -273,6 +276,20 @@ module Facet
         sv.type == ScopeValueType::OrganizationalUnit ? scope_context.organizational_unit : sv.raw
       end
 
+      # The stored forms one bound value may take on the field: the identity
+      # forms on the row-identity tokens, bare + qualified on a reference
+      # field (single or collection — the dual form the user filter path
+      # binds), verbatim otherwise.
+      private def self.bound_forms(
+        field : String,
+        value : String,
+        field_def : Doctype::FieldDefinition?,
+        definition : Doctype::DoctypeDefinition?,
+      ) : Array(String)
+        return identity_forms(field, value, definition) if field == "id" || field == "parent_id"
+        stored_forms(field_def, value)
+      end
+
       # The stored forms one data value may take on the field: bare +
       # qualified for a reference field (single or collection — the dual
       # form the user filter path binds), verbatim otherwise.
@@ -280,6 +297,33 @@ module Facet
         return [value] if field_def.nil?
         return Util::FilterClauses.reference_binds(field_def.qualified_doctype, value) if field_def.reference?
         [value]
+      end
+
+      # The stored forms of a row-identity value (`id` / `parent_id` bind).
+      # A context set that selects a reference field returns the qualified
+      # `{domain}.{Doctype}.{id}` form while `projections.id` is usually the
+      # bare ULID; named-id rows and imported fixtures may carry either form
+      # as their row id. The identity predicate therefore binds both the
+      # exact value and the prefix-stripped bare id, using the scoped
+      # doctype for `$doc_id` and the child's parent doctype for
+      # `$parent_id`. `reference_binds` owns the prefix logic and returns
+      # `[bare, qualified]`; when the given value is already bare the two
+      # collapse and only the exact value binds.
+      private def self.identity_forms(field : String, value : String, definition : Doctype::DoctypeDefinition?) : Array(String)
+        target = identity_target(field, definition)
+        return [value] if target.nil?
+        bare = Util::FilterClauses.reference_binds(target, value).first
+        bare == value ? [value] : [value, bare]
+      end
+
+      private def self.identity_target(field : String, definition : Doctype::DoctypeDefinition?) : String?
+        return nil if definition.nil?
+        if field == "id"
+          "#{definition.domain}.#{definition.doctype}"
+        else
+          parent = definition.member_of
+          parent ? "#{definition.domain}.#{parent}" : nil
+        end
       end
 
       private def self.unsatisfiable(field : String, operator : Doctype::Operator) : Util::PredicateCompiler::ResolvedPredicate
