@@ -13,11 +13,14 @@ import {
 	requestJson
 } from '../src/api.js';
 import { AuthError, writeSession, type StoredSession } from '../src/auth.js';
+import { writeStoredKey } from '../src/keyfile.js';
 
 let configHome: string;
+let projectRoot: string;
 
 beforeEach(() => {
 	configHome = mkdtempSync(path.join(os.tmpdir(), 'facet-cli-api-'));
+	projectRoot = mkdtempSync(path.join(os.tmpdir(), 'facet-cli-api-project-'));
 	mkdirSync(configHome, { recursive: true });
 	vi.stubEnv('XDG_CONFIG_HOME', configHome);
 	vi.stubEnv('FACET_TOKEN', '');
@@ -26,6 +29,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.unstubAllEnvs();
 	rmSync(configHome, { recursive: true, force: true });
+	rmSync(projectRoot, { recursive: true, force: true });
 });
 
 const INSTANCE = 'https://facet.example.com';
@@ -228,7 +232,45 @@ describe('createApi — deployment operations', () => {
 	});
 });
 
+describe('createApi — stored API key', () => {
+	it('uses the stored API key as the bearer token when no session exists', async () => {
+		writeStoredKey(projectRoot, INSTANCE, {
+			key: 'fct_stored_key',
+			id: null,
+			display_prefix: 'fct_stored',
+			role: 'iam.Roles.editor'
+		});
+		const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, APP_ENVELOPE));
+
+		const api = createApi(INSTANCE, fetchImpl as unknown as typeof fetch, projectRoot);
+		await expect(api.readApp('app.App.01HAPP')).resolves.toEqual(APP_ENVELOPE);
+
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+		const [url, init] = fetchImpl.mock.calls[0] as unknown as [URL, RequestInit];
+		expect(String(url)).toBe(`${INSTANCE}/Api/app/App/app.App.01HAPP`);
+		expect((init.headers as Record<string, string>)['authorization']).toBe('Bearer fct_stored_key');
+	});
+});
+
 describe('createApi — 401 refresh and retry', () => {
+	it('treats a 401 on a stored API key as final without refreshing', async () => {
+		writeStoredKey(projectRoot, INSTANCE, {
+			key: 'fct_stored_key',
+			id: null,
+			display_prefix: 'fct_stored',
+			role: 'iam.Roles.editor'
+		});
+		const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(401, { error: 'unauthorized' }));
+
+		const api = createApi(INSTANCE, fetchImpl as unknown as typeof fetch, projectRoot);
+		const error = await api.readApp('app.App.01HAPP').catch((caught: unknown) => caught);
+
+		expect(error).toBeInstanceOf(ApiError);
+		expect((error as ApiError).status).toBe(401);
+		expect((error as Error).message).toMatch(/401/);
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+	});
+
 	it('refreshes on the first 401 and retries once', async () => {
 		writeSession(INSTANCE, session());
 		const fetchImpl = vi

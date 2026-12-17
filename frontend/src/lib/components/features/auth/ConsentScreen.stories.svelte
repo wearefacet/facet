@@ -114,6 +114,10 @@
 		const canvas = within(canvasElement);
 		// The blocked message must surface.
 		await expect(canvas.getByText(/No eligible role for this application/)).toBeVisible();
+		// Each rejected role lists its reason: the missing actions or an
+		// empty grant intersection.
+		await expect(canvas.getByText(/deploy on app\.App/)).toBeVisible();
+		await expect(canvas.getByText(m.apps_no_role_empty_scope())).toBeVisible();
 		// And the app slug must be echoed in the meta block.
 		await expect(canvas.getByText('acme-portal')).toBeVisible();
 		// Back-to-sign-in lets the user escape the blocked state.

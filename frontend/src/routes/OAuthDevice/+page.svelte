@@ -96,6 +96,7 @@
 			consent = {
 				app: body.app,
 				roles: body.roles,
+				ineligible_roles: body.ineligible_roles,
 				state: null,
 				requested_scope: null
 			};

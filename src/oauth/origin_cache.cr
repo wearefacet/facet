@@ -101,10 +101,12 @@ module Facet
       # `active` status for token verification.
       private def self.rebuild : Hash(String, String)
         rebuilt = {} of String => String
+        conflicts = Set(String).new
+        app_hosting = Facet::Config.instance.app_hosting
         Database.with_db(:read_only) do |db|
           db.query(
             <<-SQL
-              SELECT id, content->'allowed_origins'
+              SELECT id, content->'allowed_origins', content->>'slug', content->>'no_asset'
               FROM projections
               WHERE domain = 'app' AND doc_type = 'App'
                 AND content->>'status' = 'active'
@@ -114,21 +116,51 @@ module Facet
             rs.each do
               id = rs.read(String)
               origins_raw = rs.read(JSON::Any?)
-              next if origins_raw.nil?
-              next unless origins_raw.as_a?
-              origins_raw.as_a.each do |o|
-                if s = o.as_s?
-                  rebuilt[s] = id
+              slug = rs.read(String?)
+              no_asset = rs.read(String?) == "true"
+
+              if origins_raw && (list = origins_raw.as_a?)
+                list.each do |o|
+                  if s = o.as_s?
+                    bind_origin(rebuilt, conflicts, s, id)
+                  end
+                end
+              end
+
+              if !no_asset && slug && app_hosting.enabled?
+                app_hosting.origins_for(slug).each do |origin|
+                  bind_origin(rebuilt, conflicts, origin, id)
                 end
               end
             end
           end
+        end
+        conflicts.each { |origin| rebuilt.delete(origin) }
+        unless conflicts.empty?
+          ambiguous = conflicts.to_a.sort.join(",")
+          Log.warn { "Origin cache dropped #{conflicts.size} ambiguous origin(s): #{ambiguous}" }
         end
         Log.debug { "Origin cache rebuilt (#{rebuilt.size} origins)" }
         rebuilt
       rescue ex : Exception
         Log.error { "Origin cache rebuild failed: #{ex.message}; serving empty cache" }
         {} of String => String
+      end
+
+      # Binds one origin to one app. Duplicate origins across apps are dropped
+      # from the cache after the rebuild — fail closed.
+      private def self.bind_origin(
+        rebuilt : Hash(String, String),
+        conflicts : Set(String),
+        origin : String,
+        app_id : String,
+      ) : Nil
+        existing = rebuilt[origin]?
+        if existing && existing != app_id
+          conflicts << origin
+        else
+          rebuilt[origin] = app_id
+        end
       end
     end
   end

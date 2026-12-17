@@ -4,6 +4,7 @@
 require "../config"
 require "../event"
 require "./redirect_uri"
+require "./hostname"
 
 module Facet
   module Util
@@ -25,16 +26,24 @@ module Facet
       # never match). Enforced in the app.App create/update Lua hook through
       # the `util.valid_hostname` binding (the rule is not expressible in
       # Lua patterns).
-      HOST_PATTERN = /\A[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\z/
+      HOST_PATTERN = Hostname::PATTERN
 
       # Upper bound of the RFC 1034 hostname length.
-      HOST_MAX_LENGTH = 253
+      HOST_MAX_LENGTH = Hostname::MAX_LENGTH
 
       # True for a bare lowercase hostname — no scheme, port, path, or
       # wildcard — at most 253 characters; the `app.App` `host` shape rule.
       def self.valid_hostname?(value : String) : Bool
-        return false if value.empty? || value.size > HOST_MAX_LENGTH
-        HOST_PATTERN.matches?(value)
+        Hostname.valid?(value)
+      end
+
+      # True when the hostname is reserved by the `app_hosting.domains`
+      # configuration. A wildcard template claims every slug-derived name;
+      # an entry's `exceptions` list frees the exact hostnames it names.
+      # Enforced in the app.App create/update Lua hook through the
+      # `util.app_host_reserved` binding.
+      def self.app_host_reserved?(host : String) : Bool
+        ::Facet::Config.instance.app_hosting.custom_host_reserved?(host)
       end
 
       # ── OAuth redirect URIs ──────────────────────────────────────────
@@ -190,7 +199,9 @@ module Facet
       # The host set Facet itself answers at — what the `app.App` `host`
       # field must never claim. Derived from the existing config keys
       # (`host`, `base_url`, `artifact_base_url`) plus the loopback
-      # literals; there is no app_hosting config section. Each value is
+      # literals. Configured `app_hosting.domains` wildcard reservations are
+      # checked separately by the app.App hook through `util.app_host_reserved`
+      # (`Facet::App::Address::Config#custom_host_reserved?`). Each value is
       # normalized to a bare lowercase hostname (scheme and port stripped)
       # so the Lua hook can compare it against the submitted host.
       def self.facet_hosts : Array(String)
@@ -211,12 +222,7 @@ module Facet
       # the same reason the host field's shape rule is — app hosts are
       # DNS names.
       def self.normalize_host(raw : String) : String
-        host = raw.strip.downcase
-        host = host.sub(/^https?:\/\//, "")
-        host = host.split('/', 2)[0]
-        host = host.split(':', 2)[0]
-        host = host[0...-1] if host.ends_with?('.') && host.size > 1
-        host
+        Hostname.normalize(raw)
       end
 
       # Generates a ULID (26-char, Crockford Base32, time-sortable).

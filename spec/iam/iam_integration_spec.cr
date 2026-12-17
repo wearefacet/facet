@@ -338,6 +338,10 @@ describe "IAM HTTP Integration" do
     # registry, so the suite runs with the feature on).
     json["packages"]["enabled"].raw.should be_a(Bool)
     json["packages"]["enabled"].as_bool.should be_true
+    # Automatic app-address templates (`me.app_hosting`) mirror the
+    # configured `app_hosting.domains` list so the frontend derives the same
+    # default addresses without reading the config file.
+    json["app_hosting"].as_a.size.should eq(Facet::Config.instance.app_hosting.domains.size)
   end
 
   it "GET /Api/iam/me returns 401 when not authenticated" do

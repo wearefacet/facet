@@ -243,9 +243,10 @@ export default defineConfig({
 					// With isolate:false every file shares one long-lived page, so
 					// GC/raster stalls occasionally exceed a wait's budget mid-play
 					// (observed as rare single-test failures, e.g. a default-1s
-					// waitFor after a userEvent sequence). Doubling the per-test
-					// budget and retrying once keeps those one-off stalls from
-					// failing the suite; a real regression still fails twice.
+					// waitFor after a userEvent sequence). The per-test budget is
+					// 20s and one retry — a stall on a loaded CI runner has hit two
+					// consecutive 10s overruns on the same story (RbacEditor,
+					// run 49991622699); a real regression still fails twice.
 					// A retry re-runs on the SAME page: the orchestrator keeps one
 					// iframe for the whole run and recreates it only after the last
 					// file, and there is no page-restart hook between attempts. A
@@ -267,7 +268,7 @@ export default defineConfig({
 							}
 						]
 					},
-					testTimeout: 10_000,
+					testTimeout: 20_000,
 					retry: 1
 				}
 			}

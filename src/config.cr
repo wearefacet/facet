@@ -19,6 +19,7 @@ require "./webhook/config"
 require "./jobs/config"
 require "./package/config"
 require "./write_limiter"
+require "./app/address"
 
 module Facet
   # Loads environment configuration from `config.#{APP_ENV}.yml`.
@@ -67,6 +68,7 @@ module Facet
     getter write_limiter : Facet::WriteLimiter::Config
     getter notifications : NotificationsConfig
     getter packages : PackagesConfig
+    getter app_hosting : Facet::App::Address::Config
 
     # Addresses of the reverse proxies that face this server (the optional
     # top-level `trusted_proxies:` list, default empty). The client-IP
@@ -428,6 +430,7 @@ module Facet
                    @write_limiter : Facet::WriteLimiter::Config = Facet::WriteLimiter::Config.new,
                    @notifications : NotificationsConfig = NotificationsConfig.new,
                    @packages : PackagesConfig = PackagesConfig.new,
+                   @app_hosting : Facet::App::Address::Config = Facet::App::Address::Config.new,
                    @trusted_proxies : Array(String) = [] of String,)
       if !@domains.included.empty? && !@domains.excluded.empty?
         raise "Domains config error: 'included' and 'excluded' are mutually exclusive. " \
@@ -530,6 +533,8 @@ module Facet
       write_limiter_config = load_write_limiter(raw)
       notifications_config = load_notifications(raw)
       packages_config = load_packages(raw)
+      app_hosting_config = Facet::App::Address.parse_config(raw["app_hosting"]?)
+      validate_app_hosting_hosts(app_hosting_config, host, base_url, artifact_base_url)
       trusted_proxies = load_trusted_proxies(raw)
 
       config = new(
@@ -565,6 +570,7 @@ module Facet
         write_limiter: write_limiter_config,
         notifications: notifications_config,
         packages: packages_config,
+        app_hosting: app_hosting_config,
         trusted_proxies: trusted_proxies,
       )
 
@@ -1027,6 +1033,31 @@ module Facet
         max_pool_size: read_int_or_nil(replica_map["max_pool_size"]?),
         checkout_timeout_s: read_float_or_nil(replica_map["checkout_timeout_s"]?),
       )
+    end
+
+    # Rejects an `app_hosting.domains` template that would claim one of
+    # Facet's own hosts. The dispatcher gives Facet hosts precedence, so an
+    # overlapping template would silently hide an app slug instead of
+    # failing loud.
+    private def self.validate_app_hosting_hosts(
+      app_hosting : Facet::App::Address::Config,
+      host : String,
+      base_url : String,
+      artifact_base_url : String,
+    ) : Nil
+      return unless app_hosting.enabled?
+      facet_hosts = [host, base_url, artifact_base_url].compact_map do |raw_host|
+        Facet::Util::Hostname.normalize(raw_host)
+      end
+      facet_hosts.concat(["127.0.0.1", "::1", "backend"])
+      facet_hosts.uniq.each do |facet_host|
+        if app_hosting.custom_host_reserved?(facet_host)
+          raise ArgumentError.new(
+            "app_hosting.domains matches Facet's own host '#{facet_host}'; " \
+            "use a wildcard suffix that does not contain Facet hosts"
+          )
+        end
+      end
     end
 
     # Parses the logging config from the YAML document. Returns the default

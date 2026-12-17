@@ -3,6 +3,7 @@
 
 require "json"
 require "base64"
+require "log"
 require "../database"
 require "../mutation/client"
 require "../iam/helpers"
@@ -38,9 +39,11 @@ module Facet
     #
     # - `redirect_uri` matches the registered list exactly, except a
     #   registered entry whose port is `*` (http loopback hosts only — see
-    #   `OAuth::RedirectUri`) matches any port. A mismatch → `InvalidRequest`
-    #   rendered as an error (never redirected — see brief on the classic
-    #   code-theft vector).
+    #   `OAuth::RedirectUri`) matches any port, and an entry without a path
+    #   matches any path. A mismatch → `InvalidRequest` rendered as an error
+    #   (never redirected — see brief on the classic code-theft vector).
+    # - Automatic address entries from `app_hosting.domains` join the
+    #   registered redirect URIs for an active app that is not `no_asset`.
     # - `code_challenge_method` must be `S256`. `plain` → `InvalidRequest`.
     # - `client_id` must resolve to an `app.App` whose `status == "active"`.
     # - The authorized `role` must be `role_usable?(app, role)` — an account can
@@ -59,12 +62,22 @@ module Facet
         scope : String?,
         resource : String? = nil
 
+      # One of the account's own roles that was rejected for the app, with
+      # the reason: `missing_required_actions` (carrying the gap computed by
+      # `GrantResolver.missing_required_actions`) or `empty_scope` (the role
+      # covers the required actions but the grant intersection is empty).
+      record IneligibleRole,
+        role_id : String,
+        reason : String,
+        missing_actions : Array(String)
+
       # The metadata response for the consent screen.
       record ConsentScreen,
         app : App,
         roles : Array(UsableRole),
         params : Params,
-        requested_scope : String?
+        requested_scope : String?,
+        ineligible_roles : Array(IneligibleRole) = [] of IneligibleRole
 
       # A Facet application registration as the authorize flow sees it.
       record App,
@@ -171,10 +184,11 @@ module Facet
       end
 
       # Loads the `app.App` projection by `client_id` and validates the
-      # redirect_uri against the registered list — exact match, plus the
-      # `*` loopback-port rule (`OAuth::RedirectUri.match?`). Raises
-      # `InvalidRequest` if the app is missing, not `active`, or the
-      # redirect_uri is not registered.
+      # redirect_uri against the registered list — exact match, the `*`
+      # loopback-port rule, and no-path entries (`OAuth::RedirectUri.match?`).
+      # The list includes the derived automatic addresses unless the app is
+      # `no_asset`. Raises `InvalidRequest` if the app is missing, not
+      # `active`, or the redirect_uri is not registered.
       def self.load_app(db : DB::Connection, params : Params) : App
         row = app_row(db, params.client_id)
         # No echo of the submitted value beyond the error code: the value is
@@ -194,7 +208,7 @@ module Facet
             "App is not active (status=#{status})", 403)
         end
 
-        redirect_uris = string_array(content["redirect_uris"]?)
+        redirect_uris = redirect_uris_for(content)
         unless RedirectUri.match?(redirect_uris, params.redirect_uri)
           # Never redirect on redirect_uri mismatch — the target is
           # unvalidated. Render as an error.
@@ -209,7 +223,7 @@ module Facet
           display_name: content["name"]?.try(&.as_s?) || "",
           description: content["description"]?.try(&.as_s?),
           redirect_uris: redirect_uris,
-          allowed_origins: string_array(content["allowed_origins"]?),
+          allowed_origins: effective_allowed_origins(content),
           status: status,
           client_type: content["client_type"]?.try(&.as_s?) || "public",
         )
@@ -236,11 +250,40 @@ module Facet
           slug: content["slug"]?.try(&.as_s?) || "",
           display_name: content["name"]?.try(&.as_s?) || "",
           description: content["description"]?.try(&.as_s?),
-          redirect_uris: string_array(content["redirect_uris"]?),
-          allowed_origins: string_array(content["allowed_origins"]?),
+          redirect_uris: redirect_uris_for(content),
+          allowed_origins: effective_allowed_origins(content),
           status: status,
           client_type: content["client_type"]?.try(&.as_s?) || "public",
         )
+      end
+
+      # Effective redirect URIs: the stored list plus the derived automatic
+      # address entries when app_hosting.domains is configured. The automatic
+      # entry carries no path, so it matches any callback path on the app's
+      # own derived host. `no_asset` apps have no automatic address.
+      private def self.redirect_uris_for(content : Hash(String, JSON::Any)) : Array(String)
+        uris = string_array(content["redirect_uris"]?)
+        auto_origins(content).each do |origin|
+          uris << origin unless uris.includes?(origin)
+        end
+        uris
+      end
+
+      # Effective allowed origins: stored entries plus the derived automatic
+      # origins. Mirrors `OAuth::OriginCache` and keeps the consent surface
+      # consistent with CORS.
+      private def self.effective_allowed_origins(content : Hash(String, JSON::Any)) : Array(String)
+        origins = string_array(content["allowed_origins"]?)
+        auto_origins(content).each do |origin|
+          origins << origin unless origins.includes?(origin)
+        end
+        origins
+      end
+
+      private def self.auto_origins(content : Hash(String, JSON::Any)) : Array(String)
+        return [] of String if content["no_asset"]?.try(&.as_bool?) == true
+        slug = content["slug"]?.try(&.as_s?) || ""
+        Facet::Config.instance.app_hosting.origins_for(slug)
       end
 
       # ── Consent screen (GET /OAuth/authorize) ───────────────────────
@@ -259,13 +302,15 @@ module Facet
         params : Params,
       ) : ConsentScreen
         app = load_app(db, params)
-        usable = usable_roles_for_app(db, account_id, app)
+        ineligible = [] of IneligibleRole
+        usable = usable_roles_for_app(db, account_id, app, ineligible)
 
         ConsentScreen.new(
           app: app,
           roles: usable,
           params: params,
           requested_scope: params.scope,
+          ineligible_roles: ineligible,
         )
       end
 
@@ -279,6 +324,7 @@ module Facet
         db : DB::Connection,
         account_id : String,
         app : App,
+        ineligible : Array(IneligibleRole)? = nil,
       ) : Array(UsableRole)
         app_scope = RBAC::AppScope.from_content(app.id,
           JSON.parse(%({"grants": #{content_grants_or_empty(db, app.id)}})))
@@ -291,9 +337,16 @@ module Facet
           role_content = IAM::Helpers.find_role_content(db, role_id)
           next unless role_content
           active_role = RBAC::ActiveRole.from_projection_content(role_content)
-          next unless RBAC::GrantResolver.role_usable?(app_scope, active_role)
+          unless RBAC::GrantResolver.role_usable?(app_scope, active_role)
+            missing = RBAC::GrantResolver.missing_required_actions(app_scope, active_role)
+            reject_role(role_id, "missing_required_actions", missing, account_id, app.slug, ineligible)
+            next
+          end
           effective = RBAC::GrantResolver.resolve(app_scope, active_role)
-          next if effective.empty?
+          if effective.empty?
+            reject_role(role_id, "empty_scope", [] of String, account_id, app.slug, ineligible)
+            next
+          end
           display_name = role_content["description"]?.try(&.as_s?)
           usable << UsableRole.new(
             role_id: role_id,
@@ -302,6 +355,25 @@ module Facet
           )
         end
         usable
+      end
+
+      # Records and logs one rejected role. The consent payload carries the
+      # reason (the account's own roles on an authenticated screen); the server
+      # log mirrors the app-owned API key path so an operator can diagnose an
+      # `access_denied` the user never sees.
+      private def self.reject_role(
+        role_id : String,
+        reason : String,
+        missing : Array(String),
+        account_id : String,
+        app_slug : String,
+        ineligible : Array(IneligibleRole)?,
+      ) : Nil
+        ineligible << IneligibleRole.new(role_id, reason, missing) if ineligible
+        Log.warn do
+          "OAuth consent role refused: account #{account_id}, role #{role_id}, app #{app_slug}, " \
+          "reason #{reason}, missing actions #{missing.join(", ")}"
+        end
       end
 
       # The device grant's election check: true when the account holds the
@@ -627,6 +699,8 @@ module Facet
       end
 
       # ── Internals ──────────────────────────────────────────────────────
+
+      Log = ::Log.for("facet.oauth.authorize")
 
       # Loads the `grants` array (or empty JSON array) from the app
       # projection. COALESCE maps an absent `grants` key to `[]` — the key is

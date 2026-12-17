@@ -24,19 +24,32 @@ module Facet
       private ROUTE_SEGMENTS = ["/Api", "/OAuth", "/A", "/auth", "/Ws", "/.well-known", "/Healthcheck", "/metrics"]
 
       def call(env)
+        # `Time.instant` is the monotonic clock — wall-clock jumps must not
+        # skew request durations.
+        started = Time.instant
         call_next(env)
       ensure
-        record(env)
+        elapsed = started ? Time.instant - started : 0.seconds
+        record(env, elapsed)
       end
 
-      private def record(env) : Nil
+      private def record(env, elapsed : Time::Span) : Nil
+        route = route_label(env.request.path)
         Metrics.inc(
           "facet_http_requests_total",
           {
             "method"       => env.request.method,
-            "route"        => route_label(env.request.path),
+            "route"        => route,
             "status_class" => status_class(env.response.status_code),
           },
+        )
+        # WebSocket upgrades are long-lived and `/metrics` scrapes are
+        # monitoring traffic; neither belongs in the latency histogram.
+        return if route == "/Ws" || route == "/metrics"
+        Metrics.histogram_observe(
+          "facet_http_request_duration_seconds",
+          elapsed.total_seconds,
+          {"route" => route},
         )
       end
 

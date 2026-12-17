@@ -937,6 +937,7 @@ describe Facet::Assistant::Stream::Session do
 
     it "bills an estimated row for a successful turn the provider never reported on" do
       server = MockLLMServer.new(MockLLMServer::Mode::HappyNoUsage)
+      Facet::Metrics.reset
       begin
         with_db do |db|
           conversation_id = create_test_conversation(db, "http://localhost:#{server.port}")
@@ -965,6 +966,16 @@ describe Facet::Assistant::Stream::Session do
           model.should eq("gpt-4o")
           estimated.should be_true
           (input_tokens + output_tokens).should be > 0
+
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "input", "estimated" => "true"},
+          ).should eq(input_tokens.to_f)
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "output", "estimated" => "true"},
+          ).should eq(output_tokens.to_f)
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "input", "estimated" => "false"},
+          ).should eq(0.0)
         end
       ensure
         server.close
@@ -1338,6 +1349,8 @@ describe Facet::Assistant::Stream::Session do
   end
 
   describe "usage ledger" do
+    before_each { Facet::Metrics.reset }
+
     it "inserts one usage row for a billed turn of an account-attributed session" do
       server = MockLLMServer.new(MockLLMServer::Mode::Happy)
       begin
@@ -1364,6 +1377,16 @@ describe Facet::Assistant::Stream::Session do
           output_tokens.should eq(5)
           # The provider reported real counts — the row is not an estimate.
           estimated.should be_false
+
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "input", "estimated" => "false"},
+          ).should eq(10.0)
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "output", "estimated" => "false"},
+          ).should eq(5.0)
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "input", "estimated" => "true"},
+          ).should eq(0.0)
         end
       ensure
         server.close
@@ -1388,6 +1411,15 @@ describe Facet::Assistant::Stream::Session do
           # The turn persisted, but nothing was attributed.
           Facet::Assistant::Turn.list(db, conversation_id).size.should eq(1)
           usage_rows(db, conversation_id).should be_empty
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "input", "estimated" => "false"},
+          ).should eq(0.0)
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "output", "estimated" => "false"},
+          ).should eq(0.0)
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "input", "estimated" => "true"},
+          ).should eq(0.0)
         end
       ensure
         server.close
@@ -1518,6 +1550,15 @@ describe Facet::Assistant::Stream::Session do
           # nothing to siphon, and the provider reported nothing.
           Facet::Assistant::Turn.list(db, conversation_id).size.should eq(1)
           usage_rows(db, conversation_id).should be_empty
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "input", "estimated" => "false"},
+          ).should eq(0.0)
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "output", "estimated" => "false"},
+          ).should eq(0.0)
+          Facet::Metrics.value(
+            "facet_assistant_tokens_total", {"direction" => "input", "estimated" => "true"},
+          ).should eq(0.0)
         end
       ensure
         server.close

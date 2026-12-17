@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { errorMessage } from './util.js';
+import { readStoredKey } from './keyfile.js';
 
 /** One OAuth session, as stored for a single Facet instance. */
 export interface StoredSession {
@@ -20,8 +21,11 @@ export interface StoredSession {
 	expires_at: string;
 }
 
-/** Where a bearer token came from. `env` tokens are never refreshed. */
-export type TokenSource = 'env' | 'session';
+/**
+ * Where a bearer token came from. `env` and stored API keys are never
+ * refreshed; only a stored OAuth session can refresh.
+ */
+export type TokenSource = 'env' | 'session' | 'apikey';
 
 export interface ResolvedToken {
 	token: string;
@@ -198,12 +202,15 @@ export function removePendingDevice(instanceUrl: string): void {
 
 /**
  * Resolves the bearer token for one command run. `FACET_TOKEN` wins over
- * stored sessions. A stored session near expiry is refreshed first — never
- * eagerly, because the server enforces a refresh floor.
+ * stored sessions, and a stored session wins over a stored API key. A stored
+ * session near expiry is refreshed first — never eagerly, because the server
+ * enforces a refresh floor. A stored API key comes from the project's
+ * `.facet.local.json` for the target instance (`connect` / `dev-key`).
  */
 export async function currentToken(
 	instanceUrl: string,
-	fetchImpl: typeof fetch = fetch
+	fetchImpl: typeof fetch = fetch,
+	projectRoot?: string
 ): Promise<ResolvedToken> {
 	const envToken = process.env['FACET_TOKEN'];
 	if (envToken !== undefined && envToken !== '') {
@@ -212,6 +219,11 @@ export async function currentToken(
 
 	const session = readSession(instanceUrl);
 	if (session === undefined) {
+		const storedKey =
+			projectRoot === undefined ? undefined : readStoredKey(projectRoot, instanceUrl);
+		if (storedKey !== undefined) {
+			return { token: storedKey.key, source: 'apikey' };
+		}
 		throw new AuthError(noSessionMessage(instanceUrl));
 	}
 	if (isExpiringSoon(session)) {
@@ -284,7 +296,10 @@ export function isExpiringSoon(
 }
 
 function noSessionMessage(instanceUrl: string): string {
-	return `No stored session for ${instanceUrl}. Run "pnpx @facetapp/cli login" first.`;
+	return (
+		`No stored session or API key for ${instanceUrl}. ` +
+		`Run "pnpx @facetapp/cli login" or "pnpx @facetapp/cli connect" first.`
+	);
 }
 
 function refreshFailedMessage(instanceUrl: string, detail: string): string {

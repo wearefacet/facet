@@ -577,8 +577,9 @@ module Facet
           return device_code_failure(env, account_id)
         end
 
+        ineligible = [] of Authorize::IneligibleRole
         roles = Database.with_db(:read_only) do |db|
-          Authorize.usable_roles_for_app(db, account_id, app)
+          Authorize.usable_roles_for_app(db, account_id, app, ineligible)
         end
         expires_at = (Time.parse_rfc3339(record.created_at) + Device::DEVICE_CODE_TTL_S.seconds).to_rfc3339
 
@@ -586,13 +587,14 @@ module Facet
         # device-specific requester fields: the state / requested_scope
         # members are nil — the device flow carries no authorize params.
         Facet::HTTP::Helpers.write_json(env, 200, {
-          "app"             => serialize_consent_app(app),
-          "roles"           => serialize_consent_roles(roles),
-          "state"           => nil,
-          "requested_scope" => nil,
-          "requester_ip"    => record.requester_ip,
-          "requester_ua"    => record.requester_ua,
-          "expires_at"      => expires_at,
+          "app"              => serialize_consent_app(app),
+          "roles"            => serialize_consent_roles(roles),
+          "ineligible_roles" => serialize_ineligible_roles(ineligible),
+          "state"            => nil,
+          "requested_scope"  => nil,
+          "requester_ip"     => record.requester_ip,
+          "requester_ua"     => record.requester_ua,
+          "expires_at"       => expires_at,
         })
       end
 
@@ -931,12 +933,25 @@ module Facet
         end
       end
 
+      # The rejected roles of the consent payload — the caller's own roles,
+      # each with its reason and (for missing_required_actions) the gap.
+      private def self.serialize_ineligible_roles(roles : Array(Authorize::IneligibleRole))
+        roles.map do |r|
+          {
+            "role_id"         => r.role_id,
+            "reason"          => r.reason,
+            "missing_actions" => r.missing_actions,
+          }
+        end
+      end
+
       private def self.serialize_consent(screen : Authorize::ConsentScreen)
         {
-          "app"             => serialize_consent_app(screen.app),
-          "roles"           => serialize_consent_roles(screen.roles),
-          "state"           => screen.params.state,
-          "requested_scope" => screen.requested_scope,
+          "app"              => serialize_consent_app(screen.app),
+          "roles"            => serialize_consent_roles(screen.roles),
+          "ineligible_roles" => serialize_ineligible_roles(screen.ineligible_roles),
+          "state"            => screen.params.state,
+          "requested_scope"  => screen.requested_scope,
         }
       end
 

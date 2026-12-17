@@ -99,6 +99,10 @@ export const load: LayoutLoad = async ({ data, fetch }) => {
 		// gate and the packages section guard read it from `parent()` data —
 		// the features store is browser-only (F01-N1), like the manifest.
 		packagesEnabled: data.packagesEnabled ?? false,
+		// Automatic app address templates (`me.app_hosting`). Forwarded through
+		// `parent()` data so the app detail pages derive the same addresses as
+		// the backend without reading the config file.
+		appHosting: data.appHosting ?? [],
 		// The active role's permission manifest, forwarded from the server load.
 		// SvelteKit builds `parent()` data from the ancestor **universal** loads'
 		// returns only — a server load's data reaches descendants solely when the

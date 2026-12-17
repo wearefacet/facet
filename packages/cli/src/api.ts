@@ -257,10 +257,16 @@ export interface FacetApi {
 
 /**
  * Builds the authenticated API client for one instance. Tokens come from the
- * auth module (`FACET_TOKEN` first, then the stored session). A 401 triggers
- * one refresh and one retry; a 401 after that raises the re-login error.
+ * auth module (`FACET_TOKEN`, then the stored session, then the project's
+ * stored API key). A 401 on a session triggers one refresh and one retry; a
+ * 401 after that raises the re-login error. An env token or stored API key
+ * cannot refresh, so its 401 is final.
  */
-export function createApi(instanceUrl: string, fetchImpl: typeof fetch = fetch): FacetApi {
+export function createApi(
+	instanceUrl: string,
+	fetchImpl: typeof fetch = fetch,
+	projectRoot?: string
+): FacetApi {
 	/** The discovery request path for one slug, with the optional role query. */
 	function discoveryPath(slug: string, role?: string): string {
 		const query = new URLSearchParams();
@@ -272,7 +278,7 @@ export function createApi(instanceUrl: string, fetchImpl: typeof fetch = fetch):
 	}
 
 	async function request<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
-		const resolved = await currentToken(instanceUrl, fetchImpl);
+		const resolved = await currentToken(instanceUrl, fetchImpl, projectRoot);
 		try {
 			return await requestJson<T>(instanceUrl, path, {
 				...options,
@@ -280,8 +286,8 @@ export function createApi(instanceUrl: string, fetchImpl: typeof fetch = fetch):
 				fetchImpl
 			});
 		} catch (error) {
-			// An env token cannot refresh — its 401 is final.
-			if (!(error instanceof ApiError) || error.status !== 401 || resolved.source === 'env') {
+			// An env token or stored API key cannot refresh — its 401 is final.
+			if (!(error instanceof ApiError) || error.status !== 401 || resolved.source !== 'session') {
 				throw error;
 			}
 			const fresh = await refreshSession(instanceUrl, fetchImpl);
@@ -361,7 +367,7 @@ export function createApi(instanceUrl: string, fetchImpl: typeof fetch = fetch):
 		},
 		discovery: async (slug, options = {}) => {
 			const url = new URL(discoveryPath(slug, options.role), instanceUrl);
-			const resolved = await currentToken(instanceUrl, fetchImpl);
+			const resolved = await currentToken(instanceUrl, fetchImpl, projectRoot);
 
 			const send = async (token: string): Promise<Response> => {
 				const headers: Record<string, string> = {
@@ -386,7 +392,7 @@ export function createApi(instanceUrl: string, fetchImpl: typeof fetch = fetch):
 			// a `304` must pass through — `requestJson` maps every non-2xx to an
 			// `ApiError`, and a 304 is a valid answer here, not a failure.
 			let response = await send(resolved.token);
-			if (response.status === 401 && resolved.source !== 'env') {
+			if (response.status === 401 && resolved.source === 'session') {
 				const fresh = await refreshSession(instanceUrl, fetchImpl);
 				response = await send(fresh.access_token);
 				if (response.status === 401) {

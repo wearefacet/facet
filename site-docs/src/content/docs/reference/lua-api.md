@@ -39,6 +39,7 @@ Every `document.*` function raises a catchable Lua error on failure. Handle it w
 
 | Function | Signature | Purpose |
 | --- | --- | --- |
+| `util.app_host_reserved` | `s` | True when the hostname is reserved by the `app_hosting.domains` configuration. |
 | `util.clamp` | `x, min, max` | Clamp a number between min and max. |
 | `util.coalesce` | `...` | Returns the first non-nil, non-empty value, or nil if none. |
 | `util.facet_hosts` | `()` | The host set Facet itself answers at — what the `app.App` `host` field must never claim. |

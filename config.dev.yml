@@ -46,6 +46,13 @@ trusted_proxies:
 # a dedicated CDN-style origin (e.g. `https://cdn.example.com`).
 artifact_base_url: "https://facet.localhost:3443"
 
+# Automatic app addresses. Each entry is an origin template whose single
+# `*` in a hostname label is replaced by the app slug at request time.
+# Caddy serves the matching `https://*.apps.localhost:3443` wildcard site.
+app_hosting:
+  domains:
+    - "https://*.apps.localhost:3443"
+
 # HMAC secret for artifact grant signed URLs. Production deployments should
 # supply the secret via the `ARTIFACT_GRANT_SECRET` env var instead of the
 # checked-in YAML. The optional `artifact_grant_secret_previous` (or

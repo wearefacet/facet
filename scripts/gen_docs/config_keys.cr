@@ -61,6 +61,7 @@ ROWS = [
   Row.new("", "artifact_grant_secret_previous", "string", "—", "Previous grant secret, still accepted during rotation; may come from the ARTIFACT_GRANT_SECRET_PREVIOUS env var."),
   Row.new("", "snapshot_every", "integer", "10", "Mutations between automatic projection snapshots."),
   Row.new("", "trusted_proxies", "string list", "[]", "Reverse-proxy addresses whose X-Forwarded-For chains the server trusts."),
+  Row.new("", "app_hosting", "map", "—", "Automatic app addresses: an optional mapping whose domains list holds wildcard origin templates (one * inside a hostname label); the app slug fills it, and an entry may carry an exceptions list. See the app system doc."),
   # ── domains ─────────────────────────────────────────────────────────────
   Row.new("domains", "included", "string list", "[]", "Serve only these domains when set."),
   Row.new("domains", "excluded", "string list", "[]", "Serve every domain except these when set. Mutually exclusive with included."),

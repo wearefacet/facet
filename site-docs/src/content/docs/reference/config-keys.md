@@ -25,6 +25,7 @@ The loaders read the keys below:
 
 | Section | Key | Type | Default | Purpose |
 |---|---|---|---|---|
+| (root) | `app_hosting` | map | — | Automatic app addresses: an optional mapping whose domains list holds wildcard origin templates (one * inside a hostname label); the app slug fills it, and an entry may carry an exceptions list. See the app system doc. |
 | (root) | `artifact_base_url` | string | required | Origin that serves artifact bytes. |
 | (root) | `artifact_grant_secret` | string | required | Signing key for artifact upload and download grants; may come from the ARTIFACT_GRANT_SECRET env var. |
 | (root) | `artifact_grant_secret_previous` | string | — | Previous grant secret, still accepted during rotation; may come from the ARTIFACT_GRANT_SECRET_PREVIOUS env var. |

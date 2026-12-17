@@ -14,10 +14,10 @@ import type { AppContent, AppGrant } from './appTypes';
 import { canonicalActions } from './appGrantsMapping';
 
 /**
- * Convert a free-form display name into a URL-safe slug: lowercase, hyphens
- * for separators, `[a-z0-9-]` only, capped at 64 characters (the doctype's
- * `slug` field max). Consecutive separators are collapsed; leading/trailing
- * hyphens are stripped.
+ * Convert a free-form display name into a DNS-safe slug: lowercase, hyphens
+ * for separators, `[a-z0-9-]` only, capped at 63 characters (the doctype's
+ * `slug` field max and one DNS label). Consecutive separators are collapsed;
+ * leading/trailing hyphens are stripped.
  *
  * Empty or all-non-alphanumeric input returns the empty string so the caller
  * can show a "required" state.
@@ -27,7 +27,8 @@ export function toSlug(displayName: string): string {
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, '-')
 		.replace(/^-+|-+$/g, '')
-		.slice(0, 64);
+		.slice(0, 63)
+		.replace(/-+$/g, '');
 	return cleaned;
 }
 

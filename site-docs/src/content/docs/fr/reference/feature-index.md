@@ -43,7 +43,7 @@ Cette page relie chaque identifiant de fonctionnalité de l'inventaire (170 fonc
 | APP-10 | TypeScript SDK | [Le SDK TypeScript](/fr/build/apps/data/sdk/), [Livrez votre première app](/fr/build/first-hour/first-app/) |
 | APP-11 | Chat embed | [Intégrer l’assistant à votre app](/fr/build/apps/host/embed-assistant/) |
 | APP-12 | Dashboard app launcher | [Le tableau de bord](/fr/use/first-day/dashboard/) |
-| APP-13 | App discovery endpoint | [Lire le schéma de l’app](/fr/build/apps/data/schema/) |
+| APP-13 | App discovery endpoint | [Lire le schéma de l’app](/fr/build/apps/data/schema/), [Le SDK TypeScript](/fr/build/apps/data/sdk/) |
 
 ## AUD — mutation log, audit, rollback
 

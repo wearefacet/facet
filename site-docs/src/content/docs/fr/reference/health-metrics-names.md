@@ -58,6 +58,11 @@ Chaque nom de métrique du catalogue du registre, avec son type d’exposition. 
 
 | Nom | Type | Signification |
 |---|---|---|
+| `facet_active_accounts` | gauge | Accounts active in the requested window. Tenant-wide: aggregate with max. |
+| `facet_artifact_bytes` | gauge | Total size in bytes of live artifacts. Tenant-wide: aggregate with max. |
+| `facet_artifacts` | gauge | Number of live artifacts. Tenant-wide: aggregate with max. |
+| `facet_assistant_tokens_total` | counter | Assistant tokens written to the usage ledger, by direction and estimate flag. Per-process: aggregate with sum. |
+| `facet_build_info` | gauge | Build identity, always 1. Per-process: aggregate with sum. |
 | `facet_consumer_consecutive_failures` | gauge | Consecutive failed loop turns per stream consumer group. |
 | `facet_consumer_restarts_total` | counter | Supervised fiber restarts per stream consumer group since process start. |
 | `facet_cron_task_failures_total` | counter | Cron task firings that raised, per task id. |
@@ -77,6 +82,10 @@ Chaque nom de métrique du catalogue du registre, avec son type d’exposition. 
 | `facet_events_published_total` | counter | Resource events written to the Redis streams by this process. |
 | `facet_fiber_loop_errors_total` | counter | Long-lived loop turns that rescued an exception, by fiber name. |
 | `facet_fiber_restarts_total` | counter | Supervised fiber restarts, by fiber name, since process start. |
+| `facet_gc_heap_bytes` | gauge | Crystal GC heap size in bytes. Per-process: aggregate with sum. |
+| `facet_gc_heap_free_bytes` | gauge | Crystal GC free heap bytes. Per-process: aggregate with sum. |
+| `facet_gc_heap_max_bytes` | gauge | Effective Crystal GC heap cap in bytes, or 0 when uncapped. Per-process: aggregate with sum. |
+| `facet_http_request_duration_seconds` | histogram | HTTP request duration in seconds, by route group. Per-process: aggregate with sum. |
 | `facet_http_requests_total` | counter | HTTP requests handled, by method, route group, and status class. |
 | `facet_jobs_abandoned_total` | counter | Background job rows requeued by the expired-lease sweep, per kind. |
 | `facet_jobs_claimed_total` | counter | Background job rows claimed by the worker, per kind. |
@@ -84,7 +93,13 @@ Chaque nom de métrique du catalogue du registre, avec son type d’exposition. 
 | `facet_jobs_failed_total` | counter | Background job attempts written as failed, per kind. |
 | `facet_jobs_succeeded_total` | counter | Background job attempts written as succeeded, per kind. |
 | `facet_messages_processed_total` | counter | Stream messages dispatched to a subscription handler, per consumer group. |
+| `facet_metrics_collect_errors_total` | counter | Scrape-time metric collector failures, by collector. Per-process: aggregate with sum. |
+| `facet_process_start_time_seconds` | gauge | Unix start time of this process. Per-process: aggregate with sum. |
 | `facet_write_inflight` | gauge | Read-write transactions in flight under the write limiter. |
+| `facet_write_limit_burst` | gauge | Configured write limiter burst per pod, by class. Per-process: aggregate with sum. |
+| `facet_write_limit_max_concurrency` | gauge | Configured write limiter concurrency cap per pod. Per-process: aggregate with sum. |
+| `facet_write_limit_rate` | gauge | Configured write limiter rate per pod, in requests per second, by class. Per-process: aggregate with sum. |
+| `facet_write_limit_replicas` | gauge | Configured write limiter replica count. Per-process: aggregate with sum. |
 | `facet_write_mutations_total` | counter | Mutations committed through the write limiter, by request class. |
 | `facet_write_throttle_wait_seconds` | histogram | Seconds a read-write checkout waited on the write limiter, by request class. |
 | `facet_write_throttled_total` | counter | Interactive requests refused with WriteThrottled, by request class. |

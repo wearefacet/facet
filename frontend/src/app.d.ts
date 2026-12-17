@@ -5,6 +5,7 @@
 // for information about these interfaces
 import type { PermissionManifest, ScopeManifest } from '$lib/navModel';
 import type { VisibleTagsMap } from '$lib/iam/roleTags';
+import type { AppHostingConfig } from '$lib/app/appTypes';
 
 declare global {
 	namespace App {
@@ -53,6 +54,9 @@ declare global {
 			 * Fail closed on an older payload without the key.
 			 */
 			packagesEnabled: boolean;
+			/** Automatic app address templates from `app_hosting.domains`
+			 * (`app_hosting` on `GET /Api/iam/me`). Empty when not configured. */
+			appHosting: AppHostingConfig;
 			/**
 			 * The active role's connectivity channels (`connectivity` from
 			 * `GET /Api/iam/me` — the per-role programmatic-channel list:

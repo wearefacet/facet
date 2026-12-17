@@ -19,6 +19,7 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 		assistantConfigured: locals.assistantConfigured,
 		assistantName: locals.assistantName,
 		packagesEnabled: locals.packagesEnabled,
+		appHosting: locals.appHosting,
 		connectivity: locals.connectivity,
 		permissions: locals.permissions,
 		scopes: locals.scopes,

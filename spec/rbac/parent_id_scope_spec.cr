@@ -31,7 +31,8 @@ private def pid_create_parent_doctype(db, domain : String) : Nil
     "search": "{{ title }}",
     "fields": {
       "title":   {"type": "string"},
-      "manager": {"type": "string"}
+      "manager": {"type": "string"},
+      "qualified_project": {"type": "string"}
     },
     "children": {
       "subs": {"doctype": "SubProject", "collection": true}
@@ -54,8 +55,10 @@ private def pid_create_child_doctype(db, domain : String) : Nil
     },
     "scopes": {
       "managed_by_me": {"where": {"$parent_id": "$manager_projects"}},
+      "managed_by_me_qualified": {"where": {"$parent_id": "$manager_projects_qualified"}},
       "roots_only":    {"where": {"$parent_id": "$null"}},
-      "not_parent_a":  {"where": {"$parent_id__ne": "proj_a"}}
+      "not_parent_a":  {"where": {"$parent_id__ne": "proj_a"}},
+      "not_parent_a_qualified": {"where": {"$parent_id__ne": "#{domain}.Project.proj_a"}}
     }
   })
   result = Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system)
@@ -82,6 +85,11 @@ private def pid_set_context_sets(db, domain : String) : Nil
           "from": "Project",
           "select": "$doc_id",
           "where": {"manager": "$self"}
+        },
+        "manager_projects_qualified": {
+          "from": "Project",
+          "select": "qualified_project",
+          "where": {"manager": "$self"}
         }
       }
     JSON
@@ -93,7 +101,7 @@ end
 # Creates a Project row with the given manager (a bare string field — the
 # `$self` comparison matches both stored principal forms).
 private def pid_create_project(db, domain : String, doc_id : String, manager : String) : Nil
-  content = %({"title": "#{doc_id}", "manager": "#{manager}"})
+  content = %({"title": "#{doc_id}", "manager": "#{manager}", "qualified_project": "#{domain}.Project.#{doc_id}"})
   Facet::Mutation::Client.create(
     db, domain, "Project",
     doc_id: doc_id,
@@ -209,6 +217,26 @@ module Facet::RBAC
       end
     end
 
+    it "matches bare child parent_id through a qualified parent context set" do
+      with_db do |db|
+        domain = pid_create_fixture(db)
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$managed_by_me_qualified"])])
+
+        listed = Facet::Document::List.call(
+          db, domain, "SubProject",
+          filters: {} of String => JSON::Any,
+          sort: ["id"],
+          page: 1,
+          items_per_page: 100,
+          auth_context: ctx,
+        )
+        listed.as(Facet::Document::List::Result).items.map(&.id).sort!
+          .should eq(["child_a1", "child_a2"])
+        expect_rbac_authorized(db, domain, "SubProject", "child_a1", ctx)
+        expect_rbac_denied(db, domain, "SubProject", "child_b1", ctx)
+      end
+    end
+
     it "matches the row id alone when the context set is empty" do
       with_db do |db|
         domain = pid_create_fixture(db)
@@ -248,6 +276,15 @@ module Facet::RBAC
         ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$not_parent_a"])])
         expect_rbac_authorized(db, domain, "SubProject", "child_b1", ctx)
         expect_rbac_denied(db, domain, "SubProject", "child_a1", ctx)
+      end
+    end
+
+    it "excludes the bare parent id under ne with a qualified literal" do
+      with_db do |db|
+        domain = pid_create_fixture(db)
+        ctx = pid_ctx(domain, "acc_1", [rbac_perm("read", "#{domain}.SubProject", ["$not_parent_a_qualified"])])
+        expect_rbac_denied(db, domain, "SubProject", "child_a1", ctx)
+        expect_rbac_authorized(db, domain, "SubProject", "child_b1", ctx)
       end
     end
 

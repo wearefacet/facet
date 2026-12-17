@@ -9,6 +9,7 @@ import { paraglideMiddleware } from '$lib/paraglide/server';
 import * as m from '$lib/paraglide/messages';
 import { apiFetch } from '$lib/session.svelte';
 import { previewAppliesToPath, withPreviewBearer } from '$lib/previewSession.svelte';
+import type { AppHostingConfig } from '$lib/app/appTypes';
 import { applySetCookies } from '$lib/ssrCookies';
 import { CSP_NONCE_PLACEHOLDER, contentSecurityPolicy, mintNonce } from '$lib/csp';
 import { buildLoginRedirect, safeRedirectTarget } from '$lib/loginRedirect';
@@ -211,6 +212,9 @@ interface MeResponse {
 	 * payloads — treated as off (fail closed); the package routes answer
 	 * `404` on the same condition. */
 	packages?: { enabled?: boolean };
+	/** Automatic app address templates from `app_hosting.domains`.
+	 * Absent on older payloads — treated as empty (no automatic address). */
+	app_hosting?: AppHostingConfig;
 }
 
 /**
@@ -272,6 +276,7 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 			assistantConfigured: false,
 			assistantName: null,
 			packagesEnabled: false,
+			appHosting: [],
 			connectivity: null,
 			previewSession: null
 		};
@@ -314,6 +319,8 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 			// Whether the installation configured the marketplace packages
 			// concern at all. Fail closed when the payload predates the key.
 			packagesEnabled: data.packages?.enabled === true,
+			// Fail closed when the payload predates the key.
+			appHosting: Array.isArray(data.app_hosting) ? data.app_hosting : [],
 			// Fail closed when the payload carries no connectivity list.
 			connectivity: data.connectivity ?? [],
 			previewSession: readPreviewCookie(event)

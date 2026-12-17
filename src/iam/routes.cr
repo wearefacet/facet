@@ -294,6 +294,7 @@ module Facet
               settings:     core_settings,
               assistant:    {access: assistant_access, configured: assistant_configured, token_budget: assistant_budget, name: assistant_name},
               packages:     {enabled: packages_enabled},
+              app_hosting:  Facet::Config.instance.app_hosting.to_json_value,
               connectivity: connectivity,
               enforcement:  mfa_enforcement,
               factor_type:  mfa_type,
@@ -321,6 +322,7 @@ module Facet
           expires_at:      result[:expires_at],
           assistant:       result[:assistant],
           packages:        result[:packages],
+          app_hosting:     result[:app_hosting],
           connectivity:    result[:connectivity],
           channel:         result[:channel],
         }
