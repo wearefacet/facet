@@ -97,7 +97,7 @@ System columns). The listing surfaces show them without a schema field:
   and views with no saved columns) appends `Created By` and `Last Updated By`
   after the schema columns (and after the parent column on an owned child), so
   every collection view displays the actors without per-view configuration.
-- **Cell.** A bare account ULID renders as a read-only `iam.Account`
+- **Cell.** A bare account id (email or ULID) renders as a read-only `iam.Account`
   reference (the `Table` / `Grid` field resolver swaps the def's type for
   `reference`); the Capsule hydrates the account label and keeps the raw id
   when no label resolves. A machine principal (`system`, `system:migration`,

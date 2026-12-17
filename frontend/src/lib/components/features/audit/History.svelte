@@ -95,9 +95,10 @@
 
 	// ── Actor labels ────────────────────────────────────────────────────
 	//
-	// `actioner_id` is a bare account ULID for mutations made by a signed-in
-	// account, and a readable principal name (`system`, `system:rollback`, …)
-	// for machine callers. The timeline shows the account display name and
+	// `actioner_id` is a bare account id (email for a human account, ULID for
+	// a service account) for mutations made by an account, and a readable
+	// principal name (`system`, `system:rollback`, …) for machine callers.
+	// The timeline shows the account display name and
 	// keeps the raw value otherwise. Labels resolve through the driver with
 	// one `iam.Account` show per distinct id; the shared show cache dedupes
 	// repeats across rows and reloads. A failed lookup (no grant, unknown id)

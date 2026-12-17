@@ -28,11 +28,13 @@ export function splitQualifiedRef(ref: unknown): QualifiedRef | null {
 	const first = key.indexOf('.');
 	const second = first < 1 ? -1 : key.indexOf('.', first + 1);
 	if (second < 0) return null;
-	return {
-		domain: key.slice(0, first),
-		doctype: key.slice(first + 1, second),
-		id: key.slice(second + 1)
-	};
+	const domain = key.slice(0, first);
+	const doctype = key.slice(first + 1, second);
+	// An email account id (`first.last@company.com`) carries dots before any
+	// doctype separator — a qualified domain/doctype is an identifier and
+	// never contains `@`.
+	if (domain.includes('@') || doctype.includes('@')) return null;
+	return { domain, doctype, id: key.slice(second + 1) };
 }
 
 /**

@@ -52,7 +52,7 @@ The peek drawer identity block shows `Created by` / `Last updated by` from the d
 | Stored id | Rendered label |
 |---|---|
 | `null` | No actor line |
-| Bare account ULID | The `iam.Account` display label, resolved in the background; the raw id while the label loads |
+| Bare account id (email or ULID) | The `iam.Account` display label, resolved in the background; the raw id while the label loads |
 | Machine principal (`system`, `system:replication`, …) | The localized System label (`m.common_system`) |
 
 A machine principal never renders a resolved label: the resolved-label map is keyed by every actor id the drawer sees, so the helper — not a raw map lookup — decides which label renders.

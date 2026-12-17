@@ -23,10 +23,11 @@ export interface DocumentMeta {
 	updated_at: string;
 	/**
 	 * Actor id of the account that created the document, mirrored from
-	 * `mutations.actioner_id` by the backend. `null` means system — a seed,
-	 * a machine principal (`system:rollback`, …), or a row with no surviving
-	 * history. Resolve a non-null id to the account label; keep the raw id
-	 * otherwise (the audit log's actor rule).
+	 * `mutations.actioner_id` by the backend. The id is the account email for
+	 * a human account or a ULID for a service account. `null` means system —
+	 * a seed, a machine principal (`system:rollback`, …), or a row with no
+	 * surviving history. Resolve a non-null id to the account label; keep the
+	 * raw id otherwise (the audit log's actor rule).
 	 */
 	created_by?: string | null;
 	/** Actor id of the account that wrote the document last. Same `null`

@@ -313,6 +313,15 @@ describe('resolveActorLabel', () => {
 		expect(shown).toEqual([]);
 	});
 
+	it('resolves an email account id', async () => {
+		const { driver, shown } = accountDriver(async () => ({
+			data: { name: 'Ada Lovelace', email: 'ada@company.com' },
+			meta: { display_name: 'Ada Lovelace' }
+		}));
+		await expect(resolveActorLabel(driver, 'ada@company.com')).resolves.toBe('Ada Lovelace');
+		expect(shown).toEqual(['ada@company.com']);
+	});
+
 	it('prefers the meta display name', async () => {
 		const { driver } = accountDriver(async () => ({
 			data: { name: 'Content Name', email: 'kim@facet.dev' },

@@ -82,7 +82,7 @@ A writable column is a schema field whose type is in `WRITABLE_FIELD_TYPES`
 replicated — a replicated field is a server-copied value, and a caller write
 answers 422 (see `Document::Validation`'s read-only gate). The system
 timestamps (`created_at` / `updated_at`) and actor columns (`created_by` /
-`last_updated_by` — a read-only `iam.Account` reference for a bare account ULID, the localized System label for a machine principal) render but never edit. Containers, `data`, `file`,
+`last_updated_by` — a read-only `iam.Account` reference for a bare account id (email or ULID), the localized System label for a machine principal) render but never edit. Containers, `data`, `file`,
 `secret`, and `any` never edit — the peek drawer owns them.
 
 ### Field-type capabilities (`grid/fieldTypes.ts`)
