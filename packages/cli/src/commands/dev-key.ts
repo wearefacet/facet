@@ -42,7 +42,7 @@ export type CaptureRunner = (
 	cwd: string
 ) => { code: number; stdout: string; stderr: string };
 
-const defaultCaptureRunner: CaptureRunner = (command, args, cwd) => {
+export const defaultCaptureRunner: CaptureRunner = (command, args, cwd) => {
 	const result = spawnSync(command, args, { cwd, encoding: 'utf8' });
 	if (result.error !== undefined) {
 		throw new SetupError(`Could not run "${command}": ${result.error.message}`);

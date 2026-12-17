@@ -20,6 +20,24 @@ import { GITIGNORE_HEADER } from '../../src/devcompose.js';
 let root: string;
 const logs: string[] = [];
 
+/** A capture runner whose stack is down (no running services). */
+const stoppedStack: CaptureRunner = () => ({ code: 0, stdout: '[]\n', stderr: '' });
+
+/** A capture runner whose edge container is running and publishes the port. */
+function runningEdge(port: number, ndjson = false): CaptureRunner {
+	const entry = {
+		Service: 'caddy',
+		State: 'running',
+		Ports: `0.0.0.0:${port}->${port}/tcp`,
+		Publishers: [{ PublishedPort: port }]
+	};
+	return () => ({
+		code: 0,
+		stdout: ndjson ? `${JSON.stringify(entry)}\n` : `${JSON.stringify([entry])}\n`,
+		stderr: ''
+	});
+}
+
 /** Records every command and returns a configurable exit code per command. */
 function fakeRunner(exit: number | ((cmd: string, args: string[]) => number) = 0): {
 	runner: Runner;
@@ -311,6 +329,7 @@ describe('setup-dev', () => {
 			runSetupDev({
 				dir: root,
 				runner,
+				captureRunner: stoppedStack,
 				noStart: true,
 				noKey: true,
 				yes: true,
@@ -404,6 +423,7 @@ describe('setup-dev', () => {
 		await runSetupDev({
 			dir: root,
 			runner,
+			captureRunner: stoppedStack,
 			noStart: true,
 			noKey: true,
 			yes: true,
@@ -433,6 +453,7 @@ describe('setup-dev', () => {
 		await runSetupDev({
 			dir: root,
 			runner,
+			captureRunner: stoppedStack,
 			noStart: true,
 			noKey: true,
 			yes: true,
@@ -509,6 +530,7 @@ describe('setup-dev', () => {
 		await runSetupDev({
 			dir: root,
 			runner: second,
+			captureRunner: stoppedStack,
 			noKey: true,
 			yes: true,
 			portFree: async () => true
@@ -551,6 +573,7 @@ describe('setup-dev', () => {
 		await runSetupDev({
 			dir: root,
 			runner,
+			captureRunner: stoppedStack,
 			noKey: true,
 			yes: true,
 			force: true,
@@ -587,6 +610,7 @@ describe('setup-dev', () => {
 		await runSetupDev({
 			dir: root,
 			runner,
+			captureRunner: stoppedStack,
 			noKey: true,
 			yes: true,
 			reset: true,
@@ -619,8 +643,10 @@ describe('setup-dev', () => {
 			runSetupDev({
 				dir: root,
 				runner,
+				captureRunner: stoppedStack,
 				noKey: true,
 				reset: true,
+				portFree: async () => true,
 				promptFn: async (question: string, fallback?: string) =>
 					question.includes('--reset deletes') ? 'n' : (fallback ?? '')
 			})
@@ -661,10 +687,16 @@ describe('setup-dev', () => {
 		});
 
 		let probed = false;
+		const captureCalls: Array<{ args: string[]; cwd: string }> = [];
+		const owned: CaptureRunner = (cmd, args, cwd) => {
+			captureCalls.push({ args, cwd });
+			return runningEdge(3443)(cmd, args, cwd);
+		};
 		const { runner } = fakeRunner();
 		await runSetupDev({
 			dir: root,
 			runner,
+			captureRunner: owned,
 			noKey: true,
 			yes: true,
 			portFree: async () => {
@@ -673,6 +705,47 @@ describe('setup-dev', () => {
 			}
 		});
 		expect(probed).toBe(false);
+		expect(captureCalls.at(0)?.args).toEqual(['compose', 'ps', '--format', 'json']);
+		expect(captureCalls.at(0)?.cwd).toBe(root);
+
+		// Newline-delimited JSON from older Docker releases is recognised too.
+		const { runner: ndjsonRunner } = fakeRunner();
+		await expect(
+			runSetupDev({
+				dir: root,
+				runner: ndjsonRunner,
+				captureRunner: runningEdge(3443, true),
+				noKey: true,
+				yes: true,
+				portFree: async () => false
+			})
+		).resolves.toBeUndefined();
+	});
+
+	it('probes and fails before starting when the stored stack is down and the port is taken', async () => {
+		const { runner: first } = fakeRunner();
+		await runSetupDev({
+			dir: root,
+			runner: first,
+			noKey: true,
+			yes: true,
+			portFree: async () => true
+		});
+
+		const { runner, calls } = fakeRunner();
+		await expect(
+			runSetupDev({
+				dir: root,
+				runner,
+				captureRunner: stoppedStack,
+				noKey: true,
+				yes: true,
+				force: true,
+				portFree: async () => false
+			})
+		).rejects.toThrow('Port 3443 is already in use. Pick another with --port <1-65535>.');
+		expect(calls.some((c) => c.args.includes('pull'))).toBe(false);
+		expect(calls.some((c) => c.args.includes('up'))).toBe(false);
 	});
 
 	it('does not start with --no-start', async () => {

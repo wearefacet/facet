@@ -22,7 +22,7 @@ import {
 } from '../devcompose.js';
 import { generateJwtSigningKey, generateSecret } from '../util.js';
 import { confirm, prompt, type PromptFn } from './context.js';
-import { mintDevKey, REMOTE_HINT, type CaptureRunner } from './dev-key.js';
+import { defaultCaptureRunner, mintDevKey, REMOTE_HINT, type CaptureRunner } from './dev-key.js';
 
 /** Raised for every failure the user can act on. */
 export class SetupError extends Error {
@@ -65,7 +65,7 @@ export interface SetupDevOptions {
 	yes?: boolean;
 	/** Test seams. */
 	runner?: Runner;
-	/** Capturing runner for the key mint; injectable so tests never spawn. */
+	/** Capturing runner for Docker queries (edge port check, key mint); injectable so tests never spawn. */
 	captureRunner?: CaptureRunner;
 	/** Probes whether a TCP port is free; injectable so tests never bind. */
 	portFree?: (port: number) => Promise<boolean>;
@@ -113,6 +113,7 @@ export async function runSetupDev(options: SetupDevOptions = {}): Promise<void> 
 	const root = path.resolve(options.dir ?? process.cwd());
 	const ask = options.promptFn ?? prompt;
 	const runner = options.runner ?? defaultRunner;
+	const capture = options.captureRunner ?? defaultCaptureRunner;
 	const probe = options.portFree ?? portFree;
 
 	if (options.reset === true && options.force === true) {
@@ -132,8 +133,10 @@ export async function runSetupDev(options: SetupDevOptions = {}): Promise<void> 
 	const answers = await resolveAnswers(options, ask, existing.marker);
 
 	// A port already held by this very stack is not a conflict: the container
-	// that owns it is recreated below.
-	const portOwnedByStack = existing.marker !== undefined;
+	// that owns it is recreated below. A stopped stack owns nothing, so another
+	// process on the port must still surface before any pull or start.
+	const portOwnedByStack =
+		existing.marker !== undefined && stackOwnsPort(root, answers.port, capture);
 	if (!portOwnedByStack && !(await probe(answers.port))) {
 		throw new SetupError(
 			`Port ${answers.port} is already in use. Pick another with --port <1-65535>.`
@@ -241,10 +244,9 @@ export async function runSetupDev(options: SetupDevOptions = {}): Promise<void> 
 		return;
 	}
 	const url = instanceUrl(input);
-	await (
-		options.connect ??
-		((u: string) => mintDevKey({ root, instanceUrl: u, runner: options.captureRunner }))
-	)(url);
+	await (options.connect ?? ((u: string) => mintDevKey({ root, instanceUrl: u, runner: capture })))(
+		url
+	);
 }
 
 function requireDocker(runner: Runner, cwd: string): void {
@@ -346,6 +348,79 @@ async function confirmReset(
 	}
 	console.log(`Tearing down "${projectName}" (docker compose down -v)…`);
 	mustSucceed(runner('docker', ['compose', 'down', '-v'], root), 'docker compose down');
+}
+
+/**
+ * Asks Docker whether this stack's edge container holds the port. Any failure —
+ * Docker absent, command error, unparseable output — reads as "not owned", so
+ * the TCP probe decides.
+ */
+function stackOwnsPort(root: string, port: number, capture: CaptureRunner): boolean {
+	let result: ReturnType<CaptureRunner>;
+	try {
+		result = capture('docker', ['compose', 'ps', '--format', 'json'], root);
+	} catch {
+		return false;
+	}
+	if (result.code !== 0) {
+		return false;
+	}
+	return parseComposePs(result.stdout).some((entry) => {
+		const state = typeof entry['State'] === 'string' ? entry['State'].toLowerCase() : '';
+		return entry['Service'] === 'caddy' && state === 'running' && publishesPort(entry, port);
+	});
+}
+
+/** Accepts both a JSON array and newline-delimited JSON objects. */
+function parseComposePs(stdout: string): Record<string, unknown>[] {
+	const trimmed = stdout.trim();
+	if (trimmed === '') {
+		return [];
+	}
+	try {
+		const parsed: unknown = JSON.parse(trimmed);
+		if (Array.isArray(parsed)) {
+			return parsed.filter(isRecord);
+		}
+		if (isRecord(parsed)) {
+			return [parsed];
+		}
+	} catch {
+		// Older Docker versions print one JSON object per line.
+	}
+	return trimmed.split('\n').flatMap((line) => {
+		const text = line.trim();
+		if (text === '') {
+			return [];
+		}
+		try {
+			const parsed: unknown = JSON.parse(text);
+			return isRecord(parsed) ? [parsed] : [];
+		} catch {
+			return [];
+		}
+	});
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null;
+}
+
+function publishesPort(entry: Record<string, unknown>, port: number): boolean {
+	const publishers = entry['Publishers'];
+	if (Array.isArray(publishers)) {
+		for (const publisher of publishers) {
+			if (
+				isRecord(publisher) &&
+				typeof publisher['PublishedPort'] === 'number' &&
+				publisher['PublishedPort'] === port
+			) {
+				return true;
+			}
+		}
+	}
+	const ports = entry['Ports'];
+	return typeof ports === 'string' && ports.includes(`:${port}->`);
 }
 
 /** Probes a TCP port: resolves true when nothing listens on it. */
