@@ -36,7 +36,7 @@ require "../support/app_helper"
 # returns `{access_token, refresh_token, app_id, account_id}`. The flow is the
 # same the production HTTP path walks; we drive it at the service layer
 # (no Kemal) to keep the spec focused on the refresh logic.
-def issue_app_token(db, grants, role_perms)
+def issue_app_token(db, grants, role_perms, user_agent : String? = nil, ip : String? = nil)
   app_id, client_id = create_test_app(db, "test-app", grants: grants)
   create_test_role(db, "reader", role_perms)
   account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
@@ -54,6 +54,8 @@ def issue_app_token(db, grants, role_perms)
     redirect_uri: "https://app.example.com/cb",
     code_verifier: verifier,
     client_id: client_id,
+    ip: ip,
+    user_agent: user_agent,
   )
   {app_id: app_id, client_id: client_id, account_id: account_id,
    access_token: issued.access_token, refresh_token: issued.refresh_token}
@@ -96,6 +98,30 @@ describe "OAuth::Refresh" do
       original_sid = Facet::IAM::JWT.decode(ctx[:access_token],
         Facet::IAM::TokenEmitter.keys).payload["sid"].as_s
       decoded.payload["sid"].as_s.should eq(original_sid)
+    end
+  end
+
+  it "updates the session's user_agent and ip on refresh" do
+    with_db do |db|
+      ctx = issue_app_token(db,
+        [oauth_grant("crm.Contact", [oauth_action("read", required: true)])],
+        [oauth_perm("read", "crm.Contact")],
+        user_agent: "App/1.0", ip: "203.0.113.80")
+
+      sid = ctx[:refresh_token].split('.', 2)[0]
+      initial = Facet::IAM::RedisSession.load(sid)
+      initial.should_not be_nil
+      initial.try(&.user_agent).should eq("App/1.0")
+      initial.try(&.ip).should eq("203.0.113.80")
+
+      backdate_refresh_issued_at(ctx[:refresh_token])
+      Facet::OAuth::Refresh.call(db, ctx[:refresh_token], client_id: ctx[:client_id],
+        ip: "198.51.100.80", user_agent: "App/2.0")
+
+      updated = Facet::IAM::RedisSession.load(sid)
+      updated.should_not be_nil
+      updated.try(&.user_agent).should eq("App/2.0")
+      updated.try(&.ip).should eq("198.51.100.80")
     end
   end
 

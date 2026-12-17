@@ -45,6 +45,36 @@ describe Facet::IAM::Challenge do
     end
   end
 
+  it "carries the login request's user_agent and ip into the emitted session" do
+    with_db do |db|
+      ctx = create_mfa_account(db)
+      account_id = ctx[:account_id]
+      secret = ctx[:secret]
+
+      login = Facet::IAM::Login.call(
+        db,
+        email: "test@example.com",
+        password: "test-password",
+        user_agent: "Mozilla/5.0 (X11; Linux x86_64)",
+        ip: "203.0.113.10",
+        cookie: false,
+      )
+      login.should be_a(Facet::IAM::Login::MFARequired)
+      challenge_id = login.as(Facet::IAM::Login::MFARequired).challenge_id
+
+      code = Facet::IAM::TOTP.generate(secret)
+      result = Facet::IAM::Challenge.call(db, challenge_id, code)
+      result.should be_a(Facet::IAM::Challenge::TokensEmitted)
+      token_result = result.as(Facet::IAM::Challenge::TokensEmitted).result
+      token_result.account_id.should eq(account_id)
+
+      session = Facet::IAM::RedisSession.load(token_result.session_id)
+      session.should_not be_nil
+      session.try(&.user_agent).should eq("Mozilla/5.0 (X11; Linux x86_64)")
+      session.try(&.ip).should eq("203.0.113.10")
+    end
+  end
+
   it "rejects challenge with invalid code" do
     with_db do |db|
       ctx = create_mfa_account(db)

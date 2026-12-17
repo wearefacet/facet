@@ -856,6 +856,42 @@ describe "GET /auth/oidc/:provider/callback" do
     end
   end
 
+  it "records the callback request's user_agent and ip on the session" do
+    rsa = oidc_rsa_key("rsa-1")
+    state = start_flow(rsa)
+
+    raw = oidc_state_raw(state)
+    raise "missing state row" unless raw
+    nonce = JSON.parse(raw)["nonce"].as_s
+    token_body = {
+      "id_token" => sign_id_token(id_token_payload(sub: "sub-route-meta",
+        email: "routed-meta@example.test", email_verified: true, name: "Route Meta",
+        nonce: nonce), rsa, kid: "rsa-1"),
+    }.to_json
+    stub = OidcIdpStub.new(discovery_body, jwks_body([rsa.oidc_jwk]), token_body: token_body)
+    stub_oidc(stub)
+
+    user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/126.0.0.0 Safari/537.36"
+    headers = HTTP::Headers{"User-Agent" => user_agent}
+    request = HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}", headers: headers)
+    request.remote_address = Socket::IPAddress.new("203.0.113.70", 50000)
+    response = call_api(request)
+    assert_http_status(response, 302)
+
+    with_db do |db|
+      account_id = db.query_one(
+        "SELECT id FROM projections WHERE domain = 'iam' AND doc_type = 'Account' AND deleted_at IS NULL",
+        as: String
+      )
+      session_ids = Facet::IAM::RedisSession.list_account_sessions(account_id)
+      session_ids.size.should eq(1)
+      session = Facet::IAM::RedisSession.load(session_ids[0])
+      session.should_not be_nil
+      session.try(&.user_agent).should eq(user_agent)
+      session.try(&.ip).should eq("203.0.113.70")
+    end
+  end
+
   it "denies a replayed state" do
     rsa = oidc_rsa_key("rsa-1")
     state = start_flow(rsa)

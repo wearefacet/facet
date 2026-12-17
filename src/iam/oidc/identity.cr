@@ -96,6 +96,8 @@ module Facet
           db : DB::Connection,
           provider : Provider,
           claims : Claims,
+          user_agent : String? = nil,
+          ip : String? = nil,
         ) : TokenEmitter::Result | Facet::ServiceError
           case resolved = resolve(db, provider, claims)
           in Denied
@@ -112,7 +114,7 @@ module Facet
             end
             Facet::ServiceError.new(401, "Login denied")
           in Resolved
-            authenticate_resolved(db, provider, claims, resolved)
+            authenticate_resolved(db, provider, claims, resolved, user_agent, ip)
           end
         end
 
@@ -123,6 +125,8 @@ module Facet
           provider : Provider,
           claims : Claims,
           resolved : Resolved,
+          user_agent : String?,
+          ip : String?,
         ) : TokenEmitter::Result | Facet::ServiceError
           account = resolved.account
 
@@ -147,7 +151,8 @@ module Facet
           # emitted `available_roles` / `active_role` pair.
           role = active_role(account) || IAM::ANONYMOUS_ROLE_ID
 
-          emit = SessionEmit.call(db, account.id, role, true)
+          emit = SessionEmit.call(db, account.id, role, true,
+            user_agent: user_agent, ip: ip)
           case emit
           in TokenEmitter::Result
             Helpers.write_login_event(db, account.id, "oidc_login", "Provider: #{provider.name}")

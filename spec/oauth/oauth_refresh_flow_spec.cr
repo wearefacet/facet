@@ -95,7 +95,7 @@ def oauth_full_token_flow(
       "client_id"     => client_id,
     })
     token_resp = call_api(with_rl_ip(HTTP::Request.new("POST", "/OAuth/token",
-      headers: HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"},
+      headers: HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded", "User-Agent" => "TestApp/1.0"},
       body: token_body)))
     assert_http_status(token_resp, 200)
     token_json = JSON.parse(token_resp.body)
@@ -177,6 +177,41 @@ describe "OAuth — refresh + revocation flow (Phase 5)" do
     decoded.payload["app"].as_s.should eq(ctx[:app_id])
     decoded.payload["role"].as_s.should eq("iam.Roles.reader")
     decoded.payload["typ"].as_s.should eq("app")
+  end
+
+  it "stores the token request's user_agent and ip and updates both on refresh" do
+    grant = [oauth_grant("crm.Contact", [oauth_action("read", required: true)])]
+    perm = [oauth_perm("read", "crm.Contact")]
+
+    ctx = oauth_full_token_flow(grants: grant, role_perms: perm,
+      email: "metadata-flow@example.com", password: "metadata-password")
+    sid = ctx[:refresh_token].split('.', 2)[0]
+
+    session = Facet::IAM::RedisSession.load(sid)
+    session.should_not be_nil
+    session.try(&.user_agent).should eq("TestApp/1.0")
+    session.try(&.ip).should eq("203.0.113.7")
+
+    backdate_refresh_issued_at(ctx[:refresh_token])
+    refresh_body = URI::Params.encode({
+      "grant_type"    => "refresh_token",
+      "refresh_token" => ctx[:refresh_token],
+      "client_id"     => ctx[:client_id],
+    })
+    request = HTTP::Request.new("POST", "/OAuth/token",
+      headers: HTTP::Headers{
+        "Content-Type" => "application/x-www-form-urlencoded",
+        "User-Agent"   => "TestApp/2.0",
+      },
+      body: refresh_body)
+    request.remote_address = Socket::IPAddress.new("198.51.100.90", 50000)
+    refresh_resp = call_api(request)
+    assert_http_status(refresh_resp, 200)
+
+    updated = Facet::IAM::RedisSession.load(sid)
+    updated.should_not be_nil
+    updated.try(&.user_agent).should eq("TestApp/2.0")
+    updated.try(&.ip).should eq("198.51.100.90")
   end
 
   it "refreshed app token stays constrained by Phase 3 (in-grant read OK, out-of-grant 404)" do

@@ -123,7 +123,9 @@ module Facet
             return deny(db, claims_audit_id(payload), "Claim extraction failed: #{ex.message}")
           end
 
-          Identity.authenticate(db, provider, claims)
+          ip = Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies)
+          user_agent = env.request.headers["User-Agent"]?
+          Identity.authenticate(db, provider, claims, user_agent: user_agent, ip: ip)
         end
 
         # Exchanges the authorization code and verifies the id_token.

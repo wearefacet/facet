@@ -120,8 +120,10 @@ as, or when your account is disabled. The full key always starts with
 
 In **Active sessions**, Facet lists every device or app signed in as you.
 Each row shows the device or app, the network address, the role the session
-runs, and the **Created** and **Last used** times. A row without device
-details shows **Unknown device**.
+runs, and the **Created** and **Last used** times. Facet names the device
+from its browser user agent — for example **Desktop on Linux** or **Mobile
+Android Samsung**; hover the name to see the raw user agent. A session
+without device details shows **Unknown device**.
 
 **Sign out one device.** Select **Revoke** on its row and confirm with
 **Revoke session**. The device signs out at its next refresh.

@@ -25,7 +25,9 @@ module Facet
       record EnrollToken,
         account_id : String,
         active_role : String,
-        cookie_requested : Bool
+        cookie_requested : Bool,
+        user_agent : String?,
+        ip : String?
 
       # Creates a one-shot enroll token bound to the account and the resolved
       # role. Returns the opaque token (the login response gives it to the
@@ -34,6 +36,8 @@ module Facet
         account_id : String,
         active_role : String,
         cookie_requested : Bool,
+        user_agent : String? = nil,
+        ip : String? = nil,
         ttl : Int32 = ENROLL_TTL,
       ) : String
         token = Random::Secure.hex(32)
@@ -44,6 +48,8 @@ module Facet
           "active_role", active_role,
           "cookie_requested", cookie_requested.to_s,
           "attempts_remaining", ENROLL_ATTEMPTS.to_s,
+          "user_agent", user_agent || "",
+          "ip", ip || "",
         )
         r.expire("#{ENROLL_PREFIX}#{token}", ttl)
         token
@@ -62,8 +68,11 @@ module Facet
 
         active_role = data["active_role"]?.try(&.to_s) || ""
         cookie_requested = data["cookie_requested"]?.try(&.to_s) == "true"
+        user_agent = data["user_agent"]?.try(&.to_s).try(&.presence)
+        ip = data["ip"]?.try(&.to_s).try(&.presence)
 
-        EnrollToken.new(account_id: account_id, active_role: active_role, cookie_requested: cookie_requested)
+        EnrollToken.new(account_id: account_id, active_role: active_role, cookie_requested: cookie_requested,
+          user_agent: user_agent, ip: ip)
       end
 
       # Decrements `attempts_remaining` and returns the value after the

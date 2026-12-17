@@ -132,6 +132,34 @@ describe Facet::IAM::Enroll do
     end
   end
 
+  it "carries the login request's user_agent and ip through enrollment" do
+    with_mfa_enforcement("always") do
+      with_db do |db|
+        account_id = create_test_account(db, mfa_enabled: false)
+
+        login = Facet::IAM::Login.call(
+          db,
+          email: "test@example.com",
+          password: "test-password",
+          user_agent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Safari/537.36",
+          ip: "198.51.100.12",
+          cookie: false,
+        )
+        enroll = login.as(Facet::IAM::Login::EnrollmentRequired)
+
+        code = Facet::IAM::TOTP.generate(enroll.secret)
+        result = Facet::IAM::Enroll.verify(db, enroll.enroll_token, code)
+        emitted = result.as(Facet::IAM::Enroll::TokensEmitted)
+        emitted.result.account_id.should eq(account_id)
+
+        session = Facet::IAM::RedisSession.load(emitted.result.session_id)
+        session.should_not be_nil
+        session.try(&.user_agent).should eq("Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Safari/537.36")
+        session.try(&.ip).should eq("198.51.100.12")
+      end
+    end
+  end
+
   it "decrements attempts on a wrong code and locks out after 5 failures" do
     with_mfa_enforcement("always") do
       with_db do |db|

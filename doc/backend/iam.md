@@ -330,14 +330,14 @@ BackupCodes.clear(db, account_id)                 # => Nil — MFA disable hygie
 
 ### `Facet::IAM::SessionEmit`
 
-The shared token-emission step for every path that authenticates an account without a session: password login, MFA challenge, enroll-at-login, and OIDC login. It loads the account, verifies the active role is still assigned (the anonymous fallback excepted), creates the Redis session, builds the permission manifest, and emits the token pair. The emitted shape is identical across callers. A roleless account runs under the seeded `iam.Roles.anonymous` role (B-120): the emitted `available_roles` stays the account's assigned roles (empty) and `active_role` is the anonymous role id — the frontend detects the state from that pair.
+The shared token-emission step for every path that authenticates an account without a session: password login, MFA challenge, enroll-at-login, OIDC callback, and the password-reset first-credential confirm. It loads the account, verifies the active role is still assigned (the anonymous fallback excepted), creates the Redis session, builds the permission manifest, and emits the token pair. The emitted shape is identical across callers. A roleless account runs under the seeded `iam.Roles.anonymous` role (B-120): the emitted `available_roles` stays the account's assigned roles (empty) and `active_role` is the anonymous role id — the frontend detects the state from that pair.
 
 ```crystal
 result = SessionEmit.call(db, account_id, active_role, cookie_requested,
   user_agent: nil, ip: nil)  # => TokenEmitter::Result | ServiceError
 ```
 
-`user_agent` and `ip` are available only on the password-login path, which sees the request.
+Every session-creating path captures `user_agent` and `ip` from its HTTP request and threads them through to the Redis session: the password login, the OIDC callback, the MFA challenge (stored on the challenge data), enroll-at-login (stored on the enroll token), the password-reset confirm, and OAuth token issuance. Token refresh updates both fields from the refreshing request when present.
 
 ### `Facet::IAM::AuthState`
 

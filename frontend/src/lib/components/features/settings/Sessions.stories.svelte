@@ -41,6 +41,17 @@
 		role: 'iam.Roles.editor'
 	};
 
+	const mobile: AccountSession = {
+		session_id: '01JSESS0000000000000000M1',
+		created_at: iso(4 * DAY),
+		last_used: iso(1 * DAY),
+		user_agent:
+			'Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+		ip: '198.51.100.45',
+		app: null,
+		role: 'iam.Roles.viewer'
+	};
+
 	const appSession: AccountSession = {
 		session_id: '01JSESS0000000000000000A1',
 		created_at: iso(5 * DAY),
@@ -95,22 +106,31 @@
 
 <Story
 	name="ListsSessions"
-	args={{ ...mocks(() => [desktop, laptop, appSession]) }}
+	args={{ ...mocks(() => [desktop, laptop, mobile, appSession]) }}
 	play={async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 		await waitFor(() => expect(canvas.getByText('203.0.113.7')).toBeVisible());
 
-		// Every session renders: the UA (or the fallback), the IP, the role.
-		await expect(canvas.getByText('198.51.100.23')).toBeVisible();
-		await expect(canvas.getByText('192.0.2.44')).toBeVisible();
+		// Every session renders: the readable device label (or the fallback),
+		// the IP, and the role. The raw UA stays available as the tooltip.
+		await expect(canvas.getByText('Desktop on macOS')).toBeVisible();
+		await expect(canvas.getByText('Desktop on macOS')).toHaveAttribute(
+			'title',
+			desktop.user_agent!
+		);
+		await expect(canvas.getByText('Desktop on Windows')).toBeVisible();
+		await expect(canvas.getByText('Mobile Android Samsung')).toBeVisible();
 		await expect(canvas.getByText('Unknown device')).toBeVisible();
+		await expect(canvas.getByText('198.51.100.23')).toBeVisible();
+		await expect(canvas.getByText('198.51.100.45')).toBeVisible();
+		await expect(canvas.getByText('192.0.2.44')).toBeVisible();
 		await expect(canvas.getByText('Admin')).toBeVisible();
 		await expect(canvas.getByText('Editor')).toBeVisible();
-		await expect(canvas.getByText('Viewer')).toBeVisible();
+		await expect(canvas.getAllByText('Viewer')).toHaveLength(2);
 		// The app session carries its app id (the full ULID as the title).
 		await expect(canvas.getByText('01JAPPULID0000000000000000X')).toBeVisible();
 		// One revoke per row + the bulk action.
-		await expect(canvas.getAllByRole('button', { name: 'Revoke' })).toHaveLength(3);
+		await expect(canvas.getAllByRole('button', { name: 'Revoke' })).toHaveLength(4);
 		await expect(canvas.getByRole('button', { name: 'Revoke other sessions' })).toBeVisible();
 	}}
 >

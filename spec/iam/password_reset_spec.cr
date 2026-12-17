@@ -236,6 +236,25 @@ describe Facet::IAM::PasswordReset do
       end
     end
 
+    it "passes user_agent and ip metadata to the first-credential session" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "invite-meta@example.com", status: "pending")
+        Facet::Secrets.clear(db, "iam.Account.#{account_id}", "password")
+        reset_token = mint_reset_token(db, account_id)
+
+        result = Facet::IAM::PasswordReset.confirm(db, reset_token, "new-password-1",
+          user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/128.0",
+          ip: "192.0.2.21")
+        result.should be_a(Facet::IAM::PasswordReset::SessionStarted)
+        session_result = result.as(Facet::IAM::PasswordReset::SessionStarted).result
+
+        session = Facet::IAM::RedisSession.load(session_result.session_id)
+        session.should_not be_nil
+        session.try(&.user_agent).should eq("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/128.0")
+        session.try(&.ip).should eq("192.0.2.21")
+      end
+    end
+
     it "holds the first-credential confirm at enrollment under always (B-141)" do
       with_mfa_enforcement("always") do
         with_db do |db|

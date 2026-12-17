@@ -156,7 +156,7 @@ frontend/
 │   │   │   └── MockDataSource.ts     # In-memory implementation
 │   │   ├── doctype/         # Doctype-definition modules — types.ts (parse), serialize.ts, previewDocument.ts, relation modules, form seed/diff, filters, keys, icons (Vitest-tested)
 │   │   ├── i18n/            # Locale helpers (localeNames.ts)
-│   │   ├── iam/             # IAM content helpers (content.ts, apiKeys.ts)
+│   │   ├── iam/             # IAM content helpers (content.ts, apiKeys.ts, sessionDevice.ts)
 │   │   ├── importExport/    # Import/export API client — pure, fetch-injectable (Vitest-tested)
 │   │   │   └── importExportClient.ts # enqueue export/import, status poll, header preview, format detect
 │   │   ├── kanban/          # Kanban board — Kanban.svelte, lanes.ts (Vitest-tested)

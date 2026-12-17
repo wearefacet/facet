@@ -103,6 +103,7 @@ module Facet
         refresh_token : String,
         client_id : String? = nil,
         ip : String? = nil,
+        user_agent : String? = nil,
         dpop_proof : String? = nil,
         htu : String? = nil,
       ) : Issued
@@ -171,7 +172,7 @@ module Facet
 
         # ── 6. Rotate ─────────────────────────────────────────
         # No `active_role` passed — the role never changes on app refresh.
-        new_refresh_id = IAM::RedisSession.rotate(session_id)
+        new_refresh_id = IAM::RedisSession.rotate(session_id, ip: ip, user_agent: user_agent)
         unless new_refresh_id
           raise Error.new("invalid_grant", "Session rotation failed")
         end
@@ -211,6 +212,7 @@ module Facet
         db : DB::Connection,
         refresh_token : String,
         ip : String? = nil,
+        user_agent : String? = nil,
         dpop_proof : String? = nil,
         htu : String? = nil,
       ) : Issued
@@ -262,7 +264,7 @@ module Facet
             "Role's connectivity excludes the 'mcp' channel")
         end
 
-        new_refresh_id = IAM::RedisSession.rotate(session_id, ip: ip)
+        new_refresh_id = IAM::RedisSession.rotate(session_id, ip: ip, user_agent: user_agent)
         unless new_refresh_id
           raise Error.new("invalid_grant", "Session rotation failed")
         end

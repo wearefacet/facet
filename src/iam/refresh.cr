@@ -48,6 +48,8 @@ module Facet
         refresh_token : String,
         role : String? = nil,
         cookie : Bool = true,
+        user_agent : String? = nil,
+        ip : String? = nil,
       ) : TokensEmitted | Facet::ServiceError
         # 1. Parse the refresh token
         parts = refresh_token.split('.', 2)
@@ -108,7 +110,8 @@ module Facet
         end
 
         # 9. Rotate the session
-        new_refresh_id = RedisSession.rotate(session_id, active_role: effective_role)
+        new_refresh_id = RedisSession.rotate(session_id, active_role: effective_role,
+          user_agent: user_agent, ip: ip)
         if new_refresh_id.nil?
           return Facet::ServiceError.new(500, "Session rotation failed")
         end

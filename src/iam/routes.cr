@@ -152,6 +152,8 @@ module Facet
             refresh_token: refresh_token,
             role: role,
             cookie: cookie,
+            ip: Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies),
+            user_agent: env.request.headers["User-Agent"]?,
           )
         end
         Event::Publisher.flush
@@ -1203,7 +1205,9 @@ module Facet
         end
 
         result = Database.with_db do |db2|
-          Facet::IAM::PasswordReset.confirm(db2, token, new_password, cookie: cookie)
+          Facet::IAM::PasswordReset.confirm(db2, token, new_password, cookie: cookie,
+            ip: Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies),
+            user_agent: env.request.headers["User-Agent"]?)
         end
         Event::Publisher.flush
 
