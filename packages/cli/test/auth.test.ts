@@ -25,11 +25,14 @@ import {
 	writeSession,
 	type StoredSession
 } from '../src/auth.js';
+import { writeStoredKey } from '../src/keyfile.js';
 
 let configHome: string;
+let projectRoot: string;
 
 beforeEach(() => {
 	configHome = mkdtempSync(path.join(os.tmpdir(), 'facet-cli-auth-'));
+	projectRoot = mkdtempSync(path.join(os.tmpdir(), 'facet-cli-auth-project-'));
 	vi.stubEnv('XDG_CONFIG_HOME', configHome);
 	vi.stubEnv('FACET_TOKEN', '');
 });
@@ -37,6 +40,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.unstubAllEnvs();
 	rmSync(configHome, { recursive: true, force: true });
+	rmSync(projectRoot, { recursive: true, force: true });
 });
 
 const INSTANCE = 'https://facet.example.com';
@@ -139,6 +143,45 @@ describe('currentToken', () => {
 		expect(resolved).toEqual({ token: 'fct_service_key', source: 'env' });
 	});
 
+	it('falls back to the stored API key when no session exists', async () => {
+		writeStoredKey(projectRoot, INSTANCE, {
+			key: 'fct_stored_key',
+			id: null,
+			display_prefix: 'fct_stored',
+			role: 'iam.Roles.editor'
+		});
+		const fetchImpl = vi.fn();
+
+		const resolved = await currentToken(
+			INSTANCE,
+			fetchImpl as unknown as typeof fetch,
+			projectRoot
+		);
+
+		expect(resolved).toEqual({ token: 'fct_stored_key', source: 'apikey' });
+		expect(fetchImpl).not.toHaveBeenCalled();
+	});
+
+	it('prefers a stored session over a stored API key', async () => {
+		writeSession(INSTANCE, session({ access_token: 'at-fresh' }));
+		writeStoredKey(projectRoot, INSTANCE, {
+			key: 'fct_stored_key',
+			id: null,
+			display_prefix: 'fct_stored',
+			role: 'iam.Roles.editor'
+		});
+		const fetchImpl = vi.fn();
+
+		const resolved = await currentToken(
+			INSTANCE,
+			fetchImpl as unknown as typeof fetch,
+			projectRoot
+		);
+
+		expect(resolved).toEqual({ token: 'at-fresh', source: 'session' });
+		expect(fetchImpl).not.toHaveBeenCalled();
+	});
+
 	it('returns the stored access token when the session is fresh', async () => {
 		writeSession(INSTANCE, session({ access_token: 'at-fresh' }));
 		const fetchImpl = vi.fn();
@@ -168,8 +211,9 @@ describe('currentToken', () => {
 		expect(Date.parse(stored?.expires_at ?? '')).toBeGreaterThan(Date.now() + 3_000_000);
 	});
 
-	it('fails with a login hint when nothing is stored', async () => {
+	it('fails with a login and connect hint when nothing is stored', async () => {
 		await expect(currentToken(INSTANCE)).rejects.toThrow(/login/);
+		await expect(currentToken(INSTANCE)).rejects.toThrow(/connect/);
 	});
 });
 

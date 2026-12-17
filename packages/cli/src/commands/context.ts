@@ -27,7 +27,7 @@ export function loadContext(root: string, targetName?: string): CommandContext {
 		config,
 		target,
 		instanceUrl: target.url,
-		api: createApi(target.url)
+		api: createApi(target.url, fetch, root)
 	};
 }
 
