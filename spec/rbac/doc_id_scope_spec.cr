@@ -171,7 +171,6 @@ module Facet::RBAC
       end
     end
 
-
     it "does not match a row outside the context set" do
       with_db do |db|
         Facet::Mutation::Client.create(db, "core", "Domain", doc_id: "other", content: %({}), actioner_id: "system")

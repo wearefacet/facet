@@ -52,7 +52,7 @@ module Facet
         })
         engine.function("__util_facet_hosts", -> { ::Facet::Util::ScriptHelpers.facet_hosts })
         engine.function("__util_valid_hostname", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_hostname?(s) })
-        engine.function("__util_app_host_reserved", ->(s : String) { ::Facet::Config.instance.app_hosting.custom_host_reserved?(s) })
+        engine.function("__util_app_host_reserved", ->(s : String) { ::Facet::Util::ScriptHelpers.app_host_reserved?(s) })
         engine.function("__util_valid_redirect_uri", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_redirect_uri?(s) })
         engine.function("__util_valid_https_url", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_https_url?(s) })
         engine.function("__util_valid_issuer_url", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_issuer_url?(s) })

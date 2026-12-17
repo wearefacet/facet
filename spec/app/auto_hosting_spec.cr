@@ -209,7 +209,7 @@ describe "automatic app addresses (app_hosting.domains)" do
     )
     begin
       with_db do |db|
-        %w(foo foo-app).each do |slug|
+        ["foo", "foo-app"].each do |slug|
           result = Facet::Document::Create.call(
             db, "app", "App",
             %({"slug": "#{slug}", "name": "#{slug}", "status": "active"}),

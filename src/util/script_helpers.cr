@@ -37,6 +37,15 @@ module Facet
         Hostname.valid?(value)
       end
 
+      # True when the hostname is reserved by the `app_hosting.domains`
+      # configuration. A wildcard template claims every slug-derived name;
+      # an entry's `exceptions` list frees the exact hostnames it names.
+      # Enforced in the app.App create/update Lua hook through the
+      # `util.app_host_reserved` binding.
+      def self.app_host_reserved?(host : String) : Bool
+        ::Facet::Config.instance.app_hosting.custom_host_reserved?(host)
+      end
+
       # ── OAuth redirect URIs ──────────────────────────────────────────
 
       # Shape rule for one entry of the `app.App` `redirect_uris` field —

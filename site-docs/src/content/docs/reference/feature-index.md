@@ -43,7 +43,7 @@ A writer or reviewer traces a feature to its pages — or finds the pages a chan
 | APP-10 | TypeScript SDK | [The TypeScript SDK](/build/apps/data/sdk/), [Ship your first app](/build/first-hour/first-app/) |
 | APP-11 | Chat embed | [Embed the assistant in your app](/build/apps/host/embed-assistant/) |
 | APP-12 | Dashboard app launcher | [The dashboard](/use/first-day/dashboard/) |
-| APP-13 | App discovery endpoint | [Read the app's schema](/build/apps/data/schema/) |
+| APP-13 | App discovery endpoint | [Read the app's schema](/build/apps/data/schema/), [The TypeScript SDK](/build/apps/data/sdk/) |
 
 ## AUD — mutation log, audit, rollback
 
