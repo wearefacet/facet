@@ -515,8 +515,9 @@ describe Facet::Jobs::Worker do
         worker = new_worker(handlers: {"test" => ExplodingHooksHandler} of String => Facet::Jobs::Handler.class)
         worker.start
 
-        wait_until { status_of(db, id) == "succeeded" }.should be_true
-        WorkerSpecState.hook_calls.should be >= 2
+        # The outcome is written before the finished hook runs — wait for both,
+        # or the assertion can observe the row between the two steps.
+        wait_until { status_of(db, id) == "succeeded" && WorkerSpecState.hook_calls >= 2 }.should be_true
         job_row(db, id).not_nil![:attempts].should eq(1)
         stop_worker(worker)
       end
