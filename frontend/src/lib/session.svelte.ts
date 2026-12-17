@@ -70,6 +70,22 @@ import { currentMinLsn, observeLsn } from './lsn.js';
 
 const REFRESH_THRESHOLD = 60; // seconds before expiry to trigger pre-emptive refresh
 
+// Marks a refresh issued by the frontend server during SSR. Its socket peer
+// and Node User-Agent are not the account's device, so the backend preserves
+// the session's stored metadata instead of overwriting it.
+const SSR_REFRESH_HEADER = 'X-Facet-SSR-Refresh';
+
+/** Adds the SSR-refresh marker on server-side `/Api/iam/refresh` calls. */
+function withSsrRefreshMarker(
+	headers: HeadersInit | undefined,
+	input: string
+): HeadersInit | undefined {
+	if (typeof window !== 'undefined' || input !== '/Api/iam/refresh') return headers;
+	const merged = new Headers(headers);
+	merged.set(SSR_REFRESH_HEADER, '1');
+	return merged;
+}
+
 // Module-level state — only meaningful in the browser, where a single tab has
 // one session. On the server this would be shared across concurrent users, so
 // all reads and writes below guard on `typeof window === 'undefined'` and
@@ -116,12 +132,14 @@ async function tryRefresh(fetchFn: typeof fetch = fetch): Promise<boolean> {
 
 	const promise = (async () => {
 		try {
+			const headers: Record<string, string> = {
+				'Content-Type': 'application/json',
+				'X-Requested-With': 'XMLHttpRequest'
+			};
+			if (!isBrowser) headers[SSR_REFRESH_HEADER] = '1';
 			const res = await fetchFn('/Api/iam/refresh', {
 				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					'X-Requested-With': 'XMLHttpRequest'
-				},
+				headers,
 				body: JSON.stringify({ cookie: true }),
 				credentials: 'include'
 			});
@@ -212,7 +230,7 @@ export async function apiFetch(
 	const attemptRefresh = opts?.attemptRefresh ?? true;
 
 	const method = (init?.method ?? 'GET').toUpperCase();
-	const headers = withMinLsn(withCsrfHeader(init?.headers, method));
+	const headers = withSsrRefreshMarker(withMinLsn(withCsrfHeader(init?.headers, method)), input);
 
 	// Preview-session overlay: when a preview capability token is active, it
 	// replaces the cookie as the auth source — but only for document-API paths

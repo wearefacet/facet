@@ -53,6 +53,40 @@ describe('apiFetch — 401 recovery', () => {
 		expect(apiCalls).toBe(2);
 	});
 
+	it('marks the refresh request as server-side on SSR so stored metadata is preserved', async () => {
+		const refreshHeaders: Headers[] = [];
+		let apiCalls = 0;
+		const fetchFn = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input.toString();
+			if (url === REFRESH_URL) {
+				refreshHeaders.push(new Headers(init?.headers));
+				return jsonResponse({ expires_at: Math.floor(Date.now() / 1000) + 900 });
+			}
+			if (url === '/Api/foo') {
+				apiCalls++;
+				if (apiCalls === 1) return jsonResponse({ error: 'expired' }, 401);
+				return jsonResponse({ ok: true });
+			}
+			return jsonResponse({}, 404);
+		});
+
+		const res = await apiFetch('/Api/foo', {}, { fetch: fetchFn });
+		expect(res.status).toBe(200);
+		expect(refreshHeaders).toHaveLength(1);
+		expect(refreshHeaders[0].get('X-Facet-SSR-Refresh')).toBe('1');
+	});
+
+	it('marks a direct refresh call as server-side on SSR', async () => {
+		let refreshHeaders: Headers | undefined;
+		const fetchFn = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+			refreshHeaders = new Headers(init?.headers);
+			return jsonResponse({ expires_at: Math.floor(Date.now() / 1000) + 900 });
+		});
+
+		await apiFetch(REFRESH_URL, { method: 'POST' }, { fetch: fetchFn, attemptRefresh: false });
+		expect(refreshHeaders?.get('X-Facet-SSR-Refresh')).toBe('1');
+	});
+
 	it('returns a 401 Response when the refresh itself fails (no infinite retry)', async () => {
 		let apiCalls = 0;
 		const fetchFn = vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {

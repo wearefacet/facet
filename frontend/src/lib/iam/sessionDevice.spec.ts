@@ -84,6 +84,11 @@ describe('parseSessionDevice', () => {
 		).toEqual({ kind: 'mobile', os: 'Android', model: 'Google Pixel' });
 		expect(
 			parseSessionDevice(
+				'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36'
+			)
+		).toEqual({ kind: 'mobile', os: 'Android', model: 'Google Pixel' });
+		expect(
+			parseSessionDevice(
 				'Mozilla/5.0 (Linux; Android 13; Redmi Note 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36'
 			)
 		).toEqual({ kind: 'mobile', os: 'Android', model: 'Xiaomi' });

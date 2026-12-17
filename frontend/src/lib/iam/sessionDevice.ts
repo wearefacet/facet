@@ -21,7 +21,7 @@ export interface SessionDevice {
 function androidModel(ua: string): string | null {
 	const token = /Android[^;]*;\s*([^;)]+)/i.exec(ua)?.[1]?.trim() ?? '';
 	const haystack = token ? `${token} ${ua}` : ua;
-	if (/\bSM-[A-Z]\d|\bSAMSUNG\b|\bSamsungBrowser\b/i.test(haystack)) return 'Samsung';
+	if (/\bSM-[A-Z]\d|\bSAMSUNG\b/i.test(haystack)) return 'Samsung';
 	if (/\bPixel\b/i.test(haystack)) return 'Google Pixel';
 	if (/\bRedmi\b|\bXiaomi\b|\bMi\s+\w/i.test(haystack)) return 'Xiaomi';
 	if (/\bOnePlus\b/i.test(haystack)) return 'OnePlus';

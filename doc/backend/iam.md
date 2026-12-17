@@ -337,7 +337,7 @@ result = SessionEmit.call(db, account_id, active_role, cookie_requested,
   user_agent: nil, ip: nil)  # => TokenEmitter::Result | ServiceError
 ```
 
-Every session-creating path captures `user_agent` and `ip` from its HTTP request and threads them through to the Redis session: the password login, the OIDC callback, the MFA challenge (stored on the challenge data), enroll-at-login (stored on the enroll token), the password-reset confirm, and OAuth token issuance. Token refresh updates both fields from the refreshing request when present.
+Every session-creating path captures `user_agent` and `ip` from its HTTP request and threads them through to the Redis session: the password login, the OIDC callback, the MFA challenge (stored on the challenge data), enroll-at-login (stored on the enroll token), the password-reset confirm, and OAuth token issuance. Token refresh updates both fields from the refreshing request when present. A server-side refresh from the frontend SSR path carries `X-Facet-SSR-Refresh: 1`: the request peer and `User-Agent` belong to the frontend server, so the route preserves the stored session metadata.
 
 ### `Facet::IAM::AuthState`
 

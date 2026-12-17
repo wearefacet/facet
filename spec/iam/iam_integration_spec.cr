@@ -187,6 +187,38 @@ describe "IAM HTTP Integration" do
     session.try(&.ip).should eq("203.0.113.60")
   end
 
+  it "POST /Api/iam/refresh preserves stored metadata for a server-side refresh" do
+    refresh_token = ""
+    session_id = ""
+    with_db do |db|
+      account_id = create_test_account(db)
+      sid, rid = Facet::IAM::RedisSession.create(
+        account_id: account_id,
+        active_role: "iam.Roles.admin",
+        user_agent: "Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0",
+        ip: "203.0.113.60",
+      )
+      session_id = sid
+      refresh_token = "#{sid}.#{rid}"
+    end
+
+    body = %({"refresh_token": #{refresh_token.to_json}})
+    headers = HTTP::Headers{
+      "X-Requested-With"    => "XMLHttpRequest",
+      "X-Facet-SSR-Refresh" => "1",
+      "User-Agent"          => "node",
+    }
+    request = HTTP::Request.new("POST", "/Api/iam/refresh", headers: headers, body: body)
+    request.remote_address = Socket::IPAddress.new("172.18.0.2", 50000)
+    response = call_api(request)
+    assert_http_status(response, 200)
+
+    session = Facet::IAM::RedisSession.load(session_id)
+    session.should_not be_nil
+    session.try(&.user_agent).should eq("Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0")
+    session.try(&.ip).should eq("203.0.113.60")
+  end
+
   it "POST /Api/iam/refresh keeps a body-mode login refreshable with cookie: false (B-278)" do
     with_db do |db|
       create_test_account(db)

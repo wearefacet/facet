@@ -146,14 +146,24 @@ module Facet
         role = parsed["role"]?.try(&.as_s?)
         cookie = parsed["cookie"]?.try(&.as_bool?) != false
 
+        # A refresh issued by the frontend server during SSR carries the server's
+        # socket address and Node User-Agent, not the account's device. Preserve
+        # the session metadata already stored at login.
+        ip : String? = nil
+        user_agent : String? = nil
+        unless env.request.headers["X-Facet-SSR-Refresh"]? == "1"
+          ip = Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies)
+          user_agent = env.request.headers["User-Agent"]?
+        end
+
         result = Database.with_db do |db|
           Facet::IAM::Refresh.call(
             db,
             refresh_token: refresh_token,
             role: role,
             cookie: cookie,
-            ip: Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies),
-            user_agent: env.request.headers["User-Agent"]?,
+            ip: ip,
+            user_agent: user_agent,
           )
         end
         Event::Publisher.flush
