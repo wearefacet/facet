@@ -330,6 +330,28 @@
 		{ key: 'last_updated_by', label: 'Last Updated By' }
 	];
 
+	// A human account's id is its lowercased email (`iam.Account.<email>`), so the
+	// actor cell must hydrate it through `iam.Account` like a ULID account id.
+	const emailActorId = 'ada@company.com';
+	const emailActorName = 'Ada Lovelace';
+	const emailActorDriver = createMockDriver();
+	emailActorDriver.docs.set(emailActorId, {
+		id: emailActorId,
+		domain: 'iam',
+		doc_type: 'Account',
+		content: { name: emailActorName, email: emailActorId, status: 'active' },
+		version: 1,
+		schema_version: 1,
+		created_at: '2026-01-01T00:00:00Z',
+		updated_at: '2026-01-01T00:00:00Z',
+		mutations: [],
+		deleted_at: null,
+		display_name: emailActorName
+	});
+	const emailActorDs = new MockDataSource<ActorRow>('core', 'Currency', [
+		{ id: '1', name: 'Euro', created_by: emailActorId, last_updated_by: emailActorId }
+	]);
+
 	// ── Persisted view state ───────────────────────────────────────────
 	// localStorage is shared by every story and file in the run (one
 	// long-lived iframe, `isolate: false`), so these stories use dedicated
@@ -663,6 +685,25 @@
 		await waitFor(() => expect(canvas.getAllByText(m.common_system()).length).toBe(2));
 		await expect(canvas.queryByText('system:migration')).toBeNull();
 		await expect(canvasElement.querySelector('.capsule')).toBeNull();
+	}}
+/>
+
+<!-- An email account id (`ada@company.com`) is an account, not a machine
+     principal: both actor cells hydrate the iam.Account display label. -->
+<Story
+	name="EmailActorColumnsRenderAccountCapsule"
+	args={{
+		columns: actorColumns as unknown as Column<Invoice>[],
+		datasource: emailActorDs as unknown as DataSource<Invoice>,
+		doctype: actorDef,
+		driver: emailActorDriver
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await waitFor(() => expect(canvas.getByText('Euro')).toBeVisible());
+		await waitFor(() => expect(canvas.getAllByText(emailActorName).length).toBe(2));
+		await expect(canvas.queryByText(m.common_system())).toBeNull();
+		expect(canvasElement.querySelectorAll('.capsule').length).toBe(2);
 	}}
 />
 

@@ -7,6 +7,7 @@
 	import { CircleAlert, Trash2 } from '@lucide/svelte';
 	import DoctypeIcon from '$lib/components/primitives/data/DoctypeIcon.svelte';
 	import { DoctypeRegistry } from '$lib/datasource/DoctypeRegistry.js';
+	import { splitQualifiedRef } from '$lib/datasource/qualifiedRef.js';
 	import { DataSourceError } from '$lib/datasource/types.js';
 	import type { DataDriver } from '$lib/datasource/driver.js';
 	import { doctypeTintForDomain, type DoctypeTint } from '$lib/doctype/tint.js';
@@ -20,24 +21,6 @@
 	 */
 	function registryFor(driver: DataDriver): Promise<DoctypeRegistry> {
 		return DoctypeRegistry.cached(driver);
-	}
-
-	/**
-	 * Split a qualified document id (`"crm.Deal.1"`) into its three parts.
-	 * Returns `null` when the value does not match the `domain.Type.id` shape;
-	 * callers (e.g. `DvtField`) already gate on a reference field, so this
-	 * is only a defensive parse.
-	 */
-	function splitQualified(value: string): { domain: string; doctype: string; id: string } | null {
-		const firstDot = value.indexOf('.');
-		if (firstDot < 1) return null;
-		const secondDot = value.indexOf('.', firstDot + 1);
-		if (secondDot < 0) return null;
-		const domain = value.slice(0, firstDot);
-		const doctype = value.slice(firstDot + 1, secondDot);
-		const id = value.slice(secondDot + 1);
-		if (id.length === 0) return null;
-		return { domain, doctype, id };
 	}
 
 	/**
@@ -75,8 +58,8 @@
 		value: string,
 		qualifiedDoctype: string | undefined
 	): { domain: string; doctype: string; id: string } | null {
-		const fromValue = splitQualified(value);
-		if (fromValue) return fromValue;
+		const fromValue = splitQualifiedRef(value);
+		if (fromValue && fromValue.id.length > 0) return fromValue;
 		if (!qualifiedDoctype) return null;
 		const dot = qualifiedDoctype.indexOf('.');
 		if (dot < 1) return null;

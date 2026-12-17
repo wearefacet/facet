@@ -256,6 +256,11 @@ describe('isAccountActioner', () => {
 		expect(isAccountActioner('01HAAAAAAAAAAAAAAAAAAAAAAA')).toBe(true);
 	});
 
+	it('accepts a bare account email id', () => {
+		expect(isAccountActioner('ada@company.com')).toBe(true);
+		expect(isAccountActioner('ada.lovelace@company.co.uk')).toBe(true);
+	});
+
 	it('accepts a qualified iam.Account token', () => {
 		expect(isAccountActioner('iam.Account.01HAAAAAAAAAAAAAAAAAAAAAAA')).toBe(true);
 	});

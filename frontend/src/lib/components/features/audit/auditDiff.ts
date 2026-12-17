@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import type { MutationRecord } from '$lib/datasource/types.js';
+import { isAccountId } from '$lib/components/primitives/surfaces/actorLabel.js';
 import * as messages from '$lib/paraglide/messages';
 
 export type ActionTone = 'ok' | 'info' | 'danger' | 'neutral';
@@ -244,17 +245,15 @@ export function viaLine(m: MutationRecord): { label: string; sub: string | null 
 	return { label: humanizeLabel(m.cause_kind), sub: null };
 }
 
-/** Bare `iam.Account` id shape — 26-char Crockford base32 ULID. */
-export const ACCOUNT_ID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-
 /**
- * True when an `actioner_id` names an `iam.Account` document — a bare ULID
- * (signed-in account) or a qualified `iam.Account.id` token. Anything else
- * is a machine principal (`system`, `system:rollback`, …) and must render
- * as plain text, not as an account capsule.
+ * True when an `actioner_id` names an `iam.Account` document — a bare account
+ * id (email for a human account, ULID for a service account) or a qualified
+ * `iam.Account.id` token. Anything else is a machine principal (`system`,
+ * `system:rollback`, …) and must render as plain text, not as an account
+ * capsule.
  */
 export function isAccountActioner(id: string): boolean {
-	return ACCOUNT_ID_PATTERN.test(id) || id.startsWith('iam.Account.');
+	return isAccountId(id) || id.startsWith('iam.Account.');
 }
 
 /** A short human-readable summary line for a mutation. */

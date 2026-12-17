@@ -21,6 +21,19 @@ describe('splitQualifiedRef', () => {
 		expect(splitQualifiedRef('plain-id')).toBeNull();
 	});
 
+	it('does not split a bare email account id as qualified', () => {
+		expect(splitQualifiedRef('first.last@company.co.uk')).toBeNull();
+		expect(splitQualifiedRef('ada@sub.company.com')).toBeNull();
+	});
+
+	it('keeps an email account id when it follows a qualified prefix', () => {
+		expect(splitQualifiedRef('iam.Account.first.last@company.co.uk')).toEqual({
+			domain: 'iam',
+			doctype: 'Account',
+			id: 'first.last@company.co.uk'
+		});
+	});
+
 	it('returns null for a two-part doctype token', () => {
 		expect(splitQualifiedRef('crm.Deal')).toBeNull();
 	});

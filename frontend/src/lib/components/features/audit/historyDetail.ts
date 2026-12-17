@@ -30,13 +30,8 @@ import type { DataDriver } from '$lib/datasource/driver.js';
 import type { MutationRecord } from '$lib/datasource/types.js';
 import { humanizeRoleName } from '$lib/authorization/roleMembership.js';
 import * as messages from '$lib/paraglide/messages';
-import {
-	ACCOUNT_ID_PATTERN,
-	channelLabel,
-	hasCause,
-	humanizeLabel,
-	type ChangeEntry
-} from './auditDiff.js';
+import { isAccountId } from '$lib/components/primitives/surfaces/actorLabel.js';
+import { channelLabel, hasCause, humanizeLabel, type ChangeEntry } from './auditDiff.js';
 
 // ── Detail header ──────────────────────────────────────────────
 //
@@ -234,10 +229,10 @@ export function childFallbackLabel(docId: string): string {
 
 // ── Actor labels ────────────────────────────────────────────────────
 //
-// `actioner_id` is a bare account ULID for mutations made by a signed-in
-// account, and a readable principal name (`system`, `system:rollback`, …)
-// for machine callers. The timeline shows the account display name and
-// keeps the raw value otherwise.
+// `actioner_id` is a bare account id (email for a human account, ULID for a
+// service account) for mutations made by an account, and a readable principal
+// name (`system`, `system:rollback`, …) for machine callers. The timeline
+// shows the account display name and keeps the raw value otherwise.
 
 /** Resolved display name for an actioner, or the raw id. */
 export function actorLabel(labels: Record<string, string>, id: string): string {
@@ -252,7 +247,7 @@ export function actorLabel(labels: Record<string, string>, id: string): string {
  * id, a failed lookup (no grant, unknown id), or no readable label.
  */
 export async function resolveActorLabel(d: DataDriver, id: string): Promise<string | null> {
-	if (!ACCOUNT_ID_PATTERN.test(id)) return null;
+	if (!isAccountId(id)) return null;
 	try {
 		const res = await d.domain('iam').doctype('Account').doc(id).show();
 		const content = res.data as Record<string, unknown>;

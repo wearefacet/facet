@@ -333,7 +333,7 @@
 	// ── Actor labels (created_by / last_updated_by) ─────────────────────
 	//
 	// The document meta carries the creating and last-writing account ids. A
-	// bare account ULID resolves to its display label through one `iam.Account`
+	// bare account id (email or ULID) resolves to its display label through one `iam.Account`
 	// show (deduped by the shared show cache); a machine principal renders the
 	// localized system label; `null` means no actor and shows nothing. Keyed by
 	// the raw id so a switch between documents only re-resolves an unseen actor.
