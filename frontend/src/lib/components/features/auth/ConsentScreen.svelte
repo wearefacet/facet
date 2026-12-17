@@ -252,6 +252,27 @@
 			</div>
 		</div>
 
+		{#if consent && consent.ineligible_roles.length > 0}
+			<ul class="consent-ineligible">
+				{#each consent.ineligible_roles as role (role.role_id)}
+					<li class="consent-ineligible-item">
+						<span class="consent-ineligible-role">
+							{humanizeRoleName(roleDocIdToName(role.role_id))}
+						</span>
+						<span class="consent-ineligible-reason">
+							{#if role.reason === 'missing_required_actions'}
+								{m.apps_no_role_missing_actions({
+									missing: role.missing_actions.join(', ')
+								})}
+							{:else}
+								{m.apps_no_role_empty_scope()}
+							{/if}
+						</span>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+
 		<div class="consent-meta">
 			<div class="meta-row">
 				<span class="meta-label">{m.apps_app_label()}</span>
@@ -490,6 +511,38 @@
 		font-size: 12.5px;
 		color: var(--text-2);
 		line-height: 1.5;
+	}
+
+	/* ── Rejected roles (no eligible role) ─────────────────────────── */
+	.consent-ineligible {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.consent-ineligible-item {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: 10px 12px;
+		border-radius: var(--r);
+		background: var(--sunken);
+		border: 1px solid var(--border);
+	}
+
+	.consent-ineligible-role {
+		font-size: 12.5px;
+		font-weight: 600;
+		color: var(--text-1);
+	}
+
+	.consent-ineligible-reason {
+		font-size: 12px;
+		color: var(--text-2);
+		line-height: 1.45;
 	}
 
 	/* ── Meta block (no-role / app identity) ─────────────────────────── */

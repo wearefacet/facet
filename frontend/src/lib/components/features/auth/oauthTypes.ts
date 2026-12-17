@@ -59,11 +59,23 @@ export interface UsableRole {
 	effective_scope: EffectiveScopeEntry[];
 }
 
+/** One of the caller's roles rejected for this app, with the reason. */
+export interface IneligibleRole {
+	/** The qualified role id (e.g. `"iam.Roles.reader"`). */
+	role_id: string;
+	/** Why `role_usable?` / the grant intersection rejected the role. */
+	reason: 'missing_required_actions' | 'empty_scope';
+	/** The missing required actions (`"deploy on app.App"`); empty for `empty_scope`. */
+	missing_actions: string[];
+}
+
 /** `GET /OAuth/authorize` — 200 consent payload. */
 export interface ConsentScreen {
 	app: ConsentApp;
 	/** Empty array means the user has no eligible role for this app. */
 	roles: UsableRole[];
+	/** The caller's own roles that were rejected, with the reason. */
+	ineligible_roles: IneligibleRole[];
 	/** Opaque client string, echoed from the request's `state` param. */
 	state: string | null;
 	/** Opaque client string, echoed from the request's `scope` param. The server does not parse it. */
@@ -104,6 +116,8 @@ export interface MCPScreen {
 export interface DeviceLookup {
 	app: ConsentApp;
 	roles: UsableRole[];
+	/** The caller's own roles that were rejected, with the reason. */
+	ineligible_roles: IneligibleRole[];
 	/** IP the device sign-in request came from, when the backend captured it. */
 	requester_ip: string | null;
 	/** User-Agent of the device sign-in request, when the backend captured it. */

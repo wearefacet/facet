@@ -201,6 +201,8 @@
 	"apps_checking": "Vérification de votre accès…",
 	"apps_no_role_app": "Aucun rôle éligible pour cette application",
 	"apps_no_role_request": "Aucun rôle éligible pour cette demande",
+	"apps_no_role_missing_actions": "Actions requises manquantes\u00a0: {missing}",
+	"apps_no_role_empty_scope": "Aucun chevauchement avec les grants de cette application.",
 	"apps_body_app": "L'application {name} requiert des grants qu'aucun de vos rôles ne satisfait. Contactez un administrateur {product} pour qu'un rôle compatible vous soit attribué.",
 	"apps_body_request": "Vous ne détenez aucun rôle utilisable pour cette demande. Contactez un administrateur {product} pour qu'un rôle vous soit attribué.",
 	"apps_not_usable_title": "Impossible d'ouvrir cette application",

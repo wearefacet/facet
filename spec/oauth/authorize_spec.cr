@@ -185,6 +185,10 @@ describe "OAuth::Authorize" do
         params = make_authorize_params(client_id, "https://app.example.com/cb")
         screen = Facet::OAuth::Authorize.build_consent(db, account_id, params)
         screen.roles.size.should eq(0)
+        screen.ineligible_roles.size.should eq(1)
+        screen.ineligible_roles[0].role_id.should eq("iam.Roles.narrow")
+        screen.ineligible_roles[0].reason.should eq("missing_required_actions")
+        screen.ineligible_roles[0].missing_actions.should eq(["read on crm.Contact"])
 
         # And issuing the code with the (only) role the user has yields access_denied.
         expect_raises(Facet::OAuth::Authorize::AccessDenied) do
@@ -208,6 +212,48 @@ describe "OAuth::Authorize" do
         screen.roles.size.should eq(1)
         screen.roles[0].role_id.should eq("iam.Roles.reader")
         screen.roles[0].effective_scope.empty?.should be_false
+        screen.ineligible_roles.map(&.role_id).should_not contain("iam.Roles.reader")
+        screen.ineligible_roles.size.should eq(1)
+        screen.ineligible_roles[0].role_id.should eq("iam.Roles.no_match")
+        screen.ineligible_roles[0].reason.should eq("missing_required_actions")
+      end
+    end
+
+    it "reports a role missing a required action with its exact missing labels" do
+      with_db do |db|
+        _, client_id = create_test_app(db, "test-app",
+          grants: [oauth_grant("crm.Contact", [oauth_action("delete", required: true)])])
+        create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+        account_id = create_test_account(db,
+          roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+
+        params = make_authorize_params(client_id, "https://app.example.com/cb")
+        screen = Facet::OAuth::Authorize.build_consent(db, account_id, params)
+        screen.roles.should be_empty
+        screen.ineligible_roles.size.should eq(1)
+        rejected = screen.ineligible_roles[0]
+        rejected.role_id.should eq("iam.Roles.reader")
+        rejected.reason.should eq("missing_required_actions")
+        rejected.missing_actions.should eq(["delete on crm.Contact"])
+      end
+    end
+
+    it "reports a role with an empty grant intersection as empty_scope" do
+      with_db do |db|
+        _, client_id = create_test_app(db, "test-app",
+          grants: [oauth_grant("crm.Contact", [oauth_action("delete", required: false)])])
+        create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+        account_id = create_test_account(db,
+          roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+
+        params = make_authorize_params(client_id, "https://app.example.com/cb")
+        screen = Facet::OAuth::Authorize.build_consent(db, account_id, params)
+        screen.roles.should be_empty
+        screen.ineligible_roles.size.should eq(1)
+        rejected = screen.ineligible_roles[0]
+        rejected.role_id.should eq("iam.Roles.reader")
+        rejected.reason.should eq("empty_scope")
+        rejected.missing_actions.should be_empty
       end
     end
 

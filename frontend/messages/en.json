@@ -201,6 +201,8 @@
 	"apps_checking": "Checking your access…",
 	"apps_no_role_app": "No eligible role for this application",
 	"apps_no_role_request": "No eligible role for this request",
+	"apps_no_role_missing_actions": "Missing required actions: {missing}",
+	"apps_no_role_empty_scope": "No overlap with this app's grants.",
 	"apps_body_app": "The application {name} requires grants that none of your roles satisfy. Reach out to a {product} administrator to be assigned a compatible role.",
 	"apps_body_request": "You hold no role that can be used for this request. Reach out to a {product} administrator to be assigned a role.",
 	"apps_not_usable_title": "Cannot open this app",

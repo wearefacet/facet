@@ -28,12 +28,15 @@
 	const deviceConsentSingle: ConsentScreenData = {
 		app: consentAcmePortal.app,
 		roles: consentAcmePortal.roles,
+		ineligible_roles: [],
 		state: null,
 		requested_scope: null
 	};
+
 	const deviceConsentMultiple: ConsentScreenData = {
 		app: consentMultipleRoles.app,
 		roles: consentMultipleRoles.roles,
+		ineligible_roles: [],
 		state: null,
 		requested_scope: null
 	};

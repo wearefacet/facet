@@ -47,6 +47,7 @@ export const consentAcmePortal: ConsentScreen = {
 			]
 		}
 	],
+	ineligible_roles: [],
 	state: 'xyz789abc',
 	requested_scope: 'records:read'
 };
@@ -108,6 +109,7 @@ export const consentMultipleRoles: ConsentScreen = {
 			]
 		}
 	],
+	ineligible_roles: [],
 	state: 'xyz789abc',
 	requested_scope: 'records:read'
 };
@@ -167,6 +169,7 @@ export const consentRichScope: ConsentScreen = {
 			]
 		}
 	],
+	ineligible_roles: [],
 	state: null,
 	requested_scope: 'ops:full'
 };
@@ -185,6 +188,18 @@ export const consentNoRoles: ConsentScreen = {
 		status: 'active'
 	},
 	roles: [],
+	ineligible_roles: [
+		{
+			role_id: 'iam.Roles.reader',
+			reason: 'missing_required_actions',
+			missing_actions: ['deploy on app.App']
+		},
+		{
+			role_id: 'iam.Roles.viewer',
+			reason: 'empty_scope',
+			missing_actions: []
+		}
+	],
 	state: 'xyz789abc',
 	requested_scope: 'records:read'
 };
