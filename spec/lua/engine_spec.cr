@@ -215,6 +215,103 @@ module Facet::Lua
       end
     end
 
+    it "keeps raw_function closure data alive across a forced GC" do
+      engine = Engine.new
+      register = ->(target : Engine, value : String) do
+        target.raw_function("captured_raw") do |s|
+          LibLua.pushstring(s, value)
+          1
+        end
+      end
+      register.call(engine, "captured value")
+      GC.collect
+      Array.new(5_000) { "x" * 32 }
+      Array.new(5_000) { "x" * 64 }
+      Array.new(5_000) { "x" * 128 }
+      GC.collect
+      engine.run("return captured_raw()").should eq "captured value"
+    ensure
+      engine.try(&.close)
+    end
+
+    it "keeps function wrapper closure data alive across a forced GC" do
+      engine = Engine.new
+      register = ->(target : Engine, value : String) do
+        target.function("captured_fn", -> { value })
+      end
+      register.call(engine, "wrapper value")
+      GC.collect
+      Array.new(5_000) { "x" * 32 }
+      Array.new(5_000) { "x" * 64 }
+      Array.new(5_000) { "x" * 128 }
+      GC.collect
+      engine.run("return captured_fn()").should eq "wrapper value"
+    ensure
+      engine.try(&.close)
+    end
+
+    it "keeps raw_function_in_table closure data alive across a forced GC" do
+      engine = Engine.new
+      state = engine.raw_state
+      LibLua.createtable(state, 0, 1)
+      register = ->(target : Engine, st : LibLua::State, value : String) do
+        target.raw_function_in_table(st, "captured_table_fn") do |s|
+          LibLua.pushstring(s, value)
+          1
+        end
+      end
+      register.call(engine, state, "table value")
+      LibLua.setglobal(state, "captured_table")
+      GC.collect
+      Array.new(5_000) { "x" * 32 }
+      Array.new(5_000) { "x" * 64 }
+      Array.new(5_000) { "x" * 128 }
+      GC.collect
+      engine.run("return captured_table.captured_table_fn()").should eq "table value"
+    ensure
+      engine.try(&.close)
+    end
+
+    it "roots closures pushed through a callback's temporary Stack wrapper" do
+      engine = Engine.new
+      engine.function "make_captured", -> do
+        label = "callback value"
+        ->(s : LibLua::State) do
+          LibLua.pushstring(s, label)
+          1
+        end
+      end
+      engine.run("saved_callback = make_captured()")
+      GC.collect
+      Array.new(5_000) { "x" * 32 }
+      Array.new(5_000) { "x" * 64 }
+      Array.new(5_000) { "x" * 128 }
+      GC.collect
+      engine.run("return saved_callback()").should eq "callback value"
+    ensure
+      engine.try(&.close)
+    end
+
+    it "turns a Crystal exception from a proc into a Lua error and stays usable" do
+      Engine.open do |engine|
+        engine.function "needs_two", ->(x : Float64, y : Float64) { x + y }
+        expect_raises(Engine::Error, /needs_two.*expects 2/) do
+          engine.run("return needs_two(1)")
+        end
+        engine.run("return needs_two(1, 2)").should eq 3.0
+      end
+    end
+
+    it "routes a non-capturing raw_function through the error trampoline" do
+      Engine.open do |engine|
+        engine.raw_function "raw_boom" do |_state|
+          raise "raw boom"
+        end
+        engine.run("local ok, err = pcall(raw_boom); return ok").should be_false
+        engine.run("return 1 + 1").should eq 2.0
+      end
+    end
+
     it "returns a Lua function and calls it from Crystal" do
       Engine.open do |engine|
         result = engine.run(%q(
