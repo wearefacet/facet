@@ -102,21 +102,21 @@
 	<title>{m.configure_oidc_page_title()}</title>
 </svelte:head>
 
-<PageHeader title={m.configure_oidc_title()} subtitle={m.configure_oidc_subtitle()}>
-	{#snippet actions()}
-		<Button
-			label={m.configure_oidc_create()}
-			onclick={() => oidc?.openCreate()}
-			variant="primary"
-		/>
-	{/snippet}
-</PageHeader>
+<div class="page">
+	<PageHeader title={m.configure_oidc_title()} subtitle={m.configure_oidc_subtitle()}>
+		{#snippet actions()}
+			<Button
+				label={m.configure_oidc_create()}
+				onclick={() => oidc?.openCreate()}
+				variant="primary"
+			/>
+		{/snippet}
+	</PageHeader>
 
-{#if errorMessage}
-	<p class="load-error" role="alert" data-status={errorStatus}>{errorMessage}</p>
-{/if}
+	{#if errorMessage}
+		<p class="load-error" role="alert" data-status={errorStatus}>{errorMessage}</p>
+	{/if}
 
-<div class="page-body">
 	<OidcProviders
 		bind:this={oidc}
 		{rows}
@@ -131,12 +131,14 @@
 </div>
 
 <style>
-	.page-body {
-		padding: 0 32px 32px;
+	.page {
+		padding: 28px 32px 48px;
+		max-width: 1280px;
+		margin: 0 auto;
 	}
 
 	.load-error {
-		margin: 0 32px 16px;
+		margin: 0 0 16px;
 		font-size: 12.5px;
 		color: var(--danger);
 		background: var(--danger-weak);
