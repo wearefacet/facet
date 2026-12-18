@@ -33,8 +33,19 @@ end
 
 class Lua::Stack
   def pushclosure(proc : Proc)
-    Facet::Lua::ClosureRoots.retain(@state, proc.closure_data) if proc.closure?
-    super
+    if proc.closure?
+      Facet::Lua::ClosureRoots.retain(@state, proc.closure_data)
+      super
+    else
+      # Non-capturing procs are pushed directly as C functions by lua.cr,
+      # which bypasses the `LuaCallable.__call` trampoline and its exception
+      # rescue. Wrap them in a closure so every callback takes that path.
+      wrapped = ->(state : LibLua::State) do
+        proc.call(state)
+      end
+      Facet::Lua::ClosureRoots.retain(@state, wrapped.closure_data)
+      super(wrapped)
+    end
   end
 
   def close

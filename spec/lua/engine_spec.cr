@@ -274,20 +274,20 @@ module Facet::Lua
 
     it "roots closures pushed through a callback's temporary Stack wrapper" do
       engine = Engine.new
-      register = ->(target : Engine, value : String) do
-        callback = ->(s : LibLua::State) do
-          LibLua.pushstring(s, value)
+      engine.function "make_captured", -> do
+        label = "callback value"
+        ->(s : LibLua::State) do
+          LibLua.pushstring(s, label)
           1
         end
-        target.function("make_captured", -> { callback })
       end
-      register.call(engine, "callback value")
+      engine.run("saved_callback = make_captured()")
       GC.collect
       Array.new(5_000) { "x" * 32 }
       Array.new(5_000) { "x" * 64 }
       Array.new(5_000) { "x" * 128 }
       GC.collect
-      engine.run("return make_captured()()").should eq "callback value"
+      engine.run("return saved_callback()").should eq "callback value"
     ensure
       engine.try(&.close)
     end
@@ -299,6 +299,16 @@ module Facet::Lua
           engine.run("return needs_two(1)")
         end
         engine.run("return needs_two(1, 2)").should eq 3.0
+      end
+    end
+
+    it "routes a non-capturing raw_function through the error trampoline" do
+      Engine.open do |engine|
+        engine.raw_function "raw_boom" do |_state|
+          raise "raw boom"
+        end
+        engine.run("local ok, err = pcall(raw_boom); return ok").should be_false
+        engine.run("return 1 + 1").should eq 2.0
       end
     end
 
