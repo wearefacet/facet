@@ -196,7 +196,7 @@ The `mail` section defaults to `adapter: dev` — `Carbon::DevAdapter` prints ev
 
 The same gate repeats at write time: a runtime save that switches the effective adapter to `dev` under `APP_ENV=production` is refused unless the file sets the hatch (`SystemSettings::WriteGate` — escape-hatch parity; the hatch itself stays file-only). See [`system-settings.md`](system-settings.md) → Write path and validation split.
 
-Every environment that boots with the `dev` adapter emits one startup warning (log source `facet.config`, warn level) — once per process, not once per parse. The warning is emitted by the CLI boot after the log binding installs, never during the config load, so the line honours the configured `logs.format`. Specs re-arm it with `Config.reset_dev_adapter_warning!`.
+Every server boot with the `dev` adapter emits one startup warning (log source `facet.config`, warn level) — once per process, not once per parse. The warning is emitted by the server boot after the log binding installs, never during the config load, so the line honours the configured `logs.format`. Short-lived CLI commands do not emit it. Specs re-arm it with `Config.reset_dev_adapter_warning!`.
 
 ---
 

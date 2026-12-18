@@ -68,7 +68,7 @@ module Facet
     # adapter prints emails to stdout — password-reset, invite, and MFA
     # links never reach users. Production must set real delivery, or
     # accept stdout delivery with the explicit air-gapped override. The
-    # dev-adapter warning is emitted by the CLI boot after the log
+    # dev-adapter warning is emitted by the server boot after the log
     # binding installs — see `warn_dev_mail_adapter_once`; the config
     # load itself never logs.
     private def self.validate_mail_adapter(mail : MailConfig) : Nil
@@ -95,8 +95,9 @@ module Facet
     @@dev_adapter_warned : Bool = false
 
     # Emits the stdout-delivery warning once per process — not once per
-    # parse. Called by the CLI boot after `Facet::Logging.setup`, so the
-    # line honours the configured log format. Specs re-arm it with
+    # parse. Called by the server boot after `Facet::Logging.setup`, so
+    # the line honours the configured log format. Short-lived CLI
+    # commands never call it. Specs re-arm it with
     # `reset_dev_adapter_warning!`.
     def self.warn_dev_mail_adapter_once : Nil
       return if @@dev_adapter_warned

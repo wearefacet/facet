@@ -171,13 +171,6 @@ module Facet
       # `doc/backend/logging.md`.
       Facet::Logging.setup(Facet::Config.instance.logs)
 
-      # The dev-adapter mail warning fires here, after the log binding
-      # installs — never during the config load inside the `Logging.setup`
-      # expression above: at load time the configured formatter does not
-      # exist yet, so the warning would bypass `logs.format` as one
-      # non-JSON line per boot. See `doc/backend/config.md`.
-      Facet::Config.warn_dev_mail_adapter_once
-
       # `server` blocks forever (Kemal.run). If it appears in a chain it must
       # be the last command, otherwise later commands would never execute.
       if commands.size > 1 && commands.includes?("server") && commands.last != "server"
@@ -244,6 +237,13 @@ module Facet
     end
 
     private def self.run_server
+      # The dev-adapter mail warning fires here, after the log binding
+      # installs — never during the config load inside `Logging.setup`
+      # (the configured formatter does not exist yet at load time) and
+      # never for short-lived CLI commands, which send no mail. See
+      # `doc/backend/config.md`.
+      Facet::Config.warn_dev_mail_adapter_once
+
       # Defensive: reset synchronous mode to its production default. A
       # chaining caller (e.g. `bin/facet db_reset seed:dev server`) would
       # otherwise inherit the synchronous=true flag set by the seeding
