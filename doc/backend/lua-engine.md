@@ -132,6 +132,7 @@ Validates at doctype registration time that:
 - `Engine.new` — creates a new **sandboxed** Lua state. Only `base`, `string`, `math`, `table`, and `utf8` libraries are loaded.
 - `Engine.open { \|e\| ... }` — yields a temporary engine and closes it automatically.
 - `engine.close` / `engine.closed?` — explicit lifecycle management.
+- Crystal closures registered as Lua callbacks (`function`, `raw_function`, `raw_function_in_table`) stay rooted until the state closes. The shard passes the closure environment to Lua as a light userdata pointer, which Crystal's GC cannot see; `src/lua/closure_roots.cr` keeps those pointers alive per `LibLua::State` and drops the roots on `Lua::Stack#close`.
 
 ## `Lua::Sandbox` (`src/lua/sandbox.cr`)
 
@@ -409,6 +410,7 @@ end
 ## Error handling
 
 - `Engine::Error < ::RuntimeError` wraps any `Lua::LuaError` (syntax errors, runtime errors, memory errors). The original exception is accessible via `.lua_error`.
+- A Crystal exception raised inside a registered `function`/`raw_function` callback is converted to a Lua error by the `LuaCallable.__call` trampoline (`src/lua/callback_errors.cr`). `Engine::Error` wraps it, and the Lua state remains usable after the failed call.
 - **Error messages point at the author's script** (B-318). Lua names every engine chunk `[string "..."]` and numbers it past the engine's wrapper line; `Engine::Error` strips the chunk-name prefix and shifts the line number back by that one wrapper line, and each wrapper that prepends another line (`ScriptContext.wrap_script`, and the callers that feed its output to `run`) rebases once more. A 422 `Script error:` message therefore carries `<author line>: <lua message>` — no wrapper chunk name, no line shift. Messages without a position prefix pass through unchanged.
 - `ScriptContext::Error < ::RuntimeError` wraps `Engine::Error` from context initialization; `.engine_error` provides access to the original error.
 - The driving service maps a `ScriptContext::Error` to a `Facet::ServiceError` through `ScriptContext.refusal_or_script_error`. A `document.*` helper that recorded a refusal keeps its native status (flat-create guard → 422, missing target → 404); an uncaught script bug with no recorded refusal answers **422** with the Lua error message (`Script error: <lua message>`). A script error never surfaces as a bare 500.
@@ -416,7 +418,7 @@ end
 
 ## Specs
 
-- 57 examples in `spec/lua/engine_spec.cr` covering lifecycle, arithmetic, strings, booleans, nil, tables, Crystal proc registration, global variables, syntax/runtime errors, sandboxing, safe libraries, stripped globals, and instruction limit.
+- 68 examples in `spec/lua/engine_spec.cr` covering lifecycle, arithmetic, strings, booleans, nil, tables, Crystal proc registration, closure retention across GC, global variables, syntax/runtime errors, sandboxing, safe libraries, stripped globals, and instruction limit.
 - 37 examples in `spec/document/script_context_spec.cr` covering create, update, delete, and action contexts with the module pattern.
 - 11 examples in `spec/doctype/script_validator_spec.cr` covering action and computed field export validation.
 - 5 examples in `spec/document/script_document_helpers_spec.cr` covering `document.create`, `document.get`, `document.update`, `document.delete`, `document.list` in create and action hooks.

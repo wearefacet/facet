@@ -339,6 +339,8 @@ facet/
 │   │   └── routes.cr      # Managed-index status route
 │   ├── lua.cr             # Namespace root for the Lua engine
 │   ├── lua/
+│   │   ├── callback_errors.cr # Converts Crystal callback exceptions to Lua errors
+│   │   ├── closure_roots.cr # Roots Crystal closure data held by Lua callbacks
 │   │   ├── engine.cr      # Facet::Lua::Engine — Lua VM wrapper
 │   │   └── sandbox.cr     # Shared sandbox setup for script surfaces
 │   ├── http/              # Kemal HTTP layer — server, middleware, routes
