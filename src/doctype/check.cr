@@ -795,12 +795,15 @@ module Facet
         return if missing.empty?
 
         verb = kind == "form" ? "edit" : "show"
+        details = missing.map do |name|
+          "#{name} (#{ViewTemplateValidator.coverage_node_hint(name, required[name], kind)})"
+        end
         issues << Issue.new(
           severity: :warning,
           category: :view,
           field: kind,
           message: "DocumentView '#{kind}' on #{definition.qualified_name} does not list every field — " \
-                   "add nodes that #{verb}: #{missing.join(", ")}",
+                   "add nodes that #{verb}: #{details.join(", ")}",
         )
       end
 

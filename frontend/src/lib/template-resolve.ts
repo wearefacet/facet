@@ -212,7 +212,7 @@ export function resolveRaw(
  * stringified values.
  */
 export function fieldDefFor(def: DoctypeDef | undefined, fieldKey: string): FieldDef | null {
-	if (!def) return null;
+	if (!def || typeof fieldKey !== 'string') return null;
 	// Strip leading `$` if present (template values use `$field_key`).
 	const key = fieldKey.startsWith('$') ? fieldKey.slice(1) : fieldKey;
 	return def.fields.find((f) => f.key === key) ?? null;

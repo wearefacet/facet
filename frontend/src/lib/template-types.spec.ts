@@ -236,6 +236,10 @@ describe('fieldDefFor', () => {
 		expect(fieldDefFor(undefined, 'subject')).toBeNull();
 	});
 
+	it('returns null when the field key is not a string (F10-N10)', () => {
+		expect(fieldDefFor(def, { field: 'subject' } as unknown as string)).toBeNull();
+	});
+
 	it('finds field of type color', () => {
 		const f = fieldDefFor(def, 'color');
 		expect(f).not.toBeNull();

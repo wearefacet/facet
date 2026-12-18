@@ -137,7 +137,9 @@
 	const chipRefs = $derived.by<HydrationTarget[]>(() => {
 		if (!template.chips || !def || !driver) return [];
 		const out: HydrationTarget[] = [];
-		for (const key of template.chips) {
+		for (const raw of template.chips as unknown[]) {
+			if (typeof raw !== 'string' || raw.length === 0) continue;
+			const key: string = raw;
 			const fd = fieldDefFor(def, key);
 			if (!fd || cellKind(fd.type, fd) !== 'reference') continue;
 			const doctype = chipRefDoctype(fd);
@@ -350,7 +352,9 @@
 	const chips = $derived.by<Chip[]>(() => {
 		if (!template.chips) return [];
 		const out: Chip[] = [];
-		for (const key of template.chips) {
+		for (const raw of template.chips as unknown[]) {
+			if (typeof raw !== 'string' || raw.length === 0) continue;
+			const key: string = raw;
 			const v = resolveRaw(key, content);
 			if (v == null || v === '') continue;
 			const fd = fieldDefFor(def, key);

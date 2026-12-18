@@ -647,6 +647,32 @@
 	{/snippet}
 </Story>
 
+<Story
+	name="NonStringChipIgnored"
+	args={{
+		template: {
+			type: 'header',
+			title: '$name',
+			chips: [{ field: 'industry' }, 'status'] as unknown as string[]
+		},
+		document: doc({ name: 'Initech', status: 'lead', industry: 'technology' }),
+		def
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// A malformed chip entry must not crash the header: the string chip
+		// still renders and the object entry is skipped (F10-N10).
+		await expect(canvas.getByText('Initech')).toBeVisible();
+		await expect(canvas.getByText('Lead')).toBeVisible();
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DvtHeader template={args.template} document={args.document} def={args.def} />
+		</div>
+	{/snippet}
+</Story>
+
 <style>
 	.dvt-story-frame {
 		display: block;

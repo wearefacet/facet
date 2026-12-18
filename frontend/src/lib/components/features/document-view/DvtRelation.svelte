@@ -174,13 +174,22 @@
 	let prevParentId: string | undefined;
 
 	async function load() {
-		if (!driver || !relationParts) return;
+		if (!driver) return;
 		// A malformed source is a config error, not a data error: skip the
 		// request entirely and show the local message.
 		if (malformedSource) {
 			rows = null;
 			loading = false;
 			errorMsg = m.doc_relation_source_invalid();
+			return;
+		}
+		// The relation doctype must be a qualified `domain.Doctype` id: the
+		// template and definition lookups parse it, so a bare name would
+		// render an empty section with no request and no error.
+		if (!relationParts) {
+			rows = null;
+			loading = false;
+			errorMsg = m.doc_relation_doctype_invalid();
 			return;
 		}
 		// Reset the user-edited drafts when the bound parent document changes —

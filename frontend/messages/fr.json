@@ -1604,6 +1604,7 @@
 	"doc_relation_load_failed": "Échec du chargement de la relation",
 	"doc_relation_schema_unavailable": "Schéma de relation indisponible",
 	"doc_relation_source_invalid": "Configuration de relation invalide",
+	"doc_relation_doctype_invalid": "Type de document de relation invalide — utilisez la forme qualifiée « domaine.Doctype »",
 	"doc_sidecar_load_failed": "Échec du chargement des enregistrements",
 	"doc_sidecar_adding": "Ajout…",
 	"doc_sidecar_empty": "Pas encore de {label}.",

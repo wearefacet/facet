@@ -1604,6 +1604,7 @@
 	"doc_relation_load_failed": "Failed to load relation",
 	"doc_relation_schema_unavailable": "Relation schema unavailable",
 	"doc_relation_source_invalid": "Invalid relation configuration",
+	"doc_relation_doctype_invalid": "Invalid relation doctype — use the qualified 'domain.Doctype' form",
 	"doc_sidecar_load_failed": "Failed to load records",
 	"doc_sidecar_adding": "Adding…",
 	"doc_sidecar_empty": "No {label} yet.",

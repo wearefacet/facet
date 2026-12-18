@@ -551,7 +551,17 @@ module Facet
         artifact : Facet::Artifact::Store::Artifact,
         cache_control : String,
       ) : Nil
-        io = Facet::Artifact::Uploader.open(artifact.path)
+        io = begin
+          Facet::Artifact::Uploader.open(artifact.path)
+        rescue ex : Facet::Artifact::Uploader::ObjectNotFound
+          # The deployment row survives while the stored bytes are gone
+          # (for example a storage volume replaced under a live instance).
+          # The row still points at a missing object, so the path answers
+          # 404 — the same answer a missing mapping gives — instead of 500.
+          Log.warn { "App hosting artifact missing: #{ex.message}" }
+          not_found(env)
+          return
+        end
         env.response.headers["Content-Type"] = artifact.mime_type
         env.response.headers["X-Content-Type-Options"] = "nosniff"
         env.response.headers["Cache-Control"] = cache_control

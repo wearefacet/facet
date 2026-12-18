@@ -18,8 +18,9 @@ artifact_base_url: "https://facet.localhost:3443"
 artifact_grant_secret: "bO4QaIhVyGAsqT8w04afV73UpRYOwemPakDAyPZ/MZk="
 
 artifact:
-  # Filesystem store on the stack's ephemeral tmpfs (harness §B, D6 — no
-  # S3/MinIO in stacks).
+  # Filesystem store on the stack's named volume (harness §B, D6 — no
+  # S3/MinIO in stacks). The volume survives a backend recreate and is
+  # removed with the stack by `compose down -v`.
   storage:
     type: filesystem
     directory: /data/store

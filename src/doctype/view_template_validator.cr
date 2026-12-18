@@ -376,6 +376,7 @@ module Facet
         end
 
         check_array_layout(obj, type, path, issues)
+        check_header_chips(obj, path, issues) if type == "header"
         check_node_bindings(obj, type, path, issues, scope)
         check_url_interpolation(obj, type, path, issues, scope)
         check_action_node(obj, type, path, issues, owner) if type == "action"
@@ -420,6 +421,32 @@ module Facet
         layout = obj["layout"]?.try(&.as_s?)
         return if layout.nil? || layout == "inline" || layout == "stack"
         issues << Issue.new(:warning, join(path, "layout"), "array node layout must be 'inline' or 'stack'")
+      end
+
+      # `header.chips` is a list of field keys the renderer resolves as
+      # neutral chips. An entry that is not a non-empty string reaches the
+      # resolver as a non-string token and crashes the header
+      # (`startsWith` on an object), so every wrong entry shape is an
+      # error.
+      private def self.check_header_chips(
+        obj : Hash(String, JSON::Any),
+        path : String,
+        issues : Array(Issue),
+      ) : Nil
+        raw = obj["chips"]?
+        return if raw.nil?
+        chips_path = join(path, "chips")
+        entries = raw.as_a?
+        if entries.nil?
+          issues << Issue.new(:error, chips_path, "header 'chips' must be an array of field key strings (for example [\"$f_enum\"])")
+          return
+        end
+        entries.each_with_index do |entry, i|
+          key = entry.as_s?
+          next unless key.nil? || key.empty?
+          issues << Issue.new(:error, "#{chips_path}.#{i}",
+            "header chip must be a non-empty field key string (for example \"$f_enum\"), not an object or number")
+        end
       end
 
       # Validates an `action` node. When a definition scopes the walk, the
@@ -656,6 +683,38 @@ module Facet
         message = "'#{type}' node binds '#{field}' of type '#{bound_type}'"
         message += " — use 'input' — it renders '#{preferred}' for this field type" if preferred
         issues << Issue.new(:warning, join(path, "field"), message)
+      end
+
+      # Actionable node hint for one field the `Doctype::Check`
+      # field-coverage warning names. `form` points at the edit node the
+      # field accepts (the same rules `container_binding?` enforces); `view`
+      # points at the display node. Both sides share this helper so the check
+      # warning and the validator never diverge.
+      def self.coverage_node_hint(name : String, field : FieldDefinition, kind : String) : String
+        type = field.type.try(&.type_name)
+        if kind == "form"
+          case type
+          when "object"
+            "use an 'object' wrapper node with child inputs for the sub-fields"
+          when "array"
+            if reference_item_array?(field)
+              "use an 'input' node — it renders the reference picker list for this field type"
+            else
+              "use an 'input-list' node for string arrays, or an 'array' node with child inputs"
+            end
+          else
+            "use an 'input' node"
+          end
+        else
+          case type
+          when "object"
+            "use a 'field' node with '$#{name}', or an 'object' wrapper node to show its sub-fields"
+          when "array"
+            "use a 'field' node with '$#{name}', or an 'array' node for the items"
+          else
+            "use a 'field' node with '$#{name}'"
+          end
+        end
       end
 
       # `input-list` binding rules: the target must be an array field;
@@ -1047,7 +1106,13 @@ module Facet
           return
         end
 
+        node_target = check_relation_doctype_qualification(obj, path, issues, owner)
         target = validate_relation_source(obj, h, source_path, issues, owner)
+        if node_target && target && h["kind"]?.try(&.as_s?) == "children" && target.qualified_name != node_target
+          rel = h["rel"]?.try(&.as_s?) || ""
+          issues << Issue.new(:error, join(path, "doctype"),
+            "relation 'doctype' '#{node_target}' does not match the child '#{target.qualified_name}' named by source.rel '#{rel}'")
+        end
         check_relation_view(obj, path, issues)
         check_relation_editable(obj, h["kind"]?.try(&.as_s?) || "", path, issues)
         check_relation_columns(obj, target, path, issues, scope)
@@ -1222,6 +1287,37 @@ module Facet
         nil
       end
 
+      # The frontend parses the relation's `doctype` as a qualified
+      # `domain.Doctype` id to load the relation's definition and view
+      # templates. A bare name renders a section header with no rows and no
+      # error, so the gate refuses it and names the qualified form. Runs on
+      # the structural call too — no database is needed.
+      private def self.check_relation_doctype_qualification(
+        obj : Hash(String, JSON::Any),
+        path : String,
+        issues : Array(Issue),
+        owner : String?,
+      ) : String?
+        target = obj["doctype"]?.try(&.as_s?)
+        return nil if target.nil? || target.empty? # already reported by the required-prop check
+        return target if qualified_doctype?(target)
+
+        domain = owner.try(&.split('.', 2).first)
+        remedy = if domain && !domain.empty?
+                   "did you mean '#{domain}.#{target}'?"
+                 else
+                   "use the full 'domain.Doctype' id"
+                 end
+        issues << Issue.new(:error, join(path, "doctype"),
+          "relation 'doctype' must be qualified as 'domain.Doctype' — '#{target}' renders an empty section (#{remedy})")
+        nil
+      end
+
+      private def self.qualified_doctype?(name : String) : Bool
+        dot = name.index('.')
+        !dot.nil? && dot > 0 && dot < name.size - 1
+      end
+
       # The doctype a `filter` relation lists, read from the relation's own
       # `doctype` property. A missing or unregistered target is a warning.
       private def self.resolve_relation_doctype(
@@ -1230,7 +1326,8 @@ module Facet
         issues : Array(Issue),
       ) : DoctypeDefinition?
         target = obj["doctype"]?.try(&.as_s?)
-        return nil if target.nil? || target.empty? # already reported by the required-prop check
+        return nil if target.nil? || target.empty?   # already reported by the required-prop check
+        return nil unless qualified_doctype?(target) # qualification error already reported by walk_relation
         resolved = Database.with_connection(:read_only, "*") do |conn|
           Doctype::DefinitionStore.fetch(conn, target).as(DoctypeDefinition?)
         end

@@ -67,8 +67,11 @@ services:
       # fresh stack stays empty until the chain runs. The variable passes
       # through from the host environment.
       E2E_RESET: ${E2E_RESET:-0}
-    tmpfs:
-      - /data:size=1g
+    # Named volume, not tmpfs: a backend recreate keeps the artifact
+    # store bytes so Deployment rows never point at missing objects.
+    # `compose down -v` still removes the volume with the stack.
+    volumes:
+      - backend_data:/data
     depends_on:
       postgres:
         condition: service_healthy
@@ -180,3 +183,4 @@ networks:
 volumes:
   caddy_data:
   caddy_config:
+  backend_data:

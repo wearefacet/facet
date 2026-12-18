@@ -71,6 +71,11 @@ module Facet
                 end
                 case result
                 in Export::Result
+                  # `Export.call` returns the bundle in memory; the
+                  # definition-only path must still hand it to the writer,
+                  # or `close` finalizes an empty writer and no archive
+                  # lands on disk.
+                  writer.write_definitions(result.bundle) unless options.with_documents
                   writer.close
                   print_export_summary(result, paths[i], label: domain)
                 in Facet::ServiceError
