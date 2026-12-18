@@ -449,6 +449,7 @@ module Facet
           # (new source doctypes appear) without restarting the subscriber.
           until @stopped
             turn_failed = false
+            got_shards = false
 
             begin
               refresh_channels_if_changed
@@ -457,6 +458,7 @@ module Facet
               # no bindings yet), skip the work below and just sleep.
               unless @channels.empty?
                 sharded_channels = acquire_locks(@redis)
+                got_shards = !sharded_channels.empty?
 
                 all_channels = [*@channels.map(&.[0]), *sharded_channels]
                 output = read_stream(@redis, all_channels)
@@ -494,7 +496,18 @@ module Facet
             # re-acquire within microseconds and a live peer would starve.
             # A failed turn already slept in `record_failure` while holding
             # the locks, so it does not sleep twice.
-            sleep_block unless turn_failed
+            #
+            # An instance that acquired no shard retries sooner than the
+            # holder's adaptive sleep. The loops otherwise keep the same
+            # period and a fixed phase; a peer that keeps waking during the
+            # holder's lock window never reaches the unlock gap and starves.
+            if turn_failed
+              # Already backed off while holding the locks.
+            elsif got_shards
+              sleep_block
+            else
+              interruptible_sleep((@config.min_block_time * 0.5).seconds)
+            end
           end
         end
 
