@@ -109,7 +109,10 @@
 		{#snippet children(meta)}
 			{#if chips.length > 0}
 				<div class="rle-chips" aria-describedby={meta.describedBy}>
-					{#each chips as token, i (token)}
+					<!-- Key chips by index, never token: stored arrays and the Builder
+					     preview can repeat an entry, and a duplicate key throws
+					     `each_key_duplicate`. -->
+					{#each chips as token, i (i)}
 						<span class="rle-chip">
 							<Capsule {driver} reference={token} qualifiedDoctype={doctype} />
 							{#if !disabled}

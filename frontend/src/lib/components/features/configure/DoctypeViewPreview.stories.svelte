@@ -3,6 +3,7 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
+	import { expect, waitFor, within } from 'storybook/test';
 	import DoctypeViewPreview from './DoctypeViewPreview.svelte';
 	import { createMockDriver } from '$lib/datasource/mock-seed.js';
 	import { parseDoctypeDef, type DoctypeDef } from '$lib/doctype/types.js';
@@ -144,6 +145,27 @@
 
 	const emptyViews: Partial<Record<ViewKind, TemplateNode | null>> = {};
 
+	// The preview document seeds arrays with two identical values; a form
+	// template binding an input-list to such a field must render both chips.
+	const todoDef = parseDoctypeDef({
+		doctype: 'Todo',
+		domain: 'demo',
+		fields: {
+			title: { type: 'string', title: 'Title' },
+			tags: { type: 'array', title: 'Tags', items: { type: 'string' } }
+		}
+	}) as DoctypeDef;
+
+	const todoForm: TemplateNode = {
+		type: 'col',
+		children: [
+			{ type: 'input', field: 'title' },
+			{ type: 'input-list', field: 'tags', label: 'Tags', placeholder: 'Add a tag' }
+		]
+	};
+
+	const todoViews: Partial<Record<ViewKind, TemplateNode | null>> = { form: todoForm };
+
 	const { Story } = defineMeta({
 		title: 'Components/Features/Configure/DoctypeViewPreview',
 		component: DoctypeViewPreview,
@@ -196,4 +218,18 @@
 <Story
 	name="Candidate — view (fallback)"
 	args={{ def: candidateDef, views: emptyViews, kind: 'view' }}
+/>
+
+<Story
+	name="Todo — form preview (repeated array sample)"
+	args={{ def: todoDef, views: todoViews, kind: 'form' }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		// previewDocument seeds arrays with two identical entries; the form
+		// preview must render both chips instead of throwing each_key_duplicate.
+		await expect(canvas.getByRole('textbox', { name: 'Tags' })).toBeVisible();
+		await waitFor(() =>
+			expect(canvas.getAllByRole('button', { name: /^Remove / })).toHaveLength(2)
+		);
+	}}
 />
