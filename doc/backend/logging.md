@@ -78,14 +78,14 @@ Non-finite floats in `data` / `context` encode as `null`: strict JSON consumers 
 
 ## Request log
 
-`Facet::HTTP::RequestLogHandler` replaces Kemal's request log handler (registered at the same position in `Server.routes`). It emits one INFO line per handled request on the `facet.request` source with the HTTP facts as entry data under `data.http`:
+`Facet::HTTP::RequestLogHandler` replaces Kemal's request log handler: `Server.routes` sets `Kemal.config.logging = false` so the built-in handler never emits its plain-text `kemal` line, and registers the Facet handler in the slot Kemal reserves for it (position 1, right after `InitHandler`). It is the outermost Facet handler, so it wraps the whole middleware and routing chain and measures the end-to-end request time. It emits one INFO line per handled request on the `facet.request` source with the HTTP facts as entry data under `data.http`:
 
 | Key | Content |
 | --- | --- |
 | `method` | HTTP verb |
 | `path` | Request path (query string stripped by the artifact routes' own hygiene, see below) |
 | `status` | Final response status code |
-| `duration_ms` | Handler time in milliseconds |
+| `duration_ms` | End-to-end request time in milliseconds, from the request-log handler entry to the completion of the full handler chain |
 | `host` | Request host |
 
 Kemal's default plain-text request log on the `kemal` source no longer runs.

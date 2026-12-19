@@ -68,6 +68,21 @@ end
 
 # ── Tests ──────────────────────────────────────────────────────────────────
 
+describe "request log registration" do
+  it "runs only the Facet request logger, outermost in the chain" do
+    handlers = Kemal.config.handlers
+    Kemal.config.logging.should be_false
+    handlers.none?(Kemal::RequestLogHandler).should be_true
+
+    log_index = handlers.index { |handler| handler.is_a?(Facet::HTTP::RequestLogHandler) }
+    metrics_index = handlers.index { |handler| handler.is_a?(Facet::HTTP::MetricsHandler) }
+
+    log_index.should eq(1)
+    handlers[0].is_a?(Kemal::InitHandler).should be_true
+    log_index.not_nil!.should be < metrics_index.not_nil!
+  end
+end
+
 describe "HTTP Server endpoints" do
   before_each do
     seed_test_doctypes

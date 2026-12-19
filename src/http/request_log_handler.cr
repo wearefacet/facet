@@ -12,10 +12,12 @@ module Facet
     # the JSON formatter emits them under a `http` object, so a log store
     # can index method, path, status and duration without parsing text.
     #
-    # Registered at the position Kemal reserves for its own request log
-    # handler (see `Facet::HTTP::Server.routes`), so the wrap order matches
-    # the historical one: it measures every downstream handler, including
-    # route matching.
+    # Kemal's built-in request log handler is disabled and this handler is
+    # registered in the slot Kemal reserves for it (see
+    # `Facet::HTTP::Server.routes`): position 1, right after `InitHandler`.
+    # It is therefore the outermost Facet handler and measures every
+    # downstream handler, including route matching, so `duration_ms` is the
+    # end-to-end request time.
     class RequestLogHandler < Kemal::Handler
       Log = ::Log.for("facet.request")
 
