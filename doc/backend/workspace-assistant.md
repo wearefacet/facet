@@ -123,14 +123,15 @@ unreachable through the mutation path since the field gained `min: 0`).
 `Workspace::Registrar.register(agent, context, auth_context)` mounts
 the tool set on the streaming turn's `Agent`. No connection is captured at
 registration: each database-backed callback opens its own connection with
-`Database.with_db` on the fiber that executes it (the agent loop), keeping
-it separate from the streaming drain fiber's pinned connection.
+`Database.with_db` on the fiber that executes it (the agent loop). The
+stream route and its drain fiber hold no connection across the turn —
+each database operation opens its own short-lived connection.
 
 | Tool | Kind | Callback |
 |---|---|---|
 | every `AgentTools::Registry` entry except `ping` | document | Delegates to `AgentTools::Registry.execute(auth_context, name, args_json)`. A `ToolError` renders as the error envelope with the registry's structured payload as `details`. Schema, description, caps, and RBAC all come from the catalogue — see [`agent-tools.md`](agent-tools.md). |
 | `read_skill` | skill | Returns a workspace skill's raw markdown body. Unknown name → error envelope. |
-| `navigate` | UI | Validates the target shape; a document target additionally requires read access (`projection` exists, not a tombstone, `ReadEnforcer` allows) on a connection opened for the callback. The frontend builds the URL from the forwarded arguments. |
+| `navigate` | UI | Validates the target shape; a document target additionally requires read access (`projection` exists, not a tombstone, `ReadEnforcer` allows) on a connection opened for the callback — collection and domain targets open no connection. The frontend builds the URL from the forwarded arguments. |
 | `show_documents` | UI | Partitions the requested ids into `rendered` (readable) and `skipped`. A skip covers missing, tombstoned, and denied alike — the reason is never disclosed. `display` is `card` (default) or `inline`. `ids` must be a non-empty array of string ids (the schema declares `items: string` + `minItems: 1`); a malformed `ids` argument fails with the received shape named in the error text (for example `empty array`, `non-string item at index 0 (number)`). |
 
 Toolset parity: the mounted document tools are exactly

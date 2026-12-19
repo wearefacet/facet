@@ -78,7 +78,7 @@ module Facet
         # Registers every tool onto `agent`. Each database-backed tool
         # callback opens its own connection on the fiber that runs it (the
         # agent loop) when called. No connection is captured at registration:
-        # the streaming drain fiber holds a different pinned connection for
+        # the stream's drain fiber opens short-lived connections for
         # checkpoints, and two fibers must never share one `DB::Connection`.
         #
         # Write tools are only registered once `context.draft_domain` has
@@ -248,8 +248,8 @@ module Facet
 
         # Registers a tool whose callback receives a connection opened on the
         # fiber that executes it (the agent loop). `Database.with_db` pins per
-        # fiber, so the callback never shares the streaming drain fiber's
-        # connection — the checkpoint UPDATE and tool queries stay isolated.
+        # fiber, so the callback never shares a connection opened by the drain
+        # fiber — the checkpoint UPDATE and tool queries stay isolated.
         private def self.register_db_tool(
           agent : Agent,
           name : String,

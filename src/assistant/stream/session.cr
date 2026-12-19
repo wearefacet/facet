@@ -207,7 +207,6 @@ module Facet
         @checkpoint_size : Int32 = 0
 
         def initialize(
-          @db : DB::Connection,
           @conversation_id : String,
           @content : String,
           @attachments : Array(String)? = nil,
@@ -348,25 +347,25 @@ module Facet
         # Endpoint, key, and model resolve together because they are
         # provider-coupled.
         private def build_agent(tool_trace_handler : ToolTraceHandler, refusal_stop : TerminalRefusalStop) : Agent
-          result = Resume.call(@db, @conversation_id)
-
-          case result
-          in Resume::Result::Restored
-            session = result.session
-            config = SystemSettings::AssistantView.build(
-              @db,
-              session.conversation.system_prompt,
-            )
-            @model = config.model
-            agent = Agent.new(config.to_agent_config)
-            @tool_registrar.call(agent)
-            agent.use(tool_trace_handler)
-            agent.use(refusal_stop)
-            agent.load(session.session_json)
-            agent
-          in Facet::ServiceError
-            raise AgentError.new("Failed to resume conversation: #{result.message}")
+          session, config = Facet::Database.with_db do |db|
+            result = Resume.call(db, @conversation_id)
+            case result
+            in Resume::Result::Restored
+              restored = result.session
+              view = SystemSettings::AssistantView.build(db, restored.conversation.system_prompt)
+              {restored, view}
+            in Facet::ServiceError
+              raise AgentError.new("Failed to resume conversation: #{result.message}")
+            end
           end
+
+          @model = config.model
+          agent = Agent.new(config.to_agent_config)
+          @tool_registrar.call(agent)
+          agent.use(tool_trace_handler)
+          agent.use(refusal_stop)
+          agent.load(session.session_json)
+          agent
         end
 
         # ── Stream drain loop ────────────────────────────────────────────
@@ -638,7 +637,9 @@ module Facet
           json = JSON.build do |builder|
             builder.array { snapshot.each(&.to_json(builder)) }
           end
-          Turn.checkpoint(@db, turn_id, json)
+          Facet::Database.with_db do |db|
+            Turn.checkpoint(db, turn_id, json)
+          end
         end
 
         # Truncation: the provider closed the stream before any chunk
@@ -724,7 +725,7 @@ module Facet
 
           usage_json = usage.to_json
 
-          Facet::Database.with_transaction(@db) do |tx|
+          Facet::Database.with_transaction do |tx|
             complete = Turn.complete(
               tx,
               turn_id: turn_id,
@@ -750,17 +751,19 @@ module Facet
           turn_id = @turn_id
 
           if turn_id
-            Turn.complete(
-              @db,
-              turn_id: turn_id,
-              response_messages_json: "[]",
-              usage_json: empty_usage_json,
-              status: "error",
-              error: error,
-            )
+            Facet::Database.with_db do |db|
+              Turn.complete(
+                db,
+                turn_id: turn_id,
+                response_messages_json: "[]",
+                usage_json: empty_usage_json,
+                status: "error",
+                error: error,
+              )
+            end
             turn_id
           else
-            result = Facet::Database.with_transaction(@db) do |tx|
+            result = Facet::Database.with_transaction do |tx|
               Turn.create_terminal(
                 tx,
                 conversation_id: @conversation_id,
@@ -897,16 +900,18 @@ module Facet
           account_id = @account_id
           return if account_id.nil?
 
-          Usage.insert(
-            @db,
-            account_id,
-            @conversation_id,
-            turn_id,
-            @model,
-            input_tokens,
-            output_tokens,
-            estimated: estimated,
-          )
+          Facet::Database.with_db do |db|
+            Usage.insert(
+              db,
+              account_id,
+              @conversation_id,
+              turn_id,
+              @model,
+              input_tokens,
+              output_tokens,
+              estimated: estimated,
+            )
+          end
           estimated_label = estimated.to_s
           if input_tokens > 0
             Facet::Metrics.inc(

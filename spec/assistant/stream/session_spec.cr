@@ -784,7 +784,6 @@ describe Facet::Assistant::Stream::Session do
           # the same value to the session, so the persisted row and the live
           # cancel channel agree from the start.
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
             turn_token: "route-generated-token",
@@ -809,7 +808,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
           )
@@ -858,7 +856,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hi",
           )
@@ -894,7 +891,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
           )
@@ -944,7 +940,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
             account_id: "acct_1",
@@ -990,7 +985,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
             account_id: "acct_1",
@@ -1024,7 +1018,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
             account_id: "acct_1",
@@ -1092,7 +1085,6 @@ describe Facet::Assistant::Stream::Session do
           end
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "What is the weather in Paris?",
             account_id: "acct_1",
@@ -1134,7 +1126,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
           )
@@ -1218,7 +1209,6 @@ describe Facet::Assistant::Stream::Session do
           end
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "What is the weather in Paris?",
             account_id: "acct_1",
@@ -1297,7 +1287,6 @@ describe Facet::Assistant::Stream::Session do
           end
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "What is the weather in Paris?",
             tool_registrar: registrar,
@@ -1359,7 +1348,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
             account_id: "acct_1",
@@ -1401,7 +1389,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
           )
@@ -1434,7 +1421,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
             account_id: "acct_1",
@@ -1490,7 +1476,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
           )
@@ -1535,7 +1520,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hi",
             account_id: "acct_1",
@@ -1595,7 +1579,6 @@ describe Facet::Assistant::Stream::Session do
           end
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "What is the weather in Paris?",
             account_id: "acct_1",
@@ -1643,7 +1626,6 @@ describe Facet::Assistant::Stream::Session do
           capture = DeadOnFlushSSE.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
           )
@@ -1674,7 +1656,6 @@ describe Facet::Assistant::Stream::Session do
           capture = DeadOnWriteSSE.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
           )
@@ -1703,7 +1684,6 @@ describe Facet::Assistant::Stream::Session do
           capture = DeadOnTLSWriteSSE.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
           )
@@ -1751,7 +1731,6 @@ describe Facet::Assistant::Stream::Session do
           end
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "What is the weather in Paris?",
             account_id: "acct_1",
@@ -1789,7 +1768,6 @@ describe Facet::Assistant::Stream::Session do
           capture = SSECapture.new
 
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "hello",
           )
@@ -1852,7 +1830,6 @@ describe Facet::Assistant::Stream::Session do
 
           capture = SSECapture.new
           session = Facet::Assistant::Stream::Session.new(
-            db,
             conversation_id: conversation_id,
             content: "fourth",
           )

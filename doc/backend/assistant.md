@@ -341,7 +341,7 @@ The streaming endpoint is the same `POST /Api/assistant/conversations/:id/stream
 
 All tool callbacks return a JSON string in the shared `Facet::Assistant::Tools` envelope (`src/assistant/tools.cr`). Success: `{"ok":true,"data":...}`. Error: `{"ok":false,"error":"...","details":[...]}`.
 
-Database-backed callbacks run on the agent fiber, concurrently with the drain fiber's checkpoint writes. They open their own connection per call (the registrar's `register_db_tool` wrapper) and never capture the route's pinned connection — see `doc/backend/agent-conversations.md` → Fiber ownership.
+Database-backed callbacks run on the agent fiber, concurrently with the drain fiber's checkpoint writes. They open their own connection per call (the registrar's `register_db_tool` wrapper) and never capture a route connection — see `doc/backend/agent-conversations.md` → Fiber ownership.
 
 **Exception:** `read_skill` returns the skill's raw markdown body on success (no envelope) — the body already begins with a `# Title` heading. Returning it raw avoids JSON-escaping the markdown. Errors still use the standard envelope.
 

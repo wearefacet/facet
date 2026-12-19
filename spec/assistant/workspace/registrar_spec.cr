@@ -396,6 +396,41 @@ describe Facet::Assistant::Workspace::Registrar do
         data["navigated"].as_bool.should be_true
       end
     end
+
+    it "opens no database connection for collection or domain targets" do
+      agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
+
+      # Hold the single write-limiter slot: a callback that checks out a
+      # connection blocks on the semaphore, while a shape-only ack returns
+      # without touching the database.
+      Facet::WriteLimiter.configure(
+        Facet::WriteLimiter::Config.new(rate: 1000.0, max_concurrency: 1),
+      )
+      semaphore = Facet::WriteLimiter.concurrency.not_nil!
+      semaphore.wait
+      begin
+        results = [
+          {"target" => JSON::Any.new("collection"), "domain" => JSON::Any.new("wsreg"), "doctype" => JSON::Any.new("T1"), "view_slug" => JSON::Any.new("open")},
+          {"target" => JSON::Any.new("domain"), "domain" => JSON::Any.new("wsreg")},
+        ].map do |args|
+          done = Channel(JSON::Any).new(1)
+          spawn do
+            done.send(call_workspace_tool(agent, "navigate", args))
+          end
+          select
+          when result = done.receive
+            result
+          when timeout(2.seconds)
+            fail "navigate checked out a database connection for target '#{args["target"].as_s}'"
+          end
+        end
+
+        results.each(&.["ok"].as_bool.should(be_true))
+      ensure
+        semaphore.signal
+        Facet::WriteLimiter.reset
+      end
+    end
   end
 
   describe "show_documents" do

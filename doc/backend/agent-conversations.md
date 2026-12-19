@@ -314,29 +314,35 @@ Redis cancel subscription.
 
 | Method | Description |
 |---|---|
-| `.new(db, conversation_id, content, attachments?, api_key?, account_id?, tool_registrar, argument_tools)` | Constructs a session. The optional `tool_registrar` block is called with the freshly-built `Agent` so the caller can register tools via `Agent#register_tool` before `ask`. `account_id` attributes the turn on the usage ledger — `nil` (system bypass, anonymous caller) means the turn writes no `assistant_usage` row. `argument_tools` names the UI tools whose raw `arguments` forward on the `tool_call` chunk |
+| `.new(conversation_id, content, attachments?, account_id?, tool_registrar, argument_tools, turn_token?)` | Constructs a session. The optional `tool_registrar` block is called with the freshly-built `Agent` so the caller can register tools via `Agent#register_tool` before `ask`. `account_id` attributes the turn on the usage ledger — `nil` (system bypass, anonymous caller) means the turn writes no `assistant_usage` row. `argument_tools` names the UI tools whose raw `arguments` forward on the `tool_call` chunk |
 | `#run(io, redis_url, cancel_ttl, turn_id)` | Runs a streaming turn for the pre-opened `running` row, writing SSE events to `io`. Completes the row on every exit path with the terminal status. Returns a `Result` (`turn_id`, `finish_reason`, `error`, `cancelled`) |
 
 #### Fiber ownership
 
 The streaming route runs `Session#run` on the request fiber, which drains
-`Response#stream` and writes the turn checkpoints (`Turn.checkpoint`) on
-its pinned connection. `Agent#ask` hands work to the agent's own fiber,
-which executes the registered tool callbacks (`agent-cr` `run_loop` →
-`run_tool`). The two fibers run concurrently, so **a tool callback must
-never capture the route's `DB::Connection`**. Every database-backed tool
-opens its own connection at call time with `Database.with_db` (pins are
-fiber-local, so the agent fiber checks out a separate connection). The
-registrars for every conversation kind follow this rule — see
+`Response#stream` and writes the turn checkpoints (`Turn.checkpoint`).
+`Agent#ask` hands work to the agent's own fiber, which executes the
+registered tool callbacks (`agent-cr` `run_loop` → `run_tool`). The two
+fibers run concurrently, so **a tool callback must never capture the
+route's `DB::Connection`**. Every database-backed tool opens its own
+connection at call time with `Database.with_db` (pins are fiber-local, so
+the agent fiber checks out a separate connection). The registrars for
+every conversation kind follow this rule — see
 `DomainBuilder::Registrar.register_db_tool` and
 `Workspace::Registrar.register`.
+
+The session holds no connection. Each database operation — agent build,
+checkpoint, terminal persist, usage write — opens a short-lived connection
+for that operation only, and the route holds no connection across
+`Session#run`. This keeps the write-limiter concurrency slot free while
+the turn waits on the agent: with `write_limiter.max_concurrency: 1`, a
+connection held across the stream would block every tool callback that
+needs its own connection and deadlock the turn.
 
 Sharing one `DB::Connection` / `PG::Connection` across the two fibers
 interleaves protocol frames and, on a TLS connection, re-enters OpenSSL's
 `SSL_read` concurrently — this corrupted the heap in production
-(`malloc(): unsorted double linked list corrupted`). Keep the session's
-`@db` for request-fiber work only (resume, checkpoints, terminal persist,
-usage writes).
+(`malloc(): unsorted double linked list corrupted`).
 
 `run` arms the cancel subscriber **before** the `meta` event and before
 `agent.ask`, so a cancel that races the request start is still observed. The

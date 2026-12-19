@@ -129,7 +129,7 @@ describe "Assistant hot settings" do
         turn_id = open_turn(db, conversation_id, "hello")
 
         capture = SSERamCapture.new
-        session = Facet::Assistant::Stream::Session.new(db, conversation_id: conversation_id, content: "hello")
+        session = Facet::Assistant::Stream::Session.new(conversation_id: conversation_id, content: "hello")
         session.run(capture, redis_url, 5, turn_id)
 
         server.models.should eq(["model-a"])
@@ -139,7 +139,7 @@ describe "Assistant hot settings" do
 
         turn_id2 = open_turn(db, conversation_id, "again")
         capture2 = SSERamCapture.new
-        session2 = Facet::Assistant::Stream::Session.new(db, conversation_id: conversation_id, content: "again")
+        session2 = Facet::Assistant::Stream::Session.new(conversation_id: conversation_id, content: "again")
         session2.run(capture2, redis_url, 5, turn_id2)
 
         # The SAME conversation now runs on model B.
@@ -158,12 +158,12 @@ describe "Assistant hot settings" do
         conversation_id = new_conversation(db, "ledger")
 
         turn_id = open_turn(db, conversation_id, "hello")
-        session = Facet::Assistant::Stream::Session.new(db, conversation_id: conversation_id, content: "hello", account_id: "acct-hot")
+        session = Facet::Assistant::Stream::Session.new(conversation_id: conversation_id, content: "hello", account_id: "acct-hot")
         session.run(SSERamCapture.new, redis_url, 5, turn_id)
 
         pin_setting(db, %({"assistant": {"model": "model-b"}}))
         turn_id2 = open_turn(db, conversation_id, "again")
-        session2 = Facet::Assistant::Stream::Session.new(db, conversation_id: conversation_id, content: "again", account_id: "acct-hot")
+        session2 = Facet::Assistant::Stream::Session.new(conversation_id: conversation_id, content: "again", account_id: "acct-hot")
         session2.run(SSERamCapture.new, redis_url, 5, turn_id2)
 
         models = db.query_all(
@@ -189,7 +189,7 @@ describe "Assistant hot settings" do
 
         conversation_id = new_conversation(db, "key")
         turn_id = open_turn(db, conversation_id, "hello")
-        session = Facet::Assistant::Stream::Session.new(db, conversation_id: conversation_id, content: "hello")
+        session = Facet::Assistant::Stream::Session.new(conversation_id: conversation_id, content: "hello")
         session.run(SSERamCapture.new, redis_url, 5, turn_id)
         server.models.size.should eq(1) # the first turn went through with key v1
 
@@ -200,7 +200,7 @@ describe "Assistant hot settings" do
         pin_setting(db, %({"assistant": {"api_key": "#{handle2}"}}))
 
         turn_id2 = open_turn(db, conversation_id, "again")
-        session2 = Facet::Assistant::Stream::Session.new(db, conversation_id: conversation_id, content: "again")
+        session2 = Facet::Assistant::Stream::Session.new(conversation_id: conversation_id, content: "again")
         session2.run(SSERamCapture.new, redis_url, 5, turn_id2)
 
         # Both turns reached the provider — the rotation took effect.
@@ -220,7 +220,7 @@ describe "Assistant hot settings" do
         conversation_id = new_conversation(db, "prompt")
 
         turn_id = open_turn(db, conversation_id, "hello")
-        session = Facet::Assistant::Stream::Session.new(db, conversation_id: conversation_id, content: "hello")
+        session = Facet::Assistant::Stream::Session.new(conversation_id: conversation_id, content: "hello")
         result = session.run(SSERamCapture.new, redis_url, 5, turn_id)
         result.error.should be_nil
 

@@ -70,9 +70,9 @@ module Facet
         #
         # Every tool callback that needs a database opens its own connection
         # on the fiber that executes it (the agent loop). No connection is
-        # captured at registration: the streaming drain fiber holds a
-        # different pinned connection for checkpoints, and two fibers must
-        # never share one `DB::Connection`. Document tools open their own
+        # captured at registration: the stream's drain fiber opens short-lived
+        # connections for checkpoints, and two fibers must never share one
+        # `DB::Connection`. Document tools open their own
         # connection through `AgentTools::Registry.execute`. Every delegated
         # call carries a root `assistant` cause, so the mutations its write
         # tools make are auditable as assistant-driven (the REST session
@@ -145,31 +145,32 @@ module Facet
             target = string_arg(args, "target")
             domain = string_arg(args, "domain")
 
-            Database.with_db do |db|
-              case target
-              when "document"
-                doctype = string_arg(args, "doctype")
-                id = string_arg(args, "id")
-                unless document_readable?(db, domain, doctype, id, auth_context)
-                  next Assistant::Tools.error("Document '#{domain}.#{doctype}.#{id}' is not available")
-                end
-                Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype, id: id})
-              when "collection"
-                doctype = string_arg(args, "doctype")
-                view_slug = args["view_slug"]?.try(&.as_s?)
-                if view_slug
-                  Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype, view_slug: view_slug})
-                else
-                  Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype})
-                end
-              when "domain"
-                # Shape only — the domain overview is reachable by every
-                # authenticated caller; an unknown domain lands on the app's
-                # own 404 surface.
-                Assistant::Tools.ok({navigated: true, target: target, domain: domain})
-              else
-                Assistant::Tools.error("Unknown target '#{target}' — expected 'document', 'collection', or 'domain'")
+            case target
+            when "document"
+              doctype = string_arg(args, "doctype")
+              id = string_arg(args, "id")
+              readable = Database.with_db do |db|
+                document_readable?(db, domain, doctype, id, auth_context)
               end
+              unless readable
+                next Assistant::Tools.error("Document '#{domain}.#{doctype}.#{id}' is not available")
+              end
+              Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype, id: id})
+            when "collection"
+              doctype = string_arg(args, "doctype")
+              view_slug = args["view_slug"]?.try(&.as_s?)
+              if view_slug
+                Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype, view_slug: view_slug})
+              else
+                Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype})
+              end
+            when "domain"
+              # Shape only — the domain overview is reachable by every
+              # authenticated caller; an unknown domain lands on the app's
+              # own 404 surface.
+              Assistant::Tools.ok({navigated: true, target: target, domain: domain})
+            else
+              Assistant::Tools.error("Unknown target '#{target}' — expected 'document', 'collection', or 'domain'")
             end
           end
         end
