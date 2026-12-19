@@ -104,7 +104,7 @@ module Facet
           register_check_doctype(agent)
           register_check_domain(agent, context)
           register_read_skill(agent)
-          register_ui_tools(agent)
+          register_ui_tools(agent, context)
 
           verified = Database.with_db { |db| context.verify_draft_domain?(db) }
           return unless verified
@@ -242,8 +242,9 @@ module Facet
         private def self.schema_object(
           properties : Hash(String, P),
           required : Array(String),
+          additional_properties : Bool? = nil,
         ) : Hash(String, JSON::Any) forall P
-          Tools.schema_object(properties, required)
+          Tools.schema_object(properties, required, additional_properties: additional_properties)
         end
 
         # Registers a tool whose callback receives a connection opened on the

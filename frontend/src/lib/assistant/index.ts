@@ -66,6 +66,15 @@ export {
 } from './tool-call-helpers.js';
 export { reconstructTurns, type UiTurn } from './reconstruct-turns.js';
 export {
+	describeToolCall,
+	humanizeIdentifier,
+	iconForTool,
+	type DescribeToolCallInput,
+	type ToolCallDisplay,
+	type ToolCallIcon,
+	type ToolCallTone
+} from './tool-call-display.js';
+export {
 	UI_TOOL_NAMES,
 	buildPreviewDocument,
 	fakeFieldValue,

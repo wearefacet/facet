@@ -381,4 +381,30 @@ describe('reconstructTurns — preview_view replay', () => {
 			{ type: 'preview', preview: { spec: { kind: 'document', template }, status: 'error' } }
 		]);
 	});
+
+	it('rebuilds a reference-mode preview card from persisted arguments', () => {
+		const out = reconstructTurns(request, [
+			{
+				role: 'assistant',
+				content: 'Here is the preview.',
+				tool_calls: [
+					{
+						id: 'tc1',
+						name: 'preview_view',
+						arguments: JSON.stringify({ kind: 'document', view_doc_id: 'view-1' })
+					}
+				]
+			},
+			{ role: 'tool', tool_call_id: 'tc1', name: 'preview_view', content: '{"ok":true}' }
+		]);
+		const seg = out[1];
+		if (seg.kind !== 'agent') throw new Error('expected agent');
+		expect(seg.parts).toEqual([
+			{ type: 'text', content: 'Here is the preview.' },
+			{
+				type: 'preview',
+				preview: { spec: { kind: 'document', view_doc_id: 'view-1' }, status: 'ok' }
+			}
+		]);
+	});
 });

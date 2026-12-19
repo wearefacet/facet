@@ -72,10 +72,24 @@ describe('parseViewPreview', () => {
 		]);
 	});
 
+	it('parses a document-kind payload that references a view doc id', () => {
+		const spec = parseViewPreview(
+			JSON.stringify({ kind: 'document', view_doc_id: '06VIEW', title: 'Reference view' })
+		);
+		expect(spec).toEqual({
+			kind: 'document',
+			view_doc_id: '06VIEW',
+			title: 'Reference view'
+		});
+	});
+
 	it('rejects unknown kinds and bad surfaces', () => {
 		expect(parseViewPreview(JSON.stringify({ kind: 'grid' }))).toBeNull();
 		expect(parseViewPreview(JSON.stringify({ kind: 'collection', surface: 'kanban' }))).toBeNull();
 		expect(parseViewPreview(JSON.stringify({ kind: 'document', template: [] }))).toBeNull();
+		expect(parseViewPreview(JSON.stringify({ kind: 'document' }))).toBeNull();
+		expect(parseViewPreview(JSON.stringify({ kind: 'document', view_doc_id: '' }))).toBeNull();
+		expect(parseViewPreview(JSON.stringify({ kind: 'document', view_doc_id: 7 }))).toBeNull();
 		expect(parseViewPreview('not json')).toBeNull();
 		expect(parseViewPreview(undefined)).toBeNull();
 	});

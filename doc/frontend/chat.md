@@ -12,9 +12,9 @@ The driver layer, the chat core, and the markdown layer are also extracted into 
 | `frontend/src/lib/components/features/chat/Markdown.svelte`             | Renders markdown segments to HTML; renders fenced code blocks with highlight.js and `mermaid` blocks via `MermaidDiagram`. Re-compiles reactively so streaming works.                                                                                                                                                    |
 | `frontend/src/lib/components/primitives/content/MermaidDiagram.svelte`  | Lazy-loads `mermaid` and renders a diagram source to SVG. Shows a placeholder during streaming and an error card on parse failure. Shared with the longtext editor's mermaid node view (`primitives/content/mermaid-fence.ts`).                                                                                          |
 | `frontend/src/lib/components/features/chat/ChatBubble.svelte`           | A single message bubble. User → right-aligned bubble; agent → flush-left with name/tag header.                                                                                                                                                                                                                           |
-| `frontend/src/lib/components/features/chat/ToolCallBar.svelte`          | Mono-font trace bar showing the last tool the agent called, with a status pill.                                                                                                                                                                                                                                          |
+| `frontend/src/lib/components/features/chat/ToolCallBar.svelte`          | Tool-call bar with a human sentence, per-tool icon, and status pill; the technical name, arguments, and raw result live in the disclosure body.                                                                                                                                                                          |
 | `frontend/src/lib/components/features/chat/ChatTurnPanel.svelte`        | One assistant turn: the agent header once, then the ordered parts — text bubbles, reasoning blocks, tool bars, preview cards, and the workspace surfaces (rows, cards, stats). The header carries the answer copy affordance.                                                                                            |
-| `frontend/src/lib/components/features/chat/ViewPreviewCard.svelte`      | Inline preview card rendered for `preview_view` UI-tool calls: shows a document view template or a collection surface (table/calendar) against fake data. Under-renders its body while off-screen (IntersectionObserver) and has a full-page expand overlay.                                                             |
+| `frontend/src/lib/components/features/chat/ViewPreviewCard.svelte`      | Inline preview card rendered for `preview_view` UI-tool calls: shows a document view template or a collection surface (table/calendar) against fake data. Reference mode (`view_doc_id`) resolves the `core.DocumentView` template through the data driver. Under-renders its body while off-screen (IntersectionObserver) and has a full-page expand overlay. |
 | `frontend/src/lib/components/features/chat/DocumentCard.svelte`         | One document inside the chat — compact row or card. Resolves the record via the data driver (60s cache), the doctype via `DoctypeRegistry`, and card mode also the doctype's document-view template. Loading and error states; click → host hook (peek drawer) or `goto`.                                                |
 | `frontend/src/lib/components/features/chat/StatsCard.svelte`            | Metric tiles for a resolved `aggregate_documents` call — one tile per currency of a money bag, one tile otherwise. The value renders as received (a computed metric, not display data).                                                                                                                                  |
 | `frontend/src/lib/components/features/chat/ChatPanel.svelte`            | Reusable chat core: conversation rail, thread, composer, and the turn logic (part accumulation, UI-tool chunk handling, cancel, replay load). One component, two hosts.                                                                                                                                                  |
@@ -31,7 +31,7 @@ The driver layer, the chat core, and the markdown layer are also extracted into 
 | `frontend/src/lib/components/features/chat/ConversationList.svelte`     | Scrollable list of conversations with infinite pagination, context filtering, archive state (header toggle swaps live ↔ archived; row hover action), and a `+ New` action. Driven by `AssistantDriver.listConversations` + `setConversationArchived`.                                                                    |
 | `frontend/src/lib/components/features/builder/FloatingAssistant.svelte` | The builder mount: the draft-scoped glue (conversation factory, page context, `go_to_page`, draft badge/daymark) around the shared `AssistantWindow` + `ChatPanel`. Mounts floating (through `AssistantHost`) or docked as the builder shell's column (through the root layout's `AppShell` dock snippet).               |
 
-The pure logic the parts machinery lives in `frontend/src/lib/assistant/`: `tool-call-helpers.ts` (parts model + chunk application), `reconstruct-turns.ts` (replay), `ui-tools.ts` (UI-tool parsers). |
+The pure logic the parts machinery lives in `frontend/src/lib/assistant/`: `tool-call-helpers.ts` (parts model + chunk application), `reconstruct-turns.ts` (replay), `ui-tools.ts` (UI-tool parsers), `tool-call-display.ts` (human tool-call labels and icons from the resolved output). |
 
 ## Public API
 
@@ -66,15 +66,23 @@ The pure logic the parts machinery lives in `frontend/src/lib/assistant/`: `tool
 ### `ToolCallBar`
 
 ```svelte
-<ToolCallBar name="inspect_domain" detail="inspected domain crm" result="6 doctypes" status="ok" />
+<ToolCallBar
+	name="create_document"
+	detail="domain=crm, doctype=TodoMember"
+	result={createdDocumentJson}
+	status="ok"
+/>
 ```
 
-| Prop     | Type                           | Default | Description                                                                                          |
-| -------- | ------------------------------ | ------- | ---------------------------------------------------------------------------------------------------- |
-| `name`   | `string`                       | —       | Tool name. If it starts with `search` or `inspect`, a search icon is shown; otherwise a wrench icon. |
-| `detail` | `string`                       | —       | Human-readable summary of what the tool did.                                                         |
-| `result` | `string`                       | —       | Result summary shown on the right (e.g. `"6 doctypes"`).                                             |
-| `status` | `'running' \| 'ok' \| 'error'` | `'ok'`  | Status of the call. `running` shows a spinner; `ok` a check; `error` an alert.                       |
+| Prop     | Type                           | Default | Description                                                                                                                                                  |
+| -------- | ------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`   | `string`                       | —       | Tool name. `tool-call-display.ts` maps it to a human label and an icon; unknown tools fall back to a humanized name and the wrench.                          |
+| `detail` | `string`                       | —       | Technical argument summary — shown only inside the expanded body.                                                                                            |
+| `result` | `string`                       | —       | Tool output. The summary sentence and muted context derive from its JSON fields (`display_name`, `doc_type`, `doc_id`, issue counts, …); the raw value renders in the expanded body. |
+| `status` | `'running' \| 'ok' \| 'error'` | `'ok'`  | Status of the call. `running` shows a spinner; `ok` a check (or a warning issue count for `check_*` results); `error` an alert.                              |
+| `icon`   | `ToolCallIcon`                 | derived | Optional icon override. Defaults to the per-tool icon mapping.                                                                                               |
+
+All summary text comes from Paraglide keys (`assistant_tool_*`) in `messages/en.json` and `messages/fr.json`; the expanded body keeps the technical trace (tool name, `detail`, raw `result`).
 
 ### `ThoughtBlock`
 
@@ -94,21 +102,22 @@ Once the block finished streaming, a quiet icon button (revealed on hover or foc
 ### `ViewPreviewCard`
 
 ```svelte
-<ViewPreviewCard preview={{ spec, status }} />
+<ViewPreviewCard preview={{ spec, status }} driver={documentDriver} />
 ```
 
-| Prop      | Type                                                                       | Default | Description                                                                                                                                                    |
-| --------- | -------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `preview` | `ViewPreview \| { spec: ViewPreviewSpec \| null, status: ToolCallStatus }` | —       | Parsed `preview_view` arguments plus the call status. `spec: null` (invalid payload) or `status: 'error'` renders an error note; `running` renders a skeleton. |
+| Prop      | Type                                                                       | Default                   | Description                                                                                                                                                    |
+| --------- | -------------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `preview` | `ViewPreview \| { spec: ViewPreviewSpec \| null, status: ToolCallStatus }` | —                         | Parsed `preview_view` arguments plus the call status. `spec: null` (invalid payload) or `status: 'error'` renders an error note; `running` renders a skeleton. |
+| `driver`  | `DataDriver`                                                               | `DocumentDataDriver('')`  | Data driver used to resolve the template when `spec.view_doc_id` is set (reference mode).                                                                      |
 
-The card **is** the tool-call UI for `preview_view` — these calls never render a `ToolCallBar`. For `kind: 'document'` it renders the template tree through `DocumentViewTemplate` against a fake document; for `kind: 'collection'` it renders a static fake table (columns from `config.columns`) or a `MonthGrid` calendar. Field values come from the model's `sample_data` merged over deterministic generated fallbacks (`$lib/assistant/ui-tools.ts`).
+The card **is** the tool-call UI for `preview_view` — these calls never render a `ToolCallBar`. For `kind: 'document'` it renders the template tree through `DocumentViewTemplate` against a fake document: either the inline `spec.template`, or the template of the `core.DocumentView` row named by `spec.view_doc_id` (resolved through `driver`). For `kind: 'collection'` it renders a static fake table (columns from `config.columns`) or a `MonthGrid` calendar. Field values come from the model's `sample_data` merged over deterministic generated fallbacks (`$lib/assistant/ui-tools.ts`).
 
 Two behaviours keep long sessions cheap:
 
 - **Under-render.** The heavy body mounts only while the card intersects the viewport (`IntersectionObserver`, 200px pre-roll); a skeleton shows otherwise.
 - **Expand.** A button opens the same body as a fixed full-page overlay (`Esc`/backdrop/button closes it).
 
-The parsing/validation layer is `frontend/src/lib/assistant/ui-tools.ts` — it owns `UI_TOOL_NAMES`, `parseViewPreview`, `parseGoToPage`, `parseNavigateTarget`, and the fake-data generators. `parseViewPreview` drops malformed and repeated column keys (first occurrence wins), and `parseListRowsResult` in `tool-call-helpers.ts` collapses repeated `(domain, doctype, id)` rows, so the preview table and the document list never throw `each_key_duplicate`. URL building lives at the navigation site: each assistant mount runs a per-case `resolve()` switch, so the draft domain comes from the UI, never from the tool payload. Replay path: `reconstructTurns` rebuilds preview parts from the persisted `tool_calls[].arguments`, so previews survive a session reload. `go_to_page` navigates only on the live stream (`isNavigateChunk` in the `ChatPanel` chunk loop), never on replay.
+The parsing/validation layer is `frontend/src/lib/assistant/ui-tools.ts` — it owns `UI_TOOL_NAMES`, `parseViewPreview`, `parseGoToPage`, `parseNavigateTarget`, and the fake-data generators. `parseViewPreview` drops malformed and repeated column keys (first occurrence wins), and `parseListRowsResult` in `tool-call-helpers.ts` collapses repeated `(domain, doctype, id)` rows, so the preview table and the document list never throw `each_key_duplicate`. URL building lives at the navigation site: each assistant mount runs a per-case `resolve()` switch, so the draft domain comes from the UI, never from the tool payload. Replay path: `reconstructTurns` rebuilds preview parts from the persisted `tool_calls[].arguments`, so previews survive a session reload; a reference-mode preview resolves its template through the data driver at render time. `go_to_page` navigates only on the live stream (`isNavigateChunk` in the `ChatPanel` chunk loop), never on replay.
 
 ### `ChatInput`
 
@@ -446,7 +455,7 @@ The workspace surface renders tool results as content, not as a raw trace. `appl
 | `show_documents` (running → ok; `arguments` forwarded) | `documents` — parsed arguments narrowed to the ack's `rendered` ids; a running part shows skeletons                                                                          | `DocumentCard` grid (`card`) or stack (`inline`)      |
 | `navigate` `ok` (`arguments` forwarded)                | No part — `isWorkspaceNavigateChunk` in `ChatPanel` calls the host's `navigateWorkspace`, which resolves the URL per target case with a literal `resolve()` and calls `goto` | —                                                     |
 
-A chunk whose `result` fails to parse into a part falls back to the plain `tool_call` bar, so the raw trace stays visible. The rows/stats display data re-resolves through the `documentDriver` — the payload carries identity, never display values. `navigate` runs only on the live stream; replay never re-navigates.
+A chunk whose `result` fails to parse into a part falls back to the plain `tool_call` bar, so the raw trace stays visible. A bar's human label and icon come from `tool-call-display.ts` using the resolved output; the technical `detail` and raw `result` stay inside the disclosure body. The rows/stats display data re-resolves through the `documentDriver` — the payload carries identity, never display values. `navigate` runs only on the live stream; replay never re-navigates.
 
 A typical integration:
 

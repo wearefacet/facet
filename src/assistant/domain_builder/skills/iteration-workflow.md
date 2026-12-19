@@ -41,7 +41,7 @@ General views have no `owner_id`; personal views bind `owner_id` to the creator.
 ## Referencing doctypes and previewing views
 
 - **Take `doctype`/`parent_doctype` from the tool, never retype it.** When a write tool needs a qualified doctype id (`parent_doctype` on `create_document_view`, `doctype` on `create_collection_view`), pass the exact id returned by `create_doctype` (`data.doctype_id`) or listed by `list_doctypes`. Never type a bare name, the domain alone, a label, or a value with prose — a mistyped id fails with `Doctype '…' not found`.
-- **Preview after authoring.** Call `preview_view` once a view exists so the user sees it: `kind: "document"` REQUIRES the `template` node tree; `kind: "collection"` REQUIRES `surface` (`table` or `calendar` only — `kanban`/`grid` are CollectionView surfaces, not previews). Pass `sample_data` when you can.
+- **Preview after authoring.** Call `preview_view` once a view exists so the user sees it. `kind: "document"` requires either `view_doc_id` (the `doc_id` returned by `create_document_view`/`update_document_view` — prefer it when the view exists) or the inline `template` node tree, not both. `kind: "collection"` requires `surface` (`table` or `calendar` only — `kanban`/`grid` are CollectionView surfaces, not previews). Pass `sample_data` when you can. Send only the documented keys; never invent keys such as `template_ref`.
 
 ## Reading error details
 

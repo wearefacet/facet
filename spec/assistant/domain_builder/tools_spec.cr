@@ -1392,6 +1392,94 @@ module Facet::Assistant::DomainBuilder
         end
       end
 
+      it "preview_view resolves a draft DocumentView from view_doc_id" do
+        with_db do |db|
+          context = make_domain_builder_context(db)
+          agent = build_domain_builder_agent(context)
+
+          doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
+          create_result = call_domain_builder_tool(agent, "create_document_view",
+            {"parent_doctype" => JSON::Any.new(doctype_id),
+             "kind"           => JSON::Any.new("view"),
+             "template"       => JSON.parse(%({"type":"col","children":[{"type":"capsule","value":"$label"}]}))})
+          view_id = create_result["data"]["doc_id"].as_s
+
+          result = call_domain_builder_tool(agent, "preview_view",
+            {"kind"        => JSON::Any.new("document"),
+             "view_doc_id" => JSON::Any.new(view_id)})
+
+          result["ok"].as_bool.should be_true
+          result["data"]["rendered"].as_bool.should be_true
+          result["data"]["kind"].as_s.should eq("document")
+        end
+      end
+
+      it "preview_view rejects an unknown or out-of-draft view_doc_id" do
+        with_db do |db|
+          context = make_domain_builder_context(db)
+          agent = build_domain_builder_agent(context)
+
+          missing = call_domain_builder_tool(agent, "preview_view",
+            {"kind"        => JSON::Any.new("document"),
+             "view_doc_id" => JSON::Any.new("no-such-view")})
+          missing["ok"].as_bool.should be_false
+          missing["error"].as_s.should contain("not found")
+
+          Facet::Mutation::Client.create(
+            db, "core", "Domain", doc_id: "live-domain", content: "{}",
+            actioner_id: "system:test",
+          )
+          live_doctype = seed_doctype_in_draft(db, "live-domain", "Widget")
+          Facet::Mutation::Client.create(
+            db, "core", "DocumentView", doc_id: "live-view",
+            content: %({"parent_doctype":"#{live_doctype}","kind":"view","template":{"type":"col"}}),
+            actioner_id: "system:test",
+          )
+
+          out_of_draft = call_domain_builder_tool(agent, "preview_view",
+            {"kind"        => JSON::Any.new("document"),
+             "view_doc_id" => JSON::Any.new("live-view")})
+          out_of_draft["ok"].as_bool.should be_false
+          out_of_draft["error"].as_s.should contain("not the draft")
+        end
+      end
+
+      it "preview_view rejects unknown keys and names the allowed keys" do
+        with_db do |db|
+          context = make_domain_builder_context(db)
+          agent = build_domain_builder_agent(context)
+
+          unknown = call_domain_builder_tool(agent, "preview_view",
+            {"kind"         => JSON::Any.new("document"),
+             "template_ref" => JSON::Any.new("something")})
+          unknown["ok"].as_bool.should be_false
+          unknown["error"].as_s.should contain("Unknown argument")
+          unknown["error"].as_s.should contain("template_ref")
+          unknown["error"].as_s.should contain("Allowed keys")
+          unknown["error"].as_s.should contain("view_doc_id")
+
+          missing = call_domain_builder_tool(agent, "preview_view",
+            {"kind" => JSON::Any.new("document")})
+          missing["error"].as_s.should contain("view_doc_id")
+          missing["error"].as_s.should contain("Allowed keys")
+        end
+      end
+
+      it "preview_view rejects template and view_doc_id together" do
+        with_db do |db|
+          context = make_domain_builder_context(db)
+          agent = build_domain_builder_agent(context)
+
+          result = call_domain_builder_tool(agent, "preview_view",
+            {"kind"        => JSON::Any.new("document"),
+             "view_doc_id" => JSON::Any.new("some-view"),
+             "template"    => JSON.parse(%({"type":"col"}))})
+
+          result["ok"].as_bool.should be_false
+          result["error"].as_s.should contain("not both")
+        end
+      end
+
       it "go_to_page acks a known page and rejects an unknown one" do
         with_db do |db|
           context = make_domain_builder_context(db)

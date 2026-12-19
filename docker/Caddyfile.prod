@@ -48,7 +48,7 @@
 # sign-in routes (`src/iam/oidc/routes.cr`) and sits in the backend route
 # label set (`src/http/metrics_handler.cr`), while its uppercase twin
 # `Auth` stays a legal domain id),
-# everything else the SvelteKit node server (SSR + static assets). A
+# everything else the SvelteKit frontend server (SSR + static assets). A
 # request with a method other than GET, HEAD, or OPTIONS to a lowercase
 # twin of one of these namespaces gets a 404 from the edge, with a JSON
 # message that names the case rule. The lowercase probe names
@@ -107,7 +107,7 @@ https://{$FACET_HOSTNAME:facet.localhost}:{$HTTPS_PORT:3443} {
 		reverse_proxy {$BACKEND_URL:http://backend:3000}
 	}
 
-	# The SvelteKit node server: SSR pages and static assets. This is the
+	# The SvelteKit frontend server: SSR pages and static assets. This is the
 	# HTML surface, so the anti-framing header lives here, not on the JSON
 	# API namespaces above. `X-Frame-Options` stops another site from framing
 	# the workspace.

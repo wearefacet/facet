@@ -17,7 +17,7 @@ publish pipeline. The plan that designed them:
 | Image | Contents | Runs as | Healthcheck |
 | --- | --- | --- | --- |
 | `ghcr.io/wearefacet/facet` | The Crystal binary, `src/` (assistant skill corpora + `__DIR__`-relative config resolution), `shard.yml`, the shipped config example, the entrypoint | `facet` (uid 10001) | `curl -f http://127.0.0.1:3000/Healthcheck` |
-| `ghcr.io/wearefacet/facet-frontend` | The adapter-node build output, `package.json`, production `node_modules` | `node` | `node -e fetch` — any status below 500 passes (the auth hook answers an anonymous caller with a 303/403) |
+| `ghcr.io/wearefacet/facet-frontend` | The adapter-node build output, `package.json`, production `node_modules`, served by Bun (`bun ./build/index.js`) | `bun` | `bun -e fetch` — any status below 500 passes (the auth hook answers an anonymous caller with a 303/403) |
 
 Load-bearing details:
 
@@ -30,6 +30,9 @@ Load-bearing details:
 - The frontend ships production `node_modules` because Vite externalizes the
   `package.json` `dependencies` for the SSR build — the server chunks import
   them at runtime.
+- The frontend runs the adapter-node output under the Bun runtime
+  (`oven/bun:1-slim`), not Node. Bun executes the Node-compatible build with
+  a lower memory footprint — one frontend instance runs per tenant.
 
 ## Build args
 
@@ -126,7 +129,7 @@ The stack uses two port numbers with different scopes:
 
 | Port | Who listens | Reachable from | Source |
 | --- | --- | --- | --- |
-| `3000` | The backend (Kemal binds `0.0.0.0:3000`), and the frontend node server (`PORT=3000`) | The Docker network only — compose publishes no host port for either service | `docker/backend.Dockerfile`, `docker/frontend.Dockerfile` |
+| `3000` | The backend (Kemal binds `0.0.0.0:3000`), and the frontend Bun server (`PORT=3000`) | The Docker network only — compose publishes no host port for either service | `docker/backend.Dockerfile`, `docker/frontend.Dockerfile` |
 | `${HTTPS_PORT:-3443}` | The Caddy edge | The host and the network — compose publishes it | `docker/compose.prod.yml`, `docker/.env.example` |
 
 The two services share port `3000` because they sit on separate containers.
