@@ -114,6 +114,29 @@ describe('applyChunkToParts — preview_view UI tool', () => {
 		]);
 	});
 
+	it('parses a reference-mode preview payload', () => {
+		let parts = applyChunkToParts([], {
+			kind: 'tool_call',
+			name: 'preview_view',
+			status: 'running'
+		});
+		parts = applyChunkToParts(parts, {
+			kind: 'tool_call',
+			name: 'preview_view',
+			status: 'ok',
+			arguments: JSON.stringify({ kind: 'document', view_doc_id: 'view-1', title: 'Show view' })
+		});
+		expect(parts).toEqual([
+			{
+				type: 'preview',
+				preview: {
+					spec: { kind: 'document', view_doc_id: 'view-1', title: 'Show view' },
+					status: 'ok'
+				}
+			}
+		]);
+	});
+
 	it('resolves with an error status when arguments fail validation', () => {
 		let parts = applyChunkToParts([], {
 			kind: 'tool_call',

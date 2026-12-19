@@ -313,9 +313,9 @@
 		// The stats card shows the money aggregate as per-currency tiles.
 		await expect(canvas.getByText('$ 184,250.00')).toBeVisible();
 		await expect(canvas.getByText('€ 42,980.00')).toBeVisible();
-		// The navigate call keeps its tool bar; the live handler opened the
+		// The navigate call keeps its human bar; the live handler opened the
 		// document target.
-		await expect(canvas.getByText('navigate')).toBeVisible();
+		await expect(canvas.getByText('Opened a document')).toBeVisible();
 		await waitFor(async () => {
 			await expect(navTargets).toEqual([
 				{
@@ -372,8 +372,8 @@
 		await expect(canvas.getAllByText('Identity').length).toBe(3);
 		await expect(canvas.getByText('$ 184,250.00')).toBeVisible();
 		// Replay never re-navigates: the persisted navigate call renders its
-		// bar, and no handler ran.
-		await expect(canvas.getByText('navigate')).toBeVisible();
+		// human bar, and no handler ran.
+		await expect(canvas.getByText('Opened a document')).toBeVisible();
 		expect(replayTargets.length).toBe(1);
 	}}
 >
@@ -531,7 +531,7 @@
 		await userEvent.click(canvas.getByRole('button', { name: 'Send message' }));
 		await waitFor(
 			async () => {
-				await expect(canvas.getByText('list_documents')).toBeVisible();
+				await expect(canvas.getByText('Listed documents')).toBeVisible();
 			},
 			{ timeout: 10_000 }
 		);
@@ -555,7 +555,7 @@
 		// persisted row — the replay path through turnsFromRows.
 		await waitFor(
 			async () => {
-				await expect(canvas.getByText('list_documents')).toBeVisible();
+				await expect(canvas.getByText('Listed documents')).toBeVisible();
 			},
 			{ timeout: 10_000 }
 		);
