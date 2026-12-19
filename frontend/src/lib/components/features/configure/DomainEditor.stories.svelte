@@ -44,6 +44,7 @@
 	// shared docs map so the DomainEditor can load them.
 
 	interface DomainContent {
+		label?: string;
 		name?: string;
 		color?: string;
 		description?: string;
@@ -440,6 +441,49 @@
 		await expect(canvas.queryByRole('button', { name: 'Delete domain' })).not.toBeInTheDocument();
 		// The identity section still renders so the story proves the tab works.
 		await expect(canvas.getByLabelText('Label')).toBeInTheDocument();
+	}}
+/>
+
+<Story
+	name="LabelSavePersists"
+	args={{
+		domain: 'production',
+		registry: (() => {
+			const driver = createMockDriver();
+			seedDomain(driver, 'production', { label: 'todo', name: 'production' });
+			return driver;
+		})(),
+		tab: 'overview'
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const labelInput = await waitFor(() => canvas.getByLabelText('Label'));
+		await expect(labelInput).toHaveValue('todo');
+		await userEvent.clear(labelInput);
+		await userEvent.type(labelInput, 'Todo');
+
+		// Capture the PATCH the save sends — the backend merge keeps an omitted
+		// key, so the label must ride the body to replace its stored value.
+		let savedBody: Record<string, unknown> | undefined;
+		const originalFetch = window.fetch;
+		window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+			if (
+				typeof input === 'string' &&
+				input.includes('/Api/core/Domain/') &&
+				init?.method === 'PATCH'
+			) {
+				savedBody = JSON.parse(String(init.body));
+				return new Response('{}', { status: 200 });
+			}
+			return originalFetch(input, init);
+		};
+		try {
+			await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
+			await waitFor(() => expect(savedBody).toBeDefined());
+			await expect(savedBody!.label).toBe('Todo');
+		} finally {
+			window.fetch = originalFetch;
+		}
 	}}
 />
 
