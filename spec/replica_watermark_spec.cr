@@ -52,7 +52,7 @@ class BreakerReplicaWatermark < Facet::Database::ReplicaWatermark
 
   def initialize(trip_after : Int32 = 2, recover_after : Int32 = 3)
     super(nil, 5.milliseconds, 2.seconds, nil, 10.seconds, trip_after, recover_after,
-      nil, nil,
+      nil, nil, 0.milliseconds,
       Proc(Nil).new { @trips += 1 },
       Proc(Nil).new { @recoveries += 1 })
   end
@@ -64,14 +64,18 @@ class BreakerReplicaWatermark < Facet::Database::ReplicaWatermark
 end
 
 # A fake that measures lag against a primary position, with a small recover
-# ceiling so a spec can drive the lag trip and the catch-up recovery.
+# ceiling and a higher trip ceiling so a spec can drive the lag trip and the
+# catch-up recovery.
 class LagBreakerWatermark < Facet::Database::ReplicaWatermark
+  TRIP_CEILING    = 3_u64 << 32
+  RECOVER_CEILING = 1_u64 << 32
+
   property next_position : {Bool, String?} = {true, "10/0"}
   property primary_lsn : String? = "10/0"
 
-  def initialize
-    # trip above 4 bytes, recover at or under 4 bytes
-    super(nil, 5.milliseconds, 2.seconds, nil, 10.seconds, 2, 3, 4_u64, 4_u64)
+  def initialize(sustained : Time::Span = 10.milliseconds)
+    super(nil, 5.milliseconds, 2.seconds, nil, 10.seconds, 2, 3,
+      TRIP_CEILING, RECOVER_CEILING, sustained)
   end
 
   protected def fetch_position : {Bool, String?}
@@ -128,29 +132,58 @@ describe Facet::Database::ReplicaWatermark do
     wm.lag_bytes.should eq(0_u64)
   end
 
-  it "trips the breaker at once when the measured lag exceeds the ceiling" do
-    wm = LagBreakerWatermark.new
+  it "does not trip on a single poll above the lag ceiling" do
+    wm = LagBreakerWatermark.new(sustained: 200.milliseconds)
     wm.next_position = {true, "10/0"}
-    wm.primary_lsn = "20/0" # 16 * 2^32 bytes, far above the ceiling
+    wm.primary_lsn = "14/0" # 4 * 2^32 bytes, above the trip ceiling
+    wm.poll_once.should be_true
+    wm.tripped?.should be_false
+    wm.healthy?.should be_true
+  end
+
+  it "trips after the lag stays above the trip ceiling for the sustain window" do
+    wm = LagBreakerWatermark.new(sustained: 10.milliseconds)
+    wm.next_position = {true, "10/0"}
+    wm.primary_lsn = "14/0"
+    wm.poll_once.should be_true
+    wm.tripped?.should be_false
+    sleep 20.milliseconds
     wm.poll_once.should be_true
     wm.tripped?.should be_true
     wm.healthy?.should be_false
   end
 
-  it "stays tripped while the replica catches up above the recover ceiling" do
-    wm = LagBreakerWatermark.new
+  it "resets the lag trip timer when a poll falls under the trip ceiling" do
+    wm = LagBreakerWatermark.new(sustained: 200.milliseconds)
     wm.next_position = {true, "10/0"}
-    wm.primary_lsn = "20/0"
+    wm.primary_lsn = "14/0"
+    wm.poll_once
+    sleep 50.milliseconds
+    wm.primary_lsn = "10/0" # lag 0, under both ceilings
+    wm.poll_once
+    wm.primary_lsn = "14/0"
+    wm.poll_once
+    sleep 50.milliseconds
+    wm.poll_once
+    wm.tripped?.should be_false
+  end
+
+  it "stays tripped while the lag stays between the recover and trip ceilings" do
+    wm = LagBreakerWatermark.new(sustained: 10.milliseconds)
+    wm.next_position = {true, "10/0"}
+    wm.primary_lsn = "14/0"
+    wm.poll_once
+    sleep 20.milliseconds
     wm.poll_once
     wm.tripped?.should be_true
 
-    # Lag drops but stays above the recover ceiling: still tripped.
+    # Lag drops to 2 * 2^32 bytes: above the recover ceiling, under the trip ceiling.
     wm.primary_lsn = "12/0"
     3.times { wm.poll_once }
     wm.tripped?.should be_true
 
-    # Lag under the recover ceiling: recovers.
-    wm.primary_lsn = "10/0"
+    # Lag at or under the recover ceiling: recovers after three polls.
+    wm.primary_lsn = "11/0"
     3.times { wm.poll_once }
     wm.tripped?.should be_false
   end

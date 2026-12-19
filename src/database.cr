@@ -187,8 +187,9 @@ module Facet
     @@replica_trip_poll_interval : Time::Span = 10.seconds
     @@replica_trip_after : Int32 = 2
     @@replica_recover_after : Int32 = 3
-    @@replica_trip_lag : Time::Span = 30.seconds
-    @@replica_recover_lag : Time::Span = 10.seconds
+    @@replica_trip_lag_bytes : UInt64 = 30_720_000_u64
+    @@replica_recover_lag_bytes : UInt64 = 10_240_000_u64
+    @@replica_trip_lag_sustained : Time::Span = 1.second
     # Session `tcp_user_timeout` (ms) on true-replica read connections, so a
     # connection already open to a dead node fails fast instead of hanging.
     @@replica_tcp_user_timeout_ms : Int32 = 2000
@@ -210,8 +211,9 @@ module Facet
       trip_poll_interval : Time::Span = @@replica_trip_poll_interval,
       trip_after : Int32 = @@replica_trip_after,
       recover_after : Int32 = @@replica_recover_after,
-      trip_lag : Time::Span = @@replica_trip_lag,
-      recover_lag : Time::Span = @@replica_recover_lag,
+      trip_lag_bytes : UInt64 = @@replica_trip_lag_bytes,
+      recover_lag_bytes : UInt64 = @@replica_recover_lag_bytes,
+      trip_lag_sustained : Time::Span = @@replica_trip_lag_sustained,
     ) : Nil
       @@replica_poll_interval = poll_interval
       @@replica_max_wait = max_wait
@@ -219,8 +221,9 @@ module Facet
       @@replica_trip_poll_interval = trip_poll_interval
       @@replica_trip_after = trip_after
       @@replica_recover_after = recover_after
-      @@replica_trip_lag = trip_lag
-      @@replica_recover_lag = recover_lag
+      @@replica_trip_lag_bytes = trip_lag_bytes
+      @@replica_recover_lag_bytes = recover_lag_bytes
+      @@replica_trip_lag_sustained = trip_lag_sustained
     end
 
     # Returns the statement timeout (ms) carried by the pools, or `nil`
@@ -264,8 +267,9 @@ module Facet
         config.replica_trip_poll_interval_ms.milliseconds,
         config.replica_trip_after,
         config.replica_recover_after,
-        config.replica_trip_lag_ms.milliseconds,
-        config.replica_recover_lag_ms.milliseconds,
+        config.replica_trip_lag_bytes.to_u64,
+        config.replica_recover_lag_bytes.to_u64,
+        config.replica_trip_lag_sustained_ms.milliseconds,
       )
       init(config.cluster, statement_timeout_ms.nil? ? config.statement_timeout_ms : statement_timeout_ms)
     end
@@ -373,8 +377,9 @@ module Facet
                         @@replica_trip_poll_interval,
                         @@replica_trip_after,
                         @@replica_recover_after,
-                        @@replica_trip_lag.total_milliseconds.to_u64 * 1024_u64,
-                        @@replica_recover_lag.total_milliseconds.to_u64 * 1024_u64,
+                        @@replica_trip_lag_bytes,
+                        @@replica_recover_lag_bytes,
+                        @@replica_trip_lag_sustained,
                         Proc(Nil).new { drain_read_pool(db.name) },
                         Proc(Nil).new { },
                       )

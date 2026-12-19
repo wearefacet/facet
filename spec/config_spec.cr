@@ -471,6 +471,44 @@ module Facet
           cfg.database.replica_poll_interval_ms.should eq(5)
           cfg.database.replica_max_wait_ms.should eq(100)
           cfg.database.replica_stale_after_ms.should eq(2000)
+          cfg.database.replica_trip_lag_bytes.should eq(30_720_000_i64)
+          cfg.database.replica_recover_lag_bytes.should eq(10_240_000_i64)
+          cfg.database.replica_trip_lag_sustained_ms.should eq(1000)
+        end
+
+        it "loads the breaker lag ceilings in bytes and the sustain window" do
+          cfg = Config.from_yaml_node(build_database_config_yaml(<<-YAML
+            database:
+              replica_trip_lag_bytes: 1000
+              replica_recover_lag_bytes: 500
+              replica_trip_lag_sustained_ms: 250
+            YAML
+          ))
+          cfg.database.replica_trip_lag_bytes.should eq(1000_i64)
+          cfg.database.replica_recover_lag_bytes.should eq(500_i64)
+          cfg.database.replica_trip_lag_sustained_ms.should eq(250)
+        end
+
+        it "accepts the deprecated _lag_ms aliases at 1024 bytes per millisecond" do
+          cfg = Config.from_yaml_node(build_database_config_yaml(<<-YAML
+            database:
+              replica_trip_lag_ms: 30000
+              replica_recover_lag_ms: 10000
+            YAML
+          ))
+          cfg.database.replica_trip_lag_bytes.should eq(30_720_000_i64)
+          cfg.database.replica_recover_lag_bytes.should eq(10_240_000_i64)
+        end
+
+        it "rejects setting both the bytes key and its _lag_ms alias" do
+          expect_raises(ArgumentError, /cannot both be set/) do
+            Config.from_yaml_node(build_database_config_yaml(<<-YAML
+              database:
+                replica_trip_lag_bytes: 1000
+                replica_trip_lag_ms: 1
+              YAML
+            ))
+          end
         end
 
         it "loads the replica knobs from the database section" do
@@ -491,6 +529,23 @@ module Facet
             Config.from_yaml_node(build_database_config_yaml(<<-YAML
               database:
                 replica_max_wait_ms: 0
+              YAML
+            ))
+          end
+        end
+
+        it "rejects a non-positive lag ceiling or sustain window" do
+          expect_raises(ArgumentError, /replica_trip_lag_bytes/) do
+            Config.from_yaml_node(build_database_config_yaml(<<-YAML
+              database:
+                replica_trip_lag_bytes: 0
+              YAML
+            ))
+          end
+          expect_raises(ArgumentError, /replica_trip_lag_sustained_ms/) do
+            Config.from_yaml_node(build_database_config_yaml(<<-YAML
+              database:
+                replica_trip_lag_sustained_ms: 0
               YAML
             ))
           end

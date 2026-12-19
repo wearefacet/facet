@@ -109,10 +109,13 @@ module Facet
     # `replica_trip_poll_interval_ms` — the poll cadence while the breaker is
     # open. `replica_trip_after` — failed polls in a row that trip it.
     # `replica_recover_after` — healthy polls in a row that recover it.
-    # `replica_trip_lag_ms` — parsed and validated but not read by the
-    # breaker; the trip and recover lag ceilings are the same.
-    # `replica_recover_lag_ms` — a recovering poll must measure at or under
-    # this.
+    # `replica_trip_lag_bytes` — a lag ceiling: a poll above it starts or
+    # continues a sustained-lag run. `replica_recover_lag_bytes` — a
+    # recovering poll must measure at or under this.
+    # `replica_trip_lag_sustained_ms` — milliseconds the lag must stay above
+    # the trip ceiling before the breaker trips. The deprecated
+    # `replica_trip_lag_ms` and `replica_recover_lag_ms` keys still load,
+    # converted at 1024 bytes per millisecond.
     record DatabaseConfig,
       statement_timeout_ms : Int32? = nil,
       cluster : Database::ClusterConfig? = nil,
@@ -122,8 +125,9 @@ module Facet
       replica_trip_poll_interval_ms : Int32 = 10_000,
       replica_trip_after : Int32 = 2,
       replica_recover_after : Int32 = 3,
-      replica_trip_lag_ms : Int32 = 30_000,
-      replica_recover_lag_ms : Int32 = 10_000
+      replica_trip_lag_bytes : Int64 = 30_720_000_i64,
+      replica_recover_lag_bytes : Int64 = 10_240_000_i64,
+      replica_trip_lag_sustained_ms : Int32 = 1000
 
     # ── Logging Config ─────────────────────────────────────────────────
 
@@ -849,18 +853,25 @@ module Facet
       max_wait = read_int(database_raw["replica_max_wait_ms"]?, 100)
       stale_after = read_int(database_raw["replica_stale_after_ms"]?, 2000)
       trip_poll = read_int(database_raw["replica_trip_poll_interval_ms"]?, 10_000)
-      trip_lag = read_int(database_raw["replica_trip_lag_ms"]?, 30_000)
-      recover_lag = read_int(database_raw["replica_recover_lag_ms"]?, 10_000)
+      sustained = read_int(database_raw["replica_trip_lag_sustained_ms"]?, 1000)
       {"replica_poll_interval_ms" => poll, "replica_max_wait_ms" => max_wait,
        "replica_stale_after_ms" => stale_after,
        "replica_trip_poll_interval_ms" => trip_poll,
-       "replica_trip_lag_ms" => trip_lag,
-       "replica_recover_lag_ms" => recover_lag}.each do |key, value|
+       "replica_trip_lag_sustained_ms" => sustained}.each do |key, value|
         next if value.positive?
         raise ArgumentError.new(
           "database.#{key} must be a positive number of milliseconds (got #{value})"
         )
       end
+
+      trip_lag_bytes = load_lag_ceiling(
+        database_raw["replica_trip_lag_bytes"]?,
+        database_raw["replica_trip_lag_ms"]?,
+        "replica_trip_lag_bytes", "replica_trip_lag_ms", 30_720_000_i64)
+      recover_lag_bytes = load_lag_ceiling(
+        database_raw["replica_recover_lag_bytes"]?,
+        database_raw["replica_recover_lag_ms"]?,
+        "replica_recover_lag_bytes", "replica_recover_lag_ms", 10_240_000_i64)
 
       trip_after = read_int(database_raw["replica_trip_after"]?, 2)
       recover_after = read_int(database_raw["replica_recover_after"]?, 3)
@@ -878,9 +889,47 @@ module Facet
         replica_trip_poll_interval_ms: trip_poll,
         replica_trip_after: trip_after,
         replica_recover_after: recover_after,
-        replica_trip_lag_ms: trip_lag,
-        replica_recover_lag_ms: recover_lag,
+        replica_trip_lag_bytes: trip_lag_bytes,
+        replica_recover_lag_bytes: recover_lag_bytes,
+        replica_trip_lag_sustained_ms: sustained,
       )
+    end
+
+    # Reads a replica lag ceiling in bytes. The `_lag_ms` keys are the
+    # deprecated aliases: convert them at 1024 bytes per millisecond. Setting
+    # both spellings is an error.
+    private def self.load_lag_ceiling(
+      bytes_raw : YAML::Any?,
+      ms_raw : YAML::Any?,
+      bytes_key : String,
+      ms_key : String,
+      default : Int64,
+    ) : Int64
+      bytes = read_int_or_nil(bytes_raw)
+      ms = read_int_or_nil(ms_raw)
+      if bytes && ms
+        raise ArgumentError.new(
+          "database.#{bytes_key} and database.#{ms_key} cannot both be set — use database.#{bytes_key}"
+        )
+      end
+      source_key = if bytes
+                     bytes_key
+                   elsif ms
+                     ms_key
+                   else
+                     bytes_key
+                   end
+      value = if bytes
+                bytes.to_i64
+              elsif ms
+                ms.to_i64 * 1024_i64
+              else
+                default
+              end
+      unless value.positive?
+        raise ArgumentError.new("database.#{source_key} must be positive (got #{value})")
+      end
+      value
     end
 
     # Parses the optional `write_limiter:` section. Absent — the default,
