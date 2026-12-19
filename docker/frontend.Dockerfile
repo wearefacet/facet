@@ -1,10 +1,12 @@
 # The release frontend image — ghcr.io/wearefacet/facet-frontend.
 #
-# A production SvelteKit build served by the @sveltejs/adapter-node Node
-# server (`node build`). TLS shims are NOT baked: internal release traffic
-# is plain HTTP inside the compose network — the e2e shims
-# (e2e/stack/node-runtime-shims.cjs) relax certificate checks for the
-# internal-CA localhost stack only.
+# A production SvelteKit build served by the @sveltejs/adapter-node output
+# under the Bun runtime (`bun ./build/index.js`). Bun runs the Node-compatible
+# build with a lower baseline memory footprint than Node — the frontend runs
+# one instance per tenant, so the idle and per-request cost matters. TLS shims
+# are NOT baked: internal release traffic is plain HTTP inside the compose
+# network — the e2e shims (e2e/stack/node-runtime-shims.cjs) relax certificate
+# checks for the internal-CA localhost stack only.
 #
 # Build context: the repository root (.dockerignore prunes it).
 #
@@ -55,9 +57,9 @@ RUN pnpm install --prod --frozen-lockfile
 # ── Runtime stage ───────────────────────────────────────────────────────────
 #
 # The adapter-node output is self-contained (the server and every dependency
-# bundle into build/server). The image's built-in non-root `node` user runs
-# it; nothing else from the build tree ships.
-FROM node:24-bookworm-slim AS runtime
+# bundle into build/server). The Bun runtime runs it as its built-in non-root
+# `bun` user; nothing else from the build tree ships.
+FROM oven/bun:1-slim AS runtime
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.licenses="BUSL-1.1" \
@@ -75,26 +77,25 @@ WORKDIR /app
 ENV PROTOCOL_HEADER=x-forwarded-proto \
     HOST_HEADER=host \
     HOST=0.0.0.0 \
-    PORT=3000 \
-    NODE_OPTIONS=--max-old-space-size=2048
+    PORT=3000
 
 # The adapter-node deployment surface: the build output, the package
 # manifest ("type": "module" detection + dependency metadata), and the
 # production node_modules the SSR chunks import (see the prod-deps stage).
-COPY --from=build --chown=node:node /workspace/frontend/package.json ./package.json
-COPY --from=prod-deps --chown=node:node /workspace/frontend/node_modules ./node_modules
-COPY --from=build --chown=node:node /workspace/frontend/build ./build
+COPY --from=build --chown=bun:bun /workspace/frontend/package.json ./package.json
+COPY --from=prod-deps --chown=bun:bun /workspace/frontend/node_modules ./node_modules
+COPY --from=build --chown=bun:bun /workspace/frontend/build ./build
 
-USER node
+USER bun
 
 # adapter-node binds HOST:PORT from the env. The HEALTHCHECK probe is a
-# bare `node -e` fetch — no extra package on the slim image. Any status
+# bare `bun -e` fetch — no extra package on the slim image. Any status
 # below 500 passes: the auth hook answers an anonymous caller with a
 # redirect (303) or a 403, which still proves the server serves; demanding
 # 200 would fail on the login redirect.
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
-  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"
+  CMD bun -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"
 
 EXPOSE 3000
 
-CMD ["node", "build"]
+CMD ["bun", "./build/index.js"]
