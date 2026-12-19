@@ -84,7 +84,7 @@
 									{m.rbac_compare_added({ count: diff.lines.added.length })}
 								</h3>
 								<ul class="cmp-list">
-									{#each diff.lines.added as line (formatPermissionLine(line))}
+									{#each diff.lines.added as line, index (index)}
 										<li class="cmp-add">{formatPermissionLine(line)}</li>
 									{/each}
 								</ul>
@@ -96,7 +96,7 @@
 									{m.rbac_compare_removed({ count: diff.lines.removed.length })}
 								</h3>
 								<ul class="cmp-list">
-									{#each diff.lines.removed as line (formatPermissionLine(line))}
+									{#each diff.lines.removed as line, index (index)}
 										<li class="cmp-remove">{formatPermissionLine(line)}</li>
 									{/each}
 								</ul>

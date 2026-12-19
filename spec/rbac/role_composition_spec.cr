@@ -69,6 +69,19 @@ module Facet::RBAC
       end
     end
 
+    it "collapses duplicate template refs on write" do
+      with_db do |db|
+        seed_role_composition(db)
+        create_role_template(db, "sales_rep", %([{"action": "read", "on": "core.Domain"}])).should be_a(Facet::Document::Create::Result)
+
+        result = create_composed_role(db, "sales", %(, "template_refs": ["sales_rep", "sales_rep"]))
+        result.should be_a(Facet::Document::Create::Result)
+        content = created_role_content(result)
+        content["template_refs"].as_a.map(&.as_s).should eq(["sales_rep"])
+        content["permissions"].as_a.size.should eq(1)
+      end
+    end
+
     it "rejects a write that names templates and carries rights" do
       with_db do |db|
         seed_role_composition(db)

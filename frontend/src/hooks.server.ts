@@ -301,7 +301,9 @@ const handleAuth: Handle = async ({ event, resolve }) => {
 		event.locals = {
 			account: { id: data.account.id, display_name: data.account.display_name ?? 'Administrator' },
 			activeRole: data.active_role,
-			availableRoles: data.available_roles,
+			// The stored account role list can repeat a role id. The sidebar
+			// keys its switch-role list by id (`each_key_duplicate`).
+			availableRoles: Array.isArray(data.available_roles) ? [...new Set(data.available_roles)] : [],
 			authenticated: true,
 			permissions: data.permissions ?? null,
 			scopes: data.scopes ?? null,

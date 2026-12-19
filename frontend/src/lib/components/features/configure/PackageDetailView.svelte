@@ -376,7 +376,7 @@
 						{@const p = plan}
 						<div class="cap-group">
 							<div class="cap-label">{m.packages_domains_label()} · {p.domains.length}</div>
-							{#each domainRows as domain (domain.provided)}
+							{#each domainRows as domain, index (index)}
 								<div class="cap-row">
 									<span class="mono"
 										>{domain.target === domain.provided
@@ -399,7 +399,7 @@
 									{m.packages_templates_label()} · {p.role_templates.length}
 								</div>
 								<div class="cap-chips">
-									{#each p.role_templates as template (template)}
+									{#each p.role_templates as template, index (index)}
 										<span class="chip">{template}</span>
 									{/each}
 								</div>
@@ -410,7 +410,7 @@
 							{#if p.apps.length === 0}
 								<p class="cap-note">{m.configure_packages_detail_no_apps()}</p>
 							{:else}
-								{#each p.apps as app (app.slug)}
+								{#each p.apps as app, index (index)}
 									<div class="cap-row">
 										<span>{app.slug}</span>
 										{#if app.rights !== null}

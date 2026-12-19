@@ -140,7 +140,7 @@
 			{#if saveBanner}
 				<div class="banner banner-error" role="alert">
 					<span>{saveBanner}</span>
-					{#each fieldErrors as fe (fe.field ?? fe.message)}
+					{#each fieldErrors as fe, index (index)}
 						{#if fe.field}
 							<Badge label={fe.field} variant="danger" size="sm" />
 						{/if}

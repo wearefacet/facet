@@ -375,7 +375,7 @@
 					<p class="err-head">{errorMessage}</p>
 					{#if errorDetails.length > 0}
 						<ul class="err-details">
-							{#each errorDetails as d (d)}
+							{#each errorDetails as d, index (index)}
 								<li>{d}</li>
 							{/each}
 						</ul>

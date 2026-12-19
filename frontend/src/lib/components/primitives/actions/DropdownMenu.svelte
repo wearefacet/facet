@@ -77,7 +77,7 @@
 
 	<DropdownMenu.Portal>
 		<DropdownMenu.Content class="dm-content menu-surface" sideOffset={4} {align}>
-			{#each items as item (item.label + (item.separator ? '-sep' : ''))}
+			{#each items as item, index (index)}
 				{#if item.separator}
 					<DropdownMenu.Separator class="menu-separator" />
 				{:else}

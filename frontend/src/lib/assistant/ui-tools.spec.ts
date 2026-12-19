@@ -49,6 +49,29 @@ describe('parseViewPreview', () => {
 		});
 	});
 
+	it('keeps the first column for each key and drops malformed columns', () => {
+		const spec = parseViewPreview(
+			JSON.stringify({
+				kind: 'collection',
+				surface: 'table',
+				config: {
+					columns: [
+						{ key: 'name', label: 'Name' },
+						{ key: 'name', label: 'Duplicate' },
+						{ key: '' },
+						{ label: 'No key' },
+						null,
+						{ key: 'status', width: '120px' }
+					]
+				}
+			})
+		);
+		expect(spec?.config?.columns).toEqual([
+			{ key: 'name', label: 'Name' },
+			{ key: 'status', width: '120px' }
+		]);
+	});
+
 	it('rejects unknown kinds and bad surfaces', () => {
 		expect(parseViewPreview(JSON.stringify({ kind: 'grid' }))).toBeNull();
 		expect(parseViewPreview(JSON.stringify({ kind: 'collection', surface: 'kanban' }))).toBeNull();

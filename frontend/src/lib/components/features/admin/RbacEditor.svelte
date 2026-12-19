@@ -211,7 +211,9 @@
 		return role.data as unknown as RoleContent;
 	});
 
-	const serverRefs = $derived(loadedRole?.template_refs ?? []);
+	// A role written through REST, an agent, or an import can repeat a
+	// template ref; the built-from strip keys refs by name (`each_key_duplicate`).
+	const serverRefs = $derived([...new Set(loadedRole?.template_refs ?? [])]);
 	const serverComposed = $derived(serverRefs.length > 0);
 	const derivedFrom = $derived<RoleDerivedFrom | null>(loadedRole?.derived_from ?? null);
 

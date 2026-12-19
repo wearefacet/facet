@@ -93,7 +93,16 @@
 
 	const tableColumns = $derived.by<PreviewColumn[]>(() => {
 		const cols = spec?.config?.columns;
-		if (cols && cols.length > 0) return cols;
+		if (cols && cols.length > 0) {
+			// The parser normalizes the model payload; keep this boundary
+			// duplicate-free too because the table keys columns by `key`.
+			const seen = new Set<string>();
+			return cols.filter((col) => {
+				if (!col || typeof col.key !== 'string' || !col.key || seen.has(col.key)) return false;
+				seen.add(col.key);
+				return true;
+			});
+		}
 		// No columns declared — fall back to the sample fields, or nothing.
 		return Object.keys(spec?.sample_data ?? {}).map((key) => ({ key }));
 	});

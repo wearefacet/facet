@@ -51,6 +51,12 @@ describe('role store — hydration (window defined)', () => {
 		setRole('iam.Roles.admin', undefined);
 		expect(getAvailableRoles()).toEqual([]);
 	});
+
+	it('deduplicates repeated available role ids', () => {
+		vi.stubGlobal('window', {});
+		setRole('iam.Roles.admin', ['iam.Roles.admin', 'iam.Roles.editor', 'iam.Roles.admin']);
+		expect(getAvailableRoles()).toEqual(['iam.Roles.admin', 'iam.Roles.editor']);
+	});
 });
 
 describe('role store — activeRoleLabel', () => {

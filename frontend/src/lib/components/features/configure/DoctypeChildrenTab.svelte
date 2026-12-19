@@ -2,6 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
+	import { SvelteMap } from 'svelte/reactivity';
 	import type { ChildDef } from '$lib/doctype/types.js';
 	import { sanitizeKeyInput } from '$lib/doctype/keys.js';
 	import Input from '../../primitives/forms/Input.svelte';
@@ -24,11 +25,26 @@
 		onadd: () => void;
 		ondelete: (child: ChildDef) => void;
 	} = $props();
+
+	// Refuse a rename that would duplicate another key: the backend keys
+	// children relationships by key. The rows render by index so a key edit
+	// keeps the input focused while typing.
+	const childKeyErrors = new SvelteMap<ChildDef, string>();
+
+	function handleChildKeyInput(child: ChildDef, raw: string) {
+		const key = sanitizeKeyInput(raw);
+		if (children.some((other) => other !== child && other.key === key)) {
+			childKeyErrors.set(child, m.configure_doctypes_key_duplicate_error({ key }));
+			return;
+		}
+		childKeyErrors.delete(child);
+		child.key = key;
+	}
 </script>
 
 <div class="scrollpane">
 	<div class="maxw">
-		{#each children as child (child.key)}
+		{#each children as child, childIndex (childIndex)}
 			<div class="card">
 				<div class="ch">
 					<span class="cap" style="--tint:var(--info)"
@@ -37,10 +53,13 @@
 					<input
 						class="inp mono keyinp"
 						value={child.key}
-						oninput={(e) =>
-							(child.key = sanitizeKeyInput((e.currentTarget as HTMLInputElement).value))}
+						oninput={(e) => handleChildKeyInput(child, (e.currentTarget as HTMLInputElement).value)}
+						aria-invalid={childKeyErrors.has(child)}
 						disabled={readonly}
 					/>
+					{#if childKeyErrors.has(child)}
+						<span class="keyerr" role="alert">{childKeyErrors.get(child)}</span>
+					{/if}
 					<span class="badge muted"
 						>{child.collection
 							? m.configure_doctypes_badge_collection()
@@ -233,6 +252,11 @@
 	.inp:disabled {
 		opacity: 0.55;
 		cursor: not-allowed;
+	}
+	.keyerr {
+		font-size: 11px;
+		color: var(--danger);
+		white-space: nowrap;
 	}
 	.textarea {
 		resize: vertical;
