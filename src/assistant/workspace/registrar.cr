@@ -251,15 +251,20 @@ module Facet
         end
 
         # Reads the required `ids` argument: a non-empty array of strings.
-        # Returns `nil` when the argument is malformed.
+        # Repeated ids collapse to their first occurrence, so the ack never
+        # echoes a duplicate and the chat renders each document once. Returns
+        # `nil` when the argument is malformed.
         private def self.ids_arg(args : Hash(String, JSON::Any)) : Array(String)?
           arr = args["ids"]?.try(&.as_a?)
           return nil if arr.nil? || arr.empty?
 
           ids = [] of String
+          seen = Set(String).new
           arr.each do |v|
             s = v.as_s?
             return nil if s.nil?
+            next if seen.includes?(s)
+            seen.add(s)
             ids << s
           end
           ids
