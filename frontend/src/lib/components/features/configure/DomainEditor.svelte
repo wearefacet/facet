@@ -240,6 +240,9 @@
 			const { apiFetch } = await import('$lib/session.svelte');
 			const patch: Record<string, unknown> = {
 				name: domainDoc.name,
+				// `label` is optional: `null` removes it under RFC 7386 merge
+				// semantics when the editor clears the field.
+				label: domainDoc.label ?? null,
 				description: domainDoc.description,
 				context_sets: domainDoc.context_sets ?? {},
 				hooks: domainDoc.hooks
