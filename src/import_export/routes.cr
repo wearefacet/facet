@@ -9,6 +9,7 @@ require "../config"
 require "../error"
 require "../validation_error"
 require "../http/helpers"
+require "../http/caching"
 require "../rbac"
 require "../iam/helpers"
 require "../doctype/definition_store"
@@ -40,10 +41,12 @@ module Facet
     # rule), with the API-key-bearer bypass the IAM routes use. The status
     # and download routes are requester-scoped: the job payload carries
     # the requesting account, role, app, and API key, and the route answers
-    # only when the full provenance matches the caller. The download also
-    # rebuilds the stored caller's live principal and rechecks current read
-    # permission. Any mismatch, unknown job, or pruned artifact answers
-    # `404`, never `403`, so job ids do not leak.
+    # only when the full provenance matches the caller. The download and the
+    # `wait=true` export stream also rebuild the stored caller's live
+    # principal, recheck current read permission, and compare the live
+    # authorization fingerprint with the one recorded at export creation.
+    # Any mismatch, unknown job, or pruned artifact answers `404`, never
+    # `403`, so job ids do not leak.
     module Routes
       # Query params the export route owns. `format` selects the output
       # format and `wait` is the mode switch; `sort` / `page` / `per_page`
@@ -483,7 +486,7 @@ module Facet
           return HTTP::Helpers.error_response(env, 422, "Cannot detect the file format — send text/csv or application/json (or a format= query param)")
         end
 
-        staged = Database.with_db { |db| Staging.stage_import(db, domain, doc_type, format, file_text, auth) }
+        staged = Database.with_db { |db| Staging.stage_import(db, domain, doc_type, format, file_text) }
         if staged.is_a?(ServiceError)
           return HTTP::Helpers.error_response(env, staged.status, staged.message)
         end
@@ -591,10 +594,12 @@ module Facet
           found = requester_payload(db, env, domain, doc_type, job_id)
           next nil unless found
 
-          next nil unless download_reader(db, found, domain, doc_type)
-
           outcome = Jobs::Queries.find_outcome(db, job_id)
           next nil unless outcome && outcome.status == "succeeded"
+
+          expected_fingerprint = authorization_fingerprint_of(outcome.result)
+          next nil unless expected_fingerprint
+          next nil unless download_reader(db, found, domain, doc_type, expected_fingerprint)
 
           artifact_id = outcome.result.try(&.as_h?).try(&.["artifact_id"]?).try(&.as_s?)
           next nil if artifact_id.nil? || artifact_id.empty?
@@ -689,7 +694,11 @@ module Facet
       end
 
       # Streams the finished export's file — the wait-mode success branch
-      # for the export kind.
+      # for the export kind. Rechecks the live principal, current read
+      # permission, and authorization fingerprint immediately before
+      # streaming, the same gate the download route applies: an authorization
+      # revoked or narrowed after the worker's check must not keep the file
+      # reachable through wait mode.
       private def self.stream_export_result(
         env,
         domain : String,
@@ -701,8 +710,20 @@ module Facet
         if artifact_id.nil? || artifact_id.empty?
           return Facet::HTTP::Helpers.write_json(env, 500, {job_id: job_id, error: "Export result carries no artifact id"})
         end
+        expected_fingerprint = authorization_fingerprint_of(resolved[:result])
+        return Facet::HTTP::Helpers.error_response(env, 404, "Not found") unless expected_fingerprint
 
-        artifact = Database.with_db(:read_only) { |db| Artifact::Store.find_artifact(db, artifact_id) }
+        checked = Database.with_db(:read_only) do |db|
+          job = Jobs::Queries.find(db, job_id)
+          next nil unless job
+          next nil unless download_reader(db, job, domain, doc_type, expected_fingerprint)
+
+          artifact = Artifact::Store.find_artifact(db, artifact_id)
+          {artifact: artifact}
+        end
+        return HTTP::Helpers.error_response(env, 404, "Not found") unless checked
+
+        artifact = checked[:artifact]
         unless artifact && artifact.deleted_at.nil?
           return Facet::HTTP::Helpers.write_json(env, 500, {job_id: job_id, error: "Export artifact is gone (pruned)"})
         end
@@ -746,22 +767,36 @@ module Facet
         status == "succeeded" || status == "failed"
       end
 
+      # The stored authorization binding of an export result. A result
+      # without one (a legacy job) is rejected: the route fails closed rather
+      # than serving an unbound artifact.
+      private def self.authorization_fingerprint_of(result : JSON::Any?) : String?
+        value = result.try(&.as_h?).try(&.["authorization_fingerprint"]?).try(&.as_s?)
+        value.nil? || value.empty? ? nil : value
+      end
+
       # Rebuilds the stored caller's live principal and rechecks the read
-      # permission at download time — provenance matching alone must not
-      # keep the file reachable after authorization is revoked. Returns
-      # `nil` when the caller is no longer live or the doctype is no longer
-      # readable.
+      # permission at download and wait-mode stream time — provenance
+      # matching alone must not keep the file reachable after authorization
+      # is revoked. The live authorization state must also match the
+      # fingerprint recorded when the artifact was created, so a narrowed
+      # row scope or visible tags rejects the old file. Returns `nil` when
+      # the caller is no longer live, the doctype is no longer readable, or
+      # the authorization binding changed.
       private def self.download_reader(
         db : DB::Connection,
         job : Jobs::Job,
         domain : String,
         doc_type : String,
+        expected_fingerprint : String,
       ) : RBAC::AuthContext?
         caller = job.payload.as_h?.try { |h| CallerContext.caller_from_payload(h) }
         return nil unless caller
         auth = CallerContext.rebuild_or_nil(db, caller)
         return nil unless auth
         return nil if RBAC::ReadEnforcer.list_denied?(domain, doc_type, auth)
+        current = HTTP::Caching.export_artifact_fingerprint(db, auth, domain, doc_type)
+        return nil unless current == expected_fingerprint
         auth
       end
 

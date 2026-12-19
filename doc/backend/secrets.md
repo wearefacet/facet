@@ -50,7 +50,7 @@ Every method takes a `DB::Connection`; callers wrap them in their own transactio
 Secrets.set(db, doc_ref, slot, value, mode:, set_by:, ttl: nil, meta: nil)  # => version (Int32)
 Secrets.set_payload(db, doc_ref, slot, payload, mode:, set_by:, ttl: nil, meta_json: "{}")  # => version
 Secrets.verify(db, doc_ref, slot, candidate)   # => Bool? — nil = no row, false = mismatch
-Secrets.reveal(db, doc_ref, slot)              # => String? — nil = missing or expired
+Secrets.reveal(db, doc_ref, slot, for_update: false)  # => String? — nil = missing or expired; for_update locks the row FOR UPDATE
 Secrets.consume(db, slot, raw_token, domain:)  # => Consumed? — one atomic DELETE … RETURNING
 Secrets.clear(db, doc_ref, slot)               # => Nil — no-op when the slot is empty
 Secrets.copy_slot(db, from_ref, to_ref, slot)  # => Nil — hash as-is, sealed re-sealed, token refused
@@ -60,7 +60,7 @@ Secrets.prune(db, retention_days)              # => Int32 — tombstoned slots +
 Fail-closed rules:
 
 - `verify` on a missing slot burns a dummy bcrypt comparison so an unknown account and a wrong password cost the same time. `sealed` secrets are never compared — `verify` raises.
-- `reveal` raises when a payload fails to open (tamper, AAD mismatch, unknown key) — fail loud, never fall back.
+- `reveal` raises when a payload fails to open (tamper, AAD mismatch, unknown key) — fail loud, never fall back. `for_update: true` adds `FOR UPDATE` and must run inside a transaction; a concurrent consumer waits on the row lock and then sees the consumed state.
 - `consume` is one statement with the TTL in it: zero rows means missing, expired, or already used — the caller fails closed.
 - `set` with `mode: "token"` and no TTL raises; `mode: "hash"` with a TTL raises.
 - `copy_slot` refuses `token` slots — a token must not serve two documents.

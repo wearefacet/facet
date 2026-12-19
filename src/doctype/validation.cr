@@ -521,7 +521,7 @@ module Facet
         errors : Array(ValidationError),
       ) : Nil
         if template = definition.search
-          if Templating::Engine.roots(template).includes?(root_field)
+          if template_roots(template).includes?(root_field)
             errors << ValidationError.new(
               field: nil,
               message: "search template must not reference the secret field '#{root_field}'",
@@ -531,7 +531,7 @@ module Facet
         end
 
         if template = definition.display_name
-          if Templating::Engine.roots(template).includes?(root_field)
+          if template_roots(template).includes?(root_field)
             errors << ValidationError.new(
               field: nil,
               message: "display_name template must not reference the secret field '#{root_field}'",
@@ -541,22 +541,29 @@ module Facet
         end
       end
 
+      # Template roots for auxiliary checks. Compile and inspection errors
+      # are reported by `validate_search` / `validate_display_name`; the
+      # auxiliary checks skip a template that cannot be inspected.
+      private def self.template_roots(template : String) : Array(String)
+        Templating::Engine.roots(template)
+      rescue Templating::Error
+        [] of String
+      end
+
       # Returns the tagged fields a `search` or `display_name` template
       # references, as `{field_path, tags}` pairs. A template referencing
       # `salary` or a nested `profile.grade` yields that path; a reference
       # to the raw `content` object with no member path yields
-      # `{"content", tags}` when any field carries tags. A malformed
-      # template yields an empty list (`validate_template` reports the
-      # compile error).
+      # `{"content", tags}` when any field carries tags. Inspects output
+      # expressions and tag argument expressions (`if`, `for`, `set`,
+      # `with`, `filter`, `do`, `autoescape`). Raises `Templating::Error`
+      # when the template does not compile or uses a tag whose dependencies
+      # cannot be checked — callers reject the shared template.
       def self.tagged_template_references(
         definition : DoctypeDefinition,
         template : String,
       ) : Array({String, Array(String)})
-        paths = begin
-          Templating::Engine.paths(template)
-        rescue Templating::Error
-          return [] of {String, Array(String)}
-        end
+        paths = Templating::Engine.paths(template)
 
         references = [] of {String, Array(String)}
         paths.each do |path|
@@ -607,12 +614,13 @@ module Facet
       end
 
       # The label gate (B-296): an aggregate root must be findable. A
-      # doctype with neither template keeps a NULL `search` and a NULL
-      # `display_name`, so the cross-doctype search has no corpus to match
-      # and the bare `search` filter matches only the row id — the
-      # reference picker then answers "no matches" while rows exist.
-      # `search` defaults to `{{ display_name }}`, so declaring the label
-      # alone is enough.
+      # doctype with neither template keeps NULL stored `search` and
+      # `display_name` columns. Cross-doctype search has no corpus to match;
+      # the bare list `search` filter matches only the row id. UI
+      # content-label fallbacks do not populate either column, so the
+      # reference picker labels results by id. Without a `search` template,
+      # the corpus uses the stored `display_name`; declaring a
+      # `display_name` template alone is enough.
       #
       # An owned child (`member_of`) is exempt: it is reached through its
       # parent, and `Doctype::Check` reports the missing label as a notice.
@@ -640,8 +648,8 @@ module Facet
 
       # Shared template validation: compile, then check every root variable
       # against the doctype fields. This catches typos at authoring time.
-      # Variables used inside tag arguments (`{% if %}`, `{% for %}`) are not
-      # visible to the AST and are not checked.
+      # Tag argument expressions are inspected too; a tag that cannot be
+      # checked rejects the template (fail closed).
       #
       # The reserved `display_name` variable is legal only in a `search`
       # template (`allow_display_name`); in a `display_name` template it is
@@ -691,7 +699,14 @@ module Facet
         label : String,
         errors : Array(ValidationError),
       ) : Nil
-        tagged_template_references(definition, template).each do |field_path, tags|
+        references = begin
+          tagged_template_references(definition, template)
+        rescue ex : Templating::Error
+          errors << ValidationError.new(field: nil, message: "#{label}: #{ex.message}", code: "schema")
+          return
+        end
+
+        references.each do |field_path, tags|
           message = if field_path == Templating::Context::CONTENT_VARIABLE
                       "#{label} template must not reference the reserved content object — the doctype declares tagged fields (tags: #{tags.join(", ")}) — " \
                       "the search corpus and the document label are shared across roles and cannot be scoped by field visibility"

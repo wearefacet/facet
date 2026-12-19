@@ -287,10 +287,15 @@ module Facet
         end
 
         # ETag short-circuit
-        version = Database.with_db(:read_only) { |db| Facet::Document::List.collection_version(db, domain, doc_type) }
+        version, scope_digest = Database.with_db(:read_only) do |db|
+          {
+            Facet::Document::List.collection_version(db, domain, doc_type),
+            HTTP::Helpers.scope_fingerprint(db, auth_ctx, domain),
+          }
+        end
         version_tag = version.try(&.to_rfc3339(fraction_digits: 6)) || "empty"
         request_digest = HTTP::Helpers.list_request_fingerprint(list_req)
-        collection_tag = "#{HTTP::Helpers.role_fingerprint(auth_ctx)}:#{request_digest}:#{version_tag}"
+        collection_tag = "#{HTTP::Helpers.role_fingerprint(auth_ctx)}:#{scope_digest}:#{request_digest}:#{version_tag}"
         if HTTP::Helpers.not_modified?(env, collection_tag)
           return HTTP::Helpers.write_not_modified(env, collection_tag)
         end

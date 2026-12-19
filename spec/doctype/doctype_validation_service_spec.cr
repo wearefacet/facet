@@ -1158,6 +1158,63 @@ module Facet::Doctype
       })
       Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
     end
+
+    it "rejects a tagged field referenced only in an if condition" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{% if salary > 100000 %}high{% else %}low{% endif %}",
+        "fields": {
+          "name":   { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("search template must not reference the tagged field 'salary'") }.should be_true
+    end
+
+    it "rejects a tagged field copied by assignment into an untagged variable" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "display_name": "{% set label = salary %}{{ label }}",
+        "fields": {
+          "label":  { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("display_name template must not reference the tagged field 'salary'") }.should be_true
+    end
+
+    it "rejects a shared template whose tag dependencies cannot be checked" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{% include 'other' %}",
+        "fields": {
+          "name": { "type": "string" }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("search: Cannot check the dependencies of the 'include' tag") }.should be_true
+    end
+
+    it "accepts non-tagged tag conditions and assignments beside tagged fields" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{% if status == 'active' %}{{ name }}{% else %}{{ label }}{% endif %}",
+        "display_name": "{% set label = name %}{{ label }}",
+        "fields": {
+          "name":   { "type": "string" },
+          "label":  { "type": "string" },
+          "status": { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
+    end
   end
 
   # ── display_name ────────────────────────────────────────────────────

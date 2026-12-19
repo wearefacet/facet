@@ -234,7 +234,7 @@ describe Facet::Document::ExportJob do
       end
     end
 
-    it "binds the artifact to the requesting account when the caller is real" do
+    it "stores the export artifact ownerless so the generic gateway denies it" do
       with_temp_doctype("expjobown") do |db, domain, dt|
         create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
         create_job_doc(db, domain, dt, %({"label": "x"}))
@@ -245,19 +245,15 @@ describe Facet::Document::ExportJob do
         run_export_job(db, job_id)
 
         artifact_id = artifact_id_of(db, job_id)
-        o_domain, o_doc_type, o_doc_id, o_field_path, o_created_by = db.query_one(
-          "SELECT domain, doc_type, doc_id, field_path, created_by FROM artifact_owners WHERE artifact_id = $1",
+        db.query_one(
+          "SELECT COUNT(*) FROM artifact_owners WHERE artifact_id = $1",
           artifact_id,
-          as: {String, String, String, String, String},
-        )
-        o_domain.should eq("core")
-        o_doc_type.should eq("_account")
-        o_doc_id.should eq("exp_job_own_acct")
-        o_field_path.should eq("upload")
-        o_created_by.should eq("exp_job_own_acct")
+          as: Int64,
+        ).should eq(0)
 
-        # The requester reads their own export through the artifact access
-        # check; another account does not.
+        # No owner row means no generic artifact-gateway access at all — the
+        # requester and another account both fail the access check; the job
+        # download route is the only retrieval path.
         role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.exp_job_own_role").not_nil!
         owner = Facet::RBAC::AuthContext.authenticated(
           "exp_job_own_acct",
@@ -267,7 +263,7 @@ describe Facet::Document::ExportJob do
           "exp_job_other_acct",
           Facet::RBAC::ActiveRole.from_projection_content(role_content),
         )
-        Facet::Artifact::Access.can_read?(db, owner, artifact_id).should be_true
+        Facet::Artifact::Access.can_read?(db, owner, artifact_id).should be_false
         Facet::Artifact::Access.can_read?(db, other, artifact_id).should be_false
       end
     end

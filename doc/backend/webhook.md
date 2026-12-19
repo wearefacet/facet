@@ -140,12 +140,14 @@ resolver could answer public at check time and private at dial time. To
 close it, `Webhook::Transport.post` resolves the host through the gate
 (`TargetCheck.dial_target`) and dials the address the gate accepted
 (`post_pinned`), while keeping the original hostname for TLS SNI and the
-`Host` header. A dial-time rejection or resolution failure raises and
-aborts the dial — it never falls back to a hostname lookup. A
-hostname-only `allowed_hosts` entry (string-matched, no DNS) has no address
-to pin to; the transport then dials by name (`post_unpinned`), which is the
-explicit operator-approved internal case. The DNS-rebinding window is thus
-closed for every resolved host.
+`Host` header. When a host resolves to several addresses and an IP-literal
+or CIDR `allowed_hosts` entry matches one of them, the gate pins that
+matched address, not the first DNS answer. A dial-time rejection or
+resolution failure raises and aborts the dial — it never falls back to a
+hostname lookup. A hostname-only `allowed_hosts` entry (string-matched, no
+DNS) has no address to pin to; the transport then dials by name
+(`post_unpinned`), which is the explicit operator-approved internal case.
+The DNS-rebinding window is thus closed for every resolved host.
 
 actions: {}  # no named actions — enable/disable is `PATCH enabled=true|false`.
 ```
@@ -512,7 +514,7 @@ section is optional; the defaults apply when it is absent.
 | `max_attempts`         | `5`                          | retry ceiling stamped on each delivery row         |
 | `backoff_seconds`      | `[10, 60, 300, 1800, 7200]`  | per-attempt delay list                              |
 | `allow_insecure_urls`  | `false`                      | when false, non-`https` targets are rejected         |
-| `allowed_hosts`        | `[]`                         | target hosts the B-76 host gate passes even when they resolve private — exact hostnames (string-matched, no DNS), IP literals (a bare IPv4 entry and its `::ffff:` spelling are the same address, matched against every resolved address), or CIDRs. Empty by default |
+| `allowed_hosts`        | `[]`                         | target hosts the B-76 host gate passes even when they resolve private — exact hostnames (string-matched, no DNS), IP literals (a bare IPv4 entry and its `::ffff:` spelling are the same address, matched against every resolved address), or CIDRs. An IP-literal or CIDR match pins the matched resolved address. Empty by default |
 | `reconcile_cron`       | `"7 */1 * * *"`              | schedule of the enqueue-hop reconciler (`Cron::WebhookReconcile`) |
 | `reconcile_window_hours` | `24`                       | how far back the reconciler looks for missed enqueues — must stay below `jobs.retention_days` |
 

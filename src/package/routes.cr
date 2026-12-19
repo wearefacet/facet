@@ -309,7 +309,7 @@ module Facet
           manifest = prepared.envelope.manifest
           artifact = Database.with_db do |db|
             ImportExport::Artifacts.put(db, File.open(prepared.path, "rb"),
-              "#{manifest.name}-#{manifest.version}.facet-pkg", "application/zip", auth)
+              "#{manifest.name}-#{manifest.version}.facet-pkg", "application/zip")
           end
 
           job_id = enqueue_job(InstallJob::KIND, install_payload(auth, artifact.artifact_id, manifest, prepared.params))
@@ -382,7 +382,7 @@ module Facet
           manifest = envelope.manifest
           artifact = Database.with_db do |db|
             ImportExport::Artifacts.put(db, File.open(prepared.path, "rb"),
-              "#{manifest.name}-#{manifest.version}.facet-pkg", "application/zip", auth)
+              "#{manifest.name}-#{manifest.version}.facet-pkg", "application/zip")
           end
 
           job_id = enqueue_job(UpgradeJob::KIND, upgrade_payload(auth, artifact.artifact_id, manifest, allow_partial))

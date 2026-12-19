@@ -33,9 +33,9 @@ module Facet
     #
     # - **Collection reads** (top-level `GET /Api/:domain/:doctype`,
     #   nested child lists `GET .../:id/:rel`, and sidecar lists
-    #   `GET .../:id/:sidecar`): the ETag is composed of three parts
+    #   `GET .../:id/:sidecar`): the ETag is composed of four parts
     #   joined by `:`:
-    #     `<role_fingerprint>:<request_digest>:<version_tag>`
+    #     `<role_fingerprint>:<scope_fingerprint>:<request_digest>:<version_tag>`
     #   where `version_tag` is the `GREATEST` of the definition row's
     #   `updated_at` and `max(updated_at)` over the rows that back the
     #   listing (live + tombstoned — so deletes bump it), scoped to the
@@ -45,19 +45,22 @@ module Facet
     #   validator carries the definition `state`: a reproject run touches
     #   the definition row once, and every collection cache of the
     #   doctype revalidates. The role fingerprint carries the effective
-    #   authorization digest, so a scope/permission/visible-tag/app-grant
-    #   change (same `max(updated_at)`) cannot serve a stale body, and the
-    #   request digest ensures different request parameters do not
-    #   coalesce. On a child list the only
-    #   caller-supplied parameter is `aggregate` (page/items/sort/filters
-    #   are fixed), so the digest is built from a minimal `ListRequest`
-    #   carrying just that value; on a sidecar list every parameter is
-    #   fixed by the path, so the digest slot holds the constant marker
-    #   `sidecar`. Because the heavy items query is short-circuited on a
-    #   304, collection routes need not run the items query at all on
-    #   cache hits — the only DB cost on a hit is the O(log n)
-    #   `max(updated_at)` lookup plus one primary-key read of the
-    #   definition row. Every 304 must follow authorization: `*` matches
+    #   authorization policy digest (permissions, visible tags, app grant),
+    #   and the scope fingerprint carries the *live resolved* scope inputs
+    #   (the caller's organizational unit and the domain's resolved context
+    #   sets, including `$domain_editor`'s `editor_domains`), so neither a
+    #   policy change nor a live scope-input change (same `max(updated_at)`)
+    #   can serve a stale body. The request digest ensures different request
+    #   parameters do not coalesce. On a child list the only caller-supplied
+    #   parameter is `aggregate` (page/items/sort/filters are fixed), so the
+    #   digest is built from a minimal `ListRequest` carrying just that
+    #   value; on a sidecar list every parameter is fixed by the path, so
+    #   the digest slot holds the constant marker `sidecar`. Because the
+    #   heavy items query is short-circuited on a 304, collection routes need
+    #   not run the items query at all on cache hits — the only DB cost on a
+    #   hit is the O(log n) `max(updated_at)` lookup, one primary-key read of
+    #   the definition row, and (for a real principal) the live scope-input
+    #   resolution. Every 304 must follow authorization: `*` matches
     #   unconditionally, so an unauthorized caller must never reach the
     #   short-circuit.
     module Caching
@@ -267,6 +270,72 @@ module Facet
           end
         end
         "[#{entries.sort.join(",")}]"
+      end
+
+      # Stable digest of the live scope inputs a collection listing depends
+      # on: the caller's resolved `ScopeContext` (account id and
+      # organizational unit) and every context set resolved for `domain`
+      # (e.g. `editor_domains`, which backs `$domain_editor`). These inputs
+      # can change readable rows without changing the role policy or the
+      # doctype version, so they belong in the collection validator. Returns
+      # `"none"` for system and preview principals, which evaluate no named
+      # scope.
+      def scope_fingerprint(
+        db : DB::Connection,
+        auth_context : Facet::RBAC::AuthContext,
+        domain : String,
+      ) : String
+        return "none" unless auth_context.principal.is_a?(Facet::RBAC::Principal::Real)
+
+        scope_context = Facet::RBAC::ScopeContext.load(db, auth_context.account_id)
+        context_results = Facet::RBAC::ContextResolver.resolve_for_domain(db, domain, scope_context)
+        Digest::SHA256.hexdigest(canonical_scope_inputs(scope_context, context_results))[0, 16]
+      end
+
+      private def canonical_scope_inputs(
+        scope_context : Facet::RBAC::ScopeContext,
+        context_results : Hash(String, Array(String)),
+      ) : String
+        JSON.build do |json|
+          json.object do
+            json.field "account_id", scope_context.account_id
+            json.field "organizational_unit", scope_context.organizational_unit
+            json.field "context_sets" do
+              json.object do
+                context_results.keys.sort!.each do |name|
+                  json.field name do
+                    json.array do
+                      context_results[name].sort.each { |value| json.string(value) }
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+
+      # Stable digest of the authorization state that scopes one document
+      # export artifact. It combines the effective role policy (permissions,
+      # visible tags, app grant — the same `role_fingerprint` collection
+      # caching uses), the live resolved scope inputs (account organizational
+      # unit and domain context sets — the same `scope_fingerprint`), and the
+      # doctype definition state (field sensitivity tags and named scope
+      # definitions). The export job stores this digest in its result; the
+      # download route recomputes it and answers `404` when it changed, so a
+      # narrowed row scope or visible tags cannot serve an old file.
+      def export_artifact_fingerprint(
+        db : DB::Connection,
+        auth_context : Facet::RBAC::AuthContext,
+        domain : String,
+        doc_type : String,
+      ) : String
+        definition_state = Facet::Doctype::DefinitionStore.fetch_state(db, "#{domain}.#{doc_type}") || "none"
+        Digest::SHA256.hexdigest([
+          role_fingerprint(auth_context),
+          scope_fingerprint(db, auth_context, domain),
+          definition_state,
+        ].join(":"))[0, 16]
       end
 
       # Canonical SHA-256 digest (hex, first 16 chars) of a `ListRequest`.

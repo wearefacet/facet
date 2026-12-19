@@ -80,9 +80,9 @@ private def portable_job_import_payload(
   bundle = portable_job_bundle(db, source)
   path = File.tempname("spec-job-bundle", ".zip")
   Facet::Domain::Portable::Archive.write(bundle, path)
-  # Fixture staging has no requester — a system context keeps the bundle
-  # ownerless; the import job reads it by id, never by provenance.
-  artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "spec.zip", "application/zip", Facet::RBAC::AuthContext.system)
+  # Fixture staging writes an ownerless bundle; the import job reads it
+  # by id, never by provenance.
+  artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "spec.zip", "application/zip")
   File.delete?(path)
 
   payload = {
@@ -305,7 +305,7 @@ describe Facet::Domain::Portable::ImportJob do
 
       path = File.tempname("spec-docs-bundle", ".zip")
       Facet::Domain::Portable::Archive.write(bundle, path)
-      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "docs.zip", "application/zip", Facet::RBAC::AuthContext.system)
+      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "docs.zip", "application/zip")
       File.delete?(path)
 
       payload = {
@@ -355,7 +355,7 @@ describe Facet::Domain::Portable::ImportJob do
 
       path = File.tempname("spec-gate-bundle", ".zip")
       Facet::Domain::Portable::Archive.write(tampered_bundle, path)
-      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "gate.zip", "application/zip", Facet::RBAC::AuthContext.system)
+      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "gate.zip", "application/zip")
       File.delete?(path)
 
       payload = {
@@ -395,7 +395,7 @@ describe Facet::Domain::Portable::ImportJob do
       bundle = portable_job_bundle(db, "jobgate")
       path = File.tempname("spec-gate-bundle", ".zip")
       Facet::Domain::Portable::Archive.write(bundle, path)
-      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "gate.zip", "application/zip", Facet::RBAC::AuthContext.system)
+      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "gate.zip", "application/zip")
       File.delete?(path)
 
       payload = {

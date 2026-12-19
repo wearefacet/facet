@@ -1144,7 +1144,7 @@ module Facet
               end
             end
             artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(bytes),
-              "spec-pkg-1.0.0.facet-pkg", "application/zip", Facet::RBAC::AuthContext.system)
+              "spec-pkg-1.0.0.facet-pkg", "application/zip")
 
             payload = {
               "package_artifact_id" => JSON::Any.new(artifact.artifact_id),
@@ -1195,7 +1195,7 @@ module Facet
             create_account_projection(db, "iam.Account.pkggate", ["iam.Roles.pkg_gate_role"])
 
             artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(pkg_http_body),
-              "spec-pkg-1.0.0.facet-pkg", "application/zip", Facet::RBAC::AuthContext.system)
+              "spec-pkg-1.0.0.facet-pkg", "application/zip")
 
             payload = {
               "package_artifact_id" => JSON::Any.new(artifact.artifact_id),
@@ -1572,7 +1572,7 @@ module Facet
             create_account_projection(db, "iam.Account.pkggrade", ["iam.Roles.pkg_upgrade_create_only"])
 
             artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(pkg_http_body(version: "2.0.0")),
-              "spec-pkg-2.0.0.facet-pkg", "application/zip", Facet::RBAC::AuthContext.system)
+              "spec-pkg-2.0.0.facet-pkg", "application/zip")
             payload = {
               "package_artifact_id" => JSON::Any.new(artifact.artifact_id),
               "package_name"        => JSON::Any.new("spec-pkg"),

@@ -204,11 +204,14 @@ module Facet
         # (the flat route's rule): page, items, and sort are always
         # serialized, so two different pages or orders never share an ETag,
         # and two aggregates over different fields never alias.
-        version = Database.with_db(:read_only) do |db|
-          Facet::Document::List.child_collection_version(db, domain, doctype.as(String), parent_id)
+        version, scope_digest = Database.with_db(:read_only) do |db|
+          {
+            Facet::Document::List.child_collection_version(db, domain, doctype.as(String), parent_id),
+            Helpers.scope_fingerprint(db, auth_ctx, domain),
+          }
         end
         version_tag = version.try(&.to_rfc3339(fraction_digits: 6)) || "empty"
-        collection_tag = "#{Helpers.role_fingerprint(auth_ctx)}:#{Helpers.list_request_fingerprint(child_req)}:#{version_tag}"
+        collection_tag = "#{Helpers.role_fingerprint(auth_ctx)}:#{scope_digest}:#{Helpers.list_request_fingerprint(child_req)}:#{version_tag}"
         if Helpers.not_modified?(env, collection_tag)
           Helpers.write_not_modified(env, collection_tag)
           return
@@ -326,11 +329,14 @@ module Facet
         # target filter — delete clears `content`, so a tombstoned sidecar can
         # no longer be matched to its host (see
         # `Document::List.sidecar_collection_version`).
-        version = Database.with_db(:read_only) do |db|
-          Facet::Document::List.sidecar_collection_version(db, sidecar_domain, sidecar_doctype, sidecar_ref.column, "#{domain}.#{root_doctype}.#{root_id}")
+        version, scope_digest = Database.with_db(:read_only) do |db|
+          {
+            Facet::Document::List.sidecar_collection_version(db, sidecar_domain, sidecar_doctype, sidecar_ref.column, "#{domain}.#{root_doctype}.#{root_id}"),
+            Helpers.scope_fingerprint(db, auth_ctx, domain),
+          }
         end
         version_tag = version.try(&.to_rfc3339(fraction_digits: 6)) || "empty"
-        collection_tag = "#{Helpers.role_fingerprint(auth_ctx)}:sidecar:#{version_tag}"
+        collection_tag = "#{Helpers.role_fingerprint(auth_ctx)}:#{scope_digest}:sidecar:#{version_tag}"
         if Helpers.not_modified?(env, collection_tag)
           Helpers.write_not_modified(env, collection_tag)
           return ""

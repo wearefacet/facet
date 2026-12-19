@@ -39,11 +39,11 @@ module Facet
       # CSRF rule, with the IAM API-key-bearer bypass). The status and
       # download routes are requester-scoped: the job payload carries the
       # requesting account, role, app, and API key, and the route answers
-      # only when the full provenance matches the caller. The download also
-      # rebuilds the stored caller's live principal and rechecks current
-      # read permission. An unknown job, a provenance mismatch, and a
-      # pruned artifact all answer `404`, never `403`, so job ids do
-      # not leak.
+      # only when the full provenance matches the caller. The download and
+      # the wait-mode success stream also rebuild the stored caller's live
+      # principal and recheck current read permission. An unknown job, a
+      # provenance mismatch, and a pruned artifact all answer `404`, never
+      # `403`, so job ids do not leak.
       #
       # Export gates on **read** access to the `core.Domain` document
       # (the domain document); import gates on **write** access — create
@@ -382,7 +382,6 @@ module Facet
 
           artifact = ImportExport::Artifacts.put(
             db, File.open(bundle_path, "rb"), "#{bundle.source_domain}.facet-domain.zip", "application/zip",
-            auth,
           )
 
           Staged.new(
@@ -589,15 +588,20 @@ module Facet
               resolved2 = Database.with_db(:read_only) do |db|
                 artifact = Artifact::Store.find_artifact(db, artifact_id)
                 next nil if artifact.nil? || artifact.deleted_at
-                domain = find_job_domain(db, job_id)
-                next nil if domain.nil?
-                {artifact: artifact, domain: domain}
+                job = Jobs::Queries.find(db, job_id)
+                next nil unless job
+                {artifact: artifact, domain: download_domain(db, job)}
               end
               unless resolved2
                 return Facet::HTTP::Helpers.write_json(env, 500, {job_id: job_id, error: "Export artifact is gone (pruned)"})
               end
 
-              return stream_zip(env, resolved2[:domain], resolved2[:artifact])
+              domain = resolved2[:domain]
+              unless domain
+                return Facet::HTTP::Helpers.error_response(env, 404, "Not found")
+              end
+
+              return stream_zip(env, domain, resolved2[:artifact])
             end
 
             return Facet::HTTP::Helpers.write_json(env, 200, {
@@ -643,10 +647,11 @@ module Facet
         end
 
         # Rebuilds the stored caller's live principal and rechecks read
-        # access on the exported `core.Domain` document at download time —
-        # provenance matching alone must not keep the file reachable after
-        # authorization is revoked. Returns the exported domain when the
-        # caller is live and may read it, else `nil`.
+        # access on the exported `core.Domain` document at download and
+        # wait-mode stream time — provenance matching alone must not keep
+        # the file reachable after authorization is revoked. Returns the
+        # exported domain when the caller is live and may read it, else
+        # `nil`.
         private def self.download_domain(db : DB::Connection, job : Jobs::Job) : String?
           domain = job.payload["domain"]?.try(&.as_s?)
           return nil if domain.nil? || domain.empty?
@@ -660,13 +665,6 @@ module Facet
 
         private def self.terminal?(status : String) : Bool
           status == "succeeded" || status == "failed"
-        end
-
-        # The exported domain name for a wait-mode stream: the job
-        # payload's `domain` field, re-read from the row.
-        private def self.find_job_domain(db : DB::Connection, job_id : String) : String?
-          job = Jobs::Queries.find(db, job_id)
-          job.try(&.payload.as_h?).try(&.["domain"]?).try(&.as_s?)
         end
 
         # Streams artifact bytes with the export headers: the stored MIME

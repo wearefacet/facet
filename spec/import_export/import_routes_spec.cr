@@ -38,12 +38,12 @@ end
 
 # One pending import job row staged exactly as the enqueue route stages it.
 private def seed_pending_import(db : DB::Connection, domain : String, doctype : String, account_id : String) : String
-  # Fixture staging has no requester — a system context keeps the staged
-  # file and manifest ownerless; the import job reads them by id.
+  # Fixture staging writes ownerless job artifacts; the import job reads
+  # them by id.
   file_artifact = Facet::ImportExport::Artifacts.put(
-    db, IO::Memory.new(%([{"content": {"name": "x"}}])), "#{domain}.#{doctype}.json", "application/json", Facet::RBAC::AuthContext.system)
+    db, IO::Memory.new(%([{"content": {"name": "x"}}])), "#{domain}.#{doctype}.json", "application/json")
   manifest_artifact = Facet::ImportExport::Artifacts.put(
-    db, IO::Memory.new(%({"ids": ["#{Facet::Util::ScriptHelpers.ulid}"], "supplied": [false]})), "#{domain}.#{doctype}.manifest.json", "application/json", Facet::RBAC::AuthContext.system)
+    db, IO::Memory.new(%({"ids": ["#{Facet::Util::ScriptHelpers.ulid}"], "supplied": [false]})), "#{domain}.#{doctype}.manifest.json", "application/json")
 
   payload = {
     "domain"               => JSON::Any.new(domain),

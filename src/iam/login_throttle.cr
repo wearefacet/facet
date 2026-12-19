@@ -16,6 +16,8 @@ module Facet
     #   IP address. `{ip}` is the resolved client IP (`Util::ClientIp` —
     #   a bare host, never a port).
     # - `mfa_verify_attempts:{account_id}` — failed MFA verify attempts.
+    # - `mfa_confirm_attempts:{account_id}` — failed recent-confirmation
+    #   attempts (password or active MFA code) on MFA management routes.
     # - `change_password_attempts:{account_id}` — failed `old_password`
     #   attempts at `/Api/iam/change-password`.
     # - `challenge_issue_attempts:{account_id}` — MFA challenges opened by
@@ -114,6 +116,29 @@ module Facet
       # Resets the MFA verify attempt counter (called on success).
       def self.reset_mfa_verify_attempts(account_id : String) : Nil
         RedisSession.redis.del("#{MFA_VERIFY_PREFIX}#{account_id}")
+      end
+
+      # Redis key prefix for the MFA management recent-confirmation limiter.
+      MFA_CONFIRM_PREFIX = "mfa_confirm_attempts:"
+      # TTL (seconds) for the recent-confirmation attempt counter window.
+      MFA_CONFIRM_TTL = 300
+
+      # Increments and returns the recent-confirmation attempt count for an
+      # account. Sets a 5-minute TTL on the first increment so the counter
+      # expires after the window.
+      def self.increment_mfa_confirm_attempts(account_id : String) : Int32
+        bump_attempt("#{MFA_CONFIRM_PREFIX}#{account_id}", MFA_CONFIRM_TTL)
+      end
+
+      # Returns the current recent-confirmation attempt count (without
+      # incrementing).
+      def self.get_mfa_confirm_attempts(account_id : String) : Int32
+        attempt_count("#{MFA_CONFIRM_PREFIX}#{account_id}")
+      end
+
+      # Resets the recent-confirmation attempt counter (called on success).
+      def self.reset_mfa_confirm_attempts(account_id : String) : Nil
+        RedisSession.redis.del("#{MFA_CONFIRM_PREFIX}#{account_id}")
       end
 
       # Redis key prefix for the change-password `old_password` limiter.

@@ -294,18 +294,19 @@ MFA.verify(db, account_id, code)            # => VerifyResult | Facet::ServiceEr
 MFA.disable(db, account_id)                 # => Nil | Facet::ServiceError (nil on success)
 
 # Recent confirmation — current password or active MFA/backup code
+# Rate-limited: 5 failed attempts per 5-minute window (429 after).
 MFA.confirm_recent(db, account_id, password, mfa_code) # => Facet::ServiceError? (nil on success)
 ```
 
 `VerifyResult#backup_codes` carries the account's fresh single-use backup codes (see `Facet::IAM::BackupCodes` below) — the HTTP route returns them in the same response, and they are shown exactly once.
 
-**Browser session and recent confirmation.** The HTTP management routes (`setup`, `verify`, and `disable`) accept a plain browser session only (`HTTP::Gates.require_browser_session_account`). App tokens, app-owned API keys, self-service API keys, and MCP principals answer `403`. The caller must also supply a recent confirmation: the current password (any of `password`, `current_password`, `old_password`, `confirm_password`) or a code from the active enrollment (any of `mfa_code`, `current_code`, `totp_code`, `otp`, `confirmation_code`, `backup_code`). A missing or wrong confirmation answers `403`. On `verify`, the `code` field is the new enrollment code and does not count as confirmation. `MFA.confirm_recent` accepts a current password or a code from the active enrollment (TOTP code or single-use backup code) and returns `nil` on success. An active MFA confirmation requires `mfa_enabled: true` and a live `mfa` slot.
+**Browser session and recent confirmation.** The HTTP management routes (`setup`, `verify`, and `disable`) accept a plain browser session only (`HTTP::Gates.require_browser_session_account`). App tokens, app-owned API keys, self-service API keys, and MCP principals answer `403`. The caller must also supply a recent confirmation: the current password (any of `password`, `current_password`, `old_password`, `confirm_password`) or a code from the active enrollment (any of `mfa_code`, `current_code`, `totp_code`, `otp`, `confirmation_code`, `backup_code`). A missing confirmation answers `403`. A wrong confirmation answers `403` until the shared per-account limit is reached (`MFA_CONFIRM_ATTEMPTS` = 5 failures in the 5-minute window), then answers `429`; the limit runs before either credential check and a correct confirmation resets the counter. On `verify`, the `code` field is the new enrollment code and does not count as confirmation. `MFA.confirm_recent` accepts a current password or a code from the active enrollment (TOTP code or single-use backup code) and returns `nil` on success. An active MFA confirmation requires `mfa_enabled: true` and a live `mfa` slot.
 
-**Brute-force protection:** `POST /Api/iam/mfa/totp/verify` is guarded by a Redis counter (`mfa_verify_attempts:{account_id}`, 5 attempts, 5-minute TTL) matching the login-challenge limiter. On success the counter is reset. Replay protection uses the atomic `AuthState.try_advance_totp_step` guard (same mechanism as `Challenge`). The enroll-at-login flow has its own attempt counter, stored on the enroll token itself — see `Facet::IAM::Enroll` below.
+**Brute-force protection:** `POST /Api/iam/mfa/totp/verify` is guarded by a Redis counter (`mfa_verify_attempts:{account_id}`, 5 attempts, 5-minute TTL) matching the login-challenge limiter. On success the counter is reset. The recent confirmation on `setup`, `verify`, and `disable` has its own shared per-account counter (`mfa_confirm_attempts:{account_id}`, `MFA_CONFIRM_ATTEMPTS` = 5 attempts, 5-minute TTL) that covers both password and active MFA code guesses; it is checked before either credential check and reset on success. Replay protection uses the atomic `AuthState.try_advance_totp_step` guard (same mechanism as `Challenge`). The enroll-at-login flow has its own attempt counter, stored on the enroll token itself — see `Facet::IAM::Enroll` below.
 
 **Storage contract:**
 - `setup` writes the TOTP seed into the account's `mfa` slot (`mode: sealed`, `meta.mfa_type = "totp"`) — a slot write only; no document mutation, so `mfa_enabled` stays untouched until verify. When the account already has `mfa_enabled: true` and a live `mfa` slot, `setup` writes the replacement seed to `mfa_pending` instead. The active `mfa` slot, the active TOTP codes, and the backup codes stay valid until the replacement verifies.
-- `verify` reveals `mfa_pending` first, then `mfa`, and TOTP-validates the code against that seed. For a pending seed, it promotes the seed in one transaction: write `mfa`, clear `mfa_pending`, reset then advance the replay guard, and flip the account document's `mfa_enabled` field via `AccountPatch`. For a provisional `mfa` seed, it advances the replay guard then flips `mfa_enabled` via `AccountPatch`. On success it mints a fresh backup-code set, which replaces any previous set.
+- `verify` reveals `mfa_pending` first (locked `FOR UPDATE`), then `mfa`, and TOTP-validates the code against that seed. It runs the validation, state change, and backup-code mint in one transaction: for a pending seed, it writes `mfa`, clears `mfa_pending`, resets then advances the replay guard, and flips the account document's `mfa_enabled` field via `AccountPatch`; for a provisional `mfa` seed, it advances the replay guard then flips `mfa_enabled` via `AccountPatch`; then it mints a fresh backup-code set, which replaces any previous set. A concurrent pending verify waits on the locked row, sees the consumed pending slot, and falls through to the active slot, where the replay guard rejects the used step. Two concurrent verifies therefore cannot both consume the pending seed or rotate the backup codes returned by the winner.
 - `disable` clears the `mfa` and `mfa_pending` slots, resets the `auth_state` step counter, deletes the backup codes, and flips the field to false — all writes in one transaction.
 
 ### `Facet::IAM::Enroll`
@@ -420,6 +421,9 @@ lockout flag and the brute-force attempt counters. Spec:
 | `.increment_mfa_verify_attempts(account_id)` | `Int32` | Increments the MFA verify attempt count |
 | `.get_mfa_verify_attempts(account_id)` | `Int32` | Reads the MFA verify attempt count |
 | `.reset_mfa_verify_attempts(account_id)` | `Nil` | Resets the MFA verify counter (on success) |
+| `.increment_mfa_confirm_attempts(account_id)` | `Int32` | Increments the MFA management recent-confirmation attempt count |
+| `.get_mfa_confirm_attempts(account_id)` | `Int32` | Reads the recent-confirmation attempt count |
+| `.reset_mfa_confirm_attempts(account_id)` | `Nil` | Resets the recent-confirmation counter (on success) |
 | `.increment_change_password_attempts(account_id)` | `Int32` | Increments the change-password `old_password` attempt count |
 | `.get_change_password_attempts(account_id)` | `Int32` | Reads the change-password attempt count |
 | `.reset_change_password_attempts(account_id)` | `Nil` | Resets the change-password counter (on success) |
@@ -442,6 +446,7 @@ the `login_lockout` flag are distinct keys with independent TTLs — the flag's
 | `pwd_attempts:{account}` | Failed password attempts for the account — the counter that feeds the lockout (at `MAX_PWD_ATTEMPTS` = 10, the next pre-auth check sets the lockout flag and answers `429`) |
 | `pwd_attempts:ip:{ip}` | Failed password attempts from one client IP address — `{ip}` is the resolved client IP (`Util::ClientIp`, see [`util-client-ip.md`](util-client-ip.md); a bare host, never the socket port). At `MAX_IP_ATTEMPTS` = 20, login refuses with `429`; it does not set the lockout flag |
 | `mfa_verify_attempts:{account}` | Failed MFA verify attempts at the enroll-verify endpoint (at 5, that endpoint answers `429`; it does not set the lockout flag). Also used after sign-in by the standalone TOTP verify endpoint (`IAM::MFA.verify`) |
+| `mfa_confirm_attempts:{account}` | Failed recent-confirmation attempts (password or active MFA code) on MFA management routes (`setup`, `verify`, `disable`) — at 5 the route answers `429`; it does not set the lockout flag |
 | `change_password_attempts:{account}` | Failed `old_password` attempts at `/Api/iam/change-password` (at 5, the route answers `429`; it does not set the lockout flag) |
 | `challenge_issue_attempts:{account}` | MFA challenges opened by repeated logins in the window (at 5, the next login answers `429` and sets the lockout flag) |
 | `challenge_active:{account}` | The account's current live challenge id; a new login replaces (and deletes) the previous challenge |
@@ -451,10 +456,10 @@ The login-challenge MFA lockout (too many invalid TOTP codes) sets the same
 hash, not in these keys. The enroll-at-login lockout works the same way: its
 attempt counter lives on the one-shot `enroll:{token}` hash.
 
-**Operator runbook — clearing a lockout.** To clear a full lockout, delete every family the gates read — the lockout flag plus the password, MFA, change-password, and challenge counters. For
+**Operator runbook — clearing a lockout.** To clear a full lockout, delete every family the gates read — the lockout flag plus the password, MFA, confirm, change-password, and challenge counters. For
 a password-only clear, delete the three password families
 (`login_lockout:{account}`, `pwd_attempts:{account}`, `pwd_attempts:ip:{ip}`)
-and keep `mfa_verify_attempts:{account}` so the MFA limiter stays intact.
+and keep `mfa_verify_attempts:{account}` and `mfa_confirm_attempts:{account}` so the MFA limiters stay intact.
 Keys expire on their own after the window (300 s) when you leave them alone.
 
 ### `Facet::IAM::PwdChangeToken`

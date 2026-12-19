@@ -57,12 +57,23 @@ describe Facet::Templating::Engine do
       Facet::Templating::Engine.roots("{{ a | upper }} {{ range(3) }}").should eq(["a"])
     end
 
-    it "collects roots from tag bodies" do
-      Facet::Templating::Engine.roots("{% if flag %}{{ name }}{% endif %}").should eq(["name"])
+    it "collects roots from tag bodies and tag arguments" do
+      Facet::Templating::Engine.roots("{% if flag %}{{ name }}{% endif %}").should eq(["flag", "name"])
+    end
+
+    it "collects roots from tag conditions and assignments" do
+      Facet::Templating::Engine.roots("{% if flag %}{{ name }}{% endif %}{% set alias = salary %}{{ alias }}")
+        .should eq(["alias", "flag", "name", "salary"])
     end
 
     it "returns an empty list for a static template" do
       Facet::Templating::Engine.roots("plain text").should be_empty
+    end
+
+    it "raises on a tag whose dependencies cannot be checked" do
+      expect_raises(Facet::Templating::Error, "Cannot check") do
+        Facet::Templating::Engine.roots("{% include 'other' %}")
+      end
     end
   end
 
@@ -72,14 +83,46 @@ describe Facet::Templating::Engine do
         .should eq([["a"], ["b", "c"], ["content", "salary"]])
     end
 
-    it "collects paths from tag bodies and filter arguments" do
+    it "collects paths from tag bodies, conditions, and filter arguments" do
       Facet::Templating::Engine.paths("{% if flag %}{{ name | default(alias) }}{% endif %}")
-        .should eq([["alias"], ["name"]])
+        .should eq([["alias"], ["flag"], ["name"]])
+    end
+
+    it "collects paths from tag conditions" do
+      Facet::Templating::Engine.paths("{% if salary > 100000 %}high{% else %}low{% endif %}")
+        .should eq([["salary"]])
+    end
+
+    it "collects paths from assignments" do
+      Facet::Templating::Engine.paths("{% set hidden = salary %}{{ hidden }}")
+        .should eq([["hidden"], ["salary"]])
+    end
+
+    it "collects paths from for, with, and filter tags" do
+      Facet::Templating::Engine.paths("{% for item in items %}{{ item }}{% endfor %}")
+        .should eq([["item"], ["items"]])
+      Facet::Templating::Engine.paths("{% for item in items if item.active %}{{ item.name }}{% endfor %}")
+        .should eq([["item", "active"], ["item", "name"], ["items"]])
+      Facet::Templating::Engine.paths("{% with x = salary %}{{ x }}{% endwith %}")
+        .should eq([["salary"], ["x"]])
+      Facet::Templating::Engine.paths("{% filter replace(a, b) %}{{ name }}{% endfilter %}")
+        .should eq([["a"], ["b"], ["name"]])
+    end
+
+    it "ignores block-set targets and raw bodies" do
+      Facet::Templating::Engine.paths("{% set block %}literal{% endset %}").should be_empty
+      Facet::Templating::Engine.paths("{% raw %}{{ salary }}{% endraw %}").should be_empty
     end
 
     it "excludes function and filter names" do
       Facet::Templating::Engine.paths("{{ range(3) }} {{ a | upper }}")
         .should eq([["a"]])
+    end
+
+    it "raises on a tag whose dependencies cannot be checked" do
+      expect_raises(Facet::Templating::Error, "Cannot check") do
+        Facet::Templating::Engine.paths("{% include 'other' %}")
+      end
     end
   end
 end

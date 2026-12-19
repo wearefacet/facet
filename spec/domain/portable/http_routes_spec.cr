@@ -80,6 +80,13 @@ private def post_domain_export(domain : String, query : String = "", csrf : Bool
   call_api_raw(request)
 end
 
+private def post_domain_export_as(domain : String, query : String, auth : Facet::RBAC::AuthContext) : HTTP::Client::Response
+  suffix = query.empty? ? "" : "?#{query}"
+  request = HTTP::Request.new("POST", "/Api/core/Domain/#{domain}/export#{suffix}",
+    headers: HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"})
+  call_api_as(request, auth)
+end
+
 private def post_domain_import(bytes : Bytes, query : String = "", csrf : Bool = true) : HTTP::Client::Response
   headers = HTTP::Headers{"Content-Type" => "application/zip"}
   headers["X-Requested-With"] = "XMLHttpRequest" if csrf
@@ -203,6 +210,44 @@ private def with_domain_worker(& : Facet::Jobs::Worker -> Nil) : Nil
     yield worker
   ensure
     stop_worker_draining(worker)
+  end
+end
+
+# Runs the real export handler, then invokes a spec-supplied callback before
+# returning the result. Lets a wait-mode spec revoke authorization after the
+# worker's gate passed but before the HTTP route streams the zip.
+private class HookedExportJob < Facet::Domain::Portable::ExportJob
+  @@after_execute : Proc(Facet::Jobs::Job, Nil)? = nil
+
+  def self.after_execute=(callback : Proc(Facet::Jobs::Job, Nil)?) : Nil
+    @@after_execute = callback
+  end
+
+  def execute(job : Facet::Jobs::Job) : Facet::Jobs::Handler::Result
+    result = super
+    @@after_execute.try(&.call(job))
+    result
+  end
+end
+
+private def with_hooked_domain_worker(
+  after_execute : Proc(Facet::Jobs::Job, Nil),
+  & : Facet::Jobs::Worker -> Nil
+) : Nil
+  HookedExportJob.after_execute = after_execute
+  worker = Facet::Jobs::Worker.new(
+    poll_interval_s: 0.01,
+    handlers: {
+      Facet::Domain::Portable::ExportJob::KIND => HookedExportJob,
+      Facet::Domain::Portable::ImportJob::KIND => Facet::Domain::Portable::ImportJob,
+    } of String => Facet::Jobs::Handler.class,
+  )
+  worker.start
+  begin
+    yield worker
+  ensure
+    stop_worker_draining(worker)
+    HookedExportJob.after_execute = nil
   end
 end
 
@@ -605,20 +650,32 @@ describe Facet::Domain::Portable::Routes do
         # Same account and role: allowed. Another role for the same account: 404.
         role_job = seed_pending_domain_export(db, "zipprov", account_id, role_id: role_id)
         run_claimed_domain_job(db, role_job)
+        role_artifact_id = Facet::Jobs::Queries.find_outcome(db, role_job).not_nil!.result.not_nil!["artifact_id"].as_s
         request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{role_job}/download")
         call_api_as(request, portable_caller_auth(db, account_id, role_id)).status_code.should eq(200)
         request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{role_job}/download")
         call_api_as(request, portable_caller_auth(db, account_id, other_role_id)).status_code.should eq(404)
+
+        # The generic artifact gateway never serves the job artifact: the
+        # originating caller and another role for the same account both get
+        # 403. Only the provenance-checked job download route streams it.
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, role_id)).status_code.should eq(403)
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, other_role_id)).status_code.should eq(403)
 
         # Same key: allowed. Another key for the same account and role: 404.
         key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "zipprov key")
         other_key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "zipprov other key")
         key_job = seed_pending_domain_export(db, "zipprov", account_id, role_id: role_id, api_key_id: key.id)
         run_claimed_domain_job(db, key_job)
+        key_artifact_id = Facet::Jobs::Queries.find_outcome(db, key_job).not_nil!.result.not_nil!["artifact_id"].as_s
         request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{key_job}/download")
         call_api_as(request, portable_caller_auth(db, account_id, role_id, api_key_id: key.id)).status_code.should eq(200)
         request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{key_job}/download")
         call_api_as(request, portable_caller_auth(db, account_id, role_id, api_key_id: other_key.id)).status_code.should eq(404)
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{key_artifact_id}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, role_id, api_key_id: other_key.id)).status_code.should eq(403)
 
         # Same app: allowed. Another app for the same account and role: 404.
         app_id = "zipprov_app"
@@ -627,10 +684,13 @@ describe Facet::Domain::Portable::Routes do
         create_portable_route_app(db, other_app_id, "zipprov.Widget")
         app_job = seed_pending_domain_export(db, "zipprov", account_id, role_id: role_id, app_id: app_id)
         run_claimed_domain_job(db, app_job)
+        app_artifact_id = Facet::Jobs::Queries.find_outcome(db, app_job).not_nil!.result.not_nil!["artifact_id"].as_s
         request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{app_job}/download")
         call_api_as(request, portable_caller_auth(db, account_id, role_id, app_id: app_id)).status_code.should eq(200)
         request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{app_job}/download")
         call_api_as(request, portable_caller_auth(db, account_id, role_id, app_id: other_app_id)).status_code.should eq(404)
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{app_artifact_id}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, role_id, app_id: other_app_id)).status_code.should eq(403)
       end
     end
 
@@ -705,6 +765,97 @@ describe Facet::Domain::Portable::Routes do
           # failure answers 422 with the error instead.
           response.status_code.should eq(200)
           response.headers["Content-Type"].should contain("application/zip")
+        end
+      end
+    end
+
+    it "streams the zip when the live principal and read permission remain valid" do
+      account_id = "iam.Account.zipwaitok"
+      with_hooked_domain_worker(->(_job : Facet::Jobs::Job) { nil }) do
+        with_db do |db|
+          portable_http_reseed_core(db)
+          portable_http_seed_domain(db, "zipwaitok")
+
+          role_id = create_test_role(db, "zipwait_ok_role", [permission_json("read", "core.Domain")])
+          create_account_projection(db, account_id, [role_id])
+          auth = portable_caller_auth(db, account_id, role_id)
+
+          response = post_domain_export_as("zipwaitok", "wait=true", auth)
+          response.status_code.should eq(200)
+          response.headers["Content-Type"].should contain("application/zip")
+          response.body[0, 4].to_slice.hexstring.should eq("504b0304")
+        end
+      end
+    end
+
+    it "aborts the wait-mode stream when the account is suspended" do
+      account_id = "iam.Account.zipwaitacct"
+      with_hooked_domain_worker(->(_job : Facet::Jobs::Job) {
+        Facet::Database.with_db do |db|
+          db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', $2::jsonb) WHERE id = $1",
+            account_id, "\"suspended\"")
+        end
+        nil
+      }) do
+        with_db do |db|
+          portable_http_reseed_core(db)
+          portable_http_seed_domain(db, "zipwaitacct")
+
+          role_id = create_test_role(db, "zipwait_acct_role", [permission_json("read", "core.Domain")])
+          create_account_projection(db, account_id, [role_id])
+          auth = portable_caller_auth(db, account_id, role_id)
+
+          response = post_domain_export_as("zipwaitacct", "wait=true", auth)
+          response.status_code.should eq(404)
+          body_json(response)["error"].as_s.should eq("Not found")
+        end
+      end
+    end
+
+    it "aborts the wait-mode stream when the API key is revoked" do
+      account_id = "iam.Account.zipwaitkey"
+      with_hooked_domain_worker(->(_job : Facet::Jobs::Job) {
+        Facet::Database.with_db do |db|
+          Facet::IAM::ApiKey.revoke_all_for_account(db, account_id)
+        end
+        nil
+      }) do
+        with_db do |db|
+          portable_http_reseed_core(db)
+          portable_http_seed_domain(db, "zipwaitkey")
+
+          role_id = create_test_role(db, "zipwait_key_role", [permission_json("read", "core.Domain")])
+          create_account_projection(db, account_id, [role_id])
+          key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "zipwait key")
+          auth = portable_caller_auth(db, account_id, role_id, api_key_id: key.id)
+
+          response = post_domain_export_as("zipwaitkey", "wait=true", auth)
+          response.status_code.should eq(404)
+          body_json(response)["error"].as_s.should eq("Not found")
+        end
+      end
+    end
+
+    it "aborts the wait-mode stream when the domain read permission is revoked" do
+      account_id = "iam.Account.zipwaitperm"
+      role_id = "iam.Roles.zipwait_perm_role"
+      with_hooked_domain_worker(->(_job : Facet::Jobs::Job) {
+        Facet::Database.with_db do |db|
+          db.exec("UPDATE projections SET content = jsonb_set(content, '{permissions}', '[]'::jsonb) WHERE id = $1", role_id)
+        end
+        nil
+      }) do
+        with_db do |db|
+          portable_http_reseed_core(db)
+          portable_http_seed_domain(db, "zipwaitperm")
+
+          create_test_role(db, "zipwait_perm_role", [permission_json("read", "core.Domain")])
+          create_account_projection(db, account_id, [role_id])
+          auth = portable_caller_auth(db, account_id, role_id)
+
+          response = post_domain_export_as("zipwaitperm", "wait=true", auth)
+          response.status_code.should eq(404)
+          body_json(response)["error"].as_s.should eq("Not found")
         end
       end
     end

@@ -256,4 +256,78 @@ describe "MFA management security" do
       replay.as(Facet::ServiceError).status.should eq(401)
     end
   end
+
+  it "throttles repeated wrong password confirmations on setup and answers 429" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "mfa-confirm-throttle@example.com", password: "pw-pw-pw")
+      headers = bearer_headers(mfa_security_session_token(account_id))
+
+      (Facet::IAM::MFA::MFA_CONFIRM_ATTEMPTS - 1).times do
+        wrong = mfa_security_post("/Api/iam/mfa/totp/setup", headers, {"password" => "wrong-password"})
+        assert_http_status(wrong, 403)
+      end
+
+      # The attempt that reaches the limit answers 429, and every later
+      # confirmation is refused before the credential check.
+      limit = mfa_security_post("/Api/iam/mfa/totp/setup", headers, {"password" => "wrong-password"})
+      assert_http_status(limit, 429)
+      blocked = mfa_security_post("/Api/iam/mfa/totp/setup", headers, {"password" => "pw-pw-pw"})
+      assert_http_status(blocked, 429)
+
+      Facet::IAM::LoginThrottle.get_mfa_confirm_attempts(account_id)
+        .should eq(Facet::IAM::MFA::MFA_CONFIRM_ATTEMPTS)
+    end
+  end
+
+  it "shares the confirmation limit between password and MFA code guesses on disable" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "mfa-confirm-shared@example.com",
+        password: "pw-pw-pw", mfa_enabled: true)
+      doc_ref = "iam.Account.#{account_id}"
+      secret = Facet::IAM::TOTP.generate_secret
+      Facet::Secrets.set(db, doc_ref, "mfa", secret,
+        mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
+      headers = bearer_headers(mfa_security_session_token(account_id))
+
+      2.times do
+        wrong_pw = mfa_security_post("/Api/iam/mfa/disable", headers,
+          {"account_id" => account_id, "password" => "wrong-password"})
+        assert_http_status(wrong_pw, 403)
+      end
+      2.times do
+        wrong_code = mfa_security_post("/Api/iam/mfa/disable", headers,
+          {"account_id" => account_id, "mfa_code" => "000000"})
+        assert_http_status(wrong_code, 403)
+      end
+
+      limit = mfa_security_post("/Api/iam/mfa/disable", headers,
+        {"account_id" => account_id, "mfa_code" => "000000"})
+      assert_http_status(limit, 429)
+      mfa_enabled?(db, account_id).should be_true
+    end
+  end
+
+  it "resets the confirmation counter after a correct confirmation" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "mfa-confirm-reset@example.com",
+        password: "pw-pw-pw", mfa_enabled: true)
+      doc_ref = "iam.Account.#{account_id}"
+      secret = Facet::IAM::TOTP.generate_secret
+      Facet::Secrets.set(db, doc_ref, "mfa", secret,
+        mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
+      headers = bearer_headers(mfa_security_session_token(account_id))
+
+      2.times do
+        wrong = mfa_security_post("/Api/iam/mfa/totp/setup", headers,
+          {"password" => "wrong-password"})
+        assert_http_status(wrong, 403)
+      end
+      Facet::IAM::LoginThrottle.get_mfa_confirm_attempts(account_id).should eq(2)
+
+      confirmed = mfa_security_post("/Api/iam/mfa/totp/setup", headers,
+        {"mfa_code" => Facet::IAM::TOTP.generate(secret)})
+      assert_http_status(confirmed, 200)
+      Facet::IAM::LoginThrottle.get_mfa_confirm_attempts(account_id).should eq(0)
+    end
+  end
 end

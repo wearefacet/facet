@@ -142,6 +142,14 @@ module Facet
             .should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
         end
       end
+
+      it "passes a multi-answer host when one resolved address matches the allowlist" do
+        with_fake_resolver({"localhost" => ["127.0.0.1", "10.0.0.5"]}) do
+          with_webhook_config_raw(["10.0.0.5/32"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+            Webhook::TargetCheck.check("http://localhost:8099/sink").should be_nil
+          end
+        end
+      end
     end
 
     describe ".host_safe?" do
@@ -225,6 +233,46 @@ module Facet
           decision = Webhook::TargetCheck.dial_target("http://127.0.0.1:9/hook")
           target = decision.as(Webhook::TargetCheck::PinnedTarget)
           target.address.address.should eq("127.0.0.1")
+        end
+      end
+
+      it "pins the allowlisted address when a host resolves to several answers" do
+        with_fake_resolver({"receiver.test" => ["127.0.0.1", "10.0.0.5"]}) do
+          with_webhook_config_raw(["10.0.0.5/32"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+            decision = Webhook::TargetCheck.dial_target("http://receiver.test/hook")
+            target = decision.as(Webhook::TargetCheck::PinnedTarget)
+            target.address.address.should eq("10.0.0.5")
+          end
+        end
+      end
+
+      it "pins the allowlisted address for a multi-answer IP-literal allowlist entry" do
+        with_fake_resolver({"receiver.test" => ["1.1.1.1", "10.0.0.5"]}) do
+          with_webhook_config_raw(["10.0.0.5"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+            decision = Webhook::TargetCheck.dial_target("http://receiver.test/hook")
+            target = decision.as(Webhook::TargetCheck::PinnedTarget)
+            target.address.address.should eq("10.0.0.5")
+          end
+        end
+      end
+
+      it "rejects a non-allowlisted host when any resolved answer is blocked" do
+        with_fake_resolver({"receiver.test" => ["1.1.1.1", "127.0.0.1"]}) do
+          with_webhook_config_raw([] of String, Config::WebhookConfig.new(allow_insecure_urls: true)) do
+            decision = Webhook::TargetCheck.dial_target("http://receiver.test/hook")
+            rejected = decision.as(Webhook::TargetCheck::RejectedTarget)
+            rejected.message.should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
+          end
+        end
+      end
+
+      it "rejects a multi-answer host when no answer matches the allowlist" do
+        with_fake_resolver({"receiver.test" => ["127.0.0.1", "10.0.0.5"]}) do
+          with_webhook_config_raw(["192.168.0.0/16"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+            decision = Webhook::TargetCheck.dial_target("http://receiver.test/hook")
+            rejected = decision.as(Webhook::TargetCheck::RejectedTarget)
+            rejected.message.should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
+          end
         end
       end
     end

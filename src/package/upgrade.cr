@@ -273,7 +273,9 @@ module Facet
       # `create`. Returns the standard 403 refusal naming the first missing
       # key (`action on domain.Doctype`), or `nil` when the caller may write
       # every surface. System and preview contexts pass the enforcers
-      # unchanged.
+      # unchanged. A release that ships apps is refused for an app-scoped
+      # caller: the packaged app writes run under the system actor and
+      # replace operator-only fields (`App::FieldGuard`).
       def self.authorization_error(
         db : DB::Connection,
         envelope : Archive::Envelope,
@@ -282,6 +284,10 @@ module Facet
       ) : Facet::ServiceError?
         if label = missing_surface_permission(db, envelope, installed, auth_context)
           return Facet::ServiceError.new(403, "Forbidden — missing #{label}")
+        end
+        if auth_context.app_id && !envelope.apps.empty?
+          return Facet::ServiceError.new(403,
+            "Forbidden — app-scoped callers cannot apply packaged app changes")
         end
         nil
       end

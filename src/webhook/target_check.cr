@@ -144,19 +144,21 @@ module Facet
       # passes before DNS: a resolved name is still pinned to its address,
       # while a hostname-only entry with no DNS answer stays `UnpinnedTarget`
       # — the one explicit operator-approved unpinned dial. Every other host
-      # must resolve and every resolved address must pass the denylist or an
-      # IP/CIDR allowlist match.
+      # must resolve; a resolved address on an IP/CIDR allowlist is pinned,
+      # and otherwise every resolved address must pass the denylist.
       private def self.host_dial_target(host : String) : DialTarget
         normalized = normalize_host(host)
 
-        if host_allowlisted?(normalized, nil)
+        if host_name_allowlisted?(normalized)
           resolved = resolve(normalized)
           return resolved.empty? ? UnpinnedTarget.new : PinnedTarget.new(resolved.first)
         end
 
         resolved = resolve(normalized)
         return RejectedTarget.new(UNRESOLVED_TARGET_MESSAGE) if resolved.empty?
-        return PinnedTarget.new(resolved.first) if host_allowlisted?(normalized, resolved)
+        if matched = allowlisted_address(resolved)
+          return PinnedTarget.new(matched)
+        end
         return RejectedTarget.new(PRIVATE_TARGET_MESSAGE) if resolved.any? { |addr| denied_address?(addr) }
 
         PinnedTarget.new(resolved.first)
@@ -187,33 +189,49 @@ module Facet
         [] of Socket::IPAddress
       end
 
-      # True when the host matches a `webhook.allowed_hosts` entry: an
-      # exact hostname (case-insensitive, trailing dot ignored), an IP
-      # literal equal to a resolved address, or a CIDR containing a
-      # resolved address. `resolved` is nil only for the pre-resolution
-      # string-match pass; CIDR and literal entries are skipped there.
-      private def self.host_allowlisted?(host : String, resolved : Array(Socket::IPAddress)?) : Bool
+      # True when the host matches an exact hostname entry on
+      # `webhook.allowed_hosts` (case-insensitive, trailing dot ignored).
+      # IP-literal and CIDR entries need resolution and are judged by
+      # `allowlisted_address`.
+      private def self.host_name_allowlisted?(host : String) : Bool
         entries = Facet::Config.instance.webhook.allowed_hosts
         return false if entries.empty?
 
         entries.any? do |entry|
-          if entry.includes?('/')
-            next false if resolved.nil?
-            parsed = parse_cidr(entry)
-            next false if parsed.nil?
-            resolved.any? { |addr| parsed.includes?(addr) }
-          elsif entry_ip = ip16_bytes_of_text(entry)
-            # IP-literal entry (v4 or v6): compare the full 16-byte form,
-            # so "127.0.0.1" and "::ffff:7f00:1" are the same entry.
-            next false if resolved.nil?
-            resolved.any? { |addr| ip16_bytes(addr) == entry_ip }
-          else
-            normalize_host(entry) == host
-          end
+          next false if entry.includes?('/')
+          next false if ip16_bytes_of_text(entry)
+          normalize_host(entry) == host
         end
       rescue
         # A malformed config entry must never widen the gate — fail closed.
         false
+      end
+
+      # The first resolved address that matches an IP-literal or CIDR entry
+      # on `webhook.allowed_hosts`, or nil when none matches. IP-literal
+      # entries compare the full 16-byte form, so "127.0.0.1" and
+      # "::ffff:7f00:1" are the same entry. Returning the matched address
+      # (not the first DNS answer) keeps an allowlist match from pinning a
+      # different, blocked answer.
+      private def self.allowlisted_address(resolved : Array(Socket::IPAddress)) : Socket::IPAddress?
+        entries = Facet::Config.instance.webhook.allowed_hosts
+        return nil if entries.empty?
+
+        resolved.find do |addr|
+          entries.any? do |entry|
+            if entry.includes?('/')
+              parsed = parse_cidr(entry)
+              !parsed.nil? && parsed.includes?(addr)
+            elsif entry_ip = ip16_bytes_of_text(entry)
+              ip16_bytes(addr) == entry_ip
+            else
+              false
+            end
+          end
+        end
+      rescue
+        # A malformed config entry must never widen the gate — fail closed.
+        nil
       end
 
       private def self.normalize_host(host : String) : String

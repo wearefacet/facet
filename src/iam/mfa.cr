@@ -24,6 +24,11 @@ module Facet
       # Matches the login-challenge limiter (5 attempts).
       MFA_VERIFY_ATTEMPTS = 5
 
+      # Maximum failed recent-confirmation attempts (password or active MFA
+      # code) on MFA management routes before they answer 429. Matches the
+      # verify and login-challenge limiter (5 attempts).
+      MFA_CONFIRM_ATTEMPTS = 5
+
       # Secret-store slots: the active enrollment and a replacement waiting
       # for its first verified code.
       MFA_SLOT     = "mfa"
@@ -39,8 +44,12 @@ module Facet
       # Verifies a recent confirmation of the account holder's identity for
       # MFA management: the current password or a code from the active MFA
       # enrollment (TOTP or single-use backup code). Returns `nil` on
-      # success, or a 403 `ServiceError` when the caller supplied no
-      # confirmation or the confirmation is wrong.
+      # success, a 403 `ServiceError` when the caller supplied no
+      # confirmation or the confirmation is wrong, or a 429 `ServiceError`
+      # when the shared per-account attempt limit is reached. The limit runs
+      # before either credential check so a stolen browser session cannot
+      # probe password or MFA codes without bound; a successful confirmation
+      # resets the counter.
       def self.confirm_recent(
         db : DB::Connection,
         account_id : String,
@@ -53,15 +62,39 @@ module Facet
           return Facet::ServiceError.new(403, "Recent password or MFA confirmation is required")
         end
 
-        doc_ref = "iam.Account.#{account_id}"
-        if (pw = password) && Secrets.verify(db, doc_ref, "password", pw) == true
-          return nil
+        if LoginThrottle.get_mfa_confirm_attempts(account_id) >= MFA_CONFIRM_ATTEMPTS
+          return Facet::ServiceError.new(429, "Too many attempts. Please try again later.")
         end
-        if (code = mfa_code) && confirm_active_mfa?(db, account_id, doc_ref, code)
+
+        doc_ref = "iam.Account.#{account_id}"
+        if confirmation_matches?(db, account_id, doc_ref, password, mfa_code)
+          LoginThrottle.reset_mfa_confirm_attempts(account_id)
           return nil
         end
 
+        count = LoginThrottle.increment_mfa_confirm_attempts(account_id)
+        if count >= MFA_CONFIRM_ATTEMPTS
+          return Facet::ServiceError.new(429, "Too many attempts. Please try again later.")
+        end
         Facet::ServiceError.new(403, "Recent confirmation is invalid")
+      end
+
+      # True when either supplied credential matches: the current password or
+      # a code from the active MFA enrollment.
+      private def self.confirmation_matches?(
+        db : DB::Connection,
+        account_id : String,
+        doc_ref : String,
+        password : String?,
+        mfa_code : String?,
+      ) : Bool
+        if (pw = password) && Secrets.verify(db, doc_ref, "password", pw) == true
+          return true
+        end
+        if (code = mfa_code) && confirm_active_mfa?(db, account_id, doc_ref, code)
+          return true
+        end
+        false
       end
 
       # True when `code` matches the active TOTP enrollment or consumes one
@@ -135,6 +168,11 @@ module Facet
       # slot, and enables MFA. A verified pending seed replaces the active
       # enrollment; a provisional seed enables MFA directly.
       #
+      # The pending slot is read and promoted inside one transaction with the
+      # row locked FOR UPDATE, and the backup codes are minted in that same
+      # transaction. Two concurrent verifies therefore cannot both consume the
+      # pending seed or rotate each other's returned backup codes.
+      #
       # On success, flips the account document's `mfa_enabled` field, writes
       # a `mfa_enabled` event, and mints the account's single-use backup
       # codes — the raw codes travel in the result and are shown exactly
@@ -154,12 +192,32 @@ module Facet
         end
 
         doc_ref = "iam.Account.#{account_id}"
-        pending_secret = Secrets.reveal(db, doc_ref, PENDING_SLOT)
-        mfa_secret = pending_secret || Secrets.reveal(db, doc_ref, MFA_SLOT)
+        result = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          verify_and_enroll(txn, account_id, doc_ref, code)
+        end
+        return result if result.is_a?(Facet::ServiceError)
+
+        LoginThrottle.reset_mfa_verify_attempts(account_id)
+        Helpers.write_login_event(db, account_id, "mfa_enabled")
+        result
+      end
+
+      # Validates the code and commits the enrollment state change in one
+      # transaction. The pending slot is locked FOR UPDATE before it is
+      # revealed, so a concurrent verify waits and then falls through to the
+      # active slot (where the replay guard rejects the consumed step).
+      private def self.verify_and_enroll(
+        txn : DB::Connection,
+        account_id : String,
+        doc_ref : String,
+        code : String,
+      ) : VerifyResult | Facet::ServiceError
+        pending_secret = Secrets.reveal(txn, doc_ref, PENDING_SLOT, for_update: true)
+        mfa_secret = pending_secret || Secrets.reveal(txn, doc_ref, MFA_SLOT)
         if mfa_secret.nil?
           # A missing account and a missing slot both surface as nil from
           # reveal — separate them so the status codes stay as before.
-          if Helpers.find_account_by_id(db, account_id).nil?
+          if Helpers.find_account_by_id(txn, account_id).nil?
             return Facet::ServiceError.new(404, "Account not found")
           end
           return Facet::ServiceError.new(400, "No MFA secret configured. Run setup first.")
@@ -181,43 +239,41 @@ module Facet
         # the active secret last consumed, so it replaces the counter instead
         # of requiring a strictly greater step.
         if pending_secret
-          activate_pending(db, doc_ref, account_id, pending_secret, step)
-        else
-          unless AuthState.try_advance_totp_step(db, doc_ref, step)
-            return Facet::ServiceError.new(401, "Code already used")
+          if error = activate_pending(txn, doc_ref, account_id, pending_secret, step)
+            return error
           end
-          # 3. Flip the account document field.
-          AccountPatch.call(db, account_id, {"mfa_enabled" => JSON::Any.new(true)})
+        elsif !AuthState.try_advance_totp_step(txn, doc_ref, step)
+          return Facet::ServiceError.new(401, "Code already used")
+        else
+          patch = AccountPatch.call(txn, account_id, {"mfa_enabled" => JSON::Any.new(true)})
+          return patch if patch.is_a?(Facet::ServiceError)
         end
 
-        LoginThrottle.reset_mfa_verify_attempts(account_id)
-        Helpers.write_login_event(db, account_id, "mfa_enabled")
-
-        # 4. Mint the single-use backup codes — the advertised self-recovery
-        # path for a lost authenticator. A fresh set replaces any previous
-        # one, so a re-verified enrollment rotates the codes.
-        generated = BackupCodes.generate(db, account_id)
+        # 3. Mint the single-use backup codes in the same transaction — the
+        # advertised self-recovery path for a lost authenticator. A fresh set
+        # replaces any previous one, so a re-verified enrollment rotates the
+        # codes, and no concurrent verify can rotate them afterwards.
+        generated = BackupCodes.generate(txn, account_id)
         VerifyResult.new(backup_codes: generated.codes)
       end
 
-      # Promotes the verified pending secret to the active `mfa` slot, clears
-      # the pending slot, resets the replay guard to the accepted step, and
-      # flips `mfa_enabled` in one transaction.
+      # Consumes the verified pending secret: promotes it to the active `mfa`
+      # slot, clears the pending slot, resets the replay guard to the accepted
+      # step, and flips `mfa_enabled` in the caller's transaction.
       private def self.activate_pending(
-        db : DB::Connection,
+        txn : DB::Connection,
         doc_ref : String,
         account_id : String,
         secret : String,
         step : Int64,
-      ) : Nil
-        Database.with_transaction(db, ignore_if_set: true) do |txn|
-          Secrets.set(txn, doc_ref, MFA_SLOT, secret,
-            mode: "sealed", set_by: account_id, meta: {"mfa_type" => "totp"})
-          Secrets.clear(txn, doc_ref, PENDING_SLOT)
-          AuthState.reset_totp_step(txn, doc_ref)
-          AuthState.try_advance_totp_step(txn, doc_ref, step)
-          AccountPatch.call(txn, account_id, {"mfa_enabled" => JSON::Any.new(true)})
-        end
+      ) : Facet::ServiceError?
+        Secrets.set(txn, doc_ref, MFA_SLOT, secret,
+          mode: "sealed", set_by: account_id, meta: {"mfa_type" => "totp"})
+        Secrets.clear(txn, doc_ref, PENDING_SLOT)
+        AuthState.reset_totp_step(txn, doc_ref)
+        AuthState.try_advance_totp_step(txn, doc_ref, step)
+        patch = AccountPatch.call(txn, account_id, {"mfa_enabled" => JSON::Any.new(true)})
+        patch.is_a?(Facet::ServiceError) ? patch : nil
       end
 
       # Records a failed MFA verify attempt and returns the remaining attempts.

@@ -367,7 +367,7 @@ A user uploads a file before knowing which document will hold it (typically: dra
 
 `artifact_owners.doc_id` carries the uploader's `account_id`. These rows never resolve against a `projections` row (no doctype is `_account`), so `Access.can_read?` short-circuits them by matching `owner.doc_id` against the caller's `account_id`. The system principal is refused (`403`) — system uploads would dangling forever (system has no `account_id` to bind against).
 
-The import/export concern reuses this convention for its job artifacts (`ImportExport::Artifacts.put`): an export result, a staged import file, and the row manifest each get an `_account` owner row for the requesting account, so the requester can read their own bytes back through the gateway. A system requester writes no owner row — those artifacts stay ownerless.
+Job artifacts (`ImportExport::Artifacts.put` — an export result, a staged import file, the row manifest, a portable-domain bundle or export, and a package archive) are **ownerless**: no `artifact_owners` row is written, because the bytes belong to the job, not to a document or the caller's account. The generic artifact gateway never serves them (`Access.can_read?` sees no owner rows, and the operator `download *.*` fallback cannot bind a grant either). Each job's own download route is the only retrieval path, and it enforces the job's full caller provenance and current authorization.
 
 ### Dangling sweep (Option D)
 

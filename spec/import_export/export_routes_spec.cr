@@ -24,6 +24,13 @@ private def post_export(domain : String, doctype : String, query : String, csrf 
   call_api_raw(request)
 end
 
+# POSTs the flat export route under an explicit caller identity.
+private def post_export_as(domain : String, doctype : String, query : String, auth : Facet::RBAC::AuthContext) : HTTP::Client::Response
+  headers = HTTP::Headers{"X-Requested-With" => "XMLHttpRequest"}
+  request = HTTP::Request.new("POST", "/Api/#{domain}/#{doctype}/export?#{query}", headers: headers)
+  call_api_as(request, auth)
+end
+
 # POSTs a JSON body to the flat export route — used to prove the route
 # refuses a body instead of dropping it silently.
 private def post_export_with_body(domain : String, doctype : String, query : String, body : String) : HTTP::Client::Response
@@ -216,6 +223,43 @@ private def with_failing_export_worker(& : Facet::Jobs::Worker -> Nil) : Nil
     yield worker
   ensure
     stop_worker_draining(worker)
+  end
+end
+
+# Runs the real export handler, then invokes a spec-supplied callback before
+# returning the result. Lets a wait-mode spec revoke authorization after the
+# worker's gate passed but before the HTTP route streams the file.
+private class HookedExportJob < Facet::Document::ExportJob
+  @@after_execute : Proc(Facet::Jobs::Job, Nil)? = nil
+
+  def self.after_execute=(callback : Proc(Facet::Jobs::Job, Nil)?) : Nil
+    @@after_execute = callback
+  end
+
+  def execute(job : Facet::Jobs::Job) : Facet::Jobs::Handler::Result
+    result = super
+    @@after_execute.try(&.call(job))
+    result
+  end
+end
+
+private def with_hooked_export_worker(
+  after_execute : Proc(Facet::Jobs::Job, Nil),
+  & : Facet::Jobs::Worker -> Nil
+) : Nil
+  HookedExportJob.after_execute = after_execute
+  worker = Facet::Jobs::Worker.new(
+    poll_interval_s: 0.01,
+    handlers: {
+      Facet::Document::ExportJob::KIND => HookedExportJob,
+    } of String => Facet::Jobs::Handler.class,
+  )
+  worker.start
+  begin
+    yield worker
+  ensure
+    stop_worker_draining(worker)
+    HookedExportJob.after_execute = nil
   end
 end
 
@@ -682,20 +726,32 @@ describe Facet::ImportExport::Routes do
         # Same account and role: allowed. Another role for the same account: 404.
         role_job = seed_pending_export(db, domain, dt, account_id, role_id: role_id)
         run_claimed_export(db, role_job)
+        role_artifact_id = Facet::Jobs::Queries.find_outcome(db, role_job).not_nil!.result.not_nil!["artifact_id"].as_s
         request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{role_job}/download")
         call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(200)
         request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{role_job}/download")
         call_api_as(request, route_caller_auth(db, account_id, other_role_id)).status_code.should eq(404)
+
+        # The generic artifact gateway never serves the job artifact: the
+        # originating caller and another role for the same account both get
+        # 403. Only the provenance-checked job download route streams it.
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(403)
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, other_role_id)).status_code.should eq(403)
 
         # Same key: allowed. Another key for the same account and role: 404.
         key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "rtprov key")
         other_key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "rtprov other key")
         key_job = seed_pending_export(db, domain, dt, account_id, role_id: role_id, api_key_id: key.id)
         run_claimed_export(db, key_job)
+        key_artifact_id = Facet::Jobs::Queries.find_outcome(db, key_job).not_nil!.result.not_nil!["artifact_id"].as_s
         request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{key_job}/download")
         call_api_as(request, route_caller_auth(db, account_id, role_id, api_key_id: key.id)).status_code.should eq(200)
         request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{key_job}/download")
         call_api_as(request, route_caller_auth(db, account_id, role_id, api_key_id: other_key.id)).status_code.should eq(404)
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{key_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id, api_key_id: other_key.id)).status_code.should eq(403)
 
         # Same app: allowed. Another app for the same account and role: 404.
         app_id = "rtprov_app"
@@ -704,10 +760,119 @@ describe Facet::ImportExport::Routes do
         create_route_app(db, other_app_id, target)
         app_job = seed_pending_export(db, domain, dt, account_id, role_id: role_id, app_id: app_id)
         run_claimed_export(db, app_job)
+        app_artifact_id = Facet::Jobs::Queries.find_outcome(db, app_job).not_nil!.result.not_nil!["artifact_id"].as_s
         request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{app_job}/download")
         call_api_as(request, route_caller_auth(db, account_id, role_id, app_id: app_id)).status_code.should eq(200)
         request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{app_job}/download")
         call_api_as(request, route_caller_auth(db, account_id, role_id, app_id: other_app_id)).status_code.should eq(404)
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{app_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id, app_id: other_app_id)).status_code.should eq(403)
+      end
+    end
+
+    it "rejects the download when the same role's row scope narrows after export" do
+      with_temp_doctype("rtscope", "Invoice") do |db, domain, dt|
+        create_route_doctype(db, domain, dt,
+          %({"label": {"type": "string"}, "owner": {"type": "string"}}),
+          %(, "scopes": {"mine": {"where": {"owner": "$self"}}}))
+        account_id = "rtscope_account"
+        create_route_doc(db, domain, dt, %({"label": "mine", "owner": "#{account_id}"}))
+        create_route_doc(db, domain, dt, %({"label": "theirs", "owner": "someone_else"}))
+
+        target = "#{domain}.#{dt}"
+        role_id = create_test_role(db, "rtscope_role", [permission_json("read", target)])
+        create_account_projection(db, account_id, [role_id])
+
+        job_id = seed_pending_export(db, domain, dt, account_id, role_id: role_id)
+        run_claimed_export(db, job_id)
+
+        # The export was created under the unrestricted read grant: the same
+        # caller still downloads it while that authorization holds.
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(200)
+
+        # Narrow the same role's row scope to one named scope. The class-level
+        # read grant still matches (`list_denied?` is false), but the old file
+        # now contains out-of-scope rows.
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{permissions}', $2::jsonb) WHERE id = $1",
+          role_id,
+          [permission_json("read", target, "$mine")].to_json,
+        )
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        response = call_api_as(request, route_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(404)
+        body_json(response)["error"].as_s.should eq("Not found")
+      end
+    end
+
+    it "rejects the download when the same role's visible tags narrow after export" do
+      with_temp_doctype("rttags", "Invoice") do |db, domain, dt|
+        create_route_doctype(db, domain, dt,
+          %({"label": {"type": "string"}, "salary": {"type": "integer", "tags": ["confidential"]}}))
+        create_route_doc(db, domain, dt, %({"label": "a", "salary": 99}))
+
+        target = "#{domain}.#{dt}"
+        role_id = create_test_role(db, "rttags_role", [permission_json("read", target)])
+        account_id = "rttags_account"
+        create_account_projection(db, account_id, [role_id])
+
+        job_id = seed_pending_export(db, domain, dt, account_id, role_id: role_id)
+        run_claimed_export(db, job_id)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(200)
+
+        # Remove the wildcard tag so the confidential field becomes invisible.
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{visible_tags}', $2::jsonb) WHERE id = $1",
+          role_id,
+          %({"*.*": ["default"]}),
+        )
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        response = call_api_as(request, route_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(404)
+        body_json(response)["error"].as_s.should eq("Not found")
+      end
+    end
+
+    it "rejects the download when the live resolved scope inputs change after export" do
+      with_temp_doctype("rtou", "Invoice") do |db, domain, dt|
+        create_route_doctype(db, domain, dt,
+          %({"label": {"type": "string"}, "ou": {"type": "string"}}),
+          %(, "scopes": {"mine_ou": {"where": {"ou": "$organizational_unit"}}}))
+        create_route_doc(db, domain, dt, %({"label": "eng", "ou": "/engineering/"}))
+
+        target = "#{domain}.#{dt}"
+        role_id = create_test_role(db, "rtou_role", [permission_json("read", target, "$mine_ou")])
+        account_id = "rtou_account"
+        create_account_projection(db, account_id, [role_id])
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{organizational_unit}', $2::jsonb) WHERE id = $1",
+          account_id,
+          %("/engineering/"),
+        )
+
+        job_id = seed_pending_export(db, domain, dt, account_id, role_id: role_id)
+        run_claimed_export(db, job_id)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(200)
+
+        # The role policy and definition stay unchanged; only the live scope
+        # input (the account organizational unit) changes.
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{organizational_unit}', $2::jsonb) WHERE id = $1",
+          account_id,
+          %("/marketing/"),
+        )
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        response = call_api_as(request, route_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(404)
+        body_json(response)["error"].as_s.should eq("Not found")
       end
     end
 
@@ -832,6 +997,128 @@ describe Facet::ImportExport::Routes do
         status = db.query_one(
           "SELECT status FROM background_jobs WHERE id = $1", job_id, as: String)
         status.should eq("pending")
+      end
+    end
+
+    it "streams the file when the live principal and read permission remain valid" do
+      account_id = "rtwait_ok_account"
+      with_hooked_export_worker(->(_job : Facet::Jobs::Job) { nil }) do
+        with_temp_doctype("rtwaitok", "Invoice") do |db, domain, dt|
+          create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+          create_route_doc(db, domain, dt, %({"label": "a"}))
+
+          role_id = create_test_role(db, "rtwait_ok_role", [permission_json("read", "#{domain}.#{dt}")])
+          create_account_projection(db, account_id, [role_id])
+          auth = route_caller_auth(db, account_id, role_id)
+
+          response = post_export_as(domain, dt, "format=csv&wait=true", auth)
+          response.status_code.should eq(200)
+          response.headers["Content-Type"].should eq("text/csv")
+          rows = CSV.parse(response.body)
+          rows.size.should eq(2)
+          rows.first.should eq(["id", "label"])
+        end
+      end
+    end
+
+    it "aborts the wait-mode stream when the account is suspended" do
+      account_id = "rtwait_acct_account"
+      with_hooked_export_worker(->(_job : Facet::Jobs::Job) {
+        Facet::Database.with_db do |db|
+          db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', $2::jsonb) WHERE id = $1",
+            account_id, "\"suspended\"")
+        end
+        nil
+      }) do
+        with_temp_doctype("rtwaitacct", "Invoice") do |db, domain, dt|
+          create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+          create_route_doc(db, domain, dt, %({"label": "a"}))
+
+          role_id = create_test_role(db, "rtwait_acct_role", [permission_json("read", "#{domain}.#{dt}")])
+          create_account_projection(db, account_id, [role_id])
+          auth = route_caller_auth(db, account_id, role_id)
+
+          response = post_export_as(domain, dt, "format=csv&wait=true", auth)
+          response.status_code.should eq(404)
+          body_json(response)["error"].as_s.should eq("Not found")
+        end
+      end
+    end
+
+    it "aborts the wait-mode stream when the API key is revoked" do
+      account_id = "rtwait_key_account"
+      with_hooked_export_worker(->(_job : Facet::Jobs::Job) {
+        Facet::Database.with_db do |db|
+          Facet::IAM::ApiKey.revoke_all_for_account(db, account_id)
+        end
+        nil
+      }) do
+        with_temp_doctype("rtwaitkey", "Invoice") do |db, domain, dt|
+          create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+          create_route_doc(db, domain, dt, %({"label": "a"}))
+
+          role_id = create_test_role(db, "rtwait_key_role", [permission_json("read", "#{domain}.#{dt}")])
+          create_account_projection(db, account_id, [role_id])
+          key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "rtwait key")
+          auth = route_caller_auth(db, account_id, role_id, api_key_id: key.id)
+
+          response = post_export_as(domain, dt, "format=csv&wait=true", auth)
+          response.status_code.should eq(404)
+          body_json(response)["error"].as_s.should eq("Not found")
+        end
+      end
+    end
+
+    it "aborts the wait-mode stream when the role's visible tags narrow after the export runs" do
+      account_id = "rtwait_tags_account"
+      role_id = "iam.Roles.rtwait_tags_role"
+      with_hooked_export_worker(->(_job : Facet::Jobs::Job) {
+        Facet::Database.with_db do |db|
+          db.exec(
+            "UPDATE projections SET content = jsonb_set(content, '{visible_tags}', $2::jsonb) WHERE id = $1",
+            role_id,
+            %({"*.*": ["default"]}),
+          )
+        end
+        nil
+      }) do
+        with_temp_doctype("rtwaittags", "Invoice") do |db, domain, dt|
+          create_route_doctype(db, domain, dt,
+            %({"label": {"type": "string"}, "salary": {"type": "integer", "tags": ["confidential"]}}))
+          create_route_doc(db, domain, dt, %({"label": "a", "salary": 5}))
+
+          create_test_role(db, "rtwait_tags_role", [permission_json("read", "#{domain}.#{dt}")])
+          create_account_projection(db, account_id, [role_id])
+          auth = route_caller_auth(db, account_id, role_id)
+
+          response = post_export_as(domain, dt, "format=csv&wait=true", auth)
+          response.status_code.should eq(404)
+          body_json(response)["error"].as_s.should eq("Not found")
+        end
+      end
+    end
+
+    it "aborts the wait-mode stream when the read permission is revoked" do
+      account_id = "rtwait_perm_account"
+      role_id = "iam.Roles.rtwait_perm_role"
+      with_hooked_export_worker(->(_job : Facet::Jobs::Job) {
+        Facet::Database.with_db do |db|
+          db.exec("UPDATE projections SET content = jsonb_set(content, '{permissions}', '[]'::jsonb) WHERE id = $1", role_id)
+        end
+        nil
+      }) do
+        with_temp_doctype("rtwaitperm", "Invoice") do |db, domain, dt|
+          create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+          create_route_doc(db, domain, dt, %({"label": "a"}))
+
+          create_test_role(db, "rtwait_perm_role", [permission_json("read", "#{domain}.#{dt}")])
+          create_account_projection(db, account_id, [role_id])
+          auth = route_caller_auth(db, account_id, role_id)
+
+          response = post_export_as(domain, dt, "format=csv&wait=true", auth)
+          response.status_code.should eq(404)
+          body_json(response)["error"].as_s.should eq("Not found")
+        end
       end
     end
   end

@@ -99,6 +99,45 @@ describe "HTTP::Caching.role_fingerprint" do
   end
 end
 
+describe "HTTP::Caching.scope_fingerprint" do
+  it "returns none for system and preview principals" do
+    with_db do |db|
+      Facet::HTTP::Caching.scope_fingerprint(db, Facet::RBAC::AuthContext.system, "identity").should eq("none")
+      preview = Facet::RBAC::AuthContext.preview("account_1", "_abc")
+      Facet::HTTP::Caching.scope_fingerprint(db, preview, "identity").should eq("none")
+    end
+  end
+
+  it "is stable for the same live scope inputs" do
+    with_db do |db|
+      ctx = Facet::RBAC::AuthContext.authenticated("account_1", caching_spec_role([caching_spec_permission]))
+      first = Facet::HTTP::Caching.scope_fingerprint(db, ctx, "identity")
+      second = Facet::HTTP::Caching.scope_fingerprint(db, ctx, "identity")
+      first.should eq(second)
+      first.should_not eq("none")
+    end
+  end
+
+  it "changes when the caller's organizational unit changes" do
+    with_db do |db|
+      ensure_domain(db, "iam")
+      ensure_iam_account(db, "scope_ou_account")
+      ctx = Facet::RBAC::AuthContext.authenticated("scope_ou_account", caching_spec_role([caching_spec_permission]))
+
+      before = Facet::HTTP::Caching.scope_fingerprint(db, ctx, "identity")
+      result = Facet::Document::Update.call(
+        db, "iam", "Account", "scope_ou_account",
+        %({"organizational_unit": "/engineering/"}),
+        Facet::RBAC::AuthContext.system,
+      )
+      result.should be_a(Facet::Document::Update::Result)
+      after = Facet::HTTP::Caching.scope_fingerprint(db, ctx, "identity")
+
+      after.should_not eq(before)
+    end
+  end
+end
+
 describe "HTTP::Caching.document_tag" do
   it "includes the state, definition state, and effective authorization" do
     ctx = caching_spec_context([caching_spec_permission])

@@ -214,7 +214,7 @@ describe "HTTP ETag — nested child collection reads" do
     Fiber.current.auth_context = Facet::RBAC::AuthContext.system
   end
 
-  it "emits a three-part ETag header on 200" do
+  it "emits a four-part ETag header on 200" do
     customer_id = rest_etag_create_customer!("EtagListCust1")
     rest_etag_create_contact!(customer_id, "EtagListContact1")
 
@@ -222,8 +222,8 @@ describe "HTTP ETag — nested child collection reads" do
     assert_http_status(resp, 200)
     etag = resp.headers["ETag"]?
     etag.should_not be_nil
-    # `<role>:<request_digest>:<version_tag>` — three colon-separated parts.
-    etag.as(String).gsub(/^"|"$/, "").split(':').size.should be >= 3
+    # `<role>:<scope>:<request_digest>:<version_tag>` — four colon-separated parts.
+    etag.as(String).gsub(/^"|"$/, "").split(':').size.should be >= 4
   end
 
   it "returns 304 on matching If-None-Match (empty body, ETag re-emitted)" do
@@ -347,7 +347,7 @@ describe "HTTP ETag — sidecar collection reads" do
     Fiber.current.auth_context = Facet::RBAC::AuthContext.system
   end
 
-  it "emits a three-part ETag header on 200" do
+  it "emits a four-part ETag header on 200" do
     note_id = rest_etag_create_note!("EtagNote1")
     create_child_doc_id_http("etagrest", "Note", note_id, "comments", %({"body": "hi"}))
 
@@ -355,7 +355,7 @@ describe "HTTP ETag — sidecar collection reads" do
     assert_http_status(resp, 200)
     etag = resp.headers["ETag"]?
     etag.should_not be_nil
-    etag.as(String).gsub(/^"|"$/, "").split(':').size.should be >= 3
+    etag.as(String).gsub(/^"|"$/, "").split(':').size.should be >= 4
   end
 
   it "returns 304 on matching If-None-Match (empty body, ETag re-emitted)" do

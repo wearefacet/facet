@@ -37,12 +37,12 @@ private def enqueue_import_job(
   role_id : String? = nil,
 ) : String
   mime = format == "csv" ? "text/csv" : "application/json"
-  # Fixture staging has no requester — a system context keeps the staged
-  # file and manifest ownerless; the import job reads them by id.
-  file_artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(file_text), "#{domain}.#{doctype}.#{format}", mime, Facet::RBAC::AuthContext.system)
+  # Fixture staging writes ownerless job artifacts; the import job reads
+  # them by id.
+  file_artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(file_text), "#{domain}.#{doctype}.#{format}", mime)
   ids, supplied = staging_manifest(file_text, format)
   manifest_artifact = Facet::ImportExport::Artifacts.put(
-    db, IO::Memory.new({"ids" => ids, "supplied" => supplied}.to_json), "#{domain}.#{doctype}.manifest.json", "application/json", Facet::RBAC::AuthContext.system)
+    db, IO::Memory.new({"ids" => ids, "supplied" => supplied}.to_json), "#{domain}.#{doctype}.manifest.json", "application/json")
 
   payload = {
     "domain"               => JSON::Any.new(domain),
