@@ -37,8 +37,9 @@ class Agent
 end
 
 # Builds a real `Agent`, registers the full workspace tool set onto it, and
-# returns it. The `db` is captured by the UI-tool callbacks.
-def build_workspace_agent(db : DB::Connection, auth_context : Facet::RBAC::AuthContext) : Agent
+# returns it. Tool callbacks open their own connection when called — the
+# registrar captures no connection.
+def build_workspace_agent(auth_context : Facet::RBAC::AuthContext) : Agent
   config = Agent::Config.new(
     api_key: "test",
     api_endpoint: "http://localhost:0",
@@ -46,7 +47,7 @@ def build_workspace_agent(db : DB::Connection, auth_context : Facet::RBAC::AuthC
   )
   agent = Agent.new(config)
   Facet::Assistant::Workspace::Registrar.register(
-    agent, db,
+    agent,
     Facet::Assistant::Workspace::Context.new(created_by: "spec"),
     auth_context,
   )

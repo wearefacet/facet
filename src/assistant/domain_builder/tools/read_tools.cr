@@ -19,12 +19,13 @@ module Facet
 
         # Lists every live `core.Domain` projection — lets the LLM inspect
         # existing domains for reference.
-        private def self.register_list_domains(agent : Agent, db : DB::Connection) : Nil
-          agent.register_tool(
+        private def self.register_list_domains(agent : Agent) : Nil
+          register_db_tool(
+            agent,
             "list_domains",
             "List all live (non-draft) domains registered in the system. Each row has {id, description, draft}. Use to inspect existing domains for reference patterns.",
             schema_object(properties: {} of String => Hash(String, String), required: [] of String),
-          ) do |_args|
+          ) do |_args, db|
             rows = db.query_all(
               "SELECT id, content->>'description', (content->>'draft')::bool FROM projections WHERE domain='core' AND doc_type='Domain' AND deleted_at IS NULL ORDER BY id",
               as: {String, String?, Bool?},
@@ -42,15 +43,16 @@ module Facet
         # Lists doctype definitions visible under a (default: draft)
         # domain. Returns summary rows, not full definitions — use
         # `get_doctype` to read the full definition of a specific doctype.
-        private def self.register_list_doctypes(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_list_doctypes(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "list_doctypes",
             "List doctype definitions under a domain (default: the draft domain). Returns summary rows: {id, domain, doctype, schema_version, description}.",
             schema_object(
               properties: {"domain" => {"type" => "string"}},
               required: [] of String,
             ),
-          ) do |args|
+          ) do |args, db|
             domain = args["domain"]?.try(&.as_s?) || context.draft_domain
             rows = db.query_all(
               "SELECT id, content->>'domain', content->>'doctype', content->>'schema_version', content->>'description' FROM projections WHERE domain='core' AND doc_type='DocType' AND deleted_at IS NULL AND content->>'domain' = $1 ORDER BY id",
@@ -73,15 +75,16 @@ module Facet
         # Reads the full definition of a single doctype by its qualified id
         # (e.g. `"hr.Employee"`). Works cross-domain — the model can inspect
         # live doctypes as reference while building the draft.
-        private def self.register_get_doctype(agent : Agent, db : DB::Connection) : Nil
-          agent.register_tool(
+        private def self.register_get_doctype(agent : Agent) : Nil
+          register_db_tool(
+            agent,
             "get_doctype",
             "Read the full DoctypeDefinition for a qualified doctype id (e.g. 'hr.Employee'). Works cross-domain. Returns {doctype_id, definition}.",
             schema_object(
               properties: {"doctype_id" => {"type" => "string"}},
               required: ["doctype_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype_id = req_s("doctype_id")
 
             defn = Facet::Doctype::DefinitionStore.fetch_uncached(db, doctype_id)
@@ -96,15 +99,16 @@ module Facet
 
         # Reads the full content of a `core.Domain` projection — grants,
         # context_sets, draft flag, etc.
-        private def self.register_get_domain(agent : Agent, db : DB::Connection) : Nil
-          agent.register_tool(
+        private def self.register_get_domain(agent : Agent) : Nil
+          register_db_tool(
+            agent,
             "get_domain",
             "Read the full content of a core.Domain projection. Returns {id, description, draft, grants, context_sets}.",
             schema_object(
               properties: {"domain" => {"type" => "string"}},
               required: ["domain"],
             ),
-          ) do |args|
+          ) do |args, db|
             domain = req_s("domain")
 
             row = fetch_core_content(db, "Domain", domain)
@@ -123,8 +127,9 @@ module Facet
 
         # Lists documents in the draft domain. The `domain` is locked to
         # `context.draft_domain` regardless of what the model passes.
-        private def self.register_list_documents(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_list_documents(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "list_documents",
             "List documents of a given doctype in the draft domain. Returns {items: [{doc_id, content, parent_id?}], total} — use doc_id with get_document, update-ready sampling, or as a child's parent_id.",
             schema_object(
@@ -134,7 +139,7 @@ module Facet
               },
               required: ["doctype"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype = req_s("doctype")
 
             limit = args["limit"]?.try(&.as_i?) || 20
@@ -172,8 +177,9 @@ module Facet
         end
 
         # Reads a single document in the draft domain.
-        private def self.register_get_document(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_get_document(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "get_document",
             "Read a single document by doctype and doc_id from the draft domain.",
             schema_object(
@@ -183,7 +189,7 @@ module Facet
               },
               required: ["doctype", "doc_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype = req_s("doctype")
             doc_id = req_s("doc_id")
 
@@ -208,15 +214,16 @@ module Facet
         # draft. Returns summary rows {doc_id, parent_doctype, kind} — use
         # `get_document_view` to read a full template. Lets the model avoid
         # duplicate `(doctype, kind)` collisions before creating.
-        private def self.register_list_document_views(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_list_document_views(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "list_document_views",
             "List DocumentView templates for a doctype in the draft domain. `doctype` is the qualified doctype id (e.g. '#{context.draft_domain}.Widget'). Returns {items:[{doc_id, parent_doctype, kind}]}.",
             schema_object(
               properties: {"doctype" => {"type" => "string"}},
               required: ["doctype"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype = req_s("doctype")
 
             if err = ensure_doctype_in_draft!(db, context, doctype)
@@ -239,15 +246,16 @@ module Facet
         end
 
         # Reads a single `core.DocumentView` template by its doc_id.
-        private def self.register_get_document_view(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_get_document_view(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "get_document_view",
             "Read a single DocumentView template by doc_id from the draft domain. Returns {doc_id, parent_doctype, kind, template}.",
             schema_object(
               properties: {"doc_id" => {"type" => "string"}},
               required: ["doc_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doc_id = req_s("doc_id")
 
             if err = ensure_view_in_draft!(db, context, doc_id)
@@ -270,15 +278,16 @@ module Facet
         # Lists `core.CollectionView` children of a doctype in the draft.
         # Returns summary rows {doc_id, name, surface} — use
         # `get_collection_view` to read the full config.
-        private def self.register_list_collection_views(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_list_collection_views(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "list_collection_views",
             "List CollectionView (saved listing surface) children of a doctype in the draft domain. `doctype` is the qualified doctype id (e.g. '#{context.draft_domain}.Widget'). Returns {items:[{doc_id, name, surface}]}.",
             schema_object(
               properties: {"doctype" => {"type" => "string"}},
               required: ["doctype"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype = req_s("doctype")
 
             if err = ensure_doctype_in_draft!(db, context, doctype)
@@ -301,15 +310,16 @@ module Facet
         end
 
         # Reads a single `core.CollectionView` by its doc_id.
-        private def self.register_get_collection_view(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_get_collection_view(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "get_collection_view",
             "Read a single CollectionView by doc_id from the draft domain. Returns {doc_id, name, surface, config, owner_id}.",
             schema_object(
               properties: {"doc_id" => {"type" => "string"}},
               required: ["doc_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doc_id = req_s("doc_id")
 
             if err = ensure_collection_view_in_draft!(db, context, doc_id)
@@ -331,15 +341,16 @@ module Facet
         end
 
         # Runs `Doctype::Check` against a doctype — the iteration engine.
-        private def self.register_check_doctype(agent : Agent, db : DB::Connection) : Nil
-          agent.register_tool(
+        private def self.register_check_doctype(agent : Agent) : Nil
+          register_db_tool(
+            agent,
             "check_doctype",
             "Run cross-doctype diagnostics for a single doctype. Also validates the doctype's DocumentView templates structurally, validates its CollectionView configs, and warns when a standard view kind (view, form, quickView, inline, card) is not defined. Returns {doctype_id, issues:[{severity,category,field,message}]}. Use after every create/update to confirm integrity.",
             schema_object(
               properties: {"doctype_id" => {"type" => "string"}},
               required: ["doctype_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype_id = args["doctype_id"]?.try(&.as_s?)
             next Tools.error("Missing 'doctype_id' argument") if doctype_id.nil?
 
@@ -372,15 +383,16 @@ module Facet
         # issues and notices, plus domain-level issues. Publish-gate
         # diagnostics (including the schema-version bump warning) appear
         # for drafts derived from a live domain.
-        private def self.register_check_domain(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_check_domain(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "check_domain",
             "Run aggregate diagnostics for the whole draft domain: check_doctype for every doctype in the draft, plus domain-level issues (zero doctypes, invalid domain hooks) and publish-gate findings for drafts derived from a live domain — including a missing schema-version bump. Takes no arguments — it always checks the conversation's draft domain. Returns {domain, domain_issues:[{severity,category,field,message}], doctypes:[{doctype_id,issue_count,issues,notices}]}. Use after bulk edits and before asking the human to review the draft.",
             schema_object(
               properties: {} of String => Hash(String, String),
               required: [] of String,
             ),
-          ) do |_args|
+          ) do |_args, db|
             result = Facet::Domain::Check.call(db, context.draft_domain)
 
             case result

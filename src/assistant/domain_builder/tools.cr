@@ -4,6 +4,7 @@
 require "json"
 require "agent-cr"
 require "db"
+require "../../database"
 require "../tools"
 require "../../mutation/provenance"
 require "./context"
@@ -74,10 +75,11 @@ module Facet
           "go_to_page",
         ] of String
 
-        # Registers every tool onto `agent`. The `db` connection is captured
-        # by tool callbacks; it must be valid for the lifetime of the
-        # streaming turn that owns `agent` (the streaming route runs the
-        # whole `session.run` inside `Database.with_db do |db| ... end`).
+        # Registers every tool onto `agent`. Each database-backed tool
+        # callback opens its own connection on the fiber that runs it (the
+        # agent loop) when called. No connection is captured at registration:
+        # the streaming drain fiber holds a different pinned connection for
+        # checkpoints, and two fibers must never share one `DB::Connection`.
         #
         # Write tools are only registered once `context.draft_domain` has
         # been verified to actually point at a draft `core.Domain`
@@ -87,37 +89,38 @@ module Facet
         # production domain) would give the system-tier assistant tools
         # unfettered write access — RBAC is fully bypassed for the assistant
         # principal.
-        def self.register(agent : Agent, db : DB::Connection, context : Context) : Nil
+        def self.register(agent : Agent, context : Context) : Nil
           # Read-only tools
-          register_list_domains(agent, db)
-          register_list_doctypes(agent, db, context)
-          register_get_doctype(agent, db)
-          register_get_domain(agent, db)
-          register_list_documents(agent, db, context)
-          register_get_document(agent, db, context)
-          register_list_document_views(agent, db, context)
-          register_get_document_view(agent, db, context)
-          register_list_collection_views(agent, db, context)
-          register_get_collection_view(agent, db, context)
-          register_check_doctype(agent, db)
-          register_check_domain(agent, db, context)
+          register_list_domains(agent)
+          register_list_doctypes(agent, context)
+          register_get_doctype(agent)
+          register_get_domain(agent)
+          register_list_documents(agent, context)
+          register_get_document(agent, context)
+          register_list_document_views(agent, context)
+          register_get_document_view(agent, context)
+          register_list_collection_views(agent, context)
+          register_get_collection_view(agent, context)
+          register_check_doctype(agent)
+          register_check_domain(agent, context)
           register_read_skill(agent)
           register_ui_tools(agent)
 
-          return unless context.verify_draft_domain?(db)
+          verified = Database.with_db { |db| context.verify_draft_domain?(db) }
+          return unless verified
 
           # Write tools (draft-domain scoped)
-          register_create_doctype(agent, db, context)
-          register_update_doctype(agent, db, context)
-          register_delete_doctype(agent, db, context)
-          register_create_document_view(agent, db, context)
-          register_update_document_view(agent, db, context)
-          register_delete_document_view(agent, db, context)
-          register_create_collection_view(agent, db, context)
-          register_update_collection_view(agent, db, context)
-          register_delete_collection_view(agent, db, context)
-          register_create_document(agent, db, context)
-          register_delete_document(agent, db, context)
+          register_create_doctype(agent, context)
+          register_update_doctype(agent, context)
+          register_delete_doctype(agent, context)
+          register_create_document_view(agent, context)
+          register_update_document_view(agent, context)
+          register_delete_document_view(agent, context)
+          register_create_collection_view(agent, context)
+          register_update_collection_view(agent, context)
+          register_delete_collection_view(agent, context)
+          register_create_document(agent, context)
+          register_delete_document(agent, context)
         end
 
         # ── Guard helpers ──────────────────────────────────────────────
@@ -241,6 +244,22 @@ module Facet
           required : Array(String),
         ) : Hash(String, JSON::Any) forall P
           Tools.schema_object(properties, required)
+        end
+
+        # Registers a tool whose callback receives a connection opened on the
+        # fiber that executes it (the agent loop). `Database.with_db` pins per
+        # fiber, so the callback never shares the streaming drain fiber's
+        # connection — the checkpoint UPDATE and tool queries stay isolated.
+        private def self.register_db_tool(
+          agent : Agent,
+          name : String,
+          description : String,
+          parameters : Hash(String, JSON::Any),
+          &block : Proc(Hash(String, JSON::Any), DB::Connection, String)
+        ) : Nil
+          agent.register_tool(name, description, parameters: parameters) do |args|
+            Database.with_db { |db| block.call(args, db) }
+          end
         end
 
         # Reads a required string tool argument. Emits the standard

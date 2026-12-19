@@ -68,24 +68,24 @@ module Facet
 
         # Registers the full workspace tool set onto `agent`.
         #
-        # The `db` connection is captured by the UI-tool callbacks; it must
-        # be valid for the lifetime of the streaming turn that owns
-        # `agent` (the streaming route runs the whole `session.run` inside
-        # `Database.with_db do |db| ... end`). Document tools open their
-        # own connection through `AgentTools::Registry.execute`. Every
-        # delegated call carries a root `assistant` cause, so the mutations
-        # its write tools make are auditable as assistant-driven (the REST
-        # session channel alone does not distinguish them).
+        # Every tool callback that needs a database opens its own connection
+        # on the fiber that executes it (the agent loop). No connection is
+        # captured at registration: the streaming drain fiber holds a
+        # different pinned connection for checkpoints, and two fibers must
+        # never share one `DB::Connection`. Document tools open their own
+        # connection through `AgentTools::Registry.execute`. Every delegated
+        # call carries a root `assistant` cause, so the mutations its write
+        # tools make are auditable as assistant-driven (the REST session
+        # channel alone does not distinguish them).
         def self.register(
           agent : Agent,
-          db : DB::Connection,
           context : Context,
           auth_context : RBAC::AuthContext,
         ) : Nil
           register_document_tools(agent, auth_context)
           register_read_skill(agent)
-          register_navigate(agent, db, auth_context)
-          register_show_documents(agent, db, auth_context)
+          register_navigate(agent, auth_context)
+          register_show_documents(agent, auth_context)
         end
 
         # ── Document tools (registry delegation) ────────────────────────
@@ -127,7 +127,7 @@ module Facet
         # validates the target and — for a document target — confirms the
         # caller may actually read that document before acknowledging; the
         # frontend builds the URL from the forwarded arguments.
-        private def self.register_navigate(agent : Agent, db : DB::Connection, auth_context : RBAC::AuthContext) : Nil
+        private def self.register_navigate(agent : Agent, auth_context : RBAC::AuthContext) : Nil
           agent.register_tool(
             "navigate",
             "Navigate the user's browser to a page. target: 'document' (needs domain, doctype, id), 'collection' (needs domain and doctype; optional view_slug for the collection view tab), or 'domain' (needs domain). Use it to open what you are talking about. A document target requires read access — an inaccessible target is refused.",
@@ -145,29 +145,31 @@ module Facet
             target = string_arg(args, "target")
             domain = string_arg(args, "domain")
 
-            case target
-            when "document"
-              doctype = string_arg(args, "doctype")
-              id = string_arg(args, "id")
-              unless document_readable?(db, domain, doctype, id, auth_context)
-                next Assistant::Tools.error("Document '#{domain}.#{doctype}.#{id}' is not available")
-              end
-              Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype, id: id})
-            when "collection"
-              doctype = string_arg(args, "doctype")
-              view_slug = args["view_slug"]?.try(&.as_s?)
-              if view_slug
-                Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype, view_slug: view_slug})
+            Database.with_db do |db|
+              case target
+              when "document"
+                doctype = string_arg(args, "doctype")
+                id = string_arg(args, "id")
+                unless document_readable?(db, domain, doctype, id, auth_context)
+                  next Assistant::Tools.error("Document '#{domain}.#{doctype}.#{id}' is not available")
+                end
+                Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype, id: id})
+              when "collection"
+                doctype = string_arg(args, "doctype")
+                view_slug = args["view_slug"]?.try(&.as_s?)
+                if view_slug
+                  Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype, view_slug: view_slug})
+                else
+                  Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype})
+                end
+              when "domain"
+                # Shape only — the domain overview is reachable by every
+                # authenticated caller; an unknown domain lands on the app's
+                # own 404 surface.
+                Assistant::Tools.ok({navigated: true, target: target, domain: domain})
               else
-                Assistant::Tools.ok({navigated: true, target: target, domain: domain, doctype: doctype})
+                Assistant::Tools.error("Unknown target '#{target}' — expected 'document', 'collection', or 'domain'")
               end
-            when "domain"
-              # Shape only — the domain overview is reachable by every
-              # authenticated caller; an unknown domain lands on the app's
-              # own 404 surface.
-              Assistant::Tools.ok({navigated: true, target: target, domain: domain})
-            else
-              Assistant::Tools.error("Unknown target '#{target}' — expected 'document', 'collection', or 'domain'")
             end
           end
         end
@@ -178,7 +180,7 @@ module Facet
         # model knows what the user will actually see. Unreadable,
         # missing, and tombstoned ids all land in the same `skipped`
         # report: it never says which of the three applied.
-        private def self.register_show_documents(agent : Agent, db : DB::Connection, auth_context : RBAC::AuthContext) : Nil
+        private def self.register_show_documents(agent : Agent, auth_context : RBAC::AuthContext) : Nil
           agent.register_tool(
             "show_documents",
             "Show documents of one doctype to the user inside the chat. Pass ids you received from a tool. display: 'card' (default) for an inspectable card grid, 'inline' for compact rows. Unreadable or unknown ids are dropped and reported back in 'skipped'.",
@@ -202,15 +204,17 @@ module Facet
             ids = ids_arg(args)
             next Assistant::Tools.error("Missing or invalid 'ids' argument (expected a non-empty array of string ids; got #{ids_problem(args)})") unless ids
 
-            rendered, skipped = ids.partition { |id| document_readable?(db, domain, doctype, id, auth_context) }
+            Database.with_db do |db|
+              rendered, skipped = ids.partition { |id| document_readable?(db, domain, doctype, id, auth_context) }
 
-            Assistant::Tools.ok({
-              rendered: rendered,
-              skipped:  skipped,
-              display:  display,
-              domain:   domain,
-              doctype:  doctype,
-            })
+              Assistant::Tools.ok({
+                rendered: rendered,
+                skipped:  skipped,
+                display:  display,
+                domain:   domain,
+                doctype:  doctype,
+              })
+            end
           end
         end
 
