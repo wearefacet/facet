@@ -4,6 +4,7 @@
 require "../spec_helper"
 require "json"
 require "../../src/http/server"
+require "../../src/oauth/client_store"
 require "../support/http_helper"
 require "../support/redis_helper"
 
@@ -14,12 +15,12 @@ HTTPTest.init
 # to self-register before the PKCE authorize flow; discovery advertises the
 # endpoint as `registration_endpoint`.
 #
-# The registration is stateless: the MCP branch of authorize/token treats
-# `client_id` as an opaque string bound to the code. These specs pin the
-# wire contract — the minted public-client identity, the metadata echo, the
-# RFC 7591 error codes, and the unauthenticated reachability (the exact
-# `AuthHandler::PUBLIC_ROUTES` entry is guarded by the no-header requests
-# below, with the handler enabled).
+# Registration persists the client identity and its redirect_uris; the MCP
+# authorize branch requires an exact redirect-URI match against that stored
+# list. These specs pin the wire contract — the minted public-client identity,
+# the metadata echo, durability, the RFC 7591 error codes, and the
+# unauthenticated reachability (the exact `AuthHandler::PUBLIC_ROUTES` entry is
+# guarded by the no-header requests below, with the handler enabled).
 
 def post_register(body : String) : HTTP::Client::Response
   headers = HTTP::Headers{"Content-Type" => "application/json"}
@@ -79,6 +80,20 @@ describe "OAuth — register endpoint" do
     first = JSON.parse(post_register(valid_register_body).body)["client_id"].as_s
     second = JSON.parse(post_register(valid_register_body).body)["client_id"].as_s
     first.should_not eq(second)
+  end
+
+  it "persists the client registration and its redirect URIs" do
+    resp = post_register(valid_register_body)
+    assert_http_status(resp, 201)
+    client_id = JSON.parse(resp.body)["client_id"].as_s
+
+    with_db do |db|
+      client = Facet::OAuth::ClientStore.find(db, client_id)
+      client.should_not be_nil
+      stored = client.not_nil!
+      stored.redirect_uris.should eq(["http://localhost:8765/callback"])
+      stored.client_name.should eq("opencode")
+    end
   end
 
   it "accepts an https redirect target and ignores unknown metadata members" do

@@ -7,6 +7,7 @@ require "../database"
 require "../iam/helpers"
 require "../http/helpers"
 require "./list"
+require "../util/pagination"
 require "./mark_read"
 require "./invoke_action"
 
@@ -81,6 +82,10 @@ module Facet
         per_page = int_query_param(env, "per_page", List::DEFAULT_PER_PAGE)
         if page.nil? || per_page.nil? || page < 1
           Facet::HTTP::Helpers.error_response(env, 422, "page and per_page must be positive integers")
+          return
+        end
+        if Facet::Util::Pagination.offset(page, per_page).nil?
+          Facet::HTTP::Helpers.error_response(env, 422, Facet::Util::Pagination::ERROR_MESSAGE)
           return
         end
 
@@ -185,7 +190,7 @@ module Facet
       # `Document::Action` verbatim — normalized and validated there.
       # An empty body dispatches with an empty argument object.
       private def self.parse_args(env) : JSON::Any?
-        body = env.request.body.try(&.gets_to_end)
+        body = Facet::HTTP::Helpers.parse_body(env)
         return JSON::Any.new({} of String => JSON::Any) if body.nil? || body.empty?
 
         JSON.parse(body)

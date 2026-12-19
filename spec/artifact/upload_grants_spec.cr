@@ -201,6 +201,21 @@ describe "Artifact::UploadGrants" do
       end
     end
 
+    it "refuses an inactive account" do
+      with_db do |db|
+        auth = upload_cap_auth(db)
+        minted = Facet::Artifact::UploadGrants.mint(auth)
+        uri = URI.parse(minted.url)
+        cap = Facet::Artifact::UploadGrants.consume(
+          uri.path.sub("/A/upload/", ""), uri.query_params["exp"]?, uri.query_params["sig"]?,
+        ).as(Facet::Artifact::UploadGrants::Capability)
+
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) WHERE id = $1",
+          auth.account_id, "suspended")
+        Facet::Artifact::UploadGrants.build_auth_context(db, cap).should be_nil
+      end
+    end
+
     it "refuses an account that no longer holds the role" do
       with_db do |db|
         auth = upload_cap_auth(db)

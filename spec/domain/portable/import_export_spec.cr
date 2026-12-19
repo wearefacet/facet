@@ -782,7 +782,7 @@ describe "Domain::Portable end-to-end" do
           # The replica carries the source field's `ops` tag — the tag-superset
           # invariant (B-271) refuses a replica that would leak a tagged source
           # value to roles the source hides it from.
-          content: %({"doctype": "CDoc", "domain": "csrc", "schema_version": 1, "search": "{{ pstatus }}", "fields": {"pdoc": {"type": "reference", "doctype": "psrc.PDoc"}, "pstatus": {"type": "string", "tags": ["ops"], "replicate": {"via": "pdoc", "field": "status"}}}}),
+          content: %({"doctype": "CDoc", "domain": "csrc", "schema_version": 1, "search": "{{ display_name }}", "fields": {"pdoc": {"type": "reference", "doctype": "psrc.PDoc"}, "pstatus": {"type": "string", "tags": ["ops"], "replicate": {"via": "pdoc", "field": "status"}}}}),
           meta: %({"parent_id": "csrc"}),
           actioner_id: "system:test",
         )

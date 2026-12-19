@@ -25,13 +25,14 @@ def create_ws_role_and_account(
   role_id : String,
   assistant_access : Bool,
   assistant_token_budget : Int64? = nil,
+  permissions : String = %([{ "action": "read", "on": "*.*" }]),
 ) : String
   channels = assistant_access ? %w[mcp assistant] : [] of String
   content : Hash(String, JSON::Any) = {
     "name"         => JSON::Any.new(role_id),
     "description"  => JSON::Any.new("Workspace test role"),
     "visible_tags" => JSON.parse(%(["default"])),
-    "permissions"  => JSON.parse(%([{ "action": "read", "on": "*.*" }])),
+    "permissions"  => JSON.parse(permissions),
     "connectivity" => JSON::Any.new(channels.map { |c| JSON::Any.new(c) }),
   }
   content["assistant_token_budget"] = JSON::Any.new(assistant_token_budget) if assistant_token_budget
@@ -655,7 +656,15 @@ describe "Workspace Assistant Routes" do
           restore_seeded_baseline(db)
 
           role_id = "ws_builder_#{unique_suffix}"
-          account_id = create_ws_role_and_account(db, role_id, true)
+          # The domain-builder stream re-checks the caller's builder
+          # permission on every turn: the fixture role needs create on
+          # core.Domain and core.DocType.
+          permissions = %([
+            { "action": "read", "on": "*.*" },
+            { "action": "create", "on": "core.Domain" },
+            { "action": "create", "on": "core.DocType" }
+          ])
+          account_id = create_ws_role_and_account(db, role_id, true, permissions: permissions)
           ctx = ws_auth_context(db, account_id, role_id)
 
           conv_id = insert_builder_conversation(db, "http://localhost:#{server.port}", account_id)

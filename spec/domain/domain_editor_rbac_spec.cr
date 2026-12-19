@@ -372,6 +372,59 @@ describe "domain-editor RBAC enforcement matrix" do
       end
     end
 
+    it "denies a fresh-target publish when the caller lacks create core.Domain (finding 10)" do
+      with_db do |db|
+        seed_live_domain(db, "crm")
+        # A role that may edit drafts (scoped update core.Domain) but holds no
+        # create core.Domain permission. Fresh publish must not create the
+        # target through the raw mutation client on an update-only grant.
+        create_role_projection(db, "iam.Roles.draft_editor", [
+          permission_json("update", "core.Domain", "$domain_editor"),
+        ])
+        role = Facet::RBAC::ActiveRole.from_projection_content(
+          Facet::Mutation::Client.fetch_content(db, "iam", "Role", "iam.Roles.draft_editor")
+        )
+        editor = Facet::RBAC::AuthContext.authenticated("acc_member", role)
+
+        draft = Facet::Domain::Draft.create(db, "{}", "acc_member")
+        draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
+
+        denied = Facet::Domain::Publish.call(
+          db, draft_id, "fresh-denied",
+          actioner_id: "acc_member", auth_context: editor,
+        )
+        denied.should be_a(Facet::ServiceError)
+        denied.as(Facet::ServiceError).status.should eq(403)
+
+        # Nothing was created and the draft survives.
+        Facet::Util::Projections.exists?(db, "core", "Domain", "fresh-denied").should be_false
+        Facet::Util::Projections.exists?(db, "core", "Domain", draft_id).should be_true
+      end
+    end
+
+    it "keeps overwrite publish working without create core.Domain when the caller edits the target" do
+      with_db do |db|
+        seed_live_domain(db, "crm")
+        create_domain_editor_row(db, "acc_member", "crm")
+        create_role_projection(db, "iam.Roles.draft_editor", [
+          permission_json("update", "core.Domain", "$domain_editor"),
+        ])
+        role = Facet::RBAC::ActiveRole.from_projection_content(
+          Facet::Mutation::Client.fetch_content(db, "iam", "Role", "iam.Roles.draft_editor")
+        )
+        editor = Facet::RBAC::AuthContext.authenticated("acc_member", role)
+
+        draft = Facet::Domain::Draft.create_from(db, "crm", "acc_member")
+        draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
+
+        result = Facet::Domain::Publish.call(
+          db, draft_id, "crm",
+          actioner_id: "acc_member", overwrite: true, auth_context: editor,
+        )
+        result.should be_a(Facet::Domain::Publish::Result)
+      end
+    end
+
     it "lets an editor who edits both draft and target overwrite-publish" do
       with_db do |db|
         seed_live_domain(db, "crm")

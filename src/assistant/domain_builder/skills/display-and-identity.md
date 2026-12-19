@@ -26,7 +26,7 @@ Rules:
 - Reference variables resolve to the target's stored `display_name`; an unresolved reference falls back to the target doctype's bare name (never the raw id).
 - Money variables render as `"<currency> <value>"` (e.g. `"USD 120000"`).
 - Missing fields render empty and never fail the render.
-- Each variable's first segment must name an existing field — validated at authoring time. Variables inside tag arguments (`{% if %}`, `{% for %}`) are not validated.
+- Each variable's first segment must name an existing field — validated at authoring time. Tag arguments (`{% if %}`, `{% for %}`, `{% set %}`, `{% with %}`, `{% filter %}`, `{% do %}`, `{% autoescape %}`) are validated too; a tag whose dependencies cannot be checked rejects the template.
 - Render failures raise an error and reject the mutation.
 - A doctype without `display_name` has no label; give every user-facing doctype one.
 - Quirk: Crinja treats an empty string as truthy (unlike Jinja2's Python truthiness). Compare explicitly (`{{ nick == '' }}`) when an empty value must follow the false branch.

@@ -355,30 +355,32 @@ module Facet
         # A write on an entry with a read replica carries the commit token so
         # the client can demand it on its next read.
         Caching.write_commit_lsn_header(env)
+        auth_ctx = HTTP::Helpers.auth_context(env)
         case result
         # Write responses carry the single-document validator too: the write
         # produced a new projection `state`, and the header matches the
         # `meta.mid` in the body. The next GET serves the same validator.
         in Facet::Document::CreateWithChildren::Result
-          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection))
+          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection, auth_ctx))
           write_document_with_children_result(env, result, success_status, db)
         in Facet::Document::Create::Result
-          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection))
+          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection, auth_ctx))
           write_document_result(env, result.projection, mutation_id: result.mutation_id, status: success_status, db: db)
         in Facet::Document::Action::Result
-          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection))
+          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection, auth_ctx))
           write_document_result(env, result.projection, mutation_id: result.mutation_id, status: success_status, db: db)
         in Facet::Document::Update::Result
-          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection))
+          Caching.set_etag_header(env, Caching.write_document_tag(db, result.projection, auth_ctx))
           write_document_result(env, result.projection, mutation_id: result.mutation_id, db: db)
         in Facet::Document::Read::Result
           env.response.headers["X-Document-Migrated"] = result.migrated.to_s
           # Nested child reads share the single-document validator: the
           # projection `state` is the ULID of the last mutation applied, so
           # any mutation on the child produces a new ETag; the definition
-          # component revalidates after a derived-column back-fill (see the
-          # module doc in `Caching` and `doc/backend/http-layer.md` → HTTP Caching).
-          doc_tag = Caching.document_tag(result.projection.state, result.definition_state)
+          # component revalidates after a derived-column back-fill, and the
+          # authorization component rotates on a permission/grant change (see
+          # the module doc in `Caching` and `doc/backend/http-layer.md` → HTTP Caching).
+          doc_tag = Caching.document_tag(result.projection.state, result.definition_state, auth_ctx)
           if Caching.not_modified?(env, doc_tag)
             Caching.write_not_modified(env, doc_tag)
             ""
@@ -514,7 +516,7 @@ module Facet
                            else
                              Database.with_db(:read_only) { |ro| Doctype::DefinitionStore.fetch_state(ro, "core.DocType") }
                            end
-        Caching.set_etag_header(env, Caching.document_tag(mutation_id, definition_state))
+        Caching.set_etag_header(env, Caching.document_tag(mutation_id, definition_state, HTTP::Helpers.auth_context(env)))
         env.response.status_code = 200
         env.response.content_type = "application/json"
         {mid: mutation_id}.to_json

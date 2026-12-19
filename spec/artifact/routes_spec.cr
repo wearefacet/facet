@@ -150,6 +150,50 @@ def routes_operator_context(db, with_purge)
   )
 end
 
+# Runs the block with a small artifact upload cap so the route specs can
+# exercise the streaming 413 without allocating a 50 MiB body.
+private class RoutesCountingIO < IO
+  getter bytes_read : Int64 = 0_i64
+
+  def initialize(@inner : IO)
+  end
+
+  def read(slice : Bytes) : Int32
+    read = @inner.read(slice)
+    @bytes_read += read if read > 0
+    read
+  end
+
+  def write(slice : Bytes) : Nil
+    raise IO::Error.new("RoutesCountingIO is not writable")
+  end
+
+  def peek : Bytes?
+    @inner.peek
+  end
+end
+
+private def with_artifact_routes_upload_limit(limit : Int64, &)
+  original = Facet::Config.instance
+  artifact = Facet::Artifact::Config.new(
+    storage: original.artifact.storage,
+    max_upload_bytes: limit,
+  )
+  Facet::Config.instance = Facet::Config.new(
+    host: original.host,
+    base_url: original.base_url,
+    artifact_base_url: original.artifact_base_url,
+    artifact_grant_secret: original.artifact_grant_secret,
+    artifact: artifact,
+    event: original.event,
+    iam: original.iam,
+    cache: original.cache,
+  )
+  yield
+ensure
+  Facet::Config.instance = original.not_nil!
+end
+
 describe "Artifact HTTP routes" do
   before_each { truncate_routes_tables }
 
@@ -242,6 +286,58 @@ describe "Artifact HTTP routes" do
     with_db do |db|
       Facet::Artifact::Store.find_owner_rows(db, first_id).size.should eq(1)
     end
+  end
+
+  it "POST /Api/core/artifacts rejects an oversized upload with 413 and deletes the tempfile" do
+    auth = nil
+    with_db do |db|
+      doctype, _doc_id = setup_routes_doctype(db)
+      auth = routes_auth(db, "alice", "alice_role", doctype)
+    end
+
+    body = multipart_with_file("file", "big.bin", Bytes.new(100_000, 0x61_u8))
+    counting = RoutesCountingIO.new(IO::Memory.new(body))
+    with_artifact_routes_upload_limit(1024_i64) do
+      before = Dir.glob(File.join(Dir.tempdir, "facet-upload*")).size
+      request = HTTP::Request.new("POST", "/Api/core/artifacts",
+        headers: HTTP::Headers{"Content-Type" => "multipart/form-data; boundary=facet"},
+        body: counting)
+      response = call_api_as(request, auth)
+      assert_http_status(response, 413)
+      JSON.parse(response.body)["error"].to_s.should contain("maximum allowed size")
+      counting.bytes_read.should be < 50_000_i64
+      Dir.glob(File.join(Dir.tempdir, "facet-upload*")).size.should eq(before)
+    end
+  end
+
+  it "POST /Api/core/artifacts/:id/publish rejects an oversized JSON body with 413" do
+    oversized = %({"owner_id": "x", "pad": "#{"a" * (Facet::Artifact::UploadLimits::PUBLISH_JSON_BYTES + 1)}"})
+    request = HTTP::Request.new("POST", "/Api/core/artifacts/01UNKNOWNARTIFACT0000000/publish",
+      headers: HTTP::Headers{"Content-Type" => "application/json"},
+      body: oversized)
+    response = call_api(request)
+    assert_http_status(response, 413)
+    JSON.parse(response.body)["error"].to_s.should contain("maximum allowed size")
+  end
+
+  it "DELETE /Api/Artifacts/:id rejects an oversized JSON body with 413" do
+    oversized = %({"reason": "#{"a" * (Facet::Artifact::UploadLimits::PURGE_JSON_BYTES + 1)}"})
+    request = HTTP::Request.new("DELETE", "/Api/Artifacts/01UNKNOWNARTIFACT0000000",
+      headers: HTTP::Headers{"Content-Type" => "application/json"},
+      body: oversized)
+    response = call_api(request)
+    assert_http_status(response, 413)
+    JSON.parse(response.body)["error"].to_s.should contain("maximum allowed size")
+  end
+
+  it "QUERY /Api/Artifacts rejects an oversized JSON body with 413" do
+    oversized = %({"pad": "#{"a" * (Facet::Artifact::UploadLimits::ADMIN_LIST_JSON_BYTES + 1)}"})
+    request = HTTP::Request.new("QUERY", "/Api/Artifacts",
+      headers: HTTP::Headers{"Content-Type" => "application/json"},
+      body: oversized)
+    response = call_api(request)
+    assert_http_status(response, 413)
+    JSON.parse(response.body)["error"].to_s.should contain("maximum allowed size")
   end
 
   it "POST /Api/core/artifacts rejects a request without a 'file' part" do
@@ -559,6 +655,7 @@ describe "Artifact HTTP routes" do
         art_id, _owner_id = upload_routes_fixture(db, doctype, doc_id)
         app_id, _client_id = create_test_app(
           db, "dl-app",
+          redirect_uris: ["https://portal.test.local/cb"],
           allowed_origins: ["https://portal.test.local"],
           status: "active",
           grants: [oauth_grant("#{DOMAIN_ROUTES}.#{doctype}", [oauth_action("read", required: true)])],
@@ -586,6 +683,7 @@ describe "Artifact HTTP routes" do
         art_id, _owner_id = upload_routes_fixture(db, doctype, doc_id)
         app_id, _client_id = create_test_app(
           db, "dl-app-origin",
+          redirect_uris: ["https://portal.test.local/cb"],
           allowed_origins: ["https://portal.test.local"],
           grants: [oauth_grant("#{DOMAIN_ROUTES}.#{doctype}", [oauth_action("read", required: true)])],
         )
@@ -611,6 +709,7 @@ describe "Artifact HTTP routes" do
         # mapped to app_A by `OriginCache.app_for_origin`).
         _app_a_id, _ = create_test_app(
           db, "dl-app-a",
+          redirect_uris: ["https://portal.test.local/cb"],
           allowed_origins: ["https://portal.test.local"],
           grants: [oauth_grant("#{DOMAIN_ROUTES}.#{doctype}", [oauth_action("read", required: true)])],
         )
@@ -619,6 +718,7 @@ describe "Artifact HTTP routes" do
         # guard.
         app_b_id, _ = create_test_app(
           db, "dl-app-b",
+          redirect_uris: ["https://other.example/cb"],
           allowed_origins: ["https://other.example"],
           grants: [oauth_grant("#{DOMAIN_ROUTES}.#{doctype}", [oauth_action("read", required: true)])],
         )
@@ -645,6 +745,7 @@ describe "Artifact HTTP routes" do
         # belong to.
         app_id, _ = create_test_app(
           db, "dl-app-nogrant",
+          redirect_uris: ["https://portal.test.local/cb"],
           allowed_origins: ["https://portal.test.local"],
           grants: [oauth_grant("other.Other", [oauth_action("read", required: true)])],
         )
@@ -668,6 +769,7 @@ describe "Artifact HTTP routes" do
         art_id, _owner_id = upload_routes_fixture(db, doctype, doc_id)
         app_id, _ = create_test_app(
           db, "dl-app-disabled",
+          redirect_uris: ["https://portal.test.local/cb"],
           allowed_origins: ["https://portal.test.local"],
           status: "disabled",
           grants: [oauth_grant("#{DOMAIN_ROUTES}.#{doctype}", [oauth_action("read", required: true)])],
@@ -726,6 +828,7 @@ describe "Artifact HTTP routes" do
         art_id, _owner_id = upload_routes_fixture(db, doctype, doc_id)
         app_id, _ = create_test_app(
           db, "dl-app-follow",
+          redirect_uris: ["https://portal.test.local/cb"],
           allowed_origins: ["https://portal.test.local"],
           grants: [oauth_grant("#{DOMAIN_ROUTES}.#{doctype}", [oauth_action("read", required: true)])],
         )

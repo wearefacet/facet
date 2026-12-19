@@ -5,6 +5,7 @@ require "http"
 require "json"
 require "../error"
 require "../doctype/definition_error"
+require "./body_limit"
 
 module Facet
   module HTTP
@@ -219,8 +220,14 @@ module Facet
         extra_query_keys : Set(String) = Set(String).new,
         admitted_body_keys : Set(String) = ALL_BODY_KEYS,
         admitted_query_keys : Set(String) = ALL_QUERY_KEYS,
+        max_body_bytes : Int64? = nil,
       ) : ListRequest | Facet::ServiceError
-        raw = env.request.body.try(&.gets_to_end)
+        limit = max_body_bytes || BodyLimit::LIST_JSON_BYTES
+        raw = begin
+          env.request.body.try { |io| BodyLimit.read_string(io, limit) }
+        rescue ex : BodyLimit::LimitExceeded
+          return Facet::ServiceError.new(413, "Request body exceeds the maximum allowed size (#{ex.limit} bytes)")
+        end
         if raw.nil? || raw.empty?
           return from_query(env.params.query, strict, extra_query_keys, admitted_query_keys)
         end

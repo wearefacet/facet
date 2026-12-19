@@ -29,7 +29,7 @@ All paths are relative to `packages/chat/`:
 | `src/chat/ui-tools.ts` | UI-tool chunk parsers. |
 | `src/chat/assistantWindowState.ts` | Session-storage persistence, package-owned `facet.assistant.app.*` keys. |
 | `src/chat/*.svelte` | Surface parts — bubbles, input, scroll, thread, turn panel, rail, thought block, tool bar, usage meter, rows/stats cards, copy + relative-time helpers. |
-| `src/markdown/` | Markdown renderer (allowlisted `marked` walker + highlight.js), `Markdown.svelte`, `MermaidDiagram.svelte` (optional peer dependency). |
+| `src/markdown/` | Markdown renderer (allowlisted `marked` walker + link/image URL scheme allowlist + highlight.js), `Markdown.svelte`, `MermaidDiagram.svelte` (optional peer dependency). Links allow http(s), mailto, relative, and fragment URLs; images allow only remote http(s) sources — a disallowed link renders as text and a disallowed image renders as alt text. |
 | `src/driver/AssistantDriver.ts` | The transport contract — one method per backend route. |
 | `src/driver/http-assistant-driver.ts` | Real backend driver — fetch + SSE (`parseSseStream`, `buildListQuery`, `appConversationFilters`). |
 | `src/driver/errors.ts` | `HttpAssistantError` + `readErrorMessage`. |
@@ -109,6 +109,7 @@ Vitest with happy-dom, `pnpm test` inside `packages/chat`. The suites mirror the
 | ---- | ---- |
 | `test/driver/*.test.ts` | SSE framing, cancel, catch-up, list query with the app filter, error mapping, injected-fetch contract, mock scripts |
 | `test/chat/*.test.ts` | Parts machinery, replay, UI-tool parsers |
+| `test/markdown/*.test.ts` | Link and image URL scheme validation |
 | `test/elements/*.test.ts` | Both mounts as DOM tests against the mock — streaming turn, cancel, markdown, history replay, archive round-trip, denial state, persisted open state, mermaid fallback |
 | `test/facade.test.ts` | Idempotent open, mount + destroy cleanup, bubble mount, toggle targeting the active mount |
 | `test/elements/dist-smoke.test.ts` | The built `dist/index.js` — element registration + a mounted panel (skipped until `pnpm build` ran) |

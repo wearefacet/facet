@@ -288,11 +288,13 @@ facet/
 │   │   ├── backup_codes.cr     # Single-use MFA backup codes (digest-only)
 │   │   ├── challenge.cr        # MFA challenge verification
 │   │   ├── config.cr           # IAM::Config — delegates to Facet::Config
+│   │   ├── credential_revocation.cr # Account-wide session + API-key revocation
 │   │   ├── enroll.cr           # Enroll-at-login verify
 │   │   ├── enroll_token.cr     # One-shot MFA enroll tokens (Redis)
 │   │   ├── helpers.cr          # Account/role lookups, LoginEvent writer
 │   │   ├── invite.cr           # Temporary password + invite services
 │   │   ├── jwt.cr              # ES256 JWT sign/verify
+│   │   ├── live_principal.cr   # Shared live-principal revalidation
 │   │   ├── login.cr            # Password login pipeline
 │   │   ├── login_throttle.cr   # Lockout flag + attempt counters (Redis)
 │   │   ├── logout.cr           # Session teardown
@@ -569,13 +571,14 @@ facet/
 │   │   ├── diacritic_fold.cr       # Accent folding for trigram search
 │   │   ├── fiber_supervisor.cr     # Fiber restart with exponential backoff
 │   │   ├── filter_clauses.cr       # Type-aware SQL clause builders
-│   │   ├── filter_set.cr           # Filter-key grammar (field__op split + MAX_IN_VALUES)
+│   │   ├── filter_set.cr           # Filter-key grammar (field__op split + value/bind caps)
 │   │   ├── predicate_compiler.cr   # Unified predicate compiler — one emitter set for every surface
 │   │   ├── identifier.cr           # JSONB field identifier validation
 │   │   ├── like_escape.cr          # LIKE/ILIKE pattern escaping
 │   │   ├── mime_matcher.cr         # MIME accept-pattern matcher
 │   │   ├── money.cr                # Currency struct + registry lookups
 │   │   ├── money_filter_value.cr   # Money filter value parser
+│   │   ├── pagination.cr           # Overflow-safe page offset arithmetic + 422 error
 │   │   ├── past_tense_inflector.cr # Past-tense inflection for event names
 │   │   ├── pg_error.cr             # PostgreSQL error read helpers
 │   │   ├── projections.cr          # Shared projections-table queries

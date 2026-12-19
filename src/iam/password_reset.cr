@@ -6,6 +6,8 @@ require "../database"
 require "../emails/password_reset_email"
 require "../error"
 require "../secrets/store"
+require "./credential_revocation"
+require "./login_throttle"
 
 module Facet
   module IAM
@@ -28,6 +30,13 @@ module Facet
     # `password` slot — a credential-less account (first-invite pending, or a
     # service account) would receive a link whose confirm can never succeed,
     # so the request is a silent no-op for it.
+    #
+    # Request throttling: every request atomically claims a per-IP cooldown
+    # and, when the account can confirm, a per-account cooldown
+    # (`iam.password_reset_cooldown_seconds`, default 300s, `0` disables).
+    # Inside either cooldown the call is a silent no-op — no token rotation,
+    # no email, no event — and still returns `Requested`, so the response
+    # never reveals whether the account exists.
     #
     # Convergence: a confirm on a first-invite account sets the
     # first credential and auto-logs the recipient in — the account flips to
@@ -60,14 +69,24 @@ module Facet
       #
       # Always returns `Requested` — even when `email` does not match any
       # account, the caller can't tell. When the account exists and holds a
-      # `password` slot, a `reset`-slot token is written and a
-      # `PasswordResetEmail` is delivered.
+      # `password` slot *and* both cooldown claims win, a `reset`-slot token
+      # is written and a `PasswordResetEmail` is delivered. A request inside
+      # the per-IP or per-account cooldown is a silent no-op: the existing
+      # link stays live and no email is sent.
       def self.request(
         db : DB::Connection,
         email : String,
         reset_link_base : String,
+        ip : String? = nil,
       ) : Requested | Facet::ServiceError
         normalized = email.strip.downcase
+        window = Config.password_reset_cooldown_seconds
+
+        # Claim the per-IP cooldown before any account work or delivery.
+        # `SET … NX EX` is atomic; a losing request silently returns
+        # `Requested` so throttling never reveals account existence.
+        return Requested.new unless LoginThrottle.claim_password_reset_ip(ip, window)
+
         account = Helpers.find_account_by_email(db, normalized)
 
         # Only deliver when the account exists and can actually confirm —
@@ -75,6 +94,10 @@ module Facet
         # endpoint stays anti-enumeration, and a credential-less account
         # never receives a dead link.
         if account && !account[:service_account] && Helpers.password_slot_exists?(db, account[:id])
+          # The per-account claim runs before token rotation or delivery so
+          # a second request cannot replace a live link or email twice.
+          return Requested.new unless LoginThrottle.claim_password_reset_account(account[:id], window)
+
           ttl = Policy.change_password_expiration(db)
           token = Random::Secure.hex(32)
           Secrets.set(db, "iam.Account.#{account[:id]}", "reset", token,
@@ -145,6 +168,12 @@ module Facet
             AccountPatch.call(txn, account_id, {"status" => JSON::Any.new("active")})
           end
         end
+
+        # A password write revokes every credential minted under the old
+        # password: sessions are deleted and API keys are soft-revoked. On
+        # the first-credential path this runs before the new session is
+        # emitted.
+        CredentialRevocation.revoke_all(db, account_id)
 
         if first_invite
           # The `always` enrollment hold (B-141): an un-enrolled account gets

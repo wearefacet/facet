@@ -69,15 +69,14 @@ module Facet
       # Structural failures answer `422`/`404`: an unknown doctype, a
       # sidecar/member_of doctype (the flat-import guard), a malformed
       # CSV/JSON row. On success the file and the manifest store as
-      # artifacts owned by the requesting account — the payload carries
-      # ids only, never row content.
+      # ownerless job artifacts — the payload carries ids only, never row
+      # content.
       def self.stage_import(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         format : String,
         file_text : String,
-        auth : RBAC::AuthContext,
       ) : ServiceError | StagedResult
         defn = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
         if defn.nil?
@@ -97,13 +96,11 @@ module Facet
           db, IO::Memory.new(file_text),
           "#{domain}.#{doc_type}.#{format}",
           format == "csv" ? "text/csv" : "application/json",
-          auth,
         )
         manifest_artifact = ImportExport::Artifacts.put(
           db, IO::Memory.new({"ids" => manifest.ids, "supplied" => manifest.supplied}.to_json),
           "#{domain}.#{doc_type}.manifest.json",
           "application/json",
-          auth,
         )
 
         StagedResult.new(

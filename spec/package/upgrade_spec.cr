@@ -55,7 +55,7 @@ PKG_UP_MIGRATION_SCRIPT = <<-LUA
 
 # The v1/v2 envelope factory: one `pkgsrc` domain with the `Widget`
 # doctype, optionally a `Gadget` doctype (the one a later release drops),
-# and the `sales` role template.
+# the `sales` role template, and optionally the `portal` app.
 def pkg_up_envelope(
   version : String,
   widget_schema_version : Int32,
@@ -64,6 +64,8 @@ def pkg_up_envelope(
   widget_fields_extra : Bool = false,
   template_description : String = "template sales",
   migrates_from : String? = nil,
+  with_app : Bool = false,
+  expand_app_grants : Bool = false,
 ) : Facet::Package::Archive::Envelope
   yaml = String.build do |io|
     io << "format: 1\n"
@@ -77,6 +79,7 @@ def pkg_up_envelope(
     io << "provides:\n"
     io << "  domains: [pkgsrc]\n"
     io << "  role_templates: [sales]\n" if with_template
+    io << "  apps: [portal]\n" if with_app
     io << "requires:\n  domains: [iam]\n"
     io << "migrates_from: \"#{migrates_from}\"\n" if migrates_from
   end
@@ -132,10 +135,23 @@ def pkg_up_envelope(
   )
 
   role_templates = with_template ? [pkg_up_template(template_description)] : [] of Facet::Domain::Portable::Archive::RoleTemplateEntry
+  apps = [] of Facet::Package::Archive::App
+  if with_app
+    actions = expand_app_grants ? ["read", "write"] : ["read"]
+    grants = actions.map do |action|
+      {"target" => "pkgsrc.Widget", "actions" => [{"name" => action, "required" => true}]}
+    end
+    app_content = JSON.parse({
+      "name"   => "Portal",
+      "grants" => grants,
+    }.to_json)
+    apps << Facet::Package::Archive::App.new("portal", app_content,
+      {"index.html" => "<html>portal</html>".to_slice})
+  end
   Facet::Package::Archive::Envelope.new(
     manifest, [Facet::Package::Archive::DomainEntry.new("pkgsrc", bundle)],
     role_templates, [] of Facet::Package::Archive::Role,
-    [] of Facet::Package::Archive::App,
+    apps,
     {} of String => Array(Facet::Domain::Portable::Archive::DocumentEntry), nil,
   )
 end
@@ -661,6 +677,189 @@ module Facet
               as: JSON::Any)
             content["schema_version"].as_i.should eq(1)
             content["fields"].as_h.keys.sort!.should eq(["hand_field", "name"])
+          end
+        end
+
+        it "refuses a caller with create but not update on an existing surface" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
+
+            perms = [rbac_perm("create", "core.Domain"), rbac_perm("create", "iam.RoleTemplate")]
+            caller = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgcreate",
+              rbac_role(perms, "pkg_create_only"))
+
+            result = Upgrade.call(db, pkg_up_envelope("2.0.0", 2), caller: caller)
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.message.should contain("update on core.Domain")
+
+            content = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+              "AND id = 'pkgsrc.Widget' AND deleted_at IS NULL",
+              as: JSON::Any)
+            content["schema_version"].as_i.should eq(1)
+            record = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.pkgone' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record["package_version"].as_s.should eq("1.0.0")
+          end
+        end
+
+        it "requires create for a surface the release adds" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1, with_template: false)).should be_a(Install::Result)
+
+            perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_update_only",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 100,
+            )
+            caller = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgupdateonly", role)
+
+            result = Upgrade.call(db, pkg_up_envelope("2.0.0", 2, with_template: true), caller: caller)
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.message.should contain("create on iam.RoleTemplate")
+          end
+        end
+
+        it "refuses an app-scoped caller from applying packaged app changes" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1, with_app: true)).should be_a(Install::Result)
+
+            perms = [
+              rbac_perm("update", "core.Domain"),
+              rbac_perm("update", "iam.RoleTemplate"),
+              rbac_perm("update", "app.App"),
+            ]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_app_scoped_upgrader",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 100,
+            )
+            scope = Facet::RBAC::EffectiveScope.from_active_role(role)
+            caller = Facet::RBAC::AuthContext.app_scoped("iam.Account.pkgscoped", role, scope, "app.App.portal")
+
+            envelope = pkg_up_envelope("2.0.0", 2, with_app: true, expand_app_grants: true)
+            result = Upgrade.call(db, envelope, caller: caller)
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.message.should contain("app-scoped callers cannot apply packaged app changes")
+
+            app = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'app' AND doc_type = 'App' " \
+              "AND id = 'portal' AND deleted_at IS NULL",
+              as: JSON::Any)
+            actions = app["grants"].as_a.flat_map(&.["actions"].as_a).map(&.["name"].as_s)
+            actions.should eq(["read"])
+
+            record = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.pkgone' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record["package_version"].as_s.should eq("1.0.0")
+          end
+        end
+
+        it "allows an operator caller to apply packaged app changes" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1, with_app: true)).should be_a(Install::Result)
+
+            perms = [
+              rbac_perm("update", "core.Domain"),
+              rbac_perm("update", "iam.RoleTemplate"),
+              rbac_perm("update", "app.App"),
+            ]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_operator_upgrader",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 100,
+            )
+            caller = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgoperator", role)
+
+            envelope = pkg_up_envelope("2.0.0", 2, with_app: true, expand_app_grants: true)
+            result = Upgrade.call(db, envelope, caller: caller)
+            res = result.should be_a(Upgrade::Result)
+            res.apps_updated.should eq(1)
+            res.deployments_created.should eq(1)
+
+            app = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'app' AND doc_type = 'App' " \
+              "AND id = 'portal' AND deleted_at IS NULL",
+              as: JSON::Any)
+            actions = app["grants"].as_a.flat_map(&.["actions"].as_a).map(&.["name"].as_s)
+            actions.should eq(["read", "write"])
+            app["active_deployment"].as_s.should start_with("app.Deployment.")
+          end
+        end
+
+        it "allows a caller holding update on the existing surfaces" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
+
+            perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_upgrader",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 100,
+            )
+            caller = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgupgrader", role)
+
+            result = Upgrade.call(db, pkg_up_envelope("2.0.0", 2), caller: caller)
+            res = result.should be_a(Upgrade::Result)
+            res.status.should eq("installed")
+
+            content = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+              "AND id = 'pkgsrc.Widget' AND deleted_at IS NULL",
+              as: JSON::Any)
+            content["schema_version"].as_i.should eq(2)
+          end
+        end
+
+        it "refuses a caller below the role-authority ceiling of a template" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
+
+            Facet::Document::Create.call(db, "iam", "Roles", %({
+              "name": "pkg_high_role",
+              "level": 80,
+              "description": "high role",
+              "template_refs": ["sales"]
+            }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+
+            perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_low_upgrader",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 10,
+            )
+            caller = Facet::RBAC::AuthContext.authenticated("iam.Account.pkglowupgrader", role)
+
+            result = Upgrade.call(db, pkg_up_envelope("2.0.0", 2, template_description: "template sales v2"), caller: caller)
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.message.should contain("Role authority refused this write")
+            err.details.not_nil!.map(&.message).join(" ").should contain("above the caller level")
+
+            template = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' " \
+              "AND id = 'iam.RoleTemplate.sales' AND deleted_at IS NULL",
+              as: JSON::Any)
+            template["description"].as_s.should eq("template sales")
           end
         end
       end

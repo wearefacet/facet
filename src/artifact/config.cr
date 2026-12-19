@@ -32,9 +32,9 @@ module Facet
       # that a seek mid-playback doesn't hit an expired URL.
       getter grant_ttl_media_seconds : Int32
 
-      # Hard cap on a single upload's body size, in bytes. Enforced before
-      # the request touches disk so an oversized upload returns `413`
-      # without spooling a tempfile.
+      # Hard cap on a single uploaded file's size, in bytes. Enforced while
+      # streaming the request body so an oversized upload returns `413`
+      # without spooling the full body to disk.
       getter max_upload_bytes : Int64
 
       # TTL of a signed upload capability (`Artifact::UploadGrants`) — the

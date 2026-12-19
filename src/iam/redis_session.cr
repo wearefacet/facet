@@ -13,7 +13,7 @@ module Facet
     #
     # - `session:{session_id}` — hash: `{refresh_id, prev_refresh_id, account_id,
     #   active_role, created_at, last_used_at, refresh_issued_at, user_agent, ip,
-    #   app, client_id, dpop_jkt}`
+    #   app, kind, audience, role_pinned, client_id, dpop_jkt, token_delivery}`
     # - `account_sessions:{account_id}` — set of session_id strings (device enumeration)
     #
     # ## Security model
@@ -40,6 +40,20 @@ module Facet
       TOKEN_DELIVERY_FIELD = "token_delivery"
       DELIVERY_COOKIE      = "cookie"
       DELIVERY_BODY        = "body"
+
+      # Explicit session kind. Refresh routes accept only their own kind:
+      # `IAM::Refresh` serves browser sessions, `OAuth::Refresh.call` serves app
+      # sessions, and `OAuth::Refresh.call_mcp` serves MCP sessions.
+      KIND_FIELD   = "kind"
+      KIND_BROWSER = "browser"
+      KIND_APP     = "app"
+      KIND_MCP     = "mcp"
+      # Missing kind on a legacy row with no app binding is ambiguous between
+      # browser and MCP. It is kept unknown and rejected by every refresh path.
+      KIND_UNKNOWN = ""
+
+      AUDIENCE_FIELD    = "audience"
+      ROLE_PINNED_FIELD = "role_pinned"
 
       # An active session loaded from Redis.
       #
@@ -75,6 +89,11 @@ module Facet
       # The field is written only for body mode; absence reads as
       # `DELIVERY_COOKIE` (the historical default). Persists across
       # rotations — `rotate` never touches it.
+      #
+      # `kind` is the explicit session kind (`KIND_BROWSER`, `KIND_APP`,
+      # `KIND_MCP`). `audience` is the MCP resource identifier on an MCP
+      # session (empty otherwise). `role_pinned` locks the session role: app
+      # and MCP sessions are pinned, browser sessions may switch roles.
       record Session,
         session_id : String,
         refresh_id : String,
@@ -89,7 +108,10 @@ module Facet
         client_id : String,
         dpop_jkt : String?,
         refresh_issued_at : String,
-        token_delivery : String
+        token_delivery : String,
+        kind : String,
+        audience : String,
+        role_pinned : Bool
 
       # ── Redis connection ─────────────────────────────────────────────
 
@@ -105,11 +127,9 @@ module Facet
 
       # Creates a new browser session and stores it in Redis.
       #
-      # Returns `{session_id, refresh_id}`. The session's `app` field is empty;
-      # a browser-session refresh token never reaches `OAuth::Refresh`. MCP
-      # sessions are also browser-session-shaped (no `app` field) and are
-      # created through this path — the token endpoint's resource branch
-      # passes `dpop_jkt` when the client presented a DPoP proof.
+      # Returns `{session_id, refresh_id}`. The session is explicitly marked
+      # `KIND_BROWSER`; its `app` and `client_id` fields are empty. MCP sessions
+      # use `create_mcp_session` and app sessions use `create_app_session`.
       def self.create(
         account_id : String,
         active_role : String,
@@ -118,7 +138,8 @@ module Facet
         dpop_jkt : String? = nil,
         cookie_delivery : Bool = true,
       ) : {String, String}
-        create_session(account_id, active_role, "", "", user_agent, ip, dpop_jkt, cookie_delivery)
+        create_session(account_id, active_role, "", "", KIND_BROWSER, "", false,
+          user_agent, ip, dpop_jkt, cookie_delivery)
       end
 
       # Creates a new app session. The session carries the `app.App`
@@ -147,7 +168,25 @@ module Facet
         ip : String? = nil,
         dpop_jkt : String? = nil,
       ) : {String, String}
-        create_session(account_id, active_role, app, client_id, user_agent, ip, dpop_jkt)
+        create_session(account_id, active_role, app, client_id, KIND_APP, "", true,
+          user_agent, ip, dpop_jkt)
+      end
+
+      # Creates a new MCP session. The session is marked `KIND_MCP`, carries the
+      # pinned `audience` (the MCP resource identifier) and the `client_id` that
+      # exchanged the code, and pins its role. `OAuth::Refresh.call_mcp` requires
+      # all three on refresh.
+      def self.create_mcp_session(
+        account_id : String,
+        active_role : String,
+        client_id : String,
+        audience : String,
+        user_agent : String? = nil,
+        ip : String? = nil,
+        dpop_jkt : String? = nil,
+      ) : {String, String}
+        create_session(account_id, active_role, "", client_id, KIND_MCP, audience, true,
+          user_agent, ip, dpop_jkt)
       end
 
       # Shared write path. Writes the hash, sets the TTL, and adds the session
@@ -160,6 +199,9 @@ module Facet
         active_role : String,
         app : String,
         client_id : String,
+        kind : String,
+        audience : String,
+        role_pinned : Bool,
         user_agent : String?,
         ip : String?,
         dpop_jkt : String? = nil,
@@ -181,6 +223,9 @@ module Facet
           "user_agent", user_agent || "",
           "ip", ip || "",
           "app", app,
+          KIND_FIELD, kind,
+          AUDIENCE_FIELD, audience,
+          ROLE_PINNED_FIELD, role_pinned ? "true" : "false",
         )
         # Client binding — written only when non-empty, so browser-session
         # hashes carry no `client_id` field at all. `rotate` does not touch
@@ -234,6 +279,9 @@ module Facet
         data : Hash(String, ::Redis::Value),
         to_s : ::Redis::Value -> String,
       ) : Session
+        app = to_s.call(data["app"]? || "")
+        kind = session_kind(to_s.call(data[KIND_FIELD]? || ""), app)
+        role_pinned = role_pinned?(data[ROLE_PINNED_FIELD]?, kind, to_s)
         Session.new(
           session_id: session_id,
           refresh_id: to_s.call(data["refresh_id"]? || ""),
@@ -244,12 +292,33 @@ module Facet
           last_used_at: to_s.call(data["last_used_at"]? || ""),
           user_agent: data["user_agent"]?.try { |v| to_s.call(v) }.try(&.presence),
           ip: data["ip"]?.try { |v| to_s.call(v) }.try(&.presence),
-          app: to_s.call(data["app"]? || ""),
+          app: app,
           client_id: to_s.call(data["client_id"]? || ""),
           dpop_jkt: data["dpop_jkt"]?.try { |v| to_s.call(v) }.try(&.presence),
           refresh_issued_at: to_s.call(data["refresh_issued_at"]? || ""),
           token_delivery: to_s.call(data[TOKEN_DELIVERY_FIELD]? || DELIVERY_COOKIE),
+          kind: kind,
+          audience: to_s.call(data[AUDIENCE_FIELD]? || ""),
+          role_pinned: role_pinned,
         )
+      end
+
+      # Reads the explicit session kind. Rows written before session kinds
+      # existed carry no field: an app-bound row is unambiguously app, while an
+      # unbound row is ambiguous between browser and MCP and stays unknown.
+      private def self.session_kind(raw : String, app : String) : String
+        return raw unless raw.empty?
+        app.empty? ? KIND_UNKNOWN : KIND_APP
+      end
+
+      # Reads the role-pinning flag. When the field is absent (legacy row), the
+      # role is pinned for every kind except an explicit browser session.
+      private def self.role_pinned?(raw : ::Redis::Value?, kind : String, to_s : ::Redis::Value -> String) : Bool
+        if raw
+          value = to_s.call(raw)
+          return value == "true" || value == "1"
+        end
+        kind != KIND_BROWSER
       end
 
       # ── Rotation ─────────────────────────────────────────────────────
@@ -281,6 +350,19 @@ module Facet
         local current = redis.call("HGET", k, "refresh_id")
         if not current or current == "" then
           return nil
+        end
+        local pinned = redis.call("HGET", k, "role_pinned")
+        local role_locked = pinned == "true" or pinned == "1"
+        if not pinned then
+          local app = redis.call("HGET", k, "app")
+          role_locked = app and app ~= ""
+        end
+        if role_locked then
+          for i = 1, #ARGV - 2, 2 do
+            if ARGV[i] == "active_role" then
+              return nil
+            end
+          end
         end
         redis.call("HSET", k, "prev_refresh_id", current)
         for i = 1, #ARGV - 2, 2 do
@@ -384,6 +466,19 @@ module Facet
         end
         r.del("#{APP_SESSIONS_PREFIX}#{app}")
         count
+      end
+
+      # Deletes every session bound to an account. Used by credential
+      # revocation after a password reset/change or operator recovery — the
+      # live access tokens remain valid until their short TTL, and every
+      # refresh fails because the session is gone. Idempotent.
+      def self.delete_account_sessions(account_id : String) : Int32
+        r = redis
+        members = r.smembers("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}")
+        arr = members.is_a?(Array) ? members : [] of ::Redis::Value
+        arr.each { |sid| delete(sid.to_s) }
+        r.del("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}")
+        arr.size
       end
 
       # Lists the session ids an account holds for a specific app. The

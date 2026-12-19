@@ -217,12 +217,24 @@ module Facet
     # Reveals a `sealed` secret. Returns `nil` when the slot is missing or
     # past its TTL. Raises when the payload fails to open (tamper, AAD
     # mismatch, unknown key) — fail loud, never fall back.
-    def self.reveal(db : DB::Connection, doc_ref : String, slot : String) : String?
+    #
+    # With `for_update: true` the row is locked FOR UPDATE for the rest of
+    # the caller's transaction, so a concurrent consumer waits and then sees
+    # the row as consumed instead of reading the same value twice.
+    def self.reveal(
+      db : DB::Connection,
+      doc_ref : String,
+      slot : String,
+      *,
+      for_update : Bool = false,
+    ) : String?
       ref = resolve(doc_ref)
+      sql = "SELECT mode, value FROM secrets " \
+            "WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND slot = $4 " \
+            "AND (expires_at IS NULL OR expires_at > now())"
+      sql += " FOR UPDATE" if for_update
       row = db.query_one?(
-        "SELECT mode, value FROM secrets " \
-        "WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND slot = $4 " \
-        "AND (expires_at IS NULL OR expires_at > now())",
+        sql,
         ref.domain, ref.doc_type, ref.doc_id, slot,
         as: {String, String},
       )

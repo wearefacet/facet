@@ -47,8 +47,10 @@ Règles que le validateur impose à l’enregistrement :
 - Un modèle ne doit pas référencer un champ qui porte (ou contient) une valeur
   secrète : l’enregistrement le refuse avec `search template must not
   reference the secret field '…'` (même formulation pour `display_name`).
-- Les variables utilisées uniquement dans les arguments de `{% if %}` ou
-  `{% for %}` ne sont pas validées.
+- Les variables utilisées dans les arguments de balise (`{% if %}`, `{% for %}`,
+  `{% set %}`, `{% with %}`, `{% filter %}`, `{% do %}`, `{% autoescape %}`)
+  sont aussi validées. Si le validateur ne peut pas vérifier les dépendances
+  d’une balise, il refuse le modèle partagé.
 
 ### Rendu des valeurs
 

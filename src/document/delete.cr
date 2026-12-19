@@ -107,40 +107,10 @@ module Facet
           # mutation insert + cascade deletes + projection trigger fire
           # atomically. Per the contract: any mutation must be transactional.
           txn_result = Database.with_transaction(db, ignore_if_set: true) do |txn|
-            # Authoritative template-reference check under the shared lock.
-            # The preflight check is a fast path, but a concurrent
-            # composition can add a reference between it and this write.
-            if conflict = authorize_template_delete(txn, domain, doc_type, doc_id)
-              next conflict
-            end
-
-            this_mut_id = Mutation::Client.delete(
-              txn,
-              domain,
-              doc_type,
-              doc_id,
-              actioner_id: actioner_id,
-              provenance: prov,
-              cause: cause,
-              mutation_id: mut_id,
+            persist_delete(
+              txn, domain, doc_type, doc_id, defn, actioner_id, auth_context,
+              cause, prov, resolved_cause, mut_id, reentrant,
             )
-
-            # Drop the document's `artifact_references` rows so a tombstoned
-            # document stops holding artifact bytes alive through this
-            # projection. A rollback replay repopulates on the snapshot
-            # content.
-            ArtifactRefs.clear_guc(txn, domain, doc_id)
-
-            # 5. Cascade-delete child documents (composition tree).
-            # Children are linked via meta->>'parent_id' and live in the same
-            # domain as the parent. Each cascade entry mirrors the parent's
-            # delete semantics (including `reentrant`) so children are
-            # tombstoned recursively.
-            this_child_mut_ids = cascade_delete_children(
-              txn, domain, defn, doc_id, actioner_id, resolved_cause, prov,
-              reentrant,
-            )
-            {this_mut_id, this_child_mut_ids}
           end
           return Telemetry.record_error(span, txn_result) if txn_result.is_a?(Facet::ServiceError)
           mut_id, child_mut_ids = txn_result
@@ -179,6 +149,65 @@ module Facet
       end
 
       # ── Private helpers ──────────────────────────────────────────
+
+      # Transactional delete body: authoritative template check, cascade
+      # preflight, parent tombstone, and cascade execution. Returns the parent
+      # mutation id and the cascade mutation ids, or the preflight refusal.
+      private def self.persist_delete(
+        txn : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        defn : Doctype::DoctypeDefinition,
+        actioner_id : String,
+        auth_context : RBAC::AuthContext,
+        cause : Mutation::Cause?,
+        provenance : Mutation::Provenance,
+        resolved_cause : Mutation::Cause,
+        mut_id : String,
+        reentrant : Bool,
+      ) : {String, Array(String)} | Facet::ServiceError
+        # Authoritative template-reference check under the shared lock.
+        # The preflight check is a fast path, but a concurrent
+        # composition can add a reference between it and this write.
+        if conflict = authorize_template_delete(txn, domain, doc_type, doc_id)
+          return conflict
+        end
+
+        # Preflight the complete cascade set before any write. Every owned
+        # child is authorized with the delete enforcer (row scope and app
+        # grant included); one denial aborts the whole delete.
+        cascade_targets = collect_cascade_delete_targets(
+          txn, domain, defn, doc_id, resolved_cause, auth_context,
+        )
+        return cascade_targets if cascade_targets.is_a?(Facet::ServiceError)
+
+        this_mut_id = Mutation::Client.delete(
+          txn,
+          domain,
+          doc_type,
+          doc_id,
+          actioner_id: actioner_id,
+          provenance: provenance,
+          cause: cause,
+          mutation_id: mut_id,
+        )
+
+        # Drop the document's `artifact_references` rows so a tombstoned
+        # document stops holding artifact bytes alive through this
+        # projection. A rollback replay repopulates on the snapshot
+        # content.
+        ArtifactRefs.clear_guc(txn, domain, doc_id)
+
+        # Cascade-delete child documents (composition tree). Children are
+        # linked via meta->>'parent_id' and live in the same domain as the
+        # parent. Each cascade entry mirrors the parent's delete semantics
+        # (including `reentrant`) so children are tombstoned recursively.
+        this_child_mut_ids = execute_cascade_delete(
+          txn, cascade_targets, actioner_id, provenance, reentrant,
+        )
+        {this_mut_id, this_child_mut_ids}
+      end
 
       # The authoritative template-reference guard, run inside the delete
       # transaction. Takes the template row lock first (matching the template
@@ -315,7 +344,16 @@ module Facet
 
       # ── Cascade ──────────────────────────────────────────────────
 
-      # Recursively soft-deletes every live **owned** child of `parent_id`.
+      # One authorized owned child the cascade will tombstone.
+      private record CascadeTarget,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        cause : Mutation::Cause
+
+      # Builds the complete cascade plan in depth-first post-order and
+      # authorizes every owned child with the delete enforcer before any
+      # write. Returns the plan, or the first denial as a `403`/`404`.
       #
       # Only children whose own doctype declares `member_of` equal to the
       # parent's doctype are cascaded. A `children:` entry alone is a nested
@@ -325,65 +363,87 @@ module Facet
       # single source of truth for the composition link.
       #
       # Owned children are looked up by `meta->>'parent_id'` in the same
-      # domain as the parent. Each is tombstoned via `Mutation::Client.delete`
-      # so the same projection trigger and event semantics apply as for a
-      # direct delete. A child's own children are walked before the child's
-      # own delete mutation is inserted, mirroring a depth-first cascade.
-      #
-      # Every child tombstone is stamped with a `cascade` cause: `parent`
-      # is the delete mutation of its direct parent, `trace` is inherited
-      # from the root delete, so the whole composition subtree groups under
-      # one causal cluster. `reentrant` mirrors the parent's flag onto every
-      # cascade event so a hook-driven delete gates its whole subtree.
-      private def self.cascade_delete_children(
+      # domain as the parent. Every child tombstone is stamped with a
+      # `cascade` cause: `parent` is the delete mutation of its direct
+      # parent, `trace` is inherited from the root delete, so the whole
+      # composition subtree groups under one causal cluster.
+      private def self.collect_cascade_delete_targets(
         db : DB::Connection,
         parent_domain : String,
         parent_defn : Doctype::DoctypeDefinition,
         parent_id : String,
-        actioner_id : String,
         parent_cause : Mutation::Cause,
-        provenance : Mutation::Provenance,
-        reentrant : Bool = false,
-      ) : Array(String)
-        return [] of String if parent_defn.children.empty?
+        auth_context : RBAC::AuthContext,
+      ) : Array(CascadeTarget) | Facet::ServiceError
+        targets = [] of CascadeTarget
+        return targets if parent_defn.children.empty?
 
         parent_doctype = parent_defn.doctype
-        child_mut_ids = [] of String
 
         parent_defn.children.each_value do |child_def|
           child_doctype = child_def.doctype
           child_defn = Doctype::DefinitionStore.fetch(db, "#{parent_domain}.#{child_doctype}")
           next unless child_defn && child_defn.member_of == parent_doctype
 
-          child_ids = Mutation::Client.owned_child_ids(db, parent_domain, child_doctype, parent_id)
+          Mutation::Client.owned_child_ids(db, parent_domain, child_doctype, parent_id).each do |child_id|
+            if err = authorize_delete(db, parent_domain, child_doctype, child_id, auth_context, false)
+              return err
+            end
 
-          child_ids.each do |child_id|
-            child_cause = Mutation::Cause.new(
-              kind: Mutation::CauseKind::Cascade,
-              source: "#{parent_domain}.#{parent_doctype}:#{parent_id}",
-              parent: parent_cause.trace,
-              trace: parent_cause.trace,
+            child_cause = cascade_child_cause(parent_domain, parent_doctype, parent_id, parent_cause)
+            nested = collect_cascade_delete_targets(
+              db, parent_domain, child_defn, child_id, child_cause, auth_context,
             )
+            return nested if nested.is_a?(Facet::ServiceError)
+            targets.concat(nested)
 
-            child_mut_ids.concat(
-              cascade_delete_children(db, parent_domain, child_defn, child_id, actioner_id, child_cause, provenance, reentrant)
-            )
-
-            child_mut = Mutation::Client.delete(
-              db, parent_domain, child_doctype, child_id,
-              actioner_id: actioner_id, provenance: provenance, cause: child_cause,
-            )
-            child_mut_ids << child_mut
-
-            Event::Publisher.enqueue(
-              domain: parent_domain, doc_type: child_doctype, doc_id: child_id,
-              event: "deleted", mutation_id: child_mut, actioner_id: actioner_id,
-              cause: child_cause.to_json_any, reentrant: reentrant,
+            targets << CascadeTarget.new(
+              domain: parent_domain, doc_type: child_doctype, doc_id: child_id, cause: child_cause,
             )
           end
         end
 
-        child_mut_ids
+        targets
+      end
+
+      private def self.cascade_child_cause(
+        domain : String,
+        parent_doctype : String,
+        parent_id : String,
+        parent_cause : Mutation::Cause,
+      ) : Mutation::Cause
+        Mutation::Cause.new(
+          kind: Mutation::CauseKind::Cascade,
+          source: "#{domain}.#{parent_doctype}:#{parent_id}",
+          parent: parent_cause.trace,
+          trace: parent_cause.trace,
+        )
+      end
+
+      # Tombstones every preflighted cascade target via `Mutation::Client.delete`
+      # so the same projection trigger and event semantics apply as for a
+      # direct delete. `reentrant` mirrors the parent's flag onto every
+      # cascade event so a hook-driven delete gates its whole subtree.
+      private def self.execute_cascade_delete(
+        db : DB::Connection,
+        targets : Array(CascadeTarget),
+        actioner_id : String,
+        provenance : Mutation::Provenance,
+        reentrant : Bool,
+      ) : Array(String)
+        targets.map do |target|
+          child_mut = Mutation::Client.delete(
+            db, target.domain, target.doc_type, target.doc_id,
+            actioner_id: actioner_id, provenance: provenance, cause: target.cause,
+          )
+
+          Event::Publisher.enqueue(
+            domain: target.domain, doc_type: target.doc_type, doc_id: target.doc_id,
+            event: "deleted", mutation_id: child_mut, actioner_id: actioner_id,
+            cause: target.cause.to_json_any, reentrant: reentrant,
+          )
+          child_mut
+        end
       end
     end
   end

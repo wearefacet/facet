@@ -5,6 +5,7 @@ require "log"
 require "json"
 require "redis"
 require "../database"
+require "../app/origin_policy"
 
 module Facet
   module OAuth
@@ -106,7 +107,8 @@ module Facet
         Database.with_db(:read_only) do |db|
           db.query(
             <<-SQL
-              SELECT id, content->'allowed_origins', content->>'slug', content->>'no_asset'
+              SELECT id, content->'allowed_origins', content->'redirect_uris',
+                     content->>'host', content->>'slug', content->>'no_asset'
               FROM projections
               WHERE domain = 'app' AND doc_type = 'App'
                 AND content->>'status' = 'active'
@@ -116,13 +118,16 @@ module Facet
             rs.each do
               id = rs.read(String)
               origins_raw = rs.read(JSON::Any?)
+              redirects_raw = rs.read(JSON::Any?)
+              host = rs.read(String?)
               slug = rs.read(String?)
               no_asset = rs.read(String?) == "true"
+              redirect_uris = string_array(redirects_raw)
 
               if origins_raw && (list = origins_raw.as_a?)
                 list.each do |o|
                   if s = o.as_s?
-                    bind_origin(rebuilt, conflicts, s, id)
+                    bind_stored_origin(rebuilt, conflicts, s, id, host, redirect_uris, slug, no_asset, app_hosting)
                   end
                 end
               end
@@ -145,6 +150,34 @@ module Facet
       rescue ex : Exception
         Log.error { "Origin cache rebuild failed: #{ex.message}; serving empty cache" }
         {} of String => String
+      end
+
+      # Binds one stored origin only when it belongs to the app. A row that
+      # bypassed the authoring hook with an unowned origin (legacy data or a
+      # direct write) never enters the CORS/WebSocket allowlist.
+      private def self.bind_stored_origin(
+        rebuilt : Hash(String, String),
+        conflicts : Set(String),
+        origin : String,
+        app_id : String,
+        host : String?,
+        redirect_uris : Array(String),
+        slug : String?,
+        no_asset : Bool,
+        app_hosting : ::Facet::App::Address::Config,
+      ) : Nil
+        unless ::Facet::App::OriginPolicy.owned?(origin, host, redirect_uris, slug, no_asset, app_hosting)
+          Log.debug { "Origin cache skipped unowned origin '#{origin}' for app #{app_id}" }
+          return
+        end
+        bind_origin(rebuilt, conflicts, origin, app_id)
+      end
+
+      # Reads a JSON string array from a projection column; a missing or
+      # non-array value yields an empty array.
+      private def self.string_array(raw : JSON::Any?) : Array(String)
+        return [] of String if raw.nil?
+        raw.as_a?.try(&.compact_map(&.as_s?)) || [] of String
       end
 
       # Binds one origin to one app. Duplicate origins across apps are dropped

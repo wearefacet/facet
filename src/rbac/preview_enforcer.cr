@@ -108,9 +108,11 @@ module Facet
       #   `GET /Api/core/DocType?items=500`) sees only the draft's rows.
       # - `core.Domain` lists: scope to the bound draft id so the live nav's
       #   `core.Domain` fetch surfaces the bound draft row alone.
-      # - `core.DocumentView` / `core.CollectionView` lists: the caller's
-      #   `parent_id` filter scopes to one parent doctype; `authorizes?`
-      #   gates by parent-belongs-to-draft at the row level.
+      # - `core.DocumentView` / `core.CollectionView` lists: restricted to
+      #   rows whose parent `core.DocType` belongs to the bound draft (the
+      #   same parent-domain rule `authorizes?` enforces per row), so a
+      #   preview token cannot list another draft's or a live domain's view
+      #   configuration.
       # - Anything else outside the bound draft: `1=0` (non-disclosing empty
       #   result, same as a denied role).
       def self.list_where_clauses(
@@ -135,11 +137,21 @@ module Facet
           return {["id = $#{start_idx}"] of String, [preview_domain] of ::DB::Any}
         end
 
-        # `core.DocumentView` / `core.CollectionView`: row-level filter
-        # (`parent_id` at the caller's where) + per-row parent-belongs-to-
-        # draft check in `authorizes?` is sufficient. Emit no extra clause.
+        # `core.DocumentView` / `core.CollectionView`: restrict every listed
+        # row to a parent `core.DocType` whose `content->>'domain'` is the
+        # bound draft. Mirrors `parent_doctype_belongs_to_draft?` at the SQL
+        # level — the list path never runs `authorizes?` per row, so without
+        # this predicate a preview token could list view configuration from
+        # other drafts or live domains. The `meta->>'parent_id'` reference
+        # sits outside the subquery, so it resolves against the caller's own
+        # projection row (aliased or not).
         if domain == "core" && PRIVATE_SCHEMA_DOCTYPES.includes?(doc_type)
-          return {[] of String, [] of ::DB::Any}
+          clause = "meta->>'parent_id' IN (" \
+                   "SELECT parent.id FROM projections parent " \
+                   "WHERE parent.domain = 'core' AND parent.doc_type = 'DocType' " \
+                   "AND parent.deleted_at IS NULL " \
+                   "AND parent.content->>'domain' = $#{start_idx})"
+          return {[clause] of String, [preview_domain] of ::DB::Any}
         end
 
         # Default rule: the target domain must equal the bound draft domain.

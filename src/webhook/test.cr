@@ -109,29 +109,11 @@ module Facet
         headers["X-Facet-Test"] = "true"
 
         started = Time.instant
-        begin
-          response = post(URI.parse(url), body, headers)
-        rescue ex : Exception
-          duration = elapsed_ms(started)
-          transport_error = ex.message || ex.class.name
-          # A transport failure still logs a failed call row with the
-          # error set — the probe happened, the receiver just never
-          # answered.
-          Dispatcher.record_test(db, webhook_id,
-            http_status: nil,
-            error: transport_error,
-            response_body: nil,
-            duration_ms: duration,
-          )
-          return Result.new(
-            http_status: nil,
-            response_body: nil,
-            response_headers: nil,
-            transport_error: transport_error,
-            duration_ms: duration,
-            signed_body: body,
-          )
+        outcome = post_with_error(db, webhook_id, URI.parse(url), body, headers, started)
+        unless outcome.is_a?(::HTTP::Client::Response)
+          return outcome
         end
+        response = outcome
 
         duration = elapsed_ms(started)
         response_body = truncate(response.body)
@@ -224,6 +206,51 @@ module Facet
       # body delegates to the shared `Webhook::Transport`.
       protected def self.post(uri : URI, body : String, headers : ::HTTP::Headers) : ::HTTP::Client::Response
         Transport.post(uri, body, headers)
+      end
+
+      # Runs the POST and classifies a raised error. The dial-time gate can
+      # refuse the target after the check-time pass (e.g. a rebinding
+      # resolver): that is a Facet-side rejection, so it answers 422 without
+      # a wire contact or a call row. Any other exception is a transport
+      # failure that still logs a failed call row.
+      private def self.post_with_error(
+        db : DB::Connection,
+        webhook_id : String,
+        uri : URI,
+        body : String,
+        headers : ::HTTP::Headers,
+        started : Time::Instant,
+      ) : ::HTTP::Client::Response | Result | Facet::ServiceError
+        post(uri, body, headers)
+      rescue ex : TargetCheck::TargetRejectedError
+        Facet::ServiceError.new(422, ex.message || "webhook target URL rejected")
+      rescue ex : Exception
+        record_transport_failure(db, webhook_id, ex, started, body)
+      end
+
+      private def self.record_transport_failure(
+        db : DB::Connection,
+        webhook_id : String,
+        ex : Exception,
+        started : Time::Instant,
+        body : String,
+      ) : Result
+        duration = elapsed_ms(started)
+        transport_error = ex.message || ex.class.name
+        Dispatcher.record_test(db, webhook_id,
+          http_status: nil,
+          error: transport_error,
+          response_body: nil,
+          duration_ms: duration,
+        )
+        Result.new(
+          http_status: nil,
+          response_body: nil,
+          response_headers: nil,
+          transport_error: transport_error,
+          duration_ms: duration,
+          signed_body: body,
+        )
       end
 
       private def self.truncate(body : String) : String

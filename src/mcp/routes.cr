@@ -7,6 +7,7 @@ require "../config"
 require "../database"
 require "../iam/helpers"
 require "../http/auth_handler"
+require "../http/body_limit"
 require "./protected_resource"
 require "../agent_tools"
 require "./dispatch"
@@ -80,7 +81,7 @@ module Facet
             next unauthorized_with_prm(env)
           end
 
-          body = env.request.body.try(&.gets_to_end) || ""
+          body = env.request.body.try { |io| HTTP::BodyLimit.read_string(io, HTTP::BodyLimit::DEFAULT_JSON_BYTES) } || ""
           request = JSON.parse(body) rescue nil
           unless request && request.as_h?
             next json_rpc_error(env, nil, -32700, "Parse error")

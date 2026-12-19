@@ -31,6 +31,8 @@ require "./oauth_helper"
 require "./iam_helper"
 require "./redis_helper"
 
+alias OIDC = Facet::IAM::OIDC
+
 # Valid 32-byte master key fixture (same fixture as `spec/config_spec.cr`)
 # for constructing a full `Config` in route specs.
 OIDC_TEST_MASTER_KEY = "j6v38U28kkx2TJnNc1azCe1PMsUt8IGoGV7GLRv1exk="
@@ -41,6 +43,26 @@ OIDC_JWKS_URI   = "#{OIDC_ISSUER}/jwks"
 OIDC_AUTHORIZE  = "#{OIDC_ISSUER}/authorize"
 OIDC_TOKEN      = "#{OIDC_ISSUER}/token"
 OIDC_WELL_KNOWN = "#{OIDC_ISSUER}/.well-known/openid-configuration"
+
+# Public address the canonical test issuer resolves to for the OIDC
+# destination gate. The suite never performs real DNS for this host.
+OIDC_TEST_PUBLIC_IP = "93.184.216.34"
+
+# The resolver as loaded, restored by `unstub_oidc`.
+OIDC_DEFAULT_RESOLVER = Facet::Webhook::TargetCheck.resolver
+
+# Installs a deterministic resolver for the destination gate: the canonical
+# test issuer resolves to a public address; every other host falls back to
+# the real resolver so IP literals still resolve without DNS.
+def install_oidc_resolver : Nil
+  Facet::Webhook::TargetCheck.resolver = ->(host : String) do
+    if host == "idp.example.test"
+      [Socket::IPAddress.new(OIDC_TEST_PUBLIC_IP, 0)]
+    else
+      Facet::Webhook::TargetCheck.resolve_real(host)
+    end
+  end
+end
 
 # ── Provider factory ───────────────────────────────────────────────────────────────
 
@@ -400,11 +422,13 @@ end
 # Installs the stub and guarantees the discovery/JWKS caches start cold.
 def stub_oidc(stub : OidcIdpStub) : Nil
   Facet::IAM::OIDC::Discovery.reset!
+  install_oidc_resolver
   stub.install
 end
 
 def unstub_oidc : Nil
   Facet::IAM::OIDC::Fetcher.reset!
+  Facet::Webhook::TargetCheck.resolver = OIDC_DEFAULT_RESOLVER
   Facet::IAM::OIDC::Discovery.reset!
 end
 

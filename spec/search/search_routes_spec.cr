@@ -530,6 +530,114 @@ describe "Search endpoint — child to root" do
     assert_http_status(resp, 200)
     parse_body(resp)["data"].as_a.size.should eq(0)
   end
+
+  it "keeps same numeric child ids in different doctypes apart" do
+    domain = "d#{unique_suffix}"
+    root_a = "Ra#{unique_suffix}"
+    root_b = "Rb#{unique_suffix}"
+    child_a = "Ca#{unique_suffix}"
+    child_b = "Cb#{unique_suffix}"
+    id_extra = %(, "identifier": {"template": "####"})
+    with_db { |db| ensure_domain(db, domain) }
+    create_doctype_expect_ok(build_doctype(domain, root_a, %(, "children": {"items": {"doctype": "#{child_a}", "collection": true}})))
+    create_doctype_expect_ok(build_doctype(domain, root_b, %(, "children": {"items": {"doctype": "#{child_b}", "collection": true}})))
+    # Two child doctypes each start their own sequence at 0001, so their
+    # first documents share an id string with different roots.
+    create_doctype_expect_ok(build_child_doctype(domain, child_a, root_a, extra: id_extra))
+    create_doctype_expect_ok(build_child_doctype(domain, child_b, root_b, extra: id_extra))
+
+    root_a_id = create_search_doc(domain, root_a, "Root Alpha")
+    root_b_id = create_search_doc(domain, root_b, "Root Beta")
+    child_a_id = create_search_child(domain, child_a, "Twin Collision", root_a_id)
+    child_b_id = create_search_child(domain, child_b, "Twin Collision", root_b_id)
+    child_a_id.should eq("0001")
+    child_b_id.should eq("0001")
+
+    resp = get_search("/Api/#{domain}/search?q=twin%20collision")
+    assert_http_status(resp, 200)
+    by_doctype = {} of String => JSON::Any
+    parse_body(resp)["data"].as_a.each do |group|
+      by_doctype[group["doctype"].as_s] = group["hits"].as_a.first
+    end
+    by_doctype[child_a]["id"].as_s.should eq(child_a_id)
+    by_doctype[child_a]["root_id"].as_s.should eq(root_a_id)
+    by_doctype[child_b]["id"].as_s.should eq(child_b_id)
+    by_doctype[child_b]["root_id"].as_s.should eq(root_b_id)
+  end
+
+  it "applies the root read check per doctype when child ids collide" do
+    domain = "d#{unique_suffix}"
+    locked_root = "Lr#{unique_suffix}"
+    open_root = "Or#{unique_suffix}"
+    locked_child = "Lc#{unique_suffix}"
+    open_child = "Oc#{unique_suffix}"
+    id_extra = %(, "identifier": {"template": "####"})
+    with_db { |db| ensure_domain(db, domain) }
+    create_doctype_expect_ok(build_doctype(domain, locked_root, %(, "children": {"items": {"doctype": "#{locked_child}", "collection": true}})))
+    create_doctype_expect_ok(build_doctype(domain, open_root, %(, "children": {"items": {"doctype": "#{open_child}", "collection": true}})))
+    create_doctype_expect_ok(build_child_doctype(domain, locked_child, locked_root, extra: id_extra))
+    create_doctype_expect_ok(build_child_doctype(domain, open_child, open_root, extra: id_extra))
+
+    locked_root_id = create_search_doc(domain, locked_root, "Locked Anchor")
+    open_root_id = create_search_doc(domain, open_root, "Open Anchor")
+    locked_child_id = create_search_child(domain, locked_child, "Guarded Twin", locked_root_id)
+    open_child_id = create_search_child(domain, open_child, "Guarded Twin", open_root_id)
+    locked_child_id.should eq("0001")
+    open_child_id.should eq("0001")
+
+    ctx = Facet::RBAC::AuthContext.authenticated(
+      "acc_#{unique_suffix}",
+      Facet::RBAC::ActiveRole.new(
+        role_id: "colliding_children",
+        visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+        permissions: [
+          Facet::RBAC::Permission.new(action: "read", domain: domain, path: [locked_child]),
+          Facet::RBAC::Permission.new(action: "read", domain: domain, path: [open_child]),
+          Facet::RBAC::Permission.new(action: "read", domain: domain, path: [open_root]),
+        ],
+      ),
+    )
+    resp = call_api_as(get_search_request("/Api/#{domain}/search?q=guarded%20twin"), ctx)
+    assert_http_status(resp, 200)
+    hits = parse_body(resp)["data"].as_a.flat_map(&.["hits"].as_a)
+    hits.size.should eq(1)
+    hits.first["id"].as_s.should eq(open_child_id)
+    hits.first["root_id"].as_s.should eq(open_root_id)
+  end
+
+  it "keeps same numeric child ids in different domains apart" do
+    domain_a = "da#{unique_suffix}"
+    domain_b = "db#{unique_suffix}"
+    root_a = "Ra#{unique_suffix}"
+    root_b = "Rb#{unique_suffix}"
+    child_a = "Ca#{unique_suffix}"
+    child_b = "Cb#{unique_suffix}"
+    id_extra = %(, "identifier": {"template": "####"})
+    with_db { |db| ensure_domain(db, domain_a) }
+    with_db { |db| ensure_domain(db, domain_b) }
+    create_doctype_expect_ok(build_doctype(domain_a, root_a, %(, "children": {"items": {"doctype": "#{child_a}", "collection": true}})))
+    create_doctype_expect_ok(build_doctype(domain_b, root_b, %(, "children": {"items": {"doctype": "#{child_b}", "collection": true}})))
+    create_doctype_expect_ok(build_child_doctype(domain_a, child_a, root_a, extra: id_extra))
+    create_doctype_expect_ok(build_child_doctype(domain_b, child_b, root_b, extra: id_extra))
+
+    root_a_id = create_search_doc(domain_a, root_a, "Domain A Root")
+    root_b_id = create_search_doc(domain_b, root_b, "Domain B Root")
+    child_a_id = create_search_child(domain_a, child_a, "Twin Domicile", root_a_id)
+    child_b_id = create_search_child(domain_b, child_b, "Twin Domicile", root_b_id)
+    child_a_id.should eq("0001")
+    child_b_id.should eq("0001")
+
+    resp = get_search("/Api/search?q=twin%20domicile")
+    assert_http_status(resp, 200)
+    by_domain = {} of String => JSON::Any
+    parse_body(resp)["data"].as_a.each do |group|
+      by_domain[group["domain"].as_s] = group["hits"].as_a.first
+    end
+    by_domain[domain_a]["id"].as_s.should eq(child_a_id)
+    by_domain[domain_a]["root_id"].as_s.should eq(root_a_id)
+    by_domain[domain_b]["id"].as_s.should eq(child_b_id)
+    by_domain[domain_b]["root_id"].as_s.should eq(root_b_id)
+  end
 end
 
 # ── Caps and rank order ───────────────────────────────────────────────────

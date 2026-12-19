@@ -11,6 +11,7 @@ require "../rbac"
 require "../rbac/write_enforcer"
 require "../replication/backfill_job"
 require "../util/script_helpers"
+require "../util/pagination"
 require "./ahead_migration_job"
 require "./reproject_cancel"
 require "./reproject_job"
@@ -325,6 +326,8 @@ module Facet
         return error(env, 422, "page and items must be positive integers") if parsed.nil?
         page = parsed[0]
         items = parsed[1]
+        offset = Facet::Util::Pagination.offset(page, items)
+        return error(env, 422, Facet::Util::Pagination::ERROR_MESSAGE) if offset.nil?
 
         gate = Database.with_db(:read_only) do |db|
           enqueue_gate(db, qualified, auth)
@@ -332,11 +335,11 @@ module Facet
         return error(env, gate.status, gate.message) if gate.is_a?(Facet::ServiceError)
 
         rows = Database.with_db(:read_only) do |db|
-          fetch_jobs(db, domain, doc_type, page, items)
+          fetch_jobs(db, domain, doc_type, items, offset)
         end
 
         total = Database.with_db(:read_only) do |db|
-          count_jobs(db, domain, doc_type, page, items)
+          count_jobs(db, domain, doc_type, offset)
         end
 
         # `count` is the real number of matching jobs from this page's
@@ -367,10 +370,8 @@ module Facet
         db : DB::Connection,
         domain : String,
         doc_type : String,
-        page : Int32,
-        items : Int32,
+        offset : Int32,
       ) : Int64
-        offset = (page - 1) * items
         db.query_one(
           <<-SQL,
             SELECT COUNT(*) FROM (
@@ -392,10 +393,9 @@ module Facet
         db : DB::Connection,
         domain : String,
         doc_type : String,
-        page : Int32,
         items : Int32,
+        offset : Int32,
       ) : Array(JobRow)
-        offset = (page - 1) * items
         rows = db.query_all(
           <<-SQL,
             SELECT id, kind, status, attempts, max_attempts, last_error, result,

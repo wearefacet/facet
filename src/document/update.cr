@@ -34,6 +34,7 @@ require "./collection_view_gate"
 require "../secrets/adoption"
 require "../grants/validator"
 require "../app/grants_validator"
+require "../app/field_guard"
 require "../hooks/validator"
 require "../system_settings/write_gate"
 
@@ -562,6 +563,16 @@ module Facet
         # context, which the guard bypasses.
         if field_error = RBAC::WriteEnforcer.authorize_field_writes(defn, patch, auth_context)
           return field_error
+        end
+
+        # 2a-bis. App-scoped guard on the raw patch keys. Reject writes to
+        # operator-only `app.App` fields before format/reference validation,
+        # so an explicit `null` (invisible to the Lua `ctx.patch` table) is
+        # refused too. A Lua check remains as direct-script defence.
+        if {domain, doc_type} == {"app", "App"}
+          if app_field_error = App::FieldGuard.validate(patch, auth_context)
+            return app_field_error
+          end
         end
 
         # 2b. State-machine guard: reject any patch that touches the `draft`

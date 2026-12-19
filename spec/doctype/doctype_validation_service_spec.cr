@@ -1012,6 +1012,211 @@ module Facet::Doctype
     end
   end
 
+  # ── tagged fields in shared templates ────────────────────────────────
+
+  describe "tagged fields in shared templates" do
+    it "rejects a tagged field referenced by the search template" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{{ name }} {{ salary }}",
+        "fields": {
+          "name":   { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.size.should eq(1)
+      errors.first.code.should eq("schema")
+      errors.first.message.should contain("search template must not reference the tagged field 'salary'")
+      errors.first.message.should contain("payroll")
+    end
+
+    it "rejects a tagged field referenced by the display_name template" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "display_name": "{{ name }} {{ salary }}",
+        "fields": {
+          "name":   { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("display_name template must not reference the tagged field 'salary'") }.should be_true
+    end
+
+    it "rejects a nested tagged field through its path or its parent" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{{ profile.grade }} {{ profile }}",
+        "fields": {
+          "profile": {
+            "type": "object",
+            "properties": {
+              "bio":   { "type": "string" },
+              "grade": { "type": "string", "tags": ["personal"] }
+            }
+          }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      messages = errors.map(&.message)
+      messages.any?(&.includes?("search template must not reference the tagged field 'profile.grade'")).should be_true
+      messages.any?(&.includes?("search template must not reference the tagged field 'profile'")).should be_true
+    end
+
+    it "rejects a tagged ancestor of a nested path" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "display_name": "{{ profile.bio }}",
+        "fields": {
+          "profile": {
+            "type": "object",
+            "tags": ["personal"],
+            "properties": {
+              "bio": { "type": "string" }
+            }
+          }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("display_name template must not reference the tagged field 'profile.bio'") }.should be_true
+    end
+
+    it "rejects a tagged field reached through the reserved content variable" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{{ content.salary }}",
+        "fields": {
+          "name":   { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("search template must not reference the tagged field 'salary'") }.should be_true
+    end
+
+    it "rejects the bare content object when the doctype declares tagged fields" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "display_name": "{{ content }}",
+        "fields": {
+          "name":   { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("display_name template must not reference the reserved content object") }.should be_true
+    end
+
+    it "accepts untagged templates beside tagged fields" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{{ name }}",
+        "display_name": "{{ name }}",
+        "fields": {
+          "name":   { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
+    end
+
+    it "accepts an untagged nested path when a sibling field is tagged" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "display_name": "{{ profile.bio }}",
+        "fields": {
+          "profile": {
+            "type": "object",
+            "properties": {
+              "bio":   { "type": "string" },
+              "grade": { "type": "string", "tags": ["personal"] }
+            }
+          }
+        }
+      })
+      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
+    end
+
+    it "accepts a content path to an untagged field when another field is tagged" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{{ content.name }}",
+        "fields": {
+          "name":   { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
+    end
+
+    it "rejects a tagged field referenced only in an if condition" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{% if salary > 100000 %}high{% else %}low{% endif %}",
+        "fields": {
+          "name":   { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("search template must not reference the tagged field 'salary'") }.should be_true
+    end
+
+    it "rejects a tagged field copied by assignment into an untagged variable" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "display_name": "{% set label = salary %}{{ label }}",
+        "fields": {
+          "label":  { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("display_name template must not reference the tagged field 'salary'") }.should be_true
+    end
+
+    it "rejects a shared template whose tag dependencies cannot be checked" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{% include 'other' %}",
+        "fields": {
+          "name": { "type": "string" }
+        }
+      })
+      errors = Validation.validate(DoctypeDefinition.from_json(json))
+      errors.any? { |e| e.message.includes?("search: Cannot check the dependencies of the 'include' tag") }.should be_true
+    end
+
+    it "accepts non-tagged tag conditions and assignments beside tagged fields" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{% if status == 'active' %}{{ name }}{% else %}{{ label }}{% endif %}",
+        "display_name": "{% set label = name %}{{ label }}",
+        "fields": {
+          "name":   { "type": "string" },
+          "label":  { "type": "string" },
+          "status": { "type": "string" },
+          "salary": { "type": "money", "tags": ["payroll"] }
+        }
+      })
+      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
+    end
+  end
+
   # ── display_name ────────────────────────────────────────────────────
 
   describe "display_name validation" do

@@ -79,6 +79,38 @@ describe Facet::IAM::RedisSession do
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       session.token_delivery.should eq(Facet::IAM::RedisSession::DELIVERY_BODY)
     end
+
+    it "stores the explicit browser kind and leaves the role unpinned" do
+      session_id, _ = Facet::IAM::RedisSession.create(
+        account_id: "account_123",
+        active_role: "iam.Roles.admin",
+      )
+      session = Facet::IAM::RedisSession.load(session_id).not_nil!
+      session.kind.should eq(Facet::IAM::RedisSession::KIND_BROWSER)
+      session.audience.should be_empty
+      session.role_pinned.should be_false
+    end
+
+    it "infers app kind for a legacy row with an app binding" do
+      session_id, _ = Facet::IAM::RedisSession.create_app_session(
+        account_id: "account_123", active_role: "iam.Roles.admin",
+        app: "01FAKEAPP0000000000000", client_id: "cid_app_client")
+      r = Facet::IAM::RedisSession.redis
+      r.hdel("session:#{session_id}", "kind", "role_pinned")
+      session = Facet::IAM::RedisSession.load(session_id).not_nil!
+      session.kind.should eq(Facet::IAM::RedisSession::KIND_APP)
+      session.role_pinned.should be_true
+    end
+
+    it "keeps a legacy unbound row's kind unknown and pins its role" do
+      session_id, _ = Facet::IAM::RedisSession.create(
+        account_id: "account_123", active_role: "iam.Roles.admin")
+      r = Facet::IAM::RedisSession.redis
+      r.hdel("session:#{session_id}", "kind", "role_pinned")
+      session = Facet::IAM::RedisSession.load(session_id).not_nil!
+      session.kind.should eq(Facet::IAM::RedisSession::KIND_UNKNOWN)
+      session.role_pinned.should be_true
+    end
   end
 
   describe ".create_app_session and .load" do
@@ -93,6 +125,8 @@ describe Facet::IAM::RedisSession do
       session.app.should eq("01FAKEAPP0000000000000")
       session.client_id.should eq("cid_app_client")
       session.refresh_id.should eq(refresh_id)
+      session.kind.should eq(Facet::IAM::RedisSession::KIND_APP)
+      session.role_pinned.should be_true
     end
 
     it "keeps no client id on a browser session" do
@@ -117,6 +151,24 @@ describe Facet::IAM::RedisSession do
       Facet::IAM::RedisSession.rotate(session_id)
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       session.client_id.should eq("cid_app_client")
+    end
+  end
+
+  describe ".create_mcp_session and .load" do
+    it "stores kind, audience, client binding, and role pinning" do
+      session_id, refresh_id = Facet::IAM::RedisSession.create_mcp_session(
+        account_id: "account_123",
+        active_role: "iam.Roles.editor",
+        client_id: "cid_mcp_client",
+        audience: "https://facet.example/Api/_mcp/iam.Roles.editor",
+      )
+      session = Facet::IAM::RedisSession.load(session_id).not_nil!
+      session.kind.should eq(Facet::IAM::RedisSession::KIND_MCP)
+      session.audience.should eq("https://facet.example/Api/_mcp/iam.Roles.editor")
+      session.client_id.should eq("cid_mcp_client")
+      session.role_pinned.should be_true
+      session.app.should be_empty
+      session.refresh_id.should eq(refresh_id)
     end
   end
 
@@ -147,6 +199,20 @@ describe Facet::IAM::RedisSession do
 
     it "returns nil for a non-existent session" do
       Facet::IAM::RedisSession.rotate("nonexistent").should be_nil
+    end
+
+    it "refuses a role change on a pinned session" do
+      session_id, refresh_id = Facet::IAM::RedisSession.create_mcp_session(
+        account_id: "account_123", active_role: "iam.Roles.editor",
+        client_id: "cid_mcp_client",
+        audience: "https://facet.example/Api/_mcp/iam.Roles.editor")
+
+      result = Facet::IAM::RedisSession.rotate(session_id, active_role: "iam.Roles.admin")
+      result.should be_nil
+
+      session = Facet::IAM::RedisSession.load(session_id).not_nil!
+      session.active_role.should eq("iam.Roles.editor")
+      session.refresh_id.should eq(refresh_id)
     end
 
     it "keeps exactly one winner under concurrent rotation (atomicity)" do

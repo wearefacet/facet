@@ -618,18 +618,87 @@ describe "app.App allowed_origins (CORS origin gate)" do
     with_db { |db| seed_app_doctypes(db) }
   end
 
-  it "accepts well-formed origins (https any host, http loopback, several entries)" do
+  it "accepts owned origins (app host, redirect host, loopback, several entries)" do
     with_db do |db|
       body = %({
         "slug": "origins-ok-#{unique_suffix}",
         "name": "Origins OK",
         "host": "crm.example.com",
+        "redirect_uris": ["https://partner.example.org:8443/cb"],
         "allowed_origins": ["https://crm.example.com", "http://localhost:5173", "https://partner.example.org:8443"]
       })
       result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
       proj = expect_create_success(result).projection
       proj.content["allowed_origins"].as_a.map(&.as_s).should eq(
         ["https://crm.example.com", "http://localhost:5173", "https://partner.example.org:8443"])
+    end
+  end
+
+  it "rejects an origin not owned by the app host or a redirect host" do
+    with_db do |db|
+      body = %({
+        "slug": "origins-unowned-#{unique_suffix}",
+        "name": "Origins Unowned",
+        "host": "crm.example.com",
+        "allowed_origins": ["https://evil.example.com"]
+      })
+      result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+      err = expect_create_error(result, 422)
+      err.details.not_nil!.any? do |e|
+        e.message.includes?("allowed_origins") && e.message.includes?("must belong to the app host")
+      end.should be_true
+    end
+  end
+
+  it "rejects an unowned origin introduced by update" do
+    with_db do |db|
+      _, proj = create_app(db, "origins-unowned-upd-#{unique_suffix}")
+      upd = Facet::Document::Update.call(
+        db, "app", "App", proj.id,
+        %({"allowed_origins": ["https://evil.example.com"]}),
+        Facet::RBAC::AuthContext.system)
+      err = expect_update_error(upd, 422)
+      err.details.not_nil!.any? do |e|
+        e.message.includes?("allowed_origins") && e.message.includes?("must belong to the app host")
+      end.should be_true
+    end
+  end
+
+  it "rejects a host move that leaves a stored origin unowned" do
+    with_db do |db|
+      # The stored origin belongs to the app through `host` only: the
+      # redirect URI carries a different host, so moving `host` orphans it.
+      _, proj = create_app(db, "origins-host-move-#{unique_suffix}", %({
+        "redirect_uris": ["https://partner.example.org/cb"],
+        "allowed_origins": ["https://crm.example.com"]
+      }))
+      moved = Facet::Document::Update.call(
+        db, "app", "App", proj.id,
+        %({"host": "new.crm.example.com"}),
+        Facet::RBAC::AuthContext.system)
+      moved.should be_a(Facet::ServiceError)
+      moved.as(Facet::ServiceError).status.should eq(422)
+
+      together = Facet::Document::Update.call(
+        db, "app", "App", proj.id,
+        %({"host": "new.crm.example.com", "redirect_uris": ["https://new.crm.example.com/oauth/callback"], "allowed_origins": ["https://new.crm.example.com"]}),
+        Facet::RBAC::AuthContext.system)
+      together.should be_a(Facet::Document::Update::Result)
+    end
+  end
+
+  it "lets an operator update the operator-only registration fields" do
+    with_db do |db|
+      admin = app_rbac_ctx("origin_operator", [{"*", "*.*"}])
+      _, proj = create_app(db, "origins-operator-#{unique_suffix}")
+      upd = Facet::Document::Update.call(
+        db, "app", "App", proj.id,
+        %({"host": "new.crm.example.com", "redirect_uris": ["https://new.crm.example.com/oauth/callback"], "allowed_origins": ["https://new.crm.example.com"]}),
+        admin)
+      upd.should be_a(Facet::Document::Update::Result)
+      content = Facet::Mutation::Client.fetch_content(db, "app", "App", proj.id)
+      content["host"].as_s.should eq("new.crm.example.com")
+      content["allowed_origins"].as_a.map(&.as_s).should eq(["https://new.crm.example.com"])
     end
   end
 

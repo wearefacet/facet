@@ -157,6 +157,7 @@ describe Facet::IAM::AppLauncher do
       role_id = crm_reader_role(db)
       create_test_app(db, "portal",
         redirect_uris: ["https://portal.example.com/cb"],
+        allowed_origins: ["https://portal.example.com"],
         grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])],
       )
 

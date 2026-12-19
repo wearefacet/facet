@@ -56,9 +56,10 @@ describe "RFC 9207 issuer identification" do
       seed_iam_doctypes(db)
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
 
       params = Facet::OAuth::Authorize.parse_params(
-        client_id: "mcp-client",
+        client_id: client_id,
         redirect_uri: "http://localhost:4004/callback",
         state: nil,
         code_challenge: s256_challenge("iss_mcp_verifier"),

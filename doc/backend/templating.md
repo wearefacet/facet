@@ -14,7 +14,8 @@ Jinja2 template rendering for derived document surfaces. One concern serves both
 |---|---|
 | `Templating::Engine.compile(source)` | Compiles (and caches) a template. Raises `Templating::Error` on invalid syntax. |
 | `Templating::Engine.render(source, bindings)` | Renders a template. Raises `Templating::Error` on a runtime failure. |
-| `Templating::Engine.roots(source)` | Collects the root variable names of a template — used by `Doctype::Validation` for authoring-time checks. |
+| `Templating::Engine.roots(source)` | Collects the root variable names of a template, including tag argument expressions — used by `Doctype::Validation` for authoring-time checks. Raises `Templating::Error` when a tag cannot be inspected. |
+| `Templating::Engine.paths(source)` | Collects the literal variable paths (`a.b`, `content['salary']`) of a template, including tag argument expressions — used by `Doctype::Validation` and `Doctype::Check` to resolve fields referenced by shared templates. Raises `Templating::Error` when a tag cannot be inspected. |
 | `Templating::Context.build(definition, content, resolver?, display_name?)` | Builds the `Crinja::Variables` bindings for a document mutation. |
 | `Templating::ReferenceResolver` | Abstract protocol for reference resolution (see `Document::DisplayName::DatabaseReferenceResolver`). |
 
@@ -22,7 +23,7 @@ Consumers:
 
 - `Document::DisplayName.compute` — renders `definition.display_name` into the projection label (truncated to 255 chars).
 - `Document::Search.compute` — renders `definition.search` into the trigram-search corpus (whitespace-normalised, truncated to 256 chars). A doctype with no template renders nothing; its corpus is the folded display_name (see [`search.md`](search.md) → Which doctypes join search).
-- `Doctype::Validation.validate_display_name` / `validate_search` — compile the template and check every root variable against the doctype fields and the reserved variables (`content`; `display_name` in `search` templates only).
+- `Doctype::Validation.validate_display_name` / `validate_search` — compile the template, check every root variable against the doctype fields and the reserved variables (`content`; `display_name` in `search` templates only), and reject secret fields and fields carrying sensitivity `tags` (including nested paths, the reserved `content` variable, tag conditions, and assignments). The `search` corpus and `display_name` label are shared across roles, so tagged values must not enter either template. A shared template that uses a tag whose dependencies cannot be checked is rejected (fail closed).
 
 ## Binding rules
 
@@ -50,7 +51,7 @@ Context variables come from the doctype definition and the post-mutation content
 
 - **Missing fields are safe; real errors are fatal.** A nested path over an absent optional field renders empty. But an invalid filter, a type error, or bad syntax raises `Templating::Error` — the mutation is rejected and its transaction rolls back.
 - **Empty strings are truthy.** Crinja deviates from Jinja2's Python truthiness: `{{ nick }}` set to `""` passes `{% if nick %}`. Compare explicitly (`{{ nick == '' }}`) when the empty value must follow the false branch.
-- **Tag-argument variables are not validated.** `Templating::Engine.roots` walks the AST of `{{ ... }}` expressions only; variables used inside `{% if %}` / `{% for %}` arguments are stored as raw tokens by the Crinja parser and skip authoring-time validation.
+- **Tag arguments are inspected, and unsupported tags fail closed.** `Templating::Engine.roots` and `Templating::Engine.paths` parse the raw tag argument tokens for `if`, `elif`, `for`, `set`, `with`, `filter`, `do`, and `autoescape`, plus the argument-free `else` and `raw` tags. A condition (`{% if salary > 100000 %}`) or an assignment (`{% set hidden = salary %}`) therefore counts as a dependency. Any other tag, or a tag whose arguments cannot be parsed, raises `Templating::Error` — shared `display_name` / `search` templates are rejected instead of skipping the check.
 - **Arrays render Python-style.** `{{ tags }}` prints `['a', 'b']` — use `{{ tags | join(', ') }}` for a readable list.
 - **Autoescape must be disabled by constant, not by flag.** Crinja 0.9.0 ships an inverted `config.autoescape = Bool` setter: `false` turns autoescape ON, and every string printed from a template then goes through `HTML.escape` (`'` → `&#39;`). The engine assigns `Crinja::Config::Autoescape::DISABLED` directly; do not replace it with the Bool setter.
 - **Global function names shadow fields.** A field named `range` (or `dict`, `namespace`, …) is unreachable as a bare variable because Crinja resolves globals first.

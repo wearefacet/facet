@@ -5,7 +5,6 @@
 	import { defineMeta } from '@storybook/addon-svelte-csf';
 	import AccountCredentialActions from './AccountCredentialActions.svelte';
 	import CanFixture from './CanFixture.svelte';
-	import ConfirmDialog from '../../primitives/surfaces/ConfirmDialog.svelte';
 
 	const { Story } = defineMeta({
 		title: 'Components/Features/Admin/AccountCredentialActions',
@@ -37,10 +36,34 @@
 
 	/** Wait for the mounted state fetch to settle. */
 	const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+	/** Replaces `window.fetch` for one play: captures the MFA-disable body and
+	 * answers `{ ok: true }`; other requests pass through to the real fetch. */
+	function stubMfaDisableFetch() {
+		const calls: Record<string, unknown>[] = [];
+		const original = window.fetch;
+		window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input.toString();
+			if (url === '/Api/iam/mfa/disable') {
+				calls.push(JSON.parse(String(init?.body ?? '{}')));
+				return new Response(JSON.stringify({ ok: true }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				});
+			}
+			return original(input, init);
+		};
+		return {
+			calls,
+			restore: () => {
+				window.fetch = original;
+			}
+		};
+	}
 </script>
 
 <script lang="ts">
-	import { expect, userEvent, within } from 'storybook/test';
+	import { expect, userEvent, waitFor, within } from 'storybook/test';
 </script>
 
 <!--
@@ -155,33 +178,105 @@
 <Story
 	name="Reset MFA confirm gate — cancel fires nothing"
 	play={async ({ canvasElement }) => {
-		await sleep(100);
-		const canvas = within(canvasElement);
-		await userEvent.click(canvas.getByRole('button', { name: 'Reset MFA' }));
+		const stub = stubMfaDisableFetch();
+		try {
+			await sleep(100);
+			const canvas = within(canvasElement);
+			await userEvent.click(canvas.getByRole('button', { name: 'Reset MFA' }));
 
-		// The confirm dialog is up.
-		const body = within(document.body);
-		await expect(body.getByText('Reset MFA?')).toBeVisible();
+			// The confirmation dialog is up.
+			const body = within(document.body);
+			await expect(body.getByText('Reset MFA?')).toBeVisible();
 
-		// Cancel — the panel stays, no error banner appears (no POST fired).
-		const dialog = within(body.getByRole('dialog'));
-		await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
-		await sleep(50);
-		await expect(canvas.getByRole('button', { name: 'Reset MFA' })).toBeVisible();
-		await expect(canvas.queryByText(/failed/i)).toBeNull();
+			// Cancel — the panel stays, the dialog closes, and no POST fires.
+			const dialog = within(body.getByRole('dialog'));
+			await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+			await waitFor(() => expect(body.queryByText('Reset MFA?')).toBeNull());
+			await expect(canvas.getByRole('button', { name: 'Reset MFA' })).toBeVisible();
+			await expect(stub.calls).toHaveLength(0);
+		} finally {
+			stub.restore();
+		}
 	}}
 >
 	{#snippet template()}
 		<CanFixture manifest={credManifest}>
-			<div style="position: relative; min-height: 120px;">
-				<AccountCredentialActions
-					docId="iam.Account.kim"
-					email="kim@company.com"
-					fetchStates={stubStates({ mfa_enabled: true })}
-				/>
-				<!-- The single global host that backs `confirm()`. -->
-				<ConfirmDialog />
-			</div>
+			<AccountCredentialActions
+				docId="iam.Account.kim"
+				email="kim@company.com"
+				fetchStates={stubStates({ mfa_enabled: true })}
+			/>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<Story
+	name="Reset MFA password confirmation posts the password"
+	play={async ({ canvasElement }) => {
+		const stub = stubMfaDisableFetch();
+		try {
+			await sleep(100);
+			const canvas = within(canvasElement);
+			await userEvent.click(canvas.getByRole('button', { name: 'Reset MFA' }));
+
+			const body = within(document.body);
+			const dialog = within(body.getByRole('dialog'));
+			await userEvent.type(dialog.getByLabelText(/your password/i), 'correct horse battery');
+			await userEvent.click(dialog.getByRole('button', { name: 'Reset MFA' }));
+
+			await waitFor(() => expect(stub.calls).toHaveLength(1));
+			await expect(stub.calls[0]).toEqual({
+				account_id: 'iam.Account.kim',
+				password: 'correct horse battery'
+			});
+		} finally {
+			stub.restore();
+		}
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={credManifest}>
+			<AccountCredentialActions
+				docId="iam.Account.kim"
+				email="kim@company.com"
+				fetchStates={stubStates({ mfa_enabled: true })}
+			/>
+		</CanFixture>
+	{/snippet}
+</Story>
+
+<Story
+	name="Reset MFA code confirmation posts mfa_code"
+	play={async ({ canvasElement }) => {
+		const stub = stubMfaDisableFetch();
+		try {
+			await sleep(100);
+			const canvas = within(canvasElement);
+			await userEvent.click(canvas.getByRole('button', { name: 'Reset MFA' }));
+
+			const body = within(document.body);
+			const dialog = within(body.getByRole('dialog'));
+			await userEvent.click(dialog.getByRole('radio', { name: 'MFA code' }));
+			await userEvent.type(dialog.getByLabelText(/your current mfa or backup code/i), '123456');
+			await userEvent.click(dialog.getByRole('button', { name: 'Reset MFA' }));
+
+			await waitFor(() => expect(stub.calls).toHaveLength(1));
+			await expect(stub.calls[0]).toEqual({
+				account_id: 'iam.Account.kim',
+				mfa_code: '123456'
+			});
+		} finally {
+			stub.restore();
+		}
+	}}
+>
+	{#snippet template()}
+		<CanFixture manifest={credManifest}>
+			<AccountCredentialActions
+				docId="iam.Account.kim"
+				email="kim@company.com"
+				fetchStates={stubStates({ mfa_enabled: true })}
+			/>
 		</CanFixture>
 	{/snippet}
 </Story>

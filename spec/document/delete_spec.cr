@@ -202,6 +202,153 @@ describe Facet::Document::Delete do
         end
       end
     end
+
+    it "aborts the whole cascade delete when one owned child is denied" do
+      with_temp_doctype("delcascdeny") do |db, domain, doctype|
+        ensure_domain(db, domain)
+        child_dt = "#{doctype}Child"
+        parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
+        Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
+        child_defn = %({"doctype": "#{child_dt}", "domain": "#{domain}", "member_of": "#{doctype}", "fields": {"label": {"type": "string"}}})
+        Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system)
+
+        parent_res = Facet::Document::Create.call(db, domain, doctype, %({"name": "Parent"}), Facet::RBAC::AuthContext.system)
+        parent_id = expect_create_success(parent_res).projection.id
+        child_ids = ["Cog A", "Cog B"].map do |label|
+          cres = Facet::Document::Create.call(
+            db, domain, child_dt, %({"label": "#{label}"}),
+            Facet::RBAC::AuthContext.system,
+            meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
+          )
+          expect_create_success(cres).projection.id
+        end
+
+        # The role may delete the parent but holds no delete line on the child.
+        role = rbac_role([rbac_perm("delete", "#{domain}.#{doctype}")])
+        ctx = Facet::RBAC::AuthContext.authenticated("cascade_deleter", role)
+
+        result = Facet::Document::Delete.call(db, domain, doctype, parent_id, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+
+        # Nothing was tombstoned: the parent and every child stay live.
+        Facet::Mutation::Client.fetch_projection(db, domain, doctype, parent_id).deleted_at.should be_nil
+        child_ids.each do |child_id|
+          Facet::Mutation::Client.fetch_projection(db, domain, child_dt, child_id).deleted_at.should be_nil
+        end
+      end
+    end
+
+    it "aborts the cascade delete when an owned child fails its row scope" do
+      with_temp_doctype("delcascscope") do |db, domain, doctype|
+        ensure_domain(db, domain)
+        child_dt = "#{doctype}Child"
+        parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
+        Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
+        child_defn = %({"doctype": "#{child_dt}", "domain": "#{domain}", "member_of": "#{doctype}", "fields": {"label": {"type": "string"}, "kind": {"type": "string"}}, "scopes": {"allowed": {"where": {"kind": "ok"}}}})
+        Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system)
+
+        parent_res = Facet::Document::Create.call(db, domain, doctype, %({"name": "Parent"}), Facet::RBAC::AuthContext.system)
+        parent_id = expect_create_success(parent_res).projection.id
+        allowed_res = Facet::Document::Create.call(
+          db, domain, child_dt, %({"label": "Allowed", "kind": "ok"}),
+          Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
+        )
+        allowed_id = expect_create_success(allowed_res).projection.id
+        denied_res = Facet::Document::Create.call(
+          db, domain, child_dt, %({"label": "Denied", "kind": "blocked"}),
+          Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
+        )
+        denied_id = expect_create_success(denied_res).projection.id
+
+        role = rbac_role([
+          rbac_perm("read", "#{domain}.#{doctype}"),
+          rbac_perm("delete", "#{domain}.#{doctype}"),
+          rbac_perm("delete", "#{domain}.#{child_dt}", ["allowed"]),
+        ])
+        ctx = Facet::RBAC::AuthContext.authenticated("scoped_deleter", role)
+
+        result = Facet::Document::Delete.call(db, domain, doctype, parent_id, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(404)
+
+        # The preflight aborted before any write.
+        Facet::Mutation::Client.fetch_projection(db, domain, doctype, parent_id).deleted_at.should be_nil
+        Facet::Mutation::Client.fetch_projection(db, domain, child_dt, allowed_id).deleted_at.should be_nil
+        Facet::Mutation::Client.fetch_projection(db, domain, child_dt, denied_id).deleted_at.should be_nil
+      end
+    end
+
+    it "aborts the cascade delete when the app grant omits the child doctype" do
+      with_temp_doctype("delcascgrant") do |db, domain, doctype|
+        ensure_domain(db, domain)
+        child_dt = "#{doctype}Child"
+        parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
+        Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
+        child_defn = %({"doctype": "#{child_dt}", "domain": "#{domain}", "member_of": "#{doctype}", "fields": {"label": {"type": "string"}}})
+        Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system)
+
+        parent_res = Facet::Document::Create.call(db, domain, doctype, %({"name": "Parent"}), Facet::RBAC::AuthContext.system)
+        parent_id = expect_create_success(parent_res).projection.id
+        child_res = Facet::Document::Create.call(
+          db, domain, child_dt, %({"label": "Cog"}),
+          Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
+        )
+        child_id = expect_create_success(child_res).projection.id
+
+        role = rbac_role([
+          rbac_perm("delete", "#{domain}.#{doctype}"),
+          rbac_perm("delete", "#{domain}.#{child_dt}"),
+        ])
+        grants = JSON.parse(%({"grants": [{"target": "#{domain}.#{doctype}", "actions": [{"name": "delete", "required": true}]}]}))
+        app = Facet::RBAC::AppScope.from_content("app_del", grants)
+        effective = Facet::RBAC::GrantResolver.resolve(app, role)
+        ctx = Facet::RBAC::AuthContext.app_scoped("app_deleter", role, effective, "app_del")
+
+        result = Facet::Document::Delete.call(db, domain, doctype, parent_id, ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+
+        Facet::Mutation::Client.fetch_projection(db, domain, doctype, parent_id).deleted_at.should be_nil
+        Facet::Mutation::Client.fetch_projection(db, domain, child_dt, child_id).deleted_at.should be_nil
+      end
+    end
+
+    it "cascades the delete when the caller may delete the parent and every child" do
+      with_temp_doctype("delcascallow") do |db, domain, doctype|
+        ensure_domain(db, domain)
+        child_dt = "#{doctype}Child"
+        parent_defn = %({"doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
+        Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
+        child_defn = %({"doctype": "#{child_dt}", "domain": "#{domain}", "member_of": "#{doctype}", "fields": {"label": {"type": "string"}}})
+        Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system)
+
+        parent_res = Facet::Document::Create.call(db, domain, doctype, %({"name": "Parent"}), Facet::RBAC::AuthContext.system)
+        parent_id = expect_create_success(parent_res).projection.id
+        child_res = Facet::Document::Create.call(
+          db, domain, child_dt, %({"label": "Cog"}),
+          Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
+        )
+        child_id = expect_create_success(child_res).projection.id
+
+        role = rbac_role([
+          rbac_perm("read", "#{domain}.#{doctype}"),
+          rbac_perm("delete", "#{domain}.#{doctype}"),
+          rbac_perm("delete", "#{domain}.#{child_dt}"),
+        ])
+        ctx = Facet::RBAC::AuthContext.authenticated("full_deleter", role)
+
+        result = Facet::Document::Delete.call(db, domain, doctype, parent_id, ctx)
+        result.should be_a(Facet::Document::Delete::Result)
+
+        Facet::Mutation::Client.fetch_projection(db, domain, doctype, parent_id).deleted_at.should_not be_nil
+        Facet::Mutation::Client.fetch_projection(db, domain, child_dt, child_id).deleted_at.should_not be_nil
+      end
+    end
   end
 
   # ── Reentrant delete (hook → event → hook gate) ────────────────────

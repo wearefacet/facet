@@ -7,6 +7,7 @@ require "../database"
 require "../iam/jwt"
 require "../iam/token_emitter"
 require "../iam/helpers"
+require "../iam/live_principal"
 require "../iam/roles"
 require "../oauth/dpop"
 require "../oauth/replay_cache"
@@ -575,14 +576,14 @@ module Facet
         nil
       end
 
-      # Builds an AuthContext for the given user and role.
+      # Builds an AuthContext for a browser-session access token. Revalidates
+      # the live principal through `IAM::LivePrincipal`: the account must still
+      # be active, the role must still be assigned (the anonymous fallback is
+      # admitted for roleless accounts — B-120), and the role document must
+      # still exist. Any failure returns nil → 401.
       private def self.build_auth_context(account_id : String, role_name : String) : RBAC::AuthContext?
         Database.with_db(:read_only) do |db|
-          role_content = IAM::Helpers.find_role_content(db, role_name)
-          return nil unless role_content
-
-          active_role = RBAC::ActiveRole.from_projection_content(role_content)
-          RBAC::AuthContext.authenticated(account_id, active_role)
+          IAM::LivePrincipal.session_context(db, account_id, role_name)
         end
       rescue ArgumentError
         nil
@@ -641,6 +642,16 @@ module Facet
         end
 
         Database.with_db(:read_only) do |db|
+          # Revalidate the live principal before resolving the grant: the
+          # account must still be active and the token's role must still be
+          # assigned to it. A disabled account or removed role fails closed.
+          begin
+            account = IAM::LivePrincipal.live_account!(db, account_id)
+            IAM::LivePrincipal.ensure_role_assigned!(account, account_id, role_name)
+          rescue IAM::LivePrincipal::Invalid
+            return nil
+          end
+
           role_content = IAM::Helpers.find_role_content(db, role_name)
           return nil unless role_content
 

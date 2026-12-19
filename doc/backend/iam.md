@@ -20,9 +20,11 @@ The IAM subsystem handles authentication (password + MFA), federated login throu
 | `src/iam/backup_codes.cr` | `BackupCodes` — single-use MFA backup codes (`mfa_backup_codes` table): digest-only storage, atomic single-use consume |
 | `src/iam/account_patch.cr` | `AccountPatch` — flips account document fields with the system principal |
 | `src/iam/helpers.cr` | `Helpers` — account finders (`find_account_by_email`, `find_account_by_id`; one shared row reader behind both), role content, permission manifests (role manifest + effective manifest for app-scoped callers), link validity phrase (`link_validity_text`), JWT claim helpers, login-event writers. Every claim read verifies the ES256 signature (`verified_jwt_claim`); the unverified payload decode is gone (S1). The writer stamps the subject account as the mutation actioner; a synthetic principal keeps `system` (see the `iam.LoginEvent` seed row below) |
-| `src/iam/api_key.cr` | `ApiKey` — static bearer keys (`fct_…`): token generation, SHA-256-only storage, per-request verification with pair liveness checks, list/revoke. Rows with `app_id` set are app-owned keys (backend apps) — see [`app-system.md`](app-system.md#backend-apps-—-service-account-+-api-key) |
+| `src/iam/api_key.cr` | `ApiKey` — static bearer keys (`fct_…`): token generation, SHA-256-only storage, per-request verification with pair liveness checks (`verify` by token, `verify_id` by key id for execution-time revalidation without a `last_used_at` touch), list/revoke, and account-wide revocation (`revoke_all_for_account`). Rows with `app_id` set are app-owned keys (backend apps) — see [`app-system.md`](app-system.md#backend-apps-—-service-account-+-api-key) |
+| `src/iam/live_principal.cr` | `LivePrincipal` — shared live-principal validator: checks the live active account, role assignment, role, app grant, and API key, and rebuilds an `AuthContext` for a stored `{account, role, app?, api_key?}` identity. Used by execution-time job context rebuilds, upload-capability consumption, browser-session refresh, and access-token authentication |
+| `src/iam/credential_revocation.cr` | `CredentialRevocation` — revokes every credential derived from an old password: deletes all Redis sessions and soft-revokes all API keys for an account |
 | `src/iam/jwt.cr` | `JWT` — ES256 JWT sign/verify with algorithm pinning |
-| `src/iam/redis_session.cr` | `RedisSession` — Redis session create/load/rotate/delete, app sessions, per-app listing and revocation |
+| `src/iam/redis_session.cr` | `RedisSession` — Redis session create/load/rotate/delete, app sessions, per-app listing and revocation, and account-wide deletion (`delete_account_sessions`) |
 | `src/iam/login_throttle.cr` | `LoginThrottle` — login lockout flag and brute-force attempt counters (password, per-IP, MFA verify, change-password, MFA-challenge issue) and the one-live-challenge tracker |
 | `src/iam/pwd_change_token.cr` | `PwdChangeToken` — one-shot password-change bootstrap tokens (`pwd_change:{token}`) |
 | `src/iam/enroll_token.cr` | `EnrollToken` — one-shot enroll-at-login tokens (`enroll:{token}`) |
@@ -33,12 +35,12 @@ The IAM subsystem handles authentication (password + MFA), federated login throu
 | `src/iam/challenge.cr` | `Challenge` — MFA challenge verification, replay protection, attempt counting |
 | `src/iam/enroll.cr` | `Enroll` — enroll-at-login verify: first TOTP code → `mfa_enabled` flip → session emission |
 | `src/iam/session_emit.cr` | `SessionEmit` — shared token-emission step for every path that authenticates without a session (login, challenge, enroll, OIDC) |
-| `src/iam/invite.cr` | `Invite` — credential bootstrap: temporary password, invite link, credential-states read |
-| `src/iam/refresh.cr` | `Refresh` — token rotation with reuse detection (stale/grace/valid); refuses an app-scoped session with `403` (S2) |
+| `src/iam/invite.cr` | `Invite` — credential bootstrap: temporary password (revokes existing sessions and API keys), invite link, credential-states read |
+| `src/iam/refresh.cr` | `Refresh` — token rotation with reuse detection (stale/grace/valid); accepts only browser sessions (app, MCP, and unknown legacy kinds answer `403`); revalidates the live account status and role assignment through `LivePrincipal` |
 | `src/iam/logout.cr` | `Logout` — session deletion + logout event |
-| `src/iam/password_reset.cr` | `PasswordReset` — request (anti-enumeration + email) + confirm (single-use `reset`-slot token; first-credential bootstrap with auto-login) |
+| `src/iam/password_reset.cr` | `PasswordReset` — request (anti-enumeration + per-IP and per-account cooldown + email) + confirm (single-use `reset`-slot token; first-credential bootstrap with auto-login; revokes existing sessions and API keys) |
 | `src/iam/app_launcher.cr` | `AppLauncher` — dashboard launcher: lists `app.App` registrations the active role may see (active, not marked `no_launcher`), each flagged `usable` (grant-satisfiable) |
-| `src/iam/mfa.cr` | `MFA` — TOTP setup (provisional secret), verify (enable), disable (admin recovery) |
+| `src/iam/mfa.cr` | `MFA` — TOTP setup (provisional secret in `mfa`; a replacement for an active enrollment goes to `mfa_pending`), verify (enable, or promote a pending seed), disable (admin recovery), and `confirm_recent` (recent password or active MFA confirmation) |
 | `src/iam/totp.cr` | `TOTP` — RFC 6238 / RFC 4226 implementation, HMAC-SHA1, base32 encode/decode |
 | `src/iam/routes.cr` | `Routes` — HTTP route registration under `/Api/iam`. `register` holds only the route declarations, grouped into `register_*` methods; each block calls one `handle_*` private method that holds the endpoint body. The RBAC gate for the operator routes is `authorize` — it writes the 403 and returns `nil` on refusal, so a route body calls it as `authorize(env, action, target) \|\| return` |
 | `src/iam/seed.cr` | `Seed` — first-admin bootstrap (`seed_admin`) and dev-admin seed (`seed_dev_admin`) with the production refusal predicate |
@@ -55,7 +57,7 @@ Five storage backends, each with a different security and durability profile:
 | Backend | What | Why |
 |---|---|---|
 | **PostgreSQL** (`projections`) | `iam.Account` documents (profile, roles, `mfa_enabled`, `must_change_pw`), `iam.Roles` documents, `iam.LoginEvent` audit trail | Event-sourced, immutable, long-lived |
-| **PostgreSQL** (`secrets`, via `Facet::Secrets` — see [`secrets.md`](secrets.md)) | Account secret slots: `password` (bcrypt `hash`), `mfa` (TOTP seed, AES-256-GCM `sealed`), `reset` (single-use link token, `token` mode with TTL — used by the password-reset flow and the invite link) | Never enters the event log — secret material must not be replayable; the seed is encrypted at rest; a token row holds only its SHA-256 digest |
+| **PostgreSQL** (`secrets`, via `Facet::Secrets` — see [`secrets.md`](secrets.md)) | Account secret slots: `password` (bcrypt `hash`), `mfa` (TOTP seed, AES-256-GCM `sealed`), `mfa_pending` (replacement TOTP seed that waits for its first verified code, AES-256-GCM `sealed`), `reset` (single-use link token, `token` mode with TTL — used by the password-reset flow and the invite link) | Never enters the event log — secret material must not be replayable; the seed is encrypted at rest; a token row holds only its SHA-256 digest |
 | **PostgreSQL** (`auth_state`) | TOTP step counter (replay guard) | Volatile operational state — not a secret, not document data, no audit value |
 | **PostgreSQL** (`api_keys`) | Static API keys: SHA-256 hash of the full token, display prefix, `{account, role}` pair, expiry, `last_used_at`, soft revoke, and the nullable `app_id` tag (set on app-owned keys issued for backend apps' service accounts — part of migration `0010_api_keys.sql`) | Never enters the event log — same secret-storage precedent as the `secrets` store (migration `0011_secrets.sql`) |
 | **PostgreSQL** (`mfa_backup_codes`) | Single-use MFA backup codes: one row per code, SHA-256 digest of the normalized code, `used_at` marks consumption (migration `0011_secrets.sql`) | Never enters the event log — the same secret-storage precedent as `api_keys`; consumption is one atomic UPDATE that only matches rows still unused |
@@ -186,13 +188,16 @@ The refresh token is an opaque `session_id.refresh_id` pair. On rotation:
 
 The reuse kill revokes the session immediately; the access token already issued against it stays valid to its TTL (the same rule as explicit revocation — see the `DELETE /Api/iam/sessions/:session_id` route below).
 
-**App-scoped sessions are refused (S2).** A session whose `app` field is set (app/MCP-scoped) answers `403 "App sessions cannot refresh here. Use the OAuth token endpoint."` before any rotation — before reuse detection, so the refusal never mutates session state. `IAM::Refresh` mints a full user token, which would raise the app ceiling (grant ∩ role) to the account's whole role. An app session refreshes through `OAuth::Refresh` instead, which pins the role and re-validates the grant. The session is left intact, so the holder still refreshes it on that path.
+**Non-browser sessions are refused (S2).** Refresh accepts only sessions whose explicit kind is `browser`. An app session answers `403 "App sessions cannot refresh here. Use the OAuth token endpoint."`, an MCP session answers `403 "MCP sessions cannot refresh here. Use the OAuth token endpoint."`, and a legacy row with no kind (ambiguous between browser and MCP) answers `403 "Session cannot refresh here. Sign in again."` before any rotation — before reuse detection, so the refusal never mutates session state. `IAM::Refresh` mints a full user token, which would raise an app ceiling (grant ∩ role) or bypass an MCP audience and role pin. App and MCP sessions refresh through `OAuth::Refresh` instead. The session is left intact, so the holder still refreshes it on its own path.
 
 **Delivery-mode gate (B-278):**
 The session stores how login delivered its tokens (`cookie` vs `body`). Refresh rejects a mismatch with `422` before any state changes: the refresh id does not rotate, the session stays, and the grace-window state is untouched. A body-mode session (login with `cookie: false`) refreshes only with `cookie: false` — the absent flag and `cookie: true` both answer `422`. A cookie-mode session answers `422` to `cookie: false`; the absent flag or `cookie: true` behave as before (cookies set, manifest body without tokens). The gate runs after reuse detection: a stale refresh id is theft whatever the delivery mode, so it answers the honest `401 "Session revoked due to token reuse"` (and deletes the session) instead of a misleading `422`. A non-stale mismatch still answers `422` and deletes nothing.
 
+**Live-principal check:**
+Refresh revalidates the live principal through `IAM::LivePrincipal`. The account must exist and have `status == "active"`; a missing or inactive account deletes the session and answers `401 "Account is not active"` (missing keeps `401 "Account not found"`). The session's effective role must still be assigned to the account (`403 "Role not assigned"` otherwise), and the role projection must still exist (`403 "Role not found or disabled"` otherwise).
+
 **Role switch:**
-`POST /Api/iam/refresh` accepts an optional `role` in the body. When present, the session's `active_role` rotates to that role and the returned manifest is derived from it. The switch is rejected with `403 "Role not assigned"` when the role is not in the account's `roles` array, or `403 "Role not found or disabled"` when the role document does not exist. The frontend uses this to power the sidebar's **Switch Role** submenu (`auth.svelte.ts` → `switchActiveRole`). A roleless account's session (active role `iam.Roles.anonymous`, no explicit `role`) refreshes under the anonymous role (B-120).
+`POST /Api/iam/refresh` accepts an optional `role` in the body. When present, the browser session's `active_role` rotates to that role and the returned manifest is derived from it. A pinned session (app or MCP) never switches roles (`403 "Role is pinned for this session"`) and `RedisSession.rotate` refuses the change at the storage layer. The switch is rejected with `403 "Role not assigned"` when the role is not in the account's `roles` array, or `403 "Role not found or disabled"` when the role document does not exist. The frontend uses this to power the sidebar's **Switch Role** submenu (`auth.svelte.ts` → `switchActiveRole`). A roleless account's session (active role `iam.Roles.anonymous`, no explicit `role`) refreshes under the anonymous role (B-120).
 
 ### `Facet::IAM::Logout`
 
@@ -223,11 +228,13 @@ end
 
 **Security properties:**
 - **Anti-enumeration**: `request` always returns `Requested` (HTTP 200). When the email matches no account, the call is a silent no-op — no email is sent, no token is created, but the response is identical to a successful request. The HTTP body is `{ok: true, link_ttl_seconds}` — the TTL is config-derived (`iam.change_password_expiration`), never account-derived, so the field carries no enumeration signal. Clients state the effective link validity in their copy from it.
+- **Request cooldown**: every request atomically claims a per-IP cooldown (`SET ... NX EX` in Redis) and, when the account can confirm, a per-account cooldown. The window is `iam.password_reset_cooldown_seconds` (default `300`, `0` disables). A request inside either cooldown is a silent no-op — it returns `Requested` (HTTP 200), does not rotate the `reset` slot, sends no email, and writes no `password_reset_requested` event — so a double submit or an email storm cannot replace a live link, and the response reveals no account existence. Both claims run before token rotation and delivery; concurrent requests cannot both win a claim.
 - **Password-slot guard**: a link is minted and sent only when the account exists and holds a `password` slot. A credential-less account (first-invite pending, or a service account) would receive a link whose confirm can never succeed — so the request is a silent no-op for it.
 - **Token storage**: the `reset` slot of the `secrets` store, `mode: token` with a TTL of `iam.change_password_expiration` (default 24h). `Secrets.set` digests the raw token (SHA-256); only the email ever sees the raw value. The same slot serves the invite link (see `Invite.send_invite`), so a second link replaces the first.
 - **Single-use consume**: `confirm` runs `Secrets.consume(db, "reset", token, domain: "iam")` — one atomic `DELETE … RETURNING` with the TTL check in the same statement. Zero rows means missing, expired, or already used — the caller fails closed. A short-password rejection does NOT consume the token (it is a client error checked before token consumption).
 - **First-credential bootstrap**: when the account held no `password` slot (an operator invite accepted), the confirm writes the `password` slot, flips `pending → active`, emits a session alongside the token response (cookie mode follows the `cookie` parameter), and writes `invite_accepted`. Under MFA enforcement `always` with an un-enrolled account the session is withheld: the confirm returns `EnrollmentHeld`, the route answers `{ok: true}`, the `invite_accepted` event still lands (its details mark the hold), and the sign-in that follows holds at the enrollment step (B-141). When a credential already existed, no session is issued — the account logs in with the new password — and the event is `password_reset_used`. The confirm also clears `must_change_pw`; on the invite path that clear is by design — the invitee sets their own password, so the forced-change gate has nothing left to force.
 - **Convergence**: the pending link is already gone when the password write happens — the consume above deleted the row.
+- **Credential revocation**: after the password write, `confirm` calls `CredentialRevocation.revoke_all` — every session for the account is deleted from Redis and every API key is soft-revoked. On the first-credential path this runs before the new session is emitted, so the new session stays valid.
 - **Audit**: `request` writes `password_reset_requested`, `confirm` writes `invite_accepted` (first credential) or `password_reset_used`.
 
 ### `Facet::IAM::Invite`
@@ -253,7 +260,7 @@ end
 states = Invite.credential_states(db, account_ids)  # => Array(Invite::CredentialState)
 ```
 
-**Temporary password.** 16 characters over a 30-symbol alphabet (Crockford Base32 minus `0` and `1`), joined as 4 groups of 4 with dashes — matching `^[2-9A-HJKMNP-TV-Z]{4}(-[2-9A-HJKMNP-TV-Z]{4}){3}$`, safe to read aloud or type. `Random::Secure.rand(30)` draws each character uniformly. In one transaction the service stores the bcrypt hash on the `password` slot, sets `must_change_pw: true`, and clears the `reset` slot (the convergence rule — a password write kills any pending invite link). The event is `temp_password_generated`; the `details` field never carries the plaintext. The plaintext is shown exactly once by the route — never stored, emailed, or logged.
+**Temporary password.** 16 characters over a 30-symbol alphabet (Crockford Base32 minus `0` and `1`), joined as 4 groups of 4 with dashes — matching `^[2-9A-HJKMNP-TV-Z]{4}(-[2-9A-HJKMNP-TV-Z]{4}){3}$`, safe to read aloud or type. `Random::Secure.rand(30)` draws each character uniformly. In one transaction the service stores the bcrypt hash on the `password` slot, sets `must_change_pw: true`, and clears the `reset` slot (the convergence rule — a password write kills any pending invite link). It then revokes every existing session and API key for the account through `CredentialRevocation.revoke_all`. The event is `temp_password_generated`; the `details` field never carries the plaintext. The plaintext is shown exactly once by the route — never stored, emailed, or logged.
 
 **Invite link.** Mints a single-use token, stores it on the `reset` slot (`mode: token`, TTL `iam.change_password_expiration`), and emails `{scheme_base_url}/ResetPassword?token=…` through `InviteEmail`. A second invite overwrites the slot, so the previous email's link dies immediately. `suspended` and `disabled` are allowed — the operator may bring the account back through the invite; the invitee can accept the link and set a password, but the sign-in itself still needs `active` (`pre_auth_checks`). This is the deliberate asymmetry with the temporary password, which is refused for those statuses because the recipient could not use it. The event is `invite_sent`; no token material lands in `details`.
 
@@ -285,16 +292,22 @@ MFA.verify(db, account_id, code)            # => VerifyResult | Facet::ServiceEr
 
 # Disable — admin recovery path
 MFA.disable(db, account_id)                 # => Nil | Facet::ServiceError (nil on success)
+
+# Recent confirmation — current password or active MFA/backup code
+# Rate-limited: 5 failed attempts per 5-minute window (429 after).
+MFA.confirm_recent(db, account_id, password, mfa_code) # => Facet::ServiceError? (nil on success)
 ```
 
 `VerifyResult#backup_codes` carries the account's fresh single-use backup codes (see `Facet::IAM::BackupCodes` below) — the HTTP route returns them in the same response, and they are shown exactly once.
 
-**Brute-force protection:** `POST /Api/iam/mfa/totp/verify` is guarded by a Redis counter (`mfa_verify_attempts:{account_id}`, 5 attempts, 5-minute TTL) matching the login-challenge limiter. On success the counter is reset. Replay protection uses the atomic `AuthState.try_advance_totp_step` guard (same mechanism as `Challenge`). The enroll-at-login flow has its own attempt counter, stored on the enroll token itself — see `Facet::IAM::Enroll` below.
+**Browser session and recent confirmation.** The HTTP management routes (`setup`, `verify`, and `disable`) accept a plain browser session only (`HTTP::Gates.require_browser_session_account`). App tokens, app-owned API keys, self-service API keys, and MCP principals answer `403`. The caller must also supply a recent confirmation: the current password (any of `password`, `current_password`, `old_password`, `confirm_password`) or a code from the active enrollment (any of `mfa_code`, `current_code`, `totp_code`, `otp`, `confirmation_code`, `backup_code`). A missing confirmation answers `403`. A wrong confirmation answers `403` until the shared per-account limit is reached (`MFA_CONFIRM_ATTEMPTS` = 5 failures in the 5-minute window), then answers `429`; the limit runs before either credential check and a correct confirmation resets the counter. On `verify`, the `code` field is the new enrollment code and does not count as confirmation. `MFA.confirm_recent` accepts a current password or a code from the active enrollment (TOTP code or single-use backup code) and returns `nil` on success. An active MFA confirmation requires `mfa_enabled: true` and a live `mfa` slot.
+
+**Brute-force protection:** `POST /Api/iam/mfa/totp/verify` is guarded by a Redis counter (`mfa_verify_attempts:{account_id}`, 5 attempts, 5-minute TTL) matching the login-challenge limiter. On success the counter is reset. The recent confirmation on `setup`, `verify`, and `disable` has its own shared per-account counter (`mfa_confirm_attempts:{account_id}`, `MFA_CONFIRM_ATTEMPTS` = 5 attempts, 5-minute TTL) that covers both password and active MFA code guesses; it is checked before either credential check and reset on success. Replay protection uses the atomic `AuthState.try_advance_totp_step` guard (same mechanism as `Challenge`). The enroll-at-login flow has its own attempt counter, stored on the enroll token itself — see `Facet::IAM::Enroll` below.
 
 **Storage contract:**
-- `setup` writes the TOTP seed into the account's `mfa` slot (`mode: sealed`, `meta.mfa_type = "totp"`) — a slot write only; no document mutation, so `mfa_enabled` stays untouched until verify.
-- `verify` reveals the seed (`Secrets.reveal`), TOTP-validates, advances the replay guard, then flips the account document's `mfa_enabled` field via `AccountPatch` and mints a fresh backup-code set (replacing any previous one).
-- `disable` clears the `mfa` slot, resets the `auth_state` step counter, deletes the backup codes, and flips the field to false — all writes in one transaction.
+- `setup` writes the TOTP seed into the account's `mfa` slot (`mode: sealed`, `meta.mfa_type = "totp"`) — a slot write only; no document mutation, so `mfa_enabled` stays untouched until verify. When the account already has `mfa_enabled: true` and a live `mfa` slot, `setup` writes the replacement seed to `mfa_pending` instead. The active `mfa` slot, the active TOTP codes, and the backup codes stay valid until the replacement verifies.
+- `verify` reveals `mfa_pending` first (locked `FOR UPDATE`), then `mfa`, and TOTP-validates the code against that seed. It runs the validation, state change, and backup-code mint in one transaction: for a pending seed, it writes `mfa`, clears `mfa_pending`, resets then advances the replay guard, and flips the account document's `mfa_enabled` field via `AccountPatch`; for a provisional `mfa` seed, it advances the replay guard then flips `mfa_enabled` via `AccountPatch`; then it mints a fresh backup-code set, which replaces any previous set. A concurrent pending verify waits on the locked row, sees the consumed pending slot, and falls through to the active slot, where the replay guard rejects the used step. Two concurrent verifies therefore cannot both consume the pending seed or rotate the backup codes returned by the winner.
+- `disable` clears the `mfa` and `mfa_pending` slots, resets the `auth_state` step counter, deletes the backup codes, and flips the field to false — all writes in one transaction.
 
 ### `Facet::IAM::Enroll`
 
@@ -326,7 +339,7 @@ BackupCodes.clear(db, account_id)                 # => Nil — MFA disable hygie
 - **Format** — 10 codes per set; each is 8 random hex characters (`Random::Secure`, 32 bits) displayed as `xxxx-xxxx`. Combined with the challenge limiter (5 bad answers delete the challenge and lock the account) online guessing is impractical while the codes stay typable from paper.
 - **Normalization** — the digest is of the normalized form (lowercased, all non-alphanumerics stripped), so the display form, the bare `xxxxxxxx`, and any uppercased typing all verify.
 - **Single use** — `consume` is one atomic UPDATE that only matches rows still unused (`used_at IS NULL` in the same statement); a replayed code fails and burns a challenge attempt like any wrong guess.
-- **Regeneration** — `generate` deletes the account's existing rows before inserting the new set, so re-enrollment rotates the codes; `MFA.disable` clears them with the rest of the MFA state.
+- **Regeneration** — `generate` deletes the account's existing rows before inserting the new set, so re-enrollment rotates the codes. While a replacement enrollment waits in `mfa_pending`, the current codes stay active; `MFA.verify` rotates them only after the new code verifies. `MFA.disable` clears them with the rest of the MFA state.
 
 ### `Facet::IAM::SessionEmit`
 
@@ -366,8 +379,9 @@ enroll tokens live in `PwdChangeToken` and `EnrollToken`.
 
 | Method | Returns | Description |
 |---|---|---|
-| `.create(account_id, active_role, ...)` | `{session_id, refresh_id}` | Creates a session hash + account session set entry |
-| `.create_app_session(account_id, active_role, app, client_id, ...)` | `{session_id, refresh_id}` | Creates an app session bound to the OAuth `client_id`; registers it in `app_sessions:{app_id}` |
+| `.create(account_id, active_role, ...)` | `{session_id, refresh_id}` | Creates an explicit browser session (`kind: browser`, unpinned role) + account session set entry |
+| `.create_app_session(account_id, active_role, app, client_id, ...)` | `{session_id, refresh_id}` | Creates an app session (`kind: app`, pinned role) bound to the OAuth `client_id`; registers it in `app_sessions:{app_id}` |
+| `.create_mcp_session(account_id, active_role, client_id, audience, ...)` | `{session_id, refresh_id}` | Creates an MCP session (`kind: mcp`, pinned role) bound to its OAuth `client_id` and resource `audience` |
 | `.load(session_id)` | `Session?` | Loads session by ID |
 | `.rotate(session_id, ...)` | `String?` | Rotates refresh_id, returns new refresh_id |
 | `.validate_refresh_id(session, presented)` | `:valid \| :grace \| :stale` | Reuse detection |
@@ -381,7 +395,7 @@ point for `LoginThrottle`, `PwdChangeToken`, `EnrollToken`, the MFA
 challenge store, and the OIDC state store.
 
 **Redis key structure:**
-- `session:{session_id}` — hash: `refresh_id`, `prev_refresh_id`, `account_id`, `active_role`, `created_at`, `last_used_at`, `refresh_issued_at`, `user_agent`, `ip`, `app`, `client_id?`, `dpop_jkt?`, `token_delivery?` (written only for body mode — see `Refresh`)
+- `session:{session_id}` — hash: `refresh_id`, `prev_refresh_id`, `account_id`, `active_role`, `created_at`, `last_used_at`, `refresh_issued_at`, `user_agent`, `ip`, `app`, `kind`, `audience`, `role_pinned`, `client_id?`, `dpop_jkt?`, `token_delivery?` (written only for body mode — see `Refresh`). A legacy row missing `kind` is read as app when `app` is non-empty and unknown otherwise; unknown rows are rejected by every refresh path
 - `account_sessions:{account_id}` — set of session_id strings
 - `app_sessions:{app_id}` — set of session_id strings (app sessions only)
 - `challenge:{challenge_id}` — hash: `account_id`, `active_role`, `type`, `cookie_requested`, `attempts_remaining`
@@ -407,6 +421,9 @@ lockout flag and the brute-force attempt counters. Spec:
 | `.increment_mfa_verify_attempts(account_id)` | `Int32` | Increments the MFA verify attempt count |
 | `.get_mfa_verify_attempts(account_id)` | `Int32` | Reads the MFA verify attempt count |
 | `.reset_mfa_verify_attempts(account_id)` | `Nil` | Resets the MFA verify counter (on success) |
+| `.increment_mfa_confirm_attempts(account_id)` | `Int32` | Increments the MFA management recent-confirmation attempt count |
+| `.get_mfa_confirm_attempts(account_id)` | `Int32` | Reads the recent-confirmation attempt count |
+| `.reset_mfa_confirm_attempts(account_id)` | `Nil` | Resets the recent-confirmation counter (on success) |
 | `.increment_change_password_attempts(account_id)` | `Int32` | Increments the change-password `old_password` attempt count |
 | `.get_change_password_attempts(account_id)` | `Int32` | Reads the change-password attempt count |
 | `.reset_change_password_attempts(account_id)` | `Nil` | Resets the change-password counter (on success) |
@@ -429,6 +446,7 @@ the `login_lockout` flag are distinct keys with independent TTLs — the flag's
 | `pwd_attempts:{account}` | Failed password attempts for the account — the counter that feeds the lockout (at `MAX_PWD_ATTEMPTS` = 10, the next pre-auth check sets the lockout flag and answers `429`) |
 | `pwd_attempts:ip:{ip}` | Failed password attempts from one client IP address — `{ip}` is the resolved client IP (`Util::ClientIp`, see [`util-client-ip.md`](util-client-ip.md); a bare host, never the socket port). At `MAX_IP_ATTEMPTS` = 20, login refuses with `429`; it does not set the lockout flag |
 | `mfa_verify_attempts:{account}` | Failed MFA verify attempts at the enroll-verify endpoint (at 5, that endpoint answers `429`; it does not set the lockout flag). Also used after sign-in by the standalone TOTP verify endpoint (`IAM::MFA.verify`) |
+| `mfa_confirm_attempts:{account}` | Failed recent-confirmation attempts (password or active MFA code) on MFA management routes (`setup`, `verify`, `disable`) — at 5 the route answers `429`; it does not set the lockout flag |
 | `change_password_attempts:{account}` | Failed `old_password` attempts at `/Api/iam/change-password` (at 5, the route answers `429`; it does not set the lockout flag) |
 | `challenge_issue_attempts:{account}` | MFA challenges opened by repeated logins in the window (at 5, the next login answers `429` and sets the lockout flag) |
 | `challenge_active:{account}` | The account's current live challenge id; a new login replaces (and deletes) the previous challenge |
@@ -438,10 +456,10 @@ The login-challenge MFA lockout (too many invalid TOTP codes) sets the same
 hash, not in these keys. The enroll-at-login lockout works the same way: its
 attempt counter lives on the one-shot `enroll:{token}` hash.
 
-**Operator runbook — clearing a lockout.** To clear a full lockout, delete every family the gates read — the lockout flag plus the password, MFA, change-password, and challenge counters. For
+**Operator runbook — clearing a lockout.** To clear a full lockout, delete every family the gates read — the lockout flag plus the password, MFA, confirm, change-password, and challenge counters. For
 a password-only clear, delete the three password families
 (`login_lockout:{account}`, `pwd_attempts:{account}`, `pwd_attempts:ip:{ip}`)
-and keep `mfa_verify_attempts:{account}` so the MFA limiter stays intact.
+and keep `mfa_verify_attempts:{account}` and `mfa_confirm_attempts:{account}` so the MFA limiters stay intact.
 Keys expire on their own after the window (300 s) when you leave them alone.
 
 ### `Facet::IAM::PwdChangeToken`
@@ -570,8 +588,14 @@ created = ApiKey.generate(db, account_id, "iam.Roles.admin", "ci-pipeline",
 # round trip, or by `cache.staleness_ttl_s` when a fanout is lost.
 verified = ApiKey.verify(db, token)  # => ApiKey::Verified? (nil on any failure)
 
+# Revalidation by key id (background jobs): same liveness pipeline, no
+# `last_used_at` write. The caller cross-checks the row's pair against the
+# stored payload.
+verified = ApiKey.verify_id(db, key_id)  # => ApiKey::Verified? (nil on any failure)
+
 ApiKey.list(db, account_id)           # => Array(ApiKey::Row) — never the secret
 ApiKey.revoke(db, account_id, key_id) # soft revoke, idempotent
+ApiKey.revoke_all_for_account(db, account_id) # soft-revoke every live key, returns the count
 ```
 
 Verification pipeline: SHA-256 lookup by unique index → not revoked, not expired → account projection live and `status == "active"` → `role_id ∈ account.roles` → role projection present (read through `IAM::RoleStore`) → the pinned role's `connectivity` list carries the `api` channel (a role edited down to browser-only kills every key pinned to it on their next use; a missing or malformed list reads as empty and fails closed). Every failure is a bare 401 (anti-enumeration). `last_used_at` is touched at most once per minute per key.
@@ -581,6 +605,28 @@ Every mutation written through a key carries the `api_keys.id` row ULID in the `
 Service accounts (`service_account: true` on `iam.Account`) are the intended key holders for machine flows: they cannot log in with email + password (403 from `Login`) and password-reset requests for them are silent no-ops.
 
 Diagnosing an opaque 401 on an app-owned key or an app token: a credential that verifies but still answers a bare 401 usually points at an empty grant ∩ role — a role edited after issuance, or a key issued before the empty-intersection gate existed. The 401 body names nothing (anti-enumeration). Read the server log instead: `AuthHandler` writes one WARN on `facet.http.auth` that names the app, the role, and (for a key) the key id — `app-owned API key refused…` / `app token refused…`. The request span carries `auth.refused = "empty_scope"`. For an app-owned key whose role lost a required grant action, the span carries `auth.refused = "role_unusable"` and `auth.missing_actions`.
+
+### `Facet::IAM::LivePrincipal`
+
+Shared live-principal validator (`src/iam/live_principal.cr`) for every path that reuses a stored identity: background job payloads (`ImportExport::CallerContext`), single-use capability consumption (`Artifact::UploadGrants.build_auth_context`), browser-session refresh (`IAM::Refresh`), and access-token authentication (`AuthHandler`). Every check reads live state — the account projection exists and `status == "active"`, the role is still in `account.roles` (or is the anonymous fallback for a roleless account, B-120), the role projection still exists, an app-scoped caller has a live active `app.App` whose grant still resolves (`GrantResolver.role_usable?` and a non-empty effective grant), and a referenced API key still passes `ApiKey.verify_id` with the same `{account, role, app}` pair.
+
+| Method | Returns | Description |
+|---|---|---|
+| `LivePrincipal.auth_context!(db, account_id, role_id, app_id, api_key_id)` | `RBAC::AuthContext` | Builds the execution-time context for a real caller; raises `LivePrincipal::Invalid` on any failed liveness check. Branches to role, API-key, or app-scoped context |
+| `LivePrincipal.role_context(db, account_id, role_id)` | `RBAC::AuthContext?` | Nilable account-and-role variant for capability consumption — `nil` on any failed check |
+| `LivePrincipal.role_context!(db, account_id, role_id)` | `RBAC::AuthContext` | Raising account-and-role variant |
+| `LivePrincipal.session_context(db, account_id, role_id)` | `RBAC::AuthContext?` | Nilable browser-session / access-token variant — admits the anonymous fallback (B-120); `nil` on any failed check |
+| `LivePrincipal.session_context!(db, account_id, role_id)` | `RBAC::AuthContext` | Raising browser-session / access-token variant |
+| `LivePrincipal.live_account!(db, account_id)` | `Helpers::AccountRow` | Live account row that must exist and be `active`; raises `Invalid` otherwise |
+| `LivePrincipal.ensure_account_active!(account)` | `Nil` | Requires an already loaded account row to be `active`; raises `Invalid` otherwise |
+| `LivePrincipal.ensure_role_assigned!(account, account_id, role_id, allow_anonymous_fallback: false)` | `Nil` | Requires the role to be assigned (or the anonymous fallback when allowed); raises `Invalid` otherwise |
+| `LivePrincipal.role_content!(db, role_id)` | `JSON::Any` | Live role projection content; raises `Invalid` when absent or deleted |
+
+Jobs convert `LivePrincipal::Invalid` to `Jobs::JobError` (a terminal failure). Capability consumption converts it to a `stale` refusal. Refresh and access-token authentication convert it to a fail-closed refusal (`401`/`403`).
+
+### `Facet::IAM::CredentialRevocation`
+
+`CredentialRevocation.revoke_all(db, account_id)` deletes every Redis session for the account (`RedisSession.delete_account_sessions`) and soft-revokes every live API key (`ApiKey.revoke_all_for_account`). Password-reset confirm, password change, and operator temporary-password issue call it so credentials minted under the old password stop refreshing and authenticating.
 
 ### `Facet::IAM::RoleStore`
 
@@ -603,23 +649,23 @@ All routes are under `/Api/iam`. State-changing requests require the `X-Requeste
 | `POST` | `/Api/iam/login` | `Login.call` | Authenticate with email + password. The session and the throttle state live in Redis, so a Redis outage answers `503` with the dependency named (see [`http-layer.md`](http-layer.md) → Dependency unavailable (503)) instead of an opaque 500 |
 | `POST` | `/Api/iam/challenge` | `Challenge.call` | Complete MFA challenge (TOTP code or single-use backup code) |
 | `POST` | `/Api/iam/mfa/enroll/verify` | `Enroll.verify` | Complete enroll-at-login (public — the one-shot enroll token is the authorization) |
-| `POST` | `/Api/iam/refresh` | `Refresh.call` | Rotate tokens (browser sessions only — an app-scoped session answers `403`, see `OAuth::Refresh`) |
+| `POST` | `/Api/iam/refresh` | `Refresh.call` | Rotate tokens (browser sessions only — an app, MCP, or unknown-kind session answers `403`, see `OAuth::Refresh`) |
 | `POST` | `/Api/iam/logout` | `Logout.call` | Destroy session + clear cookies |
 | `GET` | `/Api/iam/me` | (route inline) | Current account profile, token expiration, and nav data |
 | `GET` | `/Api/iam/apps` | `AppLauncher.launcher_apps` | Launcher apps for the active role (active, not marked `no_launcher`), each flagged `usable` (grant-satisfiable) |
 | `GET` | `/Api/iam/apps/:slug/discovery` | `App::Discovery.build` | One app's data cross-section: effective manifest (grant ∩ role), declared grants with per-role activity, reachable doctype definitions field-masked to `visible_tags`; ETag/`304`; see [`app-system.md`](app-system.md) → Discovery |
-| `POST` | `/Api/iam/change-password` | (route inline) | Change password (bootstrap via `change_token` or authenticated session); per-account throttle, `429` after 5 wrong `old_password` attempts in 5 minutes |
-| `POST` | `/Api/iam/password-reset/request` | `PasswordReset.request` | Anti-enumeration reset-link request |
+| `POST` | `/Api/iam/change-password` | (route inline) | Change password (bootstrap via `change_token` or authenticated session); per-account throttle, `429` after 5 wrong `old_password` attempts in 5 minutes; revokes every session and API key after the change |
+| `POST` | `/Api/iam/password-reset/request` | `PasswordReset.request` | Anti-enumeration reset-link request; per-IP and per-account cooldown (`iam.password_reset_cooldown_seconds`), silent `200` no-op inside the window |
 | `POST` | `/Api/iam/password-reset/confirm` | `PasswordReset.confirm` | Validate reset token + set new password (first credential auto-logs in; no session under `always` enforcement — the sign-in holds at enrollment) |
 | `POST` | `/Api/iam/accounts/:id/temporary-password` | `Invite.generate_temporary_password` | Operator action — temporary password, plaintext returned once (RBAC: `provision_credentials`) |
 | `POST` | `/Api/iam/accounts/:id/invite` | `Invite.send_invite` | Operator action — email a single-use invite link (RBAC: `provision_credentials`); `429` inside the invite cooldown |
 | `GET` | `/Api/iam/accounts/credential-states` | `Invite.credential_states` | Operator read — one state per `?id=` query parameter (repeatable; a value may also carry a comma-joined list, per the query list grammar); the batch read behind the account admin tables (RBAC: `provision_credentials`) |
-| `POST` | `/Api/iam/mfa/totp/setup` | `MFA.setup` | Generate provisional TOTP secret |
-| `POST` | `/Api/iam/mfa/totp/verify` | `MFA.verify` | Confirm TOTP + enable MFA; response carries the one-time backup codes |
-| `POST` | `/Api/iam/mfa/disable` | `MFA.disable` | Admin recovery — disable MFA (RBAC-gated: requires `mfa_disable`) |
-| `POST` | `/Api/iam/keys` | `ApiKey.generate` | Create an API key for the caller — `role` must be a fully-qualified `iam.Roles.{name}` reference assigned to the caller, the role must exist, and its `connectivity` must carry the `api` channel; each failure answers `422` with its own message; raw key returned once |
-| `GET` | `/Api/iam/keys` | `ApiKey.list` | List the caller's keys (never the secret) |
-| `DELETE` | `/Api/iam/keys/:key_id` | `ApiKey.revoke` | Soft-revoke one of the caller's keys (idempotent; ownership-gated) |
+| `POST` | `/Api/iam/mfa/totp/setup` | `MFA.setup` | Generate provisional TOTP secret; plain browser session only (machine credentials answer `403`); requires recent password or active MFA confirmation (`403` when missing or wrong); a replacement for an active enrollment goes to `mfa_pending` and the current enrollment stays active |
+| `POST` | `/Api/iam/mfa/totp/verify` | `MFA.verify` | Confirm TOTP + enable MFA; response carries the one-time backup codes; plain browser session only; requires recent password or active MFA confirmation (`code` is the new enrollment code, not the confirmation); a pending seed replaces the active enrollment on success |
+| `POST` | `/Api/iam/mfa/disable` | `MFA.disable` | Admin recovery — disable MFA (RBAC-gated: requires `mfa_disable`; plain browser session only; requires recent password or active MFA confirmation) |
+| `POST` | `/Api/iam/keys` | `ApiKey.generate` | Create an API key for the caller — `role` must be a fully-qualified `iam.Roles.{name}` reference assigned to the caller, the role must exist, and its `connectivity` must carry the `api` channel; each failure answers `422` with its own message; app-scoped credentials (app token or app-owned API key) answer `403`; raw key returned once |
+| `GET` | `/Api/iam/keys` | `ApiKey.list` | List the caller's keys (never the secret); app-scoped credentials answer `403` |
+| `DELETE` | `/Api/iam/keys/:key_id` | `ApiKey.revoke` | Soft-revoke one of the caller's keys (idempotent; ownership-gated); app-scoped credentials answer `403` |
 | `GET` | `/Api/iam/sessions` | (route inline) | List the caller's own sessions (browser + app); ids + metadata, no refresh tokens |
 | `DELETE` | `/Api/iam/sessions/:session_id` | (route inline) | Revoke one own session (ownership-gated; idempotent — an unknown session id answers `200 {"ok": true, "revoked": false}`, a revoked own session `200 {"ok": true, "revoked": true}`; access tokens stay valid to their TTL) |
 | `DELETE` | `/Api/iam/apps/:app_id/sessions` | (route inline) | Revoke every app session of the caller for one app |
@@ -629,7 +675,7 @@ All routes are under `/Api/iam`. State-changing requests require the `X-Requeste
 
 1. On the host, run `facet accounts:create <new-email> --role admin` (see [`cli.md`](cli.md)). The CLI is system-tier by design. It creates an `iam.Account` with the `admin` role and prints a one-time password exactly once.
 2. Sign in as the new account. The first login forces a password change; set a new password and sign in again. Under enforcement `always`, the sign-in then holds at the enrollment step; complete the enrollment — the response carries fresh backup codes.
-3. Call `POST /Api/iam/mfa/disable` with `{"account_id": "<locked account id>"}`. The route requires the `mfa_disable` permission on `iam.Account` — the seeded `admin` role holds it through its `*` on `*.*` wildcard line. `MFA.disable` clears the `mfa` slot, the TOTP step counter (replay guard), and the backup codes, and sets `mfa_enabled` to false, in one transaction. The locked account can then sign in and re-enroll.
+3. Call `POST /Api/iam/mfa/disable` with `{"account_id": "<locked account id>", "password": "<new admin password>"}` (or `"mfa_code": "<active code>"` in place of `password`). The route requires a plain browser session, the `mfa_disable` permission on `iam.Account` — the seeded `admin` role holds it through its `*` on `*.*` wildcard line — and a recent password or active MFA confirmation. `MFA.disable` clears the `mfa` and `mfa_pending` slots, the TOTP step counter (replay guard), and the backup codes, and sets `mfa_enabled` to false, in one transaction. The locked account can then sign in and re-enroll.
 
 If the locked admin still holds a live session, the admin can call the same route with that account's id. No second admin is necessary.
 
@@ -659,8 +705,11 @@ body (see below).
 - **Temporary password** — POST (no body). Gate chain mirrors `mfa/disable`: CSRF check, `AuthHandler`, `provision_credentials` on `iam.Account`, system bypass rejected. Returns `200 {"temporary_password": "K7M4-9XQ2-WBTD-H3PN"}` — the plaintext, revealed exactly once. 422 for a missing account, a service account, or a `suspended`/`disabled` account.
 - **Invite** — POST (no body). Same gate chain. Returns `200 {"ok": true, "first_invite": true?}` — `first_invite` is true when the account held no `password` slot before the call. 422 for a missing or service account.
 - **Credential states** — GET, repeatable `id` query parameter (`?id=<ulid>&id=<ulid>`). Same gate chain minus the CSRF check (a GET carries no state change). Returns `200 {"states": [{"id", "has_password", "must_change_pw", "mfa_enabled", "invite_pending", "federated", "resend_available_at"}, …]}`; ids with no live account are skipped.
+- **MFA setup** — POST body: `{"password": "..."}` or `{"mfa_code": "..."}`, plus optional `"account": "..."` label. Plain browser session only — app tokens and API keys answer `403`. Missing or wrong confirmation answers `403`. When the account has an active enrollment, the new secret stays in `mfa_pending` until verify.
+- **MFA verify** — POST body: `{"code": "<new TOTP code>", "password": "..."}` or `{"code": "...", "mfa_code": "<active TOTP or backup code>"}`. Plain browser session only. Missing or wrong confirmation answers `403`. The `code` field is the new enrollment code; it is not accepted as confirmation. Returns `{"ok": true, "mfa_enabled": true, "backup_codes": [...]}`. On success a pending seed replaces the active enrollment and a fresh backup-code set replaces the previous set.
+- **MFA disable** — POST body: `{"account_id": "...", "password": "..."}` or `{"account_id": "...", "mfa_code": "<active TOTP or backup code>"}`. Plain browser session only, `mfa_disable` on `iam.Account`, and recent confirmation (`403` when missing or wrong). Returns `{"ok": true}`.
 - **Enroll verify** — POST body: `{"enroll_token": "...", "code": "123456"}`. Public — no session exists yet; the one-shot enroll token is the authorization. CSRF-checked like every state-changing route. The request body has no `cookie` field — the response follows the cookie mode of the login that created the enroll token (the token stores it). Returns the same two shapes as the login response on success, plus `"backup_codes"` — the raw single-use codes minted by the enrollment, shown exactly once. The session-based enable (`POST /Api/iam/mfa/totp/verify`) returns `{"ok": true, "mfa_enabled": true, "backup_codes": [...]}` with the same one-time codes.
-- **Keys** — authenticated by `AuthHandler` (session JWT or `Authorization: Bearer fct_…`). Self-service only: the account id comes from the auth context, never from the URL. Create body: `{"name": "ci-pipeline", "role": "iam.Roles.admin", "expires_at": "2026-12-31T23:59:59Z"?}` — `expires_at` must be a future ISO-8601 datetime (normalized to UTC) and `name` is capped at 100 characters. Create returns `{"id", "key", "display_prefix", "expires_at"}` where `key` is the raw token, shown exactly once. List returns id, name, display_prefix, role_id, created_at, expires_at, last_used_at, revoked_at per key. Revoke is idempotent; a missing or foreign key is a non-disclosing 404. Lifecycle events `api_key_created` / `api_key_revoked` go to the LoginEvent audit log; there is no per-request event (per-mutation attribution lives in `mutations.api_key`). The same service backs the backend CLI: `facet keys:create <email> --role <role>` (see [`cli.md`](cli.md) → `keys:create`) issues a key for an account by email, applies the same 422 rules through the shared `ApiKey.issue`, and stamps the audit event `Source=cli`.
+- **Keys** — authenticated by `AuthHandler` (session JWT, self-service `Authorization: Bearer fct_…`, or app-scoped credential). Self-service only: the account id comes from the auth context, never from the URL. App-scoped credentials (an app token or an app-owned API key) answer `403` on create, list, and revoke: a new self-service key row has no `app_id`, so it would receive the full role instead of the caller's app-grant intersection and escape the grant. Create body: `{"name": "ci-pipeline", "role": "iam.Roles.admin", "expires_at": "2026-12-31T23:59:59Z"?}` — `expires_at` must be a future ISO-8601 datetime (normalized to UTC) and `name` is capped at 100 characters. Create returns `{"id", "key", "display_prefix", "expires_at"}` where `key` is the raw token, shown exactly once. List returns id, name, display_prefix, role_id, created_at, expires_at, last_used_at, revoked_at per key. Revoke is idempotent; a missing or foreign key is a non-disclosing 404. Lifecycle events `api_key_created` / `api_key_revoked` go to the LoginEvent audit log; there is no per-request event (per-mutation attribution lives in `mutations.api_key`). The same service backs the backend CLI: `facet keys:create <email> --role <role>` (see [`cli.md`](cli.md) → `keys:create`) issues a key for an account by email, applies the same 422 rules through the shared `ApiKey.issue`, and stamps the audit event `Source=cli`.
 
 **Shared response fields:** Every successful login, refresh, challenge, and `/me` response includes `expires_at` (Unix timestamp when the access token expires), `available_roles` (the account's assigned role ids), and `permissions` (the role's permission manifest) so the frontend can track token freshness, list switchable roles, and build a RBAC-filtered sidebar without extra round-trips. The `scopes` field (per-(doctype, action) scope aliases) is included alongside `permissions` whenever the role has at least one permission line — it gives the frontend the same scope information the Lua `export.create(ctx)` hook uses via `ctx.actor.scope`.
 
@@ -689,6 +738,7 @@ See `config.dev.yml` and `config.test.yml` for defaults. Key settings:
 | `iam.mfa.enforcement` | `"preferred"` | MFA enforcement mode file tier: `preferred` asks but never blocks; `always` holds every un-enrolled login at the enrollment step. Any other value raises at config load. Runtime tier: `iam.mfa.enforcement` on `core.SystemSettings` (`IAM::Policy.mfa_enforcement`) |
 | `iam.auth.mode` | `"hybrid"` | Authentication mode file tier: `hybrid` allows password + federated login; `oidc_only` removes the password path — the login route refuses `403` (`password_login_denied` LoginEvent), the password-reset request/confirm and first-credential bootstrap refuse `422`. Any other value raises at config load. Runtime tier: `iam.auth.mode` on `core.SystemSettings`; saving `oidc_only` there requires one enabled `iam.OIDCProvider`. Recovery: `facet auth:mode hybrid` — the command publishes its settings fanout on exit, and the policy gates read the document row directly, so the mode is live on every server without a restart |
 | `iam.change_password_expiration` | 86400 | Credential-token TTL file tier: the password-change / password-reset / invite-link tokens live this long (seconds, default 24h). Runtime tier: `iam.change_password_expiration` on `core.SystemSettings` (`IAM::Policy.change_password_expiration`) — the security gates read the document row directly, so a save applies to every token minted afterwards; tokens already sent keep the window they were minted with. The write gate refuses a value below 1 second |
+| `iam.password_reset_cooldown_seconds` | 300 | Minimum delay between two password-reset requests for one account or client IP (seconds, default 5 minutes; `0` disables). The request is a silent `200` no-op inside the window — no token rotation, no email, no event |
 | `iam.oidc.*` | — | Inbound federated login. Documented in [`oidc.md`](oidc.md) → Configuration |
 | `mail.adapter` | `"dev"` | Carbon adapter name. In-box: `"dev"` (stdout) or `"smtp"` (real SMTP). Custom adapters can be registered at startup via `EmailAdapterRegistry.register`. |
 | `mail.from_address` | `"no-reply@facet.local"` | From address on outbound email |

@@ -28,9 +28,9 @@ require "../support/oauth_helper"
 # - User losing the role between authorize and token → `invalid_grant`.
 # - Refresh revalidates account-active + role-held; suspended account or revoked
 #   role kills the session.
-def mcp_params(redirect_uri = "http://localhost:4004/callback") : Facet::OAuth::Authorize::Params
+def mcp_params(client_id : String, redirect_uri = "http://localhost:4004/callback") : Facet::OAuth::Authorize::Params
   Facet::OAuth::Authorize.parse_params(
-    client_id: "mcp-client",
+    client_id: client_id,
     redirect_uri: redirect_uri,
     state: nil,
     code_challenge: s256_challenge("mcp_verifier"),
@@ -53,8 +53,9 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
 
-      params = mcp_params
+      params = mcp_params(client_id)
       screen = Facet::OAuth::Authorize.build_mcp_consent(db, account_id, params, nil, "http://localhost:4004")
       screen.resource.should eq(Facet::MCP.resource_identifier("iam.Roles.editor"))
       screen.roles.map(&.role_id).should contain("iam.Roles.editor")
@@ -68,7 +69,7 @@ describe "OAuth MCP branch" do
         code: issued_code.code,
         redirect_uri: params.redirect_uri,
         code_verifier: "mcp_verifier",
-        client_id: "mcp-client",
+        client_id: client_id,
       )
 
       decoded = Facet::IAM::JWT.decode(issued.access_token, Facet::IAM::TokenEmitter.keys)
@@ -77,11 +78,16 @@ describe "OAuth MCP branch" do
       decoded.payload["role"].as_s.should eq("iam.Roles.editor")
       decoded.payload["app"]?.should be_nil
 
-      # The session is browser-session-shaped: no `app` field.
+      # The session carries the explicit MCP kind, audience, client binding,
+      # and pinned role; its `app` field stays empty.
       sid = decoded.payload["sid"].as_s
       session = Facet::IAM::RedisSession.load(sid)
       session.should_not be_nil
       session.not_nil!.app.should be_empty
+      session.not_nil!.kind.should eq(Facet::IAM::RedisSession::KIND_MCP)
+      session.not_nil!.audience.should eq(Facet::MCP.resource_identifier("iam.Roles.editor"))
+      session.not_nil!.client_id.should eq(client_id)
+      session.not_nil!.role_pinned.should be_true
     end
   end
 
@@ -89,7 +95,8 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      params = mcp_params
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
       issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
       issued = Facet::OAuth::Token.call(
         db,
@@ -97,7 +104,7 @@ describe "OAuth MCP branch" do
         code: issued_code.code,
         redirect_uri: params.redirect_uri,
         code_verifier: "mcp_verifier",
-        client_id: "mcp-client",
+        client_id: client_id,
         ip: "203.0.113.72",
         user_agent: "MCP-Client/1.0",
       )
@@ -110,7 +117,7 @@ describe "OAuth MCP branch" do
       session.try(&.ip).should eq("203.0.113.72")
 
       backdate_refresh_issued_at(issued.refresh_token)
-      Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token,
+      Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token, client_id: client_id,
         ip: "198.51.100.72", user_agent: "MCP-Client/2.0")
 
       updated = Facet::IAM::RedisSession.load(sid)
@@ -125,9 +132,10 @@ describe "OAuth MCP branch" do
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       create_test_role(db, "viewer", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.viewer"], default_role: "iam.Roles.viewer")
+      client_id = create_test_mcp_client(db)
 
       ex = expect_raises(Facet::OAuth::Authorize::InvalidRequest, /does not hold/) do
-        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, mcp_params, "iam.Roles.editor", "http://localhost:4004")
+        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, mcp_params(client_id), "iam.Roles.editor", "http://localhost:4004")
       end
       # The role document exists — the answer stays the consent denial (B-157).
       ex.error_code.should eq("access_denied")
@@ -139,11 +147,12 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
 
       # `iam.Roles.ghost` names no role document — a malformed request, not
       # a consent denial.
       ex = expect_raises(Facet::OAuth::Authorize::InvalidRequest, /Unknown role/) do
-        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, mcp_params, "iam.Roles.ghost", "http://localhost:4004")
+        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, mcp_params(client_id), "iam.Roles.ghost", "http://localhost:4004")
       end
       ex.error_code.should eq("invalid_request")
       ex.status.should eq(400)
@@ -154,6 +163,7 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
 
       # The role exists and is held, but its connectivity list excludes the
       # `mcp` channel — the pinned screen denies with the same shape as an
@@ -162,7 +172,7 @@ describe "OAuth MCP branch" do
               "WHERE domain = 'iam' AND doc_type = 'Roles' AND id = 'iam.Roles.editor' AND deleted_at IS NULL")
 
       ex = expect_raises(Facet::OAuth::Authorize::InvalidRequest, /not usable/) do
-        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, mcp_params, "iam.Roles.editor", "http://localhost:4004")
+        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, mcp_params(client_id), "iam.Roles.editor", "http://localhost:4004")
       end
       ex.error_code.should eq("access_denied")
       ex.status.should eq(403)
@@ -173,9 +183,10 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
 
       expect_raises(Facet::OAuth::Authorize::AccessDenied) do
-        Facet::OAuth::Authorize.issue_mcp_code(db, account_id, mcp_params, "iam.Roles.admin")
+        Facet::OAuth::Authorize.issue_mcp_code(db, account_id, mcp_params(client_id), "iam.Roles.admin")
       end
     end
   end
@@ -184,6 +195,7 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
 
       # A held, live role that lost the `mcp` channel cannot elect into an
       # MCP code — a redirect-eligible consent denial.
@@ -191,7 +203,7 @@ describe "OAuth MCP branch" do
               "WHERE domain = 'iam' AND doc_type = 'Roles' AND id = 'iam.Roles.editor' AND deleted_at IS NULL")
 
       expect_raises(Facet::OAuth::Authorize::AccessDenied) do
-        Facet::OAuth::Authorize.issue_mcp_code(db, account_id, mcp_params, "iam.Roles.editor")
+        Facet::OAuth::Authorize.issue_mcp_code(db, account_id, mcp_params(client_id), "iam.Roles.editor")
       end
     end
   end
@@ -200,9 +212,10 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
 
       params = Facet::OAuth::Authorize.parse_params(
-        client_id: "mcp-client", redirect_uri: "http://localhost:4004/callback",
+        client_id: client_id, redirect_uri: "http://localhost:4004/callback",
         state: nil, code_challenge: "c", code_challenge_method: "S256", scope: nil,
         resource: nil,
       )
@@ -216,7 +229,8 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      params = mcp_params
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
       issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
 
       # Strip the role from the account projection.
@@ -229,7 +243,7 @@ describe "OAuth MCP branch" do
           code: issued_code.code,
           redirect_uri: params.redirect_uri,
           code_verifier: "mcp_verifier",
-          client_id: "mcp-client",
+          client_id: client_id,
         )
       end
       ex.error_code.should eq("invalid_grant")
@@ -240,7 +254,8 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      params = mcp_params
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
       issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
       issued = Facet::OAuth::Token.call(
         db,
@@ -248,11 +263,11 @@ describe "OAuth MCP branch" do
         code: issued_code.code,
         redirect_uri: params.redirect_uri,
         code_verifier: "mcp_verifier",
-        client_id: "mcp-client",
+        client_id: client_id,
       )
 
       backdate_refresh_issued_at(issued.refresh_token)
-      refreshed = Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token)
+      refreshed = Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token, client_id: client_id)
 
       decoded = Facet::IAM::JWT.decode(refreshed.access_token, Facet::IAM::TokenEmitter.keys)
       decoded.payload["aud"].as_s.should eq(Facet::MCP.resource_identifier("iam.Roles.editor"))
@@ -262,11 +277,31 @@ describe "OAuth MCP branch" do
     end
   end
 
-  it "kills the MCP session on refresh when the account is suspended" do
+  it "rejects a browser refresh token on the MCP path and keeps the session" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      params = mcp_params
+      session_id, refresh_id = Facet::IAM::RedisSession.create(
+        account_id: account_id, active_role: "iam.Roles.editor",
+      )
+
+      ex = expect_raises(Facet::OAuth::Refresh::Error) do
+        Facet::OAuth::Refresh.call_mcp(db, "#{session_id}.#{refresh_id}", client_id: "cid_any")
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("not an MCP session")
+
+      # Kind mismatch is not theft: the browser session survives for IAM refresh.
+      Facet::IAM::RedisSession.load(session_id).should_not be_nil
+    end
+  end
+
+  it "binds MCP refresh to the issuing client_id" do
+    with_db do |db|
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
       issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
       issued = Facet::OAuth::Token.call(
         db,
@@ -274,14 +309,54 @@ describe "OAuth MCP branch" do
         code: issued_code.code,
         redirect_uri: params.redirect_uri,
         code_verifier: "mcp_verifier",
-        client_id: "mcp-client",
+        client_id: client_id,
+      )
+
+      backdate_refresh_issued_at(issued.refresh_token)
+      missing = expect_raises(Facet::OAuth::Refresh::Error) do
+        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token)
+      end
+      missing.error_code.should eq("invalid_grant")
+      missing.message.to_s.should contain("Missing 'client_id'")
+
+      wrong = expect_raises(Facet::OAuth::Refresh::Error) do
+        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token, client_id: "cid_other")
+      end
+      wrong.error_code.should eq("invalid_grant")
+      wrong.message.to_s.should contain("not bound to this client")
+
+      # The wrong-client attempts ran before reuse detection; the bound client
+      # still refreshes the session.
+      backdate_refresh_issued_at(issued.refresh_token)
+      refreshed = Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token, client_id: client_id)
+      refreshed.access_token.should_not be_empty
+      refreshed.refresh_token.should_not eq(issued.refresh_token)
+      refreshed_aud = Facet::IAM::JWT.decode(refreshed.access_token, Facet::IAM::TokenEmitter.keys).payload["aud"].as_s
+      refreshed_aud.should eq(Facet::MCP.resource_identifier("iam.Roles.editor"))
+    end
+  end
+
+  it "kills the MCP session on refresh when the account is suspended" do
+    with_db do |db|
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
+      issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
+      issued = Facet::OAuth::Token.call(
+        db,
+        grant_type: "authorization_code",
+        code: issued_code.code,
+        redirect_uri: params.redirect_uri,
+        code_verifier: "mcp_verifier",
+        client_id: client_id,
       )
 
       db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', '\"suspended\"') WHERE id = $1", account_id)
 
       backdate_refresh_issued_at(issued.refresh_token)
       ex = expect_raises(Facet::OAuth::Refresh::Error) do
-        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token)
+        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token, client_id: client_id)
       end
       ex.error_code.should eq("invalid_grant")
 
@@ -295,7 +370,8 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      params = mcp_params
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
       issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
       issued = Facet::OAuth::Token.call(
         db,
@@ -303,14 +379,14 @@ describe "OAuth MCP branch" do
         code: issued_code.code,
         redirect_uri: params.redirect_uri,
         code_verifier: "mcp_verifier",
-        client_id: "mcp-client",
+        client_id: client_id,
       )
 
       db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) WHERE id = $1", account_id)
 
       backdate_refresh_issued_at(issued.refresh_token)
       ex = expect_raises(Facet::OAuth::Refresh::Error) do
-        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token)
+        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token, client_id: client_id)
       end
       ex.error_code.should eq("invalid_grant")
     end
@@ -320,7 +396,8 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      params = mcp_params
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
       issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
       issued = Facet::OAuth::Token.call(
         db,
@@ -328,7 +405,7 @@ describe "OAuth MCP branch" do
         code: issued_code.code,
         redirect_uri: params.redirect_uri,
         code_verifier: "mcp_verifier",
-        client_id: "mcp-client",
+        client_id: client_id,
       )
 
       # Flip the role down to browser-only. Refresh is the sole enforcement
@@ -338,7 +415,7 @@ describe "OAuth MCP branch" do
 
       backdate_refresh_issued_at(issued.refresh_token)
       ex = expect_raises(Facet::OAuth::Refresh::Error) do
-        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token)
+        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token, client_id: client_id)
       end
       ex.error_code.should eq("invalid_grant")
 
@@ -352,7 +429,8 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      params = mcp_params
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
       issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
       issued = Facet::OAuth::Token.call(
         db,
@@ -360,12 +438,12 @@ describe "OAuth MCP branch" do
         code: issued_code.code,
         redirect_uri: params.redirect_uri,
         code_verifier: "mcp_verifier",
-        client_id: "mcp-client",
+        client_id: client_id,
       )
 
       # No backdate — the token was issued just now, inside the floor.
       ex = expect_raises(Facet::OAuth::Refresh::Error) do
-        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token)
+        Facet::OAuth::Refresh.call_mcp(db, issued.refresh_token, client_id: client_id)
       end
       ex.error_code.should eq("slow_down")
       ex.status.should eq(429)
@@ -376,7 +454,8 @@ describe "OAuth MCP branch" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
-      params = mcp_params
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
       issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
       issued = Facet::OAuth::Token.call(
         db,
@@ -384,7 +463,7 @@ describe "OAuth MCP branch" do
         code: issued_code.code,
         redirect_uri: params.redirect_uri,
         code_verifier: "mcp_verifier",
-        client_id: "mcp-client",
+        client_id: client_id,
       )
       old_refresh = issued.refresh_token
 
@@ -393,13 +472,52 @@ describe "OAuth MCP branch" do
       # presentation. Presenting a fabricated value must fail as stale.
       # Backdate the floor — the rotate below re-stamped it.
       backdate_refresh_issued_at(old_refresh)
-      Facet::OAuth::Refresh.call_mcp(db, old_refresh)
+      Facet::OAuth::Refresh.call_mcp(db, old_refresh, client_id: client_id)
       forged = "#{old_refresh.split('.', 2)[0]}.#{Random::Secure.hex(32)}"
       backdate_refresh_issued_at(forged)
       ex = expect_raises(Facet::OAuth::Refresh::Error) do
-        Facet::OAuth::Refresh.call_mcp(db, forged)
+        Facet::OAuth::Refresh.call_mcp(db, forged, client_id: client_id)
       end
       ex.error_code.should eq("invalid_grant")
+    end
+  end
+
+  it "requires the MCP redirect_uri to match the client's registered list" do
+    with_db do |db|
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db,
+        ["http://localhost:4004/callback", "http://localhost:4004/alternate"])
+
+      exact = mcp_params(client_id, "http://localhost:4004/alternate")
+      screen = Facet::OAuth::Authorize.build_mcp_consent(db, account_id, exact, nil, "http://localhost:4004")
+      screen.roles.map(&.role_id).should contain("iam.Roles.editor")
+
+      mismatch = mcp_params(client_id, "http://localhost:4004/not-registered")
+      ex = expect_raises(Facet::OAuth::Authorize::InvalidRequest, /does not match any registered URI/) do
+        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, mismatch, nil, "http://localhost:4004")
+      end
+      ex.error_code.should eq("invalid_request")
+      ex.status.should eq(400)
+
+      ex2 = expect_raises(Facet::OAuth::Authorize::InvalidRequest, /does not match any registered URI/) do
+        Facet::OAuth::Authorize.issue_mcp_code(db, account_id, mismatch, "iam.Roles.editor")
+      end
+      ex2.error_code.should eq("invalid_request")
+      ex2.status.should eq(400)
+    end
+  end
+
+  it "rejects MCP authorize for an unregistered client_id" do
+    with_db do |db|
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+
+      ex = expect_raises(Facet::OAuth::Authorize::InvalidRequest, /No registered OAuth client/) do
+        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, mcp_params("unregistered-client"), nil, "http://localhost:4004")
+      end
+      ex.error_code.should eq("invalid_client")
+      ex.status.should eq(400)
     end
   end
 end

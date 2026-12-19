@@ -3,7 +3,10 @@
 
 require "json"
 require "http/client"
+require "openssl"
+require "socket"
 require "uri"
+require "../../webhook/target_check"
 
 module Facet
   module IAM
@@ -24,10 +27,48 @@ module Facet
       # Result of one HTTP fetch: status plus raw body.
       alias FetchResult = NamedTuple(status: Int32, body: String)
 
+      # Destination gate for every server-side OIDC fetch (discovery, JWKS,
+      # token exchange). The URL must be HTTPS and the host must resolve
+      # through `Webhook::TargetCheck` to a public address: loopback,
+      # link-local, RFC 1918 / unique-local, carrier NAT, benchmarking,
+      # documentation, multicast, reserved, and unresolved hosts are refused
+      # (fail closed). The accepted resolved address is pinned for the dial,
+      # so the transport never performs a second hostname lookup.
+      module Destination
+        record Allowed, uri : URI, address : Socket::IPAddress
+        record Denied, reason : String
+
+        def self.check(url : String) : Allowed | Denied
+          uri = URI.parse(url)
+          return Denied.new("only https URLs are allowed") unless uri.scheme == "https"
+          host = uri.host
+          return Denied.new("the URL has no host") if host.nil? || host.empty?
+
+          case decision = Webhook::TargetCheck.dial_target(url)
+          when Webhook::TargetCheck::PinnedTarget
+            Allowed.new(uri, decision.address)
+          when Webhook::TargetCheck::RejectedTarget
+            Denied.new(decision.message)
+          else
+            Denied.new("the host does not resolve")
+          end
+        rescue URI::Error
+          Denied.new("the URL is malformed")
+        end
+
+        def self.validate!(url : String, what : String) : Allowed
+          result = check(url)
+          return result if result.is_a?(Allowed)
+          raise Error.new("discovery_failed", "OIDC #{what} URL rejected: #{result.reason}")
+        end
+      end
+
       # The single injectable HTTP entry point for the OIDC subsystem.
       # Discovery, JWKS, and the token exchange all go through `call` —
       # specs replace `impl` to serve responses without a live IdP (the
-      # project ships no WebMock; cross-check note 2.2.7).
+      # project ships no WebMock; cross-check note 2.2.7). Every call runs
+      # the `Destination` gate before the transport, and production dials
+      # the pinned address while keeping the URL host for SNI and `Host`.
       module Fetcher
         TIMEOUT = 5.seconds
 
@@ -45,29 +86,53 @@ module Facet
 
         # Performs `method` against `url`. Network failures degrade to a
         # `status: 0` result — every caller treats any non-200 as a deny.
+        # A destination rejection raises `Error` (`discovery_failed`) so
+        # every caller denies with the reason in the audit log.
         def self.call(
           method : String,
           url : String,
           headers : ::HTTP::Headers = ::HTTP::Headers.new,
           body : String? = nil,
         ) : FetchResult
+          target = Destination.validate!(url, "fetch")
           if impl = @@impl
             return impl.call(method, url, headers, body)
           end
 
-          client = ::HTTP::Client.new(URI.parse(url))
-          client.connect_timeout = TIMEOUT
-          client.read_timeout = TIMEOUT
-          response = case method.upcase
-                     when "POST"
-                       client.post(url, headers, body || "")
-                     else
-                       client.get(url, headers)
-                     end
-          {status: response.status_code, body: response.body}
+          fetch_pinned(method, target.uri, target.address, headers, body)
+        rescue ex : Error
+          raise ex
         rescue ex
           Log.warn { "OIDC fetch failed (#{method} #{url}): #{ex.message}" }
           {status: 0, body: ""}
+        end
+
+        private def self.fetch_pinned(
+          method : String,
+          uri : URI,
+          address : Socket::IPAddress,
+          headers : ::HTTP::Headers,
+          body : String?,
+        ) : FetchResult
+          host = uri.host || ""
+          sni = host.starts_with?('[') && host.ends_with?(']') ? host[1..-2] : host
+          port = uri.port || 443
+          socket = TCPSocket.new(address.address, port, connect_timeout: TIMEOUT)
+          begin
+            context = OpenSSL::SSL::Context::Client.new
+            io = OpenSSL::SSL::Socket::Client.new(socket, context: context, sync_close: true, hostname: sni)
+            effective = ::HTTP::Headers.new
+            headers.each { |name, values| values.each { |v| effective.add(name, v) } }
+            effective["Host"] ||= port == 443 ? host : "#{host}:#{port}"
+            client = ::HTTP::Client.new(io)
+            client.connect_timeout = TIMEOUT
+            client.read_timeout = TIMEOUT
+            request = ::HTTP::Request.new(method.upcase, uri.request_target, effective, body)
+            response = client.exec(request)
+            {status: response.status_code, body: response.body}
+          ensure
+            socket.close
+          end
         end
       end
 
@@ -114,11 +179,13 @@ module Facet
           end
 
           raw = fetch_json("#{issuer}/.well-known/openid-configuration", "discovery document")
-          endpoints = Endpoints.new(
-            authorization: string_member(raw, "authorization_endpoint", issuer),
-            token: string_member(raw, "token_endpoint", issuer),
-            jwks_uri: string_member(raw, "jwks_uri", issuer),
-          )
+          authorization = string_member(raw, "authorization_endpoint", issuer)
+          token = string_member(raw, "token_endpoint", issuer)
+          jwks_uri = string_member(raw, "jwks_uri", issuer)
+          Destination.validate!(authorization, "authorization endpoint")
+          Destination.validate!(token, "token endpoint")
+          Destination.validate!(jwks_uri, "JWKS URI")
+          endpoints = Endpoints.new(authorization, token, jwks_uri)
           @@endpoints[issuer] = {endpoints, Time.instant}
           endpoints
         end
@@ -153,6 +220,7 @@ module Facet
         # ── Private ────────────────────────────────────────────────────────
 
         private def self.fetch_json(url : String, what : String) : JSON::Any
+          Destination.validate!(url, what)
           result = Fetcher.call("GET", url)
           unless result[:status] == 200
             raise Error.new("discovery_failed", "Fetching the OIDC #{what} failed (HTTP #{result[:status]})")

@@ -147,6 +147,31 @@ def with_invite_cooldown(cfg : Facet::Config, seconds : Int32) : Facet::Config
     oidc: iam.oidc,
     change_password_expiration: iam.change_password_expiration,
     invite_cooldown_seconds: seconds,
+    password_reset_cooldown_seconds: iam.password_reset_cooldown_seconds,
+    secure_cookies: iam.secure_cookies,
+  )
+  Facet::Config.new(
+    iam: new_iam,
+    host: cfg.host,
+    base_url: cfg.base_url,
+    artifact_grant_secret: cfg.artifact_grant_secret,
+    mail: cfg.mail,
+    secrets: cfg.secrets,
+  )
+end
+
+# Returns a copy of `cfg` with `iam.password_reset_cooldown_seconds` set to
+# `seconds`, carrying every field the rest of `Facet::Config` holds.
+def with_password_reset_cooldown(cfg : Facet::Config, seconds : Int32) : Facet::Config
+  iam = cfg.iam
+  new_iam = Facet::Config::IAMConfig.new(
+    jwt: iam.jwt,
+    mfa: iam.mfa,
+    auth: iam.auth,
+    oidc: iam.oidc,
+    change_password_expiration: iam.change_password_expiration,
+    invite_cooldown_seconds: iam.invite_cooldown_seconds,
+    password_reset_cooldown_seconds: seconds,
     secure_cookies: iam.secure_cookies,
   )
   Facet::Config.new(

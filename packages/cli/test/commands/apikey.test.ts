@@ -64,15 +64,17 @@ describe('apikey', () => {
 		expect(written).toBe('fct_PROD\n');
 	});
 
-	it('fails when no key is stored', async () => {
+	it('fails when no key is stored and names the web UI page', async () => {
 		await expect(runApikey(root)).rejects.toThrow(/No API key stored/);
+		await expect(runApikey(root)).rejects.toThrow(/Settings\/api-keys/);
 		expect(written).toBe('');
 	});
 
-	it('fails when the stored key has expired', async () => {
+	it('fails when the stored key has expired and names the web UI page', async () => {
 		writeStoredKey(root, INSTANCE, { ...KEY, expires_at: '2000-01-01T00:00:00Z' });
 
 		await expect(runApikey(root)).rejects.toThrow(/expired/);
+		await expect(runApikey(root)).rejects.toThrow(/Settings\/api-keys/);
 	});
 });
 

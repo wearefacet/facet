@@ -74,42 +74,43 @@ module Facet
             next HTTP::Helpers.error_response(env, parsed.status, parsed.message)
           end
 
-          # The caller's `$content` never reaches the mutation verbatim:
-          # the route-owned `activate` key is read and stripped, `files[].file`
-          # values are nulled (the artifact ids must come from THIS request's
-          # file parts, never from the caller's JSON), and `app_id`/`revision`
-          # are injected below. Rebuild the parsed multipart over the
-          # sanitized JSON so `upload_files` substitutes into clean content.
-          parsed_content = parse_content(parsed.content, env.request.query_params["activate"]? == "true")
-          if parsed_content.is_a?(Facet::ServiceError)
-            Facet::Artifact::Multipart.cleanup(parsed)
-            next HTTP::Helpers.error_response(env, parsed_content.status, parsed_content.message)
-          end
-          sanitized, activate = parsed_content
-          parsed = Facet::Artifact::Multipart::ParsedMultipart.new(sanitized, parsed.files)
-
-          result = begin
-            Database.with_transaction do |db|
-              run_deploy(db, app_id, caller, parsed, activate)
+          begin
+            # The caller's `$content` never reaches the mutation verbatim:
+            # the route-owned `activate` key is read and stripped, `files[].file`
+            # values are nulled (the artifact ids must come from THIS request's
+            # file parts, never from the caller's JSON), and `app_id`/`revision`
+            # are injected below. Rebuild the parsed multipart over the
+            # sanitized JSON so `upload_files` substitutes into clean content.
+            parsed_content = parse_content(parsed.content, env.request.query_params["activate"]? == "true")
+            if parsed_content.is_a?(Facet::ServiceError)
+              next HTTP::Helpers.error_response(env, parsed_content.status, parsed_content.message)
             end
-          rescue ex : Facet::Artifact::Multipart::UploadFailed
+            sanitized, activate = parsed_content
+            parsed = Facet::Artifact::Multipart::ParsedMultipart.new(sanitized, parsed.files)
+
+            result = begin
+              Database.with_transaction do |db|
+                run_deploy(db, app_id, caller, parsed, activate)
+              end
+            rescue ex : Facet::Artifact::Multipart::UploadFailed
+              next HTTP::Helpers.error_response(env, ex.error.status, ex.error.message)
+            end
+
+            Event::Publisher.flush
+
+            # A ServiceError returned from the transaction block means the gate
+            # or a lookup failed before any write happened — nothing to roll
+            # back, surface it directly.
+            if result.is_a?(Facet::ServiceError)
+              next HTTP::Helpers.error_response(env, result.status, result.message)
+            end
+
+            env.response.status_code = 201
+            env.response.content_type = "application/json"
+            env.response.print(result.to_json)
+          ensure
             Facet::Artifact::Multipart.cleanup(parsed)
-            next HTTP::Helpers.error_response(env, ex.error.status, ex.error.message)
           end
-
-          Facet::Artifact::Multipart.cleanup(parsed)
-          Event::Publisher.flush
-
-          # A ServiceError returned from the transaction block means the gate
-          # or a lookup failed before any write happened — nothing to roll
-          # back, surface it directly.
-          if result.is_a?(Facet::ServiceError)
-            next HTTP::Helpers.error_response(env, result.status, result.message)
-          end
-
-          env.response.status_code = 201
-          env.response.content_type = "application/json"
-          env.response.print(result.to_json)
         end
       end
 

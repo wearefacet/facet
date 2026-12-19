@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -22,6 +22,15 @@ function write(paths: string[]): void {
 		const target = path.join(root, relative);
 		mkdirSync(path.dirname(target), { recursive: true });
 		writeFileSync(target, `content of ${relative}`);
+	}
+}
+
+function withOutsideDirectory(run: (dir: string) => void): void {
+	const dir = mkdtempSync(path.join(os.tmpdir(), 'facet-cli-outside-'));
+	try {
+		run(dir);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 }
 
@@ -47,6 +56,37 @@ describe('walkBuild', () => {
 		write(['index.html', '.DS_Store', 'assets/.DS_Store']);
 
 		expect(walkBuild(root)).toEqual(['index.html']);
+	});
+
+	it('rejects a symbolic link to a file outside the build folder', () => {
+		write(['index.html']);
+		withOutsideDirectory((outside) => {
+			const target = path.join(outside, 'secret.txt');
+			writeFileSync(target, 'secret');
+			symlinkSync(target, path.join(root, 'leak.txt'));
+
+			expect(() => walkBuild(root)).toThrow(DeployError);
+			expect(() => walkBuild(root)).toThrow(/symbolic link/);
+		});
+	});
+
+	it('rejects a symbolic link to a directory outside the build folder', () => {
+		write(['index.html']);
+		withOutsideDirectory((outside) => {
+			writeFileSync(path.join(outside, 'secret.txt'), 'secret');
+			symlinkSync(outside, path.join(root, 'outside'));
+
+			expect(() => walkBuild(root)).toThrow(DeployError);
+			expect(() => walkBuild(root)).toThrow(/symbolic link/);
+		});
+	});
+
+	it('rejects a symbolic link even when its target is inside the build folder', () => {
+		write(['index.html', 'assets/app.js']);
+		symlinkSync(path.join(root, 'index.html'), path.join(root, 'alias.html'));
+
+		expect(() => walkBuild(root)).toThrow(DeployError);
+		expect(() => walkBuild(root)).toThrow(/symbolic link/);
 	});
 
 	it('rejects a missing build folder', () => {
@@ -107,6 +147,18 @@ describe('loadBuildFiles', () => {
 	it("propagates the walk's clear errors", () => {
 		expect(() => loadBuildFiles(root)).toThrow(DeployError);
 		expect(() => loadBuildFiles(root)).toThrow(/holds no files/);
+	});
+
+	it('rejects a symbolic link before reading the file', () => {
+		write(['index.html']);
+		withOutsideDirectory((outside) => {
+			const target = path.join(outside, 'secret.txt');
+			writeFileSync(target, 'secret');
+			symlinkSync(target, path.join(root, 'leak.txt'));
+
+			expect(() => loadBuildFiles(root)).toThrow(DeployError);
+			expect(() => loadBuildFiles(root)).toThrow(/symbolic link/);
+		});
 	});
 });
 

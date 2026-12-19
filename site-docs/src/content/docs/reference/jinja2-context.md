@@ -44,8 +44,10 @@ Rules the validator enforces at save time:
 - A template must not reference a field that carries (or contains) a
   secret value: the save rejects it with `search template must not
   reference the secret field '…'` (same wording for `display_name`).
-- Variables used only inside `{% if %}` or `{% for %}` arguments are not
-  validated.
+- Variables used inside tag arguments (`{% if %}`, `{% for %}`, `{% set %}`,
+  `{% with %}`, `{% filter %}`, `{% do %}`, `{% autoescape %}`) are
+  validated too. A shared template that uses a tag whose dependencies
+  cannot be checked is rejected — the validator fails closed.
 
 ### How values render
 

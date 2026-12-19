@@ -215,7 +215,10 @@ describe "AuthHandler — preview token (typ: preview)" do
       # Bearer header authoritative: the cookie wins only in the
       # header's absence.
       with_db do |db|
-        create_test_role(db, "editor", [{action: "*", on: "*.*"}])
+        create_test_account(db, email: "one@example.com", roles: ["iam.Roles.editor"],
+          default_role: "iam.Roles.editor", doc_id: "account_1")
+        create_test_account(db, email: "two@example.com", roles: ["iam.Roles.editor"],
+          default_role: "iam.Roles.editor", doc_id: "account_2")
 
         access_cookie = sign_access_token("account_1", "iam.Roles.editor")
         access_bearer = sign_access_token("account_2", "iam.Roles.editor")

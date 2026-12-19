@@ -302,6 +302,42 @@ describe "AuthHandler — app token (typ: app)" do
     end
   end
 
+  it "rejects an app token after the account becomes suspended" do
+    with_db do |db|
+      app_id, _client_id = create_test_app(db, "test-app",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+      token = sign_app_token(account_id, "iam.Roles.reader", app_id)
+      assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 200)
+
+      db.exec(
+        "UPDATE projections SET content = jsonb_set(content, '{status}', '\"suspended\"'::jsonb) " \
+        "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+        account_id,
+      )
+      assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 401)
+    end
+  end
+
+  it "rejects an app token after its role is removed from the account" do
+    with_db do |db|
+      app_id, _client_id = create_test_app(db, "test-app",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+      token = sign_app_token(account_id, "iam.Roles.reader", app_id)
+      assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 200)
+
+      db.exec(
+        "UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
+        "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+        account_id,
+      )
+      assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 401)
+    end
+  end
+
   it "structural negative: missing 'app' claim on a 'typ: app' token → 401" do
     with_db do |db|
       app_id, _client_id = create_test_app(db, "test-app",

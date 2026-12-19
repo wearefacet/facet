@@ -33,9 +33,10 @@ module Facet
     # account_id, role_id?, app_id?, api_key_id?}` — never package
     # content. The caller's authorization context rebuilds at execution
     # time (`ImportExport::CallerContext`) and the write gate re-runs:
-    # create on `core.Domain` and `iam.RoleTemplate`, plus create on
-    # `app.App` when the manifest ships apps — the same decision the
-    # enqueue route holds.
+    # update on every existing surface, create only for surfaces the
+    # release adds — the same decision the enqueue route holds. The
+    # rebuilt context also rides `Upgrade.call` for the template
+    # role-authority ceilings.
     #
     # Terminal outcome, in order: the stored package bytes spool to a
     # temp file, `Archive.read` parses the zip, the gate re-runs, and
@@ -126,24 +127,16 @@ module Facet
         ))
       end
 
-      # The same gate decision the enqueue route holds — an upgrade can
-      # create new doctypes and domains, and deploy apps.
+      # The same gate decision the enqueue route holds: existing surfaces
+      # need `update`, new surfaces need `create`.
       private def denied_message(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
         envelope : Archive::Envelope,
       ) : String?
-        unless RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth_context)
-          return "Not authorized to upgrade a package (missing create on core.Domain)"
-        end
-        unless RBAC::WriteEnforcer.authorize_create(db, "iam", "RoleTemplate", auth_context)
-          return "Not authorized to upgrade a package (missing create on iam.RoleTemplate)"
-        end
-        if !envelope.manifest.provides_apps.empty? &&
-           !RBAC::WriteEnforcer.authorize_create(db, "app", "App", auth_context)
-          return "Not authorized to upgrade a package (missing create on app.App)"
-        end
-        nil
+        installed = Records.find(db, envelope.manifest.name)
+        return nil unless installed
+        Upgrade.authorization_error(db, envelope, installed, auth_context).try(&.message)
       end
 
       # ── Package application ──────────────────────────────────────────
@@ -161,7 +154,7 @@ module Facet
           return ExpectedFailure.new(gate_message)
         end
 
-        result = Upgrade.call(db, envelope, payload.account_id, payload.allow_partial?)
+        result = Upgrade.call(db, envelope, payload.account_id, payload.allow_partial?, caller: auth_context)
         case result
         in Facet::ServiceError
           ExpectedFailure.new(result.message, result.details)

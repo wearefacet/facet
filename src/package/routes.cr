@@ -7,6 +7,7 @@ require "kemal"
 require "../database"
 require "../config"
 require "../http/helpers"
+require "../http/body_limit"
 require "../rbac"
 require "../rbac/write_enforcer"
 require "../jobs/queries"
@@ -52,19 +53,21 @@ module Facet
     # instance that never configured a marketplace ships the feature
     # completely inert.
     #
-    # Every route that can write gates before it reads the body. The
-    # install, plan, and upgrade routes hold **create** on `core.Domain`
-    # and `iam.RoleTemplate` (an install always creates its domains; an
-    # upgrade can add them); the conditional **create** `app.App` gate
-    # runs after the archive read — only a manifest that ships apps
-    # demands it — and the conditional **create** `iam.Roles` gate runs
-    # beside it when the request ticks suggested roles (the install
-    # writes them as system). The catalog and its readme are reads: they
-    # hold **create** `core.Domain` alone, the same key the
-    # `/Configure/packages` page's section guard demands. The uninstall
-    # route holds **delete** on the same two doctypes (it drops domains
-    # and deletes templates), plus **update** `app.App` when the record
-    # lists apps.
+    # Every route that can write gates before it reads the body. The install
+    # and plan routes hold **create** on `core.Domain` and `iam.RoleTemplate`
+    # (an install always creates its domains); the conditional **create**
+    # `app.App` gate runs after the archive read — only a manifest that ships
+    # apps demands it — and the conditional **create** `iam.Roles` gate runs
+    # beside it when the request ticks suggested roles (the install writes
+    # them as system). The upgrade route pre-gates on create or update
+    # `core.Domain` before the read, then gates each surface against the
+    # uploaded release: **update** on every existing surface and **create**
+    # only for surfaces the release adds (domains, role templates, apps).
+    # The catalog and its readme are reads: they hold **create**
+    # `core.Domain` alone, the same key the `/Configure/packages` page's
+    # section guard demands. The uninstall route holds **delete** on the same
+    # two doctypes (it drops domains and deletes templates), plus **update**
+    # `app.App` when the record lists apps.
     #
     # Trust (plan §4.5): an uploaded archive must carry its detached
     # Ed25519 signature — base64 in the `signature` query parameter; a
@@ -306,7 +309,7 @@ module Facet
           manifest = prepared.envelope.manifest
           artifact = Database.with_db do |db|
             ImportExport::Artifacts.put(db, File.open(prepared.path, "rb"),
-              "#{manifest.name}-#{manifest.version}.facet-pkg", "application/zip", auth)
+              "#{manifest.name}-#{manifest.version}.facet-pkg", "application/zip")
           end
 
           job_id = enqueue_job(InstallJob::KIND, install_payload(auth, artifact.artifact_id, manifest, prepared.params))
@@ -342,7 +345,7 @@ module Facet
         auth = HTTP::Helpers.auth_context(env)
         return error(env, 422, "Package upgrade is not available in preview mode") if auth.preview?
 
-        if gate_error = static_pre_gate_denied?(env, auth)
+        if gate_error = upgrade_pre_gate_denied?(auth)
           return error(env, gate_error.status, gate_error.message)
         end
 
@@ -352,7 +355,10 @@ module Facet
         begin
           envelope = prepared.envelope
 
-          if gate_error = Database.with_db(:read_only) { |db| app_gate_denied?(db, auth, envelope) }
+          if gate_error = Database.with_db(:read_only) do |db|
+               installed = Records.find(db, envelope.manifest.name)
+               installed ? Upgrade.authorization_error(db, envelope, installed, auth) : nil
+             end
             return error(env, gate_error.status, gate_error.message)
           end
 
@@ -376,7 +382,7 @@ module Facet
           manifest = envelope.manifest
           artifact = Database.with_db do |db|
             ImportExport::Artifacts.put(db, File.open(prepared.path, "rb"),
-              "#{manifest.name}-#{manifest.version}.facet-pkg", "application/zip", auth)
+              "#{manifest.name}-#{manifest.version}.facet-pkg", "application/zip")
           end
 
           job_id = enqueue_job(UpgradeJob::KIND, upgrade_payload(auth, artifact.artifact_id, manifest, allow_partial))
@@ -515,6 +521,17 @@ module Facet
         missing ? ServiceError.new(403, "Forbidden — missing #{missing}") : nil
       end
 
+      # The upgrade's pre-parse gate: a package always provides at least
+      # one domain, so a caller with neither create nor update on
+      # `core.Domain` cannot run any upgrade. The exact per-surface
+      # update/create checks run after the archive parses — the surface
+      # set depends on the uploaded release.
+      private def self.upgrade_pre_gate_denied?(auth : RBAC::AuthContext) : ServiceError?
+        return nil unless RBAC::WriteEnforcer.action_denied?("create", "core", "Domain", auth) &&
+                          RBAC::WriteEnforcer.action_denied?("update", "core", "Domain", auth)
+        ServiceError.new(403, "Forbidden — missing update or create on core.Domain")
+      end
+
       # The uninstall's pre-parse gate: delete on the two doctypes the
       # teardown drives — class-level (the uninstall runs per-domain
       # teardown as the system actor; the row-level scopes do not apply
@@ -647,7 +664,7 @@ module Facet
       # grammar strictness the upload path's query parameters hold. The
       # same target-name grammar applies.
       private def self.registry_params(env) : RequestParams | ServiceError
-        body = env.request.body
+        body = Facet::HTTP::Helpers.parse_body(env, HTTP::BodyLimit::PACKAGE_JSON_BYTES)
         return ServiceError.new(422, "A JSON body with name and version is required") unless body
         begin
           parsed = JSON.parse(body)

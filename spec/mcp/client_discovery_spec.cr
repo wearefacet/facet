@@ -95,15 +95,17 @@ describe "MCP client discovery over HTTP" do
 
   it "pins the consent election to the resource's role when no role param is sent" do
     email = "mcp-discover-#{Facet::Util::ScriptHelpers.ulid.downcase[0..8]}@example.com"
+    client_id = ""
     with_db do |db|
       create_test_account(db, email: email, password: "discovery-password",
         roles: ["iam.Roles.editor", "iam.Roles.viewer"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db, ["http://127.0.0.1:36169/callback"])
     end
     session = login_token(email, "discovery-password")
 
     query = URI::Params.encode({
       "response_type"         => "code",
-      "client_id"             => "mcp-client",
+      "client_id"             => client_id,
       "redirect_uri"          => "http://127.0.0.1:36169/callback",
       "state"                 => "st",
       "code_challenge"        => s256_challenge("discovery_verifier"),
@@ -122,15 +124,17 @@ describe "MCP client discovery over HTTP" do
 
   it "rejects an election that does not match the resource's role" do
     email = "mcp-mismatch-#{Facet::Util::ScriptHelpers.ulid.downcase[0..8]}@example.com"
+    client_id = ""
     with_db do |db|
       create_test_account(db, email: email, password: "mismatch-password",
         roles: ["iam.Roles.editor", "iam.Roles.viewer"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db, ["http://127.0.0.1:36169/callback"])
     end
     session = login_token(email, "mismatch-password")
 
     body = URI::Params.encode({
       "response_type"         => "code",
-      "client_id"             => "mcp-client",
+      "client_id"             => client_id,
       "redirect_uri"          => "http://127.0.0.1:36169/callback",
       "state"                 => "st",
       "code_challenge"        => s256_challenge("discovery_verifier"),
@@ -143,17 +147,43 @@ describe "MCP client discovery over HTTP" do
     JSON.parse(resp.body)["error"].as_s.should eq("invalid_request")
   end
 
+  it "rejects an authorize request whose redirect_uri is not registered to the client" do
+    email = "mcp-mismatch-uri-#{Facet::Util::ScriptHelpers.ulid.downcase[0..8]}@example.com"
+    client_id = ""
+    with_db do |db|
+      create_test_account(db, email: email, password: "uri-password",
+        roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db, ["http://127.0.0.1:36169/callback"])
+    end
+    session = login_token(email, "uri-password")
+
+    query = URI::Params.encode({
+      "response_type"         => "code",
+      "client_id"             => client_id,
+      "redirect_uri"          => "http://127.0.0.1:36169/unregistered",
+      "state"                 => "st",
+      "code_challenge"        => s256_challenge("discovery_verifier"),
+      "code_challenge_method" => "S256",
+      "resource"              => Facet::MCP.resource_identifier("iam.Roles.editor"),
+    })
+    resp = discovery_authorize_get(session, query)
+    assert_http_status(resp, 400)
+    JSON.parse(resp.body)["error"].as_s.should eq("invalid_request")
+  end
+
   it "answers invalid_target for a resource under the MCP prefix that names no role" do
     email = "mcp-bare-#{Facet::Util::ScriptHelpers.ulid.downcase[0..8]}@example.com"
+    client_id = ""
     with_db do |db|
       create_test_account(db, email: email, password: "bare-password",
         roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db, ["http://127.0.0.1:36169/callback"])
     end
     session = login_token(email, "bare-password")
 
     query = URI::Params.encode({
       "response_type"         => "code",
-      "client_id"             => "mcp-client",
+      "client_id"             => client_id,
       "redirect_uri"          => "http://127.0.0.1:36169/callback",
       "state"                 => "st",
       "code_challenge"        => s256_challenge("discovery_verifier"),
@@ -167,15 +197,17 @@ describe "MCP client discovery over HTTP" do
 
   it "issues a usable code when the elected role matches the resource's role" do
     email = "mcp-issue-#{Facet::Util::ScriptHelpers.ulid.downcase[0..8]}@example.com"
+    client_id = ""
     with_db do |db|
       create_test_account(db, email: email, password: "issue-password",
         roles: ["iam.Roles.editor", "iam.Roles.viewer"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db, ["http://127.0.0.1:36169/callback"])
     end
     session = login_token(email, "issue-password")
 
     body = URI::Params.encode({
       "response_type"         => "code",
-      "client_id"             => "mcp-client",
+      "client_id"             => client_id,
       "redirect_uri"          => "http://127.0.0.1:36169/callback",
       "state"                 => "st",
       "code_challenge"        => s256_challenge("discovery_verifier"),

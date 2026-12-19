@@ -6,7 +6,7 @@ import path from 'node:path';
 import { errorMessage } from './util.js';
 
 /**
- * One stored API key, as `connect` wrote it. The key is a user-owned
+ * One stored API key, as `dev-key` or `apikey --set` wrote it. The key is a user-owned
  * `fct_` token pinned to one account and one role — never an app-owned key.
  */
 export interface StoredKey {

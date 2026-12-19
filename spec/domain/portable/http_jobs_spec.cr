@@ -18,6 +18,17 @@ require "../../../src/event"
 private def portable_job_reseed_core(db) : Nil
   restore_seeded_baseline(db)
   Facet::Doctype::DefinitionStore.cache.clear
+  portable_job_ensure_account(db, "iam.Account.owner", "iam.Roles.admin")
+end
+
+# Ensures the account projection exists with the role assigned — the
+# execution-time caller revalidation checks both.
+private def portable_job_ensure_account(db, account_id : String, role_id : String) : Nil
+  exists = db.query_one?(
+    "SELECT 1 FROM projections WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1 AND deleted_at IS NULL",
+    account_id, as: Int32)
+  return if exists
+  create_account_projection(db, account_id, [role_id])
 end
 
 private def portable_job_seed_domain(db, name : String) : Nil
@@ -69,9 +80,9 @@ private def portable_job_import_payload(
   bundle = portable_job_bundle(db, source)
   path = File.tempname("spec-job-bundle", ".zip")
   Facet::Domain::Portable::Archive.write(bundle, path)
-  # Fixture staging has no requester — a system context keeps the bundle
-  # ownerless; the import job reads it by id, never by provenance.
-  artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "spec.zip", "application/zip", Facet::RBAC::AuthContext.system)
+  # Fixture staging writes an ownerless bundle; the import job reads it
+  # by id, never by provenance.
+  artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "spec.zip", "application/zip")
   File.delete?(path)
 
   payload = {
@@ -204,7 +215,9 @@ describe Facet::Domain::Portable::ExportJob do
       portable_job_seed_domain(db, "jobdenied")
 
       # The payload pins a role that cannot read `core.Domain` — the
-      # execution-time gate denies the export.
+      # execution-time gate denies the export. The account holds the role
+      # so the live revalidation reaches the RBAC gate.
+      portable_job_ensure_account(db, "iam.Account.restricted", "iam.Roles.anonymous")
       payload = {
         "domain"     => JSON::Any.new("jobdenied"),
         "account_id" => JSON::Any.new("iam.Account.restricted"),
@@ -292,7 +305,7 @@ describe Facet::Domain::Portable::ImportJob do
 
       path = File.tempname("spec-docs-bundle", ".zip")
       Facet::Domain::Portable::Archive.write(bundle, path)
-      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "docs.zip", "application/zip", Facet::RBAC::AuthContext.system)
+      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "docs.zip", "application/zip")
       File.delete?(path)
 
       payload = {
@@ -342,7 +355,7 @@ describe Facet::Domain::Portable::ImportJob do
 
       path = File.tempname("spec-gate-bundle", ".zip")
       Facet::Domain::Portable::Archive.write(tampered_bundle, path)
-      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "gate.zip", "application/zip", Facet::RBAC::AuthContext.system)
+      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "gate.zip", "application/zip")
       File.delete?(path)
 
       payload = {
@@ -376,11 +389,13 @@ describe Facet::Domain::Portable::ImportJob do
 
       # The payload pins a role that cannot create or update
       # `core.Domain` — the execution-time gate denies the import, and
-      # nothing lands.
+      # nothing lands. The account holds the role so the live revalidation
+      # reaches the RBAC gate.
+      portable_job_ensure_account(db, "iam.Account.restricted", "iam.Roles.anonymous")
       bundle = portable_job_bundle(db, "jobgate")
       path = File.tempname("spec-gate-bundle", ".zip")
       Facet::Domain::Portable::Archive.write(bundle, path)
-      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "gate.zip", "application/zip", Facet::RBAC::AuthContext.system)
+      artifact = Facet::ImportExport::Artifacts.put(db, File.open(path, "rb"), "gate.zip", "application/zip")
       File.delete?(path)
 
       payload = {

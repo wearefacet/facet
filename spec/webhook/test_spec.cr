@@ -243,6 +243,21 @@ describe "Webhook test action" do
     end
   end
 
+  it "answers 422 with no call row when the dial-time gate rejects the target" do
+    with_db do |db|
+      setup_webhook(db)
+      Facet::Webhook::Test.next_error = Facet::Webhook::TargetCheck::TargetRejectedError.new(
+        Facet::Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE
+      )
+
+      response = call_api(HTTP::Request.new("POST", "/Api/core/Webhook/wh-test/test"))
+      assert_http_status(response, 422)
+
+      count = db.query_one("SELECT count(*) FROM webhook_calls", as: Int64)
+      count.should eq(0)
+    end
+  end
+
   it "signs the test body with the webhook secret exactly like a real delivery" do
     with_db do |db|
       setup_webhook(db)

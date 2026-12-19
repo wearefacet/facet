@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { randomBytes } from 'node:crypto';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 /** Raised when the build folder cannot be deployed. */
@@ -45,8 +45,9 @@ export function walkBuild(outDir: string): string[] {
 		throw new DeployError(`The build folder "${outDir}" is not a directory.`);
 	}
 
+	const rootReal = realpathSync(resolved);
 	const files: string[] = [];
-	visit(resolved, '', files);
+	visit(resolved, rootReal, '', files);
 	files.sort();
 	if (files.length === 0) {
 		throw new DeployError(`The build folder "${outDir}" holds no files to deploy.`);
@@ -60,26 +61,64 @@ export function walkBuild(outDir: string): string[] {
  */
 export function loadBuildFiles(outDir: string): DeployFile[] {
 	const resolved = path.resolve(outDir);
-	return walkBuild(resolved).map((relative) => ({
-		path: relative,
-		bytes: readFileSync(path.join(resolved, relative))
-	}));
+	const walked = walkBuild(resolved);
+	const rootReal = realpathSync(resolved);
+	return walked.map((relative) => {
+		const target = path.join(resolved, relative);
+		verifyInsideBuildRoot(rootReal, target, relative);
+		return {
+			path: relative,
+			bytes: readFileSync(target)
+		};
+	});
 }
 
-function visit(dir: string, prefix: string, files: string[]): void {
+function visit(dir: string, rootReal: string, prefix: string, files: string[]): void {
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
 		const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+		if (entry.isSymbolicLink()) {
+			if (SKIPPED_FILES.has(entry.name)) {
+				continue;
+			}
+			throw new DeployError(
+				`The build folder contains a symbolic link "${relative}". Remove the link or replace it with a regular file before deploying.`
+			);
+		}
 		if (entry.isDirectory()) {
 			if (SKIPPED_DIRECTORIES.has(entry.name)) {
 				continue;
 			}
-			visit(path.join(dir, entry.name), relative, files);
-		} else if (entry.isFile() || entry.isSymbolicLink()) {
+			visit(path.join(dir, entry.name), rootReal, relative, files);
+		} else if (entry.isFile()) {
 			if (SKIPPED_FILES.has(entry.name)) {
 				continue;
 			}
+			const target = path.join(dir, entry.name);
+			verifyInsideBuildRoot(rootReal, target, relative);
 			files.push(relative);
 		}
+	}
+}
+
+/** Rejects symlinks and any entry whose real path escapes the build root. */
+function verifyInsideBuildRoot(rootReal: string, entryPath: string, relative: string): void {
+	const entryStat = lstatSync(entryPath);
+	if (entryStat.isSymbolicLink()) {
+		throw new DeployError(
+			`The build folder contains a symbolic link "${relative}". Remove the link or replace it with a regular file before deploying.`
+		);
+	}
+	const realEntry = realpathSync(entryPath);
+	const relativeReal = path.relative(rootReal, realEntry);
+	if (
+		relativeReal === '' ||
+		relativeReal === '..' ||
+		relativeReal.startsWith(`..${path.sep}`) ||
+		path.isAbsolute(relativeReal)
+	) {
+		throw new DeployError(
+			`The build entry "${relative}" resolves outside the build folder. Keep every deployed file inside the build folder.`
+		);
 	}
 }
 

@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { existsSync } from 'node:fs';
-import { createApi } from '../api.js';
 import {
 	awaitDeviceApproval,
 	DevicePendingError,
@@ -17,28 +16,14 @@ import {
 import type { StoredSession } from '../auth.js';
 import { readPendingDevice, removePendingDevice, writePendingDevice } from '../auth.js';
 import { ConfigError, configPath } from '../config.js';
-import { writeStoredKey, type StoredKey } from '../keyfile.js';
-import { confirm, loadContext, prompt, type PromptFn } from './context.js';
-
-/** Name given to every key the CLI issues, so the account's key list reads clearly. */
-export const API_KEY_NAME = 'facet-cli';
+import { apiKeysSettingsUrl } from '../util.js';
+import { loadContext, prompt, type PromptFn } from './context.js';
 
 export interface ConnectOptions {
 	promptFn?: PromptFn;
-	/**
-	 * Role to pin the key to, as a qualified id or a bare name (`editor`).
-	 * Defaults to the session's active role.
-	 */
-	role?: string;
-	/** Store the key without asking. Off by default. */
-	yes?: boolean;
-	/** Sign in only; never ask about a key. */
-	noKey?: boolean;
 	/** Instance URL for a folder without facet.config.json. */
 	url?: string;
-	/** Name stamped on the issued key; defaults to `facet-cli`. */
-	name?: string;
-	/** Print one JSON object instead of text lines. Never prints the raw key. */
+	/** Print one JSON object instead of text lines. */
 	json?: boolean;
 	/** Sign in with the device code flow (for agents and remote hosts). */
 	device?: boolean;
@@ -50,8 +35,6 @@ export interface ConnectOptions {
 	timeout?: number;
 	/** Test seam: replaces the interactive OAuth flow. */
 	login?: (input: { instanceUrl: string }) => Promise<StoredSession>;
-	/** Test seam: replaces the API client factory. */
-	apiFactory?: typeof createApi;
 	/** Test seams for the device flow. */
 	startDevice?: typeof startDeviceLogin;
 	awaitDevice?: typeof awaitDeviceApproval;
@@ -61,46 +44,33 @@ export interface ConnectOptions {
 	fetchImpl?: typeof fetch;
 }
 
-/** What `--json` prints on success. The raw key never travels here. */
+/** What `--json` prints after sign-in. The raw key never travels here. */
 export interface ConnectJsonResult {
 	instance: string;
 	account: string;
 	role: string;
-	key_id: string;
-	display_prefix: string;
-	expires_at: string | null;
-	stored: string;
+	api_keys_url: string;
+	next: string;
 }
 
-/** The skip message both the decline path and `--no-key` print. */
-const SKIPPED_MESSAGE =
-	'Left no API key. Run "facet-cli apikey" after "facet-cli connect" to issue one.';
-
 /**
- * Signs in to one instance and, on request, issues a user-owned API key
- * pinned to the signed-in account and its active role. The key lands in
- * `.facet.local.json` next to `facet.config.json` — per folder, so several
- * Facet setups can live side by side. The raw token prints once; only its
- * display prefix stays visible.
+ * Signs in to one instance and stores the session, then prints how to create
+ * and store a project API key. The CLI signs in through the `facet-cli` OAuth
+ * app, so the session is app-scoped. The backend refuses app-scoped
+ * credentials on the self-service key routes (`POST /Api/iam/keys` answers
+ * 403), so an app can never mint an unscoped key. This command therefore
+ * never issues a key: the user creates one in the web UI (Settings → API
+ * keys) and stores it with `facet-cli apikey --set`.
  *
- * A key is refused (`422`) when the role is not assigned to the account or
- * its `connectivity` excludes the `api` channel. The instance's message
- * carries the remedy; the command prints it and exits failing.
- *
- * Non-interactive runs answer every question with flags: `--url` names the
- * instance, and `--yes` / `--no-key` decide the key question. A question
- * that reaches a non-terminal stdin raises `PromptError` (exit code 2) —
- * the run never ends silently without the key.
+ * Non-interactive runs pass the instance with `--url` when the folder holds
+ * no facet.config.json. A prompt that reaches a non-terminal stdin raises
+ * `PromptError` (exit code 2).
  */
 export async function runConnect(
 	root: string,
 	targetName?: string,
 	options: ConnectOptions = {}
 ): Promise<void> {
-	if (options.yes === true && options.noKey === true) {
-		throw new ConfigError('--yes and --no-key cannot be combined.');
-	}
-
 	const instanceUrl = await resolveInstanceUrl(root, targetName, options);
 
 	if (wantsDeviceFlow(options.device)) {
@@ -117,70 +87,52 @@ export async function runConnect(
 						fetchImpl: options.fetchImpl,
 						sleep: options.sleep
 					});
-		return afterSignIn(root, instanceUrl, session, options);
+		afterSignIn(root, instanceUrl, targetName, session, options);
+		return;
 	}
 	requireDeviceForFlags(options);
 
 	const session = await (options.login ?? loginFlow)({ instanceUrl });
-	return afterSignIn(root, instanceUrl, session, options);
+	afterSignIn(root, instanceUrl, targetName, session, options);
 }
 
-/** Prints the signed-in line and runs the key step. Shared by every sign-in path. */
-async function afterSignIn(
+/** Prints the sign-in result and the API-key instructions. Shared by every sign-in path. */
+function afterSignIn(
 	root: string,
 	instanceUrl: string,
+	targetName: string | undefined,
 	session: StoredSession,
 	options: ConnectOptions
-): Promise<void> {
-	console.log(`Signed in to ${instanceUrl} as account ${session.account} (role ${session.role}).`);
-
-	if (options.noKey === true) {
-		console.log(SKIPPED_MESSAGE);
-		return;
-	}
-	if (options.yes !== true) {
-		const store = await confirm(
-			'Store an API key for this project?',
-			options.promptFn ?? prompt,
-			'Pass --yes or --no-key.'
-		);
-		if (!store) {
-			console.log(SKIPPED_MESSAGE);
-			return;
-		}
-	}
-
-	const api = (options.apiFactory ?? createApi)(instanceUrl);
-	const me = await api.me();
-	const role = qualifyRole(options.role ?? me.active_role);
-	const created = await api.createApiKey(options.name ?? API_KEY_NAME, role);
-
-	const stored: StoredKey = {
-		key: created.key,
-		id: created.id,
-		display_prefix: created.display_prefix,
-		role,
-		...(created.expires_at !== null ? { expires_at: created.expires_at } : {})
-	};
-	writeStoredKey(root, instanceUrl, stored);
+): void {
+	const apiKeysUrl = apiKeysSettingsUrl(instanceUrl);
+	const apikeyCommand =
+		targetName !== undefined
+			? `facet-cli apikey --set - --target ${targetName}`
+			: 'facet-cli apikey --set -';
+	const hasConfig = existsSync(configPath(root));
+	const next = hasConfig ? apikeyCommand : `facet-cli init && ${apikeyCommand}`;
 
 	if (options.json === true) {
 		const result: ConnectJsonResult = {
 			instance: instanceUrl,
 			account: session.account,
-			role,
-			key_id: created.id,
-			display_prefix: created.display_prefix,
-			expires_at: created.expires_at,
-			stored: '.facet.local.json'
+			role: session.role,
+			api_keys_url: apiKeysUrl,
+			next
 		};
 		console.log(JSON.stringify(result));
 		return;
 	}
-	console.log(`Issued API key ${created.display_prefix} (role ${role}).`);
-	console.log(
-		`Stored it in .facet.local.json. Use it with: Authorization: Bearer $(facet-cli apikey)`
-	);
+
+	console.log(`Signed in to ${instanceUrl} as account ${session.account} (role ${session.role}).`);
+	console.log('The CLI sign-in is app-scoped and cannot issue API keys.');
+	console.log('Create a user-owned API key in the web UI:');
+	console.log(`  ${apiKeysUrl}`);
+	if (!hasConfig) {
+		console.log('Run "facet-cli init" first so the CLI finds the target.');
+	}
+	console.log('Then store the key in this folder with:');
+	console.log(`  ${apikeyCommand}`);
 }
 
 /** Refuses device-flag combinations that cannot work. */
@@ -204,11 +156,6 @@ function requireDeviceForFlags(options: ConnectOptions): void {
 	if (options.noWait === true || options.resume === true || options.timeout !== undefined) {
 		throw new ConfigError('--no-wait, --resume and --timeout need --device.');
 	}
-}
-
-/** `editor` becomes `iam.Roles.editor`; a qualified id passes through. */
-export function qualifyRole(role: string): string {
-	return role.startsWith('iam.Roles.') ? role : `iam.Roles.${role}`;
 }
 
 /**
@@ -239,7 +186,7 @@ async function startNoWait(instanceUrl: string, options: ConnectOptions): Promis
 		return;
 	}
 	console.log(
-		'Started the device sign-in. After approving, run: facet-cli connect --device --resume --yes'
+		'Started the device sign-in. After approving, run: facet-cli connect --device --resume'
 	);
 }
 

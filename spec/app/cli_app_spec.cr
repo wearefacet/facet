@@ -215,6 +215,75 @@ describe "facet-cli seed" do
         content["name"].as_s.should eq("Facet CLI (edited)")
       end
     end
+
+    it "rejects an app-scoped patch carrying each operator-only field" do
+      app = with_db { |db| seed_facet_cli_app(db) }
+      app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", app.id)
+      cases = {
+        "redirect_uris"     => %(["https://evil.example.com/cb"]),
+        "allowed_origins"   => %(["https://evil.example.com"]),
+        "host"              => %("tool.example.com"),
+        "active_deployment" => %("app.Deployment.01FAKE00000000000000000000"),
+        "status"            => %("disabled"),
+        "client_type"       => %("confidential"),
+        "no_asset"          => "false",
+      }
+      with_db do |db|
+        cases.each do |field, raw|
+          result = Facet::Document::Update.call(
+            db, "app", "App", app.id,
+            %({"#{field}": #{raw}}),
+            app_scoped,
+          )
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(422)
+          err.details.not_nil!.any? do |e|
+            e.field == field && e.message.includes?("cannot be modified by an app-scoped caller")
+          end.should be_true
+        end
+      end
+    end
+
+    it "rejects an app-scoped null patch for a protected field" do
+      app = with_db { |db| seed_facet_cli_app(db) }
+      app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", app.id)
+      with_db do |db|
+        %w[redirect_uris allowed_origins host active_deployment].each do |field|
+          result = Facet::Document::Update.call(
+            db, "app", "App", app.id,
+            %({"#{field}": null}),
+            app_scoped,
+          )
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(422)
+          err.details.not_nil!.any?(&.message.includes?("cannot be modified by an app-scoped caller")).should be_true
+        end
+      end
+    end
+
+    it "lets an operator update origins and host" do
+      app = with_db { |db| seed_facet_cli_app(db) }
+      operator = Facet::RBAC::AuthContext.authenticated(
+        "operator-#{unique_suffix}",
+        Facet::RBAC::ActiveRole.new(
+          role_id: "app_admin",
+          visible_tags: Set{"default"},
+          permissions: [Facet::RBAC::Permission.new(action: "update", domain: "app", path: ["App"])],
+        ),
+      )
+      with_db do |db|
+        result = Facet::Document::Update.call(
+          db, "app", "App", app.id,
+          %({"redirect_uris": ["https://cli.example.com/cb"], "allowed_origins": ["https://cli.example.com"]}),
+          operator,
+        )
+        result.should be_a(Facet::Document::Update::Result)
+        content = Facet::Mutation::Client.fetch_content(db, "app", "App", app.id)
+        content["allowed_origins"].as_a.map(&.as_s).should eq(["https://cli.example.com"])
+      end
+    end
   end
 
   describe "redirect-URI shape (create/update hook)" do

@@ -8,6 +8,7 @@ require "../error"
 require "../secrets/store"
 require "../emails/invite_email"
 require "./account_patch"
+require "./credential_revocation"
 
 module Facet
   module IAM
@@ -75,6 +76,10 @@ module Facet
           # another slot, so the clear must be explicit.
           Secrets.clear(txn, doc_ref, "reset")
         end
+
+        # The temporary password replaces the account's credential: revoke
+        # every session and API key minted under the old one.
+        CredentialRevocation.revoke_all(db, account_id)
 
         # The `details` field never carries the plaintext password.
         Helpers.write_login_event(db, account_id, "temp_password_generated")

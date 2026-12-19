@@ -3,6 +3,7 @@
 
 require "../config"
 require "../event"
+require "../app/origin_policy"
 require "./redirect_uri"
 require "./hostname"
 
@@ -75,16 +76,7 @@ module Facet
       # plaintext. Enforced in the app.App create/update Lua hook through the
       # `util.valid_origin` binding.
       def self.valid_origin?(value : String) : Bool
-        parsed = RedirectUri.parse(value) || return false
-        return false unless parsed.path.empty?
-        return false if parsed.port == "*" || value.includes?('*')
-        return false if parsed.scheme == "http" && !RedirectUri.loopback_host?(parsed.host)
-        if port = parsed.port
-          return false unless port.matches?(/\A\d{1,5}\z/) && port.to_i <= 65535
-        end
-        true
-      rescue
-        false
+        ::Facet::App::OriginPolicy.valid_origin?(value)
       end
 
       # ── OIDC provider fields ─────────────────────────────────────

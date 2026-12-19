@@ -8,6 +8,7 @@ require "redis"
 require "../config"
 require "../database"
 require "../iam/helpers"
+require "../iam/live_principal"
 require "../rbac/auth_context"
 require "../util/crypto"
 require "../util/script_helpers"
@@ -196,26 +197,16 @@ module Facet
         h.empty? ? nil : h
       end
 
-      # Rebuilds the `AuthContext` for a consumed capability, revalidating
-      # live state — the same checks `MCP::Dispatch.load_verified_principal`
-      # and `OAuth::Refresh.call_mcp` run on every request: the account row
-      # exists (the reader filters tombstones), is `active`, still holds the
-      # role, and the role projection still exists. Returns `nil` on any
-      # failure — the route maps that to the `stale` reason.
+      # Rebuilds the `AuthContext` for a consumed capability through the
+      # shared live-principal validator: the account row exists (the reader
+      # filters tombstones), is `active`, still holds the role, and the role
+      # projection still exists. Returns `nil` on any failure — the route
+      # maps that to the `stale` reason.
       def self.build_auth_context(
         db : DB::Connection,
         capability : Capability,
       ) : ::Facet::RBAC::AuthContext?
-        account = ::Facet::IAM::Helpers.find_account_by_id(db, capability.account_id)
-        return nil unless account
-        return nil unless account[:status] == "active"
-        return nil unless account[:roles].includes?(capability.role_id)
-
-        role_content = ::Facet::IAM::Helpers.find_role_content(db, capability.role_id)
-        return nil unless role_content
-
-        active_role = ::Facet::RBAC::ActiveRole.from_projection_content(role_content)
-        ::Facet::RBAC::AuthContext.authenticated(capability.account_id, active_role)
+        ::Facet::IAM::LivePrincipal.role_context(db, capability.account_id, capability.role_id)
       end
 
       # The underscore reason string the 403 body carries (`expired`,

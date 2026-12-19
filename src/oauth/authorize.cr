@@ -5,11 +5,13 @@ require "json"
 require "base64"
 require "log"
 require "../database"
+require "../app/origin_policy"
 require "../mutation/client"
 require "../iam/helpers"
 require "../mcp/protected_resource"
 require "../rbac/active_role"
 require "../rbac/grant_resolver"
+require "./client_store"
 require "./code_store"
 require "./endpoint_error"
 require "./redirect_uri"
@@ -271,9 +273,18 @@ module Facet
 
       # Effective allowed origins: stored entries plus the derived automatic
       # origins. Mirrors `OAuth::OriginCache` and keeps the consent surface
-      # consistent with CORS.
+      # consistent with CORS. Stored entries that do not belong to the app
+      # (e.g. legacy rows written before the ownership gate) are filtered
+      # out rather than echoed.
       private def self.effective_allowed_origins(content : Hash(String, JSON::Any)) : Array(String)
-        origins = string_array(content["allowed_origins"]?)
+        host = content["host"]?.try(&.as_s?)
+        redirect_uris = string_array(content["redirect_uris"]?)
+        slug = content["slug"]?.try(&.as_s?)
+        no_asset = content["no_asset"]?.try(&.as_bool?) == true
+        app_hosting = Facet::Config.instance.app_hosting
+        origins = string_array(content["allowed_origins"]?).select do |origin|
+          ::Facet::App::OriginPolicy.owned?(origin, host, redirect_uris, slug, no_asset, app_hosting)
+        end
         auto_origins(content).each do |origin|
           origins << origin unless origins.includes?(origin)
         end
@@ -529,7 +540,7 @@ module Facet
         role : String?,
         redirect_origin : String,
       ) : MCPScreen
-        validate_mcp_redirect_uri(params.redirect_uri)
+        validate_mcp_redirect_uri(db, params.client_id, params.redirect_uri)
         account = IAM::Helpers.find_account_by_id(db, account_id)
         raise InvalidRequest.new("invalid_request", "Unknown account", 400) unless account
 
@@ -595,13 +606,11 @@ module Facet
         params : Params,
         elected_role : String,
       ) : IssuedCode
-        # Registration is stateless: the register-time shape check is the only
-        # gate on an MCP client's redirect URI, and it runs once at
-        # registration. Re-check the shape here so the consent and the code
-        # issuance both refuse an out-of-rule target (https on any host, http
-        # on loopback only). A violation is a request error, never a redirect
-        # (S7).
-        validate_mcp_redirect_uri(params.redirect_uri)
+        # The client_id must name a persisted registration whose registered
+        # redirect list contains the presented target. Re-checking here as
+        # well as at consent means a direct POST cannot skip the binding. A
+        # violation is a request error, never a redirect (S7).
+        validate_mcp_redirect_uri(db, params.client_id, params.redirect_uri)
         raise InvalidRequest.new("invalid_request", "Missing 'resource'", 400) if params.resource.nil?
         resource = params.resource.as(String)
 
@@ -643,27 +652,36 @@ module Facet
         ))
       end
 
-      # Re-validates the MCP redirect URI against the register-time shape rule
-      # (`OAuth::RedirectUri.valid_shape?` — the same predicate
-      # `OAuth::Register` calls): `https` on any host, or `http` on a loopback
-      # host only, with no fragment, userinfo, or query. The MCP branch has no
-      # `app.App` registered list to match against, so the shape rule is the
-      # whole admission rule. Raises `InvalidRequest` (rendered as a JSON
-      # error, never a redirect) on a violation (S7).
-      #
-      # Residual risk: the rule does not bind the redirect URI to the client.
-      # The MCP branch keeps no client record (see `OAuth::Register`), so a
-      # client that registers one redirect URI can present another inside the
-      # rule. PKCE (S256) is the binding that stops code theft in that case;
-      # closing the gap fully needs a persisted registration, which the
-      # stateless-registration decision rejects.
-      private def self.validate_mcp_redirect_uri(redirect_uri : String) : Nil
-        return if RedirectUri.valid_shape?(redirect_uri)
+      # Validates an MCP authorize request's redirect URI against the persisted
+      # client registration. The `client_id` must name a registration created
+      # through `OAuth::Register`; the presented `redirect_uri` must pass the
+      # shared shape rule (`OAuth::RedirectUri.valid_shape?`) and match one of
+      # the registered `redirect_uris` (`OAuth::RedirectUri.match?` — exact
+      # match plus the documented loopback-port wildcard / no-path rules).
+      # Raises `InvalidRequest` (rendered as a JSON error, never a redirect) on
+      # a violation (S7).
+      private def self.validate_mcp_redirect_uri(
+        db : DB::Connection,
+        client_id : String,
+        redirect_uri : String,
+      ) : Nil
+        unless RedirectUri.valid_shape?(redirect_uri)
+          raise InvalidRequest.new("invalid_request",
+            "redirect_uri is not a usable redirect URI: https is allowed on any " \
+            "host, http only on a loopback host (localhost, *.localhost, " \
+            "127.0.0.1, ::1)", 400)
+        end
 
-        raise InvalidRequest.new("invalid_request",
-          "redirect_uri is not a usable redirect URI: https is allowed on any " \
-          "host, http only on a loopback host (localhost, *.localhost, " \
-          "127.0.0.1, ::1)", 400)
+        client = ClientStore.find(db, client_id)
+        unless client
+          raise InvalidRequest.new("invalid_client",
+            "No registered OAuth client matches this client_id; register through /OAuth/register", 400)
+        end
+
+        unless RedirectUri.match?(client.redirect_uris, redirect_uri)
+          raise InvalidRequest.new("invalid_request",
+            "redirect_uri does not match any registered URI", 400)
+        end
       end
 
       # The MCP consent screen payload. `roles` lists every role the account

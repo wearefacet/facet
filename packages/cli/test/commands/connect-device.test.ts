@@ -1,20 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
-import {
-	chmodSync,
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	statSync,
-	writeFileSync
-} from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configPath } from '../../src/config.js';
 import { pendingDevicePath, readPendingDevice, writePendingDevice } from '../../src/auth.js';
+import { localConfigPath } from '../../src/keyfile.js';
 import { runConnect } from '../../src/commands/connect.js';
 import { DevicePendingError } from '../../src/login.js';
 import type { StoredSession } from '../../src/auth.js';
@@ -104,6 +97,7 @@ describe('connect --device --no-wait', () => {
 		);
 		expect(errors.join('\n')).toContain('enter the code: BDKM-TVSX');
 		expect(logs.join('\n')).toContain('facet-cli connect --device --resume');
+		expect(logs.join('\n')).not.toContain('--yes');
 	});
 
 	it('--json prints exactly one object on stdout and never the device code', async () => {
@@ -153,32 +147,20 @@ describe('connect --device --no-wait', () => {
 });
 
 describe('connect --device --resume', () => {
-	it('completes the session, deletes the pending state, and issues the key', async () => {
+	it('completes the session, deletes the pending state, and prints key guidance', async () => {
 		writePendingDevice(INSTANCE, {
 			device_code: 'dev_1',
 			client_id: 'cid',
 			interval: 5,
 			expires_at: new Date(Date.now() + 600_000).toISOString()
 		});
-		const me = vi.fn(async () => ({ account: { id: SESSION.account }, active_role: SESSION.role }));
-		const createApiKey = vi.fn(async () => ({
-			id: 'key1',
-			key: 'fct_NEWKEY12345',
-			display_prefix: 'fct_NEWKEY1',
-			expires_at: null
-		}));
-		const apiFactory = vi.fn(() => ({
-			me,
-			createApiKey
-		})) as unknown as typeof import('../../src/api.js').createApi;
+		const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
 		await runConnect(root, undefined, {
 			device: true,
 			resume: true,
-			yes: true,
 			awaitDevice,
 			finishDevice,
-			apiFactory,
 			sleep
 		});
 
@@ -199,8 +181,14 @@ describe('connect --device --resume', () => {
 				: 0
 		).toBe(0);
 		expect(readPendingDevice(INSTANCE)).toBeUndefined();
-		const stored = JSON.parse(readFileSync(path.join(root, '.facet.local.json'), 'utf8'));
-		expect(stored.apiKeys[INSTANCE].key).toBe('fct_NEWKEY12345');
+		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(existsSync(localConfigPath(root))).toBe(false);
+		const output = logs.join('\n');
+		expect(output).toContain(
+			`Signed in to ${INSTANCE} as account ${SESSION.account} (role ${SESSION.role}).`
+		);
+		expect(output).toContain(`${INSTANCE}/Settings/api-keys`);
+		expect(output).toContain('facet-cli apikey --set -');
 	});
 
 	it('a timeout raises the pending error and keeps the state', async () => {
@@ -237,7 +225,6 @@ describe('connect --device --resume', () => {
 			runConnect(root, undefined, {
 				device: true,
 				resume: true,
-				noKey: true,
 				awaitDevice: deniedAwait,
 				sleep
 			})
@@ -278,18 +265,8 @@ describe('connect --device --resume', () => {
 			device: true,
 			resume: true,
 			timeout: 30,
-			yes: true,
 			awaitDevice,
 			finishDevice,
-			apiFactory: vi.fn(() => ({
-				me: vi.fn(async () => ({ account: { id: SESSION.account }, active_role: SESSION.role })),
-				createApiKey: vi.fn(async () => ({
-					id: 'key1',
-					key: 'fct_TIMEOUTK1',
-					display_prefix: 'fct_TIMEOU',
-					expires_at: null
-				}))
-			})) as unknown as typeof import('../../src/api.js').createApi,
 			sleep
 		});
 
@@ -300,24 +277,10 @@ describe('connect --device --resume', () => {
 });
 
 describe('connect --device (blocking)', () => {
-	it('signs in through the device flow and continues to the key step', async () => {
-		const me = vi.fn(async () => ({ account: { id: SESSION.account }, active_role: SESSION.role }));
-		const createApiKey = vi.fn(async () => ({
-			id: 'key1',
-			key: 'fct_BLOCKKEY1',
-			display_prefix: 'fct_BLOCKK',
-			expires_at: null
-		}));
-		const apiFactory = vi.fn(() => ({
-			me,
-			createApiKey
-		})) as unknown as typeof import('../../src/api.js').createApi;
-
+	it('signs in through the device flow and prints the key guidance', async () => {
 		await runConnect(root, undefined, {
 			device: true,
-			yes: true,
 			deviceLogin,
-			apiFactory,
 			sleep
 		});
 
@@ -326,8 +289,9 @@ describe('connect --device (blocking)', () => {
 			fetchImpl: undefined,
 			sleep
 		});
-		expect(createApiKey).toHaveBeenCalled();
 		expect(logs.join('\n')).toContain(`Signed in to ${INSTANCE} as account ${SESSION.account}`);
+		expect(logs.join('\n')).toContain(`${INSTANCE}/Settings/api-keys`);
+		expect(logs.join('\n')).toContain('facet-cli apikey --set -');
 	});
 });
 
@@ -346,7 +310,7 @@ describe('FACET_LOGIN_FLOW=device', () => {
 
 	it('the loopback flow stays the default without the flag or the variable', async () => {
 		const login = vi.fn(async () => SESSION);
-		await runConnect(root, undefined, { login, noKey: true });
+		await runConnect(root, undefined, { login });
 		expect(login).toHaveBeenCalled();
 		expect(startDevice).not.toHaveBeenCalled();
 	});

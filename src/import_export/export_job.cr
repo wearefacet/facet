@@ -11,6 +11,7 @@ require "../jobs/queries"
 require "../event/publisher"
 require "../iam/helpers"
 require "../doctype/definition_store"
+require "../http/caching"
 require "../currency"
 require "./export"
 require "./artifacts"
@@ -37,9 +38,9 @@ module Facet
     # Terminal outcome, in order: the export streams to a temp file
     # (`Document::Export`), the bytes store as an ownerless artifact, the
     # temp file is deleted, the job result records `{artifact_id,
-    # row_count, format}`, the completion notification goes to the
-    # requesting account, and the `export_completed` event publishes on
-    # the source doctype's stream. An expected failure returns a
+    # row_count, format, authorization_fingerprint}`, the completion
+    # notification goes to the requesting account, and the
+    # `export_completed` event publishes on the source doctype's stream. An expected failure returns a
     # `Failed` result carrying the error and emits `export_failed`; nothing
     # was stored.
     class ExportJob < Jobs::Handler
@@ -72,6 +73,9 @@ module Facet
           Currency::Registry.ensure_fresh(db)
 
           auth_context = rebuild_context(db, payload)
+          authorization_fingerprint = HTTP::Caching.export_artifact_fingerprint(
+            db, auth_context, payload.domain, payload.doc_type,
+          )
 
           outcome = Document::Export.call(db, payload.domain, payload.doc_type, payload.format,
             filters: payload.filters, auth_context: auth_context,
@@ -84,13 +88,13 @@ module Facet
           in Document::Export::Result
             exported = outcome
             begin
-              put = ImportExport::Artifacts.put(db, File.open(exported.path, "rb"), export_filename(payload), mime_type(payload.format), auth_context)
+              put = ImportExport::Artifacts.put(db, File.open(exported.path, "rb"), export_filename(payload), mime_type(payload.format))
             ensure
               File.delete?(exported.path)
             end
 
             emit_success(db, payload, job.id, exported, put)
-            Jobs::Handler::Result.new(status: Jobs::Handler::Kind::Succeeded, result: result_json(payload, exported, put))
+            Jobs::Handler::Result.new(status: Jobs::Handler::Kind::Succeeded, result: result_json(payload, exported, put, authorization_fingerprint))
           end
         end
       end
@@ -147,12 +151,19 @@ module Facet
       # ── Outcome assembly ─────────────────────────────────────────────
 
       # The job result the status route surfaces: the artifact
-      # coordinates of the finished export.
-      private def result_json(payload : Payload, exported : Document::Export::Result, put : ImportExport::Artifacts::Put) : JSON::Any
+      # coordinates of the finished export and the authorization binding
+      # the download route compares against the live caller.
+      private def result_json(
+        payload : Payload,
+        exported : Document::Export::Result,
+        put : ImportExport::Artifacts::Put,
+        authorization_fingerprint : String,
+      ) : JSON::Any
         JSON.parse({
-          "artifact_id" => put.artifact_id,
-          "row_count"   => exported.row_count,
-          "format"      => payload.format,
+          "artifact_id"               => put.artifact_id,
+          "row_count"                 => exported.row_count,
+          "format"                    => payload.format,
+          "authorization_fingerprint" => authorization_fingerprint,
         }.to_json)
       end
 

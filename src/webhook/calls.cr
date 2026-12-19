@@ -4,6 +4,7 @@
 require "pg"
 require "../database"
 require "../http/responders"
+require "../util/pagination"
 
 module Facet
   module Webhook
@@ -42,7 +43,8 @@ module Facet
       def self.list(db : DB::Connection, webhook_id : String, status : String?, page : Int32, per_page : Int32) : {Array(Call), Int32}
         page = Math.max(1, page)
         per_page = Math.max(1, per_page)
-        offset = (page - 1) * per_page
+        offset = Facet::Util::Pagination.offset(page, per_page)
+        raise ArgumentError.new("Webhook call list page is too large") if offset.nil?
         cap = HTTP::Responders::COUNT_CAP
 
         if status

@@ -62,7 +62,7 @@ describe "OAuth::Cors" do
 
         assert_http_status(resp, 204)
         resp.headers["Access-Control-Allow-Origin"]?.should eq("https://app.example.com")
-        resp.headers["Access-Control-Allow-Credentials"]?.should eq("true")
+        resp.headers["Access-Control-Allow-Credentials"]?.should be_nil
         resp.headers["Access-Control-Allow-Methods"]?.to_s.should contain("POST")
         resp.headers["Access-Control-Allow-Headers"]?.to_s.should contain("Authorization")
         # DPoP: the token request a browser app makes carries the
@@ -114,7 +114,7 @@ describe "OAuth::Cors" do
 
         assert_http_status(resp, 204)
         resp.headers["Access-Control-Allow-Origin"]?.should eq("https://app.example.com")
-        resp.headers["Access-Control-Allow-Credentials"]?.should eq("true")
+        resp.headers["Access-Control-Allow-Credentials"]?.should be_nil
         # DPoP-bound API reads arrive with the `DPoP` proof header set.
         resp.headers["Access-Control-Allow-Headers"]?.to_s.should contain("DPoP")
       end
@@ -219,7 +219,7 @@ describe "OAuth::Cors" do
         headers = HTTP::Headers{"Origin" => "https://app.example.com"}
         resp = call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: headers))
         resp.headers["Access-Control-Allow-Origin"]?.should eq("https://app.example.com")
-        resp.headers["Access-Control-Allow-Credentials"]?.should eq("true")
+        resp.headers["Access-Control-Allow-Credentials"]?.should be_nil
         resp.headers["Vary"]?.to_s.should contain("Origin")
       end
     end
@@ -258,7 +258,9 @@ describe "OAuth::Cors" do
         Facet::OAuth::OriginCache.origin_allowed?("https://new.example.com").should be_false
 
         # A new app added between requests is invisible until `mark_stale` runs.
-        create_test_app(db, "test-app-2", allowed_origins: ["https://new.example.com"])
+        create_test_app(db, "test-app-2",
+          redirect_uris: ["https://new.example.com/cb"],
+          allowed_origins: ["https://new.example.com"])
         Facet::OAuth::OriginCache.origin_allowed?("https://new.example.com").should be_false
 
         # The Pub/Sub subscriber (`Event::Subscriber::AppCache`) calls
@@ -269,6 +271,20 @@ describe "OAuth::Cors" do
       end
     end
 
+    it "filters a stored origin that does not belong to the app" do
+      with_db do |db|
+        app_id, _ = create_test_app(db, "test-app", allowed_origins: ["https://app.example.com"])
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{allowed_origins}', $2::jsonb) WHERE id = $1",
+          app_id,
+          %q(["https://app.example.com", "https://hostile.example.com"]),
+        )
+        Facet::OAuth::OriginCache.reset
+        Facet::OAuth::OriginCache.origin_allowed?("https://app.example.com").should be_true
+        Facet::OAuth::OriginCache.origin_allowed?("https://hostile.example.com").should be_false
+      end
+    end
+
     it "rebuilds on read when the staleness bound expires (fanout lost)" do
       # A 3 s bound: the in-window document writes must complete inside the
       # bound so the currency hydration they trigger cannot fire a rebuild
@@ -276,12 +292,16 @@ describe "OAuth::Cors" do
       with_cache_ttl(3) do
         with_db do |db|
           # Warm the cache under the bound: the snapshot stamp starts here.
-          create_test_app(db, "ttl-app", allowed_origins: ["https://ttl.example.com"])
+          create_test_app(db, "ttl-app",
+            redirect_uris: ["https://ttl.example.com/cb"],
+            allowed_origins: ["https://ttl.example.com"])
           Facet::OAuth::OriginCache.origin_allowed?("https://ttl.example.com").should be_true
 
           # A new app lands in the DB while Redis is down: no fanout fires,
           # so `mark_stale` never runs.
-          create_test_app(db, "ttl-app-2", allowed_origins: ["https://after.example.com"])
+          create_test_app(db, "ttl-app-2",
+            redirect_uris: ["https://after.example.com/cb"],
+            allowed_origins: ["https://after.example.com"])
         end
 
         # Inside the bound the warm snapshot still serves — the new origin
