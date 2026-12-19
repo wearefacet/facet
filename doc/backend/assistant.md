@@ -331,7 +331,7 @@ Conversation creation is gated by `write core.DocType` AND `write core.Domain` o
 |---|---|---|
 | `POST` | `/Api/assistant/domain-builder/conversations` | Create a conversation + draft domain. Body: `{target_name?, description?, draft_domain?, language?}`. Returns `201` with the conversation record. A preview-capability caller (see Auth model) is bound to the token's draft instead. |
 
-The streaming endpoint is the same `POST /Api/assistant/conversations/:id/stream` as for any other conversation. The streaming route detects a domain-builder conversation via `Context.from_conversation_context(conversation.context)` and, on a hit, wires `Registrar.register` as the `tool_registrar`.
+The streaming endpoint is the same `POST /Api/assistant/conversations/:id/stream` as for any other conversation. The streaming route detects a domain-builder conversation via `Context.from_conversation_context(conversation.context)` and, on a hit, wires `Registrar.register(agent, context)` as the `tool_registrar`. Each database-backed tool callback opens its own connection on the agent fiber at call time — see `doc/backend/agent-conversations.md` → Fiber ownership.
 
 ### Prompt
 
@@ -340,6 +340,8 @@ The streaming endpoint is the same `POST /Api/assistant/conversations/:id/stream
 ### Tools (26)
 
 All tool callbacks return a JSON string in the shared `Facet::Assistant::Tools` envelope (`src/assistant/tools.cr`). Success: `{"ok":true,"data":...}`. Error: `{"ok":false,"error":"...","details":[...]}`.
+
+Database-backed callbacks run on the agent fiber, concurrently with the drain fiber's checkpoint writes. They open their own connection per call (the registrar's `register_db_tool` wrapper) and never capture a route connection — see `doc/backend/agent-conversations.md` → Fiber ownership.
 
 **Exception:** `read_skill` returns the skill's raw markdown body on success (no envelope) — the body already begins with a `# Title` heading. Returning it raw avoids JSON-escaping the markdown. Errors still use the standard envelope.
 

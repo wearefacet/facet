@@ -31,16 +31,16 @@ end
 # ── Helpers ─────────────────────────────────────────────────────────────────
 
 # Builds a real `Agent`, registers the full domain-builder tool set onto
-# it, and returns it. The `db` is the test's connection captured by every
-# tool callback.
-def build_domain_builder_agent(db : DB::Connection, context : Facet::Assistant::DomainBuilder::Context) : Agent
+# it, and returns it. Tool callbacks open their own connection when called —
+# the registrar captures no connection.
+def build_domain_builder_agent(context : Facet::Assistant::DomainBuilder::Context) : Agent
   config = Agent::Config.new(
     api_key: "test",
     api_endpoint: "http://localhost:0",
     model: "test-model",
   )
   agent = Agent.new(config)
-  Facet::Assistant::DomainBuilder::Registrar.register(agent, db, context)
+  Facet::Assistant::DomainBuilder::Registrar.register(agent, context)
   agent
 end
 
@@ -164,7 +164,7 @@ module Facet::Assistant::DomainBuilder
       it "registers every tool in TOOL_NAMES and none are left out" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           # Every tool name in TOOL_NAMES should resolve to a registered
           # callback.
@@ -176,13 +176,45 @@ module Facet::Assistant::DomainBuilder
       end
     end
 
+    # ── Connection ownership ──────────────────────────────────────────────
+
+    describe "connection ownership" do
+      it "opens the tool connection on the callback fiber instead of sharing the caller's pinned connection" do
+        with_db do |db|
+          context = make_domain_builder_context(db)
+          agent = build_domain_builder_agent(context)
+
+          # Hold an uncommitted row on the caller fiber's pinned connection.
+          # A callback that captured that connection would see the row when
+          # run from another fiber; the callback must open its own connection
+          # and see only committed rows.
+          result = Facet::Database.with_transaction(db) do |txn|
+            Facet::Mutation::Client.create(
+              txn, "core", "Domain", doc_id: "uncommitted-domain",
+              content: %({"description":"hidden"}),
+              actioner_id: "system:test",
+            )
+            done = Channel(JSON::Any).new(1)
+            spawn do
+              done.send(call_domain_builder_tool(agent, "list_domains", {} of String => JSON::Any))
+            end
+            done.receive
+          end
+
+          result["ok"].as_bool.should be_true
+          ids = result["data"].as_a.map(&.["id"].as_s)
+          ids.should_not contain("uncommitted-domain")
+        end
+      end
+    end
+
     # ── Draft-domain guards (the most important behavior) ────────────────
 
     describe "draft-domain guards" do
       it "create_doctype rejects a definition whose domain is not the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           # definition.domain = "live-domain" ≠ draft
           definition = doctype_definition_json("Widget", "live-domain")
@@ -197,7 +229,7 @@ module Facet::Assistant::DomainBuilder
       it "update_doctype refuses a doctype that belongs to another domain" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           # Seed a doctype in a live domain.
           Facet::Mutation::Client.create(
@@ -222,7 +254,7 @@ module Facet::Assistant::DomainBuilder
       it "update_doctype refuses a core doctype without unsafe_core_edit" do
         with_db do |db|
           core_context = seed_core_draft_context(db)
-          agent = build_domain_builder_agent(db, core_context)
+          agent = build_domain_builder_agent(core_context)
 
           seed_doctype_in_draft(db, "core", "Comment")
 
@@ -239,7 +271,7 @@ module Facet::Assistant::DomainBuilder
       it "update_doctype refuses a core doctype when unsafe_core_edit is false" do
         with_db do |db|
           core_context = seed_core_draft_context(db)
-          agent = build_domain_builder_agent(db, core_context)
+          agent = build_domain_builder_agent(core_context)
 
           seed_doctype_in_draft(db, "core", "Comment")
 
@@ -256,7 +288,7 @@ module Facet::Assistant::DomainBuilder
       it "update_doctype allows a core doctype when unsafe_core_edit is true" do
         with_db do |db|
           core_context = seed_core_draft_context(db)
-          agent = build_domain_builder_agent(db, core_context)
+          agent = build_domain_builder_agent(core_context)
 
           seed_doctype_in_draft(db, "core", "Comment")
 
@@ -280,7 +312,7 @@ module Facet::Assistant::DomainBuilder
       it "delete_doctype refuses a doctype that belongs to another domain" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           Facet::Mutation::Client.create(
             db, "core", "Domain", doc_id: "live-domain", content: "{}",
@@ -299,7 +331,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document_view rejects when the parent doctype is not in the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           Facet::Mutation::Client.create(
             db, "core", "Domain", doc_id: "live-domain", content: "{}",
@@ -319,7 +351,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document refuses a doctype not registered in the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           # No doctype `Widget` exists in the draft at all — the guard
           # lookups `#{draft}.Widget` and finds nothing.
@@ -335,7 +367,7 @@ module Facet::Assistant::DomainBuilder
       it "delete_document refuses when the document does not exist in the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "delete_document",
             {"doctype" => JSON::Any.new("Widget"),
@@ -353,7 +385,7 @@ module Facet::Assistant::DomainBuilder
       it "create_doctype reports a missing definition" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "create_doctype", {} of String => JSON::Any)
           result["ok"].as_bool.should be_false
@@ -364,7 +396,7 @@ module Facet::Assistant::DomainBuilder
       it "create_doctype missing-argument error asks for a complete re-emit" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "create_doctype", {} of String => JSON::Any)
           result["ok"].as_bool.should be_false
@@ -378,7 +410,7 @@ module Facet::Assistant::DomainBuilder
       it "get_doctype reports a missing doctype_id" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "get_doctype", {} of String => JSON::Any)
           result["ok"].as_bool.should be_false
@@ -389,7 +421,7 @@ module Facet::Assistant::DomainBuilder
       it "read_skill reports a missing name" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "read_skill", {} of String => JSON::Any)
           result["ok"].as_bool.should be_false
@@ -404,7 +436,7 @@ module Facet::Assistant::DomainBuilder
       it "list_domains returns live domains as rows" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           # Seed a live domain.
           Facet::Mutation::Client.create(
@@ -425,7 +457,7 @@ module Facet::Assistant::DomainBuilder
       it "list_doctypes defaults to the draft domain and returns seeded doctypes" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -441,7 +473,7 @@ module Facet::Assistant::DomainBuilder
       it "get_doctype returns a definition and works cross-domain" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           # Live domain + doctype.
           Facet::Mutation::Client.create(
@@ -461,7 +493,7 @@ module Facet::Assistant::DomainBuilder
       it "get_doctype returns an error when the doctype does not exist" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "get_doctype",
             {"doctype_id" => JSON::Any.new("nope.NotFound")})
@@ -473,7 +505,7 @@ module Facet::Assistant::DomainBuilder
       it "list_document_views returns views for a draft doctype" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
           call_domain_builder_tool(agent, "create_document_view",
@@ -493,7 +525,7 @@ module Facet::Assistant::DomainBuilder
       it "list_document_views rejects a doctype outside the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           Facet::Mutation::Client.create(
             db, "core", "Domain", doc_id: "live-domain", content: "{}",
@@ -511,7 +543,7 @@ module Facet::Assistant::DomainBuilder
       it "get_document_view returns the full template" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
           create_result = call_domain_builder_tool(agent, "create_document_view",
@@ -531,7 +563,7 @@ module Facet::Assistant::DomainBuilder
       it "get_document_view returns an error for an unknown view" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "get_document_view",
             {"doc_id" => JSON::Any.new("01NONEXISTENT")})
@@ -543,7 +575,7 @@ module Facet::Assistant::DomainBuilder
       it "list_collection_views returns views for a draft doctype" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
           call_domain_builder_tool(agent, "create_collection_view",
@@ -563,7 +595,7 @@ module Facet::Assistant::DomainBuilder
       it "get_collection_view returns the full config" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
           create_result = call_domain_builder_tool(agent, "create_collection_view",
@@ -584,7 +616,7 @@ module Facet::Assistant::DomainBuilder
       it "get_domain returns the draft domain content" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "get_domain",
             {"domain" => JSON::Any.new(context.draft_domain)})
@@ -597,7 +629,7 @@ module Facet::Assistant::DomainBuilder
       it "read_skill returns the raw markdown body" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool_raw(agent, "read_skill",
             {"name" => JSON::Any.new("iteration-workflow")})
@@ -613,7 +645,7 @@ module Facet::Assistant::DomainBuilder
       it "read_skill returns an error for an unknown skill" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "read_skill",
             {"name" => JSON::Any.new("nonexistent")})
@@ -629,7 +661,7 @@ module Facet::Assistant::DomainBuilder
       it "returns the doctype_id and an issues array" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -650,7 +682,7 @@ module Facet::Assistant::DomainBuilder
       it "returns the draft domain, its domain_issues and its doctypes" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -671,12 +703,12 @@ module Facet::Assistant::DomainBuilder
       end
 
       it "reports a missing draft domain instead of raising" do
-        with_db do |db|
+        with_db do |_db|
           # A context whose draft_domain points at no projection. The read
           # tools register without the draft guard, so the tool — not the
           # registrar — must surface the 404 as an error payload.
           context = Facet::Assistant::DomainBuilder::Context.new(draft_domain: "ghost-domain")
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           # The draft guard skipped the write tools for this context.
           agent.registered_tool_callback("create_doctype").should be_nil
@@ -694,7 +726,7 @@ module Facet::Assistant::DomainBuilder
       it "create_doctype accepts a valid definition scoped to the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           definition = doctype_definition_json("Widget", context.draft_domain)
           result = call_domain_builder_tool(agent, "create_doctype",
@@ -709,7 +741,7 @@ module Facet::Assistant::DomainBuilder
       it "update_doctype replaces an existing definition in the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -727,7 +759,7 @@ module Facet::Assistant::DomainBuilder
       it "delete_doctype soft-deletes a doctype in the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -751,7 +783,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document_view persists a view under a draft doctype" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -770,7 +802,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document_view rejects a malformed template with node paths" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -792,7 +824,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document_view rejects an input bound to an unknown field" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget") # fields: label
 
@@ -810,7 +842,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document_view rejects a dotted input binding against the definition" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           # A doctype with a nested object field — the exact shape the
           # Widget incident shipped: config.enabled / config.version.
@@ -847,7 +879,7 @@ module Facet::Assistant::DomainBuilder
       it "update_document_view updates an existing view" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -878,7 +910,7 @@ module Facet::Assistant::DomainBuilder
       it "delete_document_view soft-deletes a view" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -899,7 +931,7 @@ module Facet::Assistant::DomainBuilder
       it "create_collection_view persists a view under a draft doctype" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -927,7 +959,7 @@ module Facet::Assistant::DomainBuilder
       it "create_collection_view rejects a doctype outside the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           Facet::Mutation::Client.create(
             db, "core", "Domain", doc_id: "live-domain", content: "{}",
@@ -948,7 +980,7 @@ module Facet::Assistant::DomainBuilder
       it "update_collection_view updates an existing view" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -978,7 +1010,7 @@ module Facet::Assistant::DomainBuilder
       it "delete_collection_view soft-deletes a view" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -999,7 +1031,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document persists a document of a draft doctype" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -1016,7 +1048,7 @@ module Facet::Assistant::DomainBuilder
       it "list_documents returns doc_id and parent_id per item" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -1040,7 +1072,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document seeds a child document under a parent" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           seed_doctype_in_draft(db, context.draft_domain, "Machine")
           seed_child_doctype_in_draft(db, context.draft_domain, "MachinePart", "Machine")
@@ -1074,7 +1106,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document refuses a child doctype without parent_id" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           seed_doctype_in_draft(db, context.draft_domain, "Machine")
           seed_child_doctype_in_draft(db, context.draft_domain, "MachinePart", "Machine")
@@ -1091,7 +1123,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document refuses parent_id on a root doctype" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           seed_doctype_in_draft(db, context.draft_domain, "Machine")
 
@@ -1108,7 +1140,7 @@ module Facet::Assistant::DomainBuilder
       it "create_document refuses a parent_id pointing outside the draft" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           seed_doctype_in_draft(db, context.draft_domain, "Machine")
           seed_child_doctype_in_draft(db, context.draft_domain, "MachinePart", "Machine")
@@ -1126,7 +1158,7 @@ module Facet::Assistant::DomainBuilder
       it "delete_document soft-deletes a draft document" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -1159,7 +1191,7 @@ module Facet::Assistant::DomainBuilder
         with_db do |db|
           owner_id = Facet::Util::ScriptHelpers.ulid
           context = make_domain_builder_context(db, owner_id)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           definition = doctype_definition_json("Widget", context.draft_domain)
           result = call_domain_builder_tool(agent, "create_doctype",
@@ -1187,7 +1219,7 @@ module Facet::Assistant::DomainBuilder
         with_db do |db|
           owner_id = Facet::Util::ScriptHelpers.ulid
           context = make_domain_builder_context(db, owner_id)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           definition = doctype_definition_json("Widget", context.draft_domain)
           result = call_domain_builder_tool(agent, "create_doctype",
@@ -1213,7 +1245,7 @@ module Facet::Assistant::DomainBuilder
         with_db do |db|
           owner_id = Facet::Util::ScriptHelpers.ulid
           context = make_domain_builder_context(db, owner_id)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -1240,7 +1272,7 @@ module Facet::Assistant::DomainBuilder
         with_db do |db|
           owner_id = Facet::Util::ScriptHelpers.ulid
           context = make_domain_builder_context(db, owner_id)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           doctype_id = seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -1265,7 +1297,7 @@ module Facet::Assistant::DomainBuilder
         with_db do |db|
           owner_id = Facet::Util::ScriptHelpers.ulid
           context = make_domain_builder_context(db, owner_id)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           seed_doctype_in_draft(db, context.draft_domain, "Widget")
 
@@ -1295,7 +1327,7 @@ module Facet::Assistant::DomainBuilder
       it "preview_view acks a document-kind payload" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "preview_view",
             {"kind"     => JSON::Any.new("document"),
@@ -1310,7 +1342,7 @@ module Facet::Assistant::DomainBuilder
       it "preview_view acks a collection-kind payload" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "preview_view",
             {"kind"    => JSON::Any.new("collection"),
@@ -1323,7 +1355,7 @@ module Facet::Assistant::DomainBuilder
       it "preview_view rejects an unknown kind / surface / missing template" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           call_domain_builder_tool(agent, "preview_view",
             {"kind" => JSON::Any.new("grid")})["ok"].as_bool.should be_false
@@ -1340,7 +1372,7 @@ module Facet::Assistant::DomainBuilder
       it "preview_view error names the missing companion argument" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           # kind='document' without 'template' names the missing 'template'.
           doc_err = call_domain_builder_tool(agent, "preview_view",
@@ -1363,7 +1395,7 @@ module Facet::Assistant::DomainBuilder
       it "go_to_page acks a known page and rejects an unknown one" do
         with_db do |db|
           context = make_domain_builder_context(db)
-          agent = build_domain_builder_agent(db, context)
+          agent = build_domain_builder_agent(context)
 
           result = call_domain_builder_tool(agent, "go_to_page",
             {"page"       => JSON::Any.new("doctype"),

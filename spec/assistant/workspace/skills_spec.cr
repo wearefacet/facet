@@ -65,8 +65,8 @@ module Facet::Assistant::Workspace
     # The read_skill tool maps an unknown name to the error envelope.
     describe "read_skill tool envelope" do
       it "errors on an unknown name through a registered agent" do
-        with_db do |db|
-          agent = build_workspace_agent(db, Facet::RBAC::AuthContext.denied)
+        with_db do |_db|
+          agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
 
           cb = agent.registered_workspace_tool_callback("read_skill")
           result = JSON.parse(cb.not_nil!.call({"name" => JSON::Any.new("nope")}))

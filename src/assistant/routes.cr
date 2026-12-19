@@ -467,19 +467,16 @@ module Facet
         redis_url = Facet::Config.instance.event.url
         cancel_ttl = Facet::Config.instance.assistant.cancel_ttl_seconds
 
-        Database.with_db do |db|
-          session = Stream::Session.new(
-            db,
-            conversation_id: conversation_id,
-            content: content,
-            attachments: attachments,
-            account_id: gate[:caller_id],
-            tool_registrar: build_tool_registrar(db, gate[:builder_context], gate[:workspace_context], gate[:app_context], gate[:auth_ctx]),
-            argument_tools: ui_tool_names(gate[:builder_context], gate[:workspace_context]),
-            turn_token: turn_token,
-          )
-          session.run(env.response, redis_url, cancel_ttl, turn_id)
-        end
+        session = Stream::Session.new(
+          conversation_id: conversation_id,
+          content: content,
+          attachments: attachments,
+          account_id: gate[:caller_id],
+          tool_registrar: build_tool_registrar(gate[:builder_context], gate[:workspace_context], gate[:app_context], gate[:auth_ctx]),
+          argument_tools: ui_tool_names(gate[:builder_context], gate[:workspace_context]),
+          turn_token: turn_token,
+        )
+        session.run(env.response, redis_url, cancel_ttl, turn_id)
 
         # The socket can die after the last guarded write in the session.
         # The terminating chunk inside close then raises a raw `IO::Error`
@@ -579,11 +576,11 @@ module Facet
       # caller's auth context — an assistant without tools is useless, and
       # the create route refuses a body `enabled_tools` (the set is
       # server-owned).
-      private def self.build_tool_registrar(db, builder_context, workspace_context, app_context, auth_ctx)
+      private def self.build_tool_registrar(builder_context, workspace_context, app_context, auth_ctx)
         if builder_ctx = builder_context
-          ->(agent : Agent) { DomainBuilder::Registrar.register(agent, db, builder_ctx) }
+          ->(agent : Agent) { DomainBuilder::Registrar.register(agent, builder_ctx) }
         elsif workspace_ctx = workspace_context
-          ->(agent : Agent) { Workspace::Registrar.register(agent, db, workspace_ctx, auth_ctx) }
+          ->(agent : Agent) { Workspace::Registrar.register(agent, workspace_ctx, auth_ctx) }
         elsif app_context
           ->(agent : Agent) { App::Registrar.register(agent, auth_ctx) }
         else

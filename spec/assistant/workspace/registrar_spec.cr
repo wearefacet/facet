@@ -35,8 +35,8 @@ describe Facet::Assistant::Workspace::Registrar do
     end
 
     it "exposes exactly the workspace tool set: registry minus ping, read_skill, and the UI tools" do
-      with_db do |db|
-        agent = build_workspace_agent(db, Facet::RBAC::AuthContext.denied)
+      with_db do |_db|
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
 
         expected = (
           Facet::AgentTools::Registry.entries.reject { |e| e.name == "ping" }.map(&.name) +
@@ -59,15 +59,15 @@ describe Facet::Assistant::Workspace::Registrar do
     end
 
     it "does not register ping" do
-      with_db do |db|
-        agent = build_workspace_agent(db, Facet::RBAC::AuthContext.denied)
+      with_db do |_db|
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
         agent.enabled_tools.should_not contain("ping")
       end
     end
 
     it "declares the show_documents ids argument as a non-empty array of strings" do
-      with_db do |db|
-        agent = build_workspace_agent(db, Facet::RBAC::AuthContext.denied)
+      with_db do |_db|
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
         tool = agent.registered_workspace_tool("show_documents").not_nil!
         ids = tool.function.parameters.not_nil!["properties"].as_h["ids"].as_h
         ids["type"].as_s.should eq("array")
@@ -92,7 +92,7 @@ describe Facet::Assistant::Workspace::Registrar do
           caller_id, Facet::RBAC::ActiveRole.from_projection_content(role_content)
         )
 
-        agent = build_workspace_agent(db, ctx)
+        agent = build_workspace_agent(ctx)
         data = workspace_tool_data(agent, "list_documents", {
           "domain"  => JSON::Any.new(domain),
           "doctype" => JSON::Any.new(doctype),
@@ -117,7 +117,7 @@ describe Facet::Assistant::Workspace::Registrar do
         create_ws_doc(db, domain, doctype, "theirs", "iam.Account.#{other_id}")
 
         ctx = scoped_role_context(caller_id, domain, doctype)
-        agent = build_workspace_agent(db, ctx)
+        agent = build_workspace_agent(ctx)
 
         data = workspace_tool_data(agent, "list_documents", {
           "domain"  => JSON::Any.new(domain),
@@ -142,7 +142,7 @@ describe Facet::Assistant::Workspace::Registrar do
         hidden_id = create_ws_doc(db, domain, doctype, "secret", "iam.Account.#{other_id}")
 
         ctx = scoped_role_context(caller_id, domain, doctype)
-        agent = build_workspace_agent(db, ctx)
+        agent = build_workspace_agent(ctx)
 
         result = call_workspace_tool(agent, "get_document", {
           "domain"  => JSON::Any.new(domain),
@@ -169,7 +169,7 @@ describe Facet::Assistant::Workspace::Registrar do
           caller_id, Facet::RBAC::ActiveRole.from_projection_content(role_content)
         )
 
-        agent = build_workspace_agent(db, ctx)
+        agent = build_workspace_agent(ctx)
         result = call_workspace_tool(agent, "create_document", {
           "domain"  => JSON::Any.new(domain),
           "doctype" => JSON::Any.new(doctype),
@@ -191,7 +191,7 @@ describe Facet::Assistant::Workspace::Registrar do
           caller_id, Facet::RBAC::ActiveRole.from_projection_content(role_content)
         )
 
-        agent = build_workspace_agent(db, ctx)
+        agent = build_workspace_agent(ctx)
         data = workspace_tool_data(agent, "create_document", {
           "domain"  => JSON::Any.new(domain),
           "doctype" => JSON::Any.new(doctype),
@@ -226,7 +226,7 @@ describe Facet::Assistant::Workspace::Registrar do
           caller_id, Facet::RBAC::ActiveRole.from_projection_content(role_content)
         )
 
-        agent = build_workspace_agent(db, ctx)
+        agent = build_workspace_agent(ctx)
         args = {
           "domain"  => JSON::Any.new(domain),
           "doctype" => JSON::Any.new(doctype),
@@ -256,7 +256,7 @@ describe Facet::Assistant::Workspace::Registrar do
         domain, doctype = build_agg_doctype(db, "wsreg", %({"name": {"type": "string", "required": true}}))
         create_ws_doc(db, domain, doctype, "Acme", nil)
 
-        agent = build_workspace_agent(db, Facet::RBAC::AuthContext.system)
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.system)
         args = {
           "domain"  => JSON::Any.new(domain),
           "doctype" => JSON::Any.new(doctype),
@@ -278,7 +278,7 @@ describe Facet::Assistant::Workspace::Registrar do
         domain, doctype = build_agg_doctype(db, "wsreg", %({"name": {"type": "string", "required": true}}))
         doc_id = create_ws_doc(db, domain, doctype, "Acme", nil)
 
-        agent = build_workspace_agent(db, Facet::RBAC::AuthContext.system)
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.system)
         data = workspace_tool_data(agent, "navigate", {
           "target"  => JSON::Any.new("document"),
           "domain"  => JSON::Any.new(domain),
@@ -290,9 +290,37 @@ describe Facet::Assistant::Workspace::Registrar do
       end
     end
 
-    it "errors on a bad shape" do
+    it "opens its connection on the callback fiber instead of sharing the caller's pinned connection" do
       with_db do |db|
-        agent = build_workspace_agent(db, Facet::RBAC::AuthContext.denied)
+        domain, doctype = build_agg_doctype(db, "wsreg", %({"name": {"type": "string", "required": true}}))
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.system)
+
+        # Hold an uncommitted document on the caller fiber's pinned
+        # connection. A callback that captured that connection would see the
+        # document when run from another fiber; the callback must open its
+        # own connection and treat the document as unavailable.
+        result = Facet::Database.with_transaction(db) do |txn|
+          doc_id = create_ws_doc(txn, domain, doctype, "Hidden", nil)
+          done = Channel(JSON::Any).new(1)
+          spawn do
+            done.send(call_workspace_tool(agent, "navigate", {
+              "target"  => JSON::Any.new("document"),
+              "domain"  => JSON::Any.new(domain),
+              "doctype" => JSON::Any.new(doctype),
+              "id"      => JSON::Any.new(doc_id),
+            }))
+          end
+          done.receive
+        end
+
+        result["ok"].as_bool.should be_false
+        result["error"].as_s.should contain("not available")
+      end
+    end
+
+    it "errors on a bad shape" do
+      with_db do |_db|
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
 
         # Unknown target kind
         result = call_workspace_tool(agent, "navigate", {
@@ -335,7 +363,7 @@ describe Facet::Assistant::Workspace::Registrar do
         hidden_id = create_ws_doc(db, domain, doctype, "secret", "iam.Account.#{other_id}")
 
         ctx = scoped_role_context(caller_id, domain, doctype)
-        agent = build_workspace_agent(db, ctx)
+        agent = build_workspace_agent(ctx)
 
         result = call_workspace_tool(agent, "navigate", {
           "target"  => JSON::Any.new("document"),
@@ -349,8 +377,8 @@ describe Facet::Assistant::Workspace::Registrar do
     end
 
     it "acks collection and domain targets on shape alone" do
-      with_db do |db|
-        agent = build_workspace_agent(db, Facet::RBAC::AuthContext.denied)
+      with_db do |_db|
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
 
         data = workspace_tool_data(agent, "navigate", {
           "target"    => JSON::Any.new("collection"),
@@ -366,6 +394,41 @@ describe Facet::Assistant::Workspace::Registrar do
           "domain" => JSON::Any.new("wsreg"),
         })
         data["navigated"].as_bool.should be_true
+      end
+    end
+
+    it "opens no database connection for collection or domain targets" do
+      agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
+
+      # Hold the single write-limiter slot: a callback that checks out a
+      # connection blocks on the semaphore, while a shape-only ack returns
+      # without touching the database.
+      Facet::WriteLimiter.configure(
+        Facet::WriteLimiter::Config.new(rate: 1000.0, max_concurrency: 1),
+      )
+      semaphore = Facet::WriteLimiter.concurrency.not_nil!
+      semaphore.wait
+      begin
+        results = [
+          {"target" => JSON::Any.new("collection"), "domain" => JSON::Any.new("wsreg"), "doctype" => JSON::Any.new("T1"), "view_slug" => JSON::Any.new("open")},
+          {"target" => JSON::Any.new("domain"), "domain" => JSON::Any.new("wsreg")},
+        ].map do |args|
+          done = Channel(JSON::Any).new(1)
+          spawn do
+            done.send(call_workspace_tool(agent, "navigate", args))
+          end
+          select
+          when result = done.receive
+            result
+          when timeout(2.seconds)
+            fail "navigate checked out a database connection for target '#{args["target"].as_s}'"
+          end
+        end
+
+        results.each(&.["ok"].as_bool.should(be_true))
+      ensure
+        semaphore.signal
+        Facet::WriteLimiter.reset
       end
     end
   end
@@ -387,7 +450,7 @@ describe Facet::Assistant::Workspace::Registrar do
         missing_id = Facet::Util::ScriptHelpers.ulid
 
         ctx = scoped_role_context(caller_id, domain, doctype)
-        agent = build_workspace_agent(db, ctx)
+        agent = build_workspace_agent(ctx)
 
         data = workspace_tool_data(agent, "show_documents", {
           "domain"  => JSON::Any.new(domain),
@@ -401,8 +464,8 @@ describe Facet::Assistant::Workspace::Registrar do
     end
 
     it "rejects a bad display value" do
-      with_db do |db|
-        agent = build_workspace_agent(db, Facet::RBAC::AuthContext.denied)
+      with_db do |_db|
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
         result = call_workspace_tool(agent, "show_documents", {
           "domain"  => JSON::Any.new("wsreg"),
           "doctype" => JSON::Any.new("T1"),
@@ -415,8 +478,8 @@ describe Facet::Assistant::Workspace::Registrar do
     end
 
     it "rejects a malformed ids argument and reports what it received" do
-      with_db do |db|
-        agent = build_workspace_agent(db, Facet::RBAC::AuthContext.denied)
+      with_db do |_db|
+        agent = build_workspace_agent(Facet::RBAC::AuthContext.denied)
 
         result = call_workspace_tool(agent, "show_documents", {
           "domain"  => JSON::Any.new("wsreg"),

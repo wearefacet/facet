@@ -22,8 +22,9 @@ module Facet
 
         # Creates a new doctype definition in the draft domain. The
         # `definition.domain` field is the authority for the draft guard.
-        private def self.register_create_doctype(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_create_doctype(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "create_doctype",
             "Create a new doctype definition. The `definition` argument is a full DoctypeDefinition object (see read_skill('doctype-anatomy')). `definition.domain` MUST match the draft domain '#{context.draft_domain}'. Returns {doctype_id, schema_version} on success.",
             schema_object(
@@ -32,7 +33,7 @@ module Facet
               },
               required: ["definition"],
             ),
-          ) do |args|
+          ) do |args, db|
             defn_arg = req_any("definition")
 
             domain = defn_arg["domain"]?.try(&.as_s?)
@@ -54,8 +55,9 @@ module Facet
         # Replaces an existing doctype definition. Fetches the current
         # projection first to enforce the draft guard, then refuses a
         # `core` doctype unless the caller passes `unsafe_core_edit: true`.
-        private def self.register_update_doctype(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_update_doctype(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "update_doctype",
             "Replace an existing doctype definition with a new version. `definition.domain` MUST match the draft domain '#{context.draft_domain}'. `doctype_id` AND `definition.domain`/`definition.doctype` cannot change. Editing a `core` doctype (domain 'core', e.g. core.Comment, core.DocType) is refused unless you pass `unsafe_core_edit: true` — such an edit can brick the application or block future migrations. Only pass it when the user explicitly asked for the core change. Returns {doctype_id, mutation_id} on success.",
             schema_object(
@@ -66,7 +68,7 @@ module Facet
               },
               required: ["doctype_id", "definition"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype_id = req_s("doctype_id")
             defn_arg = req_any("definition")
 
@@ -90,8 +92,9 @@ module Facet
         end
 
         # Soft-deletes a doctype definition in the draft domain.
-        private def self.register_delete_doctype(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_delete_doctype(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "delete_doctype",
             "Soft-delete a doctype definition. The doctype MUST belong to the draft domain '#{context.draft_domain}'. Returns {doctype_id, deleted:true} on success.",
             schema_object(
@@ -100,7 +103,7 @@ module Facet
               },
               required: ["doctype_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype_id = req_s("doctype_id")
 
             if err = ensure_doctype_in_draft!(db, context, doctype_id)
@@ -120,8 +123,9 @@ module Facet
         # `parent_doctype` field references a doctype ID. Storage identity
         # is `domain="core", doc_type="DocumentView"`.
 
-        private def self.register_create_document_view(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_create_document_view(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "create_document_view",
             "Create a DocumentView template for a doctype (child of core.DocType). 'parent_doctype' MUST be the exact qualified doctype id returned by create_doctype or list_doctypes (e.g. '#{context.draft_domain}.Widget') — never a bare name, the domain alone, or free text. The doctype must belong to the draft domain '#{context.draft_domain}'. Prefer the auto 'input' node for every editable field — it renders the correct control from the field's declared type (enum options, reference target, required flag, url/phone/number keyboards all derive); use a specialized 'input-*' node only to force a control. Every template node MUST carry a 'type'; the root is usually 'col'. The template is validated structurally and against the parent doctype definition — malformed trees, input nodes bound to unknown/dotted/container/read-only fields, and input/type affinity mismatches are rejected or warned with a 'details' array (fix the template and retry). Returns {doc_id, parent_doctype, kind, warnings?} on success.",
             schema_object(
@@ -132,7 +136,7 @@ module Facet
               },
               required: ["parent_doctype", "kind"],
             ),
-          ) do |args|
+          ) do |args, db|
             parent_doctype = req_s("parent_doctype")
             kind = req_s("kind")
             template = args["template"]?
@@ -169,8 +173,9 @@ module Facet
           end
         end
 
-        private def self.register_update_document_view(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_update_document_view(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "update_document_view",
             "Update an existing DocumentView template. `template` replaces the full template object; `kind` is optional. Prefer the auto 'input' node for every editable field — it renders the correct control from the field's declared type; use a specialized 'input-*' node only to force a control. The template is validated structurally and against the parent doctype definition — malformed trees, input nodes bound to unknown/dotted/container/read-only fields, and input/type affinity mismatches are rejected or warned with a 'details' array (fix the template and retry). The view must belong to a doctype in the draft domain '#{context.draft_domain}'. Returns {doc_id, updated:true, warnings?} on success.",
             schema_object(
@@ -181,7 +186,7 @@ module Facet
               },
               required: ["doc_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doc_id = req_s("doc_id")
 
             if err = ensure_view_in_draft!(db, context, doc_id)
@@ -216,15 +221,16 @@ module Facet
           end
         end
 
-        private def self.register_delete_document_view(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_delete_document_view(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "delete_document_view",
             "Soft-delete a DocumentView template. The view must belong to a doctype in the draft domain '#{context.draft_domain}'. Returns {doc_id, deleted:true} on success.",
             schema_object(
               properties: {"doc_id" => {"type" => "string"}},
               required: ["doc_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doc_id = req_s("doc_id")
 
             if err = ensure_view_in_draft!(db, context, doc_id)
@@ -246,8 +252,9 @@ module Facet
         # system. `owner_id` is left to the Lua create hook (general vs
         # personal) and is immutable after create.
 
-        private def self.register_create_collection_view(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_create_collection_view(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "create_collection_view",
             "Create a CollectionView (saved listing surface) for a doctype in the draft domain '#{context.draft_domain}'. `doctype` is the qualified doctype id. `owner_id` is optional: omit for a general (shared) view, set for a personal view. Returns {doc_id, name, surface} on success.",
             schema_object(
@@ -260,7 +267,7 @@ module Facet
               },
               required: ["doctype", "name", "surface"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype = req_s("doctype")
             name = req_s("name")
             surface = req_s("surface")
@@ -292,8 +299,9 @@ module Facet
           end
         end
 
-        private def self.register_update_collection_view(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_update_collection_view(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "update_collection_view",
             "Update an existing CollectionView. `name`, `surface`, and `config` are optional — pass only what changes. `owner_id` is immutable and cannot be changed here. The view must belong to a doctype in the draft domain '#{context.draft_domain}'. Returns {doc_id, updated:true} on success.",
             schema_object(
@@ -305,7 +313,7 @@ module Facet
               },
               required: ["doc_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doc_id = req_s("doc_id")
 
             if err = ensure_collection_view_in_draft!(db, context, doc_id)
@@ -334,15 +342,16 @@ module Facet
           end
         end
 
-        private def self.register_delete_collection_view(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_delete_collection_view(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "delete_collection_view",
             "Soft-delete a CollectionView. The view must belong to a doctype in the draft domain '#{context.draft_domain}'. Returns {doc_id, deleted:true} on success.",
             schema_object(
               properties: {"doc_id" => {"type" => "string"}},
               required: ["doc_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doc_id = req_s("doc_id")
 
             if err = ensure_collection_view_in_draft!(db, context, doc_id)
@@ -361,8 +370,9 @@ module Facet
         # Creates a sample document of a doctype in the draft domain —
         # the LLM uses this to smoke-test the doctype definition, including
         # child documents of a composition (parts under a sample machine).
-        private def self.register_create_document(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_create_document(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "create_document",
             "Create a sample document of a doctype in the draft domain '#{context.draft_domain}' to smoke-test a definition. `content` is the document body. For a child doctype (one declaring member_of) pass `parent_id` — the id of a parent document in the draft; the tool refuses `parent_id` on a root doctype. Returns {doc_id, mutation_id} on success.",
             schema_object(
@@ -373,7 +383,7 @@ module Facet
               },
               required: ["doctype", "content"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype = req_s("doctype")
 
             # Verify the doctype is in the draft domain.
@@ -442,8 +452,9 @@ module Facet
         end
 
         # Deletes a sample document in the draft domain.
-        private def self.register_delete_document(agent : Agent, db : DB::Connection, context : Context) : Nil
-          agent.register_tool(
+        private def self.register_delete_document(agent : Agent, context : Context) : Nil
+          register_db_tool(
+            agent,
             "delete_document",
             "Soft-delete a sample document in the draft domain '#{context.draft_domain}'. Returns {doc_id, deleted:true} on success.",
             schema_object(
@@ -453,7 +464,7 @@ module Facet
               },
               required: ["doctype", "doc_id"],
             ),
-          ) do |args|
+          ) do |args, db|
             doctype = req_s("doctype")
             doc_id = req_s("doc_id")
 

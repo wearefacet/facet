@@ -587,6 +587,65 @@ describe "Workspace Assistant Routes" do
       end
     end
 
+    it "completes a streamed tool turn with write_limiter.max_concurrency = 1" do
+      server = nil
+      begin
+        conv_id, auth_ctx = with_db do |db|
+          domain, doctype = build_agg_doctype(db, "wslimited", %({"name": {"type": "string", "required": true}}))
+          create_ws_doc(db, domain, doctype, "Streamable", nil)
+
+          role_id = "ws_limited_#{unique_suffix}"
+          account_id = create_ws_role_and_account(db, role_id, true)
+          caller_ctx = ws_auth_context(db, account_id, role_id)
+
+          srv = WorkspaceStreamMock.new([
+            ws_tool_call("navigate", %({"target":"domain","domain":"#{domain}"})),
+            ws_tool_call("list_documents", %({"domain":"#{domain}","doctype":"#{doctype}"})),
+          ])
+          server = srv
+          conversation_id = insert_ws_conversation(db, "http://localhost:#{srv.port}", account_id)
+          {conversation_id, caller_ctx}
+        end
+
+        # With one write slot, a route that held its connection across
+        # `session.run` would block every tool callback that opens its own
+        # connection while the drain waits for the agent.
+        Facet::WriteLimiter.configure(
+          Facet::WriteLimiter::Config.new(rate: 1000.0, max_concurrency: 1),
+        )
+
+        body = JSON.build { |j| j.object { j.field "content", "show me the documents" } }
+        headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
+        done = Channel(HTTP::Client::Response).new(1)
+        spawn do
+          done.send(call_api_as(
+            HTTP::Request.new("POST", "/Api/assistant/conversations/#{conv_id}/stream", headers: headers, body: body),
+            auth_ctx,
+          ))
+        end
+        response = select
+        when r = done.receive
+          r
+        when timeout(10.seconds)
+          fail "streamed turn deadlocked under write_limiter.max_concurrency = 1"
+        end
+
+        response.status_code.should eq(200)
+        chunks = ws_sse_chunks(response.body)
+        tool_calls = chunks.select { |c| c["kind"].as_s == "tool_call" }
+
+        nav_chunk = tool_calls.find { |c| c["name"].as_s == "navigate" && c["status"].as_s == "ok" }
+        nav_chunk.should_not be_nil
+        list_chunk = tool_calls.find { |c| c["name"].as_s == "list_documents" && c["status"].as_s == "ok" }
+        list_chunk.should_not be_nil
+        list_chunk.not_nil!["result"].as_s.should contain("Streamable")
+        response.body.should contain("event: done")
+      ensure
+        Facet::WriteLimiter.reset
+        server.try(&.close)
+      end
+    end
+
     it "keeps the builder argument_tools wiring: preview_view arguments stay forwarded" do
       server = WorkspaceStreamMock.new([
         ws_tool_call("preview_view", %({"kind":"document","template":{"type":"text","value":"hi"}})),
