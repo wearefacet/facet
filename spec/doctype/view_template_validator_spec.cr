@@ -291,7 +291,80 @@ module Facet::Doctype
       issues.first.path.should eq("template.options.0.label")
     end
 
+    # ── header chips (F10-N10) ────────────────────────────────────────
+
+    it "errors on a header chip entry that is not a string" do
+      issues = ViewTemplateValidator.validate(JSON.parse(%({
+        "type": "header", "chips": [{ "field": "status" }]
+      })))
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:error)
+      issues.first.path.should eq("template.chips.0")
+      issues.first.message.should contain("non-empty field key string")
+    end
+
+    it "errors when header chips is not an array" do
+      issues = ViewTemplateValidator.validate(JSON.parse(%({
+        "type": "header", "chips": "$status"
+      })))
+      issues.size.should eq(1)
+      issues.first.severity.should eq(:error)
+      issues.first.path.should eq("template.chips")
+    end
+
+    it "accepts header chips as non-empty strings" do
+      ViewTemplateValidator.validate(JSON.parse(%({
+        "type": "header", "chips": ["$status", "category"]
+      }))).should be_empty
+    end
+
     # ── relation ──────────────────────────────────────────────────────
+
+    it "errors on a relation with a bare doctype (F10-N9)" do
+      issues = ViewTemplateValidator.validate(JSON.parse(%({
+        "type": "relation", "label": "Lines", "doctype": "SpecLine",
+        "source": { "kind": "children", "rel": "spec_lines" }
+      })))
+      rel_issues = issues.select { |i| i.path == "template.doctype" }
+      rel_issues.size.should eq(1)
+      rel_issues.first.severity.should eq(:error)
+      rel_issues.first.message.should contain("must be qualified as 'domain.Doctype'")
+      rel_issues.first.message.should contain("SpecLine")
+    end
+
+    it "suggests the same-domain qualified doctype for a bare relation doctype" do
+      with_db do |db|
+        ensure_domain(db, "vtvrel")
+        parent = relation_parent_definition
+        persist_relation_doctype(db, parent)
+        persist_relation_doctype(db, relation_child_definition)
+
+        issues = ViewTemplateValidator.validate(JSON.parse(%({
+          "type": "relation", "label": "Lines", "doctype": "OrderLine",
+          "source": { "kind": "children", "rel": "lines" }
+        })), parent)
+        issue = issues.find! { |i| i.path == "template.doctype" }
+        issue.severity.should eq(:error)
+        issue.message.should contain("did you mean 'vtvrel.OrderLine'?")
+      end
+    end
+
+    it "errors when a children relation doctype does not match the child named by source.rel" do
+      with_db do |db|
+        ensure_domain(db, "vtvrel")
+        parent = relation_parent_definition
+        persist_relation_doctype(db, parent)
+        persist_relation_doctype(db, relation_child_definition)
+
+        issues = ViewTemplateValidator.validate(JSON.parse(%({
+          "type": "relation", "label": "Lines", "doctype": "vtvrel.Other",
+          "source": { "kind": "children", "rel": "lines" }
+        })), parent)
+        issue = issues.find! { |i| i.path == "template.doctype" }
+        issue.severity.should eq(:error)
+        issue.message.should contain("does not match the child 'vtvrel.OrderLine'")
+      end
+    end
 
     it "errors on a relation source of unknown kind" do
       issues = ViewTemplateValidator.validate(JSON.parse(%({

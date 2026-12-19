@@ -126,6 +126,25 @@ describe "app hosting dispatch" do
     resp.headers["Cache-Control"].should eq("public, no-cache")
   end
 
+  it "answers 404 when a deployment's stored bytes are missing (F07-N9)" do
+    suffix = unique_suffix
+    host = "gone.app-#{suffix}.example.com"
+    _, deployment_id = with_db do |db|
+      create_hosted_app(db, host, {"index.html" => INDEX_HTML.to_slice})
+    end
+
+    with_db do |db|
+      content = Facet::Mutation::Client.fetch_content(db, "app", "Deployment", deployment_id)
+      artifact_id = content["files"].as_a.first["file"].as_s
+      path = db.query_one("SELECT path FROM artifacts WHERE id = $1", artifact_id, as: String)
+      Facet::Artifact::Uploader.delete(path)
+      Facet::Artifact::Uploader.exists?(path).should be_false
+    end
+
+    resp = get_with_host("/", host)
+    assert_http_status(resp, 404)
+  end
+
   it "serves an exact file path and never a suffix match" do
     host_suffix = unique_suffix
     app_id, _ = with_db do |db|

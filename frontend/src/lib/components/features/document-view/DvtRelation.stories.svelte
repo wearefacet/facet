@@ -377,6 +377,14 @@
 		view: 'capsule',
 		limit: 25
 	} as unknown as RelationNode;
+
+	// The relation `doctype` must be a qualified `domain.Doctype` id; a bare
+	// name cannot load templates and must show the local config error instead
+	// of an empty section (F10-N9).
+	const unqualifiedDoctypeTemplate = {
+		...childrenTemplate,
+		doctype: 'CompanyMembership'
+	} as unknown as RelationNode;
 </script>
 
 <script lang="ts">
@@ -838,6 +846,28 @@
 		// "Forbidden" permissions string.
 		await expect(canvas.getByText('Invalid relation configuration')).toBeVisible();
 		// No row list rendered, and no request fired.
+		await expect(canvas.queryAllByRole('button').length).toBe(0);
+		expect(membershipDs.listCalls).toHaveLength(0);
+	}}
+>
+	{#snippet template(args)}
+		<div class="dvt-story-frame">
+			<DvtRelation template={args.template} document={args.document} {driver} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="UnqualifiedDoctypeShowsConfigError"
+	args={{ template: unqualifiedDoctypeTemplate, document: parentDoc('crm.Company.1') }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const membershipDs = driver.domain('crm').doctype('CompanyMembership') as MockDataSource;
+		membershipDs.listCalls.length = 0;
+		await sleep(200);
+		await expect(
+			canvas.getByText("Invalid relation doctype — use the qualified 'domain.Doctype' form")
+		).toBeVisible();
 		await expect(canvas.queryAllByRole('button').length).toBe(0);
 		expect(membershipDs.listCalls).toHaveLength(0);
 	}}

@@ -466,8 +466,18 @@ module Facet
         when Shrine::Storage::S3
           open_s3(storage, path)
         else
-          storage.open(path)
+          open_fs(storage, path)
         end
+      end
+
+      # Opens a filesystem-backed artifact and maps a missing file to
+      # `ObjectNotFound` — the same error the S3 path raises — so the
+      # artifact and app-hosting routes answer 404 instead of 500 when the
+      # stored bytes are gone.
+      private def self.open_fs(storage : Shrine::Storage::Base, path : String) : IO
+        storage.open(path)
+      rescue File::NotFoundError | Shrine::FileNotFound
+        raise ObjectNotFound.new("storage object not found: #{path}")
       end
 
       # Streams an artifact's bytes to `dest` with no whole-object buffering
@@ -505,7 +515,7 @@ module Facet
         offset : Int64?,
         length : Int64?,
       ) : Int64
-        io = storage.open(path)
+        io = open_fs(storage, path)
         begin
           unless io.responds_to?(:size) && io.responds_to?(:seek)
             raise ObjectNotFound.new("storage object not seekable: #{path}")

@@ -1180,7 +1180,8 @@ module Facet::Doctype
             .select(&.field.==("view"))
           coverage.size.should eq(1)
           coverage.first.message.should contain("does not list every field")
-          coverage.first.message.should contain("notes, stock")
+          coverage.first.message.should contain("notes (use a 'field' node with '$notes')")
+          coverage.first.message.should contain("stock (use a 'field' node with '$stock')")
           coverage.first.message.should_not contain("name")
         end
       end
@@ -1210,9 +1211,40 @@ module Facet::Doctype
           coverage = res.issues.select(&.category.==(:view)).select(&.severity.==(:warning))
             .select(&.field.==("form"))
           coverage.size.should eq(1)
-          coverage.first.message.should contain("notes")
+          coverage.first.message.should contain("notes (use an 'input' node)")
           coverage.first.message.should_not contain("total")
           coverage.first.message.should_not contain("tags")
+        end
+      end
+
+      it "names the wrapper node for container and any fields in the form coverage hint (F10-N8)" do
+        with_db do |db|
+          ensure_domain(db, "formhint")
+          defn = DoctypeDefinition.from_json(%({
+            "doctype": "Gadget",
+            "domain": "formhint",
+            "schema_version": 1,
+            "fields": {
+              "name":    {"type": "string"},
+              "config":  {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+              "refs":    {"type": "array", "items": {"type": "reference", "doctype": "formhint.Other"}},
+              "payload": {"type": "any"}
+            }
+          }))
+          doc_id = persist_doctype_for_check(db, defn)
+          persist_view_for_check(db, doc_id, "form", %({
+            "type": "col",
+            "children": [{"type": "input", "field": "name"}]
+          }))
+
+          res = Check.call(db, doc_id).as(Check::Result)
+          coverage = res.issues.select(&.category.==(:view)).select(&.severity.==(:warning))
+            .select(&.field.==("form"))
+          coverage.size.should eq(1)
+          message = coverage.first.message
+          message.should contain("config (use an 'object' wrapper node with child inputs for the sub-fields)")
+          message.should contain("refs (use an 'input' node — it renders the reference picker list for this field type)")
+          message.should contain("payload (use an 'input' node)")
         end
       end
 
