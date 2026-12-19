@@ -77,9 +77,13 @@ module Facet
         # status it reads after `call_next` is the final one, and app-host
         # responses are counted too.
         Kemal.config.add_handler Facet::HTTP::MetricsHandler.new
-        # Structured request log (replaces Kemal's `RequestLogHandler`,
-        # which would emit a plain-text line on the `kemal` source).
-        Kemal.config.add_handler Facet::HTTP::RequestLogHandler.new
+        # Structured request log. Disable Kemal's built-in handler (it would
+        # emit a second, plain-text line on the `kemal` source), then place
+        # ours in the slot Kemal reserves for it — position 1, after
+        # `InitHandler` — so it wraps every downstream handler and reports
+        # the end-to-end request duration.
+        Kemal.config.logging = false
+        Kemal.config.add_handler Facet::HTTP::RequestLogHandler.new, 1
         Kemal.config.add_handler Facet::Telemetry.middleware
         # Read the `X-Facet-Min-LSN` consistency token into the fiber before
         # any route runs. Inert when no read replica is configured.
