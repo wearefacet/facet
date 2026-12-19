@@ -22,8 +22,14 @@ export const REDIRECT_TO_PARAM = 'redirectTo';
 /** Fixed origin used only to parse and validate candidate return targets. */
 const RETURN_ORIGIN = 'http://facet.invalid';
 
-/** ASCII C0/C1 control characters and DEL — browsers may strip or reinterpret them. */
-const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F-\u009F]/;
+/** Whether the string contains ASCII C0/C1 control characters or DEL — browsers may strip or reinterpret them. */
+function hasControlCharacter(value: string): boolean {
+	for (let index = 0; index < value.length; index++) {
+		const code = value.charCodeAt(index);
+		if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+	}
+	return false;
+}
 
 /**
  * Whether `path` may be used as a post-login return target: relative,
@@ -38,7 +44,7 @@ const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F-\u009F]/;
  */
 export function isSafeReturnTarget(path: string): boolean {
 	if (!path.startsWith('/') || path.startsWith('//')) return false;
-	if (path.includes('\\') || CONTROL_CHARACTERS.test(path)) return false;
+	if (path.includes('\\') || hasControlCharacter(path)) return false;
 	let parsed: URL;
 	try {
 		parsed = new URL(path, RETURN_ORIGIN);

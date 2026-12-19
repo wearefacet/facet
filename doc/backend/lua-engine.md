@@ -215,6 +215,7 @@ The write rule for the compute sandbox is one sentence: a compute runs mid-mutat
 | `util.valid_redirect_uri(s)` | boolean | True for an https URI on any host or an http URI on a loopback host (`localhost`, `*.localhost`, `127.0.0.1`, `::1`), with no fragment/userinfo/query; the only permitted wildcard is a `*` port on an http loopback host |
 | `util.valid_https_url(s)` | boolean | True for an absolute `https` URL with a host — the `iam.OIDCProvider` provider URL rule (the parse is not expressible in Lua patterns) |
 | `util.valid_issuer_url(s)` | boolean | True for an https issuer, or plain `http` on a loopback host so a dev or e2e mock IdP can register without TLS; also rejects a query or fragment (RFC 8414) |
+| `util.origin_owned(origin, host, redirect_uris, slug, no_asset)` | boolean | True when the origin is a valid bare origin owned by the app: its scheme and host match the app's `host`, a `redirect_uris` entry, or the automatic app-hosting domain, or it is a loopback origin |
 | `util.insecure_urls_allowed()` | boolean | The `webhook.allow_insecure_urls` config flag (default `false`) — the scheme half of the webhook target rule |
 | `util.safe_webhook_url(s)` | boolean | The host half of the webhook target rule: true when every resolved address of the URL's host is public or on the allowlist. The scheme rule stays with `util.valid_https_url` / `util.insecure_urls_allowed` |
 | `util.coalesce(...)` | any | Returns the first non-nil, non-empty argument |
