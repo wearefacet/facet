@@ -29,15 +29,15 @@ module Facet
     # ## The breaker
     #
     # The breaker **trips** (reads leave the replica) after `trip_after`
-    # failed polls in a row. It **recovers** after `recover_after`
-    # successful polls in a row, each with a lag at or under
-    # `recover_lag_bytes` — the trip and recover lag ceilings are the same,
-    # since the breaker does not read `trip_lag_bytes` (it is parsed and
-    # validated only). Several polls in a row on each side keep the
-    # breaker from flapping between the two pools. A request that fails to
-    # check a connection out of the read pool also trips it at once
-    # (`trip`) — no statement ran, so the request safely retries on the
-    # primary.
+    # failed polls in a row, or when a successful poll measures a lag above
+    # `trip_lag_bytes` for at least `trip_lag_sustained`. A single lag sample
+    # does not trip it, so a brief replication spike does not move reads. It
+    # **recovers** after `recover_after` successful polls in a row, each with
+    # a lag at or under `recover_lag_bytes`. The gap between the two ceilings
+    # keeps the breaker from flapping: a lag between them neither trips nor
+    # recovers. A request that fails to check a connection out of the read
+    # pool also trips it at once (`trip`) — no statement ran, so the request
+    # safely retries on the primary.
     #
     # On a trip the watermark calls its `on_trip` hook once, so the entry can
     # discard the read pool's idle connections (they point at a dead or
@@ -72,6 +72,9 @@ module Facet
       # consecutive healthy polls (breaker recovers at `recover_after`).
       @consecutive_failures = 0
       @consecutive_healthy = 0
+      # Monotonic ms when the current run above the trip lag ceiling started,
+      # or nil when the last poll was at or under it.
+      @lag_over_since_ms : Int64? = nil
       @waiters = [] of Waiter
       @mutex = Mutex.new
       @stop_channel = Channel(Nil).new(1)
@@ -103,6 +106,7 @@ module Facet
         @recover_after : Int32 = 3,
         @trip_lag_bytes : UInt64? = nil,
         @recover_lag_bytes : UInt64? = nil,
+        @trip_lag_sustained : Time::Span = 1.second,
         @on_trip : Proc(Nil)? = nil,
         @on_recover : Proc(Nil)? = nil,
       )
@@ -255,16 +259,24 @@ module Facet
         pool.query_one("SELECT pg_current_wal_lsn()::text", as: String)
       end
 
-      # The breaker counts one successful poll: it recovers after
-      # `recover_after` in a row, each under the recover lag ceiling.
+      # The breaker counts one successful poll. A lag above the trip ceiling
+      # starts or continues a sustained-lag run; only a run that lasts
+      # `trip_lag_sustained` trips the breaker. A lag at or under the recover
+      # ceiling counts toward recovery; a lag between the ceilings resets the
+      # recovery run without tripping.
       private def record_success(lag : UInt64) : Nil
         @consecutive_failures = 0
+        if trip_ceiling = trip_lag_ceiling
+          if lag > trip_ceiling
+            @consecutive_healthy = 0
+            trip_on_sustained_lag
+            return
+          end
+          @lag_over_since_ms = nil
+        end
         if ceiling = @recover_lag_bytes
           if lag > ceiling
-            # Catching up after a rebuild serves stale reads — as bad as an
-            # unreachable replica. Keep (or take) the breaker open.
             @consecutive_healthy = 0
-            open_breaker("lag")
             return
           end
         end
@@ -273,16 +285,36 @@ module Facet
         close_breaker if @consecutive_healthy >= @recover_after
       end
 
+      # A caller that sets only a recover ceiling keeps the pre-hysteresis
+      # behaviour: that ceiling is also the trip ceiling.
+      private def trip_lag_ceiling : UInt64?
+        @trip_lag_bytes || @recover_lag_bytes
+      end
+
+      # Trips the breaker when the lag stayed above the trip ceiling for at
+      # least `trip_lag_sustained`. A shorter run leaves the breaker closed.
+      private def trip_on_sustained_lag : Nil
+        now = now_ms
+        since = @lag_over_since_ms
+        if since.nil?
+          @lag_over_since_ms = now
+          since = now
+        end
+        return if now - since < @trip_lag_sustained.total_milliseconds.to_i64
+        open_breaker("lag")
+      end
+
       # The breaker counts one failed poll: it trips after `trip_after` in a
       # row.
       private def record_failure(ex : Exception) : Nil
         @consecutive_healthy = 0
+        @lag_over_since_ms = nil
         @consecutive_failures += 1
         open_breaker(ex.class.name) if @consecutive_failures >= @trip_after
       end
 
       # Trips the breaker once. A lag trip uses its own ceiling check in
-      # `record_success`; this only guards the failure path.
+      # `record_success`; this guards the failure and checkout paths.
       private def open_breaker(reason : String) : Nil
         _, won = @open.compare_and_set(false, true)
         return unless won
@@ -297,6 +329,7 @@ module Facet
         _, won = @open.compare_and_set(true, false)
         return unless won
         @consecutive_healthy = 0
+        @lag_over_since_ms = nil
         Log.info { {event: "replica_breaker_recovered", lag_bytes: @lag_bytes.get} }
         @on_recover.try(&.call)
       rescue ex : Exception

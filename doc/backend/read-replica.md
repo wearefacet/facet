@@ -62,8 +62,9 @@ database:
   replica_trip_poll_interval_ms: 10000 # poll cadence while the breaker is open
   replica_trip_after: 2                # failed polls in a row that trip the breaker
   replica_recover_after: 3             # healthy polls in a row that recover it
-  replica_trip_lag_ms: 30000           # validated, not read — see the breaker note
-  replica_recover_lag_ms: 10000        # the lag ceiling — above it trips, at or under it recovers
+  replica_trip_lag_bytes: 30720000     # lag above this starts the trip timer
+  replica_recover_lag_bytes: 10240000  # at or under this counts toward recovery
+  replica_trip_lag_sustained_ms: 1000  # the lag must stay above the trip ceiling this long
   cluster:
     databases:
       main:
@@ -105,13 +106,16 @@ working. A per-entry **circuit breaker** on the watermark moves them off the
 replica and back:
 
 - **Trip.** After `replica_trip_after` failed polls in a row (connect error
-  or timeout), or as soon as a successful poll measures a lag above
-  `replica_recover_lag_ms`. A replica catching up after a rebuild serves stale
-  data to reads without a min LSN — as bad as an unreachable one.
+  or timeout), or when a successful poll measures a lag above
+  `replica_trip_lag_bytes` for at least `replica_trip_lag_sustained_ms`.
+  A single lag sample does not trip it, so a brief replication spike does
+  not move reads. A replica catching up after a rebuild serves stale data
+  to reads without a min LSN — as bad as an unreachable one.
 - **Recover.** After `replica_recover_after` successful polls in a row, each
-  with a lag at or under `replica_recover_lag_ms` — the same ceiling that
-  trips a lagging replica. Several polls each way
-  keep it from flapping.
+  with a lag at or under `replica_recover_lag_bytes`. A lag between the
+  recover and trip ceilings resets the recovery run without tripping. The
+  gap between the two ceilings, the sustain window, and several polls on
+  each side keep the breaker from flapping.
 - **Cadence.** The watermark polls every `replica_poll_interval_ms` while
   healthy and every `replica_trip_poll_interval_ms` while tripped.
 - **A request trips it too.** When a checkout from the replica pool fails
@@ -125,10 +129,11 @@ replica and back:
   recovers.
 
 The polls measure lag in WAL bytes (the `facet_db_replica_lag_bytes`
-gauge). The `_ms` lag keys set the ceiling in equivalent replay time,
+gauge), and the lag ceilings are in WAL bytes. The deprecated
+`replica_trip_lag_ms` and `replica_recover_lag_ms` keys still load,
 converted at 1024 bytes per millisecond — about 1 MiB of replay per
-second. `replica_trip_lag_ms` is parsed and validated but the breaker
-does not read it: `replica_recover_lag_ms` is the only lag ceiling.
+second. Set each ceiling once: setting both the byte key and its `_ms`
+alias fails the config load.
 
 While tripped, a read routes to the **fallback pool**: the primary URL with
 read-only enforcement (`SET default_transaction_read_only = on`), kept small
