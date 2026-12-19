@@ -434,7 +434,7 @@ describe Facet::Assistant::Workspace::Registrar do
   end
 
   describe "show_documents" do
-    it "acks mixed ids: rendered lists the readable, the report names the rest" do
+    it "acks mixed ids, collapsing duplicates: rendered lists the readable, the report names the rest" do
       with_db do |db|
         fields = %({
           "name":     {"type": "string", "required": true},
@@ -455,7 +455,7 @@ describe Facet::Assistant::Workspace::Registrar do
         data = workspace_tool_data(agent, "show_documents", {
           "domain"  => JSON::Any.new(domain),
           "doctype" => JSON::Any.new(doctype),
-          "ids"     => JSON.parse(%(["#{mine_id}", "#{theirs_id}", "#{missing_id}"])),
+          "ids"     => JSON.parse(%(["#{mine_id}", "#{mine_id}", "#{theirs_id}", "#{theirs_id}", "#{missing_id}", "#{missing_id}"])),
         })
         data["rendered"].as_a.map(&.as_s).should eq([mine_id])
         data["skipped"].as_a.map(&.as_s).sort!.should eq([missing_id, theirs_id].sort)

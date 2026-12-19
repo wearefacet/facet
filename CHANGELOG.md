@@ -71,6 +71,7 @@ Notable changes to Facet. The project is pre-1.0: a release can contain breaking
 
 - **Tool-call bars read as sentences, not raw traces.** `ToolCallBar` shows a per-tool icon, a human label derived from the resolved tool output (`tool-call-display.ts`), and a status pill; the technical tool name, arguments, and raw result stay in the disclosure body. Summary text comes from the Paraglide `assistant_tool_*` keys in `messages/en.json` and `messages/fr.json`.
 - **`preview_view` accepts a stored view reference, and its schema is closed.** `kind='document'` now accepts `view_doc_id` (the `core.DocumentView` doc_id from `create_document_view` / `list_document_views`) as an alternative to re-sending the whole `template` tree; the chat card resolves the template through the data driver. The tool schema sets `additionalProperties: false`, and the callback rejects unknown keys and missing-argument calls with an error that lists the allowed keys (`kind`, `template`, `view_doc_id`, `surface`, `config`, `sample_data`, `title`). The domain-builder prompt and `iteration-workflow` skill teach the reference form.
+- **Duplicate `show_documents` ids no longer crash the chat.** A model can repeat a document id in a `show_documents` call; the backend echoed the repeated ids in `rendered`, and the chat's id-keyed document list threw `each_key_duplicate` on live resolution or replay. The tool callback and the frontend parser now collapse repeated ids in first-occurrence order, so each document renders once.
 
 ### Fixed
 

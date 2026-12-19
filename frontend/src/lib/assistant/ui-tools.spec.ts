@@ -219,6 +219,25 @@ describe('parseShowDocuments', () => {
 		expect(parseShowDocuments(args, ack)?.ids).toEqual(['crm.Customer.1', 'crm.Customer.2']);
 	});
 
+	it('collapses repeated ids from the arguments and the ack in first-occurrence order', () => {
+		const dupArgs = JSON.stringify({
+			domain: 'crm',
+			doctype: 'Customer',
+			ids: ['crm.Customer.1', 'crm.Customer.2', 'crm.Customer.1', 'crm.Customer.3']
+		});
+		expect(parseShowDocuments(dupArgs)?.ids).toEqual([
+			'crm.Customer.1',
+			'crm.Customer.2',
+			'crm.Customer.3'
+		]);
+
+		const dupAck = JSON.stringify({
+			ok: true,
+			data: { rendered: ['crm.Customer.2', 'crm.Customer.2', 'crm.Customer.1'] }
+		});
+		expect(parseShowDocuments(dupArgs, dupAck)?.ids).toEqual(['crm.Customer.1', 'crm.Customer.2']);
+	});
+
 	it('returns null for malformed arguments', () => {
 		expect(parseShowDocuments(undefined)).toBeNull();
 		expect(parseShowDocuments('not json')).toBeNull();

@@ -14,9 +14,9 @@ document store.
 ## Showing documents
 
 - `show_documents` instead of pasting content. Pass ids you actually
-  received from a tool — the UI re-reads the documents itself, so a
-  fabricated id renders nothing. The ack reports dropped ids in
-  `skipped`; do not re-show those.
+  received from a tool, each id once — the UI re-reads the documents
+  itself, so a fabricated id renders nothing. The ack reports dropped
+  ids in `skipped`; do not re-show those.
 - `display`: `card` for one to a few documents the user should inspect,
   `inline` for compact rows inside prose.
 - Show after a write you have verified with `get_document` — what the
