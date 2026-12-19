@@ -295,7 +295,11 @@ export function parseShowDocuments(
 	const display = raw['display'] ?? 'card';
 	if (display !== 'card' && display !== 'inline') return null;
 
-	let rendered = ids as string[];
+	// The model can repeat an id, and the backend echoes the requested ids in
+	// its ack. Deduplicate before rendering: the chat list keys documents by id
+	// and a repeated key throws `each_key_duplicate`.
+	const requested = uniqueIds(ids as string[]);
+	let rendered = requested;
 	if (resultJson) {
 		try {
 			const envelope = JSON.parse(resultJson) as ToolEnvelope;
@@ -308,7 +312,7 @@ export function parseShowDocuments(
 			) {
 				const set = new Set(ack['rendered'] as string[]);
 				// Keep the argument order; drop ids the backend skipped.
-				rendered = (ids as string[]).filter((id) => set.has(id));
+				rendered = requested.filter((id) => set.has(id));
 				if (rendered.length === 0) return null;
 			}
 		} catch {
@@ -318,6 +322,18 @@ export function parseShowDocuments(
 	}
 
 	return { domain, doctype, ids: rendered, display };
+}
+
+/** Collapses repeated ids while keeping first-occurrence order. */
+function uniqueIds(ids: string[]): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const id of ids) {
+		if (seen.has(id)) continue;
+		seen.add(id);
+		out.push(id);
+	}
+	return out;
 }
 
 // ── Fake data generation ───────────────────────────────────────────────────

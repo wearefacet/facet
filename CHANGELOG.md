@@ -65,6 +65,10 @@ Notable changes to Facet. The project is pre-1.0: a release can contain breaking
 
 - **A truncated `YYYY-MM` period or datetime value answers `422`, not `500`.** Crystal's ISO-8601 parser raises `IndexError` — not the format error the normalize path rescued — when it reads past the end of a short string like `2026-01`, so a truncated bound crashed the request before validation could answer. The three input-reachable sites rescue it now, and the value flows through the normal unparseable path: the standard `is not a valid ISO 8601` refusal.
 
+### Assistant
+
+- **Duplicate `show_documents` ids no longer crash the chat.** A model can repeat a document id in a `show_documents` call; the backend echoed the repeated ids in `rendered`, and the chat's id-keyed document list threw `each_key_duplicate` on live resolution or replay. The tool callback and the frontend parser now collapse repeated ids in first-occurrence order, so each document renders once.
+
 ### Fixed
 
 - **A QA sweep closed a long tail of papercuts.** Highlights: event dispatch scopes to the reading subscriber's owning domain, so a hook fires once per source event instead of once per hook domain; a clean doctype draft round-trips its fingerprint, so it no longer reads as drift; `domain:import` prints one line on a malformed shard, not a backtrace; the JSON install path refuses the `into`/`roles` query parameters; publish warns when a `display_name`/`search` template changed and live rows exist; the RBAC editor re-baselines on the role identity; a removed `visible_tags` entry sends an explicit null; a money paste with no currency refuses; an abandoned picker search restores the stored reference; the error page keeps its restore subscription; `seed:admin` derives the account id the same shape `accounts:create` reports.
