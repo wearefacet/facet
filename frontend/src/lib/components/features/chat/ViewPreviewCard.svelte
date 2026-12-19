@@ -11,11 +11,17 @@
 	import type { FieldDef, FieldType } from '$lib/doctype/types.js';
 	import type { DocumentMeta } from '$lib/datasource/types';
 	import type { ViewPreview } from '$lib/assistant/tool-call-helpers.js';
+	import type { TemplateNode } from '$lib/template-types.js';
+	import { DocumentDataDriver } from '$lib/datasource/DocumentDriver.js';
+	import type { DataDriver } from '$lib/datasource/driver.js';
 	import {
 		buildPreviewDocument,
 		fakeFieldValue,
 		type ViewPreviewSpec
 	} from '$lib/assistant/ui-tools.js';
+
+	/** Shared app-origin default for mounts that pass no data driver. */
+	const DEFAULT_DOCUMENT_DRIVER = new DocumentDataDriver('');
 
 	/**
 	 * Inline preview card for `preview_view` UI-tool calls — the card *is*
@@ -28,7 +34,14 @@
 	 * never pays for dozens of rendered DVT trees at once. The expanded
 	 * overlay renders the same body at full size.
 	 */
-	let { preview }: { preview: ViewPreview } = $props();
+	let {
+		preview,
+		driver = DEFAULT_DOCUMENT_DRIVER
+	}: {
+		preview: ViewPreview;
+		/** Data driver used to resolve a reference-mode template (`view_doc_id`). */
+		driver?: DataDriver;
+	} = $props();
 
 	const spec = $derived(preview.spec);
 	const heading = $derived.by(() => {
@@ -40,6 +53,68 @@
 				: m.assistant_preview_table();
 		return m.assistant_preview_document();
 	});
+
+	// ── Reference-mode template resolution (`view_doc_id`) ──────────────────
+	let resolvedTemplate = $state<TemplateNode | null>(null);
+	let resolveState = $state<'idle' | 'loading' | 'ok' | 'error'>('idle');
+	let resolveSeq = 0;
+
+	$effect(() => {
+		const currentSpec = spec;
+		const currentDriver = driver;
+		if (
+			!currentSpec ||
+			currentSpec.kind !== 'document' ||
+			currentSpec.template ||
+			!currentSpec.view_doc_id
+		) {
+			resolveSeq++;
+			resolvedTemplate = null;
+			resolveState = 'idle';
+			return;
+		}
+		const viewDocId = currentSpec.view_doc_id;
+		const my = ++resolveSeq;
+		resolvedTemplate = null;
+		resolveState = 'loading';
+		(async () => {
+			try {
+				const doc = await currentDriver
+					.domain('core')
+					.doctype('DocumentView')
+					.doc(viewDocId)
+					.show();
+				if (my !== resolveSeq) return;
+				const content = doc.data as Record<string, unknown> | undefined;
+				const template = content?.['template'];
+				if (typeof template !== 'object' || template === null || Array.isArray(template)) {
+					resolveState = 'error';
+					return;
+				}
+				resolvedTemplate = template as TemplateNode;
+				resolveState = 'ok';
+			} catch {
+				if (my !== resolveSeq) return;
+				resolveState = 'error';
+			}
+		})();
+	});
+
+	const documentTemplate = $derived.by<TemplateNode | null>(() =>
+		spec?.kind === 'document' ? (spec.template ?? resolvedTemplate) : null
+	);
+	const activeSpec = $derived.by<ViewPreviewSpec | null>(() => {
+		if (!spec) return null;
+		if (spec.kind === 'document' && !spec.template && resolvedTemplate) {
+			return { ...spec, template: resolvedTemplate };
+		}
+		return spec;
+	});
+	const previewReady = $derived(
+		preview.status === 'ok' &&
+			spec !== null &&
+			(spec.kind !== 'document' || documentTemplate !== null)
+	);
 
 	// ── Lazy visibility (under-render when scrolled out of view) ───────────
 	let visible = $state(false);
@@ -71,8 +146,8 @@
 
 	// ── Fake document (document kind) ──────────────────────────────────────
 	const fakeDoc = $derived.by<DocumentResponse | null>(() => {
-		if (!spec) return null;
-		const { data } = buildPreviewDocument(spec);
+		if (!activeSpec) return null;
+		const { data } = buildPreviewDocument(activeSpec);
 		const meta: DocumentMeta = {
 			id: 'preview-doc',
 			mid: 'preview-doc',
@@ -80,7 +155,7 @@
 			doc_type: 'Preview',
 			version: 1,
 			schema_version: 1,
-			display_name: spec.title ?? 'Preview document',
+			display_name: activeSpec.title ?? 'Preview document',
 			created_at: '2026-03-17T09:00:00Z',
 			updated_at: '2026-03-17T09:00:00Z'
 		};
@@ -176,7 +251,7 @@
 		return out;
 	}
 
-	const bodyReady = $derived(preview.status === 'ok' && spec !== null && (visible || expanded));
+	const bodyReady = $derived(previewReady && activeSpec !== null && (visible || expanded));
 </script>
 
 <div class="preview-card" bind:this={rootEl}>
@@ -186,11 +261,11 @@
 		<span class="preview-status" data-status={preview.status}>
 			{#if preview.status === 'running'}
 				<LoaderCircle size={11} stroke-width={2} class="spin" />
-			{:else if preview.status === 'error' || spec === null}
+			{:else if preview.status === 'error' || spec === null || resolveState === 'error'}
 				<AlertTriangle size={11} stroke-width={2} />
 			{/if}
 		</span>
-		{#if preview.status === 'ok' && spec !== null}
+		{#if previewReady}
 			<button
 				class="expand-btn"
 				type="button"
@@ -210,11 +285,19 @@
 		<div class="preview-note error-note" role="alert">{m.assistant_preview_invalid()}</div>
 	{:else if preview.status === 'error'}
 		<div class="preview-note error-note" role="alert">{m.assistant_preview_failed()}</div>
-	{:else if bodyReady && spec}
+	{:else if preview.status === 'ok' && spec && spec.kind === 'document' && !documentTemplate}
+		{#if resolveState === 'error'}
+			<div class="preview-note error-note" role="alert">
+				{m.assistant_preview_load_failed()}
+			</div>
+		{:else}
+			<div class="preview-skeleton" aria-hidden="true"></div>
+		{/if}
+	{:else if bodyReady && activeSpec}
 		<div class="preview-body" class:expanded>
-			{#if spec.kind === 'document' && fakeDoc}
-				<DocumentViewTemplate template={spec.template!} document={fakeDoc} />
-			{:else if spec.kind === 'collection' && spec.surface === 'table'}
+			{#if activeSpec.kind === 'document' && fakeDoc && documentTemplate}
+				<DocumentViewTemplate template={documentTemplate} document={fakeDoc} />
+			{:else if activeSpec.kind === 'collection' && activeSpec.surface === 'table'}
 				<div class="table-wrap">
 					<table>
 						<thead>
@@ -235,21 +318,21 @@
 						</tbody>
 					</table>
 				</div>
-			{:else if spec.kind === 'collection' && spec.surface === 'calendar' && calendarItems && discriminatorField && calendarKind}
+			{:else if activeSpec.kind === 'collection' && activeSpec.surface === 'calendar' && calendarItems && discriminatorField && calendarKind}
 				<MonthGrid
 					items={calendarItems}
-					discriminator={spec.config?.discriminator ?? ''}
+					discriminator={activeSpec.config?.discriminator ?? ''}
 					kind={calendarKind}
 					{discriminatorField}
 					{endField}
 					{colorByField}
-					titleTemplate={spec.config?.title_template ?? null}
+					titleTemplate={activeSpec.config?.title_template ?? null}
 					fallbackFields={tableColumns.map((c) => ({ key: c.key }))}
 					year={new Date().getUTCFullYear()}
 					month={new Date().getUTCMonth() + 1}
-					weekStart={spec.config?.week_start ?? 'monday'}
+					weekStart={activeSpec.config?.week_start ?? 'monday'}
 				/>
-			{:else if spec.kind === 'collection'}
+			{:else if activeSpec.kind === 'collection'}
 				<div class="preview-note">{m.assistant_preview_needs_discriminator()}</div>
 			{/if}
 		</div>
@@ -258,7 +341,7 @@
 	{/if}
 </div>
 
-{#if expanded && spec}
+{#if expanded && previewReady && activeSpec}
 	<div class="preview-overlay" role="dialog" aria-label={heading}>
 		<button
 			class="overlay-backdrop"
@@ -280,9 +363,9 @@
 				</button>
 			</header>
 			<div class="overlay-body">
-				{#if spec.kind === 'document' && fakeDoc}
-					<DocumentViewTemplate template={spec.template!} document={fakeDoc} />
-				{:else if spec.kind === 'collection' && spec.surface === 'table'}
+				{#if activeSpec.kind === 'document' && fakeDoc && documentTemplate}
+					<DocumentViewTemplate template={documentTemplate} document={fakeDoc} />
+				{:else if activeSpec.kind === 'collection' && activeSpec.surface === 'table'}
 					<div class="table-wrap">
 						<table>
 							<thead>
@@ -303,19 +386,19 @@
 							</tbody>
 						</table>
 					</div>
-				{:else if spec.kind === 'collection' && spec.surface === 'calendar' && calendarKind}
+				{:else if activeSpec.kind === 'collection' && activeSpec.surface === 'calendar' && calendarKind}
 					<MonthGrid
 						items={calendarItems}
-						discriminator={spec.config?.discriminator ?? ''}
+						discriminator={activeSpec.config?.discriminator ?? ''}
 						kind={calendarKind}
 						discriminatorField={discriminatorField!}
 						{endField}
 						{colorByField}
-						titleTemplate={spec.config?.title_template ?? null}
+						titleTemplate={activeSpec.config?.title_template ?? null}
 						fallbackFields={tableColumns.map((c) => ({ key: c.key }))}
 						year={new Date().getUTCFullYear()}
 						month={new Date().getUTCMonth() + 1}
-						weekStart={spec.config?.week_start ?? 'monday'}
+						weekStart={activeSpec.config?.week_start ?? 'monday'}
 					/>
 				{:else}
 					<div class="preview-note">{m.assistant_preview_needs_discriminator()}</div>

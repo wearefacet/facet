@@ -64,9 +64,12 @@
 		{
 			type: 'tool_call',
 			toolCall: {
-				name: 'inspect_domain',
-				detail: 'inspected domain logistics',
-				result: '3 doctypes',
+				name: 'list_domains',
+				detail: '',
+				result: JSON.stringify({
+					ok: true,
+					data: { domains: [{ name: 'crm' }, { name: 'logistics' }, { name: 'core' }] }
+				}),
 				status: 'ok'
 			}
 		},

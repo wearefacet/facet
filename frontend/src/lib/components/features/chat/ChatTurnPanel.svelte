@@ -111,7 +111,7 @@
 				status={part.toolCall.status}
 			/>
 		{:else if part.type === 'preview'}
-			<ViewPreviewCard preview={part.preview} />
+			<ViewPreviewCard preview={part.preview} driver={documentDriver} />
 		{:else if part.type === 'rows'}
 			<div class="doc-rows">
 				{#each part.rows.rows as row (row.id)}
