@@ -41,8 +41,11 @@ export type BuilderPage = 'overview' | 'doctypes' | 'check' | 'grants' | 'doctyp
 /** Parsed `preview_view` arguments (the part carries the live status). */
 export interface ViewPreviewSpec {
 	kind: 'document' | 'collection';
-	/** `kind === 'document'` — the template node tree. */
+	/** `kind === 'document'` — the inline template node tree, when sent. */
 	template?: TemplateNode;
+	/** `kind === 'document'` reference mode — the `core.DocumentView` doc id. The
+	 * card resolves the template from the data driver when `template` is absent. */
+	view_doc_id?: string;
 	/** `kind === 'collection'` — listing surface. */
 	surface?: 'table' | 'calendar';
 	/** Collection view config: table columns or a calendar config. */
@@ -76,8 +79,18 @@ export function parseViewPreview(argsJson: string | undefined): ViewPreviewSpec 
 	const spec: ViewPreviewSpec = { kind: raw['kind'] };
 	if (spec.kind === 'document') {
 		const template = raw['template'];
-		if (typeof template !== 'object' || template === null || Array.isArray(template)) return null;
-		spec.template = template as TemplateNode;
+		if (typeof template === 'object' && template !== null && !Array.isArray(template)) {
+			spec.template = template as TemplateNode;
+		} else if (template !== undefined) {
+			return null;
+		}
+		const viewDocId = raw['view_doc_id'];
+		if (typeof viewDocId === 'string' && viewDocId.length > 0) {
+			spec.view_doc_id = viewDocId;
+		} else if (viewDocId !== undefined) {
+			return null;
+		}
+		if (!spec.template && !spec.view_doc_id) return null;
 	} else {
 		const surface = raw['surface'];
 		if (surface !== 'table' && surface !== 'calendar') return null;

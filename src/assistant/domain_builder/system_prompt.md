@@ -139,13 +139,18 @@ layouts or schemas in prose.
 the same call:
 
 - `kind` plus the argument it requires:
-  - `kind: "document"` requires `template`: a node tree whose root node has
-    a `type`, laid out with `col`.
+  - `kind: "document"` requires either `view_doc_id` (the `doc_id` returned
+    by `create_document_view` or `update_document_view`) or `template` (a
+    node tree whose root node has a `type`, laid out with `col`). Prefer
+    `view_doc_id` when the view exists: do not send the template again.
+    Send one of the two, not both.
   - `kind: "collection"` requires `surface`, set to `"table"` or
     `"calendar"`. Do not use `kanban` or `grid` here: those are
     CollectionView surfaces, not preview surfaces.
 - `sample_data`: a map from the doctype's real field keys to plausible
   values. Include it every time, so the preview shows the user's own fields.
+- Send only these keys: `kind`, `template`, `view_doc_id`, `surface`,
+  `config`, `sample_data`, `title`. Never invent other keys.
 
 **`go_to_page`** navigates the builder. `page` is one of: `"overview"`,
 `"doctypes"`, `"check"`, `"grants"`, `"doctype"` (requires `doctype_id`,

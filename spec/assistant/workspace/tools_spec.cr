@@ -64,4 +64,19 @@ describe "Facet::Assistant::Tools.schema_object" do
     ids["items"].as_h["type"].as_s.should eq("string")
     ids["minItems"].as_i.should eq(1)
   end
+
+  it "emits additionalProperties only when the caller supplies it" do
+    default_params = Facet::Assistant::Tools.schema_object(
+      properties: {"kind" => {"type" => "string"}},
+      required: ["kind"],
+    )
+    default_params.has_key?("additionalProperties").should be_false
+
+    closed = Facet::Assistant::Tools.schema_object(
+      properties: {"kind" => {"type" => "string"}},
+      required: ["kind"],
+      additional_properties: false,
+    )
+    closed["additionalProperties"].as_bool.should be_false
+  end
 end

@@ -287,33 +287,19 @@
 
 			<!-- ─── reference ─── -->
 		{:else if draft.type === 'reference'}
-			<div class="grid2">
-				<div class="f">
-					<Input
-						label={m.configure_doctypes_target_doctype_label()}
-						value={draft.doctype ?? ''}
-						oninput={(e) => {
-							const doctype = (e.target as HTMLInputElement).value || undefined;
-							edit((d) => {
-								d.doctype = doctype;
-							});
-						}}
-						onchange={handleReferenceTargetChange}
-						disabled={readonly}
-					/>
-				</div>
-				<div class="f">
-					<Select
-						label={m.configure_doctypes_on_delete_label()}
-						value={draft.on_source_delete ?? 'restrict'}
-						options={[
-							{ value: 'restrict', label: 'restrict' },
-							{ value: 'set null', label: 'set null' },
-							{ value: 'cascade', label: 'cascade' }
-						]}
-						disabled={readonly}
-					/>
-				</div>
+			<div class="f" style="max-width:320px">
+				<Input
+					label={m.configure_doctypes_target_doctype_label()}
+					value={draft.doctype ?? ''}
+					oninput={(e) => {
+						const doctype = (e.target as HTMLInputElement).value || undefined;
+						edit((d) => {
+							d.doctype = doctype;
+						});
+					}}
+					onchange={handleReferenceTargetChange}
+					disabled={readonly}
+				/>
 			</div>
 			<div class="note" style="margin-top:13px">
 				<svg

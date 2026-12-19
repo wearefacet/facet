@@ -55,6 +55,7 @@ module Facet
       def self.schema_object(
         properties : Hash(String, P),
         required : Array(String),
+        additional_properties : Bool? = nil,
       ) : Hash(String, JSON::Any) forall P
         props = {} of String => JSON::Any
         properties.each do |name, schema|
@@ -62,11 +63,15 @@ module Facet
           schema.each { |k, v| h[k] = schema_value(v) }
           props[name] = JSON::Any.new(h)
         end
-        {
+        out = {
           "type"       => JSON::Any.new("object"),
           "properties" => JSON::Any.new(props),
           "required"   => JSON::Any.new(required.map { |r| JSON::Any.new(r) }),
         }
+        unless additional_properties.nil?
+          out["additionalProperties"] = JSON::Any.new(additional_properties)
+        end
+        out
       end
 
       # Wraps one property-schema value as JSON::Any. Scalars wrap directly;

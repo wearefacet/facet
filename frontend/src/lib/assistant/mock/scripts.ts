@@ -316,16 +316,21 @@ export const logisticsScript: AssistantScript = {
 	chunks: [
 		{
 			kind: 'tool_call',
-			name: 'inspect_domain',
-			detail: 'inspecting domain crm — found Customer, Contact, Deal',
-			result: '6 doctypes',
+			name: 'list_domains',
+			detail: '',
 			status: 'running',
 			delayMs: NO_DELAY
 		},
 		{
 			kind: 'tool_call',
-			name: 'inspect_domain',
+			name: 'list_domains',
 			status: 'ok',
+			result: JSON.stringify({
+				ok: true,
+				data: {
+					domains: [{ name: 'crm' }, { name: 'logistics' }, { name: 'core' }]
+				}
+			}),
 			delayMs: NO_DELAY
 		},
 		...reasoningChunks(
@@ -358,15 +363,15 @@ export const errorScript: AssistantScript = {
 	chunks: [
 		{
 			kind: 'tool_call',
-			name: 'apply_mutation',
-			detail: 'create doctype logistics.Shipment',
+			name: 'update_doctype',
+			detail: 'doctype_id=logistics.Shipment',
 			result: 'validation failed',
 			status: 'running',
 			delayMs: NO_DELAY
 		},
 		{
 			kind: 'tool_call',
-			name: 'apply_mutation',
+			name: 'update_doctype',
 			status: 'error',
 			delayMs: NO_DELAY
 		}
@@ -512,6 +517,7 @@ export const navigateScript: AssistantScript = {
 			name: 'go_to_page',
 			status: 'ok',
 			arguments: JSON.stringify({ page: 'doctype', doctype_id: 'logistics.Shipment' }),
+			result: JSON.stringify({ ok: true, data: { navigated: true, page: 'doctype' } }),
 			delayMs: NO_DELAY
 		},
 		...wordChunks('The Shipment editor is open — fields tab.')

@@ -3,9 +3,10 @@
 
 <script lang="ts" module>
 	import { defineMeta } from '@storybook/addon-svelte-csf';
-	import { expect, userEvent, within } from 'storybook/test';
+	import { expect, userEvent, waitFor, within } from 'storybook/test';
 	import ViewPreviewCard from './ViewPreviewCard.svelte';
 	import type { ViewPreview } from '$lib/assistant/tool-call-helpers.js';
+	import { MockDataDriver } from '$lib/datasource/MockDriver.js';
 	import type { TemplateNode } from '$lib/template-types.js';
 
 	const customerTemplate: TemplateNode = {
@@ -80,6 +81,31 @@
 	const errorPreview: ViewPreview = { status: 'error', spec: null };
 	const invalidPreview: ViewPreview = { status: 'ok', spec: null };
 
+	const referenceDriver = new MockDataDriver();
+	void referenceDriver.domain('core').doctype('DocumentView', [
+		{
+			id: 'view-ref-1',
+			parent_doctype: '_mock_draft.Widget',
+			kind: 'view',
+			template: customerTemplate
+		}
+	]);
+
+	const referencePreview: ViewPreview = {
+		status: 'ok',
+		spec: {
+			kind: 'document',
+			title: 'Customer show view (reference)',
+			view_doc_id: 'view-ref-1',
+			sample_data: { name: 'Aurora Print Studio' }
+		}
+	};
+
+	const missingReferencePreview: ViewPreview = {
+		status: 'ok',
+		spec: { kind: 'document', title: 'Missing view', view_doc_id: 'view-missing' }
+	};
+
 	const { Story } = defineMeta({
 		title: 'Components/Features/Chat/ViewPreviewCard',
 		component: ViewPreviewCard,
@@ -107,6 +133,36 @@
 <Story name="Error" args={{ preview: errorPreview }} />
 
 <Story name="InvalidPayload" args={{ preview: invalidPreview }} />
+
+<!-- Reference mode: the card resolves the view template via the data driver. -->
+<Story
+	name="ReferenceDocumentPreview"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await waitFor(async () => {
+			await expect(canvas.getByText('Identity')).toBeVisible();
+		});
+		await expect(canvas.getByText('Customer show view (reference)')).toBeVisible();
+	}}
+>
+	{#snippet template()}
+		<ViewPreviewCard preview={referencePreview} driver={referenceDriver} />
+	{/snippet}
+</Story>
+
+<Story
+	name="ReferenceMissing"
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await waitFor(async () => {
+			await expect(canvas.getByText('The preview view could not be loaded.')).toBeVisible();
+		});
+	}}
+>
+	{#snippet template()}
+		<ViewPreviewCard preview={missingReferencePreview} driver={referenceDriver} />
+	{/snippet}
+</Story>
 
 <!-- Expanded overlay: the preview body renders at full size. -->
 <Story
