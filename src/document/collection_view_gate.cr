@@ -320,7 +320,8 @@ module Facet
       # lists the doctype's fields, and this is the state the stale-key prune
       # leaves when every saved column named a dropped field
       # (`CollectionViewGate.prune`). A present-but-empty array is refused —
-      # it renders an empty table.
+      # it renders an empty table. A repeated key is refused too: the table
+      # and grid key their columns by `key` (`each_key_duplicate`).
       private def self.validate_columns(
         config : JSON::Any,
         defn : Doctype::DoctypeDefinition,
@@ -338,6 +339,7 @@ module Facet
           return
         end
 
+        seen_keys = Set(String).new
         columns.each_with_index do |column, index|
           key = column["key"]?.try(&.as_s?)
           if key.nil? || key.empty?
@@ -345,6 +347,14 @@ module Facet
               field: "config.columns.#{index}.key",
               message: "column #{index + 1} has no key",
               code: "required",
+            )
+            next
+          end
+          unless seen_keys.add?(key)
+            errors << ValidationError.new(
+              field: "config.columns.#{index}.key",
+              message: "duplicate column key '#{key}'",
+              code: "duplicate_value",
             )
             next
           end

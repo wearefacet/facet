@@ -490,7 +490,7 @@ Runs on every `iam.Roles` create/update **before** `RoleAuthority`, so authority
 
 | Incoming write on the role | Result |
 |---|---|
-| `template_refs` non-empty | Composed. The server merges the templates into `permissions` + `visible_tags`; clears `derived_from`. If the role was custom, its lines are replaced |
+| `template_refs` non-empty | Composed. Repeated refs collapse to their first occurrence before the merge, and the stored refs are deduplicated. The server merges the templates into `permissions` + `visible_tags`; clears `derived_from`. If the role was custom, its lines are replaced |
 | `permissions` and/or `visible_tags` on a **composed** role | **Becomes custom.** Stores the submitted content; sets `template_refs: []`; fills `derived_from` from the previous refs |
 | `template_refs: []` on a composed role | Explicit detach: becomes custom, keeps the current materialized rights, fills `derived_from` |
 | Both `template_refs` and rights in one write | `422 ambiguous_composition` |

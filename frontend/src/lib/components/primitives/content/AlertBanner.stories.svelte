@@ -44,6 +44,18 @@
 />
 
 <Story
+	name="DuplicateDetails"
+	args={{
+		message: 'Save failed',
+		details: ['Same error', 'Same error']
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await expect(canvas.getAllByText('Same error')).toHaveLength(2);
+	}}
+/>
+
+<Story
 	name="Dismissable"
 	args={{ message: 'Network error — could not create draft', dismissable: true }}
 />

@@ -81,6 +81,21 @@
 		return driver;
 	}
 
+	// A synthetic doctype with two children: crm.Company ships only one
+	// relationship, and the collision story needs a sibling key.
+	function twoChildrenDriver() {
+		const driver = createMockDriver();
+		driver.registerDoctype('crm', 'TwoChildren', {
+			doctype: 'TwoChildren',
+			domain: 'crm',
+			children: {
+				first: { doctype: 'crm.Contact', collection: true },
+				second: { doctype: 'crm.Company', collection: true }
+			}
+		});
+		return driver;
+	}
+
 	/**
 	 * Clicks Save with `window.fetch` patched so the play can assert the
 	 * serialized PUT body (stories run without a backend). Resolves once the
@@ -285,6 +300,60 @@
 		expect(addArgButtons.length).toBe(3);
 		await userEvent.click(addArgButtons[0]);
 		await expect(canvas.getByDisplayValue('new_arg')).toBeInTheDocument();
+	}}
+/>
+
+<!-- Renaming an action or argument onto a sibling key is refused: the backend
+	keys them by key, and a repeated key would make the list ambiguous. -->
+<Story
+	name="Deal — duplicate action key is blocked"
+	args={{ qualifiedName: 'crm.Deal', tab: 'actions', registry: createMockDriver() }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const keyInput = canvas.getByDisplayValue('lose');
+		await userEvent.clear(keyInput);
+		await userEvent.type(keyInput, 'win');
+		await expect(canvas.getByText('Key "win" already exists')).toBeVisible();
+		await expect(keyInput).toHaveValue('win');
+		// The definition keeps the last legal prefix (`wi`): the original `win`
+		// card is still present beside the colliding input.
+		await expect(canvas.getAllByDisplayValue('win').length).toBe(2);
+		await expect(canvas.getByRole('button', { name: 'Add action' })).toBeVisible();
+	}}
+/>
+
+<Story
+	name="Deal — duplicate action arg key is blocked"
+	args={{ qualifiedName: 'crm.Deal', tab: 'actions', registry: createMockDriver() }}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const keyInput = canvas.getByDisplayValue('reason');
+		await userEvent.clear(keyInput);
+		await userEvent.type(keyInput, 'actual_close_date');
+		await expect(canvas.getByText('Key "actual_close_date" already exists')).toBeVisible();
+		await expect(keyInput).toHaveValue('actual_close_date');
+		// `win` carries `actual_close_date`, `lose` keeps its own argument with
+		// that key, and the colliding input still shows the typed text.
+		await expect(canvas.getAllByDisplayValue('actual_close_date').length).toBe(3);
+	}}
+/>
+
+<Story
+	name="TwoChildren — duplicate child key is blocked"
+	args={{
+		qualifiedName: 'crm.TwoChildren',
+		tab: 'children',
+		registry: twoChildrenDriver()
+	}}
+	play={async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		const keyInput = canvas.getByDisplayValue('first');
+		await userEvent.clear(keyInput);
+		await userEvent.type(keyInput, 'second');
+		await expect(canvas.getByText('Key "second" already exists')).toBeVisible();
+		await expect(keyInput).toHaveValue('second');
+		await expect(canvas.getAllByDisplayValue('second').length).toBe(2);
+		await expect(canvas.getByRole('button', { name: 'Add child collection' })).toBeVisible();
 	}}
 />
 

@@ -50,7 +50,7 @@ module Facet
         if intent.has_refs && !intent.refs.empty?
           return error(422, "ambiguous_composition",
             "a write cannot set both template_refs and permissions/visible_tags") if intent.has_rights
-          return compose(db, merged_h, intent.refs)
+          return compose(db, merged_h, unique_refs(intent.refs))
         end
 
         previous_refs = previous.try { |p| string_array(p.as_h?, "template_refs") } || [] of String
@@ -191,6 +191,9 @@ module Facet
 
         merged = TemplateMerge.merge(templates)
         result = merged_h.dup
+        # Store the deduplicated refs so a client write cannot leave a repeated
+        # ref in the projection (the role editor keys the strip by ref).
+        result["template_refs"] = JSON::Any.new(refs.map { |ref| JSON::Any.new(ref) })
         result["permissions"] = JSON::Any.new(merged.permissions_json)
         result["visible_tags"] = JSON::Any.new(merged.visible_tags_json)
         result.delete("derived_from")
@@ -248,6 +251,17 @@ module Facet
 
       private def self.template_id(name : String) : String
         "iam.RoleTemplate.#{name}"
+      end
+
+      # Collapses repeated template refs while keeping first-occurrence order.
+      private def self.unique_refs(refs : Array(String)) : Array(String)
+        seen = Set(String).new
+        out = [] of String
+        refs.each do |ref|
+          next unless seen.add?(ref)
+          out << ref
+        end
+        out
       end
 
       private def self.string_array(h : Hash(String, JSON::Any)?, key : String) : Array(String)

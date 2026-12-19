@@ -307,6 +307,8 @@
 	const legend = $derived.by(() => {
 		if (colorByField?.type !== 'enum' || !colorByField.values) return [];
 		return colorByField.values.map((v) => ({
+			// Enum keys are unique; labels are free text and can repeat.
+			key: v.key,
 			label: v.label ?? v.key,
 			color: v.color ?? hashColor(v.key)
 		}));
@@ -440,7 +442,7 @@
 	{#if legend.length > 0}
 		<div class="cal-legend">
 			<span class="cal-legend-prefix">{colorByLabel}:</span>
-			{#each legend as l (l.label)}
+			{#each legend as l (l.key)}
 				<span class="cal-legend-item">
 					<span class="cal-legend-swatch" style="background: {l.color};"></span>{l.label}
 				</span>

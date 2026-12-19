@@ -28,7 +28,8 @@ let availableRoles: string[] | null = $state(null);
 export function setRole(active: string | null, available: string[] | null | undefined): void {
 	if (typeof window === 'undefined') return;
 	activeRole = active ?? null;
-	availableRoles = Array.isArray(available) ? available : [];
+	// Account role lists can carry a repeated id; the sidebar keys roles by id.
+	availableRoles = Array.isArray(available) ? [...new Set(available)] : [];
 }
 
 export function getActiveRole(): string | null {

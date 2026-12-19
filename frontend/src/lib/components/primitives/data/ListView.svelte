@@ -478,9 +478,17 @@
 	 * A saved column whose key is no longer a field (a republished doctype
 	 * dropped it) is stale — it is dropped so a dead column never renders. When
 	 * every saved column is stale, the listing falls back to the doctype's
-	 * fields instead of an empty table. */
+	 * fields instead of an empty table.
+	 *
+	 * A saved view can repeat a column key (written by REST, an agent, or an
+	 * import). The table and grid key columns by `key`, so keep the first. */
 	const columns = $derived.by<Column<Record<string, unknown>>[]>(() => {
-		const cfg = activeView?.config?.columns?.filter((c) => columnKeyKnown(c.key));
+		const seen = new Set<string>();
+		const cfg = activeView?.config?.columns?.filter((c) => {
+			if (!columnKeyKnown(c.key) || seen.has(c.key)) return false;
+			seen.add(c.key);
+			return true;
+		});
 		const cols: Column<Record<string, unknown>>[] =
 			cfg && cfg.length > 0
 				? cfg.map((c) => ({

@@ -200,7 +200,9 @@
 
 	function rolesFromSnapshot(values: Record<string, unknown>): string[] {
 		const raw = values[PROVISION_ROLES_PATH];
-		return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : [];
+		if (!Array.isArray(raw)) return [];
+		// A legacy snapshot can repeat a role id; the list keys each role by id.
+		return [...new Set(raw.filter((v): v is string => typeof v === 'string'))];
 	}
 
 	// svelte-ignore state_referenced_locally — one-time seed, see `fields`.

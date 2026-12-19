@@ -285,7 +285,9 @@ function findLastRunningPreview(parts: AgentPart[]): number {
 /** Parses the envelope a resolved `list_documents` chunk carries:
  * `{ok, data: {data: [{data, meta}], meta: {total, …}}}`. Each item's
  * `meta` holds the document identity (`id`, `domain`, `doc_type`).
- * Returns `null` for a non-ok, malformed, or item-less payload. */
+ * Returns `null` for a non-ok, malformed, or item-less payload. Repeated
+ * identities collapse to their first occurrence: the chat renders rows keyed
+ * by id (`each_key_duplicate`). */
 export function parseListRowsResult(resultJson: string | undefined): ListRows | null {
 	const envelope = parseToolEnvelope(resultJson);
 	if (!envelope || envelope.ok !== true) return null;
@@ -295,6 +297,7 @@ export function parseListRowsResult(resultJson: string | undefined): ListRows | 
 	if (!Array.isArray(items) || items.length === 0) return null;
 
 	const rows: DocumentRow[] = [];
+	const seen = new Set<string>();
 	for (const item of items) {
 		if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
 		const meta = (item as Record<string, unknown>)['meta'];
@@ -306,6 +309,9 @@ export function parseListRowsResult(resultJson: string | undefined): ListRows | 
 		if (typeof id !== 'string' || id.length === 0) return null;
 		if (typeof domain !== 'string' || domain.length === 0) return null;
 		if (typeof doctype !== 'string' || doctype.length === 0) return null;
+		const key = `${domain}\u0000${doctype}\u0000${id}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
 		rows.push({ domain, doctype, id });
 	}
 
