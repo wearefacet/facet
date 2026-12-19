@@ -54,11 +54,14 @@ dev hosts, for example `http://localhost:5173`.
 ### 2. Set them on the app
 
 The wizard setup step collects the origins at registration. To change them
-later, PATCH the app document. Every API call presents its own credential —
-sign in once and store a key from the CLI:
+later, PATCH the app document. Every API call presents its own credential.
+Sign in as Ravi and elect `admin` on the consent screen. The app-scoped
+`connect` session cannot issue a key. On **My settings → API keys**, create a
+user-owned key pinned to `iam.Roles.admin`, then store and read it:
 
 ```sh
-pnpx @facetapp/cli connect   # sign in, elect the admin role, store the key
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
 RAVI_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
@@ -203,4 +206,4 @@ The origin is not in the allowlist. Register it on an active app — see
   allow.
 - [Live updates](/build/apps/data/realtime/) — the `/Ws` origin check.
 - Internals on GitHub:
-  [oauth.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oauth.md).
+  [oauth.md](https://github.com/wearefacet/facet/blob/master/doc/backend/oauth.md).

@@ -9,11 +9,11 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Une date interdite dans le futur, un responsable imposé depuis l’appelant, un enregistrement fermé aux modifications dans un état donné — un **script de cycle de vie** couvre des règles comme celles-ci. Il s’exécute dans chaque écriture d’un doctype : il peut vérifier le document et refuser l’écriture, ou remplir et corriger des champs avant que Facet ne les stocke. Cette page demande du Lua ; le motif de module de dix lignes suffit pour démarrer, et la surface complète des fonctions se trouve dans la [Référence de l’API Lua](/fr/reference/lua-api/). Le script fait partie de la définition du doctype, donc vos règles voyagent avec le modèle et s’appliquent sur chaque chemin — l’application, l’API et les agents.
+Une date qui ne doit pas être dans le futur, un responsable déduit des données de l’appelant, un enregistrement fermé aux modifications dans un état donné — un **script de cycle de vie** couvre des règles comme celles-ci. Il s’exécute à chaque écriture d’un doctype : il peut vérifier le document et refuser l’écriture, ou remplir et corriger des champs avant que Facet ne les stocke. Cette page suppose des connaissances en Lua ; le motif de module de dix lignes suffit pour démarrer, et la surface complète des fonctions se trouve dans la [Référence de l’API Lua](/fr/reference/lua-api/). Le script fait partie de la définition du doctype, donc vos règles voyagent avec le modèle et s’appliquent sur chaque chemin — l’app, l’API et les agents.
 
 ## Quand l’utiliser
 
-Ajoutez un script quand une règle dépasse ce que les contraintes de champ expriment : une date qui ne doit pas se trouver dans le futur, un responsable imposé depuis l’appelant, un enregistrement fermé aux modifications dans un état donné. Gardez les règles simples de format dans les contraintes de champ, et les droits sur les lignes dans les rôles.
+Ajoutez un script quand une règle dépasse ce que les contraintes de champ expriment : une date qui ne doit pas se trouver dans le futur, un responsable déduit des données de l’appelant, un enregistrement fermé aux modifications dans un état donné. Gardez les règles simples de format dans les contraintes de champ, et les droits sur les lignes dans les rôles.
 
 ## Avant de commencer
 
@@ -31,7 +31,7 @@ Ajoutez un script quand une règle dépasse ce que les contraintes de champ expr
 | `export.delete(ctx)` | Sur delete | Vérifier et refuser |
 | `export.<action>(ctx, args)` | Sur une action nommée, puis `update` s’exécute | Vérifier, refuser et modifier `ctx.root` |
 
-`validate` s’exécute avant les autres hooks sur chaque chemin, donc un seul endroit couvre toutes les portes. Après une action, `update` s’exécute de nouveau contre l’état final, avec `ctx.changed` qui nomme les champs posés par l’action.
+`validate` s’exécute avant les autres hooks sur chaque chemin, donc une seule fonction couvre tous les chemins. Après une action, `update` s’exécute de nouveau contre l’état final, avec `ctx.changed` qui nomme les champs définis par l’action.
 
 Chaque fonction reçoit une table de contexte. Les membres que vous utilisez le plus :
 
@@ -39,17 +39,17 @@ Chaque fonction reçoit une table de contexte. Les membres que vous utilisez le 
 | --- | --- |
 | `ctx.root` | Le contenu du document. Modifiez-le en place. |
 | `ctx.patch` | Sur une modification simple : les champs que l’appelant a envoyés. |
-| `ctx.changed` | Sur une modification pilotée par une action : les champs posés par l’action. |
+| `ctx.changed` | Sur une modification pilotée par une action : les champs définis par l’action. |
 | `ctx.action` | Le nom de l’action pendant l’exécution d’une action ; absent sur une modification simple. |
 | `ctx.error(msg)` | Recueille un refus. L’écriture échoue alors avec `422`. |
 | `ctx.now` | L’heure UTC courante, en texte ISO 8601. |
 | `ctx.actor` | L’appelant : `id`, `role_id`, `scope`, `system`. Absent pour les exécutions système ; vérifiez d’abord `ctx.actor == nil`. |
 
-Une règle de forme compte : sur une modification, `ctx.root` est le document **fusionné** — le contenu courant avec le patch déjà appliqué. Un garde-fou qui doit comparer l’ancien et le nouveau lit les champs de l’appelant dans `ctx.patch` (ou `ctx.changed`), pas dans une copie stockée. Le hook update ne peut pas voir l’état d’avant le patch.
+Un point important concerne la forme des données : sur une modification, `ctx.root` est le document **fusionné** — le contenu courant avec le patch déjà appliqué. Un garde-fou qui doit comparer l’ancien et le nouveau lit les champs de l’appelant dans `ctx.patch` (ou `ctx.changed`), pas dans une copie stockée. Le hook update ne peut pas voir l’état d’avant le patch.
 
 ## Écrire le garde-fou
 
-Mettez chaque refus dans `validate` — il s’exécute en premier, donc un seul endroit couvre chaque chemin. Une règle qui compare le changement de l’appelant avec l’état stocké vit dans `update`, et lit le changement dans `ctx.patch`. Le script de la réservation Brightwater verrouille les dates d’une réservation confirmée :
+Mettez chaque refus dans `validate` — il s’exécute en premier, donc un seul endroit couvre chaque chemin. Placez dans `update` toute règle qui compare le changement de l’appelant avec l’état stocké. Elle lit le changement dans `ctx.patch`. Le script de la réservation Brightwater verrouille les dates d’une réservation confirmée :
 
 ```lua
 -- rentals.Booking.lua — le garde-fou, complet

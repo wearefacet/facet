@@ -467,4 +467,4 @@ discloses existence. Check `facet.can('read', 'clients.Company')` — see
 - [Upload and serve files](/build/apps/data/files/) — the artifact model, grants, and publishing.
 - [Gate your UI with the manifest](/build/apps/connect/permission-manifest/) — the manifest behind `whoami`.
 - [Read the app's schema](/build/apps/data/schema/) — the payload behind `facet.discovery()`.
-- Internals on GitHub: [packages/sdk/README.md](https://github.com/wearefacet/facet/blob/main/packages/sdk/README.md).
+- Internals on GitHub: [packages/sdk/README.md](https://github.com/wearefacet/facet/blob/master/packages/sdk/README.md).

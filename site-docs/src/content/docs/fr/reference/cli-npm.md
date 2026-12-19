@@ -1,6 +1,6 @@
 ---
 title: CLI des apps Facet
-description: Commandes et options de l'outil développeur @facetapp/cli.
+description: Commandes et options de l’outil développeur @facetapp/cli.
 audience: [developer]
 type: reference
 features: [APP-09]
@@ -9,32 +9,34 @@ verified_at: 6da9242
 
 > Généré depuis `packages/cli` par `make gen-docs-npm-cli`. Ne modifiez pas ce fichier à la main.
 
-Le paquet npm `@facetapp/cli` déploie un dossier de build statique comme nouvelle révision d'une app Facet. Il dresse aussi une instance de dev locale en conteneurs, liste et active les révisions, et gère la connexion à une instance Facet. Aucune installation n'est nécessaire : lancez les commandes via `pnpx @facetapp/cli`. Le paquet demande Node 20 ou plus récent. Les commandes lisent `facet.config.json` dans le répertoire courant ; `init` l'écrit.
+Vous déployez le build d’une app ou exécutez une instance de dev locale, et vous avez besoin des commandes et options exactes. Le tableau et les blocs d’aide capturés ci-dessous listent tout ce que fait `@facetapp/cli`. Le guide [Premiers pas avec le CLI dev](/fr/build/apps/quickstart/) vous accompagne lors du premier déploiement ; cette page est la référence exhaustive des commandes.
+
+Le paquet npm `@facetapp/cli` déploie un dossier de build statique comme nouvelle révision d’une app Facet. Il met aussi en place une instance de dev locale en conteneurs, liste et active les révisions, et gère la connexion à une instance Facet. Aucune installation n’est nécessaire : lancez les commandes via `pnpx @facetapp/cli`. Le paquet demande Node 20 ou plus récent. Les commandes lisent `facet.config.json` dans le répertoire courant ; `init` l’écrit.
 
 ## Commandes
 
-| Commande | Options | Rôle |
+| Commande | Options | Objectif |
 | --- | --- | --- |
-| `init` | `--yes`, `--app <slug>`, `--build <dir>`, `--server <url>` | Write a facet.config.json file for this project. |
-| `dev:install` | `--dir <path>`, `--hostname <name>`, `--port <n>`, `--watch <dir>`, `--no-watch`, `--no-start`, `--no-key`, `--force`, `--reset`, `--yes` | Create or repair a local dev instance (idempotent). |
-| `dev:key` | `--dir <path>`, `--force`, `--role <name>` | Mint the dev API key for a local stack through the backend (no browser). |
-| `dev:status` | `--dir <path>` | Show whether the local dev stack is present and healthy. |
-| `dev:stop` | `--dir <path>`, `--remove` | Stop the local dev stack. Data is kept. |
-| `connect` | `--target <name>`, `--role <name>`, `--yes`, `--no-key`, `--name <name>`, `--url <url>`, `--json`, `--device`, `--no-wait`, `--resume`, `--timeout <seconds>` | Sign in to a Facet instance and optionally store a project API key. |
-| `apikey` | `--target <name>`, `--set <key>` | Print the stored API key for this project (for Authorization: Bearer). |
-| `host` | `--target <name>` | Print the instance URL for this project (for building request URLs). |
-| `login` | `--target <name>`, `--device`, `--no-wait`, `--resume`, `--timeout <seconds>` | Sign in to a Facet instance and store the session. |
-| `logout` | `--target <name>` | Remove the stored session for a Facet instance. |
-| `whoami` | `--target <name>` | Show the stored account, role, instance, and active revision. |
-| `discover` | `--target <name>`, `--app <slug>`, `--role <id>`, `--out <file>` | Fetch the app discovery payload: permissions, grants, doctype schemas. |
-| `deploy` | `--target <name>`, `--note <text>`, `--no-activate` | Upload the build folder as a new deployment of the app. |
-| `releases` | `--target <name>` | List the deployments of the app, newest first. |
-| `rollback <revision>` | `--target <name>` | Set an older revision as the active deployment. |
-| `help [command]` | — | display help for command |
+| `init` | `--yes`, `--app <slug>`, `--build <dir>`, `--server <url>` | Écrire un fichier `facet.config.json` pour ce projet. |
+| `dev:install` | `--dir <path>`, `--hostname <name>`, `--port <n>`, `--watch <dir>`, `--no-watch`, `--no-start`, `--no-key`, `--force`, `--reset`, `--yes` | Créer ou réparer une instance de dev locale (opération idempotente). |
+| `dev:key` | `--dir <path>`, `--force`, `--role <name>` | Générer la clé API de dev pour une stack locale via le backend (sans navigateur). |
+| `dev:status` | `--dir <path>` | Indiquer si la stack de dev locale est présente et opérationnelle. |
+| `dev:stop` | `--dir <path>`, `--remove` | Arrêter la stack de dev locale. Les données sont conservées. |
+| `connect` | `--target <name>`, `--url <url>`, `--json`, `--device`, `--no-wait`, `--resume`, `--timeout <seconds>` | Se connecter à une instance Facet et montrer comment stocker une clé API de projet. |
+| `apikey` | `--target <name>`, `--set <key>` | Afficher la clé API stockée pour ce projet (pour `Authorization: Bearer`). |
+| `host` | `--target <name>` | Afficher l’URL de l’instance pour ce projet (pour construire les URL de requêtes). |
+| `login` | `--target <name>`, `--device`, `--no-wait`, `--resume`, `--timeout <seconds>` | Se connecter à une instance Facet et stocker la session. |
+| `logout` | `--target <name>` | Supprimer la session stockée pour une instance Facet. |
+| `whoami` | `--target <name>` | Afficher le compte, le rôle, l’instance et la révision active enregistrés. |
+| `discover` | `--target <name>`, `--app <slug>`, `--role <id>`, `--out <file>` | Récupérer le payload de découverte de l’app : permissions, grants, schémas de doctypes. |
+| `deploy` | `--target <name>`, `--note <text>`, `--no-activate` | Téléverser le dossier de build comme nouveau déploiement de l’app. |
+| `releases` | `--target <name>` | Lister les déploiements de l’app, du plus récent au plus ancien. |
+| `rollback <revision>` | `--target <name>` | Faire d’une révision plus ancienne le déploiement actif. |
+| `help [command]` | — | Afficher l’aide d’une commande. |
 
-## Sortie d'aide
+## Sortie de l’aide
 
-Les blocs ci-dessous sont les textes d'aide capturés du paquet.
+Les blocs ci-dessous reproduisent sans modification les sorties d’aide en anglais du paquet.
 
 ### `facet-cli`
 ```text
@@ -56,7 +58,7 @@ Commands:
   dev:status [options]           Show whether the local dev stack is present and
                                  healthy.
   dev:stop [options]             Stop the local dev stack. Data is kept.
-  connect [options]              Sign in to a Facet instance and optionally
+  connect [options]              Sign in to a Facet instance and show how to
                                  store a project API key.
   apikey [options]               Print the stored API key for this project (for
                                  Authorization: Bearer).
@@ -153,15 +155,10 @@ Options:
 ```text
 Usage: facet-cli connect [options]
 
-Sign in to a Facet instance and optionally store a project API key.
+Sign in to a Facet instance and show how to store a project API key.
 
 Options:
   --target <name>      Named target from facet.config.json to connect to.
-  --role <name>        Role to pin the key to (id or name; default: your active
-                       role).
-  --yes                Store the API key without asking.
-  --no-key             Sign in only; never ask about a key.
-  --name <name>        API key name (default: facet-cli).
   --url <url>          Instance URL when this folder has no facet.config.json.
   --json               Print one JSON result object instead of text lines.
   --device             Sign in with the device code flow (for agents and remote
@@ -289,4 +286,4 @@ Options:
 ## Voir aussi
 
 - [Premiers pas avec le CLI dev](/fr/build/apps/quickstart/) — premier déploiement sans installation.
-- [Héberger et déployer des apps](/fr/build/apps/host/deploy/) — ce qu'est un déploiement et comment fonctionne l'activation.
+- [Héberger et déployer des apps](/fr/build/apps/host/deploy/) — ce qu’est un déploiement et comment fonctionne l’activation.

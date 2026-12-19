@@ -45,7 +45,7 @@ qualifiée `iam.Roles.<name>`, par exemple `iam.Roles.editor`.
 | `name` | Le nom de rôle unique. Il forme l’id du document et est immuable. |
 | `level` | Entier obligatoire de 0 à 100. Il ordonne les rôles par autorité. |
 | `permissions` | Les lignes de permission. |
-| `visible_tags` | La carte par doctype des étiquettes de champs que le rôle peut voir. Par défaut `{"*.*": ["default"]}` ; l’étiquette `*` voit tout. |
+| `visible_tags` | La carte par doctype des étiquettes de champs que le rôle peut voir. Par défaut `{"*.*": ["default"]}` ; l’étiquette `*` donne accès à tous les champs. |
 | `connectivity` | Les canaux programmatiques, voir ci-dessous. |
 | `description` | Du texte libre pour les humains. |
 
@@ -62,10 +62,16 @@ Une ligne a quatre parties. Toutes sont facultatives sauf `action` et `on` :
 
 ### `on` et correspondance par préfixe
 
-Une ligne sur un chemin parent couvre aussi les enfants imbriqués. Une ligne
-sur `crm.Project` correspond aussi à `crm.Project.Comment`. Le joker `*.*`
-correspond à chaque doctype de chaque domaine. Les rôles admin créés par
-l’initialisation le portent.
+La correspondance par préfixe est étroite. Une ligne couvre un chemin imbriqué
+seulement quand ce chemin nomme un sidecar rattaché à ce doctype : une ligne sur
+`crm.Project` couvre aussi `crm.Project.Comment`, le sidecar de commentaires du
+projet. Un doctype enfant de composition (`member_of`) n’hérite pas : une ligne
+sur `crm.Project` n’atteint pas `crm.Project.Task`. Un rôle qui a besoin de
+l’enfant porte aussi une ligne pour ce doctype enfant, et Facet vérifie les deux
+niveaux : une ligne manquante à l’un ou l’autre refuse l’opération. La forme
+réduite à un domaine, `hr`, couvre chaque doctype du domaine, enfants compris.
+Le joker `*.*` correspond à chaque doctype de chaque domaine. Les rôles admin
+créés par l’initialisation le portent.
 
 ### `scope`
 
@@ -128,7 +134,7 @@ domaine. Cette ligne laisse un membre lire chaque doctype de `hr`.
 `connectivity` est un tableau tiré d’un vocabulaire fermé : `mcp`,
 `webhook`, `api` et `assistant`. Il décide quelles portes programmatiques le
 rôle peut ouvrir du tout. Une liste vide fait un rôle réservé au navigateur.
-Les sessions navigateur et les tokens d’application ne dépendent jamais du
+Les sessions navigateur et les tokens d’app ne dépendent jamais du
 champ.
 
 - `api` — le rôle peut porter des clés d’API. Voir
@@ -146,9 +152,10 @@ la requête suivante.
 ## Les actions nommées
 
 En plus des quatre actions CRUD, une ligne peut accorder une action nommée.
-Les noms d’actions qui barrent des routes fixes valent d’être connus :
+Les actions nommées qui contrôlent l’accès à des routes fixes sont utiles à
+connaître :
 
-| Action | Sur | Barre |
+| Action | Sur | Contrôle |
 | --- | --- | --- |
 | `provision_credentials` | `iam.Account` | Mots de passe temporaires, liens d’invitation, lectures des états d’identifiants. |
 | `mfa_disable` | `iam.Account` | `POST /Api/iam/mfa/disable`, la récupération par l’administrateur. |
@@ -158,7 +165,7 @@ Les noms d’actions qui barrent des routes fixes valent d’être connus :
 | `purge` | `*.*` | Supprimer définitivement n’importe quel fichier, la suppression auditée. |
 
 :::caution
-Un rôle qu’une application externe peut élire ne doit pas porter
+Un rôle qu’une app externe peut élire ne doit pas porter
 `provision_credentials`, `mfa_disable`, `revoke`, `download` ni `purge`.
 Gardez ces cinq actions sur les seuls rôles d’opérateurs humains. Voir
 [La portée des apps (grants)](/fr/admin/apps-access/app-grants/).
@@ -167,7 +174,7 @@ Gardez ces cinq actions sur les seuls rôles d’opérateurs humains. Voir
 ## Le garde-fou d’autorité des rôles
 
 Chaque écriture contrôlée par l’appelant sur `iam.Account` et `iam.Roles`
-passe par un seul garde-fou. Il couvre create, update, delete, les actions
+passe par un seul garde-fou. Il couvre `create`, `update`, `delete`, les actions
 nommées, et les transitions de retour arrière. Un refus répond `403`. Le
 niveau de l’appelant vient de l’unique rôle élu de la requête, jamais du
 rôle le plus élevé que l’appelant porte.
@@ -261,6 +268,13 @@ Les chemins d’écriture exigent la forme tableau. Remplacez
 
 Le nom est immuable. Recréez le rôle sous le nouveau nom.
 
+### Un membre ne peut pas atteindre les enfants d’un doctype
+
+Le rôle ne porte aucune ligne pour le doctype enfant. Une ligne parente couvre
+seulement le parent et ses sidecars ; un enfant de composition a besoin de sa
+propre ligne pour chaque action. Ajoutez la ligne de l’enfant à côté de la ligne
+parente.
+
 ### Un membre voit un champ que vous vouliez cacher
 
 Vérifiez `visible_tags` sur son rôle — voir
@@ -279,7 +293,7 @@ Vérifiez `visible_tags` sur son rôle — voir
 - [Rôles, niveaux et garde-fou](/fr/admin/people/who-can-change-roles/) — la
   page de concept du garde-fou.
 - [La portée des apps (grants)](/fr/admin/apps-access/app-grants/) —
-  la borne côté application.
+  la borne côté app.
 - Internes sur GitHub :
-  [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md).
+  [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md).
 - [Syntaxe des lignes de permission](/fr/reference/permission-syntax/)

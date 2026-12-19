@@ -18,8 +18,8 @@ appel d’API, aucun redémarrage.
 ## Quand l’utiliser
 
 - Vous développez un domaine dans des fichiers sous gestion de versions.
-- Vous voulez des changements relisibles en revue plutôt que des clics
-  dans l’éditeur.
+- Vous voulez des changements que vous pouvez relire en revue plutôt que
+  des clics dans l’éditeur.
 - Vous travaillez avec des agents de code IA qui écrivent des fichiers de
   domaines.
 
@@ -58,12 +58,12 @@ dossier que vous modifiez est `./domains` sur l’hôte.
 | `documents` | `preserve` | `preserve` garde les documents que vous avez créés dans l’app. `discard` reconstruit tout depuis les fichiers à chaque changement. |
 
 :::caution
-La ligne de configuration vaut consentement : chaque synchronisation
+En configurant `dev.domain_watch`, vous acceptez que chaque synchronisation
 remplace les définitions des domaines surveillés et, en mode `discard`,
 leurs documents aussi. Pointez `path` vers un dossier qui vous appartient.
 :::
 
-## Les deux modes documents
+## Les deux modes de gestion des documents
 
 | | `preserve` (défaut) | `discard` |
 | --- | --- | --- |
@@ -75,9 +75,10 @@ leurs documents aussi. Pointez `path` vers un dossier qui vous appartient.
 `discard` convient aux tests avec des données d’exemple figées :
 enregistrez, et le domaine est exactement ce que disent les fichiers.
 `preserve` convient au travail quotidien : vos enregistrements créés dans
-l’app restent. Dans les deux modes, un doctype qui quitte le bundle emporte
-ses documents — sans quoi la relecture recréerait des lignes depuis un
-arbre `documents/` périmé.
+l’app restent. Dans les deux modes, Facet supprime logiquement les documents
+d’un doctype qui quitte le bundle. Ils quittent les listes, mais leur
+historique reste. Sinon, le rejeu recréerait des lignes depuis un arbre
+`documents/` périmé.
 
 ## Étapes
 
@@ -110,26 +111,28 @@ facet_version: 0.2.2
 ### 2. Enregistrer et laisser faire le watcher
 
 Enregistrez n’importe quel fichier. Dans un cycle de scrutation ou deux,
-le serveur applique le dossier : il lit le bundle, remplace les
-définitions et rapporte une ligne par domaine dans le journal du serveur :
+le serveur applique le dossier : il lit le bundle et remplace les
+définitions. Chaque import de domaine réussi écrit une ligne de
+synchronisation. Cette ligne a la forme suivante ; les valeurs des compteurs
+varient :
 
 ```text
-[dev-sync] synced 'acme' from 'dev/acme.facet-domain': 1 doctype(s) created, 0 updated, 0 unchanged, 0 document(s) replayed
+[dev-sync] synced 'acme' from 'dev/acme.facet-domain': <created> doctype(s) created, <updated> updated, <unchanged> unchanged, <replayed> document(s) replayed, <role_templates_created> role template(s) created, <role_templates_updated> updated, <roles_remerged> role(s) re-merged
 ```
 
-Un bundle ajouté pendant que le serveur tourne est ramassé à la
-scrutation suivante. Le watcher attend le calme : un enregistrement qui
-arrive en plusieurs écritures de fichiers ne s’applique qu’une fois. Un
-enregistrement qui ne change rien (mêmes contenus de fichiers) ne fait
-rien — la détection de changement porte sur le contenu, pas sur
-l’horloge.
+Un bundle ajouté pendant que le serveur tourne est détecté à la
+scrutation suivante. Le watcher attend la fin des écritures : si un
+enregistrement nécessite plusieurs écritures de fichiers, les changements ne
+sont appliqués qu’une fois. Un enregistrement qui ne change rien (mêmes
+contenus de fichiers) ne déclenche rien — la détection de changement porte
+sur le contenu, pas sur l’horodatage.
 
 ### 3. Lire les diagnostics
 
 Après chaque synchronisation, le watcher exécute le même service de
-vérification que le Builder. Un domaine propre ne journalise rien. Un
-domaine avec des anomalies journalise une ligne, et le rapport complet est
-à un endpoint :
+vérification que le Builder. Lorsque la vérification aboutit, un domaine
+propre n’ajoute aucune ligne de diagnostic et un domaine avec des anomalies
+en ajoute une. Le rapport complet est à un endpoint :
 
 ```text
 [dev-sync] check for 'acme': 2 issue(s) — first: Reference field 'customer' … — full report: GET /Api/dev/check-report?domain=acme
@@ -153,10 +156,10 @@ reste silencieuse.
 
 ## Quand un fichier est cassé
 
-Un fichier qui ne s’analyse pas, ou une définition qui échoue à la
-validation, ne met jamais le domaine à bas. Le démontage et l’import d’une
-même synchronisation partagent une transaction : un import qui échoue
-ramène les deux en arrière. Le domaine garde son état précédent, et le
+Un fichier qui ne peut pas être analysé, ou une définition qui échoue à la
+validation, ne rend jamais le domaine indisponible. Le démontage et l’import
+d’une même synchronisation partagent une transaction : un import qui échoue
+annule les deux opérations. Le domaine garde son état précédent, et le
 journal nomme le fichier et le champ :
 
 ```text
@@ -167,9 +170,9 @@ journal nomme le fichier et le champ :
 ```
 
 Corrigez le fichier et enregistrez de nouveau. Les domaines voisins ne
-sont pas touchés — l’isolation des pannes est par bundle. Un dossier de
-bundle que vous supprimez avertit une fois et conserve le dernier état
-synchronisé du domaine ; rien ici ne supprime un domaine en direct.
+sont pas touchés — l’isolation des pannes est par bundle. La suppression d’un
+dossier de bundle provoque un avertissement unique. Le domaine conserve son
+dernier état synchronisé ; rien ici ne supprime un domaine réel.
 
 ## Exemple
 
@@ -181,7 +184,7 @@ Vous ajoutez un champ priority au doctype Project :
       title: Priority
 ```
 
-Vous enregistrez. La ligne de journal rapporte la synchronisation de acme
+Vous enregistrez. La ligne de journal rapporte la synchronisation d’acme
 avec ses compteurs d’import. Vous ouvrez l’app en cours d’exécution : le
 formulaire Project affiche déjà le nouveau champ. Comme le mode est
 `preserve`, les projets créés pendant vos tests sont toujours là.
@@ -218,5 +221,5 @@ mauvais dossier, pas une panne.
 - [Bâtir des domaines avec un agent](/fr/build/model/in-files/with-a-coding-agent/) — la boucle de l’agent au-dessus du watcher.
 - [Vérifier un domaine avant publication](/fr/build/model/in-app/check-before-publish/) — le rapport de vérification, en entier.
 - [Déplacer des domaines avec des bundles](/fr/build/model/bundles/) — envoyer le dossier terminé vers une autre instance.
-- Doc interne sur GitHub : [dev-domain-watcher.md](https://github.com/wearefacet/facet/blob/main/doc/backend/dev-domain-watcher.md).
-- [Choisir sa façon de construire](/fr/build/model/)
+- Doc interne sur GitHub : [dev-domain-watcher.md](https://github.com/wearefacet/facet/blob/master/doc/backend/dev-domain-watcher.md).
+- [Choisir votre façon de construire](/fr/build/model/)

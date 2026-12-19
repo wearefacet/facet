@@ -60,7 +60,7 @@ vendor notes.
 
 ### 2. Install
 
-Choose **Install**. The dialog reviews the plan before anything lands:
+Choose **Install {version}**. The dialog reviews the plan before anything lands:
 
 - The **domain map** — each domain the package provides, and the target
   name it lands under. Edit the target when your instance already uses the
@@ -96,15 +96,15 @@ What one install lands:
 ### 3. Upgrade
 
 When the catalog holds a newer release for an installed package, the
-**Updates** tab lists it and the card shows **Update {version}**. Choose
-**Upgrade**, and the dialog shows the dry-run plan:
+**Updates** tab lists it and the card shows **Update to {version}**. Choose
+**Upgrade package**, and the dialog shows the dry-run plan:
 
 - The version move, and the oldest version this release upgrades from.
-- The **drift list** — every surface edited by hand since the install. The
-  whole upgrade refuses with `409` while drift exists; confirm the partial
-  choice and the drifted surfaces keep their edits while the rest upgrades,
-  and the record lands `partially_upgraded`.
-- The **template impact** — per affected role, the lines and tags the new
+- The **Customized surfaces** section — every surface edited by hand since the
+  install. The whole upgrade refuses with `409` while drift exists; confirm the
+  partial choice and the drifted surfaces keep their edits while the rest
+  upgrades, and the record lands `partially_upgraded`.
+- **Role template impact** — per affected role, the lines and tags the new
   template content adds or removes, and whether a role widens.
 - The doctypes the release no longer carries, as warnings — never deleted.
 
@@ -114,7 +114,7 @@ facet package:upgrade ./crm-b2b-1.3.0.facet-pkg --allow-partial
 
 ### 4. Uninstall
 
-Choose **Uninstall** on an installed package. The dialog lists what the
+Choose **Uninstall package** on an installed package. The dialog lists what the
 teardown removes, and demands an explicit confirmation first — because the
 removal is destructive:
 
@@ -196,4 +196,4 @@ working; ask the operator to check the registry URL.
 - [Compose roles from templates](/admin/people/role-templates/) — the templates a package lands and the roles composed from them.
 - [Control what apps can reach](/admin/apps-access/app-grants/) — the grants a packaged app carries.
 - [Move domains with bundles](/build/model/bundles/) — the `domain:export` step to run before an uninstall.
-- Internals on GitHub: [packages.md](https://github.com/wearefacet/facet/blob/main/doc/backend/packages.md), [portable-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/portable-domains.md).
+- Internals on GitHub: [packages.md](https://github.com/wearefacet/facet/blob/master/doc/backend/packages.md), [portable-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/portable-domains.md).

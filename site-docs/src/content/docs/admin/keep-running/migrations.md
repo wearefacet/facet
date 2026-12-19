@@ -157,5 +157,5 @@ a permissions problem, or an unreachable database are the usual causes.
 - [First start and bootstrap](/admin/install/bootstrap/) — `migrate`, `seed:core`, and `db_reset` in context.
 - [Roll back a change](/admin/history/roll-back/) — document rollback, a different mechanism from schema rollback.
 - [Change a live domain safely](/build/model/change-a-live-domain/) — the author-side flow for doctype changes.
-- Internals on GitHub: [migrations.md](https://github.com/wearefacet/facet/blob/main/doc/backend/migrations.md), [cli.md](https://github.com/wearefacet/facet/blob/main/doc/backend/cli.md).
+- Internals on GitHub: [migrations.md](https://github.com/wearefacet/facet/blob/master/doc/backend/migrations.md), [cli.md](https://github.com/wearefacet/facet/blob/master/doc/backend/cli.md).
 - [facet CLI](/reference/cli-facet/)

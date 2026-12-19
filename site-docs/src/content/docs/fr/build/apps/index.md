@@ -15,9 +15,10 @@ agent qui répond aux questions. Chacune se connecte à sa manière, et cette
 différence décide des pages dont vous avez besoin. Choisissez la ligne qui
 correspond à ce que vous construisez.
 
-> **Pour les agents :** lisez d’abord `/llms.txt`, puis récupérez n’importe
-> quelle page en markdown brut sur `/build/apps/<page>.md` (à l’octet près,
-> front-matter conservé). Séquence minimale : enregistrez une app
+> **Pour les agents :** lisez d’abord `/llms.txt`, puis récupérez une page
+> française en markdown brut sur `/fr/build/apps/<page>.md` (à l’octet près,
+> front-matter conservé). Si le jumeau français n’existe pas, utilisez la page
+> anglaise sur `/build/apps/<page>.md`. Séquence minimale : enregistrez une app
 > (`POST /Api/app/App`) → connectez un utilisateur (`/OAuth/authorize` →
 > `/OAuth/token`, ou une clé `fct_` propre à l’app) → appelez
 > `/Api/<domain>/<Doctype>` avec `Authorization`. Commencez par
@@ -78,7 +79,7 @@ n’importe quelle app navigateur. Voir
 
 - [Comment fonctionnent les apps sur Facet](/fr/build/apps/how-apps-work/) — le
   modèle sur lequel chaque page de ce groupe s’appuie.
-- [Build](/fr/build/) — un niveau au-dessus : la modélisation des domaines et
+- [Construire](/fr/build/) — un niveau au-dessus : la modélisation des domaines et
   des règles d’accès.
 - [Contrôler ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) —
   la vue administrateur des mêmes grants.

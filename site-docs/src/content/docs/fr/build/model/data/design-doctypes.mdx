@@ -28,7 +28,7 @@ vous pouvez éditer.
 ## Avant de commencer
 
 - **Des droits d’édition.** Il vous faut le droit de modifier les doctypes
-  dans le domaine cible. Dans l’application, le rôle éditeur le détient pour
+  dans le domaine cible. Dans l’app, le rôle éditeur le détient pour
   les domaines que vous éditez.
 - **Un domaine d’accueil.** Le domaine doit exister avant que Facet n’y
   accepte un doctype.
@@ -59,8 +59,8 @@ vous pouvez éditer.
 <TabItem label="Fichiers">
 
 Créez `doctypes/equipment.Item.yml` dans le dossier du domaine. Voici le
-doctype item de Brightwater ; son script et ses actions vivent dans leurs
-propres fichiers et ont leurs propres pages :
+doctype `Item` de Brightwater ; son script et ses actions ont leurs propres
+fichiers et pages :
 
 ```yaml
 content:
@@ -138,7 +138,7 @@ pour l’emplacement de chaque fichier.
 | `label` | Le nom que l’interface affiche, par exemple `Item`. À défaut, il reprend le nom du doctype. |
 | `icon` | Un nom d’icône Lucide en kebab-case, par exemple `package`. Un nom inconnu retombe sur un symbole simple. |
 | `display_name` | Un modèle Jinja2 qui nomme chaque document, par exemple `{{ name }}`. |
-| `search` | Un modèle Jinja2 pour le texte de recherche. Un doctype racine doit déclarer `display_name` ou `search` ; `search` prend par défaut le nom d’affichage, le libellé suffit donc. |
+| `search` | Un modèle Jinja2 pour le texte de recherche. Un doctype racine doit déclarer `display_name` ou `search`. Sans `search`, le corpus utilise la valeur `display_name` stockée du document ; un modèle `display_name` seul suffit donc. |
 | `fields` | Les données. Voir [Choisir les types de champs](/fr/build/model/data/field-types/). |
 | `identifier` | Des numéros de référence lisibles. Voir [Identifiants et contraintes d’unicité](/fr/build/model/data/identifiers-uniqueness/). |
 | `children` | Les parties possédées. Voir [Composition parent/enfant](/fr/build/model/relations/parent-child/). |

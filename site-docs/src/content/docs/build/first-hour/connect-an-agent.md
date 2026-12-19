@@ -61,13 +61,16 @@ lists one URL per role she holds:
 
 ![The MCP endpoints panel in Settings: one URL for the manager role, with a Copy button.](/screens/build/connect-an-agent-1.png)
 
-The API answers the same list. Every API call presents its own credential, and
-the CLI pins one to a role you hold. From the folder where you ran
-`dev:install`, ask for a `manager` key (sign in as the admin in your browser and
-elect the manager role on the consent screen):
+The API answers the same list. Every API call presents its own credential.
+Sign in as Nadia and elect `manager` on the consent screen. The app-scoped
+`connect` session cannot issue a key. On **My settings → API keys**, create a
+user-owned key pinned to `iam.Roles.manager`, then store and read it from the
+folder where you ran `dev:install`:
 
 ```sh
-NADIA_KEY=$(pnpx @facetapp/cli connect --role manager >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+NADIA_KEY=$(pnpx @facetapp/cli apikey)
 HOST=$(pnpx @facetapp/cli host)
 ```
 
@@ -361,15 +364,19 @@ The draft holds the date but moves no stock — items go out when a booking is
 
 ## 5. Read the trail
 
-Everything the agent did is on the record. Sign in as Ravi and open
+Every write the agent makes is on the record. Sign in as Ravi and open
 **Configure → Audit**. Filter the channel to `mcp`:
 
 ![The audit table filtered to the mcp channel: the booking create, with Nadia as the actor and the manager role.](/screens/build/connect-an-agent-2.png)
 
-The API answers the same rows. Take the admin key back and read them:
+The API answers the same rows. Sign in as Ravi and elect `admin` on the
+consent screen. On **My settings → API keys**, create a user-owned key pinned
+to `iam.Roles.admin`, then store and read it:
 
 ```sh
-RAVI_KEY=$(pnpx @facetapp/cli connect >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+RAVI_KEY=$(pnpx @facetapp/cli apikey)
 
 curl -skg -H "Authorization: Bearer $RAVI_KEY" \
   "$HOST/Api/Audit?filters%5Bchannel__eq%5D=mcp&items=5"
@@ -446,6 +453,6 @@ expires after 900 seconds.
 ## Next
 
 Your first hour ends here: an instance, a domain, an app, a governed team,
-and an agent — all on one audit trail. The [Build section](/build/apps/)
+and an agent — all on one audit trail. The [Build section](/build/)
 goes deeper on everything you just touched, starting with
 [Build apps](/build/apps/).

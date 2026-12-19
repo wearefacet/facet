@@ -273,5 +273,5 @@ Check `visible_tags` on their role — see
 - [Hide a field from some roles](/admin/people/hidden-fields/) — narrow what a role sees inside a document.
 - [Who can change roles](/admin/people/who-can-change-roles/) — the concept page for the guard.
 - [Control what apps can reach](/admin/apps-access/app-grants/) — the app-side bound.
-- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md).
+- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md).
 - [Permission line syntax](/reference/permission-syntax/)

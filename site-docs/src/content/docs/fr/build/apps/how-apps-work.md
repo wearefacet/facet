@@ -74,10 +74,10 @@ toute écriture de document.
 
 ### Deux types de clients
 
-Une app `public` vit dans le navigateur. Le Proof Key for Code Exchange
-(PKCE) protège l’échange de code. Le Demonstrating Proof of Possession
-(DPoP) lie le token à une clé. L’écran de consentement s’affiche toujours,
-et il n’existe aucun secret.
+Une app `public` peut s’exécuter dans un navigateur ou comme client natif.
+Elle se connecte via l’écran de consentement avec Proof Key for Code Exchange
+(PKCE) et ne détient aucun secret. Le Demonstrating Proof of Possession
+(DPoP) lie le token à une clé. L’écran de consentement s’affiche toujours.
 
 Une app `confidential` passe par le même écran de consentement et ajoute un
 backend. Le backend s’authentifie au nom de l’app avec une clé API propre à
@@ -93,9 +93,10 @@ moment de la résolution. Une action `required: true` doit aussi figurer sur
 le rôle, sinon le rôle est inutilisable pour l’app.
 
 Chez Brightwater, l’app de check-out porte trois grants : `read` sur
-`rentals.Booking` et `rentals.BookingLine` (les deux requises), et `read`
-plus `write` sur `equipment.Item` (requise). Cette liste est tout ce que
-l’app peut jamais tenter — pour n’importe quel utilisateur.
+`rentals.Booking` et `rentals.BookingLine` (les deux actions sont requises), et
+`read` plus `write` sur `equipment.Item` (les deux actions sont requises).
+Cette liste est tout ce que l’app peut jamais tenter — pour n’importe quel
+utilisateur.
 
 ### Deux limites s’appliquent ensemble
 
@@ -170,8 +171,8 @@ résolus à nouveau à chaque requête.
 
 `GET /Api/iam/apps` liste les apps actives qu’un membre peut ouvrir. Chaque
 carte porte un indicateur `usable` : le rôle du membre couvre chaque action
-de grant requise, sinon la carte s’affiche estompée. `no_launcher:
-true` retire un enregistrement headless de la liste.
+de grant requise, sinon la carte s’affiche estompée.
+`no_launcher: true` retire cet enregistrement de la liste.
 
 ### Une app ne peut pas élargir son propre plafond
 
@@ -186,7 +187,7 @@ session opérateur garde tous les droits de modification.
 Chaque mutation passée sous identité d’app enregistre l’id de l’app dans
 `mutations.app`. La liste d’audit filtre avec `app__eq`. Les événements de
 connexion portent l’imputation de l’app : les consentements accordés, les
-refresh de token, et les refus à la pré-vérification des grants.
+renouvellements de token, et les refus à la pré-vérification des grants.
 Voir [Auditer l’activité](/fr/admin/history/audit/).
 
 ## Dépannage
@@ -226,4 +227,4 @@ une session opérateur.
 - [Contrôler ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) — la
   vue admin.
 - Internes sur GitHub :
-  [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+  [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).

@@ -131,19 +131,23 @@ when a schema change needs this step.
 
 ## Without a template
 
-A doctype may declare neither key. The check tool then reports what the
-interface does:
+A doctype may declare neither key. The check tool then reports the effective
+behavior:
 
-- **No `display_name`.** Labels fall back to the first non-empty of the
-  `name`, `title`, or `label` fields, then to the raw document id.
-- **No `search` template.** The search text is the folded label. Both the
-  bare `search` filter on the list route and the cross-doctype search match
-  it.
-- **Neither key.** An aggregate root in this state has no search text and
-  no label, so search can only reach its rows by document id. The check
-  raises an error, and Facet refuses to create or publish the doctype. An
-  owned child is exempt — it is reached through its parent, and the check
-  reports an info notice.
+- **No `display_name`.** The stored `display_name` stays NULL. UI labels fall
+  back to the first non-empty of the `name`, `title`, or `label` fields, then
+  to the raw document id. This UI fallback does not populate the search
+  corpus.
+- **No `search` template.** The write path uses the stored `display_name`
+  value as the folded search corpus. When a `display_name` template exists,
+  both the bare list `search` filter and cross-doctype search match it. The
+  bare list filter also probes the stored `display_name` and the document id.
+- **Neither key.** Both stored columns are NULL. The bare list `search`
+  filter matches only the document id; cross-doctype search returns no row.
+  The UI can still show a fallback content label, but that label is not
+  searched. For an aggregate root, the check raises an error and Facet
+  refuses to create or publish the doctype. An owned child is exempt — it is
+  reached through its parent, and the check reports an info notice.
 
 ## Troubleshooting
 

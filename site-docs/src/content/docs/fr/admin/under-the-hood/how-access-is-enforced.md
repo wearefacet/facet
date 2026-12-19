@@ -4,7 +4,7 @@ description: Permissions, périmètres de lignes et étiquettes de champs sont v
 type: explanation
 audience: [developer, admin]
 features: [RBC-03, RBC-06, RBC-09]
-verified_at: eee55a2
+verified_at: c5e1886
 sidebar:
   order: 3
 ---
@@ -73,7 +73,7 @@ requête.
 ## Ce que signifie chaque refus
 
 Chaque refus appartient à l’une de deux classes, et la réponse suit la
-classe :
+classe :
 
 - **Refus de classe.** L’appelant ne détient aucune permission pour
   l’opération sur le doctype — aucune ligne ne correspond, ou le plafond
@@ -92,6 +92,15 @@ ne se transforme jamais en `403`. Sur une route d’enfant imbriqué, le
 contrôle de lecture du parent tourne d’abord. Un refus de classe sur le
 parent répond `403` ; un parent invisible pour l’appelant répond `404`.
 
+Un enfant de document (`member_of`) ajoute une règle : chaque niveau du
+chemin doit être couvert par une ligne sur le doctype nu de ce niveau. Une
+ligne sur le parent ne couvre pas l’enfant, et une ligne sur le chemin
+complet ne la remplace pas. Une ligne sur un domaine entier ou `*.*` couvre
+tous les niveaux ; les sidecars et les doctypes régis par la barrière des
+métadonnées suivent des règles propres. Si un niveau n’a aucune ligne
+applicable, la réponse est `403` ; si un ancêtre est hors de son
+périmètre, elle est `404`.
+
 ## La barrière des métadonnées
 
 La barrière des métadonnées couvre les métadonnées de rendu : les lignes
@@ -100,14 +109,14 @@ ligne `read` sur ces doctypes reçoit quand même une ligne dès qu’il
 détient une action quelconque sur ce qu’elle décrit. Sinon, la ligne est
 absente, pas `403`. Les agrégats de champs suivent la même règle : un
 appelant sans grant de lecture reçoit un résultat vide, `200` avec
-zéro ligne. Là où les documents restent cachés, les décomptes et le schéma
-le restent aussi.
+zéro ligne. Les décomptes et le schéma restent également cachés lorsque
+les documents le sont.
 
 :::note
 Les lectures masquent les champs invisibles en silence. Les écritures dans
-ces champs échouent bruyamment : `403` avec le chemin du champ. Un
-appelant dont le rôle ne voit pas un champ n’apprend jamais le type de ce
-champ par une erreur de validation.
+ces champs sont refusées avec une erreur explicite : `403` avec le chemin
+du champ. Un appelant dont le rôle ne voit pas un champ n’apprend jamais
+le type de ce champ par une erreur de validation.
 :::
 
 ## Les compromis
@@ -139,5 +148,5 @@ schéma pour les doctypes cachés.
   comment l’identité et le rôle arrivent aux contrôleurs.
 - [Qui peut changer les rôles](/fr/admin/people/who-can-change-roles/) —
   qui peut écrire les rôles et les comptes.
-- Internes sur GitHub : [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md),
-  [http-layer.md](https://github.com/wearefacet/facet/blob/main/doc/backend/http-layer.md).
+- Internes sur GitHub : [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md),
+  [http-layer.md](https://github.com/wearefacet/facet/blob/master/doc/backend/http-layer.md).

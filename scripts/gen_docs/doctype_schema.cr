@@ -470,31 +470,31 @@ KEY_ROWS = [
   KeyRow.new("identifier", "object", "no", "Sequential identifier configuration. When absent, document ids are ULIDs."),
 ]
 
-record RuleRow, rule : String, detail : String, code : String
+record RuleRow, id : String, rule : String, detail : String, code : String
 
 RULE_ROWS = [
-  RuleRow.new("Reserved action names", "An action cannot use one of the reserved names: #{RESERVED_ACTIONS.join(", ")}.", "doctype_definition.cr, validation.cr"),
-  RuleRow.new("Action and child name collision", "An action name cannot equal a child relationship name, in either direction.", "validation.cr (validate_actions)"),
-  RuleRow.new("Actions and migrations need a script", "Declared actions or migrations without a script are rejected.", "validation.cr (validate_script)"),
-  RuleRow.new("Aggregation pair", "aggregate_root: true contradicts member_of. A doctype is a root or a member, not both.", "validation.cr (validate_aggregation)"),
-  RuleRow.new("compute keys only on data", "compute and compute_when are rejected on every field type except data (secret fields get their own message).", "validation.cr (validate_compute_field_type)"),
-  RuleRow.new("compute_when triggers", "Each trigger must name a field of the doctype or a child relationship.", "validation.cr (validate_compute_when)"),
-  RuleRow.new("Replicated field consistency", "on_source_delete applies only to a field that carries replicate; its value must be #{ON_SOURCE_DELETE.join(" or ")}; a replica cannot be computed, required, or unique; the via field must exist and must be a reference field.", "validation.cr (validate_replicate_schema)"),
-  RuleRow.new("Secret placement", "A secret leaf is allowed at top level and inside object properties only, never inside arrays or dictionaries. A secret root must not appear in the search or display_name templates. Secret cannot be an action argument type.", "validation.cr (validate_secret_fields)"),
-  RuleRow.new("Template roots", "Every search and display_name root variable must be a declared field or a reserved variable: content always, display_name in search templates only. A display_name template must not reference the display_name column.", "validation.cr (validate_template)"),
-  RuleRow.new("Reserved field names", "A field cannot use one of the reserved names: #{RESERVED_FIELD_NAMES.join(", ")}.", "validation.cr (RESERVED_FIELD_NAMES)"),
-  RuleRow.new("Field name shape", "A field name is lower_case_with_underscores or camelCase.", "validation.cr (validate_field_names)"),
-  RuleRow.new("read_only and write_only", "The two flags are mutually exclusive on one field.", "validation.cr (validate_field_names)"),
-  RuleRow.new("Filter capability matrix", "A declared filter capability must be valid for the field type: equality, comparison, text_search, interval, membership, and currency each cover their own type set.", "validation.cr (validate_field_filters), filter_capability.cr"),
-  RuleRow.new("Sidecar shape", "A sidecar doctype lives in the core domain and carries a target reference field that is required, read_only, and has no default. surface is only meaningful with sidecar: true and must be a lowercase identifier.", "validation.cr (validate_sidecar, validate_sidecar_surface)"),
-  RuleRow.new("Sidecar segments", "A sidecars segment is a lowercase identifier, does not collide with a children key, and names a non-empty column.", "validation.cr (validate_sidecars_keys)"),
-  RuleRow.new("Children targets", "A children doctype is a bare CamelCase name in the same domain. A domain prefix is rejected.", "validation.cr (validate_children)"),
-  RuleRow.new("Draft versus live domains", "The `_`-prefixed domain form is valid only in draft domains. A live domain cannot start with a digit or carry `_`.", "validation.cr (validate_domain_name, validate_domain_name_draft)"),
-  RuleRow.new("Migration gaps", "On update, every version below schema_version needs a migrations entry whose function name is non-empty; version keys are integers below schema_version.", "validation.cr (validate_migrations)"),
-  RuleRow.new("identifier template", "identifier.template must compile through the sequence generator: valid variables, at least one # group, group width within limits.", "validation.cr (validate_identifier)"),
-  RuleRow.new("Empty text is absent", "An optional text key parses an empty string as absent. No consumer handles \"\" beside nil.", "doctype_definition.cr (optional_string)"),
-  RuleRow.new("Closed key sets", "Every object level rejects unknown keys with 422. The sets are the KNOWN_KEYS constants this page is generated from.", "doctype_definition.cr, field_definition.cr, action_definition.cr, children_definition.cr, sidecar_ref.cr, named_scope.cr, replicate_config.cr"),
-  RuleRow.new("Derived operators member", "operators on a field is accepted on read and re-derived from filters. It is never stored.", "field_definition.cr"),
+  RuleRow.new("reserved_action_names", "Reserved action names", "An action cannot use one of the reserved names: #{RESERVED_ACTIONS.join(", ")}.", "doctype_definition.cr, validation.cr"),
+  RuleRow.new("action_child_name_collision", "Action and child name collision", "An action name cannot equal a child relationship name, in either direction.", "validation.cr (validate_actions)"),
+  RuleRow.new("actions_migrations_script", "Actions and migrations need a script", "Declared actions or migrations without a script are rejected.", "validation.cr (validate_script)"),
+  RuleRow.new("aggregation_pair", "Aggregation pair", "aggregate_root: true contradicts member_of. A doctype is a root or a member, not both.", "validation.cr (validate_aggregation)"),
+  RuleRow.new("compute_data_only", "compute keys only on data", "compute and compute_when are rejected on every field type except data (secret fields get their own message).", "validation.cr (validate_compute_field_type)"),
+  RuleRow.new("compute_when_triggers", "compute_when triggers", "Each trigger must name a field of the doctype or a child relationship.", "validation.cr (validate_compute_when)"),
+  RuleRow.new("replicated_field_consistency", "Replicated field consistency", "on_source_delete applies only to a field that carries replicate; its value must be #{ON_SOURCE_DELETE.join(" or ")}; a replica cannot be computed, required, or unique; the via field must exist and must be a reference field.", "validation.cr (validate_replicate_schema)"),
+  RuleRow.new("secret_placement", "Secret placement", "A secret leaf is allowed at top level and inside object properties only, never inside arrays or dictionaries. A secret root must not appear in the search or display_name templates. Secret cannot be an action argument type.", "validation.cr (validate_secret_fields)"),
+  RuleRow.new("template_roots", "Template roots", "Every search and display_name root variable must be a declared field or a reserved variable: content always, display_name in search templates only. A display_name template must not reference the display_name column.", "validation.cr (validate_template)"),
+  RuleRow.new("reserved_field_names", "Reserved field names", "A field cannot use one of the reserved names: #{RESERVED_FIELD_NAMES.join(", ")}.", "validation.cr (RESERVED_FIELD_NAMES)"),
+  RuleRow.new("field_name_shape", "Field name shape", "A field name is lower_case_with_underscores or camelCase.", "validation.cr (validate_field_names)"),
+  RuleRow.new("read_only_write_only", "read_only and write_only", "The two flags are mutually exclusive on one field.", "validation.cr (validate_field_names)"),
+  RuleRow.new("filter_capability_matrix", "Filter capability matrix", "A declared filter capability must be valid for the field type: equality, comparison, text_search, interval, membership, and currency each cover their own type set.", "validation.cr (validate_field_filters), filter_capability.cr"),
+  RuleRow.new("sidecar_shape", "Sidecar shape", "A sidecar doctype lives in the core domain and carries a target reference field that is required, read_only, and has no default. surface is only meaningful with sidecar: true and must be a lowercase identifier.", "validation.cr (validate_sidecar, validate_sidecar_surface)"),
+  RuleRow.new("sidecar_segments", "Sidecar segments", "A sidecars segment is a lowercase identifier, does not collide with a children key, and names a non-empty column.", "validation.cr (validate_sidecars_keys)"),
+  RuleRow.new("children_targets", "Children targets", "A children doctype is a bare CamelCase name in the same domain. A domain prefix is rejected.", "validation.cr (validate_children)"),
+  RuleRow.new("draft_live_domains", "Draft versus live domains", "The `_`-prefixed domain form is valid only in draft domains. A live domain cannot start with a digit or carry `_`.", "validation.cr (validate_domain_name, validate_domain_name_draft)"),
+  RuleRow.new("migration_gaps", "Migration gaps", "On update, every version below schema_version needs a migrations entry whose function name is non-empty; version keys are integers below schema_version.", "validation.cr (validate_migrations)"),
+  RuleRow.new("identifier_template", "identifier template", "identifier.template must compile through the sequence generator: valid variables, at least one # group, group width within limits.", "validation.cr (validate_identifier)"),
+  RuleRow.new("empty_text_absent", "Empty text is absent", "An optional text key parses an empty string as absent. No consumer handles \"\" beside nil.", "doctype_definition.cr (optional_string)"),
+  RuleRow.new("closed_key_sets", "Closed key sets", "Every object level rejects unknown keys with 422. The sets are the KNOWN_KEYS constants this page is generated from.", "doctype_definition.cr, field_definition.cr, action_definition.cr, children_definition.cr, sidecar_ref.cr, named_scope.cr, replicate_config.cr"),
+  RuleRow.new("derived_operators_member", "Derived operators member", "operators on a field is accepted on read and re-derived from filters. It is never stored.", "field_definition.cr"),
 ]
 
 def esc(s : String) : String
@@ -540,11 +540,40 @@ parts << [
 # ── French page ──────────────────────────────────────────────────────────
 
 ov = "doctype-schema"
+overlay_keys = [
+  "description", "generated_note", "intro", "definition_intro", "top_level_heading",
+  "col_key", "col_type", "col_required", "col_purpose", "json_schema_heading",
+  "json_schema_intro", "rules_heading", "col_rule", "col_what", "col_sources",
+  "related_heading", "related_designing", "related_evolving", "related_parent_child",
+] + KEY_ROWS.flat_map { |r| ["required_#{r.required}", "key_#{r.key}_purpose"] } +
+               RULE_ROWS.flat_map { |r| ["rule_#{r.id}_name", "rule_#{r.id}_detail"] }
+GenDocs::FrOverlay.validate(ov, overlay_keys)
+
+fr_replacements = {
+  "{reserved_actions}"     => RESERVED_ACTIONS.join(", "),
+  "{on_source_delete}"     => ON_SOURCE_DELETE.join(" ou "),
+  "{reserved_field_names}" => RESERVED_FIELD_NAMES.join(", "),
+}
+fr_text = ->(key : String) {
+  text = GenDocs::FrOverlay.fetch(ov, key)
+  fr_replacements.each { |placeholder, value| text = text.gsub(placeholder, value) }
+  text
+}
+fr_key_rows = KEY_ROWS.map do |r|
+  required = fr_text.call("required_#{r.required}")
+  purpose = fr_text.call("key_#{r.key}_purpose")
+  "| `#{r.key}` | #{esc(r.type)} | #{required} | #{esc(purpose)} |"
+end
+fr_rule_rows = RULE_ROWS.map do |r|
+  rule = fr_text.call("rule_#{r.id}_name")
+  detail = fr_text.call("rule_#{r.id}_detail")
+  "| #{esc(rule)} | #{esc(detail)} | `#{esc(r.code)}` |"
+end
 fr_parts = [] of String
 fr_parts << <<-FRONTMATTER
   ---
   title: Schéma de définition de doctype
-  description: "#{GenDocs::FrOverlay.fetch(ov, "description", "")}"
+  description: "#{GenDocs::FrOverlay.fetch(ov, "description")}"
   audience: [author, developer]
   features: [DOM-03]
   type: reference
@@ -553,21 +582,21 @@ fr_parts << <<-FRONTMATTER
   verified_at: 008dd880
   ---
   FRONTMATTER
-fr_parts << GenDocs::FrOverlay.fetch(ov, "generated_note", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "intro", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "definition_intro", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "top_level_heading", "")
-fr_parts << md_table(["| #{GenDocs::FrOverlay.fetch(ov, "col_key", "Key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type", "Type")} | #{GenDocs::FrOverlay.fetch(ov, "col_required", "Required")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose", "Purpose")} |", "| --- | --- | --- | --- |"], key_rows)
-fr_parts << GenDocs::FrOverlay.fetch(ov, "json_schema_heading", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "json_schema_intro", "")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "generated_note")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "intro")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "definition_intro")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "top_level_heading")
+fr_parts << md_table(["| #{GenDocs::FrOverlay.fetch(ov, "col_key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type")} | #{GenDocs::FrOverlay.fetch(ov, "col_required")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose")} |", "| --- | --- | --- | --- |"], fr_key_rows)
+fr_parts << GenDocs::FrOverlay.fetch(ov, "json_schema_heading")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "json_schema_intro")
 fr_parts << ["```json", schema_text.rstrip, "```"].join("\n")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "rules_heading", "")
-fr_parts << md_table(["| #{GenDocs::FrOverlay.fetch(ov, "col_rule", "Rule")} | #{GenDocs::FrOverlay.fetch(ov, "col_what", "What the validator enforces")} | #{GenDocs::FrOverlay.fetch(ov, "col_sources", "Code")} |", "| --- | --- | --- |"], rule_rows)
-fr_parts << "## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}"
+fr_parts << GenDocs::FrOverlay.fetch(ov, "rules_heading")
+fr_parts << md_table(["| #{GenDocs::FrOverlay.fetch(ov, "col_rule")} | #{GenDocs::FrOverlay.fetch(ov, "col_what")} | #{GenDocs::FrOverlay.fetch(ov, "col_sources")} |", "| --- | --- | --- |"], fr_rule_rows)
+fr_parts << "## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}"
 fr_parts << [
-  GenDocs::FrOverlay.fetch(ov, "related_designing", ""),
-  GenDocs::FrOverlay.fetch(ov, "related_evolving", ""),
-  GenDocs::FrOverlay.fetch(ov, "related_parent_child", ""),
+  GenDocs::FrOverlay.fetch(ov, "related_designing"),
+  GenDocs::FrOverlay.fetch(ov, "related_evolving"),
+  GenDocs::FrOverlay.fetch(ov, "related_parent_child"),
 ].join("\n")
 
 Dir.mkdir_p(File.dirname(TARGET))

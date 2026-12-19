@@ -4,7 +4,7 @@ description: Catalogue partagé des tools documentaires servi aux clients MCP et
 type: how-to
 audience: [developer]
 features: [AI-04, AI-06]
-verified_at: eee55a2
+verified_at: c5e1886
 sidebar:
   order: 2
 ---
@@ -46,8 +46,8 @@ Utilisez cette page quand :
 ## Avant de commencer
 
 - Connectez-vous d’abord — voir
-  [Connecter des agents par MCP](/fr/build/apps/agents/mcp/). Cette page parle
-  MCP ; l’assistant monte les mêmes entrées.
+  [Connecter des agents par MCP](/fr/build/apps/agents/mcp/). Cette page décrit
+  l’interface MCP ; l’assistant monte les mêmes entrées.
 - Appelez `whoami` d’abord : il renvoie le rôle, les lignes de permission,
   les périmètres et les étiquettes visibles. Les champs dont les étiquettes
   sortent de `visible_tags` sont absents de tous les résultats.
@@ -117,11 +117,12 @@ Brightwater :
 }
 ```
 
-`parent_id` passe par le périmètre de lecture du parent, la même barrière
-que la route REST imbriquée. Un résultat trop grand définit
-`meta.truncated: true` et porte `next_cursor` ; récupérez ensuite cette
-page. Le `meta` de chaque ligne porte `display_name`. `aggregate_documents`
-tourne sous les mêmes filtres et les mêmes limites.
+`parent_id` applique les mêmes contrôles que la route REST imbriquée : le
+rôle doit avoir `read` sur le doctype enfant lui-même, et les lignes sont
+restreintes par le périmètre de lecture du parent. Un résultat trop grand
+définit `meta.truncated: true` et porte `next_cursor` ; récupérez ensuite
+cette page. Le `meta` de chaque ligne porte `display_name`.
+`aggregate_documents` tourne sous les mêmes filtres et les mêmes limites.
 
 ### 3. Écrire des documents
 
@@ -139,8 +140,9 @@ l’opération.
 Brightwater, l’action `confirm` de `rentals.Booking`. `create_sidecar` et
 `list_sidecars` opèrent sur un segment d’un document hôte. `list_mutations`
 renvoie l’historique d’un document ; sans `doc_id`, il sert tout le journal
-à un lecteur en joker. `resolve_refs`, `get_links` et `get_backrefs`
-parcourent le graphe de références. `search_documents` diffuse un terme de
+à un lecteur disposant d’un grant de lecture générique. `resolve_refs`,
+`get_links` et `get_backrefs` parcourent le graphe de références.
+`search_documents` diffuse un terme de
 recherche sur tous les doctypes lisibles.
 
 ### 5. Faire passer les fichiers par HTTP
@@ -149,7 +151,7 @@ Aucun octet de fichier ne circule dans le canal des tools :
 
 1. Appelez `request_artifact_upload`. Il renvoie une URL de téléversement
    signée, à usage unique.
-2. POSTez la partie multipart `file` vers cette URL.
+2. Envoyez une requête POST contenant la partie multipart `file` à cette URL.
 3. Placez l’id d’artefact renvoyé dans un document.
 4. Appelez `get_artifact` pour une URL de téléchargement, ou
    `list_artifact_refs` pour voir où un artefact est utilisé.
@@ -251,8 +253,8 @@ aussi sous forme de chaîne JSON dans `result.content[0].text` :
 }
 ```
 
-`truncated: false` avec `next_cursor: null` indique une dernière page. Une
-page coupée par la limite de lignes ou d’octets définit `truncated: true`
+`truncated: false` avec `next_cursor: null` indique qu’il s’agit de la
+dernière page. Une page coupée par la limite de lignes ou d’octets définit `truncated: true`
 et place `next_cursor` sur le numéro de la page suivante.
 
 Une lecture de tombstone nomme la suppression sans rien révéler d’autre :
@@ -286,7 +288,7 @@ toujours l’appel. Vérifiez les lignes de permission avec `whoami`.
 
 **Les résultats s’arrêtent sur `truncated: true`.**
 
-Récupérez la page que `next_cursor` nomme. La coupure est une limite, pas
+Récupérez la page indiquée par `next_cursor`. La coupure est une limite, pas
 un échec.
 
 **`NotFound` pour un document visible ailleurs.**

@@ -20,7 +20,8 @@ require "../support/redis_helper"
 #   lag 0 holds nothing unread, so no warn fires;
 # - a group whose lag is unknown (an unread entry was deleted) warns;
 # - the lowest `last-delivered-id` wins across several groups;
-# - a group that read nothing (`0-0`) trims nothing;
+# - a `0-0` group with unread entries pins at `0-0` and keeps every entry;
+# - an empty caught-up `0-0` group stays silent;
 # - a non-stream key under the prefix is skipped, the pass continues;
 # - an empty keyspace is a no-op.
 TEST_TRIM_REDIS_URL = ENV.fetch("EVENT_REDIS_URL", "redis://localhost:6379/9")
@@ -176,24 +177,68 @@ module Facet
       end
     end
 
-    it "does not pin the trim when a group has read nothing (0-0)" do
+    it "keeps unread entries for a 0-0 group and reports the oldest entry age" do
       with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
         key = "FACET:RESOURCE:sales:Invoice$0"
         now_ms = Time.utc.to_unix_ms
         old_id = "#{now_ms - 3_600_000}-0"
+        redis.xgroup_create(key, "cg:idle", id: "0", mkstream: true)
         redis.xadd(key, old_id, {"msg" => "old"})
-        # A group created at `0` that never read has last-delivered-id 0-0.
-        redis.xgroup_create(key, "cg:idle", id: "0")
 
         boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
         result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
 
-        # A `0-0` group holds nothing back — the entry is older than the
-        # window, so the trim removes it and no warn is emitted. Pinning
-        # here would freeze the stream forever (the state a `$`-positioned
-        # group created by `XGROUP CREATE` on an existing stream leaves).
-        result.held.size.should eq(0)
-        redis.xrange(key, "-", "+").as(Array).size.should eq(0)
+        result.held.size.should eq(1)
+        warn = result.held.first
+        warn.group.should eq("cg:idle")
+        warn.held_id.should eq("0-0")
+        warn.trimmed_to.should eq("0-0")
+        warn.lag.should eq(1)
+        warn.held_seconds.should be >= 3600
+        # One hour is expected. An epoch-based value would be years, not hours.
+        warn.held_seconds.should be < 86_400
+
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([old_id])
+
+        read = redis.xreadgroup(
+          "cg:idle", "spec-consumer",
+          count: 10,
+          no_ack: true,
+          streams: {key => ">"}
+        )
+        messages = read.as(Array)[0].as(Array)[1].as(Array)
+        messages.map { |entry| entry.as(Array)[0].as(String) }.should eq([old_id])
+      end
+    end
+
+    it "does not warn for a 0-0 group while its oldest entry is inside retention" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        recent_id = "#{now_ms - 60_000}-0"
+        redis.xgroup_create(key, "cg:idle", id: "0", mkstream: true)
+        redis.xadd(key, recent_id, {"msg" => "recent"})
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.should be_empty
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([recent_id])
+      end
+    end
+
+    it "leaves an empty caught-up 0-0 group silent" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        redis.xgroup_create(key, "cg:empty", id: "$", mkstream: true)
+
+        boundary = Cron::EventTrim.min_id_for(Time.utc, 600)
+        result = Cron::EventTrim.trim(redis, time_boundary: boundary, retention_seconds: 600)
+
+        result.held.should be_empty
+        redis.xrange(key, "-", "+").as(Array).should be_empty
       end
     end
 

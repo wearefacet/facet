@@ -1,7 +1,7 @@
 ---
 type: how-to
 title: "Démarrage rapide"
-description: Enregistrez une petite app, connectez un utilisateur avec PKCE et passez le premier appel API — en un quart d’heure.
+description: Enregistrez une petite app, connectez un utilisateur avec PKCE et effectuez le premier appel API — en environ quinze minutes.
 audience: [developer]
 features: [APP-01, APP-02, APP-09]
 sidebar:
@@ -14,16 +14,16 @@ jour, avec un bouton pour marquer les articles sortis puis remis. Cette
 page mène cette app de zéro à son premier appel API réussi. Vous
 enregistrez l’app, l’activez, connectez un utilisateur, puis lisez des
 données réelles — chaque réponse ci-dessous vient d’une instance
-Brightwater réelle.
+Brightwater en fonctionnement.
 
-> **Pour les agents :** tout le parcours tient en quatre appels :
+> **Pour les agents :** tout le parcours tient en six requêtes HTTP :
 > `POST /Api/app/App` (une clé API dans `Authorization: Bearer` —
 > `facet-cli apikey` affiche la clé enregistrée — ou un cookie de session
 > plus `X-Requested-With: XMLHttpRequest`) → `PATCH …/App/{id}` avec
 > `{"status": "active"}` → `GET /OAuth/authorize` + `POST /OAuth/authorize`
 > avec `role`, puis `POST /OAuth/token` avec le PKCE `code_verifier` →
 > `GET /Api/<domain>/<Doctype>` avec `Authorization: Bearer <access_token>`.
-> La création répond `201` et le `client_id` écrit par le hook. Une cible
+> La création répond `201` avec le `client_id` écrit par le hook. Une cible
 > de grant générique répond `422 wildcard_target`.
 
 ## Quand l’utiliser
@@ -49,31 +49,44 @@ un agent IA à [Connecter des agents via MCP](/fr/build/apps/agents/mcp/).
 
 ### 1. Enregistrez l’app
 
-Chaque appel API présente son propre identifiant, et la CLI en émet un
-épinglé à un rôle que vous détenez. Depuis votre dossier de projet,
-connectez-vous une fois via le navigateur (élisez le rôle admin sur l’écran
-de consentement) :
+Chaque appel API présente son propre identifiant. Depuis votre dossier de
+projet, connectez-vous comme Ravi et élisez `admin` sur l’écran de
+consentement :
 
 ```sh
 pnpx @facetapp/cli connect
 ```
 
-La commande vous connecte (le même flux OAuth que `login`), demande s’il
-faut stocker une clé API, et écrit la clé dans `.facet.local.json`. Elle a
-besoin d’un `facet.config.json` pour la cible — `init` en écrit un, ou
-`connect` demande l’URL une fois. Gardez la clé et l’URL dans des
-variables :
+`connect` enregistre une session limitée à l’app. Il ne peut pas émettre de
+clé API. Il affiche la page des clés et la commande de stockage :
 
-> Vous travaillez là où aucun navigateur n’existe — un conteneur, une
-> session SSH, un bac à sable d’agent ? Utilisez `connect --device
-> --no-wait --json`, approuvez sur n’importe quel appareil, puis
-> `connect --device --resume --yes`. Les recettes sont dans la
-> [référence CLI](/fr/reference/cli-npm/).
+```text
+Signed in to https://facet.localhost:3443 as account <account_id> (role iam.Roles.admin).
+The CLI sign-in is app-scoped and cannot issue API keys.
+Create a user-owned API key in the web UI:
+  https://facet.localhost:3443/Settings/api-keys
+Then store the key in this folder with:
+  facet-cli apikey --set -
+```
+
+La commande a besoin de `facet.config.json` pour la cible. `init` en écrit un,
+ou `connect` demande l’URL une fois. Dans **Mes paramètres → Clés API**, créez
+une clé personnelle épinglée à `iam.Roles.admin`. Collez-la dans la commande de
+stockage, puis gardez la clé et l’URL dans des variables :
 
 ```sh
+pnpx @facetapp/cli apikey --set -
 RAVI_KEY=$(pnpx @facetapp/cli apikey)
 HOST=$(pnpx @facetapp/cli host)
 ```
+
+La commande de stockage répond `Stored API key <prefix> (role iam.Roles.admin).`
+
+> Vous travaillez là où aucun navigateur n’existe — un conteneur, une
+> session SSH, un bac à sable d’agent ? Utilisez `connect --device
+> --no-wait --json`, approuvez sur n’importe quel appareil, puis
+> `connect --device --resume`. Créez et stockez la clé comme ci-dessus. Les
+> recettes sont dans la [référence CLI](/fr/reference/cli-npm/).
 
 Créez ensuite le document d’app. Les grants nomment des doctypes
 concrets — une cible générique est refusée :
@@ -200,7 +213,7 @@ la portée que chaque rôle laisserait à l’app :
 }
 ```
 
-L’utilisateur élit un rôle. Publiez l’élection avec les mêmes paramètres
+L’utilisateur élit un rôle. Envoyez le choix du rôle avec les mêmes paramètres
 plus `role` ; la réponse porte le code à usage unique :
 
 ```sh
@@ -229,7 +242,7 @@ curl -sk -X POST "$HOST/OAuth/authorize?response_type=code&client_id=06H1FQF7NG3
 }
 ```
 
-Le code vit 60 secondes et ne sert qu’une fois. Échangez-le maintenant :
+Le code expire après 60 secondes et ne sert qu’une fois. Échangez-le maintenant :
 
 ```sh
 curl -sk -X POST "$HOST/OAuth/token" \
@@ -263,8 +276,9 @@ export TOKEN=$(curl -sk -X POST "$HOST/OAuth/token" \
   | jq -r .access_token)
 ```
 
-Gardez aussi le refresh token : le token d’accès meurt après `expires_in`
-secondes, et le refresh en frappe un nouveau — voir
+Gardez aussi le refresh token : le token d’accès expire après `expires_in`
+secondes. L’app doit appeler le grant `refresh_token` pour en obtenir un
+nouveau ; le renouvellement n’est pas automatique — voir
 [Connecter les utilisateurs](/fr/build/apps/connect/user-login/).
 
 Le parcours complet, gestion du callback et plancher de refresh compris,
@@ -361,7 +375,7 @@ pnpx @facetapp/cli login
 pnpx @facetapp/cli deploy --note "first build"
 ```
 
-Le modèle de déploiement complet — releases, retour arrière, hôtes
+Le modèle de déploiement complet — déploiements, retour arrière, hôtes
 personnalisés — est
 [Déployer votre app sur Facet](/fr/build/apps/host/deploy/).
 

@@ -90,12 +90,12 @@ sur une ligne de permission. La grammaire de `where` :
 
 Une clé `where` peut porter un suffixe d’opérateur, comme les filtres de
 liste : `priority__gte`, `title__starts_with`, `price__lte`. Une clé nue
-signifie égal. L’ensemble des opérateurs d’un champ vient de ses capacités
+signifie une égalité. L’ensemble des opérateurs d’un champ vient de ses capacités
 `filters` déclarées. `in` et `ne` accompagnent `eq`, et le type du champ
 plafonne cet ensemble. Un champ sans capacité `filters` déclarée n’accepte
 que l’égalité. L’opérateur `in` prend un tableau de chaînes littérales —
 100 au plus — et retient les lignes dont la valeur stockée en fait partie.
-Deux clés réservées existent : `$parent_id` lit le lien parent, et
+Deux clés réservées existent : `$parent_id` lit le lien parent, et
 `$doc_id` lit l’id de la ligne. Toutes deux ne prennent que `eq` ou `ne`.
 
 ### Ce que dit une ligne de permission
@@ -157,7 +157,7 @@ validation quand vous enregistrez le rôle.
 
 ## Exemple complet : ses projets via les équipes
 
-Un rôle `project_manager` ne lit que les projets de l’équipe du manager.
+Un rôle `project_manager` ne lit que les projets des équipes du manager.
 Les projets appartiennent à une équipe, et une équipe porte des lignes
 membres qui nomment un compte. La règle demande deux déclarations — une sur
 le domaine, une sur le doctype — puis une ligne de rôle nomme le périmètre.
@@ -226,9 +226,9 @@ appartient.
 2. Une lecture directe d’un projet d’une autre équipe répond `404`, alors
    que le projet existe — la réponse sans divulgation de
    [Application des autorisations](/fr/admin/under-the-hood/how-access-is-enforced/).
-3. Le manager rejoint une nouvelle équipe. La requête suivante résout le
-   nouvel ensemble `my_teams` et renvoie les projets de la nouvelle équipe.
-   Aucune édition de rôle n’est nécessaire.
+3. Le manager rejoint une autre équipe. La requête suivante résout l’ensemble
+   `my_teams` étendu et renvoie les projets de toutes les équipes du manager,
+   y compris la nouvelle. Aucune édition de rôle n’est nécessaire.
 
 ## Dépannage
 
@@ -266,5 +266,5 @@ lignes dans un hook de création — voir
 - [Application des autorisations](/fr/admin/under-the-hood/how-access-is-enforced/) —
   où siègent les contrôleurs.
 - Internes sur GitHub :
-  [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md).
+  [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md).
 - [Rôles : qui voit et fait quoi](/fr/discover/how-it-works/roles/)

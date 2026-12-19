@@ -179,5 +179,5 @@ are guarded.
 - [Show each role only its rows](/admin/people/row-scopes/) — narrow rows the same way tags narrow fields.
 - [See who did what](/admin/history/audit/) — where the `redacted` block appears.
 - [Secret and write-only fields](/build/model/data/secret-fields/) — hiding from everyone, not per role.
-- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md), [audit.md](https://github.com/wearefacet/facet/blob/main/doc/backend/audit.md).
+- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md), [audit.md](https://github.com/wearefacet/facet/blob/master/doc/backend/audit.md).
 - [Roles: who sees and does what](/discover/how-it-works/roles/)

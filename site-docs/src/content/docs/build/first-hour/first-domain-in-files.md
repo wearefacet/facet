@@ -26,7 +26,8 @@ running (`./scripts/dev`). The dev configuration already watches this
 repository's example folder. To point the watcher at your own folder, set
 `dev.domain_watch.path` in your dev config — see
 [The dev domain watcher](/build/model/in-files/domain-watcher/). One step
-reads the API with `curl` and the API key `dev:install` stored.
+reads the API with `curl` and `jq`. You issue the key with
+`scripts/facet keys:create`.
 
 :::caution
 The watcher applies every save to the running database. The tutorial's
@@ -137,13 +138,13 @@ The watcher replaces the domain's definitions from the folder on every
 change; `4 doctype(s) created` counts the three existing ones plus your
 new `ScratchNote`.
 
-You should see the new doctype in the API. Every API call presents its own
-credential, and the CLI stores one for you. From the folder where you ran
-`dev:install`:
+You should see the new doctype in the API. From the repository root, issue an
+admin API key and store it:
 
 ```sh
-AUTH="Authorization: Bearer $(pnpx @facetapp/cli apikey)"
-HOST=$(pnpx @facetapp/cli host)
+API_KEY=$(scripts/facet keys:create admin@example.tld --role admin --json | jq -r .key)
+AUTH="Authorization: Bearer $API_KEY"
+HOST=https://facet.localhost:3443
 ```
 
 Read the definition:
@@ -221,8 +222,9 @@ tar -tzf tmp/equipment.tar.gz | head
 ./views/equipment.Item/collection_views/…
 ```
 
-Move that file to another instance and import it — the same bundle format
-the example's `load.sh` uses on a fresh install.
+Move that file to another instance and import it. On a fresh instance, the
+example README imports the three domain bundles before it runs `load.sh`.
+The loader expects all three domains to be live.
 
 ## 4. Remove the doctype and watch the revert
 

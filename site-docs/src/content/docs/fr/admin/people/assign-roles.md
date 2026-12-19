@@ -18,7 +18,7 @@ celui-là jusqu’à ce qu’elle change.
 Un compte porte des rôles dans son tableau `roles`. Une requête ne les
 fusionne jamais : elle tourne sous exactement un rôle élu. Cette page montre
 comment un administrateur affecte et retire des rôles, et comment l’élection
-fonctionne à la connexion et au refresh.
+fonctionne à la connexion et au renouvellement du token.
 
 ## Quand l’utiliser
 
@@ -46,8 +46,8 @@ Ouvrez **Configurer → Accès → Affectations**. L’éditeur a deux modes :
 | Par rôle   | Choisissez un rôle, voyez ses membres. | Le tableau `roles` de chaque compte que vous ajoutez ou retirez. |
 | Par compte | Choisissez un compte, voyez ses rôles. | Le tableau `roles` de ce compte.                                |
 
-Les deux modes partagent un seul chemin d’écriture. L’URL de la page accepte
-les liens profonds, par exemple
+Les deux modes partagent un seul chemin d’écriture. Cette URL permet un
+lien direct, par exemple
 `/Configure/access/assignments?mode=account&account=<id>` ; l’état survit à
 un rechargement.
 
@@ -56,7 +56,7 @@ un rechargement.
 ### 2. Affecter un rôle
 
 Dans le mode Par compte, cherchez le compte par courriel, puis ajoutez un ou
-plusieurs rôles. Chaque enregistrement émet une mise à jour du document
+plusieurs rôles. Chaque enregistrement déclenche une mise à jour du document
 compte, comme un PATCH manuel :
 
 ```sh
@@ -99,7 +99,7 @@ curl -k -H "Authorization: Bearer $(facet-cli apikey)" \
 ```
 
 Le tableau `roles` montre les ids affectés. Le membre voit le nouveau rôle à
-sa prochaine connexion ou au refresh de son token.
+sa prochaine connexion ou au renouvellement de son token.
 
 ## Comment fonctionne l’élection
 
@@ -107,8 +107,8 @@ sa prochaine connexion ou au refresh de son token.
 
 Les rôles ne fusionnent jamais. Un compte qui porte `editor` et `viewer`
 agit sous l’un d’eux par requête. L’ensemble effectif de permissions est
-exactement celui d’un rôle. Rapprocher des périmètres entre deux rôles n’a
-pas de réponse non surprenante ; Facet ne le tente pas. Voir
+exactement celui d’un rôle. Facet ne tente pas de concilier les périmètres
+de deux rôles, car tout résultat serait surprenant. Voir
 [Un rôle à la fois](/fr/admin/under-the-hood/one-role-at-a-time/) pour le
 modèle.
 
@@ -131,7 +131,8 @@ premier rôle affecté. Élire un rôle que le compte ne porte pas répond `403`
 {"error": "Role 'iam.Roles.manager' is not assigned to this account"}
 ```
 
-Les réponses de connexion, de refresh et de `me` portent toutes la paire :
+Les réponses de connexion, de renouvellement du token et de `me` portent
+toutes la paire :
 
 - `active_role` — l’id du rôle élu.
 - `available_roles` — les ids des rôles affectés, la liste entre laquelle un
@@ -139,15 +140,15 @@ Les réponses de connexion, de refresh et de `me` portent toutes la paire :
 
 Un compte sans rôle tourne sous le rôle `iam.Roles.anonymous` créé par
 l’initialisation. La réponse montre `available_roles: []` avec le rôle
-anonymous comme `active_role` ; l’espace de travail rend un écran sans rôle
+anonymous comme `active_role` ; l’espace de travail affiche un écran sans rôle
 à partir de cette paire. Voir
 [Rôles et lignes de permission](/fr/admin/people/roles-and-permissions/)
 pour ce que contrôle le rôle anonymous.
 
 ### Changer de rôle pendant une session
 
-Un membre change de rôle sans se reconnecter. La route de refresh accepte la
-nouvelle élection :
+Un membre change de rôle sans se reconnecter. La route de renouvellement
+accepte la nouvelle élection :
 
 ```sh
 curl -k -X POST -H "Content-Type: application/json" \
@@ -166,7 +167,7 @@ Deux refus existent, et ils veulent dire des choses différentes :
   connexion.
 
 La barre latérale de l’espace de travail expose le même basculement dans son
-menu **Changer de rôle**. Le manifeste de permissions du nouveau rôle voyage
+menu **Changer de rôle**. Le manifeste de permissions du nouveau rôle est inclus
 dans la réponse, et l’interface se resserre aussitôt.
 
 ## Dépannage
@@ -179,8 +180,9 @@ de rôles dépasse le vôtre.
 
 ### Le membre ne voit rien de nouveau après l’affectation
 
-Les rôles s’appliquent à la prochaine connexion ou au prochain refresh.
-Demandez au membre de rafraîchir, ou de changer une fois de rôle.
+Les rôles s’appliquent à la prochaine connexion ou au prochain renouvellement
+du token. Demandez au membre de renouveler son token ou de changer une fois de
+rôle.
 
 ### La connexion répond `403 Role not assigned`
 
@@ -208,6 +210,6 @@ d’audit nomme le rôle agissant à chaque écriture — voir
 - [Se connecter, MFA, réinitialiser votre mot de passe](/fr/use/first-day/sign-in/) —
   les étapes de connexion du membre.
 - Internes sur GitHub :
-  [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md),
-  [access-assignments.md](https://github.com/wearefacet/facet/blob/main/doc/frontend/access-assignments.md).
+  [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md),
+  [access-assignments.md](https://github.com/wearefacet/facet/blob/master/doc/frontend/access-assignments.md).
 - [Les rôles : qui voit et fait quoi](/fr/discover/how-it-works/roles/)

@@ -12,8 +12,8 @@ verified_at: eee55a2
 Deux personnes ont ouvert la même réservation et lu des heures différentes.
 Facet affiche les dates et heures et les textes de l’interface compte par
 compte. Chaque compte règle son propre fuseau horaire et sa propre langue
-sur la page Paramètres de l’application. La valeur par défaut de l’instance
-comble le cas des comptes qui suivent le serveur. Vous fixez cette valeur
+sur la page Paramètres de l’app. La valeur par défaut de l’instance
+s’applique aux comptes qui suivent le serveur. Vous fixez cette valeur
 par défaut dans le fichier de configuration ou sur la page des paramètres
 de la plateforme.
 
@@ -62,7 +62,7 @@ Ouvrez **Configurer → Plateforme → Paramètres** et réglez
 L’enregistrement atteint chaque processus en cours, donc aucun redémarrage
 n’est nécessaire. Effacez l’épinglage pour suivre à nouveau le fichier.
 
-Le même enregistrement passe par l’API. Le corps imbrique un niveau
+Le même enregistrement passe par l’API. Le corps utilise un niveau
 d’objet par segment de chemin :
 
 ```sh
@@ -77,19 +77,19 @@ curl -k -X PATCH -H "Authorization: Bearer $(facet-cli apikey)" \
 Chaque clé de compte se résout dans cet ordre :
 
 1. La ligne propre du compte, réglée sur la page Paramètres de
-   l’application.
+   l’app.
 2. La valeur par défaut du serveur : l’épinglage des paramètres, puis le
    fichier de configuration, puis la valeur par défaut intégrée.
 3. La valeur statique : `auto` pour le fuseau horaire, `en` pour la
    langue.
 
-La correspondance va de `core.timezone` vers `localization.default_timezone`,
-et de `core.language` vers `localization.default_language`. Une ligne de
+La correspondance est `core.timezone` → `localization.default_timezone`,
+et `core.language` → `localization.default_language`. Une ligne de
 compte l’emporte toujours. Une ligne de compte effacée suit le serveur.
 
 ### 4. Orientez les utilisateurs vers leurs propres réglages
 
-Les utilisateurs ouvrent la page **Paramètres** de l’application :
+Les utilisateurs ouvrent la page **Paramètres** de l’app :
 
 - **Fuseau horaire** propose `Automatique ({zone})`, qui suit le
   navigateur, et `Valeur par défaut du serveur ({value})`, qui efface la
@@ -122,7 +122,8 @@ localization:
   default_language: en
 ```
 
-Ou épinglez les mêmes valeurs à l’exécution, sans redémarrage :
+Ou épinglez ces deux clés à l’exécution, sans redémarrage.
+L’exemple utilise le français :
 
 ```sh
 curl -k -X PATCH -H "Authorization: Bearer $(facet-cli apikey)" \
@@ -141,7 +142,7 @@ comptes sur `Valeur par défaut du serveur` basculent aussitôt.
 La valeur n’est ni `auto` ni un nom IANA chargeable. Utilisez `auto`, ou un
 nom que le runtime peut charger, par exemple `Europe/Paris`.
 
-**Un enregistrement répond `422` sur la langue.**
+**Un enregistrement échoue avec `422` sur la langue.**
 
 La valeur est hors de la liste autorisée. Utilisez `en` ou `fr`.
 
@@ -154,8 +155,8 @@ le navigateur, pas le serveur.
 
 **Un changement d’épinglage n’a pas atteint un utilisateur.**
 
-Cet utilisateur détient une ligne de compte pour la clé. La valeur par
-défaut du serveur ne remplit qu’une ligne vide.
+Cet utilisateur a une ligne de compte pour la clé. La valeur par défaut du
+serveur ne remplit qu’une ligne vide.
 
 ## Voir aussi
 
@@ -164,5 +165,5 @@ défaut du serveur ne remplit qu’une ligne vide.
 - [Paramètres système](/fr/admin/configure/system-settings/) — l’étage
   d’exécution et le fonctionnement des épinglages.
 - [Fichiers de configuration](/fr/admin/configure/configuration-files/) —
-  le fichier où vivent les valeurs par défaut.
-- Internes sur GitHub : [settings.md](https://github.com/wearefacet/facet/blob/main/doc/frontend/settings.md), [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+  le fichier qui contient les valeurs par défaut.
+- Internes sur GitHub : [settings.md](https://github.com/wearefacet/facet/blob/master/doc/frontend/settings.md), [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).

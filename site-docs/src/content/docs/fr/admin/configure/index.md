@@ -1,6 +1,6 @@
 ---
 title: Configurer Facet
-description: Choisissez la tâche de configuration — le fichier de configuration, les paramètres système, le courriel, le stockage des fichiers, les devises, les langues ou la réplique de lecture.
+description: Choisissez une tâche de configuration — fichier, paramètres système, courriel, stockage, devises, langues ou réplique de lecture.
 type: overview
 audience: [admin, operator]
 features: []
@@ -20,8 +20,8 @@ courriel, rétention, connexion de l’assistant — sans redémarrage.
 
 - **Écrire ou modifier le fichier de configuration** →
   [Fichiers de configuration](/fr/admin/configure/configuration-files/).
-  Comment le fichier se résout, comment `!env` tient les secrets hors du
-  fichier, et quelles clés sont chaudes.
+  Comment le backend trouve le fichier, comment `!env` évite d’y inscrire
+  les secrets, et quelles clés sont chaudes.
 - **Modifier un réglage sans redémarrer** →
   [Paramètres système](/fr/admin/configure/system-settings/). Épingler,
   lire et réinitialiser l’étage d’exécution au-dessus du fichier.

@@ -63,13 +63,14 @@ folder you own.
 | What a sync replaces | The definitions only | The definitions and every document |
 | What survives | Documents you created in the app, your saved list views, uploaded files | Nothing; every cycle rebuilds from the files |
 | Bundled sample documents | Fill only missing rows | Replay fresh on every cycle |
-| A doctype that left the bundle | Its documents are tombstoned | Its documents are tombstoned |
+| A doctype that left the bundle | Its documents are marked as deleted (tombstoned) | Its documents are marked as deleted (tombstoned) |
 
 `discard` suits tests with fixed sample data: save, and the domain is
 exactly what the files say. `preserve` suits daily work: your app-created
-records stay. In both modes, a doctype that leaves the bundle takes its
-documents with it — otherwise the replay would re-create rows from a stale
-`documents/` tree.
+records stay. In both modes, Facet soft-deletes the documents of a doctype
+that leaves the bundle (marks them as tombstones). They leave the lists, but
+their history remains. Otherwise the replay would re-create rows from a
+stale `documents/` tree.
 
 ## Steps
 
@@ -100,11 +101,11 @@ facet_version: 0.2.2
 ### 2. Save and let the watcher work
 
 Save any file. Within a poll cycle or two, the server applies the folder: it
-reads the bundle, replaces the definitions, and reports one line per domain
-in the server log:
+reads the bundle and replaces the definitions. Every successful domain import
+writes one sync line. The line has this form; the counter values vary:
 
 ```text
-[dev-sync] synced 'acme' from 'dev/acme.facet-domain': 1 doctype(s) created, 0 updated, 0 unchanged, 0 document(s) replayed
+[dev-sync] synced 'acme' from 'dev/acme.facet-domain': <created> doctype(s) created, <updated> updated, <unchanged> unchanged, <replayed> document(s) replayed, <role_templates_created> role template(s) created, <role_templates_updated> updated, <roles_remerged> role(s) re-merged
 ```
 
 A bundle added while the server runs is picked up on the next poll. The
@@ -115,8 +116,9 @@ detection is content-based, not clock-based.
 ### 3. Read the diagnostics
 
 After every sync, the watcher runs the same check service the Builder uses.
-A clean domain logs nothing. A domain with issues logs one line, and the
-full report is one endpoint away:
+The successful sync line above is always present. The check adds a diagnostic
+line only when the domain has issues; a clean domain adds none. The full
+report is one endpoint away:
 
 ```text
 [dev-sync] check for 'acme': 2 issue(s) — first: Reference field 'customer' … — full report: GET /Api/dev/check-report?domain=acme
@@ -199,5 +201,5 @@ net for pointing `path` at the wrong folder, not a fault.
 - [Build domains with a coding agent](/build/model/in-files/with-a-coding-agent/) — the agent loop on top of the watcher.
 - [Check before you publish](/build/model/in-app/check-before-publish/) — the check report, in full.
 - [Move domains with bundles](/build/model/bundles/) — ship the finished folder to another instance.
-- Internals on GitHub: [dev-domain-watcher.md](https://github.com/wearefacet/facet/blob/main/doc/backend/dev-domain-watcher.md).
+- Internals on GitHub: [dev-domain-watcher.md](https://github.com/wearefacet/facet/blob/master/doc/backend/dev-domain-watcher.md).
 - [Choose how you build](/build/model/)

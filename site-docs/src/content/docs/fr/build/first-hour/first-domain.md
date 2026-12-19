@@ -54,7 +54,7 @@ Ouvrez « Builder » dans la barre latérale. La page d’accueil liste vos
 brouillons en cours ; la barre latérale du Builder porte les actions. Cliquez
 sur « Nouveau domaine » et remplissez le
 
-![The New domain dialog in the Builder: a Label field, a Domain id field with the rule that the id is permanent once the domain is published, and Cancel and Create draft buttons.](/screens/build/first-domain-4.png)
+![La boîte de dialogue « Nouveau domaine » du Builder : un champ « Libellé », un champ « ID du domaine » qui précise que l’identifiant devient permanent à la publication, et les boutons « Annuler » et « Créer le brouillon ».](/screens/build/first-domain-4.png)
 
 dialogue :
 
@@ -66,7 +66,7 @@ Cliquez sur « Créer le brouillon ».
 
 Le brouillon s’ouvre sur sa vue d’ensemble. L’en-tête montre « Equipment »,
 un identifiant temporaire qui commence par `_` (par exemple
-`_06h1gc0yjgkj`), et un badge « brouillon ». La barre d’onglets lit Vue
+`_06h1gc0yjgkj`), et un badge « Brouillon ». La barre d’onglets affiche Vue
 d’ensemble / Doctypes / Hooks / Éditeurs / Grants / Vérification. Tout ce
 que vous construisez maintenant reste dans cette zone de travail privée.
 
@@ -122,17 +122,17 @@ Cliquez de nouveau sur « Ajouter un doctype », tapez `Item`, puis cliquez s
 | `purchase_price` | Money | Titre `Purchase price` |
 | `serial_number` | String | Titre `Serial number` ; « Unique » activé |
 
-![Adding the category field on the Item doctype: the field editor with Key and Title, the Type list open on String, and the Filter capabilities chips below.](/screens/build/first-domain-5.png)
+![Ajout du champ category dans le doctype Item : l’éditeur de champ avec « Clé » et « Titre », la liste « Type » ouverte sur « String », et les pastilles « Capacités de filtrage » en dessous.](/screens/build/first-domain-5.png)
 
 Quatre d’entre eux méritent un mot :
 
 - **Enum** porte un ensemble de valeurs fixé. Tapez chaque clé de valeur dans
-  la zone `+ value` et appuyez sur Entrée — l’interface montre un libellé
+  la zone `+ valeur` et appuyez sur Entrée — l’interface montre un libellé
   lisible, si bien que `available` s’affiche comme Available. Seuls les champs
   enum et booléen peuvent regrouper un tableau kanban ; voilà pourquoi les
   états utilisent ce type.
-- **Reference** pointe vers un autre doctype. À la validation, l’éditeur
-  qualifie la cible nue avec l’identifiant du brouillon —
+- **Reference** pointe vers un autre doctype. Quand vous quittez le champ de
+  cible, l’éditeur qualifie la cible nue avec l’identifiant du brouillon —
   `_06h1gc0yjgkj.Category` dans cette exécution. La publication la réécrit en
   `equipment.Category` ; la forme qualifiée est donc correcte telle quelle.
 - **Money** stocke un montant avec une devise. L’éditeur demande d’où vient la
@@ -156,12 +156,12 @@ Créez le doctype de la même façon. Ses champs :
 
 Deux remarques :
 
-- Le sélecteur **Default ★ marks the default**, placé sous les pastilles de
+- Le sélecteur **Par défaut ★ marque la valeur par défaut**, placé sous les pastilles de
   valeurs, choisit la valeur avec laquelle un nouveau document commence.
   Choisissez `reported`.
 - La clé `status` avec le titre `State` est délibérée. `state` est un nom
   réservé, et l’enregistrement le refuse avec « Ce nom de champ est réservé et
-  ne peut pas être utilisé ». Les noms réservés incluent `state`, `id`,
+  ne peut pas être utilisé. » Les noms réservés incluent `state`, `id`,
   `version` et `links`.
 
 Réglez le « Modèle de libellé » sur `{{ item }}` — un ticket affiche l’article
@@ -181,7 +181,7 @@ page montre donc l’écran de démarrage : une carte par disposition. Choisiss
 
 La boîte de dialogue « Nouvelle vue » demande :
 
-![The New view dialog for a kanban view: Name, the Scope choice between Personal and General, Board mode with By field values and Custom lanes, Group by, Allow card moves, and Card sort.](/screens/build/first-domain-6.png)
+![La boîte de dialogue « Nouvelle vue » pour une vue kanban : « Nom », le choix de « Portée » entre « Personnelle » et « Générale », « Mode du tableau » avec « Par valeurs de champ » et « Colonnes personnalisées », « Regrouper par », « Autoriser le déplacement des cartes » et « Tri des cartes ».](/screens/build/first-domain-6.png)
 
 - **Nom** : `Board`
 - **Portée** : « Générale » — chaque lecteur du doctype voit cette vue. Le
@@ -193,7 +193,7 @@ La boîte de dialogue « Nouvelle vue » demande :
 Cliquez sur « Créer la vue ». Quatre colonnes s’ouvrent — Reported,
 Diagnosing, Waiting for parts, Fixed — toutes vides.
 
-Nourrissez maintenant le tableau. Le formulaire de ticket exige un article, et
+Ajoutez maintenant des tickets au tableau. Le formulaire de ticket exige un article, et
 le formulaire d’article exige une catégorie ; créez-les donc dans cet ordre,
 via le bouton « Nouveau » de chaque liste :
 
@@ -205,25 +205,25 @@ via le bouton « Nouveau » de chaque liste :
 
 Chaque carte de ticket montre le nom de son article — le modèle de libellé à
 l’œuvre. Le tableau regroupe maintenant trois tickets sur les quatre colonnes.
-Ces documents sont là pour l’essai : la publication les abandonne, sauf si
+Ces documents sont là pour l’essai : la publication ne les importe pas, sauf si
 vous cochez « Importer les documents existants » à l’étape 7.
 
 ## 6. Vérifiez le brouillon
 
 Cliquez sur « Quitter l’aperçu » pour revenir au Builder, puis ouvrez l’onglet
 « Vérification ». Le rapport passe en revue chaque doctype du brouillon et
-regroupe le résultat **By doctype**. Un doctype propre affiche `0 issues`. La
+regroupe le résultat **Par doctype**. Un doctype propre affiche `0 problèmes`. La
 liste « Remarques » en dessous rassemble les valeurs par défaut
 informatives — un modèle de recherche manquant, les types de vue standard.
 Aucune ne demande d’action.
 
-Une erreur revient souvent sur un domaine neuf : un doctype sans modèle de
-libellé ni modèle de recherche. Le rapport dit « No display_name and no search
-template: the doctype has no search corpus and no label… ». S’il en nomme un
-des vôtres, ouvrez l’onglet « Général » de ce doctype, réglez le « Modèle de
-libellé », enregistrez, puis cliquez sur « Actualiser » dans l’onglet
-« Vérification ». Quand il ne reste rien, la boîte de publication confirme :
-« Aucun problème détecté. Prêt à publier. »
+Une erreur revient souvent sur un domaine neuf : un doctype sans modèle de
+libellé ni modèle de recherche. Le rapport dit « No display_name and no search
+template: the doctype has no search corpus and no label… ». S’il en nomme un
+des vôtres, ouvrez l’onglet « Général » de ce doctype, réglez le « Modèle de
+libellé », enregistrez, puis cliquez sur « Actualiser » dans l’onglet
+« Vérification ». Quand il ne reste rien, la boîte de publication confirme :
+« Aucun problème détecté. Prêt à publier. »
 
 ## 7. Publiez
 
@@ -231,7 +231,7 @@ Cliquez sur « Publier » dans la barre supérieure. La boîte de dialogue
 « Publier le domaine brouillon » préremplit le « Nom du domaine cible » avec
 `equipment`.
 
-![The Publish draft domain dialog over the Check tab: the target domain name prefilled with equipment, the Import existing documents box unticked, and Cancel and Publish buttons.](/screens/build/first-domain-7.png)
+![La boîte de dialogue « Publier le domaine brouillon » au-dessus de l’onglet « Vérification » : le nom du domaine cible est prérempli avec equipment, la case « Importer les documents existants » est décochée, et les boutons « Annuler » et « Publier » sont visibles.](/screens/build/first-domain-7.png)
 
 Laissez la case « Importer les documents existants » décochée — les documents
 d’essai restent derrière et le brouillon disparaît. Cliquez sur « Publier ».
@@ -245,13 +245,13 @@ ne montre plus de brouillons.
 
 Ouvrez l’espace de travail et choisissez « Equipment » dans le sélecteur de
 domaine. Les trois doctypes sont là. Ouvrez **MaintenanceTicket** : l’onglet
-« Board » créé dans l’Aperçu a suivi, avec ses quatre colonnes — vides, car
+« Board » créé dans l’Aperçu est conservé, avec ses quatre colonnes — vides, car
 les tickets d’essai sont restés derrière.
 
-Sur l’exemple Brightwater chargé, le tableau travaille. Une colonne par état,
+Sur l’exemple Brightwater chargé, le tableau est utilisé. Une colonne par état,
 des cartes qui montrent l’article et la personne assignée :
 
-![The MaintenanceTicket board of the equipment domain on the finished Brightwater example: one lane per state — Reported, Diagnosing, Waiting for parts, Fixed — with ticket cards showing the item, the state chip, and the assignee.](/screens/build/first-domain-1.png)
+![Le tableau MaintenanceTicket du domaine equipment dans l’exemple Brightwater terminé : une colonne par état — Reported, Diagnosing, Waiting for parts, Fixed — avec des cartes de ticket montrant l’article, la pastille d’état et la personne assignée.](/screens/build/first-domain-1.png)
 
 Le domaine `equipment` est la base de toute l’histoire Brightwater. Le domaine
 `clients` porte les entreprises, et le domaine `rentals` porte leurs
@@ -259,12 +259,12 @@ réservations — chaque ligne de réservation référence un de vos articles. L
 surfaces sur lesquelles votre équipe travaille chaque jour ressemblent à
 ceci :
 
-![The Booking list of the finished Brightwater example: the All bookings table view with search, filters, Export and Import, beside a Calendar view tab.](/screens/build/first-domain-2.png)
+![La liste Booking de l’exemple Brightwater terminé : la vue tableau « All bookings » avec la recherche, les filtres, « Exporter » et « Importer », à côté d’un onglet « Calendrier ».](/screens/build/first-domain-2.png)
 
-![A Booking document of the finished example: its fields, the Lines children as chips, and the comments pane.](/screens/build/first-domain-3.png)
+![Un document Booking de l’exemple terminé : ses champs, les enfants « Lines » sous forme de pastilles, et le panneau de commentaires.](/screens/build/first-domain-3.png)
 
 Vous avez construit et livré un domaine. Le domaine réel `equipment` porte
-trois doctypes et des champs typés : une référence, un enum, une devise, une
+trois doctypes et des champs typés : une référence, un enum, un montant, une
 contrainte d’unicité. Un tableau kanban regroupe les tickets par état. Les
 modèles de libellé donnent à chaque document son nom. Pour changer le modèle
 plus tard, ouvrez le Builder et utilisez « Modifier un existant » — Facet
@@ -283,15 +283,15 @@ crée le brouillon du domaine réel pour vous.
   [Vues de collection](/fr/build/model/views/lists-boards-calendars/).
 - L’assistant peut proposer le modèle avec vous —
   [Construire avec l’assistant](/fr/build/model/in-app/build-with-assistant/).
-- Vous préférez les fichiers et les diffs ? Le même domaine peut vivre sous
-  forme d’un dossier de fichiers —
+- Vous préférez les fichiers et les diffs ? Le même domaine peut être stocké
+  sous forme d’un dossier de fichiers —
   [Le même domaine en fichiers](/fr/build/first-hour/first-domain-in-files/).
 
 ## Dépannage
 
 ### L’enregistrement refuse un nom de champ
 
-L’erreur « Ce nom de champ est réservé et ne peut pas être utilisé » nomme une
+L’erreur « Ce nom de champ est réservé et ne peut pas être utilisé. » nomme une
 clé que Facet utilise en interne (`state`, `id`, `version`, `links`, et les
 horodatages système). Le message s’affiche dans le bandeau d’enregistrement,
 à côté du nom du champ. Choisissez une autre clé et gardez le nom visible dans
@@ -343,7 +343,7 @@ champ et enregistrez de nouveau.
 - [Types de champs](/fr/build/model/data/field-types/) — le système de types
   en entier.
 - [Vues de collection](/fr/build/model/views/lists-boards-calendars/) — les
-  vues tableau, kanban et calendrier au-delà de l’écran de démarrage.
+  vues tableau, kanban, calendrier et grille au-delà de l’écran de démarrage.
 - [Comment fonctionnent les brouillons](/fr/build/model/in-app/how-drafts-work/)
 - [Types de champs](/fr/reference/field-types/)
 
@@ -351,5 +351,5 @@ champ et enregistrez de nouveau.
 
 Votre domaine est publié. Dans
 [Livrez votre première app](/fr/build/first-hour/first-app/), vous construisez
-l’application de sortie du matériel de Brightwater par-dessus, et l’équipe
+l’app de sortie du matériel de Brightwater par-dessus, et l’équipe
 d’entrepôt se connecte à travers Facet.

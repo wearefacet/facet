@@ -1,6 +1,6 @@
 ---
 title: "Maintenir Facet opérationnel"
-description: "Contrôlez la santé, lancez les tâches de fond, mettez à niveau et sauvegardez — la part opérateur de l’exploitation de Facet."
+description: "Contrôlez la santé, lancez les tâches de fond, mettez à niveau et sauvegardez — le volet opérateur de l’exploitation de Facet."
 type: overview
 audience: [admin, operator]
 features: []
@@ -9,8 +9,8 @@ sidebar:
   order: 0
 ---
 
-Facet fonctionne et les premiers utilisateurs sont déjà dessus. Votre
-travail est maintenant de garder cet état. Soyez au courant des
+Facet fonctionne et les premiers utilisateurs l’utilisent déjà. Votre
+travail est maintenant de conserver cet état. Soyez au courant des
 problèmes avant les utilisateurs. Comprenez le travail que le serveur
 fait seul. Passez à une nouvelle version sans crainte. Et sachez que
 vous pourrez vous remettre d’un mauvais jour.
@@ -23,7 +23,7 @@ ensuite ce qui tourne la nuit, et gardez le reste comme référence.
 
 | Tâche | Commencez ici |
 | --- | --- |
-| Câbler la surveillance, pour être au courant des problèmes en premier | [Santé, métriques et journaux](/fr/admin/keep-running/monitoring/) |
+| Configurer la surveillance pour connaître les problèmes avant les utilisateurs | [Santé, métriques et journaux](/fr/admin/keep-running/monitoring/) |
 | Comprendre le travail de fond et le planning nocturne | [Tâches de fond et cron](/fr/admin/keep-running/jobs-cron/) |
 | Passer à une nouvelle version, ou redémarrer proprement | [Mettre à niveau Facet](/fr/admin/keep-running/upgrades/) |
 | Modifier le schéma de la base à la main, ou annuler un changement | [Migrations de base de données](/fr/admin/keep-running/migrations/) |

@@ -28,16 +28,13 @@ module Facet
     #
     # A group that has fallen past the window pins the stream at its
     # position: the trim holds there, and the pass logs a structured warn so
-    # the operator sees the stream outgrow its time bound. A group that has
-    # read nothing (`last-delivered-id = 0-0`) holds no unread entry back and
-    # does not pin — `XREADGROUP >` reads from the first entry above `0-0`
-    # regardless, so trimming to the window loses it nothing. A caught-up
-    # group (`lag == 0`) holds nothing unread either: the pass still trims
-    # past its position, but logs no warn — a quiet stream with a caught-up
-    # group is the steady state, not an incident. The warn fires only while
-    # unread entries wait (`lag > 0`) or the lag is unknown (`nil` — Redis
-    # could not compute it, e.g. entries above the group were removed). A
-    # stream with no groups trims freely to the window.
+    # the operator sees the stream outgrow its time bound. A `0-0` group pins
+    # when its lag is positive or unknown. `XTRIM MINID 0-0` removes no entry,
+    # so every unread entry stays available to `XREADGROUP >`. Its warn uses
+    # the oldest stream entry's age and fires only after the retention window.
+    # An empty caught-up `0-0` group (`lag == 0`) does not pin. Other caught-up
+    # groups keep their quiet-stream trim behavior and never warn. A stream
+    # with no groups trims freely to the window.
     #
     # `MINID` is the exact form (no `~`): it deletes every entry older than
     # the boundary. The approximate form trims in whole macro-nodes and
@@ -51,9 +48,10 @@ module Facet
 
       # One stream pinned by a slow group — the structured warn payload.
       # `held_id` is the group's `last-delivered-id` (the lowest across the
-      # stream's groups); `held_seconds` is how far past the window it is
-      # held; `trimmed_to` is the actual `MINID` used. `lag` is the pinning
-      # group's `XINFO GROUPS` `lag` — nil when Redis could not compute it.
+      # stream's groups). `held_seconds` uses that ID for a nonzero group and
+      # the oldest stream entry for a `0-0` group; it never uses `0-0` as an
+      # epoch. `trimmed_to` is the actual `MINID` used. `lag` is nil when Redis
+      # could not compute it.
       record HeldWarn,
         stream : String,
         group : String?,
@@ -144,23 +142,28 @@ module Facet
           trimmed += 1
 
           if pin = pinned
-            # A caught-up group (`lag == 0`) holds no unread entry back: the
-            # trim above already removed everything up to and including its
-            # `last-delivered-id`, and nothing waits above it. A warn here
-            # would fire forever on every quiet stream with a group — the
-            # steady state, not an incident. Warn only while unread entries
-            # wait (`lag > 0`) or the lag is unknown (`nil`).
+            # A caught-up group holds no unread entry and never warns. Warn
+            # only while unread entries wait (`lag > 0`) or the lag is unknown
+            # (`nil`).
             next if pin.lag == 0
 
-            # A held group has read at least one entry (a `0-0` group never
-            # pins — see `trim_floor`), so its `last-delivered-id` carries
-            # the age.
-            held_ms = EventLagCheck.id_ms(pin.held_id) || time_boundary_ms
+            held_ms = if pin.held_id == "0-0"
+                        EventLagCheck.oldest_entry_ms(redis, stream)
+                      else
+                        EventLagCheck.id_ms(pin.held_id) || time_boundary_ms
+                      end
+            next if held_ms.nil?
+
+            held_seconds = {((now_ms - held_ms) // 1000), 0_i64}.max
+            # A `0-0` pin stays silent while its oldest unread entry is inside
+            # the retention window. The stream remains pinned at `0-0`.
+            next if pin.held_id == "0-0" && now_ms - held_ms <= retention_seconds * 1000
+
             held << HeldWarn.new(
               stream: stream,
               group: pin.group,
               held_id: pin.held_id,
-              held_seconds: {((now_ms - held_ms) // 1000), 0_i64}.max,
+              held_seconds: held_seconds,
               retention_seconds: retention_seconds,
               trimmed_to: floor_id,
               lag: pin.lag,
@@ -178,11 +181,10 @@ module Facet
       # The `MINID` floor for one stream and the group that pins it, if
       # any. Returns `{nil, nil}` when the key is not a readable stream.
       #
-      # The floor is the time boundary, lowered to the lowest
-      # `last-delivered-id` across the stream's groups that have read at
-      # least one entry. A group that has read nothing (`0-0`) holds no
-      # unread entry back, so it does not lower the floor. A stream with no
-      # groups trims freely to the time boundary.
+      # The floor is the time boundary, lowered to the lowest eligible
+      # `last-delivered-id`. A `0-0` group is eligible when its lag is positive
+      # or unknown. An empty caught-up `0-0` group (`lag == 0`) is not eligible.
+      # A stream with no groups trims freely to the time boundary.
       private def self.trim_floor(
         redis : ::Redis::Client,
         stream : String,
@@ -197,9 +199,10 @@ module Facet
 
         groups_reply.each do |group|
           name, lag, last_delivered = EventLagCheck.parse_group(group)
-          # A group that has read nothing holds nothing back — see the note
-          # below. Skip it when choosing the floor.
-          next if last_delivered.nil? || last_delivered == "0-0"
+          next if last_delivered.nil?
+          # Only an empty caught-up `0-0` group is excluded. Positive or
+          # unknown lag means that unread entries still need the `0-0` pin.
+          next if last_delivered == "0-0" && lag == 0
           if lowest_id.nil? || id_less?(last_delivered, lowest_id)
             lowest_id = last_delivered
             lowest_group = name
@@ -220,12 +223,9 @@ module Facet
         # unread by the group, and a floor one millisecond past would delete
         # it. The floor is `min(now - retention, this position)`.
         #
-        # A group at `0-0` (created on an empty stream, or with `XGROUP
-        # CREATE ... 0`) is filtered out above: it has read nothing, so it
-        # holds no unread entry back — `XREADGROUP >` reads from the first
-        # entry above `0-0` whatever the trim did. Pinning the floor at
-        # `0-0` would freeze the whole stream forever, which is exactly the
-        # `held_id=0-0` warn this skip removes.
+        # A `0-0` floor preserves every stream entry: `XTRIM MINID 0-0`
+        # removes only IDs below `0-0`, and Redis Streams has no such entry.
+        # The next `XREADGROUP >` can therefore return the oldest unread entry.
         if id_less?(lowest_id, time_boundary)
           floor = lowest_id
           group = lowest_group

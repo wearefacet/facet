@@ -152,11 +152,12 @@ published.
 Two edge guards worth knowing:
 
 - A request to a lowercase twin of a backend namespace — `/api/Deal`, for
-  example — answers a 404 JSON that names the case rule. Caddy path
-  matching is case-insensitive, and the lowercase twins are legal domain
-  ids, so the edge routes them by case, not by name.
-- The probe names are reserved. `GET /healthcheck` (lowercase) answers 404
-  for every method, so a monitor that typoes the name fails loud instead of
+  example — answers a 404 JSON that names the case rule when its method is
+  not `GET`, `HEAD`, or `OPTIONS`. Caddy path matching is case-insensitive,
+  and the lowercase twins are legal domain ids, so the edge routes them by
+  case, not by name.
+- The probe names are reserved. `/healthcheck` (lowercase) answers 404 for
+  every method, so a monitor that typoes the name fails loud instead of
   reading the login page as health. `/metrics` is not routed through the
   edge at all — scrape the backend origin.
 
@@ -244,5 +245,5 @@ migrate step three times, then the boot stops.
 - [Configuration files](/admin/configure/configuration-files/) — the keys inside the mounted file.
 - [Database migrations](/admin/keep-running/migrations/) — what the entrypoint runs at boot.
 - [App hosting and deployment](/build/apps/host/deploy/) — the hosted-app surface.
-- Internals on GitHub: [container-images.md](https://github.com/wearefacet/facet/blob/main/doc/ops/container-images.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/main/doc/ops/first-deployment.md).
+- Internals on GitHub: [container-images.md](https://github.com/wearefacet/facet/blob/master/doc/ops/container-images.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/master/doc/ops/first-deployment.md).
 - [Apps: built fast, replaced freely](/discover/how-it-works/apps/)

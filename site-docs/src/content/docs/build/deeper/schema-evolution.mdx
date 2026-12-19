@@ -44,11 +44,11 @@ document never escalates; the version check is an in-memory comparison.
 
 ### The version bump
 
-A doctype update must raise `schema_version` by exactly one — you cannot skip
-a version. Every gap between the old and the new version needs a migration
-entry. Moving from version 1 straight to 3 needs entries for both `"1"` and
-`"2"`. Every named function must exist in the doctype's Lua script. The
-migrations map on the definition names them:
+A breaking schema update to a live doctype must raise `schema_version` by
+exactly one. You cannot skip a version on this path. Update version 1 to 2 with migration `"1"`, then
+update version 2 to 3 with migration `"2"`. Every named function must exist in
+the doctype's Lua script. After the second update, the `migrations` map carries
+both entries:
 
 ```json
 {
@@ -59,6 +59,8 @@ migrations map on the definition names them:
   }
 }
 ```
+
+Draft validation is the exception: it skips migration-gap checks.
 
 A migration function is ordinary Lua, in the same script as the lifecycle
 hooks. It edits the document content in place, and the lifecycle hooks do not
@@ -145,4 +147,4 @@ with a wide version gap adds that latency to a read request.
 - [Change a live domain safely](/build/model/change-a-live-domain/) — declare fields and the migrations map on a doctype.
 - [Draft → publish](/build/model/in-app/how-drafts-work/) — rehearse a schema change in a draft domain first.
 - [Documents, doctypes and projections](/build/deeper/documents-and-projections/) — where document content and meta live.
-- Internals on GitHub: [schema-migration.md](https://github.com/wearefacet/facet/blob/main/doc/backend/schema-migration.md).
+- Internals on GitHub: [schema-migration.md](https://github.com/wearefacet/facet/blob/master/doc/backend/schema-migration.md).

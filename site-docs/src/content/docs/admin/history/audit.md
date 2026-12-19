@@ -237,5 +237,5 @@ snapshot per document — see [Retention: what is kept](/admin/history/retention
 - [Retention: what is kept](/admin/history/retention/) — how long the log keeps rows.
 - [The change log, in detail](/admin/under-the-hood/change-log/) — the data model behind this page.
 - [History and undo](/use/documents/history-undo/) — the per-document surface in the app.
-- Internals on GitHub: [audit.md](https://github.com/wearefacet/facet/blob/main/doc/backend/audit.md).
+- Internals on GitHub: [audit.md](https://github.com/wearefacet/facet/blob/master/doc/backend/audit.md).
 - [Security and governance](/discover/security/)

@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
+import { frenchMessages } from './messages.fr.js';
+
 /**
- * Plain-English UI copy for the chat package.
+ * UI copy for the chat package. English is the default. A host can select
+ * the `locale` and pass message overrides through the `messages` option.
  *
  * The main application localises its assistant through paraglide; the
- * package replaces those imports with this module so no i18n toolchain
- * crosses the package boundary. v1 ships English only. The `language`
- * option on the elements is unrelated — it feeds the backend's
- * `## Language` prompt block, not this copy.
+ * package keeps its own catalog so no i18n toolchain crosses the package
+ * boundary. The `language` option on the elements is unrelated — it feeds
+ * the backend's `## Language` prompt block, not this copy.
  *
  * Keys mirror the main application's message names where the copy is the
- * same, so a future localisation pass can diff against `messages/en.json`.
+ * same, so a localisation pass can diff against `messages/en.json`.
  */
 
 // ── Window chrome ─────────────────────────────────────────────────────────
@@ -332,4 +334,95 @@ export function common_time_in(params: { value: number; unit: string }): string 
 
 export function common_time_ago(params: { value: number; unit: string }): string {
 	return `${params.value}${params.unit} ago`;
+}
+
+/** The complete English catalog. Keep every message function in this object. */
+export const englishMessages = {
+	assistant_title,
+	assistant_open_aria,
+	assistant_close_aria,
+	assistant_collapse,
+	assistant_collapse_aria,
+	assistant_expand,
+	assistant_expand_aria,
+	assistant_maximize,
+	assistant_maximize_aria,
+	assistant_restore,
+	assistant_restore_aria,
+	assistant_resize_aria,
+	assistant_resize_width_aria,
+	assistant_resize_height_aria,
+	assistant_window_controls_aria,
+	assistant_render_error,
+	assistant_render_retry,
+	assistant_conversations_title,
+	assistant_conversations_new,
+	assistant_conversations_show,
+	assistant_conversations_hide,
+	assistant_conversations_show_archived,
+	assistant_conversations_empty,
+	assistant_conversations_archived_empty,
+	assistant_conversations_archive,
+	assistant_conversations_unarchive,
+	assistant_conversations_loading_more,
+	assistant_conversations_end,
+	assistant_conversation_excerpt,
+	assistant_conversation_fallback,
+	assistant_rail_resize_aria,
+	assistant_empty_hint,
+	assistant_thread_empty,
+	assistant_new_conversation,
+	assistant_thinking,
+	assistant_thought_label,
+	assistant_copy_answer,
+	assistant_copy_thought,
+	assistant_tag_schema,
+	assistant_documents_error,
+	assistant_part_unsupported,
+	assistant_tool_running,
+	assistant_tool_ok,
+	assistant_tool_error,
+	assistant_input_placeholder,
+	assistant_input_thinking,
+	assistant_send_title,
+	assistant_send_aria,
+	assistant_stop_title,
+	assistant_stop_aria,
+	assistant_usage_meter,
+	assistant_error_line,
+	assistant_turn_failed,
+	assistant_cancelled_note,
+	assistant_still_generating,
+	assistant_usage_limit_reached,
+	assistant_network_unreachable,
+	assistant_turns_load_failed,
+	assistant_conversation_create_failed,
+	assistant_dismiss,
+	assistant_access_denied_title,
+	assistant_access_denied_body,
+	assistant_rows_matches,
+	assistant_stats_rows,
+	assistant_mermaid_pending,
+	assistant_mermaid_rendering,
+	assistant_mermaid_invalid,
+	common_copy,
+	common_copied,
+	common_close,
+	common_time_now,
+	common_time_just_now,
+	common_time_in,
+	common_time_ago
+} as const;
+
+export type ChatMessages = typeof englishMessages;
+export type ChatMessagesOverrides = Partial<ChatMessages>;
+export type ChatLocale = 'en' | 'fr';
+
+/** Resolve one mount's catalog. Overrides win over the selected locale. */
+export function createChatMessages(
+	overrides?: ChatMessagesOverrides,
+	locale: ChatLocale = 'en'
+): ChatMessages {
+	const catalog = locale === 'fr' ? frenchMessages : englishMessages;
+	return { ...catalog, ...overrides };
 }

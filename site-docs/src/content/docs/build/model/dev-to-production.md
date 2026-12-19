@@ -152,7 +152,7 @@ The next section makes this rule precise.
 | Personal list views | Never — they belong to their owners |
 | Roles, accounts | Never — create them on the target |
 | Cross-domain consents (grants) | As inactive tickets for the producer to accept |
-| Secret values | Only with the export; `--omit-secrets` empties them |
+| Secret values | Never — exported documents carry markers only; `--omit-secrets` clears those markers |
 
 The `bundle.yml` inside the bundle names the source instance's Facet
 release, so you can check the target runs the same one.
@@ -222,9 +222,10 @@ Brightwater's `load.sh` does.
 
 **People cannot see anything after the import.**
 
-Roles and grants never travel. Create the roles, and activate the grant
-tickets the import filed — an inactive ticket blocks every cross-domain
-flow it covers.
+Roles never travel. The import creates or merges inactive grant tickets; it
+activates none. Create the roles, then ask a producer administrator to
+activate the tickets — an inactive ticket blocks every cross-domain flow it
+covers.
 
 ## Related
 
@@ -232,5 +233,5 @@ flow it covers.
 - [The domain file layout](/build/model/in-files/domain-files/) — the files the round trip starts from.
 - [Drafts, editors and publishing](/build/model/in-app/drafts-and-publishing/) — what authors do with the domain after it lands.
 - [Change a live domain safely](/build/model/change-a-live-domain/) — what a schema change costs on live data.
-- Internals on GitHub: [portable-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/portable-domains.md).
+- Internals on GitHub: [portable-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/portable-domains.md).
 - [Choose how you build](/build/model/)

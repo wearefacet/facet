@@ -1,7 +1,7 @@
 ---
 type: explanation
 title: Le fonctionnement des brouillons
-description: "Un brouillon est une copie privée d’un domaine : vous l’éditez librement, le vérifiez, puis publiez sa structure vers un domaine réel."
+description: "Un brouillon est une copie privée d’un domaine : vous l’éditez librement, le vérifiez, puis publiez sa structure vers un domaine réel."
 audience: [author]
 features: [DOM-02, DOM-16]
 sidebar:
@@ -10,8 +10,8 @@ verified_at: eee55a2
 ---
 
 Vous ne modifiez jamais un domaine réel directement. Vous travaillez dans
-une copie privée, la vérifiez, et la passez en réel en une seule étape
-quand elle est prête. Cette copie est un **brouillon**, et la bascule est
+une copie privée, la vérifiez, puis la publiez en une seule étape quand
+elle est prête. Cette copie est un **brouillon**, et la bascule est
 la **publication**. Cette page décrit le cycle de vie, ce qu’un brouillon
 autorise, et ce que la publication vérifie avant de valider.
 
@@ -41,12 +41,12 @@ publish -> dropped
 <img class="d2-diagram__img d2-diagram__dark" src="/diagrams/fba6aa4e-dark.svg" alt="Live domain" loading="lazy" />
 </div>
 
-Deux portes ouvrent un brouillon. **Nouveau domaine** part d’un brouillon
-vide. **Modifier un existant** dérive un domaine réel — la structure suit,
-pas les données. Dans les deux cas, le brouillon reçoit un nom autogénéré
-qui commence par `_`, sans jamais risquer de collision avec un nom réel. Le
-nom cible de la publication, vous le fixez vous-même dans le champ **Nom**
-du brouillon.
+Deux commandes permettent d’ouvrir un brouillon. **Nouveau domaine** part
+d’un brouillon vide. **Modifier un existant** dérive un domaine réel — la
+structure suit, pas les données. Dans les deux cas, le brouillon reçoit un nom autogénéré
+qui commence par `_`, sans jamais risquer de collision avec un nom réel.
+Vous fixez vous-même le nom cible dans le champ **Target domain name** de
+la fenêtre de publication.
 
 Dans un brouillon, Facet lève les règles de version qui protègent les
 données réelles :
@@ -80,7 +80,7 @@ implique la cible. Avant d’écrire quoi que ce soit, elle vérifie que :
   la structure est identique se publie tel quel.
 
 La fenêtre de publication affiche ces résultats — les compteurs
-d’anomalies, la barrière de version, les demandes d’accès — avant votre
+d’anomalies, la barrière de version, les tickets de grant — avant votre
 confirmation.
 
 ## Pourquoi les documents de test n’arrivent jamais en production
@@ -105,7 +105,7 @@ lignes de production.
 Cette section s’adresse au lecteur qui veut le mécanisme complet.
 
 **Le drapeau, pas le préfixe.** Un brouillon est un vrai document
-`core.Domain` avec un drapeau `draft: true`. Chaque garde-fou se branche
+`core.Domain` avec un drapeau `draft: true`. Chaque garde-fou repose
 sur le drapeau ; le préfixe `_` n’est que cosmétique. Le nom est
 autogénéré (un `_` suivi d’un suffixe unique), si bien que personne ne
 choisit jamais un nom de brouillon.
@@ -121,7 +121,7 @@ publication.
 
 **Le mode écrasement préserve le document du domaine réel.** La cible garde
 sa description, ses ensembles de contexte, et ses hooks. Un hook déclaré
-dans le brouillon mais absent du domaine réel revient comme avertissement
+dans le brouillon mais absent du domaine réel provoque un avertissement
 dans la réponse de publication — le contournement est de modifier les hooks
 du domaine réel. Les modèles de vue réels convergent vers ceux du
 brouillon : ceux qui ont changé se mettent à jour, ceux du brouillon
@@ -144,10 +144,10 @@ brouillon divergent chacun de leur côté, et la barrière ne les compare
 qu’à la publication.
 
 **Un cache en retard d’une à deux secondes.** Une définition enregistrée
-atteint le serveur en marche par un événement. Une écriture de document qui
-tombe dans la seconde ou les deux secondes qui suivent la sauvegarde peut
-encore tourner avec l’ancienne définition — retestez après une courte
-attente avant de juger une correction.
+atteint le serveur en marche par un événement. Une écriture de document
+effectuée environ une à deux secondes après la sauvegarde peut encore
+utiliser l’ancienne définition — retestez après une courte attente avant de
+juger une correction.
 
 **Un doctype réel que le brouillon ne définit plus reste sur la cible.** La
 publication ne touche que les doctypes que le brouillon définit. La
@@ -171,4 +171,4 @@ confirmation de publication montre la même liste. Voir
   — lisez les diagnostics.
 - [Ce que deviennent les anciens documents sous un nouveau schéma](/fr/build/deeper/schema-evolution/)
   — le sort des documents réels après une publication en écrasement.
-- Internes sur GitHub : [draft-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/draft-domains.md).
+- Internes sur GitHub : [draft-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/draft-domains.md).

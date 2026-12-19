@@ -18,11 +18,12 @@ module Facet
     #
     # *Data shape* = the fields (recursive structural attributes), the
     # `children` map (compared on `doctype` and `collection` only), and
-    # `member_of`. The diff API (`data_shape_changes`) applies the add rule
-    # at every level: a change that only *introduces* new named surface (a
-    # new field key, a new enum key, a new nested property key, a new
-    # `children` entry) is additive and never rejected by the same-version
-    # gates.
+    # `member_of`. Within this stored-document shape, the diff API
+    # (`data_shape_changes`) applies the add rule at every level: a new
+    # field key, enum key, nested property key, or `children` entry is
+    # additive and never rejected by the same-version gates. The gate does
+    # not require every surface edit to be additive; presentation,
+    # authoring, access, and derived-template metadata can change too.
     #
     # `equal?` (the publish gate's equality) is zero data-shape changes —
     # additive included — **and** unchanged `actions` (action edits keep
@@ -32,8 +33,8 @@ module Facet
       #
       # - `kind` — `:field`, `:children`, or `:member_of`
       # - `label` — human-readable, for rejection and log messages
-      # - `additive` — `true` when the change only introduces new named
-      #   surface (the same-version gates never reject additive changes)
+      # - `additive` — `true` when the change only adds a key inside the
+      #   stored-document shape (the same-version gates never reject it)
       record Change, kind : Symbol, label : String, additive : Bool
 
       # Every data-shape difference, additive ones included, in a stable
@@ -313,7 +314,9 @@ module Facet
     # 1. `schema_version` never decreases.
     # 2. `schema_version` jumps at most +1 (a breaking change, carrying a
     #    migration per version gap).
-    # 3. A same-version edit must be additive. The migrations guard refuses
+    # 3. A same-version edit must not make a non-additive change to the
+    #    stored-document shape. Additive key additions inside that shape
+    #    and metadata outside it are allowed. The migrations guard refuses
     #    only a migration key the stored map does not already hold, and is
     #    never bypassed; `$force` relaxes only the destructive data-shape
     #    rejections (field removal, type change, remaining shape changes).

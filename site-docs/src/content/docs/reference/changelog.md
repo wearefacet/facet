@@ -87,6 +87,6 @@ the merged pull requests, not from `CHANGELOG.md`.
 
 - Deploy the release images: [Operate](/admin/)
 - The container build and publish pipeline (repo doc):
-  [doc/ops/container-images.md](https://github.com/wearefacet/facet/blob/main/doc/ops/container-images.md)
+  [doc/ops/container-images.md](https://github.com/wearefacet/facet/blob/master/doc/ops/container-images.md)
 - The npm package release flow (repo doc):
-  [doc/packages/release.md](https://github.com/wearefacet/facet/blob/main/doc/packages/release.md)
+  [doc/packages/release.md](https://github.com/wearefacet/facet/blob/master/doc/packages/release.md)

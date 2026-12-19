@@ -62,12 +62,15 @@ certificate is why every `curl` carries `-k`.
 
 ### 1. Read one document
 
-Sign in once and store an API key pinned to the `manager` role. Every API
-call presents its own credential; a bearer call carries no cookie, so it
+Sign in as Nadia and elect `manager` on the consent screen. The app-scoped
+`connect` session cannot issue a key. On **My settings → API keys**, create a
+user-owned key pinned to `iam.Roles.manager`, then store and read it. Every
+API call presents its own credential; a bearer call carries no cookie, so it
 needs no `X-Requested-With` header:
 
 ```sh
-pnpx @facetapp/cli connect --role manager   # sign in, elect manager, store the key
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
 NADIA_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
@@ -257,7 +260,7 @@ Filter keys are one bracket level deep, `filters[field__operator]=value`:
 | `__in` | Membership; the value is an array of at most 100 entries. |
 | `__currency` | Money amount in one currency. |
 | `__contains`, `__overlaps`, `__within` | Range tests on `period` and `dateperiod` fields. |
-| `search` (bare key, no suffix) | Substring match on the document's search corpus. |
+| `search` (bare key, no suffix) | Substring match on the document's search corpus; without a `search` template, on the document label. |
 
 Every doctype also accepts the system targets `id`, `created_at`,
 `updated_at`, and `deleted_at`. The server names what it accepts when a key
@@ -289,7 +292,7 @@ bound lands on and `__gt` starts at it, so `created_at__lte=-7d` means "up
 to seven days ago, the whole day". A relative bound with `h`, `m` or `s`
 on a `date` field answers `422`.
 
-A second form exists for long filters: the `QUERY` method (step 6) carries
+A second form exists for long filters: the `QUERY` method (step 7) carries
 the same parameters as a JSON body.
 
 ### List a parent's children

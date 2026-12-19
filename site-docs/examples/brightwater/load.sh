@@ -12,6 +12,8 @@
 # load.sh waits for the domains, then does the rest.
 #
 # Usage:  ./load.sh [base_url]     (default http://127.0.0.1:3000)
+# SEED_ADMIN_PASSWORD overrides the dev admin password (default: admin).
+# Example: SEED_ADMIN_PASSWORD='<dev-admin-password>' ./load.sh [base_url]
 #
 # People it creates (role, password):
 #   nadia@brightwater.example   manager    brightwater-nadia
@@ -24,6 +26,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$DIR/../../.." && pwd)"
 FACET="$REPO_ROOT/scripts/facet"
 BASE="${1:-http://127.0.0.1:3000}"
+export SEED_ADMIN_PASSWORD="${SEED_ADMIN_PASSWORD:-admin}"
 JAR="$(mktemp)"
 trap 'rm -f "$JAR" "$JAR.login"' EXIT
 
@@ -66,9 +69,8 @@ PY
 
 # ── login as the dev admin ───────────────────────────────────────────────
 step "admin login"
-# The dev admin's password honours the 8-character minimum every password
-# change enforces, so the loader logs in with `adminadmin`, not `admin`.
-ADMIN_RES="$(api POST /Api/iam/login '{"email":"admin@example.tld","password":"adminadmin"}')"
+LOGIN_BODY="$(python3 -c 'import json, os; print(json.dumps({"email": "admin@example.tld", "password": os.environ["SEED_ADMIN_PASSWORD"]}))')"
+ADMIN_RES="$(api POST /Api/iam/login "$LOGIN_BODY")"
 [ "$(json_field "$ADMIN_RES" "d.get('account',{}).get('id','')")" ] || die "admin login failed: $ADMIN_RES"
 ok "session open"
 

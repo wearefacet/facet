@@ -24,14 +24,14 @@ Vous dimensionnez un hôte pour Facet avant le premier déploiement. Facet tourn
 | PostgreSQL | 14 ou plus récent | La fonction `ulid()` demande PostgreSQL 14. Une instance suffit pour la plupart des installations. |
 | Redis | Requis | Le bus d’événements, les sessions, les codes OAuth et les rate limits l’utilisent. La pile de version fait tourner l’image `redis:7`. |
 | Fichier de configuration | `config.{APP_ENV}.yml` | Le démarrage échoue sans lui. Voir [Fichiers de configuration](/fr/admin/configure/configuration-files/). |
-| Binaire du backend | Image de version, ou `make build_release` | Migrations, scripts d’événements Lua et corpus d’initialisation voyagent dans le binaire. |
-| Docker avec Compose | Pour la voie conteneurs | La pile de version compte cinq services. Voir [Exécuter avec des conteneurs](/fr/admin/install/containers/). |
+| Binaire du backend | Image de version, ou `make build_release` | Migrations, scripts d’événements Lua et corpus d’initialisation sont intégrés au binaire. |
+| Docker avec Compose | Pour la procédure par conteneurs | La pile de version compte cinq services. Voir [Exécuter avec des conteneurs](/fr/admin/install/containers/). |
 
 :::note
-La pile de version livre l’image `pgvector/pgvector:0.8.0-pg17`. Une image PostgreSQL standard fonctionne aussi. Les fonctions d’assistant à récupération augmentée restent désactivées tant que l’extension `vector` n’existe pas sur le serveur.
+La pile de version livre l’image `pgvector/pgvector:0.8.0-pg17`. Une image PostgreSQL standard fonctionne aussi. Les fonctionnalités de l’assistant fondées sur la génération augmentée par récupération restent désactivées tant que l’extension `vector` n’existe pas sur le serveur.
 :::
 
-Les processus applicatifs restent légers : les magasins d’état dominent. Les chiffres mesurés qui éclairent un dimensionnement — débit, latence, mémoire — sont sur la page [Performances et dimensionnement](/fr/admin/install/performance/).
+Les processus applicatifs restent légers : les magasins d’état dominent. Les chiffres mesurés qui éclairent un dimensionnement — débit, latence, mémoire — sont sur la page [Performances et dimensionnement](/fr/admin/install/performance/).
 
 ## La topologie
 
@@ -53,6 +53,10 @@ frontend -> backend
 backend -> postgres
 backend -> redis
 -->
+<div class="d2-diagram">
+<img class="d2-diagram__img d2-diagram__light" src="/diagrams/5a512ccc-light.svg" alt="Deux processus applicatifs sans état derrière un frontal ; l’état réside dans PostgreSQL et Redis" loading="lazy" />
+<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/5a512ccc-dark.svg" alt="Deux processus applicatifs sans état derrière un frontal ; l’état réside dans PostgreSQL et Redis" loading="lazy" />
+</div>
 *Deux processus applicatifs sans état derrière un frontal ; l’état réside dans PostgreSQL et Redis.*
 
 | Service | Image | Exposé au réseau ? |
@@ -81,7 +85,7 @@ Une installation plus grande peut répartir la charge avec la table de routage f
 
 ## Exemple
 
-Une table de routage de cluster avec une base principale et un petit pool de masse. Les deux entrées partagent la même URL, donc le pool de masse n’est qu’une isolation de pool :
+Une table de routage de cluster avec une base principale et un petit pool pour les traitements en masse. Les deux entrées partagent la même URL, donc ce pool n’est qu’une isolation de pool :
 
 ```yaml
 database:
@@ -102,7 +106,7 @@ database:
 
 **Le démarrage échoue et nomme le chemin de configuration.**
 
-Le fichier n’existe pas à l’emplacement résolu. Le démarrage ne retombe jamais sur le fichier d’un autre environnement.
+Le fichier n’existe pas à l’emplacement résolu. Le démarrage n’utilise jamais le fichier d’un autre environnement.
 
 **Le démarrage échoue avec `Missing required config key 'artifact_base_url'`.**
 
@@ -116,7 +120,7 @@ Le serveur est plus ancien que PostgreSQL 14. Mettez le serveur à niveau.
 
 Ajoutez la section `event:` avec l’URL Redis. Redis est une dépendance requise.
 
-**Les emprunts de connexion attendent sous charge.**
+**Les demandes de connexion attendent sous charge.**
 
 Surveillez la métrique `facet_db_checkout_total{database, role}` et ajustez `max_pool_size` par entrée. Une écriture imbriquée dans un périmètre de lecture garde deux connexions pendant toute sa durée.
 
@@ -127,4 +131,4 @@ Surveillez la métrique `facet_db_checkout_total{database, role}` et ajustez `ma
 - [Fichiers de configuration](/fr/admin/configure/configuration-files/) — chaque clé que prend le fichier de configuration.
 - [Migrations de la base de données](/fr/admin/keep-running/migrations/) — comment le schéma atteint la base.
 - [Vue d’ensemble](/fr/discover/how-it-works/) — les concepts derrière les services.
-- Internes sur GitHub : [container-images.md](https://github.com/wearefacet/facet/blob/main/doc/ops/container-images.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/main/doc/ops/first-deployment.md), [config.md](https://github.com/wearefacet/facet/blob/main/doc/backend/config.md).
+- Internes sur GitHub : [container-images.md](https://github.com/wearefacet/facet/blob/master/doc/ops/container-images.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/master/doc/ops/first-deployment.md), [config.md](https://github.com/wearefacet/facet/blob/master/doc/backend/config.md).

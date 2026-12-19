@@ -9,11 +9,11 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Une équipe d’entrepôt doit passer un article défectueux en réparation d’un clic, pas en modifiant un champ de statut à la main. Une **action nommée** est une opération qui porte un nom, comme `confirm` ou `send_to_repair`. L’utilisateur la lance depuis le menu de la page du document, Facet vérifie les arguments typés, et une fonction Lua dans le script du doctype fait le travail. Le corps de fonction demande du Lua — une introduction de dix lignes suffit, et la surface complète se trouve dans la [Référence de l’API Lua](/fr/reference/lua-api/).
+Une équipe d’entrepôt doit passer un article défectueux en réparation d’un clic, pas en modifiant un champ de statut à la main. Une **action nommée** est une opération qui porte un nom, comme `confirm` ou `send_to_repair`. L’utilisateur la lance depuis le menu de la page du document, Facet vérifie les arguments typés, et une fonction Lua dans le script du doctype fait le travail. La fonction doit être écrite en Lua — une introduction de dix lignes suffit, et la surface complète se trouve dans la [Référence de l’API Lua](/fr/reference/lua-api/).
 
 ## Quand l’utiliser
 
-Ajoutez une action quand un changement demande plus qu’une modification : une règle d’état, plusieurs champs déplacés ensemble, ou une valeur dérivée des arguments. Si la règle ne vérifie qu’un seul champ, une contrainte de champ ou un garde-fou de cycle de vie est plus simple — voir [Scripts et garde-fous](/fr/build/model/behaviour/scripts-and-guards/).
+Ajoutez une action quand un changement demande plus qu’une modification : une règle d’état, plusieurs champs modifiés ensemble, ou une valeur dérivée des arguments. Si la règle ne vérifie qu’un seul champ, une contrainte de champ ou un garde-fou de cycle de vie est plus simple — voir [Scripts et garde-fous](/fr/build/model/behaviour/scripts-and-guards/).
 
 ## Avant de commencer
 
@@ -43,7 +43,7 @@ Une définition d’action porte ces clés :
 
 Chaque argument porte un type. Un argument `required` répond `422` quand il manque ; `min`/`max` bornent les nombres (et les longueurs de chaînes) ; `values` ferme le choix à une liste ; `collection: true` fait de l’argument un tableau et vérifie chaque élément. Un argument de référence arrive dans le script déjà qualifié, comme `equipment.Item.<id>`.
 
-La barrière `states` garde le menu honnête. Pour proposer **Envoyer en réparation** seulement quand l’article n’est pas déjà en réparation :
+La barrière `states` contrôle les entrées du menu. Pour proposer **Send to repair** seulement quand l’article n’est pas déjà en réparation :
 
 ```yaml
 actions:
@@ -57,7 +57,7 @@ Un document en dehors de ces états répond `422` avant que le script ne s’ex�
 
 ## Implémenter la fonction
 
-Le script exporte une fonction par action. Il reçoit le contexte `ctx` et les arguments vérifiés `args`, et il modifie le document en écrivant dans `ctx.root`. Le script de l’article Brightwater est complet :
+Le script exporte une fonction par action. Cette fonction reçoit le contexte `ctx` et les arguments vérifiés `args`, et elle modifie le document en écrivant dans `ctx.root`. Le script de l’article Brightwater est complet :
 
 ```lua
 -- equipment.Item.lua
@@ -78,7 +78,7 @@ return export
 
 `ctx.error` recueille un refus : l’écriture échoue avec `422` et porte votre message.
 
-## Attribuer la permission
+## Accorder la permission
 
 Ajoutez à un rôle une ligne de permission qui porte le nom de l’action :
 
@@ -86,11 +86,11 @@ Ajoutez à un rôle une ligne de permission qui porte le nom de l’action :
 { "action": "send_to_repair", "on": "equipment.Item" }
 ```
 
-Sans la ligne, l’entrée de menu reste cachée et un appel direct répond `403`. Qui détient quelle ligne est le travail d’un administrateur — voir [Rôles et permissions](/fr/admin/people/roles-and-permissions/).
+Sans la ligne, l’entrée de menu reste cachée et un appel direct répond `403`. Un administrateur décide des lignes de permission de chaque rôle — voir [Rôles et permissions](/fr/admin/people/roles-and-permissions/).
 
 ## Exécuter l’action
 
-Dans l’application, ouvrez un document et choisissez l’action dans son menu. Facet vérifie les arguments, exécute le script et affiche le résultat. Le même appel fonctionne via l’API :
+Dans l’app, ouvrez un document et choisissez l’action dans son menu. Facet vérifie les arguments, exécute le script et affiche le résultat. Le même appel fonctionne via l’API :
 
 ```sh
 curl -k -X POST "$(facet-cli host)/Api/equipment/Item/EQ-2026-0001/send_to_repair" \
@@ -99,9 +99,9 @@ curl -k -X POST "$(facet-cli host)/Api/equipment/Item/EQ-2026-0001/send_to_repai
   -d '{}'
 ```
 
-`-k` ignore la vérification du certificat de l’adresse de développement locale. L’article affiche alors **En réparation** partout. Facet enregistre une entrée d’historique avec les champs que l’action a modifiés.
+`-k` ignore la vérification du certificat de l’adresse de développement locale. L’article affiche alors **In repair** partout. Facet enregistre une entrée d’historique avec les champs que l’action a modifiés.
 
-Les événements voyagent avec les actions. La réservation Brightwater déclare ses deux actions avec des noms d’événements explicites, et le hook du domaine equipment écoute exactement ces noms :
+Les actions émettent des événements. La réservation Brightwater déclare ses deux actions avec des noms d’événements explicites, et le hook du domaine equipment écoute exactement ces noms :
 
 ```yaml
 # rentals.Booking definition
@@ -114,7 +114,7 @@ actions:
     event_name: booking_returned
 ```
 
-Sans surcharge, Facet dérive le nom de l’événement à partir de la clé de l’action. Voir [Hooks d’événement et planifiés](/fr/build/model/automation/event-hooks/) pour le hook qui les consomme.
+Sans valeur explicite pour `event_name`, Facet dérive le nom de l’événement à partir de la clé de l’action. Voir [Hooks d’événement et planifiés](/fr/build/model/automation/event-hooks/) pour le hook qui les consomme.
 
 ## Dépannage
 

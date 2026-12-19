@@ -99,7 +99,7 @@ The grant is checked at four runtime points. All four fail closed:
 | Gate | When it runs | Without coverage |
 | --- | --- | --- |
 | Registry build | At server start, after a grant or doctype change | The cross-domain binding is dropped; updates stop |
-| Write-time pull | At consumer create, or when the reference field changes | The replica stays empty |
+| Write-time pull | At consumer create, or when the reference field changes | The replica stays `null` |
 | Hook delivery | Before a foreign event reaches a hook | The hook never fires |
 | Lua reads | On `document.get` / `document.list` with a foreign doctype | The read errors — catchable with `pcall` in Lua |
 
@@ -145,8 +145,8 @@ referenced document.
 **Grants couple domains.** The consumer reads live data, so it depends on
 the producer's contract. Deactivate the grant, and the copies stop
 updating. Narrow the tags, and the values already copied stay where they
-are — no job sweeps them out. Activate again, and the next source event
-re-pushes the value.
+are — no job sweeps them out. Reactivate the grant, and a backfill job
+repairs the copies that stayed `null` or stale.
 
 **Hard isolation costs duplication.** When the coupling costs more than
 the copy, duplicate the field and keep the domains fully independent. Both
@@ -158,4 +158,4 @@ options are first-class.
 - [How copied fields stay in sync](/build/deeper/cross-domain-replication/) — the copy mechanism the grant gates.
 - [How access is enforced](/admin/under-the-hood/how-access-is-enforced/) — the role checks behind the document API.
 - [Drafts, editors and publishing](/build/model/in-app/drafts-and-publishing/) — the draft lifecycle the sandbox protects.
-- Internals on GitHub: [domain-grants.md](https://github.com/wearefacet/facet/blob/main/doc/backend/domain-grants.md), [draft-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/draft-domains.md).
+- Internals on GitHub: [domain-grants.md](https://github.com/wearefacet/facet/blob/master/doc/backend/domain-grants.md), [draft-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/draft-domains.md).

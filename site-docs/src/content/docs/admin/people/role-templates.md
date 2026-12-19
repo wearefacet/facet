@@ -220,5 +220,5 @@ the grant is added.
 - [Hide a field from some roles](/admin/people/hidden-fields/) — the `visible_tags` map a template carries.
 - [Who can change roles](/admin/people/who-can-change-roles/) — the authority guard in full.
 - [Install packages](/admin/apps-access/packages/) — packages ship templates and compose roles from them.
-- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md).
+- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md).
 - [Roles: who sees and does what](/discover/how-it-works/roles/)

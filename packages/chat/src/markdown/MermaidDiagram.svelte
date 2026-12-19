@@ -46,7 +46,10 @@
 </script>
 
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { getMessagesContext } from '../message-context.js';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	let {
 		source,

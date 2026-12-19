@@ -20,15 +20,6 @@ PAGE_PATHS = {
   "fr" => File.join(REPO_ROOT, "site-docs/src/content/docs/fr/reference/account-settings-keys.md"),
 }
 
-private def verified_at : String
-  output = IO::Memory.new
-  errors = IO::Memory.new
-  status = Process.run("git", ["rev-parse", "--short", "HEAD"],
-    output: output, error: errors, chdir: REPO_ROOT)
-  raise "git rev-parse failed: #{errors.to_s.strip}" unless status.success?
-  output.to_s.strip
-end
-
 private def esc(text : String) : String
   text.gsub("|", "\\|")
 end
@@ -79,6 +70,13 @@ private def generate : Nil
   end.sort!
 
   ov = "account-settings-keys"
+  overlay_keys = [
+    "description", "generated_note", "intro", "table_intro", "tier_note",
+    "col_key", "col_type", "col_default", "col_purpose", "related_heading",
+    "related_workspace", "related_system_settings",
+  ] + PURPOSES.keys.map { |path| "purpose_#{path.gsub(".", "_")}" }
+  GenDocs::FrOverlay.validate(ov, overlay_keys)
+
   en_body = <<-MARKDOWN
   ---
   title: Account settings keys
@@ -114,24 +112,25 @@ private def generate : Nil
   - [/admin/configure/system-settings/](/admin/configure/system-settings/)
   MARKDOWN
 
+  fr_languages = languages.split(", ").map { |language| "`#{language}`" }.join(", ")
   fr_rows = registered.to_a.sort.map do |path|
     pair = path.split(".", 2)
     descriptor = registry[{pair[0], pair[1]}]
-    purpose = GenDocs::FrOverlay.fetch(ov, "purpose_#{path.gsub(".", "_")}", PURPOSES[path])
+    purpose = GenDocs::FrOverlay.fetch(ov, "purpose_#{path.gsub(".", "_")}")
     if path == "core.language"
-      purpose += " Valeurs autorisées : #{languages}."
+      purpose += " Valeurs autorisées : #{fr_languages}."
     end
     "| `#{esc(path)}` | #{descriptor.kind.to_s.downcase} | #{esc(descriptor.default.to_json)} | #{esc(purpose)} |"
   end
 
   fr_chain = Facet::Settings::Keys::SERVER_DEFAULTS.to_a.map do |pair, sys_path|
-    "- `#{pair[0]}.#{pair[1]}` suit `#{sys_path}`."
+    "- `#{pair[0]}.#{pair[1]}` reprend la valeur de `#{sys_path}`."
   end.sort!
 
   fr_body = <<-MARKDOWN
   ---
-  title: Clés de réglage de compte
-  description: #{GenDocs::FrOverlay.fetch(ov, "description", "")}
+  title: Clés des paramètres de compte
+  description: #{GenDocs::FrOverlay.fetch(ov, "description")}
   audience: [operator, admin]
   features: [PLT-17]
   type: reference
@@ -140,24 +139,24 @@ private def generate : Nil
   verified_at: 008dd880
   ---
 
-  #{GenDocs::FrOverlay.fetch(ov, "generated_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "generated_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "table_intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "table_intro")}
 
-  | #{GenDocs::FrOverlay.fetch(ov, "col_key", "Key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type", "Type")} | #{GenDocs::FrOverlay.fetch(ov, "col_default", "Default")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose", "Purpose")} |
+  | #{GenDocs::FrOverlay.fetch(ov, "col_key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type")} | #{GenDocs::FrOverlay.fetch(ov, "col_default")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose")} |
   |---|---|---|---|
   #{fr_rows.join("\n")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "tier_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "tier_note")}
 
   #{fr_chain.join("\n")}
 
-  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}
+  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "related_workspace", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "related_system_settings", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_workspace")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_system_settings")}
   MARKDOWN
 
   {"en" => en_body, "fr" => fr_body}.each do |locale, text|

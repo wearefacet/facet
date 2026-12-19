@@ -51,7 +51,7 @@ aucun champ, préférez le panneau des pièces jointes (voir
 </TabItem>
 <TabItem label="Fichiers">
 
-Le doctype item de Brightwater avec une photo de dégât et un manuel, en
+Le doctype `Item` de Brightwater avec une photo de dégât et un manuel, en
 extrait complet des champs :
 
 ```yaml
@@ -83,12 +83,12 @@ Facet détermine le type d’un envoi à partir du contenu du fichier, pas de
 son nom, et refuse tout envoi qui ne correspond pas à la liste. Renommer un
 fichier ne le fait pas passer le contrôle.
 
-### Envoyer depuis l’application
+### Envoyer depuis l’app
 
 Dans un formulaire, l’utilisateur choisit un fichier pour le champ. Facet
 envoie les octets, les stocke, et place l’identifiant d’artefact dans le
-champ. L’enregistrement et l’envoi ne font qu’une étape : si l’un échoue,
-rien n’est écrit.
+champ. L’enregistrement et l’envoi forment une seule opération : si l’un
+échoue, rien n’est écrit.
 
 ### Envoyer via l’API
 
@@ -111,8 +111,8 @@ locale.
 | Règle | Effet |
 | --- | --- |
 | Des octets identiques, une seule copie — en principe | Les octets identiques sont stockés une fois et réutilisés, quand l’émetteur peut déjà lire la copie stockée. Deux appelants qui ne peuvent pas lire les fichiers l’un de l’autre stockent chacun leur copie. |
-| L’accès suit les documents | Un fichier est lisible par les documents qui le référencent. |
-| Les envois hors champ | Un fichier collé dans un texte long est envoyé d’abord, puis lié à l’enregistrement. |
+| L’accès suit les documents | Les documents qui le référencent donnent accès au fichier. |
+| Les envois séparés | Un fichier collé dans un texte long est envoyé d’abord, puis lié à l’enregistrement. |
 
 Un champ longtext peut embarquer un lien de fichier sous la forme
 `urn:facet:artifact:<id>`. Chaque lecteur du document obtient l’accès au
@@ -148,16 +148,16 @@ Facet lit le contenu.
 
 ### Un export porte un id court au lieu du fichier
 
-C’est l’identifiant d’artefact. Le contenu du fichier ne voyage pas avec un
+C’est l’identifiant d’artefact. Le contenu du fichier n’est pas inclus dans un
 export CSV ou JSON ; téléchargez les fichiers depuis la page détail.
 
-### Un lien de fichier dans un document apparaît mort
+### Un lien de fichier dans un document est rompu
 
 Le fichier a été détruit par un administrateur. La référence reste dans le
 texte, mais les octets ont disparu.
 
 ## Voir aussi
 
-- [Artifacts (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/main/doc/backend/artifact.md) — le magasin d’artefacts en détail.
+- [Artifacts (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/master/doc/backend/artifact.md) — le magasin d’artefacts en détail.
 - [Ajouter des commentaires et des pièces jointes](/fr/build/model/relations/comments-attachments/) — les fichiers d’une discussion, pas d’un champ.
 - [Comment les domaines restent isolés](/fr/build/deeper/domain-isolation/) — comment le magasin se tient en dehors de votre domaine.

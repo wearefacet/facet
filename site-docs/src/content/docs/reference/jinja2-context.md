@@ -63,8 +63,7 @@ Rules the validator enforces at save time:
 Two quirks matter in practice:
 
 - **An empty string is truthy.** `{% if nick %}` runs for `nick = ""`.
-  Compare with `{{ nick == '' }}` when the empty value must fail the
-  check.
+  Use `{% if nick != '' %}` when the empty value must fail the check.
 - **A global function shadows a field.** A name such as `range` hides a
   field of the same name.
 
@@ -110,7 +109,7 @@ arguments, for example `{{ tags | join(', ') }}` or
 | `rejectattr` | — | Keeps the items whose attribute a test rejects. |
 | `replace` | `old`, `new`, `count` | Replaces occurrences of `old` with `new`. |
 | `reverse` | — | Reverses an array or string. |
-| `round` | `precision`, `method`, `base` | Rounds a number to `precision` digits. |
+| `round` | `precision`, `method`, `base` | Rounds a number to `precision` decimal places. A negative precision rounds to powers of `base`. |
 | `safe` | — | Marks the value safe from escaping. |
 | `select` | — | Keeps the items a test accepts. |
 | `selectattr` | — | Keeps the items whose attribute a test accepts. |

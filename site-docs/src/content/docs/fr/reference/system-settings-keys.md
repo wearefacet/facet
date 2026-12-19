@@ -1,6 +1,6 @@
 ---
-title: Clés de réglage système
-description: Chaque clé de réglage système, avec son type et sa valeur par défaut.
+title: Clés des paramètres système
+description: Toutes les clés des paramètres système, avec leur type et leur valeur par défaut.
 audience: [operator, admin]
 features: [PLT-02]
 type: reference
@@ -11,53 +11,53 @@ verified_at: 008dd880
 
 > Généré depuis `src/system_settings/spec.cr` et `data/seeds/core.SystemSettings/definition.yml` par `make gen-docs-system-settings`. Ne modifiez pas ce fichier à la main.
 
-Cette page sert à trouver une clé de réglage système, son type et sa valeur par défaut.
+Un administrateur épingle un paramètre de la plateforme — fenêtres de rétention, fuseau horaire, modèle de l’assistant — sans redéploiement. Le tableau liste chaque clé `core.SystemSettings`, son type et la valeur par défaut intégrée fournie par le fichier de configuration. [Paramètres système](/fr/admin/configure/system-settings/) explique comment épingler et désépingler ; cette page est le registre exhaustif des clés. Certaines clés imposent des limites strictes ; voir [Limites](/fr/reference/limits/).
 
-Les réglages système sont la configuration de la plateforme à l’exécution. Un document, `core.SystemSettings` (id `settings`), porte toutes les clés.
+Les paramètres système forment la configuration d’exécution de la plateforme. Un seul document, `core.SystemSettings` (id `settings`), contient toutes les clés.
 
 - **Un champ non nul épingle la valeur.**
-- **Un null explicite rend la clé au fichier de configuration.**
+- **Un `null` explicite rétablit la valeur du fichier de configuration.**
 
-Le registre liste chaque clé, son type, et la valeur par défaut intégrée que sert le palier fichier.
+Le registre liste chaque clé, son type et la valeur par défaut intégrée que fournit le palier fichier.
 
-Les valeurs par défaut sont calculées, pas stockées. Le générateur construit la configuration intégrée depuis un YAML minimal en mémoire et exécute le repli fichier de chaque entrée — le troisième palier du code. À l’exécution, une valeur épinglée dans le document prime sur la valeur par défaut.
+Les valeurs par défaut sont calculées, non stockées. Le générateur construit la configuration intégrée à partir d’un YAML minimal en mémoire, puis exécute le repli vers le fichier de chaque entrée — le troisième palier du code. À l’exécution, une valeur épinglée dans le document est prioritaire sur la valeur par défaut.
 
-Les clés secrètes n’apparaissent jamais dans une réponse d’API de lecture. Un opérateur les définit par le flux déposer-et-adopter ; la valeur se trouve dans le magasin de secrets, et son effacement rend la clé au fichier de configuration.
+Les clés secrètes n’apparaissent jamais dans une réponse de l’API de lecture. Un opérateur les définit avec le flux de préparation puis d’adoption ; la valeur réside dans le magasin de secrets. Son effacement rétablit la valeur du fichier de configuration.
 
-| Clé | Type | Défaut | Rôle |
+| Clé | Type | Valeur par défaut | Description |
 |---|---|---|---|
-| `artifact.grant_prune_days` | number | 7 | Days an expired ephemeral grant row stays before the prune deletes it — the window counts from the link's expiry, not its mint. |
-| `artifact.grant_ttl_media_seconds` | number | 21600 | Seconds a signed link stays valid for audio and video, so seeking mid-playback does not hit an expired URL. |
-| `artifact.grant_ttl_seconds` | number | 3600 | Seconds a signed download link stays valid for documents and images. |
-| `artifact.prune_after_days` | number | 30 | Days an artifact stays protected after its last reference ends, before the prune run can delete it. |
-| `artifact.storage.type` | string | "filesystem" | Shows the effective storage adapter; the adapter wires at boot from the config file and the write gate refuses a pin. |
-| `assistant.api_endpoint` | string | "https://api.openai.com/v1" | OpenAI-compatible endpoint URL. |
-| `assistant.api_key` | secret | — | Set through the stage/adopt flow; shows as set/not-set, never as a value. |
-| `assistant.auto_execute_tools` | bool | true | When true, registered tools run without a confirmation round-trip. |
-| `assistant.max_history` | number | — | Conversation turns kept in context. |
-| `assistant.max_tokens` | number | — | Completion token cap. |
-| `assistant.model` | string | "gpt-4o" | Model identifier (e.g. 'gpt-4o'). |
-| `assistant.name` | string | "Assistant" | Display name shown on every assistant surface — the workspace window, the builder window, and the top-bar entry point. |
-| `assistant.system_prompt` | text | — | Default persona prompt. |
-| `assistant.temperature` | number | — | Sampling temperature, 0.0 to 2.0. |
-| `iam.auth.mode` | string | "hybrid" | 'hybrid' allows password and federated login; 'oidc_only' removes the password path. |
-| `iam.change_password_expiration` | number | 86400 | Seconds a credential link stays valid: the password-reset link, the invite link, and the first-credential change token share one window. |
-| `iam.mfa.enforcement` | string | "preferred" | 'preferred' asks but never blocks; 'always' holds every un-enrolled login at the enrollment step. |
-| `iam.mfa.type` | string | "totp" | 'totp' enables TOTP MFA; 'none' turns MFA off — no challenge, no enroll hold. |
-| `iam.oidc.provision_roles` | stringlist | [] | Roles assigned to every JIT-provisioned account whose provider sets no default_role — e.g. an 'employee' role. |
-| `localization.default_language` | string | "en" | Language code applied to accounts without their own language. |
-| `localization.default_timezone` | string | "auto" | IANA timezone name (e.g. 'Europe/Paris') applied to accounts without their own timezone, or 'auto' to follow each account's browser — the built-in default. |
-| `mail.adapter` | string | "dev" | 'dev' prints emails to stdout; 'smtp' delivers through the smtp sub-object. |
-| `mail.from_address` | string | "no-reply@facet.local" | Envelope and header sender address. |
-| `mail.from_name` | string | "Facet" | Display name on the From header. |
-| `mail.smtp.host` | string | "localhost" | SMTP server hostname. |
-| `mail.smtp.password` | secret | — | Set through the stage/adopt flow; shows as set/not-set, never as a value. |
-| `mail.smtp.port` | number | 587 | SMTP server port (1-65535). |
-| `mail.smtp.use_tls` | bool | true | Upgrade the connection with STARTTLS after connecting. |
-| `mail.smtp.username` | string | — | SMTP auth username. |
-| `mutations.retention_days` | number | 180 | Days of edit history kept per document; older entries fold into one snapshot, and rollback past the window answers 404. |
-| `tombstone.content_retention_days` | number | 30 | Days a deleted document keeps its content before the prune clears it. |
+| `artifact.grant_prune_days` | number | 7 | Nombre de jours qu’une ligne de grant éphémère reste conservée après son expiration avant que la purge ne la supprime ; la fenêtre compte depuis l’expiration du lien, et non depuis son émission. |
+| `artifact.grant_ttl_media_seconds` | number | 21600 | Nombre de secondes pendant lesquelles un lien signé reste valide pour l’audio et la vidéo, afin qu’un saut dans la lecture ne rencontre pas d’URL expirée. |
+| `artifact.grant_ttl_seconds` | number | 3600 | Nombre de secondes pendant lesquelles un lien de téléchargement signé reste valide pour les documents et les images. |
+| `artifact.prune_after_days` | number | 30 | Nombre de jours pendant lesquels un artefact reste protégé après la fin de sa dernière référence, avant que la purge ne puisse le supprimer. |
+| `artifact.storage.type` | string | "filesystem" | Affiche l’adaptateur de stockage effectif ; l’adaptateur est initialisé au démarrage à partir du fichier de configuration et le garde-fou d’écriture refuse un épinglage. |
+| `assistant.api_endpoint` | string | "https://api.openai.com/v1" | URL de l’endpoint compatible OpenAI. |
+| `assistant.api_key` | secret | — | Définie avec le flux de préparation puis d’adoption ; l’état affiché est `set/not-set`, jamais la valeur. |
+| `assistant.auto_execute_tools` | bool | true | Si la valeur est `true`, les outils enregistrés s’exécutent sans échange de confirmation. |
+| `assistant.max_history` | number | — | Nombre de tours de conversation conservés dans le contexte. |
+| `assistant.max_tokens` | number | — | Limite de tokens de complétion. |
+| `assistant.model` | string | "gpt-4o" | Identifiant du modèle (par exemple `gpt-4o`). |
+| `assistant.name` | string | "Assistant" | Nom affiché dans chaque interface de l’assistant — fenêtre de l’espace de travail, fenêtre du builder et point d’entrée de la barre supérieure. |
+| `assistant.system_prompt` | text | — | Prompt définissant la personnalité par défaut. |
+| `assistant.temperature` | number | — | Température d’échantillonnage, de 0.0 à 2.0. |
+| `iam.auth.mode` | string | "hybrid" | `hybrid` autorise la connexion par mot de passe et la connexion fédérée ; `oidc_only` supprime la connexion par mot de passe. |
+| `iam.change_password_expiration` | number | 86400 | Durée de validité, en secondes, des liens et tokens d’identification : le lien de réinitialisation du mot de passe, le lien d’invitation et le token de définition du premier mot de passe partagent la même fenêtre. |
+| `iam.mfa.enforcement` | string | "preferred" | `preferred` demande l’enrôlement sans jamais bloquer ; `always` bloque toute connexion d’un compte non enrôlé à l’étape d’enrôlement. |
+| `iam.mfa.type` | string | "totp" | `totp` active la MFA TOTP ; `none` la désactive — aucune demande de vérification, aucun blocage à l’étape d’enrôlement. |
+| `iam.oidc.provision_roles` | stringlist | [] | Rôles attribués à chaque compte provisionné en JIT dont le fournisseur ne définit pas `default_role` — par exemple un rôle `employee`. |
+| `localization.default_language` | string | "en" | Code de langue appliqué aux comptes qui n’ont pas leur propre langue. |
+| `localization.default_timezone` | string | "auto" | Nom de fuseau horaire IANA (par exemple `Europe/Paris`) appliqué aux comptes sans fuseau horaire défini, ou `auto` pour utiliser le fuseau horaire du navigateur — la valeur par défaut intégrée. |
+| `mail.adapter` | string | "dev" | `dev` écrit les courriels dans `stdout` ; `smtp` les distribue via le sous-objet `smtp`. |
+| `mail.from_address` | string | "no-reply@facet.local" | Adresse d’expéditeur de l’enveloppe et des en-têtes. |
+| `mail.from_name` | string | "Facet" | Nom affiché dans l’en-tête From. |
+| `mail.smtp.host` | string | "localhost" | Nom d’hôte du serveur SMTP. |
+| `mail.smtp.password` | secret | — | Définie avec le flux de préparation puis d’adoption ; l’état affiché est `set/not-set`, jamais la valeur. |
+| `mail.smtp.port` | number | 587 | Port du serveur SMTP (1-65535). |
+| `mail.smtp.use_tls` | bool | true | Fait passer la connexion à STARTTLS après son établissement. |
+| `mail.smtp.username` | string | — | Identifiant d’authentification SMTP. |
+| `mutations.retention_days` | number | 180 | Nombre de jours d’historique de modifications conservés par document ; les entrées plus anciennes sont compactées en un instantané et toute demande de retour arrière au-delà de la fenêtre reçoit une réponse `404`. |
+| `tombstone.content_retention_days` | number | 30 | Nombre de jours pendant lesquels un document supprimé conserve son contenu avant que la purge ne l’efface. |
 
 ## Voir aussi
 
-- [/fr/admin/configure/system-settings/](/fr/admin/configure/system-settings/)
+- [Paramètres système](/fr/admin/configure/system-settings/)

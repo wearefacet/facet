@@ -9,9 +9,9 @@ sidebar:
 verified_at: 4c53b76d
 ---
 
-A bundle is a file that carries a domain's definition: the domain itself, its
-doctypes, its scripts, and its shared views. You export it from one instance
-and import it on another — staging to production, or a domain sold to a
+A bundle is a directory or an archive that carries a domain's definition: the
+domain itself, its doctypes, its scripts, and its shared views. You export it
+from one instance and import it on another — staging to production, or a domain sold to a
 customer. For the full trip and what to do about roles and people, see
 [From dev to production](/build/model/dev-to-production/).
 
@@ -198,10 +198,11 @@ versions on the source.
 
 **The import answers a version error that names `$force`.**
 
-A same-version edit removed or retyped a field. The product allows it only
-with an explicit `$force: true` on the bundled definition. The flag relaxes
-shape rejections only. The version must still be exactly one above the live
-one, and a same-version edit that carries migrations is always refused.
+At the same schema version, a removed or retyped field needs an explicit
+`$force: true` on the bundled definition. The flag relaxes only stored-document
+shape rejections. It does not relax the version rules or the guard against new
+migration keys at the same version. Without `$force`, bump `schema_version` by
+exactly one and include the migration for the step.
 
 **The import refuses a bundled document over a unique field.**
 
@@ -236,5 +237,5 @@ the references resolve once their targets exist.
 - [From dev to production](/build/model/dev-to-production/) — the round trip, roles and people included.
 - [Change a live domain safely](/build/model/change-a-live-domain/) — the version gate the merge enforces.
 - [The domain watcher](/build/model/in-files/domain-watcher/) — apply the same files automatically while you develop.
-- Internals on GitHub: [portable-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/portable-domains.md) — the bundle format and every gate.
+- Internals on GitHub: [portable-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/portable-domains.md) — the bundle format and every gate.
 - [The domain file layout](/build/model/in-files/domain-files/)

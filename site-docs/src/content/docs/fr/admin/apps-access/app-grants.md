@@ -1,6 +1,6 @@
 ---
 title: Ce que les apps peuvent atteindre
-description: Réglez ce qu’une app peut tenter avec des grants, et voyez comment le grant et le rôle bornent chaque requête.
+description: Définissez ce qu’une app peut tenter avec des grants, et voyez comment le grant et le rôle limitent ensemble chaque requête.
 type: how-to
 audience: [admin]
 features: [RBC-08, FE-12]
@@ -12,8 +12,8 @@ sidebar:
 Jo, développeuse indépendante, construit l’app de check-out de Brightwater
 pour l’entrepôt. Elle liste les réservations du jour et marque les articles
 sortis puis rentrés. Ravi la laisse lire les réservations et modifier les
-articles — et rien d’autre, ni noms de clients, ni prix. Deux réglages y
-pourvoient : un **grant** nomme ce que l’app peut tenter, et le rôle
+articles — et rien d’autre, ni noms de clients, ni prix. Deux réglages
+appliquent cette limite : un **grant** nomme ce que l’app peut tenter, et le rôle
 avec lequel elle se connecte borne ce qu’elle peut voir et changer. Les deux
 bornes s’appliquent ensemble à chaque requête.
 
@@ -24,8 +24,8 @@ sous-tend est présenté sur
 
 ## Quand l’utiliser
 
-- Vous enregistrez une app et devez garder sa portée étroite.
-- Une app a besoin de plus ou moins d’accès qu’elle n’en a.
+- Vous enregistrez une app et devez limiter son périmètre.
+- Une app a besoin de plus ou moins d’accès.
 - Vous devez couper une app rapidement.
 
 ## Avant de commencer
@@ -41,9 +41,10 @@ sous-tend est présenté sur
 ### 1. Créer l’app
 
 Ouvrez **Configurer → Applications** et lancez l’assistant. Choisissez un
-préréglage : une app web que vous hébergez se connecte par le navigateur ;
-une app backend se connecte avec une clé d’API. L’étape de configuration
-recueille le nom, les origines de connexion et les adresses de redirection.
+préréglage. Les apps publiques et confidentielles utilisent l’écran de
+consentement du navigateur. Une app confidentielle peut aussi agir avec une
+clé d’API. L’étape de configuration recueille le nom, les origines de
+connexion et les adresses de redirection.
 
 <!-- screenshot: configure-apps-wizard-permissions -->
 
@@ -87,26 +88,28 @@ L’app lit les réservations du jour et leurs lignes, et lit et écrit les
 articles. Elle ne peut atteindre ni sociétés, ni contacts, ni aucun autre
 doctype.
 
-### 3. Épingler le rôle de service (apps backend)
+### 3. Épingler le rôle de service (apps confidentielles avec une clé d’API)
 
-Une app backend agit par une identité machine. Choisissez son unique rôle à
-l’étape Autorisations. L’éditeur avertit quand le rôle manque d’une action
-de grant requise, par exemple `missing: update on fin.Invoice`.
+Pour une app confidentielle qui utilise une clé d’API, le compte de service
+agit avec une identité machine. Choisissez son unique rôle à l’étape
+Autorisations. L’éditeur avertit quand le rôle manque d’une action de grant
+requise, par exemple `missing: update on fin.Invoice`.
 L’avertissement ne bloque pas l’enregistrement ; la vraie vérification
 tourne à chaque requête. Le rôle doit lister `api` dans ses canaux de
 connectivité, sinon l’émission de clé refuse.
 
 ### 4. Publier et émettre les identifiants
 
-Publier met le statut de l’app à `active`. Une app web reçoit son client id
-et se connecte par l’écran de consentement. Une app backend émet une clé
-d’API ; la clé brute s’affiche une seule fois.
+Publier met le statut de l’app à `active`. Les apps publiques et
+confidentielles reçoivent leur client id et se connectent par l’écran de
+consentement du navigateur. Pour une app confidentielle, vous pouvez aussi
+émettre une clé d’API ; la clé brute s’affiche une seule fois.
 
 ### 5. Changer ou révoquer
 
 Modifiez les grants dans l’onglet Grants, ou désactivez l’app. Facet
 relit le document de l’app à chaque requête, si bien qu’un changement
-s’applique à la requête suivante. Rien n’a besoin d’être réémis.
+s’applique à la requête suivante. Il n’est pas nécessaire de réémettre les identifiants.
 
 ## Explication
 
@@ -120,49 +123,51 @@ Un grant n’élargit jamais un filtre de lignes.
 
 ### La pré-vérification des grants
 
-Chaque point d’entrée de lecture, d’écriture et d’action exécute d’abord la
+Chaque endpoint de lecture, d’écriture et d’action exécute d’abord la
 pré-vérification des grants. Une combinaison de domaine, de chemin et
-d’action qu’aucun grant ne nomme est refusée. Une app dont
-l’ensemble de grants est vide est refusée partout — le refus par
-défaut.
+d’action qu’aucun grant ne nomme est refusée. Toutes les requêtes d’une
+app sans grant sont refusées — le refus par défaut.
 
-### La portée effective est recalculée à chaque requête
+### Le périmètre effectif est recalculé à chaque requête
 
 Le token ne porte jamais le grant. Facet recharge le document de l’app
-et recalcule l’intersection à chaque requête. Resserrez un grant, et
-la requête suivante tourne sous la borne resserrée.
+et recalcule l’intersection à chaque requête. Si vous resserrez un grant,
+la requête suivante utilise la limite plus restrictive.
 
 ### Ce que l’app ne peut pas atteindre
 
-La portée effective ne liste que des chemins de doctypes concrets. Une
-ligne de rôle avec joker se replie sur chaque doctype accordé. Un doctype
-qu’aucun grant ne nomme répond les mêmes refus qu’un rôle sans
-lecture. Par exemple, un token d’app ne peut pas lire `core.DocType` tant
+Le périmètre effectif ne liste que des chemins de doctypes concrets. Une
+ligne de rôle avec joker ne s’applique qu’aux doctypes accordés. Les
+requêtes vers un doctype qu’aucun grant ne nomme reçoivent les mêmes refus
+que celles d’un rôle sans lecture. Par exemple, un token d’app ne peut pas lire `core.DocType` tant
 qu’un grant ne le nomme pas.
 
 ### Tokens, clés et consentement
 
-- Un token d’app (`typ: "app"`) emprunte le flux de code d’autorisation
-  OAuth avec PKCE et DPoP. L’écran de consentement est toujours affiché, et
-  le compte qui autorise élit exactement un rôle pour l’app.
-- Une clé d’API possédée par une app (le canal `app_api_key`) authentifie
-  le compte de service de l’app. La vérification contrôle aussi l’app : une
-  clé pour une app en brouillon ou désactivée répond le `401` uniforme. Le
-  droit effectif est grants ∩ rôle épinglé, calculé à chaque requête.
+- Un token d’app (`typ: "app"`) utilise le flux de code d’autorisation
+  OAuth avec PKCE et DPoP. Les apps publiques et confidentielles utilisent
+  toutes les deux ce flux dans le navigateur. L’écran de consentement est
+  toujours affiché, et le compte qui autorise élit exactement un rôle pour
+  l’app.
+- Seule une app confidentielle peut posséder une clé d’API (le canal
+  `app_api_key`). Elle authentifie le compte de service de l’app. La
+  vérification contrôle aussi l’app : une clé pour une app en brouillon ou
+  désactivée reçoit le `401` uniforme. Le droit effectif est l’intersection
+  des grants et du rôle épinglé, calculée à chaque requête.
 
 ### L’attribution dans les journaux
 
-Chaque mutation par un canal d’app enregistre l’id de l’app, et la liste
-d’audit filtre par lui. Les événements de connexion portent l’id de l’app
-pour les sessions d’app. Les refus à la pré-vérification atterrissent dans
-le journal des connexions — voir
+Chaque mutation effectuée via un canal d’app enregistre l’id de l’app, et
+la liste d’audit filtre par lui. Les événements de connexion portent l’id de
+l’app pour les sessions d’app. Les refus à la pré-vérification sont
+enregistrés dans le journal des connexions — voir
 [Voir qui a fait quoi](/fr/admin/history/audit/).
 
 ## Les actions de grant
 
 `required: true` signifie que le rôle doit accorder l’action, sinon le rôle
 est inutilisable pour l’app. `required: false` signifie que Facet inclut
-l’action seulement quand le rôle l’accorde. Son absence ne rejette jamais
+l’action seulement quand le rôle l’accorde. L’absence de cet indicateur ne rejette jamais
 le rôle.
 
 ## Dépannage
@@ -171,7 +176,7 @@ le rôle.
 
 Le rôle de service ne couvre plus chaque action requise. Le journal du
 serveur nomme les actions manquantes, par exemple
-`update on fin.Invoice`. Élargissez le rôle ou baissez l’exigence.
+`update on fin.Invoice`. Élargissez le rôle ou rendez l’action facultative.
 
 ### Un appel répond `403` pour un doctype que l’app atteignait avant
 
@@ -197,4 +202,4 @@ l’avertissement dans l’onglet Grants de l’app.
 - [Voir qui a fait quoi](/fr/admin/history/audit/) — l’attribution des apps
   dans le journal.
 - Internes sur GitHub :
-  [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+  [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).

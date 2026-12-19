@@ -167,4 +167,4 @@ and the registry reads them from the database.
 - [Field types](/build/model/data/field-types/) — the `money` field type on a doctype.
 - [Bulk import and export](/build/apps/data/bulk-import-export/) — the import path that skips the active check.
 - [System settings](/admin/configure/system-settings/) — the runtime tier above the config file.
-- Internals on GitHub: [util-money.md](https://github.com/wearefacet/facet/blob/main/doc/backend/util-money.md).
+- Internals on GitHub: [util-money.md](https://github.com/wearefacet/facet/blob/master/doc/backend/util-money.md).

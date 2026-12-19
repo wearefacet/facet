@@ -62,6 +62,10 @@ frontend -> backend
 backend -> postgres
 backend -> redis
 -->
+<div class="d2-diagram">
+<img class="d2-diagram__img d2-diagram__light" src="/diagrams/5a512ccc-light.svg" alt="Two stateless app processes behind one edge; the state lives in PostgreSQL and Redis" loading="lazy" />
+<img class="d2-diagram__img d2-diagram__dark" src="/diagrams/5a512ccc-dark.svg" alt="Two stateless app processes behind one edge; the state lives in PostgreSQL and Redis" loading="lazy" />
+</div>
 *Two stateless app processes behind one edge; the state lives in PostgreSQL and Redis.*
 
 | Service | Image | Faces the network? |
@@ -153,4 +157,4 @@ connections for its duration.
 - [Configuration files](/admin/configure/configuration-files/) — every key the config file takes.
 - [Database migrations](/admin/keep-running/migrations/) — how the schema reaches the database.
 - [The big picture](/discover/how-it-works/) — the concepts behind the services.
-- Internals on GitHub: [container-images.md](https://github.com/wearefacet/facet/blob/main/doc/ops/container-images.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/main/doc/ops/first-deployment.md), [config.md](https://github.com/wearefacet/facet/blob/main/doc/backend/config.md).
+- Internals on GitHub: [container-images.md](https://github.com/wearefacet/facet/blob/master/doc/ops/container-images.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/master/doc/ops/first-deployment.md), [config.md](https://github.com/wearefacet/facet/blob/master/doc/backend/config.md).

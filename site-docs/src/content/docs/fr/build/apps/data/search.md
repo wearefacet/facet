@@ -11,7 +11,7 @@ sidebar:
 
 La recherche répond à un terme par une réponse classée unique. Elle lit
 chaque doctype interrogeable que l’identifiant a le droit de lire, dans un
-seul domaine ou sur toute l’application. Elle ne renvoie que des libellés,
+seul domaine ou sur toute l’app. Elle ne renvoie que des libellés,
 jamais le contenu des documents. C’est cet endpoint qu’appelle la palette de
 commandes de Facet ; votre app peut l’appeler aussi.
 
@@ -23,7 +23,7 @@ commandes de Facet ; votre app peut l’appeler aussi.
 > `root_id`, `root_display_name`, `child_label` — des libellés seulement, pas
 > de contenu. Récupérez le document par `root_id` (ou `id`) pour lire le
 > contenu. Forme QUERY : `-X QUERY` avec `{"q": "<term>"}` dans un corps JSON ;
-> tout paramètre de query string répond `422`.
+> tout paramètre ajouté à l’URL répond `422`.
 
 ## Quand l’utiliser
 
@@ -42,18 +42,19 @@ Pour filtrer un doctype connu, passez par les filtres de liste — voir
 - Un identifiant avec un grant de lecture sur les doctypes que vous
   voulez trouver. Un doctype sans grant de lecture ne contribue rien à
   la réponse.
-- Un doctype entre dans la recherche seulement quand sa définition déclare un
-  modèle `search` non vide. Les doctypes internes restent dehors en n’en
-  déclarant pas.
+- Tous les doctypes que l’identifiant peut lire participent à la recherche. Le
+  modèle `search` de la définition détermine le texte comparé ; sans modèle,
+  le doctype est trouvé par le libellé du document.
 - Sur l’API de liste brute, un doctype sans modèle reste trouvable par son
   libellé via le simple filtre `search` — voir
   [Utiliser l’API REST](/fr/build/apps/data/rest-api/).
 
-Les exemples ont été exécutés sur une instance de dev à l’adresse
+Les exemples utilisent une instance de dev à l’adresse
 `https://facet.localhost:3443` avec les données Brightwater Rentals chargées.
-Connectez-vous d’abord et émettez une clé API — voir
-[Utiliser l’API REST](/fr/build/apps/data/rest-api/) pour les deux appels —
-et gardez-la dans une variable :
+La réponse ci-dessous utilise des valeurs fictives, pas une sortie capturée.
+Créez et stockez une clé API — voir
+[Utiliser l’API REST](/fr/build/apps/data/rest-api/) pour la connexion et le
+stockage — et gardez-la dans une variable :
 
 ## Étapes
 
@@ -64,7 +65,7 @@ Deux routes existent, chacune avec une forme GET et une forme QUERY :
 | Route | Périmètre |
 | --- | --- |
 | `GET /Api/clients/search` | Un domaine. |
-| `GET /Api/search` | Toute l’application. |
+| `GET /Api/search` | Toute l’app. |
 
 La route sur toute l’app exécute une requête par groupe de stockage et
 fusionne les résultats par rang. Un domaine inconnu répond `404`. Un domaine
@@ -94,73 +95,36 @@ curl -sk -X QUERY 'https://facet.localhost:3443/Api/clients/search' \
   -d '{ "q": "Lumière" }'
 ```
 
-Tout paramètre de query string sur une requête `QUERY` répond `422`. Un corps
+Tout paramètre ajouté à l’URL d’une requête `QUERY` répond `422`. Un corps
 avec un `Content-Type` non JSON répond `415`.
 
 ### 3. Lisez la réponse
 
-La recherche sur toute l’app pour `Lumière` sur les données Brightwater
-répond :
+La route sur toute l’app renvoie des groupes par doctype. Cet exemple montre
+la forme de la réponse avec des valeurs fictives, pas des correspondances
+capturées. Il contient une correspondance fictive, donc `meta.count`
+vaut 1 :
 
 ```json
 {
   "data": [
     {
-      "domain": "clients",
-      "doctype": "Company",
+      "domain": "<domain>",
+      "doctype": "<doctype>",
       "hits": [
         {
-          "id": "06H1FM1B3MXBPS0JYVM3BDD154",
-          "display_name": "Maison Lumière",
-          "rank": 0.4444444477558136,
-          "root_doctype": "Company",
-          "root_id": "06H1FM1B3MXBPS0JYVM3BDD154",
-          "root_display_name": "Maison Lumière",
-          "child_label": null
-        }
-      ]
-    },
-    {
-      "domain": "clients",
-      "doctype": "Contact",
-      "hits": [
-        {
-          "id": "06H1FM1C1MN3MMVH7KH5H8THSA",
-          "display_name": "Marc Dubois",
-          "rank": 0.24242424964904785,
-          "root_doctype": "Company",
-          "root_id": "06H1FM1B3MXBPS0JYVM3BDD154",
-          "root_display_name": "Maison Lumière",
-          "child_label": "Marc Dubois"
-        },
-        {
-          "id": "06H1FM1BZW99TG47BEJ2H1D73T",
-          "display_name": "Claire Fontaine",
-          "rank": 0.24242424964904785,
-          "root_doctype": "Company",
-          "root_id": "06H1FM1B3MXBPS0JYVM3BDD154",
-          "root_display_name": "Maison Lumière",
-          "child_label": "Claire Fontaine"
-        }
-      ]
-    },
-    {
-      "domain": "rentals",
-      "doctype": "Booking",
-      "hits": [
-        {
-          "id": "BK-2026-0001",
-          "display_name": "Maison Lumière",
-          "rank": 0.190476194024086,
-          "root_doctype": "Booking",
-          "root_id": "BK-2026-0001",
-          "root_display_name": "Maison Lumière",
-          "child_label": null
+          "id": "<hit_id>",
+          "display_name": "<display_name>",
+          "rank": "<rank>",
+          "root_doctype": "<root_doctype>",
+          "root_id": "<root_id>",
+          "root_display_name": "<root_display_name>",
+          "child_label": "<child_label_or_null>"
         }
       ]
     }
   ],
-  "meta": { "q": "Maison", "count": 5, "domain": null }
+  "meta": { "q": "Lumière", "count": 1, "scope": "app" }
 }
 ```
 
@@ -177,10 +141,9 @@ répond :
 Chaque correspondance se rattache à un document racine. Une correspondance
 sur un doctype racine se rattache à elle-même. Une correspondance sur un
 enfant en composition se rattache à la racine de l’agrégat, pour que l’app
-puisse toujours ouvrir la page derrière la correspondance. Les deux
-correspondances Contact ci-dessus se rattachent toutes deux à Maison
-Lumière — regroupez-les côté client, avec l’enfant le mieux classé en
-sous-titre.
+puisse ouvrir la page derrière la correspondance. Quand plusieurs
+correspondances partagent une racine, regroupez-les côté client et utilisez
+l’enfant le mieux classé comme sous-titre.
 
 Seuls les doctypes avec un grant de lecture contribuent. Une
 correspondance enfant disparaît quand sa racine est illisible, supprimée, ou
@@ -200,12 +163,13 @@ Les plafonds sont des constantes du serveur, pas des paramètres de requête :
 ### 4. Récupérez les documents
 
 Les correspondances portent des libellés, jamais le contenu. Récupérez le
-contenu avec une lecture de document sur `root_id`, ou sur `id` quand la
-correspondance est la racine :
+contenu avec une lecture de document sur `root_id`. Pour une correspondance
+racine, `root_id` vaut `id`. Pour une racine Company, remplacez `<company_id>`
+par cette valeur :
 
 ```sh
 curl -sk -H "Authorization: Bearer $NADIA_KEY" \
-  'https://facet.localhost:3443/Api/clients/Company/06H1FM1B3MXBPS0JYVM3BDD154'
+  'https://facet.localhost:3443/Api/clients/Company/<company_id>'
 ```
 
 Voir [Utiliser l’API REST](/fr/build/apps/data/rest-api/) pour l’enveloppe de
@@ -233,10 +197,10 @@ for (const group of data) {
 
 **Résultats vides pour un terme pourtant présent.**
 
-Quatre causes répondent vide, jamais une erreur : le doctype ne déclare pas
-de modèle `search` ; le terme fait moins de 2 caractères après suppression
-des espaces ; les lignes sont supprimées ; ou l’identifiant ne porte aucun
-grant de lecture sur le doctype.
+Quatre causes donnent un résultat vide, jamais une erreur : le doctype n’a ni
+corpus ni libellé (il ne déclare ni modèle `search` ni modèle `display_name`) ;
+le terme fait moins de 2 caractères après suppression des espaces ; les lignes
+sont supprimées ; ou l’identifiant ne porte aucun grant de lecture sur le doctype.
 
 **La recherche sur toute l’app manque un domaine entier.**
 
@@ -259,4 +223,4 @@ C’est voulu : des libellés seulement. Récupérez chaque document par
 - [Outils pour agents](/fr/build/apps/agents/agent-tools/) — l’outil `search_documents`
   pour les agents.
 - Internes sur GitHub :
-  [search.md](https://github.com/wearefacet/facet/blob/main/doc/backend/search.md).
+  [search.md](https://github.com/wearefacet/facet/blob/master/doc/backend/search.md).

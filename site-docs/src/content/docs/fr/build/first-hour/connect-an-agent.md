@@ -28,16 +28,17 @@ le journal d’audit.
 
 :::note
 Aucun modèle de langage ne tourne sur l’instance dans ce tutoriel, et aucun
-n’est nécessaire : le modèle vit dans votre client MCP. Facet sert les outils
-et les données sous le rôle épinglé ; Claude Desktop ou n’importe quel hôte
+n’est nécessaire : le modèle s’exécute dans votre client MCP. Facet sert les
+outils et les données sous le rôle épinglé ; Claude Desktop ou n’importe quel
+hôte
 MCP joue le rôle que joue le script ci-dessous. L’assistant intégré de
 l’espace de travail est l’autre moyen de poser la question — il exige un
 modèle connecté par un administrateur, voir
 [Connecter un modèle](/fr/admin/assistant/connect-a-model/).
 :::
 
-Une URL épingle un rôle. Tout ce que fait le client après la connexion ne
-répond qu’à ce rôle :
+Une URL épingle un rôle. Tout ce que fait le client après la connexion
+relève uniquement de ce rôle :
 
 *La séquence de connexion, du premier appel refusé à la session fonctionnelle.*
 
@@ -57,22 +58,25 @@ client -> facet: JSON-RPC tools/call
 <img class="d2-diagram__img d2-diagram__dark" src="/diagrams/4d7a5d48-dark.svg" alt="Your MCP client" loading="lazy" />
 </div>
 
-## 1. Trouver le point de terminaison du rôle manager
+## 1. Trouver l’endpoint du rôle manager
 
 Connectez-vous comme Nadia dans le navigateur et ouvrez
 **Paramètres → Points de terminaison MCP**. Facet liste une URL par rôle
 qu’elle détient :
 
-![The MCP endpoints panel in Settings: one URL for the manager role, with a Copy button.](/screens/build/connect-an-agent-1.png)
+![Le panneau « Points de terminaison MCP » dans « Paramètres » : une URL pour le rôle manager, avec un bouton « Copier ».](/screens/build/connect-an-agent-1.png)
 
-L’API renvoie la même liste. Chaque appel API présente son propre identifiant,
-et la CLI en épingle un sur un rôle que vous détenez. Depuis le dossier où
-vous avez lancé `dev:install`, demandez une clé `manager` (connectez-vous comme
-administrateur dans votre navigateur et élisez le rôle manager sur l’écran de
-consentement) :
+L’API renvoie la même liste. Chaque appel API présente son propre identifiant.
+Connectez-vous comme Nadia et élisez `manager` sur l’écran de consentement. La
+session `connect`, limitée à l’app, ne peut pas émettre de clé. Dans **Mes
+paramètres → Clés API**, créez une clé personnelle épinglée à
+`iam.Roles.manager`, puis stockez-la et lisez-la depuis le dossier où vous avez
+lancé `dev:install` :
 
 ```sh
-NADIA_KEY=$(pnpx @facetapp/cli connect --role manager >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+NADIA_KEY=$(pnpx @facetapp/cli apikey)
 HOST=$(pnpx @facetapp/cli host)
 ```
 
@@ -90,8 +94,8 @@ curl -sk -H "Authorization: Bearer $NADIA_KEY" \
 ```
 
 L’identifiant du rôle est qualifié — `iam.Roles.manager`, jamais un simple
-`manager`. L’URL épingle le rôle, et le token ne répond plus tard qu’à
-exactement cette URL. Prenez-la telle quelle ; une URL reconstruite de
+`manager`. L’URL épingle le rôle, et le token n’est ensuite valable que pour
+cette URL exacte. Prenez-la telle quelle ; une URL reconstruite de
 mémoire échoue.
 
 ## 2. Se connecter
@@ -102,7 +106,7 @@ le client, obtenez le consentement de Nadia, puis échangez un code contre un
 token. Dans un vrai client, ces étapes se déroulent derrière son interface ;
 le pas-à-pas ci-dessous les pilote avec `curl` pour que vous voyiez chacune.
 
-Enregistrez le client. Facet forge un identifiant et ne conserve aucune trace —
+Enregistrez le client. Facet génère un identifiant et ne conserve aucune trace —
 enregistrement dynamique RFC 7591, sans état par conception :
 
 ```sh
@@ -126,7 +130,7 @@ echo "$CLIENT_ID"
 ```
 
 Construisez une paire Proof Key for Code Exchange (PKCE). Le verifier ne doit
-contenir aucun `+` ni `=` bruts — il voyage en encodage de formulaire :
+contenir aucun `+` ni `=` bruts — il est transmis en encodage de formulaire :
 
 ```sh
 VERIFIER=$(openssl rand -base64 48 | tr '+/' '-_' | tr -d '=\n')
@@ -187,7 +191,7 @@ echo "${TOKEN:0:24}…"
 }
 ```
 
-Le token vit 900 secondes et n’est valable que sur la surface MCP. Transmettez-le
+Le token expire après 900 secondes et n’est valable que sur la surface MCP. Transmettez-le
 au script de l’étape suivante :
 
 ```sh
@@ -318,8 +322,8 @@ Free tents on 2026-12-13: 2 of 2
 ```
 
 Cinq des sept tentes portent des réservations confirmées, donc deux sont
-disponibles — et aucune n’est réservée le 13. En production, Claude Desktop
-ou un autre hôte MCP tient cette même session : il lit la liste des outils et
+disponibles — et ces deux-là ne sont pas réservées le 13. En production, Claude Desktop
+ou un autre hôte MCP exécute cette même session : il lit la liste des outils et
 choisit les appels. Le rôle manager voit 24 outils — documents, requêtes,
 agrégats, historique, et plus encore. Le catalogue, avec les règles de chaque
 outil, se trouve dans
@@ -344,7 +348,7 @@ curl -sk -X POST https://facet.localhost:3443/Api/_mcp/iam.Roles.manager \
   -d '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"create_document","arguments":{"domain":"rentals","doctype":"Booking","content":{"client":"clients.Company.06H1FM1B90M4E9ZSVTKKNXJRXN","dates":{"start":"2026-12-12","end":"2026-12-14"},"status":"draft","notes":"Winter fair — Festival tent 15x20 (TN-1520-A) pencilled in by Nadia'"'"'s agent."}}}}'
 ```
 
-La réponse arrive deux fois — en texte et en contenu structuré — et la
+La réponse contient deux formes — du texte et un contenu structuré — et la
 réservation revient avec le nom du client, copié en direct depuis le domaine
 `clients` :
 
@@ -375,15 +379,19 @@ stock du tutoriel 2.
 
 ## 5. Lire la trace
 
-Tout ce que l’agent a fait est consigné. Connectez-vous comme Ravi et ouvrez
-**Configurer → Audit**. Filtrez le canal sur `mcp` :
+Toutes les écritures de l’agent sont consignées. Connectez-vous comme Ravi et ouvrez
+**Configurer → Journal d’audit**. Filtrez le canal sur `mcp` :
 
-![The audit table filtered to the mcp channel: the booking create, with Nadia as the actor and the manager role.](/screens/build/connect-an-agent-2.png)
+![La table d’audit filtrée sur le canal mcp : la création de la réservation, avec Nadia comme actrice et le rôle manager.](/screens/build/connect-an-agent-2.png)
 
-L’API renvoie les mêmes lignes. Reprenez la clé d’administration et lisez-les :
+L’API renvoie les mêmes lignes. Connectez-vous comme Ravi et élisez `admin`
+sur l’écran de consentement. Dans **Mes paramètres → Clés API**, créez une clé
+personnelle épinglée à `iam.Roles.admin`, puis stockez-la et lisez-la :
 
 ```sh
-RAVI_KEY=$(pnpx @facetapp/cli connect >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+RAVI_KEY=$(pnpx @facetapp/cli apikey)
 
 curl -skg -H "Authorization: Bearer $RAVI_KEY" \
   "$HOST/Api/Audit?filters%5Bchannel__eq%5D=mcp&items=5"
@@ -432,19 +440,19 @@ curl -skg -H "Authorization: Bearer $RAVI_KEY" \
   -X DELETE "$HOST/Api/rentals/Booking/BK-2026-0017"
 ```
 
-La suppression atterrit dans le même audit, et l’historique du document garde
+La suppression est enregistrée dans le même journal d’audit, et l’historique du document garde
 les deux lignes. Rien d’autre ne subsiste : l’enregistrement du client était
 sans état, et le token expire après 900 secondes.
 
 ## Ce que vous avez appris
 
-- Facet sert MCP à une URL par rôle ; l’URL épingle le rôle et le token ne
-  répond qu’à elle.
+- Facet sert MCP à une URL par rôle ; l’URL épingle le rôle et le token n’est
+  valable que pour cette URL.
 - Le client se connecte par OAuth avec PKCE — enregistrement, consentement,
-  token — puis parle JSON-RPC à la surface d’outils.
+  token — puis communique en JSON-RPC avec la surface d’outils.
 - L’agent agit exactement comme son rôle : mêmes permissions, mêmes étiquettes
   de champ, mêmes périmètres de lignes.
-- Les écritures atterrissent dans l’audit avec le canal `mcp` et le rôle
+- Les écritures sont enregistrées dans le journal d’audit avec le canal `mcp` et le rôle
   agissant ; le consentement accordé figure dans le journal des connexions.
 
 ## Voir aussi
@@ -463,5 +471,5 @@ sans état, et le token expire après 900 secondes.
 
 Votre première heure se termine ici : une instance, un domaine, une app, une
 équipe gouvernée et un agent — le tout sur une seule piste d’audit. La
-[section Build](/fr/build/apps/) approfondit tout ce que vous venez de
+[section Construire](/fr/build/) approfondit tout ce que vous venez de
 survoler, à commencer par [Construire des apps](/fr/build/apps/).

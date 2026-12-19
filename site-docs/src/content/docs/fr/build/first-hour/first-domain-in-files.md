@@ -10,8 +10,8 @@ verified_at: eccc9f8
 ---
 
 Le tutoriel 2 a construit le domaine equipment dans le Builder, à la souris.
-Ce tutoriel montre l’autre chemin : le même domaine vit dans un dossier de
-fichiers, et le serveur de dev applique chaque enregistrement. Les
+Ce tutoriel montre l’autre chemin : le même domaine est stocké dans un
+dossier de fichiers, et le serveur de dev applique chaque enregistrement. Les
 développeurs qui préfèrent un éditeur, un diff et une revue de code travaillent
 ainsi — et c’est ainsi qu’un agent de code IA touche un domaine.
 
@@ -27,18 +27,19 @@ La configuration de dev surveille déjà le dossier d’exemples de ce dépôt. 
 pointer le watcher vers votre propre dossier, définissez
 `dev.domain_watch.path` dans votre configuration de dev — voir
 [Le watcher de domaines en dev](/fr/build/model/in-files/domain-watcher/).
-Une étape lit l’API avec `curl` et la clé d’API stockée par `dev:install`.
+Une étape lit l’API avec `curl` et `jq`. Vous émettez la clé avec
+`scripts/facet keys:create`.
 
 :::caution
 Le watcher applique chaque enregistrement à la base en marche. Le changement
 de ce tutoriel est réversible — vous supprimez le fichier à la fin et le
 serveur retire à nouveau le doctype. Ne pointez jamais le watcher vers un
-dossier dont le contenu ne doit pas changer.
+dossier dont la modification vous poserait problème.
 :::
 
 ## 1. Examiner le dossier du domaine
 
-Les domaines d’exemple vivent sous `site-docs/examples/brightwater/`. Le
+Les domaines d’exemple se trouvent sous `site-docs/examples/brightwater/`. Le
 domaine equipment tient dans un dossier :
 
 ```text
@@ -140,13 +141,13 @@ synchronisation. L’exemple a été capturé depuis la pile démarrée par
 dossier ; `4 doctype(s) created` compte les trois existants plus votre nouveau
 `ScratchNote`.
 
-Le nouveau doctype doit apparaître dans l’API. Chaque appel API présente son
-propre justificatif, et la CLI en stocke un pour vous. Depuis le dossier où
-vous avez lancé `dev:install`  :
+Vous devez voir le nouveau doctype dans l’API. Depuis la racine du dépôt,
+émettez une clé d’API admin et stockez-la :
 
 ```sh
-AUTH="Authorization: Bearer $(pnpx @facetapp/cli apikey)"
-HOST=$(pnpx @facetapp/cli host)
+API_KEY=$(scripts/facet keys:create admin@example.tld --role admin --json | jq -r .key)
+AUTH="Authorization: Bearer $API_KEY"
+HOST=https://facet.localhost:3443
 ```
 
 Lisez la définition :
@@ -226,10 +227,11 @@ tar -tzf tmp/equipment.tar.gz | head
 ./views/equipment.Item/collection_views/…
 ```
 
-Déplacez ce fichier vers une autre instance et importez-le — le même format
-de bundle qu’utilise le `load.sh` de l’exemple sur une installation neuve.
+Déplacez ce fichier vers une autre instance et importez-le. Sur une instance
+neuve, le README de l’exemple importe les trois bundles de domaines avant
+d’exécuter `load.sh`. Ce script attend que les trois domaines soient réels.
 
-## 4. Retirer le doctype et observer le retour arrière
+## 4. Retirer le doctype et observer la synchronisation
 
 Supprimez le fichier que vous avez créé :
 
@@ -246,7 +248,7 @@ pendant la fenêtre de rétention. Le journal nomme les deux faits :
 [backend] … INFO  facet.dev.domain_watcher: [dev-sync] synced 'equipment' from './site-docs/examples/brightwater/equipment.facet-domain': 3 doctype(s) created, 0 updated, 0 unchanged, 0 document(s) replayed
 ```
 
-Relisez le doctype après le retour arrière : Facet répond `410 Gone` — la
+Relisez le doctype après le retrait : Facet répond `410 Gone` — la
 ligne est un tombstone, pas une ligne qui n’a jamais existé :
 
 ```sh
@@ -262,8 +264,8 @@ Le domaine est revenu à ses trois doctypes. Rien d’autre n’a changé.
 
 ## Ce que vous avez appris
 
-- Un domaine peut vivre sous forme de fichiers dans un dossier bundle, à côté
-  du code de l’app.
+- Un domaine peut être stocké sous forme de fichiers dans un dossier bundle,
+  à côté du code de l’app.
 - Le watcher de dev applique chaque enregistrement en moins d’une seconde, et
   une validation échouée conserve l’état précédent.
 - `facet domain:export` capture un domaine réel en un bundle de définitions

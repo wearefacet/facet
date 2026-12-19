@@ -46,8 +46,8 @@ Donnez à une personne le rôle le plus étroit qui lui permette de travailler.
 Un périmètre de lignes restreint *quels* documents elle atteint. Une
 étiquette de champ restreint *quelles colonnes* elle voit. Les deux se
 cumulent : Tom, commercial, voit cinq sociétés, et à l’intérieur d’un article
-il ne voit aucun prix d’achat. Commencez étroit, observez la personne
-travailler, puis élargissez.
+il ne voit aucun prix d’achat. Commencez avec des droits limités, observez la
+personne travailler, puis élargissez.
 
 ## Voir aussi
 

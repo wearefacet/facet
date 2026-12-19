@@ -16,10 +16,10 @@ passent par des URLs signées à durée de vie courte.
 
 > **Pour les agents :** À l’écriture, joignez avec
 > `POST /Api/<domain>/<doctype>` (ou `PATCH`) en
-> `multipart/form-data` — une part `$content` avec le JSON du document plus
-> une part par champ `file`. Hors document : `POST /Api/core/artifacts` avec
-> une part `file` répond `201 {id, filename, mime_type, size, sha256}`.
-> `GET /Api/core/artifacts/:id` renvoie une `url` signée fraîche ; forgez-en
+> `multipart/form-data` — une partie `$content` avec le JSON du document plus
+> une partie par champ `file`. Hors document : `POST /Api/core/artifacts` avec
+> une partie `file` répond `201 {id, filename, mime_type, size, sha256}`.
+> `GET /Api/core/artifacts/:id` renvoie une nouvelle `url` signée ; générez-en
 > une autre avec `POST /Api/core/artifacts/:id/grant`. Révoquez avec
 > `DELETE /Api/core/artifacts/grants/:gid`. Servez une origine d’app avec
 > `GET /Api/core/artifacts/:id/download?app=<APP_ID>` (`Origin` enregistrée).
@@ -59,14 +59,18 @@ chargées.
 
 ### 1. Joignez des fichiers à l’écriture
 
-Chaque appel API présente son propre identifiant. Émettez une clé épinglée
-au rôle `manager` de Nadia et gardez-la dans une variable :
+Chaque appel API présente son propre identifiant. Connectez-vous comme Nadia
+et élisez `manager` sur l’écran de consentement. La session `connect`, limitée
+à l’app, ne peut pas émettre de clé. Dans **Mes paramètres → Clés API**, créez
+une clé personnelle épinglée à `iam.Roles.manager`, puis stockez-la et lisez-la :
 
 ```sh
-NADIA_KEY=$(pnpx @facetapp/cli connect --role manager >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+NADIA_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
-Un seul appel multipart crée le document et téléverse les parts dans une
+Un seul appel multipart crée le document et téléverse les parties dans une
 même transaction :
 
 ```sh
@@ -76,8 +80,8 @@ curl -sk -X POST https://facet.localhost:3443/Api/clients/Company \
   -F 'logo=@/path/to/logo.png'
 ```
 
-La part `$content` porte le JSON du document. Chaque champ `file` voyage
-dans une part nommée d’après son chemin de champ : `logo`,
+La partie `$content` porte le JSON du document. Chaque champ `file` voyage
+dans une partie nommée d’après son chemin de champ :
 `avatars[0].file`, `items[0].file`. Le serveur téléverse les octets et place
 l’id de l’artefact dans le champ. Un échec annule ensemble les
 téléversements et le document.
@@ -113,7 +117,7 @@ dans un document. Collez l’id dans un champ `file`, ou embarquez
 enregistrez. Chaque lecteur du document peut alors lire le fichier. La purge
 balaie un téléversement non lié après la fenêtre de rétention.
 
-### 3. Lisez les métadonnées et forgez une URL fraîche
+### 3. Lisez les métadonnées et générez une nouvelle URL
 
 ```sh
 curl -sk -H "Authorization: Bearer $NADIA_KEY" \
@@ -135,8 +139,8 @@ La réponse est la forme du téléversement plus deux membres :
 ```
 
 `url` est une URL de service signée ; elle change à chaque lecture — chaque
-appel forge un grant frais. `POST /Api/core/artifacts/:id/grant`
-forge une autre URL sans les métadonnées :
+appel génère un nouveau grant. `POST /Api/core/artifacts/:id/grant`
+génère une autre URL sans les métadonnées :
 
 ```json
 {
@@ -153,7 +157,7 @@ les images, 6 heures pour l’audio et la vidéo.
 ### 4. Servez un fichier à un navigateur
 
 La passerelle de téléchargement vérifie l’authentification, le droit de
-lecture, puis forge le grant et répond `302` vers l’URL signée :
+lecture, puis génère le grant et répond `302` vers l’URL signée :
 
 ```sh
 curl -sk -D - -o /dev/null -H "Authorization: Bearer $NADIA_KEY" \
@@ -169,8 +173,8 @@ vaut la valeur de `?app=`, et lit sous le plafond de grants de l’app.
 Sans en-tête `Origin`, la partie `?app=` est ignorée : l’appel retombe sur
 une authentification par cookie ou par bearer. Une requête sans aucun
 identifiant tourne sous le rôle anonymous créé par l’initialisation. La
-passerelle répond `Cache-Control: no-store`, donc chaque clic forge un
-grant frais.
+passerelle répond `Cache-Control: no-store`, donc chaque clic génère un
+nouveau grant.
 
 ### 5. Publiez une URL permanente, ou révoquez
 
@@ -214,9 +218,9 @@ const facet = createFacetClient({
 });
 const companies = facet.domain('clients').doctype('Company');
 const doc = companies.doc('06H1FM1B3MXBPS0JYVM3BDD154');
-// file est le fichier à téléverser ; ownerId nomme la ligne propriétaire à lier.
+// file est le fichier à téléverser ; ownerId nomme la ligne propriétaire à lier.
 
-// Joindre : un seul appel multipart. Les téléversements et la mutation
+// Joindre : un seul appel multipart. Les téléversements et la mutation
 // partagent une transaction côté serveur.
 await companies.create({ name: 'Café des Sports' }, { files: { logo: file } });
 await doc.update({ name: 'Café des Sports' }, { files: { 'items[0].file': file } });
@@ -226,15 +230,15 @@ const { id, filename } = await facet.artifacts.upload(file);
 await facet.artifacts.uploadAsUrn(file); // urn:facet:artifact:<id> pour les longtexts
 
 // Lire des URLs pour quelqu’un sans session.
-const grant = await facet.artifacts.grant(id); // éphémère ; le serveur déduit le TTL
+const grant = await facet.artifacts.grant(id); // éphémère ; le serveur déduit le TTL
 const meta = await facet.artifacts.show(id);
 await facet.artifacts.revoke(grant.grant_id);
 
 // Une URL publique permanente exige l’action publish_artifact sur un
-// document propriétaire ; la ligne de provenance lie le grant.
+// document propriétaire ; la ligne de provenance lie le grant.
 await facet.artifacts.publish(id, { ownerId });
 
-// <a href> / <img src> : la passerelle forge un grant frais par requête.
+// <a href> / <img src> : la passerelle génère un nouveau grant par requête.
 facet.artifacts.downloadUrl(id);
 facet.artifacts.downloadUrl(id, { appId }); // lectures depuis l’origine de l’app
 const bytes = await facet.artifacts.download(id); // suit le 302, renvoie les octets
@@ -271,11 +275,11 @@ Le corps dépasse le plafond, 50 MiB par défaut. Découpez le fichier.
 
 **Un téléversement répond `415`.**
 
-La route n’accepte que `multipart/form-data`. Envoyez le fichier en part.
+La route n’accepte que `multipart/form-data`. Envoyez le fichier en partie.
 
 **Une URL signée a cessé de marcher.**
 
-Le TTL a expiré. Forgez-en une fraîche ; le serveur déduit le TTL du type
+Le TTL a expiré. Générez-en une nouvelle ; le serveur déduit le TTL du type
 MIME.
 
 **L’image s’affiche pour un collègue mais répond `403` dans votre app.**
@@ -287,7 +291,7 @@ Vérifiez les deux.
 **La révocation d’un grant n’a pas retiré l’artefact.**
 
 Une révocation supprime un seul grant. Un nouvel appel `show` ou
-`download` en forge un nouveau. Déliez l’artefact de chaque document pour
+`download` en génère un nouveau. Déliez l’artefact de chaque document pour
 retirer l’accès en lecture définitivement.
 
 ## Voir aussi
@@ -301,4 +305,4 @@ retirer l’accès en lecture définitivement.
 - [Outils pour agents](/fr/build/apps/agents/agent-tools/) — `get_artifact` et
   `request_artifact_upload` pour les agents.
 - Internes sur GitHub :
-  [artifact.md](https://github.com/wearefacet/facet/blob/main/doc/backend/artifact.md).
+  [artifact.md](https://github.com/wearefacet/facet/blob/master/doc/backend/artifact.md).

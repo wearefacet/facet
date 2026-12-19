@@ -103,8 +103,9 @@ The safety net is git, and the diff reads like any code review:
 - **One save, one commit.** Ask the agent to commit after each working
   step, so a bad edit reverts alone.
 - **The log lines are the test run.** `[dev-sync] synced 'equipment' …`
-  counts what landed; the check line counts what is wrong. No green line, no
-  merge.
+  counts what landed; the check line counts what is wrong. A successful sync
+  line appears even when issues exist. Wait for a check with no issues before
+  you merge.
 - **Read the report, not only the count.** `GET /Api/dev/check-report`
   returns every issue with its field and message — the same shape the
   publish dialog shows.
@@ -143,5 +144,5 @@ The endpoint needs authentication and a dev server. In production it answers
 - [The domain file layout](/build/model/in-files/domain-files/) — the files the agent edits.
 - [Check before you publish](/build/model/in-app/check-before-publish/) — the report the agent reads.
 - [Build apps with a coding agent](/build/apps/agents/coding-agents/) — the app half of the story.
-- Internals on GitHub: [dev-domain-watcher.md](https://github.com/wearefacet/facet/blob/main/doc/backend/dev-domain-watcher.md).
+- Internals on GitHub: [dev-domain-watcher.md](https://github.com/wearefacet/facet/blob/master/doc/backend/dev-domain-watcher.md).
 - [Choose how you build](/build/model/)

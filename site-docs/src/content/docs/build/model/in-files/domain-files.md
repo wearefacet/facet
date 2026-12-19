@@ -155,8 +155,8 @@ A bundle carries definitions, not the instance around them:
   in domain files. Create them on the target instance through the API or the
   CLI — see [From dev to production](/build/model/dev-to-production/).
 - **Grants.** Cross-domain grants are consent documents under the producer
-  domain. An import files *tickets* for the edges it finds; the producer
-  accepts them there.
+  domain. An import files inactive *grant tickets* for the edges it finds;
+  a producer administrator activates them there.
 - **Personal list views.** A list view you saved for yourself is user data.
 - **History.** The change log of a domain stays on its instance.
 
@@ -178,4 +178,4 @@ going in files. Every structural detail — the `meta` blocks, the
 - [The domain watcher](/build/model/in-files/domain-watcher/) — apply this folder to a dev server.
 - [Move domains with bundles](/build/model/bundles/) — the export and import commands.
 - [From dev to production](/build/model/dev-to-production/) — what travels and what does not.
-- Internals on GitHub: [portable-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/portable-domains.md).
+- Internals on GitHub: [portable-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/portable-domains.md).

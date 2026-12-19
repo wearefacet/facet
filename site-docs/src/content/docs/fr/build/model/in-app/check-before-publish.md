@@ -1,7 +1,7 @@
 ---
 type: how-to
 title: Vérifier avant de publier
-description: Lancez l’outil de vérification sur un brouillon et traitez ses anomalies avant de publier — les mêmes diagnostics tournent en mode fichiers.
+description: Vérifiez un brouillon et corrigez ses anomalies avant publication ; les mêmes diagnostics tournent en mode fichiers après chaque synchronisation.
 audience: [author]
 features: [DOM-16, DOM-19]
 sidebar:
@@ -9,7 +9,7 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Un domaine de brouillon embarque un outil de vérification. Il lit chaque
+Un domaine de brouillon dispose d’un outil de vérification. Il lit chaque
 doctype du domaine et rapporte ce qui ne fonctionnerait pas après la
 publication. Lancez-le à chaque édition. La publication revérifie ensuite
 les règles qui impliquent des domaines réels, et la fenêtre de publication
@@ -55,14 +55,15 @@ Le rapport se répartit en deux sortes d’entrées :
 | Anomalie (avertissement ou erreur) | Un vrai défaut. La confirmation de publication les compte. |
 | Remarque (info) | Un repli voulu, pas une faute. Par exemple, un type de vue manquant, ou l’absence de modèle `display_name`. |
 
-Un défaut bloque aussi les écritures, et pas seulement le rapport : un
+Un défaut ne se limite pas au rapport : il bloque aussi les écritures. Un
 champ référence déclaré avec un nom non qualifié tel que `Client` (sans
 préfixe `domain.`) rejette toute valeur de ce champ. La vérification le
-marque comme une erreur. Un autre cas d’erreur : un doctype racine
+marque comme une erreur. Un autre cas d’erreur : un doctype racine
 d’agrégat — un doctype qui se tient seul — sans modèle `display_name` ni
-modèle `search` n’a ni texte de recherche ni libellé ; la recherche ne peut
-atteindre ses lignes que par identifiant de document, et la vérification le
-remonte donc aussi comme une erreur.
+modèle `search` n’a ni corpus de recherche stocké ni `display_name`. Le
+filtre `search` simple de la liste ne peut alors trouver que l’identifiant du
+document. La recherche inter-doctypes n’a aucun corpus à comparer. La
+vérification remonte aussi cet état comme une erreur.
 
 ### 3. Corriger et relancer
 
@@ -100,9 +101,9 @@ avant votre confirmation :
 - **Barrière de version** (publication sur un domaine existant). Chaque
   doctype modifié a besoin de la version de schéma suivante et d’une
   migration pour cette étape.
-- **Demandes d’accès.** Les liens inter-domaines de vos définitions
-  déposent des demandes auprès des domaines producteurs. La fenêtre
-  rapporte chaque demande et indique si elle devient active.
+- **Tickets de grant.** Les liens inter-domaines de vos définitions
+  déposent des tickets de grant auprès des domaines producteurs. La fenêtre
+  rapporte chaque ticket et indique s’il devient actif.
 - **Avertissements.** La publication sur un domaine réel ne reprend pas les
   hooks de domaine du brouillon. La fenêtre nomme les hooks que la
   publication laisse de côté.
@@ -113,16 +114,18 @@ Le mode fichiers lance le même service de vérification après chaque
 synchronisation du watcher. Vous n’ouvrez jamais d’onglet pour cela ; les
 résultats vous parviennent à deux endroits.
 
-Le journal du serveur porte une ligne par domaine synchronisé — un domaine
-propre ne journalise rien :
+Le journal du serveur porte une ligne de synchronisation pour chaque domaine
+importé avec succès. Lorsque la vérification aboutit, elle n’ajoute une ligne
+que si le domaine a des anomalies ; un domaine propre n’ajoute aucune ligne
+de diagnostic :
 
 ```text
 [dev-sync] check for 'equipment': 2 issue(s) — first: Reference field 'customer'
 declares a bare doctype name 'Client' … — full report: GET /Api/dev/check-report?domain=equipment
 ```
 
-Le rapport complet de la dernière vérification achevée s’obtient par un
-endpoint, qu’un agent ou un script peut lire :
+Le rapport complet de la dernière vérification achevée est disponible sur
+un endpoint qu’un agent ou un script peut lire :
 
 ```sh
 curl -k -H "Authorization: Bearer $(facet-cli apikey)" \
@@ -178,7 +181,7 @@ est arrivée, attendez un instant, et relancez la vérification.
 
 **Une anomalie nomme un doctype hors du brouillon.**
 
-Les vérifications de réplication et de référence regardent dans les
+Les vérifications de réplication et de référence consultent les
 domaines réels. Le défaut reste de votre côté : le brouillon pointe vers ce
 que l’autre domaine ne porte pas.
 
@@ -196,5 +199,5 @@ Le brouillon modifie un doctype qui existe sur la cible. Augmentez son
   — ce que la publication revérifie par-dessus.
 - [Le watcher de domaines de dev](/fr/build/model/in-files/domain-watcher/)
   — où les mêmes diagnostics apparaissent en mode fichiers.
-- Internes sur GitHub : [draft-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/draft-domains.md).
+- Internes sur GitHub : [draft-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/draft-domains.md).
 - [L’organisation des fichiers du domaine](/fr/build/model/in-files/domain-files/)

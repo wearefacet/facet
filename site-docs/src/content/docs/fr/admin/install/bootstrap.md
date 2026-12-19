@@ -9,7 +9,7 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Votre pile tourne et la base de données est vide. Facet livre un binaire qui fait deux métiers : il exécute le serveur, et il exécute chaque tâche d’amorçage et de maintenance. Le même binaire se trouve dans l’image de conteneur du backend, donc un conteneur ponctuel exécute n’importe quelle tâche contre la pile en place.
+Votre pile tourne et la base de données est vide. Facet livre un binaire qui assure deux fonctions : il exécute le serveur et chaque tâche d’amorçage et de maintenance. Le même binaire se trouve dans l’image de conteneur du backend, donc un conteneur ponctuel exécute n’importe quelle tâche sur la pile en place.
 
 ## Quand l’utiliser
 
@@ -23,7 +23,7 @@ Exécutez une tâche CLI quand :
 ## Avant de commencer
 
 - `DATABASE_URL` pointe vers la base de données cible.
-- La CLI charge `.env`, puis `.env.{APP_ENV}`, et conserve ensuite les valeurs déjà posées dans le shell. `APP_ENV` absent vaut `dev`.
+- La CLI charge `.env`, puis `.env.{APP_ENV}`, et conserve ensuite les valeurs déjà définies dans le shell. `APP_ENV` absent vaut `dev`.
 - Une commande qui modifie des données publie ses événements vers Redis en quittant. Un échec de publication force le code de sortie 1 : l’écriture en base demeure, mais aucun consommateur n’a reçu le changement.
 - Dans l’image de version, le binaire réside à `/app/facet` et n’est pas sur le `PATH`. Une tâche en conteneur ponctuel passe par l’entrypoint — voir [Passer en production](/fr/admin/install/production/) pour la forme exacte.
 
@@ -45,7 +45,7 @@ Créez ensuite le premier administrateur :
 facet seed:admin ops@your-company.tld
 ```
 
-La commande affiche un mot de passe à usage unique. Il s’affiche une seule fois, seul un hachage est stocké, et un changement de mot de passe est imposé à la première connexion. Relancer la commande avec le même courriel sort en code non nul : l’amorçage ne réinitialise jamais un identifiant existant. Vous pouvez aussi définir `SEED_ADMIN_EMAIL` au lieu de passer l’adresse.
+La commande affiche un mot de passe à usage unique. Il s’affiche une seule fois, seul un hachage est stocké, et un changement de mot de passe est imposé à la première connexion. Relancer la commande avec le même courriel sort en code non nul : l’amorçage ne réinitialise jamais les informations de connexion existantes. Vous pouvez aussi définir `SEED_ADMIN_EMAIL` au lieu de passer l’adresse.
 
 `facet db_reset` est l’alternative destructive. Il détruit la base, la recrée, applique les migrations et initialise les doctypes `core`. Il ne crée aucun compte. Utilisez-le seulement là où une suppression est acceptable, et passez `--yes` dans les scripts :
 
@@ -54,13 +54,13 @@ facet db_reset --yes
 ```
 
 :::caution
-`facet seed:dev` écrit l’identifiant de dev connu et est refusé quand `APP_ENV=production`. La création du premier administrateur en production passe uniquement par `seed:admin`. Lancez aussi `seed:dev` après `seed:core`, jamais seul : la connexion a besoin des documents de rôles que l’initialisation du `core` crée.
+`facet seed:dev` écrit les informations de connexion connues du compte de dev et est refusé quand `APP_ENV=production`. La création du premier administrateur en production passe uniquement par `seed:admin`. Lancez aussi `seed:dev` après `seed:core`, jamais seul : la connexion a besoin des documents de rôles que l’initialisation du `core` crée.
 :::
 
 ### 2. Gérer les comptes et les rôles
 
 ```sh
-facet accounts:list                      # chaque compte, une par ligne
+facet accounts:list                      # tous les comptes, un par ligne
 facet accounts:create pat@example.tld --name "Pat Lee" --role editor
 facet roles:list                         # chaque rôle, id et nom
 facet roles:add pat@example.tld admin    # compte par id ou courriel, rôle par id ou nom
@@ -70,7 +70,7 @@ facet roles:add pat@example.tld admin    # compte par id ou courriel, rôle par 
 
 ### 3. Sortir d’un verrouillage d’authentification
 
-`facet auth:mode {hybrid|oidc_only}` épingle le mode d’authentification sur le document de paramètres. C’est la récupération d’un verrouillage full-OIDC : le seul fournisseur d’identité activé est hors service et aucune session ne survit. Exécutez-le sur l’hôte, et le nouveau mode devient actif sur tous les serveurs en même temps :
+`facet auth:mode {hybrid|oidc_only}` épingle le mode d’authentification sur le document de paramètres. Cette commande répare un verrouillage en mode full-OIDC : le seul fournisseur d’identité activé est hors service et aucune session ne survit. Exécutez-la sur l’hôte. Le nouveau mode devient actif sur tous les serveurs en même temps :
 
 ```sh
 facet auth:mode hybrid
@@ -84,8 +84,8 @@ facet auth:mode hybrid
 | `facet artifacts:prune [--hard]` | Marque comme supprimés les artefacts sans propriétaire. `--hard` retire les lignes et les octets. |
 | `facet artifacts:reconcile [--dry-run]` | Supprime les objets du magasin sans ligne d’artefact, vieux de plus d’une heure. |
 | `facet artifacts:revoke <artifact-id>` | Invalide toutes les URL signées d’un artefact. |
-| `facet doctype:reproject <doctype>` | Recalcule la projection de chaque document en direct d’un doctype. Ajoutez `--dry-run` pour les compter d’abord. |
-| `facet doctype:migrate-retry <doctype>` | Efface une erreur de migration et relance la migration en retard. |
+| `facet doctype:reproject <doctype>` | Recalcule la projection de chaque document non supprimé d’un doctype. Ajoutez `--dry-run` pour les compter d’abord. |
+| `facet doctype:migrate-retry <doctype>` | Efface une erreur de migration et relance la migration différée. |
 | `facet cron:list` | Affiche la table des tâches cron : id, clé de planification, expression, prochaine exécution (UTC). |
 
 Voir [Index](/fr/admin/keep-running/indexes/) pour `index:retry` et [Stockage des fichiers](/fr/admin/configure/file-storage/) pour les commandes d’artefacts.
@@ -97,7 +97,7 @@ facet domain:export hr --output hr.facet-domain
 facet domain:import hr.facet-domain --merge
 ```
 
-L’export ne transporte que des définitions : le domaine, ses doctypes et ses vues. Aucune donnée de document ne voyage. `--merge` met à jour un domaine existant et crée celui qui manque, donc le passer est toujours sûr. `--into` renomme le domaine pendant l’import.
+L’export contient uniquement des définitions : le domaine, ses doctypes et ses vues. Aucune donnée de document n’est incluse. `--merge` met à jour un domaine existant et crée celui qui manque, donc son utilisation est toujours sûre. `--into` renomme le domaine pendant l’import.
 
 ### 6. Enchaîner des commandes
 
@@ -122,7 +122,7 @@ facet seed:admin ops@your-company.tld
 facet accounts:list
 ```
 
-`accounts:list` affiche le nouveau compte avec le rôle `iam.Roles.admin`. Connectez-vous avec le mot de passe à usage unique et définissez un vrai mot de passe quand c’est demandé.
+`accounts:list` affiche le nouveau compte avec le rôle `iam.Roles.admin`. Connectez-vous avec le mot de passe à usage unique et définissez un mot de passe définitif quand c’est demandé.
 
 ## Dépannage
 
@@ -138,17 +138,17 @@ L’entrée standard n’est pas un terminal. Passez `--yes`.
 
 Un compte en direct porte déjà ce courriel. Récupérez plutôt l’accès par le flux de réinitialisation du mot de passe — il exige une livraison de courriel fonctionnelle.
 
-**Une mutation CLI n’atteint le cache d’aucun serveur en cours.**
+**Une mutation CLI n’atteint le cache d’aucun serveur actif.**
 
 La commande sort avec le code 1 quand la publication de l’événement échoue. Vérifiez l’URL Redis et contrôlez l’état obtenu ; l’écriture en base, elle, a réussi.
 
 ## Voir aussi
 
 - [Migrations de la base de données](/fr/admin/keep-running/migrations/) — ce que `migrate` et `db_reset` exécutent.
-- [Passer en production](/fr/admin/install/production/) — l’amorçage à l’intérieur de la voie conteneurs.
+- [Passer en production](/fr/admin/install/production/) — l’amorçage dans la procédure par conteneurs.
 - [Index](/fr/admin/keep-running/indexes/) — la commande `index:retry` en détail.
 - [Stockage des fichiers](/fr/admin/configure/file-storage/) — les commandes d’artefacts en détail.
 - [Gérer les comptes](/fr/admin/people/accounts/) — les états de compte que la CLI crée.
-- Internes sur GitHub : [cli.md](https://github.com/wearefacet/facet/blob/main/doc/backend/cli.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/main/doc/ops/first-deployment.md).
+- Internes sur GitHub : [cli.md](https://github.com/wearefacet/facet/blob/master/doc/backend/cli.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/master/doc/ops/first-deployment.md).
 - [Sécurité et gouvernance](/fr/discover/security/)
 - [facet CLI](/fr/reference/cli-facet/)

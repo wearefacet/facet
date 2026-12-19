@@ -13,8 +13,9 @@
 # generation instead of silently dropping a command from the page.
 #
 # Columns: Command and Purpose come from the registry (`name`, `help`).
-# Options comes from `takes_options`. The `help` cells stay verbatim English
-# in both locales. The French page under fr/reference/ takes its prose from
+# Options comes from `takes_options`. English keeps the registry text verbatim.
+# French translates each help cell through a `help:<command>` overlay entry.
+# The French page under fr/reference/ takes its other prose from
 # scripts/gen_docs/fr_overlay/cli-facet.json.
 
 require "json"
@@ -112,6 +113,12 @@ end
 rows.sort_by!(&.name)
 
 ov = "cli-facet"
+overlay_keys = [
+  "description", "generated_note", "intro", "chain_intro", "col_command",
+  "col_purpose", "col_options", "col_consumes_own", "related_heading",
+  "related_bootstrap", "related_quickstart",
+] + rows.map { |row| "help:#{row.name}" }
+GenDocs::FrOverlay.validate(ov, overlay_keys)
 
 en_rows = rows.map do |row|
   options = row.takes_options ? "consumes its own options" : "—"
@@ -119,8 +126,10 @@ en_rows = rows.map do |row|
 end
 
 fr_rows = rows.map do |row|
-  options = row.takes_options ? GenDocs::FrOverlay.fetch(ov, "col_consumes_own", "consumes its own options") : "—"
-  "| `#{row.name}` | #{md_cell(row.help)} | #{options} |"
+  options = row.takes_options ? GenDocs::FrOverlay.fetch(ov, "col_consumes_own") : "—"
+  help = GenDocs::FrOverlay.fetch(ov, "help:#{row.name}")
+  fail!("missing French help for command #{row.name}") if help.empty?
+  "| `#{row.name}` | #{md_cell(help)} | #{options} |"
 end
 
 en_page = <<-MARKDOWN
@@ -158,7 +167,7 @@ en_page = <<-MARKDOWN
 fr_page = <<-MARKDOWN
   ---
   title: CLI facet
-  description: #{GenDocs::FrOverlay.fetch(ov, "description", "")}
+  description: #{GenDocs::FrOverlay.fetch(ov, "description")}
   audience: [developer, operator]
   features: [PLT-11, IAM-12, DOM-18]
   type: reference
@@ -167,20 +176,20 @@ fr_page = <<-MARKDOWN
   verified_at: #{VERIFIED_AT}
   ---
 
-  #{GenDocs::FrOverlay.fetch(ov, "generated_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "generated_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "chain_intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "chain_intro")}
 
-  | #{GenDocs::FrOverlay.fetch(ov, "col_command", "Command")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose", "Purpose")} | #{GenDocs::FrOverlay.fetch(ov, "col_options", "Options")} |
+  | #{GenDocs::FrOverlay.fetch(ov, "col_command")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose")} | #{GenDocs::FrOverlay.fetch(ov, "col_options")} |
   |---|---|---|
   #{fr_rows.join("\n")}
 
-  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}
+  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "related_bootstrap", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "related_quickstart", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_bootstrap")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_quickstart")}
   MARKDOWN
 
 pages = {"en" => en_page, "fr" => fr_page}

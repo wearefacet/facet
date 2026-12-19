@@ -151,7 +151,7 @@ role.
 
 ## Worked example: own projects via teams
 
-A `project_manager` role reads only the projects of the manager's own team.
+A `project_manager` role reads only the projects of the manager's teams.
 Projects belong to a team, and a team has member rows that name an account.
 The rule needs two declarations — one on the domain, one on the doctype — and
 then a role line names the scope.
@@ -218,8 +218,9 @@ request, to the ids of the teams the caller belongs to.
 2. A direct read of a project in another team answers `404`, although the
    project exists — the non-disclosing answer from
    [How Facet checks permissions](/admin/under-the-hood/how-access-is-enforced/).
-3. The manager moves to a new team. The next request resolves the new
-   `my_teams` set and returns the new team's projects. No role edit is needed.
+3. The manager joins another team. The next request resolves the expanded
+   `my_teams` set and returns projects from all the manager's teams, including
+   the new one. No role edit is needed.
 
 ## Troubleshooting
 
@@ -250,5 +251,5 @@ Create ignores scopes by design. Move the row rule into a create hook — see
 - [Roles and permissions](/admin/people/roles-and-permissions/) — the line grammar around `scope`.
 - [Hide a field from some roles](/admin/people/hidden-fields/) — narrow at the field level the same way.
 - [How Facet checks permissions](/admin/under-the-hood/how-access-is-enforced/) — where the enforcers sit.
-- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md).
+- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md).
 - [Roles: who sees and does what](/discover/how-it-works/roles/)

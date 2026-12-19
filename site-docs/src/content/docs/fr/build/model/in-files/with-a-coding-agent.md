@@ -39,9 +39,10 @@ fix -> agent
 
 ## Quand l’utiliser
 
-- Vous modélisez un domaine en fichiers, et un agent tape à votre place.
-- Vous voulez l’historique du domaine en commits, avec des diffs relisibles
-  en revue.
+- Vous modélisez un domaine en fichiers, et un agent les écrit à votre
+  place.
+- Vous voulez l’historique du domaine en commits, avec des diffs que vous
+  pouvez relire en revue.
 - Vous construisez un domaine et une app ensemble, dans un même dépôt.
 
 ## Avant de commencer
@@ -65,16 +66,16 @@ Un agent travaille à partir de texte. Donnez-lui ceci, dans cet ordre :
    agent peut ingérer.
 2. **Le schéma de doctype généré** sous `reference/doctype-schema/` — les
    clés de définition et leurs types.
-3. **`doc/ops/build-a-domain.md`** dans le dépôt — la recette API pour la
+3. **`doc/ops/build-a-domain.md`** dans le dépôt — la procédure API pour la
    boucle brouillon et le chemin direct, avec les codes de statut.
 4. **`doc/backend/portable-domains.md`** dans le dépôt — le format de
    bundle, les règles de validation, et chaque erreur que l’import peut
-   répondre.
+   renvoyer.
 
-Un corpus qu’un agent ne peut pas atteindre : les fichiers de compétence
-internes de l’assistant du Builder. Ils ne sont montés qu’à l’intérieur de
-l’assistant intégré à l’app, jamais par une route qu’un agent externe
-pourrait appeler. La doc du site couvre le même terrain.
+Un corpus est inaccessible aux agents externes : les fichiers de compétence
+internes de l’assistant du Builder. Ils ne sont disponibles que dans
+l’assistant intégré à l’app, jamais via une route accessible à un agent
+externe. La documentation du site traite les mêmes sujets.
 
 ## Un prompt de départ qui fonctionne
 
@@ -106,14 +107,15 @@ montre à un auteur humain.
 
 ## Relire le diff
 
-Le garde-fou est git, et le diff se lit comme toute revue de code :
+Le garde-fou est git, et le diff se relit comme dans toute revue de code :
 
 - **Un enregistrement, un commit.** Demandez à l’agent de committer après
   chaque étape qui fonctionne, pour qu’une mauvaise modification revienne
   en arrière toute seule.
-- **Les lignes de journal sont la campagne de tests.**
-  `[dev-sync] synced 'equipment' …` compte ce qui est arrivé ; la ligne de
-  vérification compte ce qui est faux. Pas de ligne verte, pas de merge.
+- **Les lignes de journal tiennent lieu de résultats de test.**
+  `[dev-sync] synced 'equipment' …` compte ce qui a été appliqué ; la ligne de
+  vérification compte les anomalies. Attendez un contrôle sans anomalie avant
+  de fusionner.
 - **Lisez le rapport, pas seulement le compteur.**
   `GET /Api/dev/check-report` renvoie chaque anomalie avec son champ et
   son message — la même forme que la boîte de dialogue de publication.
@@ -138,11 +140,11 @@ avertit à chaque cycle. Un dossier par domaine.
 
 **L’agent cherche une erreur de garde de version.**
 
-Il n’y en a pas en mode fichiers. Le watcher importe à neuf à chaque
-fois, donc une modification destructive s’applique directement — pas de
-montée de `schema_version`, pas de migration. C’est pourquoi la gestion de
+Il n’y en a pas en mode fichiers. Le watcher effectue un nouvel import à
+chaque fois. Une modification destructive s’applique donc directement, sans
+montée de `schema_version` ni migration. C’est pourquoi la gestion de
 versions est le garde-fou, et pourquoi une modification destructive
-discutable mérite son propre commit que vous pouvez ramener en arrière.
+discutable mérite son propre commit, que vous pouvez annuler.
 
 **L’agent ne peut pas lire le rapport de vérification.**
 
@@ -155,5 +157,5 @@ il répond `404` — pointez l’agent vers l’instance de dev.
 - [La disposition des fichiers d’un domaine](/fr/build/model/in-files/domain-files/) — les fichiers que l’agent modifie.
 - [Vérifier un domaine avant publication](/fr/build/model/in-app/check-before-publish/) — le rapport que l’agent lit.
 - [Bâtir des apps avec un agent de code](/fr/build/apps/agents/coding-agents/) — la moitié app de l’histoire.
-- Doc interne sur GitHub : [dev-domain-watcher.md](https://github.com/wearefacet/facet/blob/main/doc/backend/dev-domain-watcher.md).
-- [Choisir sa façon de construire](/fr/build/model/)
+- Doc interne sur GitHub : [dev-domain-watcher.md](https://github.com/wearefacet/facet/blob/master/doc/backend/dev-domain-watcher.md).
+- [Choisir votre façon de construire](/fr/build/model/)

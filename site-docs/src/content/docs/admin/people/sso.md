@@ -40,7 +40,8 @@ provider as a document, so every change is audited and reversible.
 
 ### 1. Create the provider document
 
-Open **Configure → Platform → OIDC** and select **New**. Fill the fields:
+Open **Configure → Platform → Identity providers** and select **Add provider**.
+Fill the fields:
 
 <!-- screenshot: configure-oidc-new -->
 
@@ -212,5 +213,5 @@ list. Check `GET /Api/iam/oidc/providers`.
 - [Assign roles](/admin/people/assign-roles/) — the role a provisioned account gets.
 - [Require MFA](/admin/people/mfa/) — why the MFA gate does not apply on this path.
 - [See who did what](/admin/history/audit/) — the login-event log.
-- Internals on GitHub: [oidc.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oidc.md).
+- Internals on GitHub: [oidc.md](https://github.com/wearefacet/facet/blob/master/doc/backend/oidc.md).
 - [Security and governance](/discover/security/)

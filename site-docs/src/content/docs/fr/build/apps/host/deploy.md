@@ -1,6 +1,6 @@
 ---
 title: "Déployer votre app sur Facet"
-description: "Déployez un build statique sur l’hébergement Facet avec la CLI, listez les releases, revenez en arrière et servez un hôte personnalisé."
+description: "Déployez un build statique sur l’hébergement Facet avec la CLI, listez les déploiements, effectuez un retour arrière et servez l’app sur un hôte personnalisé."
 type: how-to
 audience: [developer]
 features: [APP-06, APP-09]
@@ -31,7 +31,7 @@ changement de configuration. Une app sans valeur `host` n’est jamais servie.
 Utilisez cette page quand :
 
 - Vous mettez un nouveau build en ligne sur l’hôte de l’app.
-- Vous listez les releases et ramenez une révision défectueuse en arrière.
+- Vous listez les déploiements et effectuez un retour arrière sur une révision défectueuse.
 - Vous servez l’app sur un hôte personnalisé.
 
 ## Avant de commencer
@@ -44,14 +44,20 @@ Utilisez cette page quand :
   porter tous les deux.
 - Pour un hôte personnalisé : le contrôle des enregistrements DNS.
 
-Pour les étapes API, connectez-vous une fois et enregistrez une clé d’API
-avec la CLI — `pnpx @facetapp/cli connect`, puis
-`RAVI_KEY=$(pnpx @facetapp/cli apikey)`. La clé est liée au rôle que vous
-avez élu sur l’écran de consentement.
+Pour les étapes API, connectez-vous comme Ravi et élisez `admin` sur l’écran
+de consentement. La session `connect`, limitée à l’app, ne peut pas émettre de
+clé. Dans **Mes paramètres → Clés API**, créez une clé personnelle épinglée à
+`iam.Roles.admin`, puis stockez-la et lisez-la :
 
-Le tableau de check-out de Brightwater tourne comme une app hébergée par
-Facet : le document d’app `brw-checkout` signe ses appels navigateur avec
-OAuth et sert son build depuis l’hébergement Facet.
+```sh
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+RAVI_KEY=$(pnpx @facetapp/cli apikey)
+```
+
+L’app de check-out de Brightwater fonctionne comme une app hébergée par Facet :
+elle utilise OAuth pour authentifier les appels navigateur et sert son build
+depuis l’hébergement Facet.
 
 ## Le modèle
 
@@ -124,7 +130,7 @@ formulaire multipart :
 
 | Partie | Contenu |
 | --- | --- |
-| `$content` | Le JSON de déploiement : `spa`, `activate`, `note` et `files`, avec une entrée `{path}` par fichier. Le JSON ne porte aucune valeur `file` ; le serveur injecte les ids d’artifact. |
+| `$content` | Le JSON de déploiement : `spa`, `activate`, `note` et `files`, avec une entrée `{path}` par fichier. Le JSON ne porte aucune valeur `file` ; le serveur injecte les ids d’artefact. |
 | `files[0].file`, `files[1].file`, etc. | Une partie par fichier, dans le même ordre que les entrées `files`. |
 
 La route valide chaque `path` selon une règle de chemins sûrs : pas de `/`
@@ -141,7 +147,7 @@ en-tête `Authorization: Bearer` ; une session d’opérateur exige en plus
 l’en-tête `X-Requested-With` pour le contrôle de falsification de requête
 intersites (CSRF). [L’exemple](#exemple) montre l’appel complet.
 
-### 3. Lister les releases
+### 3. Lister les déploiements
 
 Avec la CLI :
 
@@ -149,8 +155,8 @@ Avec la CLI :
 pnpx @facetapp/cli releases
 ```
 
-La liste va de la révision la plus récente à la plus ancienne. La release
-active porte un `*` :
+La liste va de la révision la plus récente à la plus ancienne. Le déploiement
+actif porte un `*` :
 
 ```text
 * 3  fix login bug        2026-11-26T13:02:44Z
@@ -170,9 +176,9 @@ curl -skg -H "Authorization: Bearer $(facet-cli apikey)" \
 La valeur du filtre porte la forme qualifiée, `app.App.<id>` : les champs
 référence stockent des tokens qualifiés.
 
-### 4. Revenir en arrière
+### 4. Effectuer un retour arrière
 
-Revenir en arrière pointe `active_deployment` vers un déploiement plus
+Le retour arrière pointe `active_deployment` vers un déploiement plus
 ancien. Avec la CLI :
 
 ```sh
@@ -237,7 +243,7 @@ Les cookies de Facet et ceux des apps ne se mélangent jamais. Les cookies de
 session de Facet sont limités à leur hôte, et le garde-fou des hôtes réservés
 tient une app à l’écart de l’origine de Facet.
 
-La couche de distribution n’ajoute jamais de mur de connexion. Hébergez une
+La couche de distribution n’impose jamais d’authentification. Hébergez une
 app privée derrière votre propre barrière réseau : un réseau privé virtuel
 (VPN) ou un proxy qui vérifie l’accès.
 
@@ -272,7 +278,7 @@ jamais servie.
 **Le déploiement répond `422`.**
 
 L’app est en brouillon ou désactivée, ou son enregistrement est marqué
-`no_asset` — un enregistrement headless n’est pas une cible de déploiement.
+`no_asset`. Un enregistrement `no_asset` n’est pas une cible de déploiement.
 Un `path` qui enfreint la règle de chemins sûrs donne la même réponse.
 Activez l’app ou corrigez les chemins, puis déployez de nouveau.
 
@@ -296,7 +302,7 @@ recommencez.
 
 Aucun document d’app ne porte ce slug. Créez d’abord l’app — écrivez sur
 `app.App` — ou corrigez la valeur `app` dans `facet.config.json`. Copiez le
-`client_id` depuis l’écran Credentials de l’app, jamais l’id du document,
+`client_id` depuis l’écran **Identifiants** de l’app, jamais l’id du document,
 quand vous configurez OAuth.
 
 **Le handshake TLS échoue sur l’hôte personnalisé.**
@@ -320,7 +326,7 @@ rôle la porte.
 **Le déploiement répond `401` avec une clé propre à l’app.**
 
 L’app qui possède la clé est en brouillon ou désactivée. Les clés propres à
-une app répondent le `401` uniforme dans ce cas. Activez cette app ou
+une app renvoient le même `401` dans ce cas. Activez cette app ou
 employez un autre identifiant.
 
 ## Voir aussi
@@ -334,6 +340,6 @@ employez un autre identifiant.
 - [Apps, grants et rôles](/fr/build/apps/connect/what-an-app-can-do/) —
   le modèle grants ∩ rôles derrière la barrière de déploiement.
 - Internes sur GitHub :
-  [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+  [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).
 - [Les apps : construites vite, remplaçables à volonté](/fr/discover/how-it-works/apps/)
 - [La CLI d’app Facet](/fr/reference/cli-npm/)

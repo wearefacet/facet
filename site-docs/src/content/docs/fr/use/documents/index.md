@@ -1,7 +1,7 @@
 ---
 type: overview
 title: Travailler avec les documents
-description: Ouvrez, modifiez, commentez, annulez et déplacez les enregistrements que vous manipulez au quotidien.
+description: Ouvrez, modifiez et commentez vos enregistrements, annulez des changements, puis importez ou exportez des données.
 audience: [user]
 features: []
 sidebar:
@@ -9,33 +9,32 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Un **document** est un enregistrement dans Facet : une réservation, un
-article, un client. Tout ce que vous faites avec les enregistrements au
-quotidien se passe dans ce groupe. Les pages utilisent l’exemple Brightwater
-Rentals — les réservations de Tom, les tickets de maintenance de Lucía.
+Un **document** est un enregistrement dans Facet : une réservation, un article ou
+un client. Ce groupe réunit les actions quotidiennes sur les enregistrements. Les
+pages prennent l’exemple Brightwater Rentals : les réservations de Tom et les
+tickets de maintenance de Lucía.
 
 ## Que voulez-vous faire ?
 
-**Ouvrir et modifier un enregistrement.** Partez d’une liste, du tableau de
-bord ou de la recherche, lisez la page de l’enregistrement, modifiez ses
-champs, et supprimez-le au besoin →
+**Ouvrir et modifier un enregistrement.** Partez d’une liste, du tableau de bord ou
+de la recherche. Lisez la page de l’enregistrement, modifiez ses champs et
+supprimez-le si nécessaire →
 [Consulter et modifier un document](/fr/use/documents/view-and-edit/).
 
-**Discuter d’un enregistrement et garder ses fichiers.** Les commentaires se
-trouvent à côté de chaque document qui les porte, avec les mentions et les
-pièces jointes →
+**Discuter d’un enregistrement et conserver ses fichiers.** Chaque document
+concerné affiche ses commentaires à côté de sa page. Vous pouvez y mentionner des
+personnes et joindre des fichiers →
 [Commentaires et pièces jointes](/fr/use/documents/comments-attachments/).
 
-**Réparer une erreur.** Chaque changement reste enregistré. Lisez
-l’historique d’un document, remettez une version antérieure, ou restaurez un
-enregistrement supprimé →
-[Historique et retour arrière](/fr/use/documents/history-undo/).
+**Corriger une erreur.** Chaque changement reste enregistré. Consultez l’historique
+d’un document, rétablissez une version antérieure ou restaurez un enregistrement
+supprimé → [Historique et retour arrière](/fr/use/documents/history-undo/).
 
-**Faire entrer et sortir des enregistrements.** Exportez une liste vers un
-tableur, modifiez-la, et ramenez-la →
+**Importer et exporter des enregistrements.** Exportez une liste vers un tableur,
+modifiez le fichier exporté, puis réimportez-le →
 [Importer et exporter des données](/fr/use/documents/import-export/).
 
-## Toutes les pages de cette section
+## Dans cette section
 
 - [Consulter et modifier un document](/fr/use/documents/view-and-edit/)
 - [Commentaires et pièces jointes](/fr/use/documents/comments-attachments/)

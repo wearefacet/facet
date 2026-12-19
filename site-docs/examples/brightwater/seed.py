@@ -10,8 +10,11 @@ the fixed anchor date 2026-12-07 (a Monday), documented in the README. A
 re-seed produces the same corpus, so screenshots stay stable.
 
 Usage: python3 seed.py [base_url]   (default http://127.0.0.1:3000)
+SEED_ADMIN_PASSWORD overrides the dev admin password (default: admin).
+Example: SEED_ADMIN_PASSWORD='<dev-admin-password>' python3 seed.py [base_url]
 """
 import json
+import os
 import sys
 import urllib.parse
 import urllib.request
@@ -19,7 +22,7 @@ import http.cookiejar
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:3000"
 ADMIN_EMAIL = "admin@example.tld"
-ADMIN_PASSWORD = "adminadmin"  # honours the 8-character minimum every password change enforces
+ADMIN_PASSWORD = os.environ.get("SEED_ADMIN_PASSWORD", "admin")
 
 # Fixed anchor: the Monday the example's bookings radiate from.
 ANCHOR = "2026-12-07"

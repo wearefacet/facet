@@ -333,25 +333,25 @@ end
 parts << (["| Input node | Accepted field types |", "| --- | --- |"] + affinity_rows).join("\n")
 
 # Rules table.
-record RuleRow, rule : String, detail : String
+record RuleRow, id : String, rule : String, detail : String
 rules = [
-  RuleRow.new("Missing type discriminator", "A node without a non-empty type is an error. The message lists the keys the node carries."),
-  RuleRow.new("Unknown node type", "A type outside the node table draws a warning; the frontend renders nothing for it."),
-  RuleRow.new("Required property shapes", "children, tabs, and options must be arrays. source must be an object. Every other required property must be a non-empty string."),
-  RuleRow.new("Dotted input bindings", "An input or input-* node bound to a dotted path is an error. Wrap the top-level field in an object node and bind the bare sub-field name."),
-  RuleRow.new("Unknown binding target", "An input bound to a field that does not exist at the current scope is an error."),
-  RuleRow.new("Container and computed bindings", "A scalar input cannot bind an array, object, dictionary, or data field, or a field with no type definition. input-list is the one array editor."),
-  RuleRow.new("read_only bindings", "An input bound to a read_only field draws a warning: the value can never be saved."),
-  RuleRow.new("input-list item types", "input-list warns when its items are not #{LIST_ITEM_TYPES.join(", ")}. A target that is not an array field warns too."),
-  RuleRow.new("File tokens in URLs", "A link, email, or image node that interpolates a $token resolving to a file field draws a warning: show files with a field row and pictures with image-artifact."),
-  RuleRow.new("Wrapper targets", "object and dict need an object or dictionary target; array needs an array target. A mismatching shape warns. An if node accepts any field type."),
-  RuleRow.new("Relation source kinds", "source.kind must be children (with rel) or filter (with field). Anything else is an error."),
-  RuleRow.new("Relation editability", "editable: true on a filter-bound relation is an error: the parent does not own those rows."),
-  RuleRow.new("Relation columns", "A column must be an object with a non-empty key. editable on a dotted column key warns: the toggle writes the row document's own fields only."),
-  RuleRow.new("Select options", "An empty options array warns. An option entry that is not an object, or misses a value or label string, is an error."),
-  RuleRow.new("Tab entries", "A tabs entry must be an object with a label and children."),
-  RuleRow.new("Action target", "An action node that names an action the owner doctype does not declare is an error: the button could never succeed."),
-  RuleRow.new("Container field types", "The validator treats #{CONTAINER_TYPES.join(", ")} as container types for binding checks."),
+  RuleRow.new("missing_type_discriminator", "Missing type discriminator", "A node without a non-empty type is an error. The message lists the keys the node carries."),
+  RuleRow.new("unknown_node_type", "Unknown node type", "A type outside the node table draws a warning; the frontend renders nothing for it."),
+  RuleRow.new("required_property_shapes", "Required property shapes", "children, tabs, and options must be arrays. source must be an object. Every other required property must be a non-empty string."),
+  RuleRow.new("dotted_input_bindings", "Dotted input bindings", "An input or input-* node bound to a dotted path is an error. Wrap the top-level field in an object node and bind the bare sub-field name."),
+  RuleRow.new("unknown_binding_target", "Unknown binding target", "An input bound to a field that does not exist at the current scope is an error."),
+  RuleRow.new("container_computed_bindings", "Container and computed bindings", "A scalar input cannot bind an array, object, dictionary, or data field, or a field with no type definition. input-list is the one array editor."),
+  RuleRow.new("read_only_bindings", "read_only bindings", "An input bound to a read_only field draws a warning: the value can never be saved."),
+  RuleRow.new("input_list_item_types", "input-list item types", "input-list warns when its items are not #{LIST_ITEM_TYPES.join(", ")}. A target that is not an array field warns too."),
+  RuleRow.new("file_tokens_urls", "File tokens in URLs", "A link, email, or image node that interpolates a $token resolving to a file field draws a warning: show files with a field row and pictures with image-artifact."),
+  RuleRow.new("wrapper_targets", "Wrapper targets", "object and dict need an object or dictionary target; array needs an array target. A mismatching shape warns. An if node accepts any field type."),
+  RuleRow.new("relation_source_kinds", "Relation source kinds", "source.kind must be children (with rel) or filter (with field). Anything else is an error."),
+  RuleRow.new("relation_editability", "Relation editability", "editable: true on a filter-bound relation is an error: the parent does not own those rows."),
+  RuleRow.new("relation_columns", "Relation columns", "A column must be an object with a non-empty key. editable on a dotted column key warns: the toggle writes the row document's own fields only."),
+  RuleRow.new("select_options", "Select options", "An empty options array warns. An option entry that is not an object, or misses a value or label string, is an error."),
+  RuleRow.new("tab_entries", "Tab entries", "A tabs entry must be an object with a label and children."),
+  RuleRow.new("action_target", "Action target", "An action node that names an action the owner doctype does not declare is an error: the button could never succeed."),
+  RuleRow.new("container_field_types", "Container field types", "The validator treats #{CONTAINER_TYPES.join(", ")} as container types for binding checks."),
 ]
 parts << "## Rules the schema cannot express"
 rule_row_md = rules.map { |r| "| #{esc(r.rule)} | #{esc(r.detail)} |" }
@@ -363,11 +363,51 @@ parts << "- [View templates](/build/model/views/document-pages/) — how to auth
 # ── French page ──────────────────────────────────────────────────────────
 
 ov = "dvt-schema"
+overlay_keys = [
+  "description", "generated_note", "intro", "definition_intro", "node_types_heading",
+  "node_types_intro", "col_node_type", "col_family", "col_required_props",
+  "template_keys_heading", "col_key", "col_type", "col_required_on", "col_purpose",
+  "json_schema_heading", "json_schema_intro", "affinity_heading", "affinity_intro",
+  "col_input_node", "col_accepted_types", "rules_heading", "col_rule", "col_enforced",
+  "related_heading", "related_view_templates",
+] + node_types.map { |type| "family_#{family(type, REQUIRED[type])}" } +
+               key_rows.flat_map { |r| ["key_#{r[0]}_required_on", "key_#{r[0]}_purpose"] } +
+               rules.flat_map { |r| ["rule_#{r.id}_name", "rule_#{r.id}_detail"] }
+GenDocs::FrOverlay.validate(ov, overlay_keys)
+
+fr_replacements = {
+  "{layout_values}"   => LAYOUT_VALUES.join(" ou "),
+  "{view_values}"     => VIEW_VALUES.join(", "),
+  "{list_item_types}" => LIST_ITEM_TYPES.join(", "),
+  "{container_types}" => CONTAINER_TYPES.join(", "),
+}
+fr_text = ->(key : String) {
+  text = GenDocs::FrOverlay.fetch(ov, key)
+  fr_replacements.each { |placeholder, value| text = text.gsub(placeholder, value) }
+  text
+}
+fr_node_rows = node_types.map do |type|
+  required = REQUIRED[type]
+  props = required.empty? ? "—" : required.sort.map { |p| "`#{p}`" }.join(", ")
+  family_en = family(type, required)
+  family_fr = fr_text.call("family_#{family_en}")
+  "| `#{type}` | #{family_fr} | #{props} |"
+end
+fr_key_row_md = key_rows.map do |r|
+  required_on = fr_text.call("key_#{r[0]}_required_on")
+  purpose = fr_text.call("key_#{r[0]}_purpose")
+  "| `#{r[0]}` | #{esc(r[1])} | #{esc(required_on)} | #{esc(purpose)} |"
+end
+fr_rule_row_md = rules.map do |r|
+  rule = fr_text.call("rule_#{r.id}_name")
+  detail = fr_text.call("rule_#{r.id}_detail")
+  "| #{esc(rule)} | #{esc(detail)} |"
+end
 fr_parts = [] of String
 fr_parts << <<-FRONTMATTER
   ---
   title: Schéma du modèle DVT
-  description: "#{GenDocs::FrOverlay.fetch(ov, "description", "")}"
+  description: "#{GenDocs::FrOverlay.fetch(ov, "description")}"
   audience: [author, developer]
   features: [DOM-22]
   type: reference
@@ -376,24 +416,24 @@ fr_parts << <<-FRONTMATTER
   verified_at: 008dd880
   ---
   FRONTMATTER
-fr_parts << GenDocs::FrOverlay.fetch(ov, "generated_note", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "intro", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "definition_intro", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "node_types_heading", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "node_types_intro", "")
-fr_parts << (["| #{GenDocs::FrOverlay.fetch(ov, "col_node_type", "Node type")} | #{GenDocs::FrOverlay.fetch(ov, "col_family", "Family")} | #{GenDocs::FrOverlay.fetch(ov, "col_required_props", "Required properties")} |", "| --- | --- | --- |"] + node_rows).join("\n")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "template_keys_heading", "")
-fr_parts << (["| #{GenDocs::FrOverlay.fetch(ov, "col_key", "Key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type", "Type")} | #{GenDocs::FrOverlay.fetch(ov, "col_required_on", "Required on")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose", "Purpose")} |", "| --- | --- | --- | --- |"] + key_row_md).join("\n")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "json_schema_heading", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "json_schema_intro", "")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "generated_note")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "intro")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "definition_intro")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "node_types_heading")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "node_types_intro")
+fr_parts << (["| #{GenDocs::FrOverlay.fetch(ov, "col_node_type")} | #{GenDocs::FrOverlay.fetch(ov, "col_family")} | #{GenDocs::FrOverlay.fetch(ov, "col_required_props")} |", "| --- | --- | --- |"] + fr_node_rows).join("\n")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "template_keys_heading")
+fr_parts << (["| #{GenDocs::FrOverlay.fetch(ov, "col_key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type")} | #{GenDocs::FrOverlay.fetch(ov, "col_required_on")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose")} |", "| --- | --- | --- | --- |"] + fr_key_row_md).join("\n")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "json_schema_heading")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "json_schema_intro")
 fr_parts << ["```json", schema_text.rstrip, "```"].join("\n")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "affinity_heading", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "affinity_intro", "")
-fr_parts << (["| #{GenDocs::FrOverlay.fetch(ov, "col_input_node", "Input node")} | #{GenDocs::FrOverlay.fetch(ov, "col_accepted_types", "Accepted field types")} |", "| --- | --- |"] + affinity_rows).join("\n")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "rules_heading", "")
-fr_parts << (["| #{GenDocs::FrOverlay.fetch(ov, "col_rule", "Rule")} | #{GenDocs::FrOverlay.fetch(ov, "col_enforced", "What the validator enforces")} |", "| --- | --- |"] + rule_row_md).join("\n")
-fr_parts << "## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}"
-fr_parts << GenDocs::FrOverlay.fetch(ov, "related_view_templates", "")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "affinity_heading")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "affinity_intro")
+fr_parts << (["| #{GenDocs::FrOverlay.fetch(ov, "col_input_node")} | #{GenDocs::FrOverlay.fetch(ov, "col_accepted_types")} |", "| --- | --- |"] + affinity_rows).join("\n")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "rules_heading")
+fr_parts << (["| #{GenDocs::FrOverlay.fetch(ov, "col_rule")} | #{GenDocs::FrOverlay.fetch(ov, "col_enforced")} |", "| --- | --- |"] + fr_rule_row_md).join("\n")
+fr_parts << "## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}"
+fr_parts << GenDocs::FrOverlay.fetch(ov, "related_view_templates")
 
 Dir.mkdir_p(File.dirname(TARGET))
 File.write(TARGET, parts.join("\n\n") + "\n")

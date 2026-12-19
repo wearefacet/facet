@@ -10,10 +10,10 @@ verified_at: c34885a
 ---
 
 L’équipe commence à téléverser des photos d’équipements endommagés, et vous
-devez décider où vivent les octets. Chaque fichier téléversé vit dans un
-seul magasin d’objets. PostgreSQL détient les métadonnées et les règles
-d’accès ; le magasin détient les octets. Vous choisissez le backend au
-démarrage : un répertoire local ou un bucket S3. Les services compatibles
+devez décider où sont stockés les octets. Chaque fichier téléversé est
+stocké dans un seul magasin d’objets. PostgreSQL détient les métadonnées et
+les règles d’accès ; le magasin détient les octets. Vous choisissez le backend
+au démarrage : un répertoire local ou un bucket S3. Les services compatibles
 S3 comme MinIO, R2 et Backblaze fonctionnent par le réglage `endpoint`.
 
 ## Quand l’utiliser
@@ -71,8 +71,8 @@ région et les deux identifiants ; sinon le démarrage s’arrête avec un
 message qui nomme les champs manquants.
 
 :::caution
-Le backend ne se règle que par le fichier. La page des paramètres affiche
-le type effectif en lecture seule, et un basculement à l’exécution est
+Le backend de stockage ne se règle que par le fichier. La page des paramètres
+affiche le type effectif en lecture seule, et un basculement à l’exécution est
 refusé. Un basculement abandonnerait les octets existants dans l’ancien
 backend. Pour changer de backend, copiez les objets et modifiez le fichier
 pendant une fenêtre de redémarrage.
@@ -82,7 +82,7 @@ pendant une fenêtre de redémarrage.
 
 | Clé | Valeur par défaut | Signification |
 | --- | --- | --- |
-| `artifact.max_upload_bytes` | `52428800` (50 MiB) | Limite absolue d’un téléversement. Un téléversement trop lourd répond `413` avant toute écriture disque. Fichier uniquement : une modification exige un redémarrage. |
+| `artifact.max_upload_bytes` | `52428800` (50 MiB) | Limite absolue d’un téléversement. Un téléversement trop lourd échoue avec `413` avant toute écriture disque. Fichier uniquement : une modification exige un redémarrage. |
 | `artifact.grant_ttl_seconds` | `3600` | TTL des URL signées pour les documents et les images. |
 | `artifact.grant_ttl_media_seconds` | `21600` | TTL des URL signées pour l’audio et la vidéo. |
 | `artifact.upload_grant_ttl_seconds` | `300` | TTL d’une URL de téléversement signée à usage unique pour les surfaces d’agent. Fichier uniquement : une modification exige un redémarrage. |
@@ -121,12 +121,12 @@ la clé précédente une fenêtre de TTL après la rotation.
 ```sh
 facet artifacts:prune                 # supprime (soft) les fichiers sans propriétaire
 facet artifacts:prune --hard          # supprime les lignes et les octets
-facet artifacts:reconcile --dry-run   # liste les objets sans ligne d'artefact
-facet artifacts:reconcile             # les supprime (plus vieux qu'une heure)
-facet artifacts:revoke <artifact-id>  # invalide chaque URL signée d'un fichier
+facet artifacts:reconcile --dry-run   # liste les objets sans ligne d’artefact
+facet artifacts:reconcile             # les supprime (plus vieux qu’une heure)
+facet artifacts:revoke <artifact-id>  # invalide chaque URL signée d’un fichier
 ```
 
-La purge conserve un fichier que toute ligne propriétaire réelle ou
+La purge conserve un fichier que toute ligne propriétaire non supprimée ou
 référence récente nomme. La page d’administration
 **Configurer → Plateforme → Artefacts** liste le magasin avec les comptages
 par ligne. Voir
@@ -165,23 +165,23 @@ dans l’environnement.
 Une entrée `s3` manque du bucket, de la région ou d’un identifiant.
 Remplissez la clé YAML ou définissez le repli d’environnement.
 
-**Un téléversement répond `413`.**
+**Un téléversement échoue avec `413`.**
 
-Le corps a dépassé `artifact.max_upload_bytes`. Montez la limite, ou
+Le corps a dépassé `artifact.max_upload_bytes`. Augmentez la limite, ou
 scindez le fichier.
 
 **Un lien de téléchargement a cessé de fonctionner.**
 
 L’URL signée a expiré. Les TTL des grants valent une heure par défaut, six
 heures pour les médias. La passerelle forge un lien neuf à chaque clic
-depuis l’application.
+depuis l’app.
 
 **Des téléversements sans propriétaire disparaissent.**
 
-Un téléversement autonome n’a pas de document propriétaire tant qu’il n’en
-rejoint pas un. La purge le balaye après `prune_after_days`, sauf si une
-référence le conserve. Montez la fenêtre, ou épinglez-la sur la page des
-paramètres.
+Tant qu’un téléversement autonome n’est pas rattaché à un document, il n’a pas
+de document propriétaire. La purge le balaye après `prune_after_days`, sauf si
+une référence le conserve. Augmentez la fenêtre, ou épinglez-la sur la page
+des paramètres.
 
 **Un appelant ne peut pas télécharger un fichier qu’il sait nommer.**
 
@@ -194,13 +194,13 @@ couche d’étiquettes.
 ## Voir aussi
 
 - [Fichiers de configuration](/fr/admin/configure/configuration-files/) —
-  où vit la section `artifact:`.
+  l’emplacement de la section `artifact:`.
 - [Paramètres système](/fr/admin/configure/system-settings/) — les
   réglages chauds de service.
 - [Fichiers dans les doctypes](/fr/build/model/data/files/) — la vue auteur
   des champs de fichier.
-- [Fichiers dans les applications](/fr/build/apps/data/files/) — les
-  téléversements depuis la surface d’application.
+- [Fichiers dans les apps](/fr/build/apps/data/files/) — les
+  téléversements depuis la surface d’app.
 - [Rétention](/fr/admin/history/retention/) — la fenêtre de purge parmi les
   autres fenêtres.
-- Internes sur GitHub : [artifact.md](https://github.com/wearefacet/facet/blob/main/doc/backend/artifact.md), [config.md](https://github.com/wearefacet/facet/blob/main/doc/backend/config.md).
+- Internes sur GitHub : [artifact.md](https://github.com/wearefacet/facet/blob/master/doc/backend/artifact.md), [config.md](https://github.com/wearefacet/facet/blob/master/doc/backend/config.md).

@@ -204,8 +204,8 @@ counters start from zero.
 
 ## Example
 
-Revoke every session of one account from the API, as the account holder or
-with their credential:
+Revoke every other session of one account from the API, as the account holder
+or with their credential:
 
 ```sh
 curl -k -X DELETE -H "Authorization: Bearer $(facet-cli apikey)" \
@@ -248,5 +248,5 @@ That is the design. Only the lockout writes a row. Read the backend log under
 - [See who did what](/admin/history/audit/) — the login-event log.
 - [Require MFA](/admin/people/mfa/) — the MFA rate limits.
 - [Manage accounts](/admin/people/accounts/) — the statuses the login checks.
-- Internals on GitHub: [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md).
+- Internals on GitHub: [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md).
 - [Security and governance](/discover/security/)

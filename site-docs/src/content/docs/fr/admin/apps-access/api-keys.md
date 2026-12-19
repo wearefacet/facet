@@ -11,16 +11,16 @@ sidebar:
 
 Le rapport des réservations de Brightwater tourne chaque nuit sur un
 exécuteur de jobs. Cet exécuteur est une machine : il ne peut ni taper un
-mot de passe ni répondre à une invite MFA. Ravi lui donne une **clé d’API** :
+mot de passe ni répondre à un prompt MFA. Ravi lui donne une **clé d’API** :
 un token bearer statique, épinglé à un compte et à un rôle, fixés à la
-création. Chaque requête revérifie toute la chaîne, si bien qu’une clé meurt
+création. Chaque requête revérifie toute la chaîne, si bien qu’une clé cesse de fonctionner
 à son prochain usage dès qu’une de ses conditions change.
 
 ## Quand l’utiliser
 
 - Un script, un exécuteur de jobs ou une intégration doit appeler l’API.
 - Vous devez révoquer un accès machine vite et de façon vérifiable.
-- Vous voulez identifier en audit quelle clé a écrit ce changement.
+- Vous voulez identifier dans l’audit quelle clé a écrit ce changement.
 
 ## Avant de commencer
 
@@ -42,13 +42,13 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
   "$(facet-cli host)/Api/iam/keys"
 ```
 
-Le corps porte :
+Le corps de la requête contient :
 
 | Champ | Règle |
 | --- | --- |
 | `name` | Obligatoire, 100 caractères au plus. |
 | `role` | Obligatoire, l’id de rôle qualifié, par exemple `iam.Roles.editor`. |
-| `expires_at` | Facultatif, une date ISO-8601 future. Facet la normalise en UTC. |
+| `expires_at` | Facultatif, un horodatage ISO-8601 futur. Facet le normalise en UTC. |
 
 La réponse montre la clé brute exactement une fois :
 
@@ -121,9 +121,9 @@ curl -k -X DELETE -H "Authorization: Bearer $(facet-cli apikey)" \
 ```
 
 La révocation répond `{"ok": true}` ; c’est une suppression logique,
-idempotente. Un delete répété répond toujours `200`. Un id de clé inconnu
-ou qui n’est pas le vôtre répond un `404` nu qui ne dit pas lequel. L’appel
-suivant avec la clé révoquée répond `401 {"error": "Authentication required"}`.
+idempotente. Une suppression répétée répond toujours `200`. Un identifiant
+de clé inconnu ou qui ne vous appartient pas renvoie un `404` sans préciser
+le cas. L’appel suivant avec la clé révoquée renvoie `401 {"error": "Authentication required"}`.
 
 ## Explication
 
@@ -133,14 +133,14 @@ suivant avec la clé révoquée répond `401 {"error": "Authentication required"
 | --- | --- |
 | Pas révoquée | Vous avez révoqué la clé. |
 | Pas expirée | L’heure `expires_at` est passée. |
-| Compte vivant et `active` | Le compte est supprimé, `suspended` ou `disabled`. |
+| Compte non supprimé et `active` | Le compte est supprimé, `suspended` ou `disabled`. |
 | Rôle toujours affecté | Le rôle a été retiré du compte. |
 | Projection du rôle présente | Le document du rôle a disparu. |
 | La `connectivity` du rôle porte `api` | Le canal a été retiré du rôle. |
 
-Chaque échec répond le même `401` nu, sans dire quelle vérification a
-échoué. L’effet : révoquer une clé, désaffecter son rôle, désactiver son
-compte ou retirer le canal `api` tue la clé à son prochain usage.
+Chaque échec renvoie le même `401`, sans préciser la vérification en cause.
+Ainsi, la révocation de la clé, le retrait de son rôle, la désactivation de
+son compte ou le retrait du canal `api` la bloque dès la requête suivante.
 
 `last_used_at` se met à jour au plus une fois par minute et par clé. Un
 client automatisé ne transforme pas chaque requête en écriture en base.
@@ -158,8 +158,8 @@ des connexions : `api_key_created` et `api_key_revoked`. Voir
 
 Une ligne de clé peut porter un `app_id`. Facet émet de telles clés pour
 les apps backend. La vérification ajoute un garde-fou — l’app doit être
-vivante et active — et la requête tourne en même temps avec le grant
-de l’app et le rôle épinglé ; la portée effective est donc l’intersection.
+active et non supprimée — et la requête utilise à la fois le grant de l’app
+et le rôle épinglé ; le périmètre effectif est donc leur intersection.
 Voir [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/)
 pour le modèle de grants.
 
@@ -167,27 +167,27 @@ pour le modèle de grants.
 
 `facet-cli connect` se connecte normalement par votre navigateur. Quand le
 CLI tourne là où aucun navigateur n’existe — un conteneur, une session SSH,
-un runner de tâches — utilisez le flux device : `facet-cli connect
---device`. Le CLI affiche une URL et un code de 8 caractères. Vous ouvrez
-l’URL sur n’importe quel appareil, tapez le code, choisissez le rôle et
+un runner de tâches — utilisez le flux device :
+`facet-cli connect --device`. Le CLI affiche une URL et un code de 8 caractères. Ouvrez
+l’URL sur n’importe quel appareil, saisissez le code, choisissez le rôle et
 approuvez. Le navigateur n’a besoin d’aucun chemin réseau vers la machine
 du CLI.
 
 Lisez la page d’approbation avec attention. Elle montre l’adresse IP et
 l’identifiant de navigateur de la machine qui a lancé la demande.
-Approuvez seulement si vous avez vous-même initié cette connexion. La
+Approuvez seulement si vous êtes à l’origine de cette connexion. La
 demande expire après 10 minutes, et une approbation ne sert qu’une fois.
 
-Les deux issues arrivent dans le journal des connexions comme
+Les deux résultats sont enregistrés dans le journal des connexions sous
 `device_authorization_approved` et `device_authorization_denied`, avec
 l’IP du demandeur. La session que reçoit le CLI est une session d’app
-normale : elle apparaît dans votre liste de sessions, et vous pouvez la
+normale : elle apparaît dans votre liste de sessions, et vous pouvez la
 révoquer là.
 
-### Forger une clé avec un shell
+### Créer une clé avec un shell
 
-Un opérateur avec un shell dans le conteneur backend peut forger une clé
-sans aucun navigateur :
+Un opérateur qui dispose d’un shell dans le conteneur backend peut créer une
+clé sans navigateur :
 
 ```sh
 facet keys:create operator@example.tld --role iam.Roles.editor
@@ -207,7 +207,7 @@ Parcourez le tableau de vérifications ci-dessus. Le `401` nu ne nomme pas
 la cause, par conception.
 
 1. Vérifiez d’abord la route de liste : `revoked_at` et `expires_at` sont
-   les cas courants.
+   les causes courantes.
 2. Vérifiez ensuite le statut du compte et l’affectation du rôle.
 
 ### La création répond `422` à propos du canal `api`
@@ -247,5 +247,5 @@ revérifiez.
 - [Contextes d’authentification](/fr/admin/under-the-hood/one-role-at-a-time/) —
   comment une clé se résout à un rôle.
 - Internes sur GitHub :
-  [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md).
+  [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md).
 - [Sécurité et gouvernance](/fr/discover/security/)

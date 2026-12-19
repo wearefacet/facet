@@ -117,11 +117,11 @@ production](/admin/install/production/).
 Bring this page to the security review. Each claim links the page that shows
 the practice, and the engineering contracts behind them live in the
 repository under `doc/backend/` — your auditor can read
-[rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md),
-[iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md),
-[audit.md](https://github.com/wearefacet/facet/blob/main/doc/backend/audit.md),
+[rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md),
+[iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md),
+[audit.md](https://github.com/wearefacet/facet/blob/master/doc/backend/audit.md),
 and
-[secrets.md](https://github.com/wearefacet/facet/blob/main/doc/backend/secrets.md).
+[secrets.md](https://github.com/wearefacet/facet/blob/master/doc/backend/secrets.md).
 :::
 
 ## Related

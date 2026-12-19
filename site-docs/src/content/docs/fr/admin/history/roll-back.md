@@ -9,8 +9,8 @@ sidebar:
   order: 1
 ---
 
-Nadia enregistre une fiche société avec les prix du trimestre dernier par
-erreur, et la valeur fausse est déjà dans l’espace de travail. Un retour
+Nadia crée un enregistrement de société avec les prix du trimestre dernier
+par erreur, et la valeur fausse est déjà dans l’espace de travail. Un retour
 arrière remet les choses en ordre : Facet rejoue l’historique du document
 jusqu’au changement que vous nommez, et enregistre le résultat comme un
 nouvel instantané. Une restauration ramène un document supprimé de la même
@@ -21,12 +21,12 @@ effacé.
 
 - Une édition fausse a changé un document.
 - Un document a été supprimé par erreur.
-- Vous devez annuler un changement et garder le reste.
+- Vous devez revenir à un état antérieur sans effacer l’historique.
 
 ## Avant de commencer
 
 - **Le droit.** Il vous faut le droit `update` sur le document cible.
-- **L’id cible.** Trouvez-le dans l’historique du document ou le journal
+- **L’id cible.** Trouvez-le dans l’historique du document ou dans le journal
   global — voir [Voir qui a fait quoi](/fr/admin/history/audit/).
 - **La fenêtre.** La cible doit se trouver à l’intérieur de la fenêtre de
   rétention — voir [Rétention : ce qui est gardé](/fr/admin/history/retention/).
@@ -37,15 +37,15 @@ effacé.
 
 Ouvrez l’historique du document. Chaque entrée montre son id — un ULID de
 26 caractères. Copiez l’id du changement vers lequel vous voulez revenir.
-Par exemple, la ligne de create de Maison Lumière est
-`06H1FM1B3MWR784V64VP6QFM94`. Un id mal formé répond `422` avant que quoi
-que ce soit ne tourne :
+Par exemple, la ligne `create` de Maison Lumière est
+`06H1FM1B3MWR784V64VP6QFM94`. Un id mal formé répond `422` avant tout
+traitement :
 
 ```json
 {"error": "mutation_id must be a ULID"}
 ```
 
-### 2. Ramener le document en arrière
+### 2. Effectuer un retour arrière sur le document
 
 La route du document prend la cible dans le corps :
 
@@ -57,7 +57,7 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
 ```
 
 Le corps porte `mutation_id`, l’id du changement cible ; l’URL porte l’id
-du document. La réponse est le document dans son état ramené en arrière :
+du document. La réponse contient le document dans l’état cible :
 
 ```json
 {
@@ -83,11 +83,11 @@ du document. La réponse est le document dans son état ramené en arrière :
 ```
 
 `meta.mid` est le nouveau changement d’instantané — le retour arrière
-lui-même. `cascade_restored` liste les enfants qu’une restauration a
-ramenés ; un retour arrière simple renvoie un tableau vide. La route
-globale `POST /Api/Audit/<mutation id>/rollback` fait la même chose depuis
-le seul journal global. Son corps `404` nomme la fenêtre de base, parce que
-la route ne connaît pas le doctype cible.
+lui-même. `cascade_restored` liste les enfants restaurés ; un retour
+arrière simple renvoie un tableau vide. La route globale
+`POST /Api/Audit/<mutation id>/rollback` fait la même chose depuis le
+journal global uniquement. Son corps `404` nomme la fenêtre de base,
+parce que la route ne connaît pas le doctype cible.
 
 ### 3. Restaurer un document supprimé
 
@@ -103,7 +103,7 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
 | --- | --- |
 | `200` | Le document est de nouveau vivant. |
 | `404` | Le document n’a pas d’historique à restaurer. |
-| `409` | Le document n’est pas supprimé. Rechargez plutôt que de réessayer. |
+| `409` | Le document n’est pas supprimé. Rechargez le document plutôt que de réessayer. |
 | `403` | Votre rôle n’a pas `update` sur le document. |
 | `422` | Historique dégénéré : une suppression sans changement avant elle. |
 
@@ -111,37 +111,38 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
 
 ### Ce qu’écrit un retour arrière
 
-Le service rejoue l’historique jusqu’à la cible et persiste un nouveau
+Le service rejoue l’historique jusqu’à la cible et enregistre un nouveau
 changement `snapshot`. L’instantané enregistre votre id de compte comme
 acteur. Les appelants internes enregistrent `system:rollback`. Son
 `cause_kind` est `rollback`, et son `cause_parent` nomme le changement
-cible, si bien que la piste d’audit relie l’instantané à la cible exacte.
-Chaque retour arrière démarre un cluster causal neuf — l’id propre de
-l’instantané est son `cause_trace`.
+cible : la piste d’audit relie ainsi l’instantané à la cible exacte. Chaque
+retour arrière démarre un nouveau cluster causal — l’id de l’instantané est
+son `cause_trace`.
 
 ### Les limites
 
 - **La profondeur du retour arrière égale la fenêtre de rétention.** La
-  passe de compactage quotidienne remplace les lignes plus anciennes par
+  passe de compactage remplace les lignes plus anciennes par
   un instantané par document. Une cible plus ancienne que la fenêtre
   répond `404`, et le corps nomme la fenêtre effective. Les routes
   document, enfant et restauration nomment la fenêtre pour ce doctype ; la
   route globale nomme la fenêtre de base. Une fenêtre de `0` signifie
   l’historique complet.
-- **Un retour arrière vers un delete restaure le document.** La cible se
-  résout au changement immédiatement avant le delete. L’instantané efface
-  le marqueur de suppression, et le document est de nouveau vivant.
-- **Un delete sans changement avant lui n’a rien à restaurer.** La requête
+- **Un retour arrière vers un `delete` restaure le document.** La cible
+  correspond au changement immédiatement antérieur au `delete`. L’instantané
+  efface le marqueur de suppression, et le document est de nouveau vivant.
+- **Un `delete` sans changement précédent n’a rien à restaurer.** La requête
   répond `422`.
 
 ### Les enfants reviennent avec le document
 
-Une restauration ramène aussi les enfants de composition que le delete
-annulé avait retirés. La pré-vérification contrôle chaque enfant avant
-toute écriture ; un seul refus avorte toute la restauration, et rien ne
+Une restauration ramène aussi les enfants de composition que le `delete`
+annulé avait supprimés. La pré-vérification contrôle chaque enfant avant
+toute écriture ; un seul refus interrompt toute la restauration, et rien ne
 change. Chaque enfant reçoit son propre changement d’instantané.
 Restaurer la réservation supprimée `BK-2026-0001` ramènerait ses cinq
-lignes de réservation, et la réponse les liste dans `cascade_restored` :
+lignes de réservation. La réponse les liste dans `cascade_restored` ; voici
+un extrait :
 
 ```json
 "cascade_restored": [
@@ -154,27 +155,27 @@ lignes de réservation, et la réponse les liste dans `cascade_restored` :
 ]
 ```
 
-Un enfant recréé ou resupprimé après le delete annulé reste intact — la
-restauration n’atteint que les enfants pour lesquels le delete en cascade
-est encore le dernier changement.
+Un enfant recréé ou supprimé à nouveau après le `delete` annulé reste
+intact — la restauration ne concerne que les enfants pour lesquels le
+`delete` en cascade est encore le dernier changement.
 
-### Qui peut revenir en arrière
+### Qui peut effectuer un retour arrière
 
-L’appelant demande `update` sur le document. Deux garde-fous de transition
-peuvent encore refuser avec `403` :
+L’appelant doit disposer du droit `update` sur le document. Deux garde-fous
+de transition peuvent encore refuser avec `403` :
 
 - Le garde-fou d’autorité des rôles refuse un retour arrière qui
-  ressusciterait un état d’identité plus fort, par exemple une ancienne
-  affectation du rôle administrateur.
+  rétablirait un état d’identité plus privilégié, par exemple une ancienne
+  attribution du rôle administrateur.
 - Le garde-fou de visibilité des champs refuse un retour arrière qui
-  rembobinerait une valeur dans un champ que votre rôle ne peut pas voir —
-  même quand le changement cible ne touchait que des champs visibles.
+  rétablirait une ancienne valeur dans un champ que votre rôle ne peut pas
+  voir — même quand le changement cible ne touchait que des champs visibles.
 
-:::caution[Le document prend tout le contenu de la cible]
-Le document prend tout le contenu de l’état cible. Les changements faits
-après la cible quittent le document. Ils restent dans l’historique.
-Choisissez une cible plus tardive et revenez en arrière une seconde fois
-pour y retourner.
+:::caution[Le document reprend tout le contenu de la cible]
+Le document reprend tout le contenu de l’état cible. Les changements faits
+après la cible sont retirés du document. Ils restent dans l’historique.
+Choisissez une cible plus tardive et effectuez un second retour arrière
+pour les retrouver.
 :::
 
 ## Dépannage
@@ -189,21 +190,21 @@ Brightwater renvoie :
 {"error": "Mutation 01ARZ3NDEKTSV4RRFFQ69G5FAV not found. It may be unknown, older than the retention window (180 days for clients.Company), or folded by coalescing."}
 ```
 
-Choisissez une cible plus récente, ou élargissez la fenêtre avant la
-prochaine passe de compactage — voir
+Choisissez une cible plus récente ou l’instantané de compactage. Élargir la
+fenêtre ne récupère pas les lignes déjà compactées — voir
 [Rétention : ce qui est gardé](/fr/admin/history/retention/).
 
-### Le retour arrière répond `422` pour un id bien formé
+### Le retour arrière répond `422` pour une suppression sans état antérieur
 
-L’id peut nommer un delete sans changement avant lui, ou un changement que
-la fusion à l’écriture a replié — voir
+L’id nomme un `delete` sans changement précédent. Un id bien formé mais
+inconnu ou fusionné répond `404`, pas `422` — voir
 [Rétention : ce qui est gardé](/fr/admin/history/retention/).
 
 ### Le retour arrière répond `403`
 
-Il vous manque `update` sur le document, ou un garde-fou de transition a
-refusé le résultat. Vérifiez votre rôle actif et les étiquettes des champs
-rembobinés.
+Il vous manque le droit `update` sur le document, ou un garde-fou de
+transition a refusé le résultat. Vérifiez votre rôle actif et les étiquettes
+des champs concernés.
 
 ### La restauration répond `409`
 
@@ -215,10 +216,10 @@ Le document est vivant. Rechargez-le plutôt que de réessayer.
   cible.
 - [Rétention : ce qui est gardé](/fr/admin/history/retention/) — pourquoi
   la profondeur égale la fenêtre.
-- [Le journal des mutations](/fr/admin/under-the-hood/change-log/) — ce
+- [Le journal des mutations, en détail](/fr/admin/under-the-hood/change-log/) — ce
   qu’est une ligne d’instantané.
 - [Historique et retour arrière](/fr/use/documents/history-undo/) — la
   surface d’annulation pour l’utilisateur final.
 - Internes sur GitHub :
-  [audit.md](https://github.com/wearefacet/facet/blob/main/doc/backend/audit.md).
+  [audit.md](https://github.com/wearefacet/facet/blob/master/doc/backend/audit.md).
 - [Documents : des enregistrements avec une mémoire](/fr/discover/how-it-works/documents/)

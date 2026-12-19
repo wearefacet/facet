@@ -100,16 +100,28 @@ external systems.
 
 ### The lag check
 
-Event streams are capped in size (`maxlen`, an approximate cap). Redis never
-deletes an entry after delivery, so a stream sits at its cap in steady
-state. A group loses entries to trim only when it falls more than one cap
-behind on one shard. The usual causes are a dead consumer fiber or a down
-instance.
+Event streams are bounded by time, not by entry count. `Cron::EventTrim` runs
+every minute by default. The window is `event.retention_seconds`, 600 seconds
+by default; `0` disables the trim. `maxlen` remains the approximate burst cap.
+The trim protects unread entries, so a slow group can hold a stream beyond
+the window.
 
-`Cron::EventLagCheck` runs every ten minutes by default. It reads the lag of
-every group and warns when one nears the trim point. The warning says loss
-is approaching, not that it happened. The pass's maximum lag appears as a
-gauge on `/Healthcheck`, next to `event_loss`.
+A `0-0` group with positive or unknown lag pins the stream at `0-0`.
+`XTRIM MINID 0-0` removes no entry. An empty caught-up `0-0` group does not
+pin. Other caught-up groups keep their quiet-stream behavior and do not warn.
+For a `0-0` pin, the trim reads the oldest entry with `XRANGE COUNT 1`. It
+warns only after that entry passes the retention window. It never treats
+`0-0` as the Unix epoch.
+
+`Cron::EventLagCheck` runs every ten minutes by default. It warns when lag
+exceeds `event.lag_warn_entries`, or when the entry age exceeds 80% of
+`event.retention_seconds`. For a `0-0` group with unread entries, it uses the
+oldest entry age. The warning says loss is approaching, not that it happened.
+The pass's maximum lag appears as `event_lag.max_lag` on `/Healthcheck`, next
+to `event_loss`.
+
+`Cron::EventGroupReconcile` keeps groups with no consumers. Remove such a
+group manually only after its owner confirms that it is orphaned.
 
 ### One loop, one lease
 
@@ -133,4 +145,4 @@ give it a repair path of its own — that is the price of joining the bus.
 - [The change log, in detail](/admin/under-the-hood/change-log/) — the durable record the reconciler reads.
 - [Background jobs and cron](/admin/keep-running/jobs-cron/) — the cron tasks this page names.
 - [Health, metrics and logs](/admin/keep-running/monitoring/) — the counters this page describes, in operation.
-- Internals on GitHub: [event.md](https://github.com/wearefacet/facet/blob/main/doc/backend/event.md), [cron.md](https://github.com/wearefacet/facet/blob/main/doc/backend/cron.md).
+- Internals on GitHub: [event.md](https://github.com/wearefacet/facet/blob/master/doc/backend/event.md), [cron.md](https://github.com/wearefacet/facet/blob/master/doc/backend/cron.md).

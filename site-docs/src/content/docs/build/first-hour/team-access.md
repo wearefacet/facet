@@ -16,7 +16,7 @@ Facet: he sees only the clients he manages, never the others. This
 tutorial invites Pat, hands him the warehouse role, and finishes by
 looking at the data through the team's eyes.
 
-Two rules do the work, both set once and enforced everywhere — lists, the
+Three rules do the work, each set once and enforced everywhere — lists, the
 workspace, the API, the assistant:
 
 - A **role** collects permissions: which doctypes a person may read and
@@ -33,13 +33,16 @@ the field tag; Tom's scoped list, verified against the row scope.
 **Time:** about 15 minutes.
 **You need:**
 
-- [tutorial 1](/build/first-hour/run-facet/) — a running
+- [Tutorial 1](/build/first-hour/run-facet/) — a running
   instance with an admin account (`admin@example.tld` / `admin` on a
-  `dev:install` instance). The Brightwater example is loaded
-  ([tutorial 2](/build/first-hour/first-domain/) does this; the example's
-  `load.sh` does it too).
-- `curl` and `pnpx @facetapp/cli` for the API step, which pins two API keys
-  to two roles.
+  `dev:install` instance). Load the complete Brightwater example before you
+  start, with the steps in `site-docs/examples/brightwater/README.md`.
+  [Tutorial 2](/build/first-hour/first-domain/) builds only the `equipment`
+  domain. On a fresh instance, the README imports three domain bundles before
+  `load.sh`. The loader then creates three roles, four people, two domain
+  grants, and the demo data.
+- `curl` and `pnpx @facetapp/cli` for the API step, which uses two user-owned
+  keys pinned to two roles.
 
 ## 1. Create Pat's account
 
@@ -67,8 +70,9 @@ hand over the new one. If your instance has working SMTP, **Send
 invite** is the alternative: Pat gets a single-use link instead.
 :::
 
-Pat changes the password at his first sign-in — the same **Set a new
-password** screen you saw in tutorial 1.
+Pat changes the password at his first sign-in on the **Set a new password**
+screen. Tutorial 1 does not show this screen: its dev admin credential skips
+the password change.
 
 ## 2. Assign the warehouse role
 
@@ -82,8 +86,7 @@ starts empty. Open the **Add a role to this account…** picker, choose
 The row carries a *default* badge — the first role on an account becomes
 its default role. Pat signs in as `warehouse` without picking anything.
 
-The role already exists in the Brightwater example (tutorial 2 or
-`load.sh` created it). Its permissions:
+The complete Brightwater example already contains the role. Its permissions:
 
 | On | Actions |
 |---|---|
@@ -105,21 +108,22 @@ Status, Category, Serial number:
 There is no purchase price on the page. The field does not exist for this
 role — not hidden with a blank, absent.
 
-The same request from the API shows the same filter. Every API call presents its own credential, and the CLI issues one pinned to
-a role you hold. Keep the admin key from `dev:install` under a name of its own,
-then pin a `warehouse` key for Pat — the CLI asks Nadia nothing, because the
-credential is per role, not per person:
+The same request from the API shows the same filter. Every API call presents
+its own credential. Sign in as Pat and elect `warehouse` on the consent screen.
+The app-scoped `connect` session cannot issue a key. On **My settings → API
+keys**, create a user-owned key pinned to `iam.Roles.warehouse`, then store and
+read it. A bearer request carries no cookie, so it needs no `X-Requested-With`
+header:
 
 ```sh
 cd /path/to/your/dev-stack/folder
-AP_ADMIN_KEY=$(pnpx @facetapp/cli apikey)
-PAT_KEY=$(pnpx @facetapp/cli connect --role warehouse >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+PAT_KEY=$(pnpx @facetapp/cli apikey)
 HOST=$(pnpx @facetapp/cli host)
 ```
 
-`connect` signs in as the admin in your browser — choose the admin role on the
-consent screen — and stores a key pinned to `iam.Roles.warehouse`. A bearer
-request carries no cookie, so it needs no `X-Requested-With` header. As Pat:
+As Pat:
 
 ```sh
 curl -skg -H "Authorization: Bearer $PAT_KEY" \
@@ -130,11 +134,13 @@ curl -skg -H "Authorization: Bearer $PAT_KEY" \
 {"data":{"name":"Main tent 10x15","status":"out","category":"equipment.Category.…","serial_number":"TN-10015-A"}}
 ```
 
-As Nadia (the `manager` role, which holds the `finance` tag) — pin a
-`manager` key the same way:
+As Nadia (the `manager` role, which holds the `finance` tag), elect `manager`
+and create a `manager` key the same way:
 
 ```sh
-NADIA_KEY=$(pnpx @facetapp/cli connect --role manager >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+NADIA_KEY=$(pnpx @facetapp/cli apikey)
 
 curl -skg -H "Authorization: Bearer $NADIA_KEY" \
   "$HOST/Api/equipment/Item/EQ-2026-0001"
@@ -165,16 +171,15 @@ not confirm that the row exists.
 
 ## 5. Check the record
 
-Open **Configure → Audit** and find the day's entries: Pat's account
-created, the Warehouse role assigned, his first sign-in and password
-change. Every
-access decision in this tutorial left a trace — that is the point of doing
-access work in Facet rather than in a spreadsheet of who-may-what.
+Open **Configure → Audit** and find the day's change entries: Pat's account
+created and the Warehouse role assigned. His first sign-in and password change
+are in the login-event log. These logs record writes and account changes, not
+every read or access decision.
 
 ## What you learned
 
-- A role is a set of permissions; an account holds at least one, and the
-  first becomes the default.
+- A role is a set of permissions. An account can start with no role; the
+  first role you assign becomes the default.
 - A field tag hides a field from every role that does not hold the tag —
   in the UI and in the API.
 - A row scope limits which rows a permission reaches; a direct open of a

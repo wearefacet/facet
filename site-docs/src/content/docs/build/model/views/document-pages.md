@@ -43,10 +43,13 @@ Each template has a kind. One template per kind:
 | `card` | The card on a kanban board. |
 | `inline` | A row inside an editable relation table. |
 
-A new doctype starts with no templates. Every surface then uses a generic
-layout that Facet builds from the field list, so a template is optional per
-kind. The missing kinds show as info notices in the check report, not as
-errors — the generic layout covers them.
+A new doctype starts with no templates, and the fallback depends on the kind.
+The show page tries `view`, then `quickView`, before it displays the stored
+fields. Without `form`, the form shows one control per editable field.
+Without `quickView`, the peek drawer displays the stored fields. An inline
+relation row tries `inline`, then `quickView`, before it displays a capsule.
+Without `card`, a kanban card shows only its identity. Missing kinds produce
+info notices in the check report, not errors.
 
 ## Build the layout from nodes
 
@@ -92,21 +95,25 @@ before the call. After the action completes, the page refreshes so the new
 state shows. The backend re-checks the grant on every call, so a stale
 permission ends as an error banner, never a silent no-op.
 
-Declare the action on the doctype first — the check report treats an action
-node whose key the doctype does not declare as an error. See [Named
-actions](/build/model/behaviour/named-actions/) for the declaration.
+Declare the action on the doctype first. The write validator treats an action
+node whose key the doctype does not declare as an error and refuses the
+template write. The `/check` report shows the same finding as a warning. See
+[Named actions](/build/model/behaviour/named-actions/) for the declaration.
 
 ## Save and check
 
-Save the template. Facet validates it against the doctype and refuses a
-write that carries a blocking error:
+Save the template. The write validator refuses each error-severity finding.
+The `/check` report downgrades every DocumentView template finding to a
+warning; it never blocks a write.
 
 - an `input` bound to an unknown field, to a dotted path, or to a container
-  or computed field is an error — the form could never save such a value,
-- an `input` bound to a `read_only` field is a warning — the node renders,
-  but the value can never be saved,
-- an unknown node type, an empty options list, or a duplicate relation column
-  is a warning — the node renders but degrades.
+  or computed field is an error — the template write is refused,
+- an `input` bound to a `read_only` field is a warning — the template write
+  is allowed, but the form cannot save that value,
+- an unknown node type or a duplicate relation column is an error — the
+  template write is refused,
+- an empty options list is a warning — the template write is allowed, and the
+  node renders without choices.
 
 Each issue names its place in the tree, for example
 `template.children.2.field`. Open the Views tab, walk to that node, and fix

@@ -2,8 +2,11 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { getMessagesContext } from '../message-context.js';
 	import Icon from './Icon.svelte';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	type Status = 'running' | 'ok' | 'error';
 

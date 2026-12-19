@@ -1,7 +1,7 @@
 ---
 type: how-to
 title: Construire avec l’assistant
-description: Rédigez un domaine entier en dialoguant avec l’assistant du Builder, qui écrit les définitions et lance les vérifications.
+description: "Rédigez un domaine entier en dialoguant avec l’assistant du Builder : il écrit les définitions, lance les vérifications et montre des aperçus."
 audience: [author]
 features: [AI-02, AI-06]
 sidebar:
@@ -71,8 +71,9 @@ vérification, lit les anomalies et les corrige. Vous pouvez l’interrompre
 
 ### 4. Examiner avec des aperçus
 
-Deux actions s’affichent dans le chat même : un aperçu d’une mise en page
-avec des données d’exemple, et un saut vers une page du Builder. Demandez
+Deux actions apparaissent directement dans le chat : un aperçu d’une mise
+en page avec des données d’exemple, et une redirection vers une page du
+Builder. Demandez
 « montre-moi la page ticket » et jugez la mise en page avant de la garder.
 
 ### 5. Tester avec des documents d’exemple
@@ -130,7 +131,7 @@ Run the check until it is clean.
 
 ## Comment l’assistant connaît Facet
 
-L’assistant embarque un ensemble de guides de rédaction : l’anatomie d’un
+L’assistant intègre un ensemble de guides de rédaction : l’anatomie d’un
 doctype, les types de champs, les règles de périmètre, les agencements de
 vues et le déroulé de la vérification. Quand il rencontre une règle qu’il
 ne connaît pas, il lit d’abord le guide correspondant. C’est pourquoi ses
@@ -144,7 +145,7 @@ par le prompt :
 - **Pas de publication.** Aucun outil ne publie le brouillon ; c’est vous
   qui appuyez sur **Publier**.
 - **Pas de grants ni d’ensembles de contexte.** Les outils qui les
-  modifient ne sont pas montés ; l’assistant vous renvoie à l’onglet
+  modifient ne sont pas disponibles ; l’assistant vous renvoie à l’onglet
   **Grants**.
 - **Rien hors du brouillon.** Chaque outil d’écriture vérifie que le
   domaine cible est celui du brouillon.

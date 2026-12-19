@@ -49,11 +49,15 @@ The live calls on this page ran against a dev instance at
 
 ### 1. Attach files on write
 
-Every API call presents its own credential. Issue a key pinned to Nadia's
-`manager` role and keep it in a variable:
+Every API call presents its own credential. Sign in as Nadia and elect
+`manager` on the consent screen. The app-scoped `connect` session cannot issue
+a key. On **My settings → API keys**, create a user-owned key pinned to
+`iam.Roles.manager`, then store and read it:
 
 ```sh
-NADIA_KEY=$(pnpx @facetapp/cli connect --role manager >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+NADIA_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
 One multipart call creates the document and uploads the parts in one
@@ -278,4 +282,4 @@ Unlink the artifact from every document to remove read access for good.
 - [CORS and allowed origins](/build/apps/connect/cors/) — registering the origin the gateway checks.
 - [What agents can do](/build/apps/agents/agent-tools/) — `get_artifact` and `request_artifact_upload` for agents.
 - Internals on GitHub:
-  [artifact.md](https://github.com/wearefacet/facet/blob/main/doc/backend/artifact.md).
+  [artifact.md](https://github.com/wearefacet/facet/blob/master/doc/backend/artifact.md).

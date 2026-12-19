@@ -37,9 +37,10 @@ how you set and change the bounds. The model behind them is on
 
 ### 1. Create the app
 
-Open **Configure → Apps** and start the wizard. Pick a preset: a web app you
-host signs in through the browser; a backend app signs in with an API key. The
-setup step collects the name, the sign-in origins, and the redirect addresses.
+Open **Configure → Apps** and start the wizard. Pick a preset. Public and
+confidential apps sign in through the browser consent screen. A confidential
+app can also use an API key. The setup step collects the name, the sign-in
+origins, and the redirect addresses.
 
 <!-- screenshot: configure-apps-wizard-permissions -->
 
@@ -80,19 +81,20 @@ The Brightwater check-out app carries these grants:
 The app reads today's bookings and their lines, and reads and writes items.
 It cannot reach companies, contacts, or any other doctype.
 
-### 3. Pin the service role (backend apps)
+### 3. Pin the service role (confidential apps with API keys)
 
-A backend app acts through a machine identity. Pick its single role on the
-permissions step. The editor warns when the role misses a required grant
-action, for example `missing: update on fin.Invoice`. The warning does not
-block the save; the real check runs on every request. The role must list
+For a confidential app that uses an API key, the service account acts through
+a machine identity. Pick its single role on the permissions step. The editor
+warns when the role misses a required grant action, for example
+`missing: update on fin.Invoice`. The warning does not block the save; the
+real check runs on every request. The role must list
 `api` in its connectivity channels, or key issuance refuses.
 
 ### 4. Publish and issue credentials
 
-Publish sets the app status to `active`. A web app gets its client id and
-signs in through the consent screen. A backend app issues one API key; the
-raw key shows once.
+Publish sets the app status to `active`. Public and confidential apps receive
+a client id and sign in through the browser consent screen. For a confidential
+app, you can also issue an API key; the raw key shows once.
 
 ### 5. Change or revoke
 
@@ -131,12 +133,13 @@ cannot read `core.DocType` unless a grant names it.
 ### Tokens, keys, and consent
 
 - An app token (`typ: "app"`) rides the OAuth authorization code flow with
-  PKCE and DPoP. The consent screen is always shown, and the signing account
-  elects exactly one role for the app.
-- An app-owned API key (the `app_api_key` channel) authenticates the app's
-  service account. Verification also checks the app: a key for a draft or
-  disabled app answers the uniform `401`. The effective right is grant ∩ pinned
-  role, computed per request.
+  PKCE and DPoP. Public and confidential apps both use this browser flow. The
+  consent screen is always shown, and the signing account elects exactly one
+  role for the app.
+- Only a confidential app can hold an app-owned API key (the `app_api_key`
+  channel). It authenticates the app's service account. Verification also
+  checks the app: a key for a draft or disabled app answers the uniform `401`.
+  The effective right is grant ∩ pinned role, computed per request.
 
 ### Attribution
 
@@ -177,4 +180,4 @@ the app's Grants tab.
 - [Roles and permissions](/admin/people/roles-and-permissions/) — the role side of the intersection.
 - [API keys](/admin/apps-access/api-keys/) — the key channel.
 - [See who did what](/admin/history/audit/) — app attribution in the log.
-- Internals on GitHub: [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+- Internals on GitHub: [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).

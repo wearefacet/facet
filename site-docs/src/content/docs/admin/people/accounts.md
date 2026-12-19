@@ -83,7 +83,7 @@ suspended` (or `disabled`).
 
 ### 1. Create the account
 
-1. Open **Configure → Access → Accounts** and select **New**.
+1. Open **Configure → Access → Accounts** and select **New account**.
 2. Fill in `email`, `name`, and at least one role in `roles`.
 3. Select **Save**.
 
@@ -118,7 +118,11 @@ permission; the backend re-checks it on every call.
   account address.
 - The link stays valid for the credential-link window. The default is 24 hours
   (`iam.change_password_expiration`).
-- The person opens the link and sets a password. Facet signs them in.
+- For an account with no password, the person sets the first password through
+  the link. Facet sets the account to `active`. It starts a session unless MFA
+  `always` holds an un-enrolled account for enrollment.
+- For an account that already has a password, the link resets it. Facet does
+  not start a session or change the account status.
 - A second invite replaces the first link. The older email stops working at
   once.
 - A resend inside the invite cooldown answers `429` and sends nothing. The
@@ -128,13 +132,10 @@ permission; the backend re-checks it on every call.
   holds. The panel disables **Resend invite** and shows a countdown while the
   window runs.
 - The route refuses a service account with `422`. It accepts every other
-  status, `suspended` and `disabled` included, so an operator can hand back
-  access through the invite.
+  status, including `suspended` and `disabled`.
 - The two routes differ on purpose. A temporary password is refused for a
-  `suspended` or `disabled` account, because the person cannot sign in to use
-  it. An invite is allowed, because the person can accept the link and set a
-  password first. The account still needs `active` before the sign-in itself
-  works.
+  `suspended` or `disabled` account, but an invite is allowed. The acceptance
+  rules above decide whether the account becomes `active`.
 
 :::caution
 The temporary password and the invite link are credentials. Send the
@@ -159,7 +160,7 @@ Each entry states:
 | `mfa_enabled` | MFA is on. |
 | `invite_pending` | An invite link is live. |
 | `federated` | The account holds a single sign-on link. |
-| `resend_available_at` | The moment the invite cooldown ends; absent when no invite is inside the window. |
+| `resend_available_at` | The cooldown end from the live `reset` slot; the value can be in the past. Absent when no live `reset` slot exists. |
 
 The action labels follow this state: **Send invite** or **Resend
 invite**, **Generate password** or **Regenerate password**.
@@ -263,5 +264,5 @@ The account is not deleted. A restore only works on a tombstone.
 - [API keys](/admin/apps-access/api-keys/) — how service accounts authenticate.
 - [Single sign-on (OIDC)](/admin/people/sso/) — the `federated_identities` field and JIT provisioning.
 - [Sign in, MFA, reset your password](/use/first-day/sign-in/) — the account holder's side of the flows.
-- Internals on GitHub: [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md), [access-accounts.md](https://github.com/wearefacet/facet/blob/main/doc/frontend/access-accounts.md).
+- Internals on GitHub: [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md), [access-accounts.md](https://github.com/wearefacet/facet/blob/master/doc/frontend/access-accounts.md).
 - [People and access](/admin/people/)

@@ -6,10 +6,10 @@ audience: [author]
 features: [DOM-22, FE-04]
 sidebar:
   order: 1
-verified_at: eee55a2
+verified_at: f1881aa
 ---
 
-Vos utilisateurs ouvrent un document cent fois par jour, et la mise en page par défaut empile tous les champs dans une longue colonne. Un modèle de vue est un petit arbre de mise en page stocké sur le doctype. Facet le rend sur la page détail, le formulaire et le tiroir d’aperçu : une équipe d’entrepôt voit alors une pastille de statut et des sections groupées à la place d’une liste de champs. Aucun code n’est nécessaire — le modèle est un arbre JSON que vous modifiez dans le Builder ou dans un fichier YAML.
+Vos utilisateurs ouvrent un document cent fois par jour, et la mise en page par défaut empile tous les champs dans une longue colonne. Un modèle de vue est un petit arbre de mise en page stocké sur le doctype. Facet le rend sur la page détail, le formulaire et le tiroir d’aperçu : une équipe d’entrepôt voit alors une pastille de statut et des sections groupées à la place d’une liste de champs. Aucun code n’est nécessaire — le modèle est un arbre JSON que vous modifiez dans le Builder ou dans un fichier YAML.
 
 ## Quand l’utiliser
 
@@ -21,7 +21,7 @@ Vos utilisateurs ouvrent un document cent fois par jour, et la mise en page par 
 
 - **Droits de mise à jour** sur la définition du doctype.
 - **Les champs.** Connaissez les noms et les types des champs à afficher.
-- **L’onglet Vues.** Ouvrez le doctype dans **Configurer** (ou le brouillon dans le **Builder**), puis l’onglet **Vues**. Il liste les cinq types avec un aperçu, et un mode **Modifier** avec un éditeur JSON.
+- **L’onglet Vues.** Ouvrez le doctype dans **Configurer** (ou le brouillon dans le **Builder**), puis l’onglet **Vues**. Il liste les cinq types avec un aperçu, et un mode **Édition** avec un éditeur JSON.
 
 ## Les cinq types
 
@@ -35,7 +35,7 @@ Chaque modèle porte un type (kind). Un modèle par type :
 | `card` | La carte sur un tableau kanban. |
 | `inline` | Une ligne dans une table de relations modifiable. |
 
-Un nouveau doctype démarre sans modèle. Chaque surface utilise alors une mise en page générique que Facet construit à partir de la liste des champs, donc un modèle reste facultatif pour chaque type. Les types absents apparaissent comme des remarques d’information dans le rapport de vérification, pas comme des erreurs — la mise en page générique les couvre.
+Un nouveau doctype démarre sans modèle, et le repli dépend du type. La page détail essaie `view`, puis `quickView`, avant d’afficher les champs stockés. Sans `form`, le formulaire affiche un contrôle par champ modifiable ; sans `quickView`, le tiroir d’aperçu affiche les champs stockés. Pour une ligne de relation en mode `inline`, Facet essaie le modèle `inline`, puis `quickView`, avant d’afficher une pastille. Sans `card`, une carte kanban affiche seulement son identité. Les types absents produisent des remarques d’information dans le rapport de vérification, pas des erreurs.
 
 ## Construire la mise en page à partir des nœuds
 
@@ -52,16 +52,33 @@ Un modèle est un arbre de nœuds. Chaque nœud porte un `type` et quelques prop
 | `sidebar` | La colonne de droite d’une page détail ; placez-y `record-meta` pour la provenance. |
 | `relation` | Une table de documents enfants ou liés, avec des `columns`. |
 | `input` | Un contrôle de formulaire ; il choisit le contrôle d’après le type déclaré du champ. |
+| `action` | Un bouton qui exécute une action nommée du doctype sur le document actuel. |
 
 D’autres nœuds existent pour les conditions (`if`), les données imbriquées (`object`, `array`, `dict`), les liens (`link`, `email`), les images (`image-artifact`) et les contrôles forcés (`input-text`, `input-money`). La grammaire complète des nœuds, avec chaque propriété requise, se trouve dans le [Schéma du modèle DVT](/fr/reference/dvt-schema/).
 
+### Le nœud `action`
+
+Un nœud `action` transforme une action déclarée du doctype en bouton sur la page détail ou dans le tiroir d’aperçu. Il porte la clé `action` (l’action nommée), un `label` et deux clés facultatives : `variant` (`primary`, `secondary` ou `danger`) et `confirm` (texte affiché avant l’appel). Un modèle `form` ignore le nœud : un formulaire sert à enregistrer des données, pas à exécuter des actions.
+
+```json
+{ "type": "action", "action": "archive", "label": "Archive item",
+  "variant": "danger", "confirm": "Archive this item?" }
+```
+
+Facet n’affiche le bouton que si le rôle actif détient le grant de l’action et si l’état du document satisfait la condition `states` de l’action. Sinon, le nœud reste masqué. Si l’action déclare des arguments requis, une boîte de dialogue les demande avant l’appel. Une fois l’action terminée, la page s’actualise pour afficher le nouvel état. Le backend revérifie le grant à chaque appel : une permission obsolète produit une bannière d’erreur, jamais un appel sans effet silencieux.
+
+Déclarez d’abord l’action sur le doctype. Un nœud `action` dont la clé n’est pas déclarée bloque l’enregistrement, et le rapport `/check` le signale comme un avertissement. Voir [Ajouter des actions à un doctype](/fr/build/model/behaviour/named-actions/) pour la déclaration.
+
 ## Enregistrer et vérifier
 
-Enregistrez le modèle. Facet le valide contre le doctype et refuse toute écriture qui porte une erreur bloquante :
+Enregistrez le modèle. Le validateur d’écriture refuse chaque constat de
+gravité erreur. Le rapport `/check` rétrograde chaque constat de modèle
+DocumentView en avertissement ; il ne bloque aucune écriture.
 
-- un `input` lié à un champ inconnu, à un chemin pointé ou à un champ conteneur ou calculé est une erreur — le formulaire ne pourrait jamais enregistrer une telle valeur ,
-- un `input` lié à un champ `read_only` est un avertissement — le nœud se rend, mais la valeur ne peut jamais être enregistrée ,
-- un type de nœud inconnu, une liste d’options vide ou une colonne de relation dupliquée est un avertissement — le nœud se rend mais se dégrade.
+- un `input` lié à un champ inconnu, à un chemin contenant des points ou à un champ conteneur ou calculé est une erreur — l’écriture du modèle est refusée ,
+- un `input` lié à un champ `read_only` est un avertissement — l’écriture du modèle est acceptée, mais le formulaire ne peut pas enregistrer cette valeur ,
+- un type de nœud inconnu ou une colonne de relation dupliquée est une erreur — l’écriture du modèle est refusée,
+- une liste d’options vide est un avertissement — l’écriture du modèle est acceptée, et le nœud s’affiche sans choix.
 
 Chaque problème nomme sa place dans l’arbre, par exemple `template.children.2.field`. Ouvrez l’onglet Vues, naviguez jusqu’à ce nœud et corrigez la liaison. Lancez **Vérification** pour voir le rapport complet — voir [Vérifier un domaine avant publication](/fr/build/model/in-app/check-before-publish/).
 
@@ -115,7 +132,7 @@ En mode fichiers, les deux modèles se trouvent dans `views/equipment.Item/docum
 
 **Une ligne de champ n’affiche rien.**
 
-Le `$field_name` du modèle ne correspond pas à un champ stocké. Vérifiez l’orthographe contre la définition du doctype.
+Le `$field_name` du modèle ne correspond pas à un champ stocké. Comparez l’orthographe avec la définition du doctype.
 
 **Un contrôle de formulaire manque pour un champ.**
 
@@ -128,5 +145,6 @@ Chaque problème nomme sa place dans l’arbre. Ouvrez l’onglet Vues, naviguez
 ## Voir aussi
 
 - [Schéma du modèle DVT](/fr/reference/dvt-schema/) — chaque type de nœud et chaque propriété requise.
+- [Ajouter des actions à un doctype](/fr/build/model/behaviour/named-actions/) — les actions qu’un bouton exécute.
 - [Listes, kanban et calendriers](/fr/build/model/views/lists-boards-calendars/) — configurez les pages de liste à côté des pages document.
 - [Documents, doctypes et projections](/fr/build/deeper/documents-and-projections/) — d’où une page document tire son contenu.

@@ -10,7 +10,7 @@ verified_at: eccc9f8
 ---
 
 L’entrepôt Brightwater suit son stock dans un tableur. Vous allez le remplacer
-par une petite application web : les réservations confirmées, avec un bouton
+par une petite app web : les réservations confirmées, avec un bouton
 qui marque chaque article sorti, puis rentré. Facet enregistre l’app, borne ce
 qu’elle a le droit de faire, l’héberge et connecte ses utilisateurs — le
 tableur n’offre rien de tout cela.
@@ -26,18 +26,36 @@ Le tutoriel compte trois parties :
 **Durée :** environ 30 minutes.
 **Il vous faut :**
 
-- [Tutoriel 1](/fr/build/first-hour/run-facet/) — une instance en marche, avec
-  l’exemple Brightwater chargé ([le tutoriel
-  2](/fr/build/first-hour/first-domain/) le fait, ou le `load.sh` de
-  l’exemple).
+- [Tutoriel 1](/fr/build/first-hour/run-facet/) — une instance en marche.
+  Chargez l’exemple Brightwater complet avant de commencer, avec les étapes de
+  `site-docs/examples/brightwater/README.md`. [Le tutoriel
+  2](/fr/build/first-hour/first-domain/) construit seulement le domaine
+  `equipment`. Sur une instance neuve, le README importe trois bundles de
+  domaines avant `load.sh`. Ce script crée ensuite les rôles, les personnes,
+  les grants et les données de démonstration.
 - Node.js 20+ avec pnpm (`curl` et `jq` servent uniquement à l’enregistrement
   scripté).
-- Un dossier de projet pour l’app, avec `pnpm init` puis
-  `pnpx @facetapp/cli init --app brw-checkout --build dist --server "$HOST"
-  ` déjà passés — la commande `discover` lit l’app dans
-  `facet.config.json`.
 - Un outil d’agent de code — Claude Code, Codex ou OpenCode. Tout agent qui
   lit des fichiers et exécute des commandes convient.
+
+**Préparation du projet.** Exécutez ces commandes une seule fois avant de
+commencer :
+
+```sh
+mkdir brightwater-checkout && cd brightwater-checkout
+pnpm init
+pnpx @facetapp/cli init --app brw-checkout --build dist --server https://facet.localhost:3443
+```
+
+`init` écrit `facet.config.json`, puis recherche l’app sur l’instance. Sans
+session CLI enregistrée, il s’arrête après la configuration :
+
+```text
+Wrote facet.config.json for app "brw-checkout".
+No stored session for https://facet.localhost:3443. Run "pnpx @facetapp/cli login" to sign in.
+```
+
+Vous connecterez la CLI au moment du déploiement, en partie 3.
 
 :::note
 L’agent de code dont il est question ici est le vôtre — Claude Code, Codex,
@@ -55,8 +73,8 @@ quelles adresses les connexions peuvent revenir, et quelles données elle a le
 droit de toucher — ses **grants**. L’app de sortie de matériel lit les
 réservations et leurs lignes, et lit et met à jour les articles de matériel.
 
-Deux façons de l’enregistrer — les deux écrivent le même document, choisissez
-la vôtre :
+Deux façons de l’enregistrer — les deux méthodes créent le même document,
+choisissez la vôtre :
 
 - **[L’assistant](#1-enregistrer-via-lassistant)** — quatre écrans dans le
   tableau de bord. Le chemin le plus confortable.
@@ -66,14 +84,14 @@ la vôtre :
 
 ### 1. Enregistrer via l’assistant
 
-Ouvrez **Configurer → Apps** et cliquez sur **Nouvelle application**.
+Ouvrez **Configurer → Applications** et cliquez sur **Nouvelle application**.
 L’assistant traverse quatre étapes : **Création**, **Autorisations**,
 **Récapitulatif**, **Identifiants**.
 
 **Création.** Remplissez les champs avec les adresses de l’app de sortie de
 matériel :
 
-- **Display name** — `Brightwater Check-out`
+- **Nom d’affichage** — `Brightwater Check-out`
 - **Slug** — cliquez sur **Modifier** à côté de l’adresse dérivée et
   définissez `brw-checkout`. La suite du tutoriel l’utilise.
 - **Propriétaire** — votre compte par défaut ; laissez tel quel.
@@ -86,7 +104,7 @@ Chaque entrée de liste : saisissez l’adresse, puis appuyez sur Entrée. Chaq
 adresse figure deux fois — le serveur de dev sur votre machine, et le build
 hébergé que vous déployez en partie 3.
 
-![The Set it up step of the app wizard: display name Brightwater Check-out, slug brw-checkout, two allowed origins and two redirect URIs.](/screens/build/first-app-wizard-setup.png)
+![L’étape « Création » de l’assistant d’app : le nom d’affichage Brightwater Check-out, le slug brw-checkout, deux origines autorisées et deux URI de redirection.](/screens/build/first-app-wizard-setup.png)
 
 **Autorisations.** Un niveau d’accès par doctype, groupé par domaine. Ouvrez
 les onglets de domaine **Rentals** et **Equipment**, puis définissez :
@@ -97,20 +115,20 @@ les onglets de domaine **Rentals** et **Equipment**, puis définissez :
 | `rentals.BookingLine` — imbriqué sous Booking | **Lecture** | Consulter → requis |
 | `equipment.Item` | **Écriture** | Consulter → requis, Créer et modifier → requis |
 
-Laissez **Aucun** pour chaque autre doctype. Chaque ligne de la colonne **Le
+Laissez chaque autre doctype sur **Aucun**. Chaque ligne de la colonne **Le
 rôle doit posséder dès la configuration** liste les actions du niveau sous
 forme de pastilles avec un interrupteur ; basculez un interrupteur pour
 marquer l’action `required`. Une action requise demande une seule chose à
 chaque rôle qui se connecte : porter cette action. L’écran de consentement ne
 liste alors que les rôles qui la portent.
 
-![The Permissions step: Booking and BookingLine on Read, Item on Write, with each action's required toggle turned on.](/screens/build/first-app-wizard-permissions.png)
+![L’étape « Autorisations » : Booking et BookingLine en « Lecture », Item en « Écriture », avec l’interrupteur « requis » activé pour chaque action.](/screens/build/first-app-wizard-permissions.png)
 
 **Récapitulatif.** La liste de contrôle confirme chaque élément requis, et
 **Ce que les utilisateurs verront** montre un aperçu de l’écran de
 consentement. Cliquez sur **Publier** :
 
-![The Review step: the required checklist with three ticks, and the consent preview — Brightwater Check-out wants to read bookings, bookinglines and items, and create and edit items.](/screens/build/first-app-wizard-review.png)
+![L’étape « Récapitulatif » : la liste de contrôle des éléments requis avec trois coches, et l’aperçu du consentement — Brightwater Check-out souhaite consulter Booking, BookingLine et Item, puis créer et modifier Item.](/screens/build/first-app-wizard-review.png)
 
 La publication passe le statut à `active` — les connexions fonctionnent à
 partir de là.
@@ -120,16 +138,12 @@ l’adresse de connexion et le document de découverte. Une app publique ne port
 aucun secret : la connexion s’appuie sur Proof Key for Code Exchange (PKCE) à
 la place.
 
-![The Credentials screen: the client id, the sign-in address, the discovery document, and the "No client secret" panel naming PKCE and DPoP.](/screens/build/first-app-wizard-credentials.png)
+![L’écran « Identifiants » : l’ID client, l’adresse de connexion, le document de découverte et le panneau « Aucun secret client » mentionnant PKCE et DPoP.](/screens/build/first-app-wizard-credentials.png)
 
 ### 2. Ou scripter l’enregistrement
 
-Vous préférez le terminal ? Créez le dossier du projet et enregistrez-y la
-description de l’app sous le nom `facet-app.json` :
-
-```sh
-mkdir brightwater-checkout && cd brightwater-checkout
-```
+Vous préférez le terminal ? Enregistrez la description de l’app dans le
+dossier de projet préparé, sous le nom `facet-app.json` :
 
 ```json title="facet-app.json"
 {
@@ -157,12 +171,12 @@ Chaque adresse figure deux fois : une pour le serveur de dev sur votre
 machine, une pour le build hébergé sur `checkout.apps.localhost`. Le `host`
 est un nom d’hôte brut — sans schéma, sans port. `public` signifie que l’app
 tourne dans le navigateur et ne porte aucun secret. Enregistrez et activez
-ensuite — la CLI fournit l’adresse de l’instance et la clé d’administration
-qu’elle a stockée pour Ravi au moment de `dev:install`  :
+ensuite. Remplacez le chemin de la pile par le dossier où vous avez exécuté
+`dev:install` :
 
 ```sh
-HOST=$(pnpx @facetapp/cli host)
-FACET_KEY=$(pnpx @facetapp/cli apikey)
+HOST=https://facet.localhost:3443
+FACET_KEY=$(cd /path/to/your/dev-stack/folder && pnpx @facetapp/cli apikey)
 
 # Enregistrer l’app ; conserver son identifiant.
 APP_ID=$(curl -sk -X POST "$HOST/Api/app/App" \
@@ -197,27 +211,12 @@ cliquer ? L’assistant du tableau de bord fait la même chose — voir
 
 ### 3. Préparer le projet
 
-Créez le dossier du projet, installez le SDK et les outils de build, puis
-écrivez la configuration de déploiement :
+Installez le SDK et les outils de build dans le dossier de projet préparé :
 
 ```sh
-mkdir brightwater-checkout && cd brightwater-checkout
-pnpm init
 pnpm add @facetapp/sdk
 pnpm add -D typescript vite
-HOST=$(pnpx @facetapp/cli host)
-pnpx @facetapp/cli init --app brw-checkout --build dist --server "$HOST"
 ```
-
-`init` écrit `facet.config.json`, puis recherche l’app sur l’instance. Sans
-session CLI enregistrée, il s’arrête après la configuration :
-
-```text
-Wrote facet.config.json for app "brw-checkout".
-No stored session for https://facet.localhost:3443. Run "pnpx @facetapp/cli login" to sign in.
-```
-
-Vous connecterez la CLI au moment du déploiement, en partie 3.
 
 ### 4. Confier la construction à votre agent
 
@@ -279,7 +278,7 @@ La sortie d’un agent varie ; contrôlez le résultat plutôt que la formulati
   `facet.domain('equipment')` — aucune autre route.
 
 Si quelque chose cloche, ou si vous préférez vous passer de l’agent, copiez
-le source achevé depuis
+le code source final depuis
 [`site-docs/examples/brightwater/checkout-app/`](https://github.com/wearefacet/facet/tree/main/site-docs/examples/brightwater/checkout-app)
 — la suite du tutoriel fonctionne dans les deux cas.
 
@@ -299,16 +298,16 @@ Connectez-vous comme `lucia@brightwater.example`. Facet affiche alors l’écran
 de consentement : il nomme l’app, liste le rôle avec lequel Lucía peut
 l’utiliser, et ce que l’app a le droit de faire sous ce rôle :
 
-![The Facet consent screen for Brightwater Check-out: the Warehouse role with the reach the app keeps — Booking and BookingLine read, Item read, create, update.](/screens/build/first-app-1.png)
+![L’écran de consentement Facet pour Brightwater Check-out : le rôle Warehouse avec les accès de l’app — Booking et BookingLine en lecture, Item en lecture, création et mise à jour.](/screens/build/first-app-1.png)
 
 Elle choisit **Warehouse** et clique sur **Autoriser**. Le navigateur revient
 à l’app, et le tableau s’affiche :
 
-![The check-out board: one card per confirmed booking, with the items, their status and an out/back button.](/screens/build/first-app-2.png)
+![Le tableau de sortie de matériel : une carte par réservation confirmée, avec les articles, leur statut et un bouton pour les sortir et les rentrer.](/screens/build/first-app-2.png)
 
 Marquez un article sorti, puis rentré — le statut change aussi sur Facet.
 
-**Ce que l’app peut atteindre.** L’app agit avec l’intersection de ses grants
+**Les accès de l’app.** L’app agit avec l’intersection de ses grants
 et du rôle de Lucía — jamais plus que ce que l’un ou l’autre permet. Son rôle
 Warehouse peut aussi lire les clients, mais les grants de l’app ne nomment
 pas `clients.Company` : l’app ne peut donc pas les lire, et chaque appel de ce
@@ -331,7 +330,7 @@ L’assistant ne collecte pas d’hôte : définissez-le dans l’onglet
 **Paramètres** de l’app, sous **Hébergement** — un nom d’hôte brut, sans
 schéma, sans port.
 
-![The Settings tab of the app: the Serving section with the host checkout.apps.localhost and its Save button.](/screens/build/first-app-wizard-host.png)
+![L’onglet « Paramètres » de l’app : la section « Hébergement » avec l’hôte checkout.apps.localhost et son bouton « Enregistrer ».](/screens/build/first-app-wizard-host.png)
 
 Construisez, connectez la CLI, puis déployez :
 
@@ -360,8 +359,8 @@ tout seul ; pour Firefox, ajoutez `127.0.0.1 checkout.apps.localhost` à votre
 fichier hosts.
 
 Quiconque atteint l’adresse obtient la page ; les données restent derrière la
-connexion. Révisions, retour arrière et domaines personnalisés sont dans
-[Déployer votre app sur Facet](/fr/build/apps/host/deploy/).
+connexion. Les révisions, le retour arrière et les domaines personnalisés
+sont décrits dans [Déployer votre app sur Facet](/fr/build/apps/host/deploy/).
 
 ## Ce que vous avez appris
 
@@ -375,8 +374,8 @@ connexion. Révisions, retour arrière et domaines personnalisés sont dans
 - Un agent de code peut construire une app Facet à partir de la documentation
   seule, à condition de lui indiquer les pages et de lui donner les faits du
   projet.
-- La portée de l’app est l’intersection de ses grants et du rôle de
-  l’utilisateur — un appel hors des grants répond `403`, quel que soit ce
+- Les accès de l’app correspondent à l’intersection de ses grants et du rôle
+  de l’utilisateur — un appel hors des grants répond `403`, quel que soit ce
   que le rôle permet.
 - La CLI déploie un build statique comme une révision, et Facet le sert sur
   l’hôte propre de l’app sans redémarrage.

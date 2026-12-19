@@ -38,7 +38,7 @@ Appelez l’API directement quand :
 - Vous déboguez une intégration et voulez voir les structures brutes.
 
 Pour TypeScript, préférez [le SDK TypeScript](/fr/build/apps/data/sdk/) — il
-enveloppe cette surface avec des handles typés et des erreurs typées.
+enveloppe cette surface avec des références typées et des erreurs typées.
 
 ## Avant de commencer
 
@@ -69,13 +69,16 @@ auto-signé explique le `-k` de chaque `curl`.
 
 ### 1. Lire un document
 
-Connectez-vous une fois et conservez une clé d’API épinglée au rôle
-`manager`. Chaque appel d’API présente son propre identifiant ; un appel
-Bearer ne porte pas de cookie, il n’a donc pas besoin de l’en-tête
-`X-Requested-With` :
+Connectez-vous comme Nadia et élisez `manager` sur l’écran de consentement.
+La session `connect`, limitée à l’app, ne peut pas émettre de clé. Dans **Mes
+paramètres → Clés API**, créez une clé personnelle épinglée à
+`iam.Roles.manager`, puis stockez-la et lisez-la. Chaque appel d’API présente
+son propre identifiant ; un appel Bearer ne porte pas de cookie, il n’a donc
+pas besoin de l’en-tête `X-Requested-With` :
 
 ```sh
-pnpx @facetapp/cli connect --role manager   # se connecte, élit manager, stocke la clé
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
 NADIA_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
@@ -127,8 +130,8 @@ inscriptible :
 
 ### 2. Créer un document
 
-Les champs voyagent au premier niveau du corps JSON. Il n’existe pas de
-wrapper `content` :
+Les champs voyagent au premier niveau du corps JSON. N’utilisez pas de
+clé `content` pour les encapsuler :
 
 ```sh
 curl -sk -X POST https://facet.localhost:3443/Api/clients/Company \
@@ -269,7 +272,7 @@ Les clés de filtre ont un seul niveau de crochets,
 | `__in` | Appartenance ; la valeur est un tableau d’au plus 100 entrées. |
 | `__currency` | Montant monétaire dans une seule devise. |
 | `__contains`, `__overlaps`, `__within` | Tests d’intervalle sur les champs `period` et `dateperiod`. |
-| `search` (clé nue, sans suffixe) | Correspondance de sous-chaîne sur le corpus de recherche du document. |
+| `search` (clé nue, sans suffixe) | Correspondance de sous-chaîne sur le corpus de recherche ; sans modèle `search`, sur le libellé du document. |
 
 Chaque doctype accepte aussi les cibles système `id`, `created_at`,
 `updated_at` et `deleted_at`. Quand une clé ou un opérateur est faux, le
@@ -284,7 +287,7 @@ résultat non filtré :
 { "error": "Filter operator 'regex' is not served for field 'name' (allowed: eq, in, match, ne, starts_with)" }
 ```
 
-Les valeurs de tableau sur la query string voyagent encodées en JSON, par
+Les valeurs de tableau dans l’URL voyagent encodées en JSON, par
 exemple
 `filters[dates__between]=%5B%222026-12-11%22%2C%222026-12-20%22%5D`. Les
 entrées de tri prennent un préfixe `-` pour l’ordre décroissant :
@@ -307,7 +310,7 @@ incluse ». Une borne relative avec `h`, `m` ou `s` sur un champ `date`
 répond `422`.
 
 Une seconde forme existe pour les filtres longs : la méthode `QUERY`
-(étape 6) porte les mêmes paramètres dans un corps JSON.
+(étape 7) porte les mêmes paramètres dans un corps JSON.
 
 ### Lister les enfants d’un parent
 
@@ -338,7 +341,7 @@ curl -skg -H "Authorization: Bearer $NADIA_KEY" \
 
 `aggregate=sum|avg|min|max` exige `field=`. Le champ doit être un champ
 `integer`, `duration` ou `money` de premier niveau. Un champ money renvoie
-un sac avec une entrée par devise présente, jamais un total toutes devises
+un objet avec une entrée par devise présente, jamais un total toutes devises
 confondues ; les montants sont des chaînes décimales. Les 44 lignes de
 réservation de Brightwater totalisent 387 pièces louées :
 
@@ -404,7 +407,7 @@ curl -sk -X QUERY https://facet.localhost:3443/Api/clients/Company \
   -d '{ "items": 10, "filters": { "city__eq": "Lyon" }, "sort": ["-updated_at"] }'
 ```
 
-Tout paramètre de query string sur une requête `QUERY` répond `422` :
+Tout paramètre ajouté à l’URL d’une requête `QUERY` répond `422` :
 
 ```json
 { "error": "QUERY does not accept query parameters; put them in the request body" }
@@ -497,7 +500,7 @@ curl -sk -H "$AUTH" -X DELETE -o /dev/null -w '%{http_code}\n' \
 # Restauration — 200 avec l’enveloppe restaurée.
 curl -sk -H "$AUTH" -H "$CT" -X POST "$BASE/Api/clients/Company/06H1FRV45MM80SVH32K5JCA6BH/restore" -d '{}'
 
-# Suppression à nouveau — l’enregistrement est une donnée jetable.
+# Suppression à nouveau — cet enregistrement de test peut être effacé à tout moment.
 curl -sk -H "$AUTH" -X DELETE -o /dev/null -w '%{http_code}\n' \
   "$BASE/Api/clients/Company/06H1FRV45MM80SVH32K5JCA6BH"
 ```
@@ -549,7 +552,7 @@ niveau du corps JSON.
 
 ## Voir aussi
 
-- [Le SDK TypeScript](/fr/build/apps/data/sdk/) — le wrapper typé de cette surface.
+- [Le SDK TypeScript](/fr/build/apps/data/sdk/) — l’interface typée de cette surface.
 - [Rechercher depuis une app](/fr/build/apps/data/search/) — la recherche de libellés multi-doctypes en un appel.
 - [Temps réel avec WebSockets](/fr/build/apps/data/realtime/) — des mises à jour poussées au lieu du polling.
 - [Dimensionner l’UI avec le manifeste](/fr/build/apps/connect/permission-manifest/) — ce que l’identifiant peut tenter.

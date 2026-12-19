@@ -133,7 +133,8 @@ A restore also brings back the composition children that the undone delete
 removed. The preflight checks every child before any write; one denial aborts
 the whole restore, and nothing changes. Each child gets its own snapshot
 change. Restoring the deleted booking `BK-2026-0001` would bring back its
-five booking lines, and the answer lists them in `cascade_restored`:
+five booking lines. The answer lists them in `cascade_restored`; here is an
+excerpt:
 
 ```json
 "cascade_restored": [
@@ -178,13 +179,14 @@ coalescing. One refused call on the Brightwater instance reads:
 {"error": "Mutation 01ARZ3NDEKTSV4RRFFQ69G5FAV not found. It may be unknown, older than the retention window (180 days for clients.Company), or folded by coalescing."}
 ```
 
-Pick a newer target, or widen the window before the next compaction pass —
-see [Retention: what is kept](/admin/history/retention/).
+Pick a newer target or the compaction snapshot. Widening the window does not
+recover rows that compaction already removed — see
+[Retention: what is kept](/admin/history/retention/).
 
-### The rollback answers `422` for a well-formed id
+### The rollback answers `422` for a delete with no earlier state
 
-The id may name a delete with no preceding change, or a change that
-coalescing folded away — see
+The id names a `delete` with no preceding change. A well-formed but unknown or
+folded id answers `404`, not `422` — see
 [Retention: what is kept](/admin/history/retention/).
 
 ### The rollback answers `403`
@@ -202,5 +204,5 @@ The document is live. Reload it instead of retrying.
 - [Retention: what is kept](/admin/history/retention/) — why depth equals the window.
 - [The change log, in detail](/admin/under-the-hood/change-log/) — what a snapshot row is.
 - [History and undo](/use/documents/history-undo/) — the end-user undo surface.
-- Internals on GitHub: [audit.md](https://github.com/wearefacet/facet/blob/main/doc/backend/audit.md).
+- Internals on GitHub: [audit.md](https://github.com/wearefacet/facet/blob/master/doc/backend/audit.md).
 - [Documents: records with a memory](/discover/how-it-works/documents/)

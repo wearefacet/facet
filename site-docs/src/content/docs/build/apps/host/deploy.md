@@ -40,9 +40,16 @@ Use this page when:
   carry it.
 - For a custom host: control of the Domain Name System (DNS) records.
 
-For the API steps, sign in once and store an API key with the CLI —
-`pnpx @facetapp/cli connect`, then `RAVI_KEY=$(pnpx @facetapp/cli apikey)`.
-The key is pinned to the role you elected on the consent screen.
+For the API steps, sign in as Ravi and elect `admin` on the consent screen.
+The app-scoped `connect` session cannot issue a key. On **My settings → API
+keys**, create a user-owned key pinned to `iam.Roles.admin`, then store and
+read it:
+
+```sh
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+RAVI_KEY=$(pnpx @facetapp/cli apikey)
+```
 
 Brightwater's check-out board runs as a Facet-hosted app: the
 `brw-checkout` app record signs its browser calls in with OAuth and serves
@@ -257,8 +264,8 @@ hostname exactly; an app without a `host` value is never dispatched.
 
 **Deploy answers `422`.**
 
-The app is a draft or disabled, or its registration is marked `no_asset` —
-a headless registration is not a deploy target. A `path` that breaks the
+The app is a draft or disabled, or its registration is marked `no_asset`.
+A `no_asset` registration is not a deploy target. A `path` that breaks the
 safe-path rule gives the same answer. Activate the app or fix the paths,
 then deploy again.
 
@@ -311,6 +318,6 @@ The key's own app is a draft or disabled. App-owned keys answer the uniform
 - [CORS and allowed origins](/build/apps/connect/cors/) — how the API accepts browser calls from the app host.
 - [Apps, grants and roles](/build/apps/connect/what-an-app-can-do/) — the grant ∩ role model behind the deploy gate.
 - Internals on GitHub:
-  [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+  [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).
 - [Apps: built fast, replaced freely](/discover/how-it-works/apps/)
 - [Facet app CLI](/reference/cli-npm/)

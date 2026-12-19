@@ -53,8 +53,9 @@ One defect blocks writes, not only the report: a reference field declared
 with a bare name such as `Client` (no `domain.` prefix) rejects every value
 of that field. The check marks it as an error. One more error case: an
 aggregate root — a doctype that stands alone — with no `display_name` and no
-`search` template has no search text and no label, so search reaches its
-rows only by document id; the check raises it as an error too.
+`search` template has no stored search corpus or `display_name`. The bare
+list `search` filter can match only the document id. Cross-doctype search has
+no corpus to match. The check raises this state as an error too.
 
 ### 3. Fix and re-run
 
@@ -98,8 +99,9 @@ The publish dialog runs its own checks and shows them before you confirm:
 The files path runs the same check service after every watcher sync. You
 never open a tab for it; the results come to you in two places.
 
-The server log carries one line per synced domain — a clean domain logs
-nothing:
+The server log writes a sync line for every successful domain import. The
+check adds a diagnostic line only when the domain has issues; a clean domain
+adds none:
 
 ```text
 [dev-sync] check for 'equipment': 2 issue(s) — first: Reference field 'customer'
@@ -177,5 +179,5 @@ live domain safely](/build/model/change-a-live-domain/).
 - [Drafts, editors and publishing](/build/model/in-app/drafts-and-publishing/) — the publish flow, step by step.
 - [How drafts work](/build/model/in-app/how-drafts-work/) — what publish re-checks on top.
 - [The domain watcher](/build/model/in-files/domain-watcher/) — where the same diagnostics surface in files mode.
-- Internals on GitHub: [draft-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/draft-domains.md).
+- Internals on GitHub: [draft-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/draft-domains.md).
 - [The domain file layout](/build/model/in-files/domain-files/)

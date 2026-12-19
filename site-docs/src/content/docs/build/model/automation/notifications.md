@@ -32,15 +32,21 @@ The script path needs one Lua call; the mention path needs no code at all.
 ## Mention a person
 
 Type `@` in any longtext field — a comment, a ticket's notes, a free-form
-body — and pick a name from the list. The person receives a notification
-that links back to the document. Every doctype with a longtext field
-behaves the same way, through the UI, the REST API, an agent, or a
-script. Three rules keep it quiet:
+body — and pick a name from the list. The picker inserts a markdown account
+link. API and script writes can also store the bare account URN. Every
+doctype with a longtext field behaves the same way, through the UI, the REST
+API, an agent, or a script. Three rules keep it quiet:
 
 - Mentioning yourself sends nothing.
-- Only a picked mention sends; plain text with an `@` does not.
+- Both the markdown account link and the bare account URN send; plain `@name`
+  text without a URN does not.
 - An edit notifies only the people who are new to the text — a mention kept
   through an edit stays silent.
+
+For Tom, the accepted forms are
+`[@Tom Aaland](urn:facet:iam.Account.tom@brightwater.example)` and
+`urn:facet:iam.Account.tom@brightwater.example`. The editor renders the bare
+URN as plain text; the link form renders as a chip.
 
 A mention also never discloses what the person cannot open: a recipient
 without read access to the document gets no notification.
@@ -118,7 +124,7 @@ The comment mention flow, end to end, on the Brightwater example. Lucía
 comments on maintenance ticket `MT-2026-0004`:
 
 ```markdown
-@Tom Aaland can you order the contact cleaner today?
+[@Tom Aaland](urn:facet:iam.Account.tom@brightwater.example) can you order the contact cleaner today?
 ```
 
 Facet creates one notification for Tom, pointing at the ticket. The title
@@ -132,9 +138,10 @@ ticket. The entry stays unread until he reads or dismisses it.
 
 **A mention produced no notification.**
 
-You mentioned yourself, the name was typed as plain text instead of
-picked from the list, or the person cannot read the document. Only a chip
-mention sends, and never to someone the document is hidden from.
+You mentioned yourself, wrote plain `@name` text or an invalid account URN,
+or the person cannot read the document. Both a markdown account link and a
+bare account URN can send; plain `@name` text cannot. A recipient who cannot
+read the document gets nothing.
 
 **The bell shows nothing new.**
 
@@ -160,4 +167,4 @@ expect `409` for the second.
 - [Events and delivery guarantees](/admin/under-the-hood/events-and-delivery/) — how notifications reach the bell.
 - An app lists its own notifications with `?app=<id>` on the notifications
   route — see [What an app can do](/build/apps/connect/what-an-app-can-do/).
-- Internals on GitHub: [notifications.md](https://github.com/wearefacet/facet/blob/main/doc/backend/notifications.md).
+- Internals on GitHub: [notifications.md](https://github.com/wearefacet/facet/blob/master/doc/backend/notifications.md).

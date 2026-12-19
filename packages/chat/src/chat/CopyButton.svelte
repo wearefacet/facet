@@ -9,9 +9,12 @@
 	place of paraglide.
 -->
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { getMessagesContext } from '../message-context.js';
 	import Icon from './Icon.svelte';
 	import { copyText } from './clipboard.js';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	let {
 		value,

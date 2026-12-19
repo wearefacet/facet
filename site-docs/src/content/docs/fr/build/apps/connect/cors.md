@@ -57,12 +57,15 @@ Incluez les hôtes de production et les hôtes de dev, par exemple
 ### 2. Définissez-les sur l’app
 
 L’étape Création de l’assistant recueille les origines à l’enregistrement.
-Pour les changer plus tard, faites un PATCH sur le document de l’app.
-Chaque appel d’API porte son propre identifiant — connectez-vous une fois
-et stockez une clé depuis la CLI :
+Pour les changer plus tard, faites un PATCH sur le document de l’app. Chaque
+appel d’API porte son propre identifiant. Connectez-vous comme Ravi et élisez
+`admin` sur l’écran de consentement. La session `connect`, limitée à l’app, ne
+peut pas émettre de clé. Dans **Mes paramètres → Clés API**, créez une clé
+personnelle épinglée à `iam.Roles.admin`, puis stockez-la et lisez-la :
 
 ```sh
-pnpx @facetapp/cli connect   # connexion, élection du rôle admin, stockage de la clé
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
 RAVI_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
@@ -76,8 +79,8 @@ curl -sk -X PATCH \
   -d '{"allowed_origins": ["https://checkout.brightwater.example", "http://localhost:5173"]}'
 ```
 
-Le PATCH répond `200` avec le document enregistré ; `allowed_origins`
-relit la nouvelle liste, active à la requête suivante.
+Le PATCH répond `200` avec le document enregistré. Le champ `allowed_origins`
+contient la nouvelle liste, active dès la requête suivante.
 
 ### 3. Vérifiez avec une requête preflight
 
@@ -131,26 +134,26 @@ d’identifiants. Facet renvoie en écho l’en-tête `Origin` de la requête
 seulement s’il figure dans `allowed_origins` d’au moins une app
 `active`.
 
-### Correspondance exacte, jamais de joker
+### Correspondance exacte, jamais de caractère générique
 
 Facet n’envoie jamais `Access-Control-Allow-Origin: *`. Les navigateurs
 ignorent la forme `*` quand `Authorization` figure dans
-`Access-Control-Allow-Headers`, donc un joker ne protégerait de rien.
+`Access-Control-Allow-Headers`, donc un caractère générique ne protégerait de rien.
 Enregistrez plutôt chaque origine exacte.
 
 ### La liste autorisée est active immédiatement
 
-Le cache d’origines se déclare périmé à chaque mutation de `app.App` et
+Le cache d’origines est invalidé à chaque mutation de `app.App` et
 se reconstruit à la lecture suivante. Une modification d’origine
 s’applique à la requête suivante. Ni redémarrage, ni changement de
 configuration du backend.
 
 ### Les WebSockets utilisent la même liste
 
-L’upgrade `/Ws` vérifie les mêmes origines enregistrées, plus l’hôte
-propre de Facet. L’origine d’une app déployée peut ouvrir un socket sans
-configuration du backend. Une origine enregistrée nulle part se ferme
-avec `4403` — voir
+La requête de mise à niveau `/Ws` vérifie les mêmes origines enregistrées, plus
+l’hôte propre de Facet. L’origine d’une app déployée peut ouvrir un socket sans
+configuration du backend. Une connexion depuis une origine non enregistrée est
+fermée avec `4403` — voir
 [Mises à jour en direct](/fr/build/apps/data/realtime/).
 
 ### Ce que CORS ne couvre pas
@@ -207,4 +210,4 @@ active — voir [Mises à jour en direct](/fr/build/apps/data/realtime/).
 - [Mises à jour en direct](/fr/build/apps/data/realtime/) — la
   vérification d’origine de `/Ws`.
 - Internes sur GitHub :
-  [oauth.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oauth.md).
+  [oauth.md](https://github.com/wearefacet/facet/blob/master/doc/backend/oauth.md).

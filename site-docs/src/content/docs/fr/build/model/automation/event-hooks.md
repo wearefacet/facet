@@ -9,7 +9,7 @@ sidebar:
 verified_at: 35d690ca
 ---
 
-Quand une réservation Brightwater est confirmée, ses articles doivent sortir du stock de l’entrepôt, d’un domaine à l’autre, sans que personne ne clique. Cette page demande un peu de Lua : une introduction de dix lignes suffit, et la surface complète se trouve dans la [Référence de l’API Lua](/fr/reference/lua-api/). Un **hook** est un script Lua que le domaine possède et que Facet exécute automatiquement : un **hook d’événement** se déclenche quand un document change quelque part, un **hook planifié** se déclenche selon une planification cron. Les hooks vivent sur le document du domaine, donc ils suivent le domaine quand vous le publiez ou l’exportez.
+Quand une réservation Brightwater est confirmée, ses articles doivent sortir du stock de l’entrepôt, d’un domaine à l’autre, sans que personne ne clique. Cette page demande un peu de Lua : une introduction de dix lignes suffit, et la surface complète se trouve dans la [Référence de l’API Lua](/fr/reference/lua-api/). Un **hook** est un script Lua que le domaine possède et que Facet exécute automatiquement : un **hook d’événement** se déclenche quand un document change quelque part, un **hook planifié** se déclenche selon une planification cron. Le document du domaine porte les hooks, donc ils suivent le domaine quand vous le publiez ou l’exportez.
 
 ## Quand l’utiliser
 
@@ -23,11 +23,11 @@ Quand une réservation Brightwater est confirmée, ses articles doivent sortir d
 - **Les noms d’événements.** Identifiez les événements qui vous concernent : `created`, `updated`, `deleted`, et les événements d’action que votre modèle émet.
 - **Le bon outil.** Les hooks s’exécutent dans Facet. Pour appeler un système externe, utilisez un webhook — voir [Envoyer des webhooks](/fr/build/model/automation/webhooks/).
 
-## Où vivent les hooks
+## Où sont déclarés les hooks
 
 Un hook est une entrée de la liste `hooks` du document du domaine. Le **script Lua** est une valeur séparée, et l’entrée pointe vers lui. Deux emplacements permettent d’écrire les deux.
 
-**Dans l’application.** Ouvrez **Configurer → Domaines**, ouvrez le domaine, puis l’onglet **Hooks**. **+ Ajouter un hook** ajoute une entrée : choisissez le genre (**Événement** réagit aux mutations d’une source, **Planifié** suit une planification cron en UTC), nommez le doctype source et les événements pour un hook d’événement, ou l’expression cron pour un hook planifié, et écrivez le script Lua en place. Les hooks s’enregistrent avec le domaine, et ils sont actifs dès que l’enregistrement arrive ; aucun redémarrage n’est nécessaire. Pour scripter le même changement — par exemple depuis un pipeline — envoyez un patch du domaine qui porte la liste complète `hooks` ; voir l’exemple à la fin de cette page.
+**Dans l’app.** Ouvrez **Configurer → Domaines**, ouvrez le domaine, puis l’onglet **Hooks**. **+ Ajouter un hook** ajoute une entrée : choisissez le genre (**Événement** réagit aux mutations d’une source, **Planifié** suit une planification cron en UTC), nommez le doctype source et les événements pour un hook d’événement, ou l’expression cron pour un hook planifié, et écrivez le script Lua en place. Les hooks s’enregistrent avec le domaine, et ils sont actifs dès que l’enregistrement arrive ; aucun redémarrage n’est nécessaire. Pour scripter le même changement — par exemple depuis un pipeline — envoyez un patch du domaine qui porte la liste complète `hooks` ; voir l’exemple à la fin de cette page.
 
 **Dans les fichiers.** Le script du hook se trouve dans le dossier du domaine, et `domain.yml` le lit avec la balise `!read_file` :
 
@@ -105,7 +105,7 @@ Un hook d’événement reçoit le changement dans `ctx.event`. Ses membres :
 | --- | --- |
 | `ctx.event.domain`, `ctx.event.doc_type`, `ctx.event.doc_id` | Le document qui a changé. |
 | `ctx.event.event` | Le nom de l’événement. |
-| `ctx.event.content` | Les valeurs de champs du document, sous forme de table Lua. La table est vide quand le document a été supprimé. |
+| `ctx.event.content` | Les valeurs de champs du document, sous forme de table Lua. Si le document est supprimé ou absent, la table contient seulement `{"id": "<doc_id>"}` au lieu de ses champs. |
 | `ctx.error(msg)` | Consigne une erreur pour le journal. |
 | `ctx.now` | L’heure UTC courante, en texte ISO 8601. |
 
@@ -115,7 +115,7 @@ Les écritures issues des hooks sont marquées comme automatisées : un hook qu
 
 ## Ajouter un hook planifié
 
-Un hook planifié échange la source contre une expression cron : cinq champs numériques, en UTC, avec des pas `/` autorisés. Les macros comme `@daily` et le champ des secondes sont refusés. Chaque déclenchement s’exécute une fois par cluster, même sur une installation multi-serveurs.
+Un hook planifié remplace la source par une expression cron : cinq champs numériques, en UTC, avec des pas `/` autorisés. Les macros comme `@daily` et le champ des secondes sont refusés. Chaque déclenchement s’exécute une fois par cluster, même sur une installation multi-serveurs.
 
 ```json
 { "id": "morning-digest", "kind": "schedule", "schedule": "0 6 * * *", "script": "…" }
@@ -129,11 +129,11 @@ Facet compile chaque script à l’enregistrement du domaine. Un script qui ne c
 
 Lisez le journal du serveur pour voir un déclenchement. Chaque appel `ctx.error` écrit une ligne avec le message ; le changement qui a déclenché le hook reste enregistré.
 
-## La livraison, sans détour
+## La livraison, en toute transparence
 
-La livraison des événements est **au plus une fois, par conception**. PostgreSQL conserve l’état durable ; le bus d’événements est un chemin de réaction, pas un registre. Une panne serveur pendant un déclenchement perd ce déclenchement : Facet le journalise et le compte sur le point de terminaison `GET /Healthcheck`, sous `event_loss`. Rien ne le rejoue. Écrivez des hooks qui tolèrent un manquement — revérifiez l’état au prochain événement, ou faites tourner un hook planifié qui relit l’état du monde. Le contrat complet se trouve dans [Événements et garanties de livraison](/fr/admin/under-the-hood/events-and-delivery/).
+La livraison des événements est **au plus une fois, par conception**. PostgreSQL conserve l’état durable ; le bus d’événements est un chemin de réaction, pas un registre. Une panne serveur pendant un déclenchement perd ce déclenchement : Facet le journalise et le compte sur l’endpoint `GET /Healthcheck`, sous `event_loss`. Aucun nouvel essai n’a lieu. Écrivez des hooks qui tolèrent une perte d’événement — revérifiez l’état au prochain événement, ou faites tourner un hook planifié qui relit l’état du monde. Le contrat complet se trouve dans [Événements et garanties de livraison](/fr/admin/under-the-hood/events-and-delivery/).
 
-Deux autres limites découlent de la même décision. Un hook tout neuf part du moment présent : il ne rejoue pas les événements passés. Et un domaine qui gagne son premier hook après un démarrage du serveur se connecte en quelques secondes ; les événements déclenchés dans cette courte fenêtre ne lui parviennent pas.
+Deux autres limites découlent de la même décision. Un hook nouvellement créé ignore les événements passés. Et un domaine qui gagne son premier hook après un démarrage du serveur se connecte en quelques secondes ; les événements déclenchés dans cette courte fenêtre ne lui parviennent pas.
 
 ## Exemple
 
@@ -200,7 +200,7 @@ end
 return export
 ```
 
-En mode fichiers, le script se trouve dans `hooks/1-booking-drives-stock.lua`, et `domain.yml` porte la déclaration — le fichier complet est dans [Où vivent les hooks](#où-vivent-les-hooks). La déclaration nomme la source et les deux événements d’action :
+En mode fichiers, le script se trouve dans `hooks/1-booking-drives-stock.lua`, et `domain.yml` porte la déclaration — le fichier complet est dans [Où sont déclarés les hooks](#où-sont-déclarés-les-hooks). La déclaration nomme la source et les deux événements d’action :
 
 ```yml
 hooks:
@@ -215,7 +215,7 @@ hooks:
     script: !read_file hooks/1-booking-drives-stock.lua
 ```
 
-Pour envoyer la même déclaration depuis l’application, envoyez un PATCH au document du domaine avec la liste dans `content.hooks` :
+Pour envoyer la même déclaration depuis l’app, envoyez un PATCH au document du domaine avec la liste dans `content.hooks` :
 
 ```sh
 curl -X PATCH "$(facet-cli host)/Api/core/Domain/equipment" \
@@ -275,7 +275,7 @@ Les lectures restent dans le domaine propriétaire, donc aucun grant n’est né
 
 **Le hook ne se déclenche jamais.**
 
-Vérifiez la source : le domaine doit être réel, le doctype doit exister, et une source étrangère exige un grant actif. Vérifiez aussi `source.events` — un nom d’événement que la source n’émet jamais ne correspond à rien. Un hook tout neuf part aussi du moment présent ; il ne rejoue pas les événements passés.
+Vérifiez la source : le domaine doit être réel, le doctype doit exister, et une source étrangère exige un grant actif. Vérifiez aussi `source.events` — un nom d’événement que la source n’émet jamais ne correspond à rien. Un hook nouvellement créé ignore aussi les événements passés.
 
 **L’enregistrement est refusé avec une erreur de hook.**
 
@@ -283,14 +283,14 @@ Le message nomme le hook et le champ. Causes habituelles : un `kind` manquant, 
 
 **Le script échoue à l’exécution.**
 
-Le déclenchement journalise l’erreur et continue. Corrigez le script et enregistrez de nouveau le domaine ; rien ne rejoue le déclenchement manqué.
+Le déclenchement journalise l’erreur et continue. Corrigez le script et enregistrez de nouveau le domaine ; aucun nouvel essai n’a lieu pour le déclenchement manqué.
 
 **Ma planification n’a pas tourné pendant une panne.**
 
-Un passage manqué est perdu. L’échéance suivante s’exécute normalement.
+Un passage manqué est perdu. La prochaine exécution prévue a lieu normalement.
 
 ## Voir aussi
 
-- [API Lua](/fr/reference/lua-api/) — tous les globaux qu’un script de hook peut appeler.
+- [API Lua](/fr/reference/lua-api/) — toutes les variables globales qu’un script de hook peut appeler.
 - [Événements et garanties de livraison](/fr/admin/under-the-hood/events-and-delivery/) — le contrat de livraison complet.
 - [Envoyer des webhooks](/fr/build/model/automation/webhooks/) — appeler un système externe sur les mêmes événements.

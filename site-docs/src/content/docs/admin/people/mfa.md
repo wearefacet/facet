@@ -219,6 +219,6 @@ Check that the server clock is correct; TOTP depends on it.
 - [Manage accounts](/admin/people/accounts/) — the `mfa_enabled` field and the reset action.
 - [Sessions and lockouts](/admin/people/sessions-lockouts/) — the lockout the rate limits set.
 - [Retention: what is kept](/admin/history/retention/) — the lifetime of MFA challenges.
-- Internals on GitHub: [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md), [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+- Internals on GitHub: [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md), [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).
 - [Security and governance](/discover/security/)
 - [System settings keys](/reference/system-settings-keys/)

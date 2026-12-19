@@ -32,8 +32,9 @@ with a migration, and how the stored documents follow.
 
 ### 1. Decide what kind of change it is
 
-A same-version edit may only add new named surface. Everything else changes
-the data shape and needs a version bump with a migration:
+A same-version edit may add named entries. It may also change presentation,
+authoring, or access metadata without changing the shape of stored documents.
+A change to the stored-document shape needs a version bump with a migration:
 
 | Safe at the same version | Needs a version bump + migration |
 | --- | --- |

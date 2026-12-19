@@ -98,24 +98,32 @@ the whole thing: `"*.*": ["*"]`.
 
 ### 3. Match a key in the right order
 
-If you write your own matcher, grant in this order and stop at the first hit:
+The SDK matcher checks each concrete key from the top-level doctype down to
+the full path, then the domain wildcard and the global wildcard. It collects
+every granting key. Any unrestricted match answers `'all'`; otherwise, scoped
+matches answer `'scoped'`.
 
-1. Admin short-circuit: the `"*.*"` key with actions `["*"]` grants everything.
-2. Exact key: `"rentals.Booking"` grants `rentals.Booking`. A key also reaches its descendants —
-   `"rentals.Booking"` reaches `rentals.Booking.Line`-style child doctypes.
-3. Domain-wildcard key: `"equipment.*"` grants every doctype in the domain. Carve-outs never suppress it.
-4. Wildcard fallback: the `"*.*"` action list grants the path. But a `"*.*.except.<action>"` entry
-   for the checked action subtracts it when it equals or prefix-matches the path. An entry on
-   `core.DocType` also excludes `core.DocType.Comment`. An explicit key grant is never suppressed.
+1. Concrete keys: `"rentals.Booking"` grants that path and dotted descendants
+   such as `rentals.Booking.Line`, subject to carve-outs stored under the same key.
+2. Domain wildcard: `"equipment.*"` grants every path in the domain, including descendants.
+3. Global wildcard: `"*.*"` grants every path. A `"*.*.except.<action>"` or
+   `"*.*.except.*"` entry subtracts the checked action when its path equals or
+   prefix-matches the target. An entry on `core.DocType` also excludes
+   `core.DocType.Comment`. A carve-out under `"*.*"` does not remove a separate
+   concrete-key grant.
 
-Read the scope aliases at the key that granted the action: the doctype key behind an exact hit,
-`scopes["{domain}.*"]` behind a domain-wide grant, and `scopes["*.*"]` behind the fallback.
+Read the scope aliases from each granting key: the concrete key, the
+`scopes["{domain}.*"]` key behind a domain-wide grant, or `scopes["*.*"]`
+behind the global grant.
 
 :::caution
-The manifest folds each role line under its own doctype key, and the server
-checks every level of a composition path against its own line. Before you
-show an affordance for a child doctype (`member_of`), match the child's own
-key — an ancestor key alone no longer proves the server will serve the child.
+The SDK matcher does not replace the backend child gates. For a sidecar path,
+the backend lets a host line cover the nested path by prefix. For a
+document-child composition path, it checks every level. Each level needs an
+exact bare-doctype line for that level or an applicable domain or global
+wildcard. A concrete ancestor line alone does not prove that the server will
+serve the child. Metadata and `core.DocType` definition children use their own
+gates.
 :::
 
 An editor-like role shows the carve-out form in one picture. It reads and
@@ -169,8 +177,11 @@ The server re-checks every request and never reads the manifest back. Treat a de
 An app token or an app-owned key reads the resolved intersection of grant and role, not the role's
 own manifest:
 
-- Keys are the concrete doctypes the grant names, plus the domain-wildcard form when a wildcard grant
-  target collapses with a wildcard role permission.
+- Usually, keys are concrete doctype paths from the resolved intersection.
+- Create and update refuse a `domain.*` target with `422 wildcard_target`. If
+  an existing record contains a form that did not pass this validation, the
+  resolver still tolerates it at runtime. A wildcard role permission can then
+  produce the domain-wildcard form.
 - There is no `"*.*"` fallback.
 - A carved-out doctype does not appear at all. The fold that covers its own path removes the action.
 - A residual carve-out on descendants appears under the reserved `"crm.Company.except.update"` key
@@ -272,6 +283,6 @@ Never iterate either map to render one doctype. The reserved `"*.*"`, `"{domain}
 - [Roles and permissions](/admin/people/roles-and-permissions/) — the line grammar the manifest folds.
 - [Show each role only its rows](/admin/people/row-scopes/) — what the scope aliases mean.
 - [Apps, grants and roles](/build/apps/connect/what-an-app-can-do/) — the concept.
-- Internals on GitHub: [doc/backend/iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md).
+- Internals on GitHub: [doc/backend/iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md).
 - [Security and governance](/discover/security/)
 - [Why you act as one role at a time](/admin/under-the-hood/one-role-at-a-time/)

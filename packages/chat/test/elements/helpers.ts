@@ -3,6 +3,7 @@
 
 import { flushSync } from 'svelte';
 import { clearAssistantStorage } from '../../src/chat/assistantWindowState.js';
+import type { ChatLocale, ChatMessagesOverrides } from '../../src/index.js';
 
 /**
  * Shared DOM-test plumbing for the custom elements.
@@ -22,15 +23,24 @@ export function createInlineElement(config: {
 	appId: string;
 	driver: object;
 	name?: string;
+	language?: string;
+	locale?: ChatLocale;
+	messages?: ChatMessagesOverrides;
 }): HTMLElement {
 	const el = document.createElement('facet-assistant') as HTMLElement & {
 		appId: string;
 		driver: object;
 		name?: string;
+		language?: string;
+		locale?: ChatLocale;
+		messages?: ChatMessagesOverrides;
 	};
 	el.appId = config.appId;
 	el.driver = config.driver;
 	if (config.name) el.name = config.name;
+	if (config.language) el.language = config.language;
+	if (config.locale) el.locale = config.locale;
+	if (config.messages) el.messages = config.messages;
 	return el;
 }
 
@@ -39,11 +49,15 @@ export function createWindowElement(config: {
 	appId: string;
 	driver: object;
 	name?: string;
+	locale?: ChatLocale;
+	messages?: ChatMessagesOverrides;
 }): HTMLElement & { close(): void; open(): void; toggle(): void; isOpen: boolean } {
 	const el = document.createElement('facet-assistant-window') as HTMLElement & {
 		appId: string;
 		driver: object;
 		name?: string;
+		locale?: ChatLocale;
+		messages?: ChatMessagesOverrides;
 		close(): void;
 		open(): void;
 		toggle(): void;
@@ -52,6 +66,8 @@ export function createWindowElement(config: {
 	el.appId = config.appId;
 	el.driver = config.driver;
 	if (config.name) el.name = config.name;
+	if (config.locale) el.locale = config.locale;
+	if (config.messages) el.messages = config.messages;
 	return el;
 }
 

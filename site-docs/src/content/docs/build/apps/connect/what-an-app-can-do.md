@@ -88,5 +88,5 @@ and the permission lines of the elected role.
 - [Auth contexts](/admin/under-the-hood/one-role-at-a-time/) — how the elected role and the grant travel with each request.
 - [Roles, levels and the authority guard](/admin/people/who-can-change-roles/) — the role model the elected role comes from.
 - [Govern](/admin/) — edit the roles an app can elect.
-- Internals on GitHub: [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+- Internals on GitHub: [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).
 - [Control what apps can reach](/admin/apps-access/app-grants/)

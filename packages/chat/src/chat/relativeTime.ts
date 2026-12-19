@@ -16,10 +16,10 @@
  * local timezone.
  */
 
-import * as m from '../messages.js';
+import { englishMessages, type ChatMessages } from '../messages.js';
 
 /** Format a date (ISO string or `Date`) as a short relative label ("now", "5m ago", "in 1h"). */
-export function relativeTime(d: string | Date): string {
+export function relativeTime(d: string | Date, m: ChatMessages = englishMessages): string {
 	const now = Date.now();
 	const then = toInstant(d);
 	// An unparseable date (null content, empty string, garbage) has no

@@ -56,10 +56,14 @@ every request. Row scopes on the role still apply.
 
 The stock-sync backend at Brightwater gets its own least-privilege role —
 one concrete permission line, the `api` channel, nothing else. Every API
-call presents its own credential; sign in once and store a key from the CLI:
+call presents its own credential. Sign in as Ravi and elect `admin` on the
+consent screen. The app-scoped `connect` session cannot issue a key. On **My
+settings → API keys**, create a user-owned key pinned to `iam.Roles.admin`,
+then store and read it:
 
 ```sh
-pnpx @facetapp/cli connect   # sign in, elect the admin role, store the key
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
 RAVI_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
@@ -315,4 +319,4 @@ request answers `401`, and the server log carries the reason.
   people.
 - [Control what apps can reach](/admin/apps-access/app-grants/) — the grant ceiling.
 - Internals on GitHub:
-  [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+  [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).

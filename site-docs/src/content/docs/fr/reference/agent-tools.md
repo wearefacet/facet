@@ -1,6 +1,6 @@
 ---
 title: Outils d’agent
-description: Chaque outil d’agent, avec sa classe d’accès et ses paramètres.
+description: Chaque outil d’agent avec sa description et ses paramètres.
 audience: [developer, operator]
 features: [AI-04]
 type: reference
@@ -11,45 +11,45 @@ verified_at: 008dd880
 
 > Généré depuis `src/agent_tools/` par `make gen-docs-agent-tools`. Ne modifiez pas ce fichier à la main.
 
-Cette page sert à consulter un outil, sa classe d’accès et ses paramètres.
+Vous écrivez ou testez un client d’agent et vous avez besoin de l’ensemble exact des outils, de la classe d’accès de chaque outil et du schéma de chaque paramètre. La table liste tous les outils du registre et renvoie à [Outils d’agent sur Facet](/fr/build/apps/agents/agent-tools/) pour les concepts. Les tables sont générées depuis le code source : elles restent donc synchronisées avec le code.
 
-Facet expose un catalogue unique d’outils documentaires à toutes les surfaces d’agent. Le serveur de ressources MCP liste tout le catalogue sous `tools/list` ; les assistants embarqués montent le sous-ensemble dont ils ont besoin. Le registre contient 23 outils. La visibilité filtre la liste par rôle ; le contrôle s’exécute toujours à l’appel, exactement comme en REST.
+Facet expose un catalogue unique d’outils de documents à toutes les surfaces d’agent. Le serveur de ressources MCP liste tout le catalogue sous `tools/list` ; les assistants embarqués montent le sous-ensemble dont ils ont besoin. Le registre contient 23 outils. La visibilité filtre la liste par rôle ; le contrôle s’exécute toujours à l’appel, exactement comme en REST.
 
-La colonne Accès porte la balise `requires` de l’outil dans le registre. Un rôle voit un outil quand sa carte de permissions passe la classe :
+La colonne Accès reprend la balise `requires` de l’outil dans le registre. Un rôle voit un outil quand ses permissions couvrent cette classe :
 - **`read`** — au moins une ligne de lecture.
-- **`write`** — au moins une ligne create, update ou delete.
+- **`write`** — au moins une ligne `create`, `update` ou `delete`.
 - **`action`** — une action nommée ou le joker `*`.
-- **`none`** — toujours visible d’un principal connecté.
+- **`none`** — toujours visible pour un principal connecté.
 
-| Outil | Accès | Rôle | Paramètres |
+| Outil | Accès | Objectif | Paramètres |
 |---|---|---|---|
-| `aggregate_documents` | read | Aggregate documents of one doctype with the same filter grammar as list_documents. | aggregate (string, required)<br>doctype (string, required)<br>domain (string, required)<br>field (string, optional)<br>filters (object, optional)<br>parent_id (string, optional)<br>scope (string, optional) |
-| `batch` | write | Apply an ordered list of writes atomically — all land or nothing does. | ops (array, required) |
-| `call_action` | action | Execute a named action on one document. | action (string, required)<br>args (object, optional)<br>doc_id (string, required)<br>doctype (string, required)<br>domain (string, required) |
-| `create_document` | write | Create one document of the given doctype. | content (object, required)<br>doctype (string, required)<br>domain (string, required)<br>parent_id (string, optional) |
-| `create_sidecar` | write | Create one sidecar record attached to a host document — the host-scoped nested-sidecar create (REST: POST /Api/:domain/:doctype/:id/:segment), generic over every sidecar doctype (comments, attachments, ...). | content (object, required)<br>doc_id (string, required)<br>doctype (string, required)<br>domain (string, required)<br>segment (string, required) |
-| `delete_document` | write | Soft-delete one document (tombstone, recoverable through audit replay). | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required) |
-| `get_artifact` | read | Mint a short-lived signed download URL for one artifact. | artifact_id (string, required) |
-| `get_backrefs` | read | Find the live documents that point at one document — the inverse of get_links. | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required) |
-| `get_document` | read | Read one document by its stored id — the meta.id a list row carries (a short id is refused with the full id to pass). | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required)<br>expand (array, optional)<br>fields (array, optional) |
-| `get_links` | read | Get the outbound links of one document — the urn:facet:… references this document points to (from its reference fields and inline longtext links). | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required) |
-| `get_schema` | read | Get the full schema of one doctype: fields (types, required, constraints), named actions with their typed arguments, child doctypes, the parent doctype (member_of, on a child), sidecar segments (host-scoped record types attached through the nested routes — e.g. comments or attachments, via create_sidecar/list_sidecars), and named scopes. | doctype (string, required)<br>domain (string, required) |
-| `list_artifact_refs` | read | List the live documents that currently reference one artifact — both 'file' field placements and inline urn:facet:artifact:<id> links in longtext. | artifact_id (string, required) |
-| `list_doctypes` | read | List the document types of one domain. | domain (string, required) |
-| `list_documents` | read | List documents of one doctype. | doctype (string, required)<br>domain (string, required)<br>expand (array, optional)<br>fields (array, optional)<br>filters (object, optional)<br>items (integer, optional)<br>page (integer, optional)<br>parent_id (string, optional)<br>scope (string, optional)<br>sort (array, optional) |
-| `list_domains` | read | List the live domains (bounded contexts) available in Facet. | — |
-| `list_mutations` | read | List the mutation history of one document, or — with no doc_id — the recent mutations of the whole workspace (domain/doctype narrow as filters; needs the wildcard read grant). | doc_id (string, optional)<br>doctype (string, optional)<br>domain (string, optional)<br>filters (object, optional)<br>items (integer, optional)<br>page (integer, optional)<br>sort (array, optional) |
-| `list_sidecars` | read | List the sidecar records of one segment attached to a host document — the host-scoped nested-sidecar list (REST: GET /Api/:domain/:doctype/:id/:segment), generic over every sidecar doctype. | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required)<br>items (integer, optional)<br>page (integer, optional)<br>segment (string, required) |
-| `ping` | none | Health probe. | — |
-| `request_artifact_upload` | write | Get a one-time signed upload URL for a file artifact. | filename (string, required)<br>size_bytes (integer, optional) |
-| `resolve_refs` | read | Resolve a batch of document URNs (urn:facet:domain.Doctype.id — the inline links of longtext fields, links entries, or reference values) to documents in one call. | fields (array, optional)<br>refs (array, required) |
-| `search_documents` | read | Search every readable doctype at once — use it when you do not know where a document lives. | domain (string, optional)<br>items (integer, optional)<br>query (string, required) |
-| `update_document` | write | Partially update one document. | doc_id (string, required)<br>doctype (string, required)<br>domain (string, required)<br>patch (object, required) |
-| `whoami` | none | Takes no arguments — call it with an empty object. | — |
+| `aggregate_documents` | read | Agrège les documents d’un doctype avec la même grammaire de filtres que `list_documents`. | aggregate (string, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire)<br>field (string, facultatif)<br>filters (object, facultatif)<br>parent_id (string, facultatif)<br>scope (string, facultatif) |
+| `batch` | write | Applique une liste ordonnée d’écritures de façon atomique — tout aboutit ou rien n’aboutit. | ops (array, obligatoire) |
+| `call_action` | action | Exécute une action nommée sur un document. | action (string, obligatoire)<br>args (object, facultatif)<br>doc_id (string, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire) |
+| `create_document` | write | Crée un document du doctype donné. | content (object, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire)<br>parent_id (string, facultatif) |
+| `create_sidecar` | write | Crée un enregistrement sidecar rattaché à un document hôte — la création de sidecars imbriqués dans le périmètre du hôte (REST : POST /Api/:domain/:doctype/:id/:segment), valable pour tous les doctypes sidecar (comments, attachments, ...). | content (object, obligatoire)<br>doc_id (string, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire)<br>segment (string, obligatoire) |
+| `delete_document` | write | Supprime logiquement un document (tombstone, récupérable par rejeu d’audit). | doc_id (string, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire) |
+| `get_artifact` | read | Génère une URL de téléchargement signée à courte durée de vie pour un artefact. | artifact_id (string, obligatoire) |
+| `get_backrefs` | read | Trouve les documents non supprimés qui pointent vers un document — l’inverse de `get_links`. | doc_id (string, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire) |
+| `get_document` | read | Lit un document par son ID stocké — le `meta.id` porté par une ligne de liste (un ID court est refusé ; l’ID complet doit être fourni). | doc_id (string, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire)<br>expand (array, facultatif)<br>fields (array, facultatif) |
+| `get_links` | read | Obtient les liens sortants d’un document — les références `urn:facet:…` vers lesquelles ce document pointe (depuis ses champs de référence et ses liens `longtext` intégrés au texte). | doc_id (string, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire) |
+| `get_schema` | read | Obtient le schéma complet d’un doctype : champs (types, `required`, contraintes), actions nommées avec leurs arguments typés, doctypes enfants, doctype parent (`member_of`, sur un enfant), segments sidecar (types d’enregistrements limités au hôte et rattachés par les routes imbriquées — par exemple comments ou attachments, via `create_sidecar/list_sidecars`), et périmètres nommés. | doctype (string, obligatoire)<br>domain (string, obligatoire) |
+| `list_artifact_refs` | read | Liste les documents non supprimés qui référencent actuellement un artefact — à la fois dans les emplacements de champ `file` et dans les liens `urn:facet:artifact:<id>` intégrés aux champs `longtext`. | artifact_id (string, obligatoire) |
+| `list_doctypes` | read | Liste les doctypes d’un domaine. | domain (string, obligatoire) |
+| `list_documents` | read | Liste les documents d’un doctype. | doctype (string, obligatoire)<br>domain (string, obligatoire)<br>expand (array, facultatif)<br>fields (array, facultatif)<br>filters (object, facultatif)<br>items (integer, facultatif)<br>page (integer, facultatif)<br>parent_id (string, facultatif)<br>scope (string, facultatif)<br>sort (array, facultatif) |
+| `list_domains` | read | Liste les domaines réels (contextes bornés) disponibles dans Facet. | — |
+| `list_mutations` | read | Liste l’historique des mutations d’un document ou, sans `doc_id`, les mutations récentes de tout l’espace de travail (`domain`/`doctype` servent de filtres ; nécessite un grant de lecture avec joker). | doc_id (string, facultatif)<br>doctype (string, facultatif)<br>domain (string, facultatif)<br>filters (object, facultatif)<br>items (integer, facultatif)<br>page (integer, facultatif)<br>sort (array, facultatif) |
+| `list_sidecars` | read | Liste les enregistrements sidecar d’un segment rattachés à un document hôte — la liste de sidecars imbriqués dans le périmètre du hôte (REST : GET /Api/:domain/:doctype/:id/:segment), valable pour tous les doctypes sidecar. | doc_id (string, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire)<br>items (integer, facultatif)<br>page (integer, facultatif)<br>segment (string, obligatoire) |
+| `ping` | none | Sonde de santé. | — |
+| `request_artifact_upload` | write | Obtient une URL de téléversement signée à usage unique pour l’artefact d’un fichier. | filename (string, obligatoire)<br>size_bytes (integer, facultatif) |
+| `resolve_refs` | read | Résout en un seul appel un lot d’URN de documents (`urn:facet:domain.Doctype.id` — les liens intégrés des champs `longtext`, les entrées `links` ou les valeurs de référence) en documents. | fields (array, facultatif)<br>refs (array, obligatoire) |
+| `search_documents` | read | Recherche dans tous les doctypes lisibles à la fois — utilisez-le quand vous ne savez pas où se trouve un document. | domain (string, facultatif)<br>items (integer, facultatif)<br>query (string, obligatoire) |
+| `update_document` | write | Met à jour partiellement un document. | doc_id (string, obligatoire)<br>doctype (string, obligatoire)<br>domain (string, obligatoire)<br>patch (object, obligatoire) |
+| `whoami` | none | Ne prend aucun argument — appelez-le avec un objet vide. | — |
 
-Un outil ne fait pas partie du registre : `read_skill`, le chargeur de compétences. La surface MCP l’ajoute à `tools/list`, et l’assistant d’espace de travail monte le sien. Tous deux prennent un argument obligatoire, `name` (string). Ils servent le corpus de compétences partagé de `src/agent_tools/skills/`, filtré par le front-matter `surfaces` de chaque fichier de compétence.
+Un seul outil ne figure pas dans le registre : `read_skill`, le chargeur de compétences. La surface MCP l’ajoute à `tools/list`, et l’assistant d’espace de travail monte le sien. Tous deux prennent un argument obligatoire, `name` (string). Cet outil donne accès au corpus de compétences partagé de `src/agent_tools/skills/`, filtré par le front-matter `surfaces` de chaque fichier de compétence.
 
 ## Voir aussi
 
-- [/fr/build/apps/agents/agent-tools/](/fr/build/apps/agents/agent-tools/)
-- [/fr/build/apps/agents/mcp/](/fr/build/apps/agents/mcp/)
+- [Ce que les agents peuvent faire](/fr/build/apps/agents/agent-tools/)
+- [Connecter des agents par MCP](/fr/build/apps/agents/mcp/)

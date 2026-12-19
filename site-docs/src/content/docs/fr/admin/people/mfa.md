@@ -12,7 +12,7 @@ sidebar:
 Un mot de passe volé ne doit pas ouvrir la liste des clients de Brightwater.
 Ravi demande à chaque compte un second facteur : un code à six chiffres issu
 d’une application d’authentification. Facet appelle cela l’authentification
-multifacteur (MFA). Il choisit si les comptes sont *invités* à s’enrôler ou
+multifacteur (MFA). Ravi choisit si les comptes sont *invités* à s’enrôler ou
 *doivent* s’enrôler, et il garde le chemin de récupération prêt pour le jour
 où quelqu’un perd son téléphone.
 
@@ -31,11 +31,11 @@ unique comme chemin d’auto-récupération.
 
 ## Avant de commencer
 
-- **La bonne page.** Les réglages d’exécution vivent sur **Configurer →
-  Plateforme → Paramètres**, dans le chapitre Sécurité. Il vous faut le
-  droit `update` sur `core.SystemSettings`. Les rôles `editor` et `viewer`
-  créés par l’initialisation ont le chemin retranché de leurs grants,
-  si bien que la posture par défaut est réservée aux administrateurs.
+- **La bonne page.** Ouvrez **Configurer → Plateforme → Paramètres**,
+  chapitre Sécurité, pour les réglages d’exécution. Il vous faut le droit
+  `update` sur `core.SystemSettings`. Les rôles `editor` et `viewer` créés
+  par l’initialisation excluent ce chemin de leurs grants ; la posture par
+  défaut est donc réservée aux administrateurs.
 - **Le côté du membre.** Lisez
   [Se connecter, MFA, réinitialiser votre mot de passe](/fr/use/first-day/sign-in/)
   pour le côté titulaire du compte.
@@ -47,9 +47,9 @@ unique comme chemin d’auto-récupération.
 | `preferred` | Facet demande à chaque compte non enrôlé de configurer le MFA après la connexion. Le compte peut décliner. Facet redemande à la prochaine connexion. |
 | `always`    | Facet retient chaque connexion non enrôlée à l’étape d’enrôlement. Aucune session n’existe tant que le compte n’a pas vérifié un premier code.       |
 
-Sous `always`, la retenue n’a ni retour ni annulation. L’étape d’enrôlement
-n’offre aucune sortie, et le refresh du token demande une session qui
-n’existe pas encore. Une organisation qui veut une sortie utilise
+Sous `always`, vous ne pouvez ni revenir en arrière ni annuler. L’étape
+d’enrôlement n’offre aucune sortie, et le renouvellement du token demande une
+session qui n’existe pas encore. Une organisation qui veut une sortie utilise
 `preferred`.
 
 :::caution
@@ -82,7 +82,7 @@ iam:
 ```
 
 `window: 1` accepte un code de l’étape précédente ou suivante, si bien qu’une
-saisie lente passe encore. `issuer` est le nom que montre l’application
+saisie lente reste acceptée. `issuer` est le nom que montre l’application
 d’authentification — sur l’instance en cours, l’URI d’enrôlement se lit
 `otpauth://totp/Facet:tom@brightwater.example?secret=…`.
 
@@ -108,7 +108,7 @@ curl -k -X PATCH -H "Authorization: Bearer $(facet-cli apikey)" \
 
 La barrière d’écriture n’accepte que `none` ou `totp` pour le type, et
 seulement `preferred` ou `always` pour l’application. Une valeur fausse
-répond `422`. Le hook de cycle de vie Lua refuse tout create et tout delete
+répond `422`. Le hook de cycle de vie Lua refuse tout `create` et tout `delete`
 du document des réglages ; seule la ligne `settings` créée par
 l’initialisation existe.
 
@@ -131,7 +131,7 @@ Chaque compte s’enrôle à la connexion :
 1. Le compte se connecte avec courriel et mot de passe.
 2. Sous `always`, la connexion s’arrête à « Configurer l’authentification à
    deux facteurs ». Sous `preferred`, Facet montre la même configuration
-   comme une invite refermable après la connexion.
+   comme un prompt refermable après la connexion.
 3. Le compte scanne le code QR, ou colle la clé manuelle, dans une
    application d’authentification. La page de configuration affiche un URI
    `otpauth://`.
@@ -160,7 +160,7 @@ Une série contient 10 codes de 8 caractères hexadécimaux, présentés en
 `xxxx-xxxx`. Facet les affiche une fois et ne stocke que leurs hachages
 SHA-256. Chaque code marche exactement une fois. Le défi MFA accepte un code
 avec `method: "backup_code"`, si bien qu’un authentificateur perdu est un
-chemin d’auto-récupération. Un réenrôlement fabrique une série neuve.
+chemin d’auto-récupération. Un réenrôlement génère une nouvelle série.
 
 ### 5. Récupérer un compte
 
@@ -176,7 +176,7 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
 
 La route exige la permission `mfa_disable` sur `iam.Account`. Le rôle
 `iam.Roles.admin` créé par l’initialisation la détient par `*` sur `*.*`.
-N’accordez pas `mfa_disable` à un rôle qu’une application externe peut
+N’accordez pas `mfa_disable` à un rôle qu’une app externe peut
 élire ; voir
 [Rôles et lignes de permission](/fr/admin/people/roles-and-permissions/).
 L’appel efface le secret stocké, le compteur de rejeu, et les codes de
@@ -186,13 +186,13 @@ de nouveau.
 La page du compte montre **Réinitialiser le MFA** pour cette récupération ;
 elle confirme avant l’appel et se cache pour un compte purement fédéré.
 
-## Limites de débit
+## Rate limits
 
 | Surface                          | Limite                        | Effet                                                              |
 | --------------------------------- | ------------------------------ | --------------------------------------------------------------------- |
-| Vérification MFA à l’enrôlement   | 5 codes faux par 5 minutes    | Le point d’entrée répond `429` jusqu’à ce que la fenêtre expire.     |
+| Vérification MFA à l’enrôlement   | 5 codes faux par 5 minutes    | L’endpoint répond `429` jusqu’à ce que la fenêtre expire.     |
 | Défi MFA à la connexion           | 5 réponses fausses            | Le défi est supprimé et le compte se verrouille pendant 5 minutes.   |
-| Enrôlement à la connexion         | 5 codes faux sur le token     | Le token meurt et le compte se verrouille.                           |
+| Enrôlement à la connexion         | 5 codes faux sur le token     | Le token est invalidé et le compte se verrouille.                           |
 
 Un succès remet le compteur à zéro. Voir
 [Sessions, tokens et verrouillages](/fr/admin/people/sessions-lockouts/)
@@ -202,8 +202,9 @@ pour la gestion du verrouillage.
 
 ### La connexion s’arrête à l’écran d’enrôlement sans retour possible
 
-L’application est `always` et le compte n’est pas enrôlé. Terminez la
-configuration, ou un administrateur repasse l’application à `preferred`.
+L’application du MFA est réglée sur `always` et le compte n’est pas enrôlé.
+Terminez la configuration, ou un administrateur repasse ce réglage à
+`preferred`.
 
 ### La vérification répond `429`
 
@@ -218,12 +219,12 @@ utilisez un rôle d’administrateur, ou accordez le chemin explicitement.
 
 ### Le sélecteur d’application a disparu
 
-Le type de facteur en cours est `none`. Mettez d’abord le type à `totp` ; le
-sélecteur apparaît pour l’enregistrement.
+Le type de facteur sélectionné est `none`. Mettez d’abord le type à `totp` ;
+le sélecteur apparaît pour l’enregistrement.
 
 ### Un code ne marche pas
 
-Les codes changent toutes les 30 secondes. Attendez un code frais et
+Les codes changent toutes les 30 secondes. Attendez le prochain code, puis
 saisissez-le aussitôt. Vérifiez que l’horloge du serveur est juste ; TOTP en
 dépend.
 
@@ -234,11 +235,11 @@ dépend.
 - [Gérer les comptes](/fr/admin/people/accounts/) — le champ
   `mfa_enabled` et l’action de réinitialisation.
 - [Sessions, tokens et verrouillages](/fr/admin/people/sessions-lockouts/) —
-  le verrouillage que posent les limites de débit.
+  le verrouillage imposé par les rate limits.
 - [La rétention : ce qui est conservé](/fr/admin/history/retention/) — la
   durée de vie des défis MFA.
 - Internes sur GitHub :
-  [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md),
-  [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+  [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md),
+  [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).
 - [Sécurité et gouvernance](/fr/discover/security/)
 - [Clés des paramètres système](/fr/reference/system-settings-keys/)

@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { getMessagesContext } from '../message-context.js';
 	import Markdown from '../markdown/Markdown.svelte';
 	import ThoughtBlock from './ThoughtBlock.svelte';
 	import ToolCallBar from './ToolCallBar.svelte';
@@ -10,6 +10,9 @@
 	import StatsTile from './StatsTile.svelte';
 	import CopyButton from './CopyButton.svelte';
 	import type { AgentPart } from './tool-call-helpers.js';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	/**
 	 * One assistant turn: the agent header (rendered once) followed by an
@@ -35,7 +38,7 @@
 	}
 
 	let {
-		name = 'Assistant',
+		name = m.assistant_title(),
 		tag = '',
 		parts = [],
 		streaming = false,
