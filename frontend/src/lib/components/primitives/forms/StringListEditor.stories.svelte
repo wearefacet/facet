@@ -25,6 +25,7 @@
 	let backspaceValues = $state<string[]>(['first-row', 'second-row']);
 	let validatorValues = $state<string[]>([]);
 	let longValues = $state<string[]>([]);
+	let duplicateSeedValues = $state<string[]>([]);
 </script>
 
 <Story
@@ -90,6 +91,29 @@
 	{#snippet template(args)}
 		<div class="sle-frame">
 			<StringListEditor label={args.label} values={backspaceValues} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="DuplicateSeedValues"
+	args={{ label: 'Tags' }}
+	play={async ({ canvasElement }) => {
+		duplicateSeedValues = ['urgent', 'urgent'];
+		const canvas = within(canvasElement);
+		// Stored data and the Builder preview can repeat a value — the chips
+		// render without an `each_key_duplicate` crash, and removal targets
+		// the clicked index.
+		await waitFor(() => expect(canvas.getAllByText('urgent')).toHaveLength(2));
+		const removes = canvas.getAllByRole('button', { name: 'Remove urgent' });
+		await userEvent.click(removes[0]);
+		await waitFor(() => expect(canvas.getAllByText('urgent')).toHaveLength(1));
+		await expect(duplicateSeedValues).toEqual(['urgent']);
+	}}
+>
+	{#snippet template(args)}
+		<div class="sle-frame">
+			<StringListEditor label={args.label} values={duplicateSeedValues} />
 		</div>
 	{/snippet}
 </Story>

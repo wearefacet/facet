@@ -136,7 +136,10 @@
 	>
 		{#snippet children(meta)}
 			<div class="sle-field" class:sle-disabled={disabled}>
-				{#each lockedValues as value (value)}
+				<!-- Key chips by index, never value: stored arrays and the Builder
+				     preview can repeat an entry, and a duplicate key throws
+				     `each_key_duplicate`. -->
+				{#each lockedValues as value, i (i)}
 					<span class="sle-chip sle-chip-locked" title={lockedTitle ?? value}>
 						<Lock size={10} strokeWidth={2.2} aria-hidden="true" />
 						<span class="sle-chip-text">{value}</span>
@@ -145,7 +148,7 @@
 						{/if}
 					</span>
 				{/each}
-				{#each values as value, i (value)}
+				{#each values as value, i (i)}
 					<span class="sle-chip" class:sle-chip-mono={mono}>
 						{#if copyable}
 							<button

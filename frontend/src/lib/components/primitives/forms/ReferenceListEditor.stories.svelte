@@ -31,6 +31,7 @@
 	let addValues = $state<string[]>([]);
 	let removeValues = $state<string[]>([...seedCompanies]);
 	let duplicateValues = $state<string[]>(['crm.Company.1']);
+	let duplicateChipValues = $state<string[]>([]);
 </script>
 
 <Story
@@ -131,6 +132,36 @@
 	{#snippet template(args)}
 		<div class="rle-frame">
 			<ReferenceListEditor label={args.label} doctype={args.doctype} {driver} value={addValues} />
+		</div>
+	{/snippet}
+</Story>
+
+<Story
+	name="DuplicateSeedTokens"
+	args={{ label: 'Skills', doctype: 'crm.Company' }}
+	play={async ({ canvasElement }) => {
+		duplicateChipValues = ['crm.Company.1', 'crm.Company.1'];
+		const canvas = within(canvasElement);
+		// A repeated stored token must not throw `each_key_duplicate`; both
+		// chips render and each remove button splices its own index.
+		await waitFor(() =>
+			expect(canvas.getAllByRole('button', { name: 'Remove crm.Company.1' })).toHaveLength(2)
+		);
+		await userEvent.click(canvas.getAllByRole('button', { name: 'Remove crm.Company.1' })[0]);
+		await waitFor(() =>
+			expect(canvas.getAllByRole('button', { name: 'Remove crm.Company.1' })).toHaveLength(1)
+		);
+		await expect(duplicateChipValues).toEqual(['crm.Company.1']);
+	}}
+>
+	{#snippet template(args)}
+		<div class="rle-frame">
+			<ReferenceListEditor
+				label={args.label}
+				doctype={args.doctype}
+				{driver}
+				value={duplicateChipValues}
+			/>
 		</div>
 	{/snippet}
 </Story>
