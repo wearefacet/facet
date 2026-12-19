@@ -16,6 +16,43 @@ require "../../src/import_export/caller_context"
 # `ActiveRole#role_id` carries the role's own `name` field, not the
 # reference. A bare name in the payload fails the execution-time lookup
 # with "Import/export role X no longer exists".
+# Creates one active `app.App` projection with a single required `read`
+# grant on *target* — the minimal live app fixture execution-time
+# revalidation reads.
+private def impex_app(db : DB::Connection, app_id : String, target : String) : Nil
+  content = JSON::Any.new({
+    "slug"   => JSON::Any.new(app_id),
+    "name"   => JSON::Any.new("Caller Context App"),
+    "status" => JSON::Any.new("active"),
+    "grants" => JSON::Any.new([
+      JSON::Any.new({
+        "target"  => JSON::Any.new(target),
+        "actions" => JSON::Any.new([
+          JSON::Any.new({
+            "name"     => JSON::Any.new("read"),
+            "required" => JSON::Any.new(true),
+          }),
+        ]),
+      }),
+    ]),
+  })
+  Facet::Mutation::Client.create(db, "app", "App", doc_id: app_id, content: content.to_json, actioner_id: "system")
+end
+
+private def impex_caller(
+  account_id : String,
+  role_id : String,
+  app_id : String? = nil,
+  api_key_id : String? = nil,
+) : Facet::ImportExport::CallerContext::Caller
+  Facet::ImportExport::CallerContext::Caller.new(
+    account_id: account_id,
+    role_id: role_id,
+    app_id: app_id,
+    api_key_id: api_key_id,
+  )
+end
+
 describe Facet::ImportExport::CallerContext do
   before_each do
     Facet::Config.reset!
@@ -57,6 +94,7 @@ describe Facet::ImportExport::CallerContext do
         content: %({"name": "impex_ref_roundtrip", "visible_tags": ["default"], "permissions": []}),
         actioner_id: "system",
       ).should be_a(String)
+      create_account_projection(db, "impex_ref_owner", ["iam.Roles.impex_ref_roundtrip"])
 
       role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.impex_ref_roundtrip").not_nil!
       auth = Facet::RBAC::AuthContext.authenticated(
@@ -81,5 +119,103 @@ describe Facet::ImportExport::CallerContext do
   it "role_reference answers nil for a system principal" do
     Facet::ImportExport::CallerContext.role_reference(Facet::RBAC::AuthContext.system)
       .should be_nil
+  end
+
+  describe "live revalidation" do
+    it "rebuilds live role, API-key, and app-scoped contexts" do
+      with_db do |db|
+        role_id = create_test_role(db, "impex_live_role", [permission_json("read", "crm.Contact")], 20, ["api"])
+        create_account_projection(db, "impex_live_owner", [role_id])
+
+        role_auth = Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_live_owner", role_id))
+        role_auth.account_id.should eq("impex_live_owner")
+
+        key = Facet::IAM::ApiKey.generate(db, "impex_live_owner", role_id, "job key")
+        key_auth = Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_live_owner", role_id, api_key_id: key.id))
+        key_auth.api_key_id.should eq(key.id)
+
+        app_id = "impex_live_app"
+        impex_app(db, app_id, "crm.Contact")
+        app_auth = Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_live_owner", role_id, app_id: app_id))
+        app_auth.app_id.should eq(app_id)
+        app_auth.app_scoped?.should be_true
+      end
+    end
+
+    it "refuses an account that is no longer active" do
+      with_db do |db|
+        role_id = create_test_role(db, "impex_inactive_role", [] of JSON::Any)
+        create_account_projection(db, "impex_inactive_owner", [role_id])
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) WHERE id = $1",
+          "impex_inactive_owner", "suspended")
+
+        expect_raises(Facet::Jobs::JobError, /not active/) do
+          Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_inactive_owner", role_id))
+        end
+      end
+    end
+
+    it "refuses a role no longer assigned to the account" do
+      with_db do |db|
+        role_id = create_test_role(db, "impex_unassigned_role", [] of JSON::Any)
+        create_account_projection(db, "impex_unassigned_owner", [role_id])
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) WHERE id = $1",
+          "impex_unassigned_owner")
+
+        expect_raises(Facet::Jobs::JobError, /no longer assigned/) do
+          Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_unassigned_owner", role_id))
+        end
+      end
+    end
+
+    it "refuses a role projection that no longer exists" do
+      with_db do |db|
+        role_id = create_test_role(db, "impex_deleted_role", [] of JSON::Any)
+        create_account_projection(db, "impex_deleted_owner", [role_id])
+        db.exec("UPDATE projections SET deleted_at = now() WHERE id = $1", role_id)
+
+        expect_raises(Facet::Jobs::JobError, /no longer exists/) do
+          Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_deleted_owner", role_id))
+        end
+      end
+    end
+
+    it "refuses a revoked API key" do
+      with_db do |db|
+        role_id = create_test_role(db, "impex_key_role", [permission_json("read", "crm.Contact")], 20, ["api"])
+        create_account_projection(db, "impex_key_owner", [role_id])
+        key = Facet::IAM::ApiKey.generate(db, "impex_key_owner", role_id, "job key")
+        Facet::IAM::ApiKey.revoke(db, "impex_key_owner", key.id).should be_true
+
+        expect_raises(Facet::Jobs::JobError, /API key .* no longer valid/) do
+          Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_key_owner", role_id, api_key_id: key.id))
+        end
+      end
+    end
+
+    it "refuses a disabled app and a grant that no longer covers the role" do
+      with_db do |db|
+        role_id = create_test_role(db, "impex_app_role", [permission_json("read", "crm.Contact")], 20, ["api"])
+        create_account_projection(db, "impex_app_owner", [role_id])
+        app_id = "impex_disabled_app"
+        impex_app(db, app_id, "crm.Contact")
+
+        Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_app_owner", role_id, app_id: app_id))
+          .app_id.should eq(app_id)
+
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) WHERE id = $1",
+          app_id, "disabled")
+        expect_raises(Facet::Jobs::JobError, /app grant for #{app_id} no longer resolvable/) do
+          Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_app_owner", role_id, app_id: app_id))
+        end
+
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) WHERE id = $1",
+          app_id, "active")
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{permissions}', '[]'::jsonb) WHERE id = $1", role_id)
+        expect_raises(Facet::Jobs::JobError, /app grant for #{app_id} no longer resolvable/) do
+          Facet::ImportExport::CallerContext.rebuild(db, impex_caller("impex_app_owner", role_id, app_id: app_id))
+        end
+      end
+    end
   end
 end

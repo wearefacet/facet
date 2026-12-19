@@ -364,6 +364,55 @@ describe Facet::Document::ImportJob do
     end
   end
 
+  describe "credential revalidation" do
+    it "runs a queued import under a live account and role, then aborts after disablement" do
+      with_temp_doctype("jimpcred") do |db, domain, dt|
+        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        role_id = create_test_role(db, "jimp_cred_role", [
+          permission_json("create", "#{domain}.#{dt}"),
+          permission_json("update", "#{domain}.#{dt}"),
+        ], 20, ["api"])
+        create_account_projection(db, "jimp_cred_owner", [role_id])
+
+        file = %([{"id": null, "content": {"name": "a"}}])
+        job_id = enqueue_import_job(db, domain, dt, "json", "jimp_cred_owner", file, role_id)
+        run_import_job(db, job_id)
+        jimp_outcome(db, job_id).status.should eq("succeeded")
+
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) WHERE id = $1",
+          "jimp_cred_owner", "suspended")
+        queued = enqueue_import_job(db, domain, dt, "json", "jimp_cred_owner", file, role_id)
+        expect_raises(Facet::Jobs::JobError, /not active/) do
+          claimed = Facet::Jobs::Queries.claim(db, "spec-worker", 600, 10)
+          job = claimed.find! { |j| j.id == queued }
+          Facet::Document::ImportJob.new.execute(job)
+        end
+      end
+    end
+
+    it "aborts a queued import when the role is unassigned from the account" do
+      with_temp_doctype("jimprole") do |db, domain, dt|
+        create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        role_id = create_test_role(db, "jimp_unassigned_role", [
+          permission_json("create", "#{domain}.#{dt}"),
+          permission_json("update", "#{domain}.#{dt}"),
+        ], 20, ["api"])
+        create_account_projection(db, "jimp_unassigned_owner", [role_id])
+
+        file = %([{"id": null, "content": {"name": "a"}}])
+        queued = enqueue_import_job(db, domain, dt, "json", "jimp_unassigned_owner", file, role_id)
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) WHERE id = $1",
+          "jimp_unassigned_owner")
+
+        expect_raises(Facet::Jobs::JobError, /no longer assigned/) do
+          claimed = Facet::Jobs::Queries.claim(db, "spec-worker", 600, 10)
+          job = claimed.find! { |j| j.id == queued }
+          Facet::Document::ImportJob.new.execute(job)
+        end
+      end
+    end
+  end
+
   describe "crash-class failures" do
     it "raises JobError for a vanished manifest artifact, terminal with no event" do
       with_temp_doctype("jimpghost") do |db, domain, dt|

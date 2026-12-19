@@ -68,13 +68,14 @@ end
 
 # Test fixture: two unrelated draft domains (`_abc`, `_xyz`) and one live
 # domain (`live`), each with one doctype definition row + one document. Each
-# draft's `core.DocType` row also has one DocumentView child. Yields a small
-# snapshot object with the ids the spec needs.
+# doctype's `core.DocType` row also has one DocumentView child. Yields a
+# small snapshot object with the ids the spec needs.
 record PreviewFixture,
   abc_widget_id : String,
   xyz_gadget_id : String,
   abc_view_id : String,
-  xyz_view_id : String
+  xyz_view_id : String,
+  live_view_id : String
 
 def with_preview_fixture(& : PreviewFixture -> _)
   with_db do |db|
@@ -88,6 +89,7 @@ def with_preview_fixture(& : PreviewFixture -> _)
 
     abc_view_id = create_document_view_row(db, "_abc.Widget")
     xyz_view_id = create_document_view_row(db, "_xyz.Widget")
+    live_view_id = create_document_view_row(db, "live.Order")
 
     abc_widget_id = seed_draft_doc(db, "_abc", "Widget", %({"name": "w1"}))
     xyz_gadget_id = seed_draft_doc(db, "_xyz", "Gadget", %({"name": "g1"}))
@@ -97,6 +99,7 @@ def with_preview_fixture(& : PreviewFixture -> _)
       xyz_gadget_id: xyz_gadget_id,
       abc_view_id: abc_view_id,
       xyz_view_id: xyz_view_id,
+      live_view_id: live_view_id,
     )
   end
 end
@@ -392,12 +395,53 @@ module Facet::RBAC
         end
       end
 
-      it "returns no restriction for a core.DocumentView list (the parent_id filter scopes the rows)" do
+      it "restricts a core.DocumentView list to rows whose parent belongs to the bound draft" do
         with_preview_fixture do |_f|
           with_db do |db|
             clauses, params = PreviewEnforcer.list_where_clauses(db, "core", "DocumentView", preview_ctx)
-            clauses.should be_empty
-            params.should be_empty
+            clauses.size.should eq(1)
+            clauses.first.should contain("meta->>'parent_id' IN (SELECT parent.id FROM projections parent")
+            clauses.first.should contain("parent.content->>'domain' = $1")
+            params.should eq(["_abc"])
+          end
+        end
+      end
+    end
+
+    # ── View-template list isolation ────────────────────────────────────
+
+    describe ".list_where_clauses — preview list isolation" do
+      it "lists only the bound draft's views, never another draft's or a live domain's" do
+        with_preview_fixture do |f|
+          with_db do |db|
+            # `Document::List` loads the doctype definition from the seeded
+            # corpus, so bring `core.DocumentView` back after the per-example
+            # truncate.
+            restore_seeded_baseline(db)
+
+            result = Facet::Document::List.call(
+              db, "core", "DocumentView",
+              auth_context: preview_ctx,
+            ).as(Facet::Document::List::Result)
+            ids = result.items.map(&.id)
+            ids.should contain(f.abc_view_id)
+            ids.should_not contain(f.xyz_view_id)
+            ids.should_not contain(f.live_view_id)
+          end
+        end
+      end
+
+      it "returns the bound draft's views for an authorized list" do
+        with_preview_fixture do |f|
+          with_db do |db|
+            restore_seeded_baseline(db)
+
+            result = Facet::Document::List.call(
+              db, "core", "DocumentView",
+              parent_id: "_abc.Widget",
+              auth_context: preview_ctx,
+            ).as(Facet::Document::List::Result)
+            result.items.map(&.id).should eq([f.abc_view_id])
           end
         end
       end

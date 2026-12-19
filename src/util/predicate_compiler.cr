@@ -450,6 +450,11 @@ module Facet
         offset : Int32 = 0,
         parent_id : String? = nil,
       ) : {Array(String), Array(::DB::Any)}
+        if filters.size > Util::FilterSet::MAX_FILTERS
+          raise Util::FilterClauses::FilterGrammarError.new("filters", "too_many_filters",
+            "Too many filters: #{filters.size} (maximum #{Util::FilterSet::MAX_FILTERS})")
+        end
+
         normalized_filters = normalize_datetime_query_filters(filters, definition)
         buckets = partition_filters(normalized_filters, definition)
 
@@ -523,6 +528,11 @@ module Facet
           params << pid
         end
 
+        if params.size > Util::FilterSet::MAX_FILTER_BINDS
+          raise Util::FilterClauses::FilterGrammarError.new("filters", "too_many_filter_binds",
+            "Filters emit too many bound values: #{params.size} (maximum #{Util::FilterSet::MAX_FILTER_BINDS})")
+        end
+
         {clauses, params}
       end
 
@@ -551,6 +561,7 @@ module Facet
           fragment, fragment_params, _next = emit_predicate(predicate, definition, offset + params.size + 1, strict)
           clauses << fragment
           params.concat(fragment_params)
+          return {["FALSE"], [] of ::DB::Any} if params.size > Util::FilterSet::MAX_TRUSTED_BINDS
         end
 
         {clauses, params}
@@ -712,6 +723,7 @@ module Facet
         when String, Int64, Float64, Bool
           [value]
         when Array(JSON::Any)
+          return nil if raw.size > Util::FilterSet::MAX_CONTAINER_VALUES
           return nil unless raw.all? { |item| scalar_json_any?(item) }
           raw
         else
@@ -728,6 +740,7 @@ module Facet
         when String
           [raw]
         when Array(JSON::Any)
+          return nil if raw.size > Util::FilterSet::MAX_CONTAINER_VALUES
           binds = [] of String
           raw.each do |item|
             s = item.as_s?
@@ -978,6 +991,7 @@ module Facet
       ) : {String, Array(::DB::Any), Int32}
         forms = values.flatten
         return {"FALSE", [] of ::DB::Any, idx} if forms.empty?
+        return {"FALSE", [] of ::DB::Any, idx} if forms.size > Util::FilterSet::MAX_TRUSTED_BINDS
 
         params = [] of ::DB::Any
         n = idx
@@ -1010,9 +1024,12 @@ module Facet
         values : Array(Array(Form)),
         idx : Int32,
       ) : {String, Array(::DB::Any), Int32}
+        forms = values.flatten
+        return {"FALSE", [] of ::DB::Any, idx} if forms.size > Util::FilterSet::MAX_TRUSTED_BINDS
+
         params = [] of ::DB::Any
         n = idx
-        fragments = values.flatten.map do |form|
+        fragments = forms.map do |form|
           wrapper = operator.match? ? "'%' || $#{n} || '%'" : "$#{n} || '%'"
           params << Util::LikeEscape.escape(form.bind.to_s)
           n += 1
@@ -1077,6 +1094,19 @@ module Facet
         end
       end
 
+      # True when a container value list exceeds the element or stored-form
+      # cap. The resolvers cap the user path before this point; the emitter
+      # keeps the fail-closed fallback for every resolved-value caller.
+      private def self.container_values_over_limit?(values : Array(Array(Form))) : Bool
+        return true if values.size > Util::FilterSet::MAX_CONTAINER_VALUES
+        total = 0
+        values.each do |forms|
+          total += forms.size
+          return true if total > Util::FilterSet::MAX_CONTAINER_FORMS
+        end
+        false
+      end
+
       # All-of containment: one `@>` of the array of all forms when every
       # logical value carries a single form; per-form `@>` groups otherwise.
       private def self.emit_container_contains(
@@ -1089,6 +1119,7 @@ module Facet
         # returns unsatisfiable for an empty context set; this is the
         # compiler-side guard).
         return {"FALSE", [] of ::DB::Any, idx} if values.empty?
+        return {"FALSE", [] of ::DB::Any, idx} if container_values_over_limit?(values)
 
         if values.all? { |forms| forms.size == 1 }
           binds = values.map(&.first.bind)
@@ -1119,6 +1150,7 @@ module Facet
         values : Array(Array(Form)),
         idx : Int32,
       ) : {String, Array(::DB::Any), Int32}
+        return {"FALSE", [] of ::DB::Any, idx} if container_values_over_limit?(values)
         binds = values.flatten.map(&.bind)
         return {"FALSE", [] of ::DB::Any, idx} unless binds.all?(String)
 

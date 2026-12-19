@@ -87,6 +87,9 @@ iam:
     mode: hybrid
   # Time-to-live for password reset tokens (seconds). Default 24h.
   change_password_expiration: 86400
+  # Minimum delay (seconds) between two password-reset requests for the
+  # same account or client IP. Default 5 minutes; set to 0 to disable.
+  password_reset_cooldown_seconds: 300
   # Secure cookies ride HTTPS-only connections. The stack terminates TLS at
   # the Caddy edge and speaks plain HTTP internally, and the browser hop is
   # HTTPS — keep true. Only a plain-HTTP private deployment may set false.

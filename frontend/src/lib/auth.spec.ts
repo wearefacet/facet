@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { switchActiveRole } from './auth.svelte.js';
+import { mfaSetup, switchActiveRole, verifyMfa } from './auth.svelte.js';
 import { setExpiresAt } from './session.svelte.js';
 
 /**
@@ -57,5 +57,71 @@ describe('switchActiveRole', () => {
 		const fetchFn = vi.fn(async () => jsonResponse({ error: 'Role not assigned' }, 403));
 		const ok = await switchActiveRole('iam.Roles.editor', fetchFn);
 		expect(ok).toBe(false);
+	});
+});
+
+describe('MFA management confirmations', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('mfaSetup sends the password confirmation with the account name', async () => {
+		const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input.toString();
+			expect(url).toBe('/Api/iam/mfa/totp/setup');
+			expect(init?.method).toBe('POST');
+			expect(JSON.parse(String(init?.body))).toEqual({
+				password: 'current password',
+				account: 'ada@example.tld'
+			});
+			return jsonResponse({ secret: 'JBSWY3DPEHPK3PXP', otpauth_uri: 'otpauth://totp/x' });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+
+		await expect(
+			mfaSetup({ kind: 'password', value: 'current password' }, 'ada@example.tld')
+		).resolves.toEqual({ secret: 'JBSWY3DPEHPK3PXP', otpauthUri: 'otpauth://totp/x' });
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('mfaSetup sends an MFA-code confirmation as mfa_code', async () => {
+		const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+			expect(JSON.parse(String(init?.body))).toEqual({ mfa_code: '123456' });
+			return jsonResponse({ secret: 'S', otpauth_uri: 'otpauth://totp/x' });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+
+		await mfaSetup({ kind: 'mfa_code', value: '123456' });
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('verifyMfa sends the new enrollment code with the confirmation', async () => {
+		const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input.toString();
+			expect(url).toBe('/Api/iam/mfa/totp/verify');
+			expect(init?.method).toBe('POST');
+			expect(JSON.parse(String(init?.body))).toEqual({
+				code: '654321',
+				password: 'current password'
+			});
+			return jsonResponse({ ok: true, mfa_enabled: true, backup_codes: ['a1b2-c3d4'] });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+
+		await expect(
+			verifyMfa('654321', { kind: 'password', value: 'current password' })
+		).resolves.toEqual(['a1b2-c3d4']);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('surfaces a 403 confirmation refusal', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => jsonResponse({ error: 'Recent confirmation is invalid' }, 403))
+		);
+
+		await expect(mfaSetup({ kind: 'password', value: 'wrong' }, 'ada@example.tld')).rejects.toThrow(
+			'Recent confirmation is invalid'
+		);
 	});
 });

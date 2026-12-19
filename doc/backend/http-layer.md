@@ -40,7 +40,7 @@ New application routes must use an uppercase first segment (CamelCase pseudo-res
 
 `AuthHandler` answers 401 when a protected route presents an invalid credential. A route that receives **no credential at all** runs under the seeded `iam.Roles.anonymous` role instead — its read grants are the public API surface (see [`rbac.md`](rbac.md) → HTTP integration for the full contract). A presented-but-unparseable `Authorization` header (a raw token with no scheme, an unknown scheme such as `Basic`) is an invalid credential, not a missing one: it answers 401 and never falls back to the anonymous role. Only a request with no `Authorization` header (and no `auth_token` cookie) runs anonymous.
 
-**Route identity comes from the verified context (S1).** `AuthHandler` verifies the credential's ES256 signature and pins the result on `Fiber.current.auth_context`. The route helpers `HTTP::Gates.require_account` and `require_role` read the account id and the active role from that context — never from an unverified `auth_token` cookie claim, so a forged cookie cannot name another account. The system bypass, the preview capability, and the anonymous fallback all refuse. When `AuthHandler` is disabled (test mode) no context exists, and the gate verifies the token signature itself (`IAM::Helpers.extract_account_id`). A claim read from a raw token goes through `IAM::Helpers.verified_jwt_claim`, which verifies the signature first. See [`iam.md`](iam.md) → `Facet::IAM::Login` for the full rule.
+**Route identity comes from the verified context (S1).** `AuthHandler` verifies the credential's ES256 signature, revalidates the live principal (account active, role still assigned, role projection live) through `IAM::LivePrincipal`, and pins the result on `Fiber.current.auth_context`. The route helpers `HTTP::Gates.require_account` and `require_role` read the account id and the active role from that context — never from an unverified `auth_token` cookie claim, so a forged cookie cannot name another account. The system bypass, the preview capability, and the anonymous fallback all refuse. When `AuthHandler` is disabled (test mode) no context exists, and the gate verifies the token signature itself (`IAM::Helpers.extract_account_id`). A claim read from a raw token goes through `IAM::Helpers.verified_jwt_claim`, which verifies the signature first. For MFA management routes, `HTTP::Gates.require_browser_session_account` applies the same context rule and refuses machine or scoped credentials with `403`: app-scoped credentials, app-owned API keys, self-service API keys (`api_key_id`), and MCP principals (`acting_role`). Only a plain browser session returns the account id. See [`iam.md`](iam.md) → `Facet::IAM::Login` for the full rule.
 
 `PATCH` bodies are JSON merge patches (RFC 7386): a `null` value removes the key from the document (it lands as an `unset` diff entry in the mutation log), any other value sets or deep-merges it. A `null` on a required field is rejected at patch validation (`required`) before the merge. Two view tree fields opt out and **replace on write** — the `template` of a `core.DocumentView` and the `config` of a `core.CollectionView`: a patch that carries one replaces the stored value outright (a `null` still removes it), so a key the patch omits never survives as a leftover. The set is `Document::Update::REPLACE_ON_WRITE_FIELDS`, and the view gates validate the submitted value, not a merge product. Every other field keeps merge semantics.
 
@@ -249,14 +249,14 @@ Backend-app management routes (`src/app/routes.cr` — app-owned API keys) and t
 | `POST` | `/Api/core/artifacts` | full (non-system) | Standalone upload. Multipart body with one `file` part. Returns `201` with `{id, filename, mime_type, size, sha256}`. Provenance is bound to the uploader's account via the synthetic `_account` owner-row convention (`Artifact::Store::ACCOUNT_OWNER_*`); the artifact is readable by the uploader until it is linked into a document or swept by prune |
 | `GET` | `/Api/core/artifacts/:id` | full | Metadata + a freshly-minted ephemeral grant URL (`{id, filename, mime_type, size, sha256, url, expires_at}`) |
 | `POST` | `/Api/core/artifacts/:id/grant` | `can_read?` | Mint an ephemeral grant |
-| `POST` | `/Api/core/artifacts/:id/publish` | `publish_artifact` on owner doc | Mint a permanent grant (body must include `owner_id`) |
+| `POST` | `/Api/core/artifacts/:id/publish` | `publish_artifact` on owner doc | Mint a permanent grant (body must include `owner_id`; JSON body capped at 64 KiB, `413`) |
 | `DELETE` | `/Api/core/artifacts/grants/:gid` | full | Revoke a grant — system, `publish_artifact` on the owner document, or the operator `revoke *.*` action |
 | `GET` | `/A/:gid?exp=…&sig=…` | signature only | Stream artifact bytes (artifact origin, bearer URL) |
 | `GET` | `/Api/Artifacts` | `read *.*` (deny-only-`Denied`) | Operator listing — pseudo-doctype path (outside `DomainGate`, like `/Api/Indexes`), spans every domain. Platform `{ data, meta }` shape with the capped count; filters `id__match`, `filename__match`, `mime_type__eq`/`__match`, `deleted__eq`; per-row owner / live-grant / reference counts. See [`artifact.md`](artifact.md) → Admin surface. |
 | `GET` | `/Api/Artifacts/:id/grants` | `read *.*` | All grants for one artifact, newest first, capped at 500 (`meta.more`). `404` for an unknown artifact |
 | `GET` | `/Api/Artifacts/:id/references` | `read *.*` | `artifact_references` rows joined with the referencing projection (`doc_type`, `display_name`), newest reference first, capped at 500 |
 
-The standalone upload rejects: system principals (403 — provenance must bind to a real account); non-multipart requests (415); malformed multipart bodies or bodies without a `file` part (422). It does **not** enforce a target doctype's `file` field `accept` allow-list — that gate runs on document mutation in `Document::FileMimeCheck`; the standalone upload only registers bytes against the uploader's account. The serve route (`GET /A/:gid`) enforces the response hardening (`nosniff`, CSP, `Content-Disposition` gating by MIME) and strips query strings from access logs; see [`doc/backend/artifact.md`](artifact.md) → Serving.
+The standalone upload rejects: system principals (403 — provenance must bind to a real account); non-multipart requests (415); malformed multipart bodies or bodies without a `file` part (422); oversized uploads (413 — enforced while streaming, before the full body is spooled). Artifact JSON routes also enforce body caps: `POST /Api/core/artifacts/:id/publish` and `DELETE /Api/Artifacts/:id` answer `413` past 64 KiB, and `QUERY /Api/Artifacts` past 256 KiB. It does **not** enforce a target doctype's `file` field `accept` allow-list — that gate runs on document mutation in `Document::FileMimeCheck`; the standalone upload only registers bytes against the uploader's account. The serve route (`GET /A/:gid`) enforces the response hardening (`nosniff`, CSP, `Content-Disposition` gating by MIME) and strips query strings from access logs; see [`doc/backend/artifact.md`](artifact.md) → Serving.
 
 ### Assistant conversation routes
 
@@ -286,7 +286,7 @@ Virtual namespace (`/OAuth/...` + `/.well-known/oauth-authorization-server`). **
 | `POST` | `/OAuth/device/lookup` | Browser session (route-read; not in `PUBLIC_ROUTES`) | The `/OAuthDevice` frontend posts the typed user code and receives the consent payload (same builder as `GET /OAuth/authorize`) plus requester IP/UA and expiry. Unknown, expired, and used codes all answer `404 invalid_user_code`; failed code resolutions are rate limited per IP and per account, the budget shared across lookup, approve, and deny. |
 | `POST` | `/OAuth/device/approve` | Browser session + CSRF | Consent confirm for the device grant: `{user_code, role}`, validated like `POST /OAuth/authorize`. `204`; writes the `device_authorization_approved` audit event. Second decision → `409`; unheld role → `422`; an unresolvable code counts against the shared failed-code budget (`429`). |
 | `POST` | `/OAuth/device/deny` | Browser session + CSRF | Consent refusal: `{user_code}` → `204` and the `device_authorization_denied` audit event. An unresolvable code counts against the shared failed-code budget (`429`). The denial is final for the record's TTL. |
-| `POST` | `/OAuth/register` | Public (`AuthHandler::PUBLIC_ROUTES`) | RFC 7591 dynamic client registration for MCP clients. Validates the client-metadata JSON, mints an opaque public-client `client_id`; no record is kept. Rate limited per IP. See [`doc/backend/oauth.md`](oauth.md) → Dynamic client registration. |
+| `POST` | `/OAuth/register` | Public (`AuthHandler::PUBLIC_ROUTES`) | RFC 7591 dynamic client registration for MCP clients. Validates the client-metadata JSON, mints an opaque public-client `client_id`, and persists it with its redirect URIs. Rate limited per IP. See [`doc/backend/oauth.md`](oauth.md) → Dynamic client registration. |
 | `GET` | `/OAuth/client-info?slug=…` | Public (`AuthHandler::PUBLIC_ROUTES`) | Client metadata for first-party CLI clients — slug → `{slug, client_id, name, client_type}` for an active app. Every failure path (unknown slug, missing param, non-active app, missing `client_id`) returns the same `404 unknown_client` body. See [`doc/backend/oauth.md`](oauth.md) → Client-info endpoint. |
 | `GET` | `/.well-known/oauth-authorization-server` | Public | Discovery metadata for off-the-shelf OAuth client libraries. |
 
@@ -434,6 +434,8 @@ SELECT COUNT(*) FROM (
 | 50 000 | `1 000` | `true` |
 
 `count` is offset-relative, so it grows as the caller pages forward, but it never goes above the cap: with `items=50`, page 1 of a 50 000-row set reports `count: 1000` and page 2 reports `count: 1000`, both with `more: true`. The offset adds to the count only while the remaining rows stay below the cap. Next-page presence is derived from `data.length === items`, not from `more` — `more` only says the count was truncated.
+
+The page offset `(page - 1) × items` is computed in `Int64` by `Util::Pagination.offset`. A non-positive `page` or `items`, or an offset above `Int32::MAX`, answers `422 Invalid pagination: page and items must be positive and the page offset must not exceed 2147483647` (`Util::Pagination.error`) before any SQL runs. The list parser still accepts `page` up to `Int32::MAX`; the service layer rejects only the overflowing offset. Every list service shares this gate: document list, audit list, index list, artifact admin list, notifications, webhook calls, assistant conversations, and doctype maintenance jobs.
 
 Benchmark on 50 000 rows (`items=50`, page 1): the count subquery costs 0.05 ms at `LIMIT 51` and 0.26 ms at `LIMIT 1001` on an indexed sort; on an unindexed JSONB sort the same statement costs 15.1 ms and 21.2 ms — the sort dominates, so the wider window is cheap.
 
@@ -606,6 +608,22 @@ When both a JSON body and query string are present, they are **merged** — quer
 
   Unknown filter field names raise 422 (`unknown_filter_field`, with the filterable list in the message) — a typo never degrades to a no-op or an unfiltered result (the B-20 contract; see [document.md](document.md) → Behaviour contracts).
 
+### Request body limits (`src/http/body_limit.cr`)
+
+JSON routes read a request body through `Facet::HTTP::BodyLimit`. `BodyLimit.read_string` and `BodyLimit.copy` wrap the source IO in `CappedIO` and raise `BodyLimit::LimitExceeded` as soon as the total bytes pass the cap. The route writes a `413` with `Request body exceeds the maximum allowed size (<limit> bytes)`; routes that call `parse_body` directly let the exception reach `JsonErrorHandler`, which writes the same `413`.
+
+| Route family | Cap | Constant |
+| --- | --- | --- |
+| Regular JSON API route | 1 MiB | `BodyLimit::DEFAULT_JSON_BYTES` |
+| GET list body, QUERY list, `query_body_json`, document read body | 256 KiB | `BodyLimit::LIST_JSON_BYTES` |
+| OAuth JSON routes | 64 KiB | `BodyLimit::OAUTH_JSON_BYTES` |
+| Package registry JSON routes | 64 KiB | `BodyLimit::PACKAGE_JSON_BYTES` |
+| Artifact publish / purge JSON | 64 KiB | `Artifact::UploadLimits::PUBLISH_JSON_BYTES` / `PURGE_JSON_BYTES` |
+| Artifact admin list JSON | 256 KiB | `Artifact::UploadLimits::ADMIN_LIST_JSON_BYTES` |
+| Multipart and deploy uploads | Per-route streaming caps | `Artifact::UploadLimits` / `ImportExport::Staging` |
+
+`BodyLimit::MAX_REQUEST_BYTES` (64 MiB) is the global ceiling for the Kemal parameter parser (`Kemal.config.max_request_body_size`). Streaming upload routes read `env.request.body` directly and enforce their own caps while the body arrives, so the global ceiling does not bound them.
+
 ### QUERY method (RFC 10008)
 
 `QUERY` is a safe, cacheable request whose parameters ride the body. It exists so list calls stop overloading GET with a request body. The QUERY routes mirror the GET routes that already accept a JSON list body; GET keeps the body + query-string merge for backward compatibility, and QUERY is the format new clients should use. The search endpoint (`GET|QUERY /Api/:domain/search`, `GET|QUERY /Api/search`) joins the same pair with a route-specific body key (`q`) — see [`search.md`](search.md).
@@ -639,33 +657,33 @@ Responses set `Accept-Query: application/json` on both the GET and QUERY forms, 
 
 **Files:** `src/http/caching.cr`, `src/http/server.cr`, `src/http/rest_routes.cr`, `src/http/list_request.cr`, `src/document/list.cr`, `db/migrations/0001_document_store.sql`
 
-All document read routes emit `ETag` validators honored on the request side by `If-None-Match`. Document write routes (create, update, action) emit the same single-document validator on the response, so a writer holds the fresh validator without a follow-up read. The QUERY forms of the collection routes share the validator of their GET counterpart — the request digest comes from `ListRequest#to_json`, which is transport-independent, so the same parameters via GET and QUERY produce the same `ETag` and a client can switch methods and keep its validator:
+All document read routes emit `ETag` validators honored on the request side by `If-None-Match`. Every validator includes the caller's effective authorization (account, role, permissions, visible tags, and app grant), so a revoked or narrowed caller cannot receive a cached `304`. Every authorization gate runs before a `304` short-circuit, so `If-None-Match: *` cannot bypass authorization. Every response that carries a validator — `200` and `304` — sets `Cache-Control: private, no-store`, so a shared or browser cache never keeps a response body that depends on the credential. Document write routes (create, update, action) emit the same single-document validator on the response, so a writer holds the fresh validator without a follow-up read. The QUERY forms of the collection routes share the validator of their GET counterpart — the request digest comes from `ListRequest#to_json`, which is transport-independent, so the same parameters via GET and QUERY produce the same `ETag` and a client can switch methods and keep its validator:
 
 | Route | Validator | Bumps on |
 |---|---|---|
-| `GET /Api/:domain/:doctype/:id` (single document) | `<projection.state>:<definition row state>` — the ULID of the last mutation applied, joined with the doctype definition row's `state` | any mutation on this document, or any mutation on the doctype's definition row (a derived-column back-fill) |
-| `GET /Api/:domain/:doctype/:id/:rel/:child_id` (nested child read, any depth) | same — the child projection's composed tag, emitted by the `Document::Read::Result` branch of `Responders.write_result` | any mutation on the child document, or on the child doctype's definition row |
-| `GET`/`QUERY /Api/:domain/:doctype` (collection) | `<role>:<request_digest>:<version_tag>` — `version_tag` is `GREATEST(max(row updated_at), definition row updated_at)` | any mutation on *any* row of this doctype, live or tombstoned, or on the doctype's definition row |
-| `GET /Api/:domain/:doctype/:id/:rel` (nested child list, any depth) | `<role>:<request_digest>:<version_tag>` — `version_tag` is `max(updated_at)` scoped to *this parent's* children (`meta->>'parent_id' = $parent_id`) | any mutation on a child of this parent, live or tombstoned |
-| `GET /Api/:domain/:doctype/:id/:sidecar` (sidecar list) | `<role>:sidecar:<version_tag>` — `version_tag` is `max(updated_at)` over the host's live sidecars (matched by the `target` reference column) plus every tombstone of the sidecar doctype | any mutation on a sidecar of this host, or any soft-delete in the sidecar doctype |
+| `GET /Api/:domain/:doctype/:id` (single document) | `<projection.state>:<definition row state>:<role_fingerprint>` — the ULID of the last mutation applied, the doctype definition row's `state`, and the effective authorization fingerprint | any mutation on this document, any mutation on the doctype's definition row (a derived-column back-fill), or an effective authorization change |
+| `GET /Api/:domain/:doctype/:id/:rel/:child_id` (nested child read, any depth) | same — the child projection's composed tag, emitted by the `Document::Read::Result` branch of `Responders.write_result` | any mutation on the child document, on the child doctype's definition row, or an effective authorization change |
+| `GET`/`QUERY /Api/:domain/:doctype` (collection) | `<role_fingerprint>:<request_digest>:<version_tag>` — `version_tag` is `GREATEST(max(row updated_at), definition row updated_at)` | any mutation on *any* row of this doctype, live or tombstoned, on the doctype's definition row, or an effective authorization change |
+| `GET /Api/:domain/:doctype/:id/:rel` (nested child list, any depth) | `<role_fingerprint>:<request_digest>:<version_tag>` — `version_tag` is `max(updated_at)` scoped to *this parent's* children (`meta->>'parent_id' = $parent_id`) | any mutation on a child of this parent, live or tombstoned, or an effective authorization change |
+| `GET /Api/:domain/:doctype/:id/:sidecar` (sidecar list) | `<role_fingerprint>:sidecar:<version_tag>` — `version_tag` is `max(updated_at)` over the host's live sidecars (matched by the `target` reference column) plus every tombstone of the sidecar doctype | any mutation on a sidecar of this host, any soft-delete in the sidecar doctype, or an effective authorization change |
 
 The `version_tag` is always serialized via `Time#to_rfc3339(fraction_digits: 6)` and rendered as `"empty"` when no matching rows exist.
 
 #### Single-document ETag
 
-The validator is the projection's `state` column — which mirrors the mutation row that last touched it (see `db/migrations/0001_document_store.sql` — the projection trigger sets `state = mutation.id` on every action) — joined with the doctype definition row's `state` by `:` (`HTTP::Caching.document_tag`). The HTTP read route adds it on the response and short-circuits to `304 Not Modified` when the client sends a matching `If-None-Match`. The write branches of `Responders.write_result` (create, update, action) emit the same composed tag; on a write path `state` equals the new mutation id, so the header contains the body's `meta.mid`. A nil definition component (definition row missing) degrades to the bare `state` — it never yields a phantom 304, it only misses one revalidation.
+The validator is the projection's `state` column — which mirrors the mutation row that last touched it (see `db/migrations/0001_document_store.sql` — the projection trigger sets `state = mutation.id` on every action) — joined with the doctype definition row's `state` and the caller's effective authorization fingerprint by `:` (`HTTP::Caching.document_tag`). The HTTP read route adds it on the response and short-circuits to `304 Not Modified` when the client sends a matching `If-None-Match`, after `Document::Read` has authorized the read. The write branches of `Responders.write_result` (create, update, action) emit the same composed tag; on a write path `state` equals the new mutation id, so the header contains the body's `meta.mid`. A nil definition component (definition row missing) degrades to the bare `state` joined with the authorization fingerprint — it never yields a phantom 304, it only misses one revalidation.
 
-The second component exists because a document's response body is not a pure function of document mutations: `meta.display_name` renders from the doctype definition, and a derived-column back-fill (`Doctype::Reproject`) rewrites the stored `display_name` of every row without touching any document. The definition-row component rotates every document's validator in one step — clients holding a pre-reproject ETag get a `200`, not a phantom `304`.
+The definition component exists because a document's response body is not a pure function of document mutations: `meta.display_name` renders from the doctype definition, and a derived-column back-fill (`Doctype::Reproject`) rewrites the stored `display_name` of every row without touching any document. The definition-row component rotates every document's validator in one step — clients holding a pre-reproject ETag get a `200`, not a phantom `304`. The authorization component rotates the validator when the caller's permissions, visible tags, or app grant change, so a narrower field read mask or a revoked app grant never returns a stale `304` for a body served under wider access.
 
 `Document::Read` reads the definition row's `state` **before** it fetches the projection. A reproject leaves the document `state` unchanged but touches the definition row; reading the definition state first means an overlapping rebuild can never pair old content with the new validator (which would serve a stale `304` on the next GET). The response may pair new content with the old definition state — that only costs one extra revalidation, never a stale body.
 
 ```http
 GET /Api/identity/Person/<id>
 → 200
-ETag: "01J...:01K..."
+ETag: "01J...:01K...:01ACCOUNT:role:9d9adb31646a4256"
 
 GET /Api/identity/Person/<id>
-If-None-Match: "01J...:01K..."
+If-None-Match: "01J...:01K...:01ACCOUNT:role:9d9adb31646a4256"
 → 304
 ```
 
@@ -679,11 +697,11 @@ For collections, the server needs a single validator that bumps on any data chan
 "<role_fingerprint>:<request_digest>:<version_tag>"
 ```
 
-- **`role_fingerprint`** — `Caching.role_fingerprint(auth_context)`: `"system:<account_id>"` for the system bypass, `"<account_id>:<role_id>"` for an authenticated principal, or `"preview:<account_id>:<preview_domain>"` for a preview-mode capability principal (a preview principal carries no `ActiveRole` — the bound draft domain is the authorization boundary). Prevents a body cached under one role (or an admin's broader view) from being served with a 304 to a different account with the same `version_tag`.
+- **`role_fingerprint`** — `Caching.role_fingerprint(auth_context)`: `"system:<account_id>"` for the system bypass, `"<account_id>:<role_id>:<authorization_digest>"` for an authenticated principal, or `"preview:<account_id>:<preview_domain>"` for a preview-mode capability principal (a preview principal carries no `ActiveRole` — the bound draft domain is the authorization boundary). `authorization_digest` is a canonical 16-char SHA-256 digest of the role's visible tags, permission set, app id, and effective app grant. Prevents a body cached under one role (or an admin's broader view) from being served with a 304 to a different account with the same `version_tag`, and rotates the validator when permissions, visible tags, or an app grant change under the same role id.
 - **`request_digest`** — `Caching.list_request_fingerprint(list_req)`: a 16-char SHA-256 hex digest of `ListRequest#to_json` (the canonical, filter-sorted JSON serialization). The endpoint accepts parameters via JSON body, query string, or both, so the URL alone is insufficient — two semantically-equivalent `ListRequest`s collapse to the same digest regardless of transport.
 - **`version_tag`** — `Document::List.collection_version(db, domain, doc_type)`: the `GREATEST` of `max(updated_at)` over the doctype's rows and the doctype definition row's `updated_at`, serialized via `Time#to_rfc3339(fraction_digits: 6)` to preserve microsecond precision (the default Crystal `to_rfc3339` strips sub-second parts and would alias same-second mutations). Returns `"empty"` when the doctype has no rows. The definition-row component makes a definition mutation (an authoring edit, or the per-run touch of a derived-column back-fill) rotate the collection's validator even though no document row moved.
 
-On a cache hit, the collection route returns `304` *before* running the items query — the only DB cost is the O(log n) `max(updated_at)` lookup served by the composite index `idx_projections_doctype_updated_at ON projections (domain, doc_type, updated_at)` (`db/migrations/0001_document_store.sql`). Tombstones are intentionally included in the query (no `deleted_at IS NULL` filter) so soft-deletes bump `max(updated_at)` and bust stale caches.
+The collection route runs the class-level read gate (`ReadEnforcer.list_denied?`) **before** the cache short-circuit, so an unauthorized caller always receives `403` — never a `304` — even with `If-None-Match: *`. On a cache hit, the route returns `304` *before* running the items query — the only DB cost on top of authorization is the O(log n) `max(updated_at)` lookup served by the composite index `idx_projections_doctype_updated_at ON projections (domain, doc_type, updated_at)` (`db/migrations/0001_document_store.sql`). Tombstones are intentionally included in the query (no `deleted_at IS NULL` filter) so soft-deletes bump `max(updated_at)` and bust stale caches.
 
 #### Nested child and sidecar collection ETags
 
@@ -692,7 +710,7 @@ The nested child list route (`RestRoutes.rest_get`, odd rest segments at any dep
 - **Version scope** — `Document::List.child_collection_version(db, domain, doc_type, parent_id)` filters `meta->>'parent_id' = $parent_id`, so two parents of the same child doctype never share a validator. Tombstoned children keep `meta` (delete clears only `content`/`links`/`search`), so a soft-deleted child still matches the parent filter and bumps the tag. The lookup is served index-only by `idx_projections_parent_updated_at ON projections (domain, doc_type, (meta->>'parent_id'), updated_at)`.
 - **Request digest** — the child list forwards the full list grammar (the flat route's rule), so the fingerprint digests the whole parsed `ListRequest`: page, items, and sort always serialize, so two different pages or orders never share a validator, and two aggregates over different fields never alias.
 
-The short-circuit runs **after** the RBAC parent gate, so a caller without access always gets an authorization answer — the 403 class denial when it holds no read grant on the parent doctype, the non-disclosing `404` when a grant holder cannot see the parent — never a cache short-circuit (an `If-None-Match: *` must not buy a 304 past authorization).
+The short-circuit runs **after** the RBAC parent gate and the child-list gate (`ReadEnforcer.list_denied?`), so a caller without access always gets an authorization answer — the 403 class denial when it holds no read grant on the parent doctype or on a level of the child path, the non-disclosing `404` when a grant holder cannot see the parent — never a cache short-circuit (an `If-None-Match: *` must not buy a 304 past authorization).
 
 The sidecar list route composes `<role>:sidecar:<version_tag>` — every list parameter is fixed by the path (the `target` filter is the host URN), so the digest slot holds a constant marker. The version query (`Document::List.sidecar_collection_version`) matches live rows by the sidecar's declared `target` reference column, but includes every tombstone of the sidecar doctype **without** the column filter: `delete` clears `content`, so a tombstoned sidecar no longer carries its `target` and cannot be matched to its host. The tag therefore stays correct (a delete must bust the cache) at the cost of precision — a soft-deleted sidecar busts the tag of every host listing that sidecar doctype, not only its own host's. Gates (`ReadEnforcer.parent_authorized?` then `sidecar_authorized?`) run before the ETag check.
 
@@ -715,11 +733,11 @@ If-None-Match: "system:system:9d9adb31646a4256:2026-07-19T17:47:39.000123Z"
 #### `If-None-Match` parsing
 
 `Caching.not_modified?(env, tag)` handles the standard `If-None-Match` shapes:
-- `*` — always matches (returns 304).
+- `*` — matches unconditionally, so callers must authorize first (every document and collection route does).
 - `"value1", "value2"` — comma-separated validators; matches if any equals the strong ETag the server would emit.
 - `W/"value"` — weak validators sent by the client are treated as equivalent to the strong validator we emit (per RFC 7232 § 3.2, weak validators are acceptable for `If-None-Match` on GET).
 
-The server only emits strong validators. `Cache-Control: no-cache` is set on `304` responses so browsers and intermediaries revalidate every subsequent request (the validator is the cache, not a freshness lifetime).
+The server only emits strong validators. `Cache-Control: private, no-store` is set on every response that carries a validator (`200` and `304`) so shared caches never store a credential-dependent body and browsers revalidate every request.
 
 #### `If-Match` is refused
 

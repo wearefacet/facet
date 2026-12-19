@@ -4,6 +4,7 @@
 require "json"
 require "pg"
 require "../util/filter_set"
+require "../util/pagination"
 require "../util/time_helper"
 require "../rbac"
 require "../doctype/definition_store"
@@ -115,11 +116,13 @@ module Facet
       # applied for that dimension.
       #
       # Requires an `auth_context` for RBAC authorization.
-      # - Global audit (`doc_id` absent): requires system bypass or wildcard
-      #   `*.*` `read` permission. `domain` / `doc_type` narrow as filters.
-      #   An app-scoped identity (an `app_grant` attached) is denied before
-      #   the role check: a grant always names one concrete domain, so it
-      #   can never cover the cross-domain view. Denied → 403.
+      # - Global audit (`doc_id` absent): requires system bypass or an
+      #   unrestricted (`All`) wildcard `*.*` `read` permission. A scoped
+      #   wildcard line has no target doctype to resolve its scope, so it
+      #   is denied. `domain` / `doc_type` narrow as filters. An app-scoped
+      #   identity (an `app_grant` attached) is denied before the role
+      #   check: a grant always names one concrete domain, so it can never
+      #   cover the cross-domain view. Denied → 403.
       # - Document-history (`doc_id` present with `domain` / `doc_type`):
       #   enforces `ReadEnforcer.authorized?`. Denied → 404 (non-disclosing).
       #
@@ -157,7 +160,8 @@ module Facet
         filter_error = validate_filters(filters)
         return filter_error if filter_error
 
-        offset = (page - 1) * items_per_page
+        offset = Facet::Util::Pagination.offset(page, items_per_page)
+        return Facet::Util::Pagination.error if offset.nil?
         limit = items_per_page
 
         q = if include_children && domain && doc_type && doc_id
@@ -715,13 +719,16 @@ module Facet
       # target — 403 when the caller holds no read grant on the doctype at
       # all, the non-disclosing 404 when a grant holder cannot see the
       # target. `doc_id` absent → global
-      # mode: requires wildcard `*.*` `read`; `domain` / `doc_type` act as
-      # filters, never as gates — a caller that holds the wildcard read
-      # may ask "what changed in domain X" in one call. An app-scoped
-      # identity is denied the global mode before the role check (the
-      # Layer-1 ceiling): a grant always names one concrete domain, so it
-      # can never cover the cross-domain view, and a domain filter would
-      # still return rows of doctypes the grant does not name.
+      # mode: requires an unrestricted (`All`) wildcard `*.*` `read`;
+      # `domain` / `doc_type` act as filters, never as gates — a caller
+      # that holds the wildcard read may ask "what changed in domain X" in
+      # one call. A `Scoped` result is denied: the global view has no
+      # target doctype, so the named scope cannot apply to any row. An
+      # app-scoped identity is denied the global mode before the role
+      # check (the Layer-1 ceiling): a grant always names one concrete
+      # domain, so it can never cover the cross-domain view, and a domain
+      # filter would still return rows of doctypes the grant does not
+      # name.
       private def self.authorize(
         auth_context : RBAC::AuthContext,
         db : DB::Connection,
@@ -748,7 +755,7 @@ module Facet
           end
         else
           # Global audit log (with optional domain/doc_type filters) —
-          # requires wildcard read permission.
+          # requires an unrestricted wildcard read permission.
           #
           # Layer-1 app-grant ceiling, before the role check: an
           # app-scoped identity is denied the global mode outright. A
@@ -762,12 +769,13 @@ module Facet
             return Facet::ServiceError.new(403, "Forbidden")
           end
           result = auth_context.can?("read", "*.*")
-          if result.is_a?(RBAC::CanResult::Denied)
+          unless result.is_a?(RBAC::CanResult::All)
             return Facet::ServiceError.new(403, "Forbidden")
           end
-          # Both `All` and `Scoped` pass: any wildcard-read access grants
-          # the privileged global audit view. App-scoped callers never
-          # reach here — the ceiling denied them above.
+          # Only `All` passes. A `Scoped` wildcard line has no target
+          # doctype to resolve its scope, so it cannot narrow this
+          # cross-domain query. App-scoped callers never reach here — the
+          # ceiling denied them above.
         end
 
         nil

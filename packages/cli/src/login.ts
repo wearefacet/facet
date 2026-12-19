@@ -281,11 +281,25 @@ async function readMe(
 	return me;
 }
 
+/** The direct platform launcher for one browser URL. */
+export function browserLaunch(
+	url: string,
+	platform: NodeJS.Platform = process.platform
+): { command: string; args: string[] } {
+	if (platform === 'darwin') {
+		return { command: 'open', args: [url] };
+	}
+	if (platform === 'win32') {
+		// Invoke the URL protocol handler directly. `cmd /c start` interprets
+		// shell metacharacters in a server-supplied URL.
+		return { command: 'rundll32', args: ['url.dll,FileProtocolHandler', url] };
+	}
+	return { command: 'xdg-open', args: [url] };
+}
+
 /** Opens the platform browser. Fails only when no helper exists at all. */
 async function openBrowser(url: string): Promise<void> {
-	const platform = process.platform;
-	const command = platform === 'darwin' ? 'open' : platform === 'win32' ? 'cmd' : 'xdg-open';
-	const args = platform === 'win32' ? ['/c', 'start', '', url] : [url];
+	const { command, args } = browserLaunch(url);
 	await new Promise<void>((resolve, reject) => {
 		const child = spawn(command, args, { stdio: 'ignore', detached: true });
 		child.on('error', reject);
@@ -398,6 +412,28 @@ export function wantsDeviceFlow(flag: boolean | undefined): boolean {
 	return flag === true || process.env['FACET_LOGIN_FLOW'] === 'device';
 }
 
+/** Accepts a device verification URL only on the instance's HTTPS origin. */
+function deviceVerificationUrl(value: string, instanceUrl: string, field: string): string {
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		throw new LoginError(`The device authorization endpoint returned an invalid ${field}.`);
+	}
+	const expectedOrigin = new URL(instanceUrl).origin;
+	if (
+		url.protocol !== 'https:' ||
+		url.origin !== expectedOrigin ||
+		url.username !== '' ||
+		url.password !== ''
+	) {
+		throw new LoginError(
+			`The device authorization endpoint returned a ${field} outside the expected HTTPS origin ${expectedOrigin}.`
+		);
+	}
+	return url.toString();
+}
+
 /** What `POST /OAuth/device_authorization` answers (RFC 8628 §3.2). */
 export interface DeviceAuthorization {
 	device_code: string;
@@ -452,8 +488,16 @@ export async function requestDeviceAuthorization(
 	return {
 		device_code: payload.device_code,
 		user_code: payload.user_code,
-		verification_uri: payload.verification_uri,
-		verification_uri_complete: payload.verification_uri_complete,
+		verification_uri: deviceVerificationUrl(
+			payload.verification_uri,
+			instanceUrl,
+			'verification_uri'
+		),
+		verification_uri_complete: deviceVerificationUrl(
+			payload.verification_uri_complete,
+			instanceUrl,
+			'verification_uri_complete'
+		),
 		expires_in: payload.expires_in,
 		interval: payload.interval
 	};

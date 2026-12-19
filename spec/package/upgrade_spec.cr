@@ -663,6 +663,115 @@ module Facet
             content["fields"].as_h.keys.sort!.should eq(["hand_field", "name"])
           end
         end
+
+        it "refuses a caller with create but not update on an existing surface" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
+
+            perms = [rbac_perm("create", "core.Domain"), rbac_perm("create", "iam.RoleTemplate")]
+            caller = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgcreate",
+              rbac_role(perms, "pkg_create_only"))
+
+            result = Upgrade.call(db, pkg_up_envelope("2.0.0", 2), caller: caller)
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.message.should contain("update on core.Domain")
+
+            content = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+              "AND id = 'pkgsrc.Widget' AND deleted_at IS NULL",
+              as: JSON::Any)
+            content["schema_version"].as_i.should eq(1)
+            record = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.pkgone' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record["package_version"].as_s.should eq("1.0.0")
+          end
+        end
+
+        it "requires create for a surface the release adds" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1, with_template: false)).should be_a(Install::Result)
+
+            perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_update_only",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 100,
+            )
+            caller = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgupdateonly", role)
+
+            result = Upgrade.call(db, pkg_up_envelope("2.0.0", 2, with_template: true), caller: caller)
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.message.should contain("create on iam.RoleTemplate")
+          end
+        end
+
+        it "allows a caller holding update on the existing surfaces" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
+
+            perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_upgrader",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 100,
+            )
+            caller = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgupgrader", role)
+
+            result = Upgrade.call(db, pkg_up_envelope("2.0.0", 2), caller: caller)
+            res = result.should be_a(Upgrade::Result)
+            res.status.should eq("installed")
+
+            content = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DocType' " \
+              "AND id = 'pkgsrc.Widget' AND deleted_at IS NULL",
+              as: JSON::Any)
+            content["schema_version"].as_i.should eq(2)
+          end
+        end
+
+        it "refuses a caller below the role-authority ceiling of a template" do
+          with_db do |db|
+            pkg_up_reseed(db)
+            Install.call(db, pkg_up_envelope("1.0.0", 1)).should be_a(Install::Result)
+
+            Facet::Document::Create.call(db, "iam", "Roles", %({
+              "name": "pkg_high_role",
+              "level": 80,
+              "description": "high role",
+              "template_refs": ["sales"]
+            }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+
+            perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_low_upgrader",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 10,
+            )
+            caller = Facet::RBAC::AuthContext.authenticated("iam.Account.pkglowupgrader", role)
+
+            result = Upgrade.call(db, pkg_up_envelope("2.0.0", 2, template_description: "template sales v2"), caller: caller)
+            err = result.should be_a(Facet::ServiceError)
+            err.status.should eq(403)
+            err.message.should contain("Role authority refused this write")
+            err.details.not_nil!.map(&.message).join(" ").should contain("above the caller level")
+
+            template = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'RoleTemplate' " \
+              "AND id = 'iam.RoleTemplate.sales' AND deleted_at IS NULL",
+              as: JSON::Any)
+            template["description"].as_s.should eq("template sales")
+          end
+        end
       end
     end
   end

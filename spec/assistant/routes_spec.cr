@@ -984,6 +984,199 @@ describe "Assistant Conversation Ownership" do
   end
 end
 
+# A real principal whose active role carries the given permission lines —
+# used to exercise stream permission re-checks without a role document.
+private def auth_as_permissions(
+  account_id : String,
+  permissions : Array({String, String}),
+) : Facet::RBAC::AuthContext
+  perms = permissions.map do |(action, on)|
+    domain, doctype = on.split(".", 2)
+    Facet::RBAC::Permission.new(action: action, domain: domain, path: [doctype])
+  end
+  role = Facet::RBAC::ActiveRole.new(
+    role_id: "iam.Roles.test_permissions",
+    visible_tags: Set{"default"},
+    permissions: perms,
+  )
+  Facet::RBAC::AuthContext.authenticated(account_id, role)
+end
+
+describe "Assistant authentication gate" do
+  after_each { Fiber.current.auth_context = nil }
+
+  it "rejects anonymous callers on every assistant route" do
+    conv_id = nil
+    turn_token = "anon_turn_#{unique_suffix}"
+    with_db do |db|
+      conv_id = insert_conversation(db, %({"kind":"general-assistance"}))
+      db.exec(
+        "INSERT INTO agent_turns (id, conversation_id, idx, status, turn_token) VALUES ($1, $2, 1, 'done', $3)",
+        Facet::Util::ScriptHelpers.ulid, conv_id, turn_token,
+      )
+    end
+
+    json_headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
+    stream_body = JSON.build { |j| j.object { j.field "content", "hello" } }
+    turn_body = %({
+      "request_messages": [{"role": "user", "content": "hi"}],
+      "response_messages": [{"role": "assistant", "content": "yo"}],
+      "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+    })
+
+    requests = [
+      HTTP::Request.new("GET", "/Api/assistant/conversations"),
+      HTTP::Request.new("QUERY", "/Api/assistant/conversations", headers: json_headers, body: "{}"),
+      HTTP::Request.new("POST", "/Api/assistant/conversations", headers: json_headers, body: conversation_body),
+      HTTP::Request.new("GET", "/Api/assistant/conversations/#{conv_id}"),
+      HTTP::Request.new("PATCH", "/Api/assistant/conversations/#{conv_id}", headers: json_headers, body: %({"archived": true})),
+      HTTP::Request.new("GET", "/Api/assistant/conversations/#{conv_id}/turns"),
+      HTTP::Request.new("GET", "/Api/assistant/conversations/#{conv_id}/turns/latest"),
+      HTTP::Request.new("POST", "/Api/assistant/conversations/#{conv_id}/turns", headers: json_headers, body: turn_body),
+      HTTP::Request.new("POST", "/Api/assistant/conversations/#{conv_id}/stream", headers: json_headers, body: stream_body),
+      HTTP::Request.new("POST", "/Api/assistant/cancel/#{turn_token}", headers: json_headers, body: "{}"),
+      HTTP::Request.new("GET", "/Api/assistant/usage"),
+      HTTP::Request.new("POST", "/Api/assistant/domain-builder/conversations", headers: json_headers, body: "{}"),
+      HTTP::Request.new("POST", "/Api/assistant/workspace/conversations", headers: json_headers, body: "{}"),
+      HTTP::Request.new("GET", "/Api/assistant/workspace/conversations/#{conv_id}"),
+      HTTP::Request.new("POST", "/Api/assistant/app/conversations", headers: json_headers, body: "{}"),
+    ]
+
+    anon = Facet::RBAC::AuthContext.denied
+    requests.each do |request|
+      response = call_api_as(request, anon)
+      assert_http_status(response, 401)
+      JSON.parse(response.body)["error"].as_s.should contain("Authentication")
+    end
+
+    # Nothing was written or changed by the rejected requests.
+    with_db do |db|
+      db.query_one("SELECT COUNT(*) FROM agent_conversations", as: Int64).should eq(1)
+      db.query_one("SELECT COUNT(*) FROM agent_turns", as: Int64).should eq(1)
+      db.query_one("SELECT archived_at FROM agent_conversations WHERE id = $1", conv_id, as: Time?).should be_nil
+    end
+  end
+
+  it "rejects the anonymous-role principal as well" do
+    role = Facet::RBAC::ActiveRole.new(
+      role_id: "anonymous",
+      visible_tags: Set{"default"},
+      permissions: [] of Facet::RBAC::Permission,
+    )
+    response = call_api_as(
+      HTTP::Request.new("GET", "/Api/assistant/conversations"),
+      Facet::RBAC::AuthContext.anonymous(role),
+    )
+
+    assert_http_status(response, 401)
+    JSON.parse(response.body)["error"].as_s.should contain("Authentication")
+  end
+
+  it "lets the system principal read and list reserved-kind conversations" do
+    owner = Facet::Util::ScriptHelpers.ulid
+    conv_id = nil
+    with_db do |db|
+      conv_id = insert_conversation(db, %({"kind":"workspace","created_by":"#{owner}"}))
+    end
+
+    system = Facet::RBAC::AuthContext.system
+    get_response = call_api_as(
+      HTTP::Request.new("GET", "/Api/assistant/conversations/#{conv_id}"),
+      system,
+    )
+    assert_http_status(get_response, 200)
+
+    list_response = call_api_as(
+      HTTP::Request.new("GET", "/Api/assistant/conversations?filters[context.kind__eq]=workspace"),
+      system,
+    )
+    assert_http_status(list_response, 200)
+    JSON.parse(list_response.body)["data"].as_a.size.should eq(1)
+  end
+end
+
+describe "Assistant cancel ownership" do
+  after_each { Fiber.current.auth_context = nil }
+
+  it "rejects a non-owner cancel and allows the owner and system" do
+    owner = Facet::Util::ScriptHelpers.ulid
+    other = Facet::Util::ScriptHelpers.ulid
+    turn_token = "cancel_turn_#{unique_suffix}"
+    with_db do |db|
+      conv_id = insert_conversation(db, %({"kind":"domain-builder","draft_domain":"_own","created_by":"#{owner}"}))
+      db.exec(
+        "INSERT INTO agent_turns (id, conversation_id, idx, status, turn_token) VALUES ($1, $2, 1, 'running', $3)",
+        Facet::Util::ScriptHelpers.ulid, conv_id, turn_token,
+      )
+    end
+
+    headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
+
+    denied = call_api_as(
+      HTTP::Request.new("POST", "/Api/assistant/cancel/#{turn_token}", headers: headers, body: "{}"),
+      auth_as(other),
+    )
+    assert_http_status(denied, 403)
+    JSON.parse(denied.body)["error"].as_s.should contain("access")
+
+    allowed = call_api_as(
+      HTTP::Request.new("POST", "/Api/assistant/cancel/#{turn_token}", headers: headers, body: "{}"),
+      auth_as(owner),
+    )
+    assert_http_status(allowed, 200)
+    JSON.parse(allowed.body)["cancelled"].as_bool.should be_true
+
+    system_allowed = call_api_as(
+      HTTP::Request.new("POST", "/Api/assistant/cancel/#{turn_token}", headers: headers, body: "{}"),
+      Facet::RBAC::AuthContext.system,
+    )
+    assert_http_status(system_allowed, 200)
+  end
+end
+
+describe "Assistant stream permission re-check" do
+  after_each { Fiber.current.auth_context = nil }
+
+  it "denies a domain-builder owner whose builder permission was removed" do
+    owner = Facet::Util::ScriptHelpers.ulid
+    draft_id = "_draft_#{unique_suffix}"
+    conv_id = nil
+    with_db do |db|
+      db.exec(
+        "INSERT INTO projections (domain, doc_type, id, content, state, updated_at, created_at) " \
+        "VALUES ('core', 'Domain', $1, '{\"draft\":true}', 'state', now(), now())",
+        draft_id,
+      )
+      conv_id = insert_conversation(db, %({"kind":"domain-builder","draft_domain":"#{draft_id}","created_by":"#{owner}"}))
+    end
+
+    headers = HTTP::Headers{"Content-Type" => "application/json", "X-Requested-With" => "XMLHttpRequest"}
+    body = JSON.build { |j| j.object { j.field "content", "hello" } }
+    response = call_api_as(
+      HTTP::Request.new("POST", "/Api/assistant/conversations/#{conv_id}/stream", headers: headers, body: body),
+      auth_as(owner),
+    )
+
+    assert_http_status(response, 403)
+    response.headers["Content-Type"]?.to_s.should contain("json")
+    JSON.parse(response.body)["error"].as_s.should contain("domain-builder")
+
+    with_db do |db|
+      db.query_one("SELECT COUNT(*) FROM agent_turns WHERE conversation_id = $1", conv_id, as: Int64).should eq(0)
+    end
+  end
+
+  it "admits a domain-builder owner holding the builder permission" do
+    owner = Facet::Util::ScriptHelpers.ulid
+    ctx = auth_as_permissions(owner, [
+      {"create", "core.Domain"},
+      {"create", "core.DocType"},
+    ])
+
+    Facet::Assistant::DomainBuilder::Routes.authorized_for_draft?(ctx, "_draft").should be_true
+  end
+end
+
 # ── Usage-limit gate + meter endpoint ──────────────────────────────────
 
 # Inserts an `iam.Roles` projection enabling the assistant with a budget.

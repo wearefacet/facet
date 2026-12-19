@@ -8,6 +8,7 @@ require "./responders"
 require "../iam/api_key"
 require "../iam/helpers"
 require "../rbac"
+require "./body_limit"
 
 module Facet
   module HTTP
@@ -19,16 +20,29 @@ module Facet
 
       # ── Body parsing ──────────────────────────────────────────────────────
 
-      # Parses the JSON body from a Kemal request env.
-      # Returns `nil` when the body is empty or missing.
-      def parse_body(env) : String?
-        env.request.body.try(&.gets_to_end)
+      # Parses the JSON body from a Kemal request env, capped at `max_bytes`.
+      # Returns `nil` when the body is empty or missing. Raises
+      # `BodyLimit::LimitExceeded` when the body exceeds the cap;
+      # `JsonErrorHandler` renders the 413 response.
+      def parse_body(env, max_bytes : Int64 = BodyLimit::DEFAULT_JSON_BYTES) : String?
+        io = env.request.body
+        return nil if io.nil?
+        BodyLimit.read_string(io, max_bytes)
+      end
+
+      # Parses the JSON body from a Kemal request env, capped at
+      # `max_bytes`. Returns nil when the body is absent, or a 413
+      # `Facet::ServiceError` when the body exceeds the cap.
+      def parse_body_capped(env, max_bytes : Int64) : String | Facet::ServiceError?
+        parse_body(env, max_bytes)
+      rescue ex : BodyLimit::LimitExceeded
+        Facet::ServiceError.new(413, "Request body exceeds the maximum allowed size (#{ex.limit} bytes)")
       end
 
       # Parses the body from env, or writes a 422 JSON error and returns nil.
       # Use with `|| next` in route handlers.
-      def require_body(env) : String?
-        body = parse_body(env)
+      def require_body(env, max_bytes : Int64 = BodyLimit::DEFAULT_JSON_BYTES) : String?
+        body = parse_body(env, max_bytes)
         if body.nil? || body.empty?
           Responders.write_json_error(env, 422, "Request body is required")
           return nil
@@ -61,14 +75,14 @@ module Facet
       # parsed body JSON (`nil` when the body is empty) so a route can read
       # keys beyond the list-request contract (`include` on the history
       # routes, `status` on the webhook-calls route).
-      def query_list_request(env) : ListRequest?
-        query_list_request_with(env, ListRequest::ALL_BODY_KEYS, ->(_body : JSON::Any?) { nil })
+      def query_list_request(env, *, max_body_bytes : Int64? = nil) : ListRequest?
+        query_list_request_with(env, ListRequest::ALL_BODY_KEYS, ->(_body : JSON::Any?) { nil }, max_body_bytes)
       end
 
       # Body-only QUERY parse with a narrowed admitted set and no handler
       # block — the shape the global audit list runs.
-      def query_list_request(env, admitted_keys : Set(String)) : ListRequest?
-        query_list_request_with(env, admitted_keys, ->(_body : JSON::Any?) { nil })
+      def query_list_request(env, admitted_keys : Set(String), *, max_body_bytes : Int64? = nil) : ListRequest?
+        query_list_request_with(env, admitted_keys, ->(_body : JSON::Any?) { nil }, max_body_bytes)
       end
 
       # `admitted_keys` narrows the body grammar to the keys the route
@@ -81,22 +95,31 @@ module Facet
         env,
         admitted_keys : Set(String) = ListRequest::ALL_BODY_KEYS,
         extra_body_keys : Set(String) = Set(String).new,
+        *,
+        max_body_bytes : Int64? = nil,
         &block : JSON::Any? -> Nil
       ) : ListRequest?
-        query_list_request_with(env, admitted_keys + extra_body_keys, block)
+        query_list_request_with(env, admitted_keys + extra_body_keys, block, max_body_bytes)
       end
 
       private def query_list_request_with(
         env,
         admitted_keys : Set(String),
         block : Proc(JSON::Any?, Nil),
+        max_body_bytes : Int64? = nil,
       ) : ListRequest?
         if (raw_query = env.request.query) && !raw_query.empty?
           Responders.error_response(env, 422, "QUERY does not accept query parameters; put them in the request body")
           return nil
         end
 
-        raw = parse_body(env)
+        raw = case capped = parse_body_capped(env, max_body_bytes || BodyLimit::LIST_JSON_BYTES)
+              when Facet::ServiceError
+                Responders.error_response(env, capped.status, capped.message)
+                return nil
+              else
+                capped
+              end
         return ListRequest.new if raw.nil? || raw.empty?
 
         unless json_content_type?(env.request.headers["Content-Type"]?)
@@ -149,8 +172,9 @@ module Facet
         extra_query_keys : Set(String) = Set(String).new,
         admitted_body_keys : Set(String) = ListRequest::ALL_BODY_KEYS,
         admitted_query_keys : Set(String) = ListRequest::ALL_QUERY_KEYS,
+        max_body_bytes : Int64? = nil,
       ) : ListRequest?
-        result = ListRequest.from_request(env, strict, extra_query_keys, admitted_body_keys, admitted_query_keys)
+        result = ListRequest.from_request(env, strict, extra_query_keys, admitted_body_keys, admitted_query_keys, max_body_bytes)
         if result.is_a?(Facet::ServiceError)
           Responders.error_response(env, result.status, result.message)
           return nil
@@ -169,13 +193,19 @@ module Facet
       #
       # Returns `nil` after writing the error response — use with
       # `|| return` in route handlers.
-      def query_body_json(env) : JSON::Any?
+      def query_body_json(env, max_bytes : Int64 = BodyLimit::LIST_JSON_BYTES) : JSON::Any?
         if (raw_query = env.request.query) && !raw_query.empty?
           Responders.error_response(env, 422, "QUERY does not accept query parameters; put them in the request body")
           return nil
         end
 
-        raw = parse_body(env)
+        raw = case capped = parse_body_capped(env, max_bytes)
+              when Facet::ServiceError
+                Responders.error_response(env, capped.status, capped.message)
+                return nil
+              else
+                capped
+              end
         return JSON.parse("{}") if raw.nil? || raw.empty?
 
         unless json_content_type?(env.request.headers["Content-Type"]?)
@@ -326,6 +356,82 @@ module Facet
         return account_id if account_id
         Responders.error_response(env, 401, "Authentication required")
         nil
+      end
+
+      # Extracts the caller's account id for an account-management route that
+      # only a plain browser session may call. Like `require_account`, but a
+      # machine or scoped credential is refused with 403: an app token, an
+      # app-owned API key, a self-service API key (`api_key_id`), or an MCP
+      # principal (`acting_role`). The system bypass, the preview capability,
+      # and the anonymous fallback still refuse with 401 — they are not
+      # account sessions. Use with `|| next`.
+      #
+      # With `AuthHandler` disabled (test mode) no context is pinned. The
+      # gate then verifies the presented token's signature itself: a `fct_`
+      # API key or a non-access token type (`app`, `preview`) answers 403,
+      # and only a verified access-token `sub` names the account.
+      def require_browser_session_account(env) : String?
+        context = Fiber.current.auth_context
+        return browser_session_account_id(env, context) if context
+
+        unless HTTP::AuthHandler.enabled?
+          return test_mode_browser_session_account_id(env)
+        end
+
+        Responders.error_response(env, 401, "Authentication required")
+        nil
+      end
+
+      # The account id of a plain browser-session context, or nil after
+      # writing the matching error. Machine credentials answer 403; missing
+      # or non-account principals answer 401.
+      private def browser_session_account_id(env, context : Facet::RBAC::AuthContext) : String?
+        if context.system? || context.preview? || !context.principal.is_a?(Facet::RBAC::Principal::Real)
+          Responders.error_response(env, 401, "Authentication required")
+          return nil
+        end
+
+        account_id = context.account_id
+        if account_id == "anonymous"
+          Responders.error_response(env, 401, "Authentication required")
+          return nil
+        end
+
+        if context.app_scoped? || context.app_id || context.api_key_id || context.acting_role
+          Responders.error_response(env, 403, "Forbidden")
+          return nil
+        end
+
+        account_id
+      end
+
+      # Test-mode fallback for `require_browser_session_account`: verifies the
+      # presented token and refuses API keys and non-access token types.
+      private def test_mode_browser_session_account_id(env) : String?
+        token = extract_access_token(env)
+        if token.nil? || token.empty?
+          Responders.error_response(env, 401, "Authentication required")
+          return nil
+        end
+
+        if IAM::ApiKey.token?(token)
+          Responders.error_response(env, 403, "Forbidden")
+          return nil
+        end
+
+        typ = IAM::Helpers.verified_jwt_claim(token, "typ")
+        if typ && typ != IAM::JWT::ACCESS_TOKEN_TYP
+          Responders.error_response(env, 403, "Forbidden")
+          return nil
+        end
+
+        account_id = IAM::Helpers.verified_jwt_claim(token, "sub")
+        if account_id.nil? || account_id == "anonymous" || account_id == "system"
+          Responders.error_response(env, 401, "Authentication required")
+          return nil
+        end
+
+        account_id
       end
 
       # Extracts the caller's active role id (the role content name, e.g.

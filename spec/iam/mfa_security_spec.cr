@@ -1,0 +1,259 @@
+# SPDX-License-Identifier: BUSL-1.1
+# Copyright (c) 2026 Amplitude Solutions Ltd
+
+require "../spec_helper"
+require "../../src/iam"
+require "../../src/http/server"
+require "../support/app_helper"
+require "../support/oauth_helper"
+require "../support/http_helper"
+require "../support/http_helpers"
+require "../support/iam_helper"
+require "../support/redis_helper"
+
+HTTPTest.init
+
+private def mfa_security_post(
+  path : String,
+  headers : HTTP::Headers,
+  body : Hash(String, String),
+) : HTTP::Client::Response
+  headers["Content-Type"] = "application/json"
+  call_api(HTTP::Request.new("POST", path, headers: headers, body: body.to_json))
+end
+
+private def mfa_security_session_token(
+  account_id : String,
+  role : String = "iam.Roles.admin",
+) : String
+  sid, _ = Facet::IAM::RedisSession.create(account_id: account_id, active_role: role)
+  payload, _ = Facet::IAM::JWT.build_access_payload(account_id, sid, role)
+  Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
+end
+
+private def mfa_enabled?(db : DB::Connection, account_id : String) : Bool
+  content = db.query_one(
+    "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+    account_id, as: JSON::Any)
+  content["mfa_enabled"].as_bool
+end
+
+# MFA management is a browser-session surface with a recent-confirmation
+# requirement. The regression suite locks in finding 4 of the security
+# review:
+# - app tokens and API keys cannot call setup, verify, or disable;
+# - an MFA code is only minted after a recent password or current MFA
+#   confirmation;
+# - the current enrollment and its backup codes stay active until the
+#   replacement secret verifies.
+describe "MFA management security" do
+  around_each do |example|
+    redis_cleanup
+    Facet::HTTP::AuthHandler.enabled = true
+    begin
+      example.run
+    ensure
+      Facet::HTTP::AuthHandler.enabled = false
+      redis_cleanup
+    end
+  end
+
+  before_each do
+    with_db do |db|
+      seed_app_doctypes(db)
+      seed_iam_doctypes(db)
+    end
+  end
+
+  it "refuses app tokens on MFA setup, verify, and disable without mutating state" do
+    with_db do |db|
+      app_id, _ = create_test_app(db, "mfa-app-token",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, email: "mfa-app-token@example.com", password: "pw-pw-pw")
+      doc_ref = "iam.Account.#{account_id}"
+      headers = bearer_headers(sign_app_token(account_id, "iam.Roles.admin", app_id))
+
+      setup = mfa_security_post("/Api/iam/mfa/totp/setup", headers, {"password" => "pw-pw-pw"})
+      assert_http_status(setup, 403)
+      Facet::Secrets.reveal(db, doc_ref, "mfa").should be_nil
+
+      provisional = Facet::IAM::MFA.setup(db, account_id, "mfa-app-token@example.com")
+      provisional.should be_a(Facet::IAM::MFA::SetupResult)
+      secret = provisional.as(Facet::IAM::MFA::SetupResult).secret
+      code = Facet::IAM::TOTP.generate(secret)
+
+      verify = mfa_security_post("/Api/iam/mfa/totp/verify", headers,
+        {"code" => code, "password" => "pw-pw-pw"})
+      assert_http_status(verify, 403)
+      mfa_enabled?(db, account_id).should be_false
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(0)
+
+      # Enable through the service so the disable route reaches its channel
+      # gate against a live enrollment.
+      Facet::IAM::MFA.verify(db, account_id, code).should be_a(Facet::IAM::MFA::VerifyResult)
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(Facet::IAM::BackupCodes::COUNT)
+
+      disable = mfa_security_post("/Api/iam/mfa/disable", headers,
+        {"account_id" => account_id, "password" => "pw-pw-pw"})
+      assert_http_status(disable, 403)
+      mfa_enabled?(db, account_id).should be_true
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(Facet::IAM::BackupCodes::COUNT)
+    end
+  end
+
+  it "refuses self-service API keys on MFA setup, verify, disable, and backup codes" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "mfa-key@example.com", password: "pw-pw-pw")
+      doc_ref = "iam.Account.#{account_id}"
+      key = Facet::IAM::ApiKey.generate(db, account_id, "iam.Roles.admin", "mfa-key")
+      headers = bearer_headers(key.key)
+
+      setup = mfa_security_post("/Api/iam/mfa/totp/setup", headers, {"password" => "pw-pw-pw"})
+      assert_http_status(setup, 403)
+      Facet::Secrets.reveal(db, doc_ref, "mfa").should be_nil
+
+      provisional = Facet::IAM::MFA.setup(db, account_id, "mfa-key@example.com")
+      provisional.should be_a(Facet::IAM::MFA::SetupResult)
+      secret = provisional.as(Facet::IAM::MFA::SetupResult).secret
+      code = Facet::IAM::TOTP.generate(secret)
+
+      verify = mfa_security_post("/Api/iam/mfa/totp/verify", headers,
+        {"code" => code, "password" => "pw-pw-pw"})
+      assert_http_status(verify, 403)
+      mfa_enabled?(db, account_id).should be_false
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(0)
+
+      Facet::IAM::MFA.verify(db, account_id, code).should be_a(Facet::IAM::MFA::VerifyResult)
+
+      disable = mfa_security_post("/Api/iam/mfa/disable", headers,
+        {"account_id" => account_id, "password" => "pw-pw-pw"})
+      assert_http_status(disable, 403)
+      mfa_enabled?(db, account_id).should be_true
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(Facet::IAM::BackupCodes::COUNT)
+    end
+  end
+
+  it "refuses app-owned API keys on MFA setup and verify" do
+    with_db do |db|
+      app_id, _ = create_test_app(db, "mfa-app-key",
+        client_type: "confidential",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      account_id = create_test_account(db, email: "mfa-app-key@example.com", password: "pw-pw-pw")
+      key = Facet::IAM::ApiKey.generate(db, account_id, "iam.Roles.admin", "mfa-app-key",
+        nil, app_id)
+      headers = bearer_headers(key.key)
+
+      setup = mfa_security_post("/Api/iam/mfa/totp/setup", headers, {"password" => "pw-pw-pw"})
+      assert_http_status(setup, 403)
+
+      provisional = Facet::IAM::MFA.setup(db, account_id, "mfa-app-key@example.com")
+      provisional.should be_a(Facet::IAM::MFA::SetupResult)
+      code = Facet::IAM::TOTP.generate(provisional.as(Facet::IAM::MFA::SetupResult).secret)
+
+      verify = mfa_security_post("/Api/iam/mfa/totp/verify", headers,
+        {"code" => code, "password" => "pw-pw-pw"})
+      assert_http_status(verify, 403)
+      mfa_enabled?(db, account_id).should be_false
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(0)
+    end
+  end
+
+  it "requires a recent password or MFA confirmation on setup, verify, and disable" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "mfa-confirm@example.com", password: "pw-pw-pw")
+      headers = bearer_headers(mfa_security_session_token(account_id))
+
+      missing = mfa_security_post("/Api/iam/mfa/totp/setup", headers,
+        {"account" => "mfa-confirm@example.com"})
+      assert_http_status(missing, 403)
+      JSON.parse(missing.body)["error"].as_s.should contain("Recent password or MFA confirmation")
+
+      wrong = mfa_security_post("/Api/iam/mfa/totp/setup", headers, {"password" => "wrong-password"})
+      assert_http_status(wrong, 403)
+      JSON.parse(wrong.body)["error"].as_s.should eq("Recent confirmation is invalid")
+
+      setup = mfa_security_post("/Api/iam/mfa/totp/setup", headers,
+        {"account" => "mfa-confirm@example.com", "password" => "pw-pw-pw"})
+      assert_http_status(setup, 200)
+      secret = JSON.parse(setup.body)["secret"].as_s
+      code = Facet::IAM::TOTP.generate(secret)
+
+      no_confirm = mfa_security_post("/Api/iam/mfa/totp/verify", headers, {"code" => code})
+      assert_http_status(no_confirm, 403)
+      mfa_enabled?(db, account_id).should be_false
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(0)
+
+      wrong_confirm = mfa_security_post("/Api/iam/mfa/totp/verify", headers,
+        {"code" => code, "password" => "wrong-password"})
+      assert_http_status(wrong_confirm, 403)
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(0)
+
+      verify = mfa_security_post("/Api/iam/mfa/totp/verify", headers,
+        {"code" => code, "password" => "pw-pw-pw"})
+      assert_http_status(verify, 200)
+      JSON.parse(verify.body)["backup_codes"].as_a.size.should eq(Facet::IAM::BackupCodes::COUNT)
+
+      no_confirm_disable = mfa_security_post("/Api/iam/mfa/disable", headers,
+        {"account_id" => account_id})
+      assert_http_status(no_confirm_disable, 403)
+      mfa_enabled?(db, account_id).should be_true
+
+      wrong_disable = mfa_security_post("/Api/iam/mfa/disable", headers,
+        {"account_id" => account_id, "password" => "wrong-password"})
+      assert_http_status(wrong_disable, 403)
+      mfa_enabled?(db, account_id).should be_true
+
+      disabled = mfa_security_post("/Api/iam/mfa/disable", headers,
+        {"account_id" => account_id, "password" => "pw-pw-pw"})
+      assert_http_status(disabled, 200)
+      mfa_enabled?(db, account_id).should be_false
+    end
+  end
+
+  it "accepts a current MFA code as confirmation and keeps the current enrollment active until verification" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "mfa-rotate@example.com", password: "pw-pw-pw", mfa_enabled: true)
+      doc_ref = "iam.Account.#{account_id}"
+      old_secret = Facet::IAM::TOTP.generate_secret
+      Facet::Secrets.set(db, doc_ref, "mfa", old_secret,
+        mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
+      Facet::IAM::AuthState.try_advance_totp_step(db, doc_ref, 0_i64)
+      old_codes = Facet::IAM::BackupCodes.generate(db, account_id).codes
+
+      headers = bearer_headers(mfa_security_session_token(account_id))
+
+      setup = mfa_security_post("/Api/iam/mfa/totp/setup", headers,
+        {"mfa_code" => Facet::IAM::TOTP.generate(old_secret)})
+      assert_http_status(setup, 200)
+      new_secret = JSON.parse(setup.body)["secret"].as_s
+      new_secret.should_not eq(old_secret)
+      Facet::Secrets.reveal(db, doc_ref, "mfa_pending").should eq(new_secret)
+
+      # The active secret, its backup codes, and the enabled flag all stay
+      # intact until the replacement verifies.
+      Facet::Secrets.reveal(db, doc_ref, "mfa").should eq(old_secret)
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(Facet::IAM::BackupCodes::COUNT)
+      mfa_enabled?(db, account_id).should be_true
+
+      # A wrong pending code must not disturb the active enrollment.
+      failed = Facet::IAM::MFA.verify(db, account_id, "000000")
+      failed.should be_a(Facet::ServiceError)
+      Facet::Secrets.reveal(db, doc_ref, "mfa").should eq(old_secret)
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(Facet::IAM::BackupCodes::COUNT)
+      mfa_enabled?(db, account_id).should be_true
+
+      new_code = Facet::IAM::TOTP.generate(new_secret)
+      verify = mfa_security_post("/Api/iam/mfa/totp/verify", headers,
+        {"code" => new_code, "mfa_code" => Facet::IAM::TOTP.generate(old_secret)})
+      assert_http_status(verify, 200)
+      Facet::Secrets.reveal(db, doc_ref, "mfa").should eq(new_secret)
+      Facet::Secrets.reveal(db, doc_ref, "mfa_pending").should be_nil
+      Facet::IAM::BackupCodes.consume(db, account_id, old_codes.first).should be_false
+      Facet::IAM::BackupCodes.remaining(db, account_id).should eq(Facet::IAM::BackupCodes::COUNT)
+
+      replay = Facet::IAM::MFA.verify(db, account_id, new_code)
+      replay.should be_a(Facet::ServiceError)
+      replay.as(Facet::ServiceError).status.should eq(401)
+    end
+  end
+end

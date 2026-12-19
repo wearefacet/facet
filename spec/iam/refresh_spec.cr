@@ -221,6 +221,44 @@ describe Facet::IAM::Refresh do
     end
   end
 
+  it "refuses an MCP session — no REST token upgrade even with a role switch" do
+    with_db do |db|
+      account_id = create_test_account(db,
+        roles: ["iam.Roles.admin", "iam.Roles.editor"], default_role: "iam.Roles.editor")
+      session_id, refresh_id = Facet::IAM::RedisSession.create_mcp_session(
+        account_id: account_id,
+        active_role: "iam.Roles.editor",
+        client_id: "cid_mcp_client",
+        audience: "https://facet.example/Api/_mcp/iam.Roles.editor",
+      )
+
+      result = Facet::IAM::Refresh.call(db, "#{session_id}.#{refresh_id}", role: "iam.Roles.admin")
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(403)
+      err.message.should contain("MCP sessions cannot refresh")
+
+      # The session survives, its role stays pinned, and the refresh id is
+      # untouched — the holder still refreshes it through OAuth.
+      session = Facet::IAM::RedisSession.load(session_id).not_nil!
+      session.refresh_id.should eq(refresh_id)
+      session.active_role.should eq("iam.Roles.editor")
+    end
+  end
+
+  it "refuses a legacy session with no kind conservatively" do
+    with_db do |db|
+      ctx = create_session_and_refresh_token(db)
+      Facet::IAM::RedisSession.redis.hdel("session:#{ctx[:session_id]}", "kind")
+
+      result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(403)
+      # Refusal happens before reuse detection — the session stays intact.
+      Facet::IAM::RedisSession.load(ctx[:session_id]).should_not be_nil
+    end
+  end
+
   describe "token delivery mode (B-278)" do
     it "refreshes a body-mode session with cookie: false and returns both tokens" do
       with_db do |db|
@@ -304,6 +342,67 @@ describe Facet::IAM::Refresh do
 
         corrected = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
         corrected.should be_a(Facet::IAM::Refresh::TokensEmitted)
+      end
+    end
+
+    it "rejects refresh and revokes the session when the account is not active" do
+      ["suspended", "disabled"].each do |status|
+        with_db do |db|
+          ctx = create_session_and_refresh_token(db)
+          db.exec(
+            "UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) " \
+            "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+            ctx[:account_id], status,
+          )
+
+          result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(401)
+          err.message.should eq("Account is not active")
+          Facet::IAM::RedisSession.load(ctx[:session_id]).should be_nil
+        end
+      end
+    end
+
+    it "rejects refresh when the session's role is no longer assigned" do
+      with_db do |db|
+        ctx = create_session_and_refresh_token(db, roles: ["iam.Roles.admin"], active_role: "iam.Roles.admin")
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
+          "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+          ctx[:account_id],
+        )
+
+        result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
+        result.should be_a(Facet::ServiceError)
+        err = result.as(Facet::ServiceError)
+        err.status.should eq(403)
+        err.message.should eq("Role not assigned")
+      end
+    end
+
+    it "rejects refresh after the role is removed but keeps a valid access working" do
+      with_db do |db|
+        ctx = create_session_and_refresh_token(db)
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
+          "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+          ctx[:account_id],
+        )
+
+        result = Facet::IAM::Refresh.call(db, ctx[:refresh_token])
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+
+        # Valid access continues: restoring the assignment lets the same
+        # session refresh again.
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{roles}', jsonb_build_array($2::text)) " \
+          "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+          ctx[:account_id], "iam.Roles.admin",
+        )
+        Facet::IAM::Refresh.call(db, ctx[:refresh_token]).should be_a(Facet::IAM::Refresh::TokensEmitted)
       end
     end
 

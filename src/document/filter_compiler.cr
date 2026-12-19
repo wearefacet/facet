@@ -112,6 +112,11 @@ module Facet
         auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
         skip_visibility_check : Bool = false,
       ) : Nil
+        if filters.size > Util::FilterSet::MAX_FILTERS
+          raise Util::FilterClauses::FilterGrammarError.new("filters", "too_many_filters",
+            "Too many filters: #{filters.size} (maximum #{Util::FilterSet::MAX_FILTERS})")
+        end
+
         filters.each do |key, value|
           field, op_suffix = Util::FilterSet.parse_filter_key(key)
           unless skip_visibility_check
@@ -138,7 +143,24 @@ module Facet
           end
 
           validate_value_shape!(key, op_suffix, value, definition) if key.includes?("__")
+          validate_container_value_limit!(key, field, value, definition)
         end
+      end
+
+      # Caps the number of values one container filter (`array` field or
+      # collection reference) may carry.
+      private def self.validate_container_value_limit!(
+        key : String,
+        field : String,
+        value : JSON::Any,
+        definition : Doctype::DoctypeDefinition,
+      ) : Nil
+        return unless Util::PredicateCompiler.container_family?(field, definition)
+        arr = value.as_a?
+        return if arr.nil? || arr.size <= Util::FilterSet::MAX_CONTAINER_VALUES
+
+        raise Util::FilterClauses::FilterGrammarError.new(key, "too_many_filter_values",
+          "Filter '#{key}' accepts at most #{Util::FilterSet::MAX_CONTAINER_VALUES} values (got #{arr.size})")
       end
 
       # The value-shape contract the compiler serves for one filter key, or

@@ -137,7 +137,7 @@ The same bundle moves over the wire through background jobs. Source files: [`src
 | `GET` | `/Api/core/Domain/import_export/:job_id` | Job status: `{"id", "status", "error", "result", "details"}`. |
 | `GET` | `/Api/core/Domain/import_export/:job_id/download` | Streams the export zip (succeeded exports only — an import has no result file). |
 
-All routes authenticate through the normal JWT middleware. The POSTs require the `X-Requested-With` header (the CSRF rule, with the IAM API-key-bearer bypass). The status and download routes are **requester-scoped**: the job payload carries the requesting `account_id`, and the route answers only when it matches the caller. An unknown job, a foreign account, and a pruned artifact all answer `404`, never `403`, so job ids do not leak.
+All routes authenticate through the normal JWT middleware. The POSTs require the `X-Requested-With` header (the CSRF rule, with the IAM API-key-bearer bypass). The status and download routes are **requester-scoped**: the job payload carries the requesting account, role, app, and API key, and the route answers only when the full provenance matches the caller. The download also rebuilds the stored caller through `ImportExport::CallerContext` (live account, role, app, grant, and key revalidation) and rechecks current read permission on `core.Domain` before it streams the zip. An unknown job, a provenance or permission mismatch, and a pruned artifact all answer `404`, never `403`, so job ids do not leak.
 
 ### Access control
 
@@ -148,7 +148,7 @@ The concern gates on the `core.Domain` document — the same gates the draft / p
 
 A fresh import to a domain name that does not exist creates a **live** domain (never a draft) in one step. The gate is the same `create core.Domain` check the draft door applies. Unlike the draft flow, the importer does not become a domain editor of the imported domain.
 
-Both jobs rebuild the caller's authorization context at execution time (`ImportExport::CallerContext`) and re-run the same gates — an authorization change between enqueue and execution applies.
+Both jobs rebuild the caller's authorization context at execution time (`ImportExport::CallerContext`) and re-run the same gates — an authorization change between enqueue and execution applies. The rebuild revalidates the live account, role assignment, role, app grant, and API key through `IAM::LivePrincipal`; a revoked credential fails the job.
 
 ### Definition-only over HTTP
 

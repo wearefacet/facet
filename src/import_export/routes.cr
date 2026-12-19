@@ -39,9 +39,11 @@ module Facet
     # write-shaped POST requires the `X-Requested-With` header (the CSRF
     # rule), with the API-key-bearer bypass the IAM routes use. The status
     # and download routes are requester-scoped: the job payload carries
-    # the requesting account id, and the route answers only when it
-    # matches the caller — any other account's job, an unknown job, or a
-    # pruned artifact answers `404`, never `403`, so job ids do not leak.
+    # the requesting account, role, app, and API key, and the route answers
+    # only when the full provenance matches the caller. The download also
+    # rebuilds the stored caller's live principal and rechecks current read
+    # permission. Any mismatch, unknown job, or pruned artifact answers
+    # `404`, never `403`, so job ids do not leak.
     module Routes
       # Query params the export route owns. `format` selects the output
       # format and `wait` is the mode switch; `sort` / `page` / `per_page`
@@ -589,6 +591,8 @@ module Facet
           found = requester_payload(db, env, domain, doc_type, job_id)
           next nil unless found
 
+          next nil unless download_reader(db, found, domain, doc_type)
+
           outcome = Jobs::Queries.find_outcome(db, job_id)
           next nil unless outcome && outcome.status == "succeeded"
 
@@ -712,9 +716,10 @@ module Facet
       # The requester-scoping gate: the job row must exist, its kind must
       # be one of the concern's kinds, its `domain` / `doc_type` must
       # match the URL (a job id resolves under its own doctype only), and
-      # its `account_id` must match the caller. Every mismatch is a `nil`
-      # — the caller renders the non-disclosing `404`. Returns the job row
-      # itself; callers derive the payload and the kind from it.
+      # its stored account, role, app, and API key must match the caller's
+      # full provenance. Every mismatch is a `nil` — the caller renders the
+      # non-disclosing `404`. Returns the job row itself; callers derive
+      # the payload and the kind from it.
       private def self.requester_payload(
         db : DB::Connection,
         env,
@@ -730,13 +735,34 @@ module Facet
         return nil if payload.nil?
         return nil unless payload["domain"]?.try(&.as_s?) == domain
         return nil unless payload["doc_type"]?.try(&.as_s?) == doc_type
-        return nil unless payload["account_id"]?.try(&.as_s?) == HTTP::Helpers.auth_context(env).account_id
+        caller = CallerContext.caller_from_payload(payload)
+        return nil unless caller
+        return nil unless CallerContext.same_provenance?(caller, HTTP::Helpers.auth_context(env))
 
         job
       end
 
       private def self.terminal?(status : String) : Bool
         status == "succeeded" || status == "failed"
+      end
+
+      # Rebuilds the stored caller's live principal and rechecks the read
+      # permission at download time — provenance matching alone must not
+      # keep the file reachable after authorization is revoked. Returns
+      # `nil` when the caller is no longer live or the doctype is no longer
+      # readable.
+      private def self.download_reader(
+        db : DB::Connection,
+        job : Jobs::Job,
+        domain : String,
+        doc_type : String,
+      ) : RBAC::AuthContext?
+        caller = job.payload.as_h?.try { |h| CallerContext.caller_from_payload(h) }
+        return nil unless caller
+        auth = CallerContext.rebuild_or_nil(db, caller)
+        return nil unless auth
+        return nil if RBAC::ReadEnforcer.list_denied?(domain, doc_type, auth)
+        auth
       end
 
       # The view-export marker, read off a job payload: the presence of

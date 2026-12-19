@@ -415,11 +415,12 @@ describe "OAuth::Token" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
 
       resource = Facet::MCP.resource_identifier("iam.Roles.editor")
       verifier = "verifier_mcp_recover"
       params = Facet::OAuth::Authorize.parse_params(
-        client_id: "mcp-client",
+        client_id: client_id,
         redirect_uri: "http://localhost:4004/callback",
         state: nil,
         code_challenge: s256_challenge(verifier),
@@ -437,7 +438,7 @@ describe "OAuth::Token" do
         Facet::OAuth::Token.call(db,
           grant_type: "authorization_code", code: issued.code,
           redirect_uri: "http://localhost:4004/callback",
-          code_verifier: verifier, client_id: "mcp-client",
+          code_verifier: verifier, client_id: client_id,
           dpop_proof: wrong_proof, htu: htu)
       end
       ex.error_code.should eq("invalid_claim")
@@ -446,7 +447,7 @@ describe "OAuth::Token" do
       result = Facet::OAuth::Token.call(db,
         grant_type: "authorization_code", code: issued.code,
         redirect_uri: "http://localhost:4004/callback",
-        code_verifier: verifier, client_id: "mcp-client",
+        code_verifier: verifier, client_id: client_id,
         dpop_proof: good_proof, htu: htu)
       result.token_type.should eq("DPoP")
 

@@ -23,6 +23,7 @@ require "../../src/util/script_helpers"
 require "../../src/mutation/client"
 require "../../src/oauth/authorize"
 require "../../src/oauth/code_store"
+require "../../src/oauth/register"
 require "../../src/oauth/dpop"
 require "../../src/iam/jwt"
 require "../../src/iam/token_emitter"
@@ -78,6 +79,21 @@ def create_test_app(
   doc_id = result.projection.id
   client_id = result.projection.content["client_id"].as_s
   {doc_id, client_id}
+end
+
+# Registers a test MCP public client through the real RFC 7591 path and
+# returns its minted `client_id`. Specs that exercise the MCP authorize/token
+# branch call this first so the client's redirect_uris are persisted.
+def create_test_mcp_client(
+  db,
+  redirect_uris : Array(String) = ["http://localhost:4004/callback"],
+  client_name : String? = "Test MCP Client",
+) : String
+  metadata = JSON.parse({
+    redirect_uris: redirect_uris,
+    client_name:   client_name,
+  }.to_json)
+  Facet::OAuth::Register.call(db, metadata).client_id
 end
 
 # Creates a fresh `iam.Roles` row with the given permission set. Returns the

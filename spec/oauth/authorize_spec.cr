@@ -156,16 +156,37 @@ describe "OAuth::Authorize" do
 
     it "loads an app whose registered loopback wildcard matches the presented port" do
       with_db do |db|
-        app_id, client_id = create_test_app(db, "cli-app", redirect_uris: ["http://localhost:*"])
+        app_id, client_id = create_test_app(db, "cli-app",
+          redirect_uris: ["http://localhost:*"],
+          allowed_origins: ["http://localhost:5173"])
         params = make_authorize_params(client_id, "http://localhost:49152/callback")
         app = Facet::OAuth::Authorize.load_app(db, params)
         app.id.should eq(app_id)
       end
     end
 
+    it "drops a stored origin that does not belong to the app" do
+      with_db do |db|
+        app_id, client_id = create_test_app(db, "origin-filter",
+          redirect_uris: ["https://app.example.com/cb"],
+          allowed_origins: ["https://app.example.com"])
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{allowed_origins}', $2::jsonb) WHERE id = $1",
+          app_id,
+          %q(["https://app.example.com", "https://evil.example.com"]),
+        )
+        params = make_authorize_params(client_id, "https://app.example.com/cb")
+        app = Facet::OAuth::Authorize.load_app(db, params)
+        app.allowed_origins.should contain("https://app.example.com")
+        app.allowed_origins.should_not contain("https://evil.example.com")
+      end
+    end
+
     it "rejects a presented URI the loopback wildcard does not cover" do
       with_db do |db|
-        _, client_id = create_test_app(db, "cli-app", redirect_uris: ["http://localhost:*"])
+        _, client_id = create_test_app(db, "cli-app",
+          redirect_uris: ["http://localhost:*"],
+          allowed_origins: ["http://localhost:5173"])
         params = make_authorize_params(client_id, "http://127.0.0.1:49152/callback")
         expect_raises(Facet::OAuth::Authorize::InvalidRequest, /redirect_uri/) do
           Facet::OAuth::Authorize.load_app(db, params)

@@ -138,12 +138,14 @@ The Lua lifecycle hooks (`script.lua`) enforce the authoring rules:
 window if the transport resolved the host again at dial time: a rebinding
 resolver could answer public at check time and private at dial time. To
 close it, `Webhook::Transport.post` resolves the host through the gate
-(`TargetCheck.checked_address`) and dials the address the gate accepted
+(`TargetCheck.dial_target`) and dials the address the gate accepted
 (`post_pinned`), while keeping the original hostname for TLS SNI and the
-`Host` header. A hostname-only `allowed_hosts` entry (string-matched, no
-DNS) has no address to pin to; the transport then dials by name
-(`post_unpinned`), which is the operator-approved internal case. The
-DNS-rebinding window is thus closed for every resolved host.
+`Host` header. A dial-time rejection or resolution failure raises and
+aborts the dial — it never falls back to a hostname lookup. A
+hostname-only `allowed_hosts` entry (string-matched, no DNS) has no address
+to pin to; the transport then dials by name (`post_unpinned`), which is the
+explicit operator-approved internal case. The DNS-rebinding window is thus
+closed for every resolved host.
 
 actions: {}  # no named actions — enable/disable is `PATCH enabled=true|false`.
 ```

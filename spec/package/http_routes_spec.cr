@@ -1192,6 +1192,7 @@ module Facet
                 {"action": "create", "on": "iam.RoleTemplate"}
               ]
             }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+            create_account_projection(db, "iam.Account.pkggate", ["iam.Roles.pkg_gate_role"])
 
             artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(pkg_http_body),
               "spec-pkg-1.0.0.facet-pkg", "application/zip", Facet::RBAC::AuthContext.system)
@@ -1477,6 +1478,124 @@ module Facet
             result = outcome.result.not_nil!
             result["status"].as_s.should eq("partially_upgraded")
             result["skipped_surfaces"].as_i.should eq(1)
+          end
+        end
+
+        it "answers 403 when the caller holds create but not update on an existing surface" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/spec-pkg/upgrade", pkg_http_body(version: "2.0.0")),
+              pkg_writer_auth)
+            response.status_code.should eq(403)
+            body_json(response)["error"].as_s.should contain("update on core.Domain")
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs WHERE kind = 'package_upgrade'", as: Int64).should eq(0) }
+          end
+        end
+
+        it "answers 403 when the caller lacks update on an existing role template" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            perms = [rbac_perm("update", "core.Domain"), rbac_perm("create", "iam.RoleTemplate")]
+            auth = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgtempl",
+              rbac_role(perms, "pkg_template_writer"))
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/spec-pkg/upgrade", pkg_http_body(version: "2.0.0")),
+              auth)
+            response.status_code.should eq(403)
+            body_json(response)["error"].as_s.should contain("update on iam.RoleTemplate")
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs WHERE kind = 'package_upgrade'", as: Int64).should eq(0) }
+          end
+        end
+
+        it "allows an upgrade by a caller holding update on the existing surfaces" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            Facet::Document::Create.call(db, "iam", "Roles", %({
+              "name": "pkg_upgrader",
+              "level": 100,
+              "description": "package upgrade role",
+              "permissions": [
+                {"action": "update", "on": "core.Domain"},
+                {"action": "update", "on": "iam.RoleTemplate"}
+              ]
+            }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+            create_account_projection(db, "iam.Account.pkgupgrader", ["iam.Roles.pkg_upgrader"])
+
+            perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
+            role = Facet::RBAC::ActiveRole.new(
+              role_id: "pkg_upgrader",
+              visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+              permissions: perms,
+              level: 100,
+            )
+            auth = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgupgrader", role)
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/spec-pkg/upgrade", pkg_http_body(version: "2.0.0")),
+              auth)
+            response.status_code.should eq(202)
+            job_id = body_json(response)["job_id"].as_s
+            run_claimed_package_job(db, job_id)
+
+            outcome = Facet::Jobs::Queries.find_outcome(db, job_id).not_nil!
+            outcome.status.should eq("succeeded")
+            outcome.result.not_nil!["status"].as_s.should eq("installed")
+          end
+        end
+
+        it "fails the upgrade job when the rebuilt caller lacks update on an existing surface" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            Facet::Document::Create.call(db, "iam", "Roles", %({
+              "name": "pkg_upgrade_create_only",
+              "level": 100,
+              "description": "package upgrade create-only role",
+              "permissions": [
+                {"action": "create", "on": "core.Domain"},
+                {"action": "create", "on": "iam.RoleTemplate"}
+              ]
+            }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
+            create_account_projection(db, "iam.Account.pkggrade", ["iam.Roles.pkg_upgrade_create_only"])
+
+            artifact = Facet::ImportExport::Artifacts.put(db, IO::Memory.new(pkg_http_body(version: "2.0.0")),
+              "spec-pkg-2.0.0.facet-pkg", "application/zip", Facet::RBAC::AuthContext.system)
+            payload = {
+              "package_artifact_id" => JSON::Any.new(artifact.artifact_id),
+              "package_name"        => JSON::Any.new("spec-pkg"),
+              "package_version"     => JSON::Any.new("2.0.0"),
+              "allow_partial"       => JSON::Any.new(false),
+              "account_id"          => JSON::Any.new("iam.Account.pkggrade"),
+              "role_id"             => JSON::Any.new("iam.Roles.pkg_upgrade_create_only"),
+            } of String => JSON::Any
+            id = Facet::Util::ScriptHelpers.ulid
+            Facet::Jobs::Queries.insert(db, id, Facet::Package::UpgradeJob::KIND, JSON.parse(payload.to_json),
+              max_attempts: 1, backoff: [] of Int32, lease_ttl_s: 600)
+
+            run_claimed_package_job(db, id)
+
+            outcome = Facet::Jobs::Queries.find_outcome(db, id).not_nil!
+            outcome.status.should eq("failed")
+            outcome.error.not_nil!.should contain("missing update on core.Domain")
+
+            record = db.query_one(
+              "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'InstalledPackage' " \
+              "AND id = 'core.InstalledPackage.spec-pkg' AND deleted_at IS NULL",
+              as: JSON::Any)
+            record["package_version"].as_s.should eq("1.0.0")
           end
         end
       end

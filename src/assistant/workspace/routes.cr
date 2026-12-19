@@ -14,6 +14,7 @@ require "./registrar"
 require "./system_prompt"
 require "../custom_prompt"
 require "../language"
+require "../route_gate"
 
 module Facet
   module Assistant
@@ -57,6 +58,8 @@ module Facet
           # parameters, so this opaque 404 answers before the catch-all can
           # resolve `assistant.workspace` as a document doctype.
           get "#{CREATE_ROUTE}/:id" do |env|
+            next unless Facet::Assistant::RouteGate.require_authenticated(env)
+
             Facet::HTTP::Helpers.error_response(env, 404, "Not found")
           end
         end
@@ -65,6 +68,7 @@ module Facet
 
         private def self.handle_create(env) : Nil
           return unless Facet::HTTP::Helpers.require_csrf(env)
+          return unless Facet::Assistant::RouteGate.require_authenticated(env)
 
           # The body is validated as JSON. The one field the route reads is
           # `language` — the client's current language tag, baked into the

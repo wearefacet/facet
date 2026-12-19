@@ -79,7 +79,7 @@ UNION ALL (…)
 
 Composition children (`member_of` set) hold much of an aggregate's searchable text. A child hit must land on a page the app can open — the root's show page — so the statement resolves the root in the same round trip:
 
-1. A recursive CTE seeded by the matched child rows climbs `meta->>'parent_id'` to the first ancestor whose doctype declares no parent. The per-level parent doctype comes from a `VALUES` map built in Crystal from the definitions' `member_of` chains; the map is domain-scoped, so same-named child doctypes of different domains never steer each other's walk.
+1. A recursive CTE seeded by the matched child rows climbs `meta->>'parent_id'` to the first ancestor whose doctype declares no parent. The per-level parent doctype comes from a `VALUES` map built in Crystal from the definitions' `member_of` chains; the map is domain-scoped, so same-named child doctypes of different domains never steer each other's walk. Every walk step and terminal root is keyed by the hit's full `(domain, doc_type, id)` identity — sequential identifiers can repeat across doctypes and domains, and an `id` alone never identifies a hit.
 2. The root's own read scope is enforced on the anchor: for each distinct root doctype, a final-WHERE `EXISTS` branch re-checks the terminal row against that doctype's fragments. A root the caller cannot read, a deleted root, or a broken chain drops the hit — nothing reaches the client (fail closed, mirroring the nested-route rule that the parent's read scope gates its children).
 3. The walk carries each node's `display_name`, so the terminal row hands the response the root's label plus the matched child's own label.
 

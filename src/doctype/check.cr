@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "./doctype_definition"
 require "./definition_store"
+require "./validation"
 require "./view_template_validator"
 require "../document/collection_view_gate"
 require "../replication/validator"
@@ -82,7 +83,17 @@ module Facet
     #                  references a field carrying sensitivity `tags`, so
     #                  the shared search corpus or label carries the
     #                  field's values to every role that can query the
-    #                  doctype, whatever its field visibility.
+    #                  doctype, whatever its field visibility. The second
+    #                  case is an `:error`: the authoring gate rejects it.
+    #
+    # Errors describe configurations the authoring gate rejects — they flag
+    # definitions that reached storage before the gate existed.
+    # Warnings describe configurations that the runtime silently skips,
+    # never hard failures. Three groups are `:info` notices instead: the
+    # `:defaults` notices state what the runtime does without the optional
+    # config, a missing standard view kind describes absent optional UI,
+    # and a doctype with zero collection views describes a starter state
+    # the listing recovers from on first view creation.
     #
     # Warnings describe configurations that the runtime silently skips,
     # never hard failures. Three groups are `:info` notices instead: the
@@ -285,9 +296,8 @@ module Facet
       # visibility (`RBAC::FieldVisibility`). A tagged field inside a
       # template therefore publishes its values corpus-wide whatever the
       # caller's field visibility — and a re-project applies it to every
-      # row of the doctype at once. A warning, not an error: visibility is
-      # role-relative, so the corpus cannot enforce it — only the author
-      # can decide the label or corpus may carry the value.
+      # row of the doctype at once. The authoring gate rejects it, so this
+      # check reports an error for definitions written before the gate.
       private def self.check_template_field_tags(
         definition : DoctypeDefinition,
         name : String,
@@ -296,31 +306,23 @@ module Facet
       ) : Nil
         return if template.nil? || template.empty?
 
-        template_tags(definition, template).each do |field_name, tags|
+        Validation.tagged_template_references(definition, template).each do |field_path, tags|
+          message = if field_path == Templating::Context::CONTENT_VARIABLE
+                      "The #{name} template references the reserved content object — the doctype declares tagged fields (tags: #{tags.join(", ")}) — " \
+                      "the authoring gate rejects tagged fields in shared templates: the search corpus and the document " \
+                      "label cannot be scoped by field visibility"
+                    else
+                      "The #{name} template references the tagged field '#{field_path}' (tags: #{tags.join(", ")}) — " \
+                      "the authoring gate rejects tagged fields in shared templates: the search corpus and the document " \
+                      "label cannot be scoped by field visibility"
+                    end
           issues << Issue.new(
-            severity: :warning,
+            severity: :error,
             category: :template,
-            field: field_name,
-            message: "The #{name} template references the tagged field '#{field_name}' (tags: #{tags.join(", ")}) — " \
-                     "the search corpus and the document label are shared state: any role that can query the doctype " \
-                     "can match on these values whatever its field visibility",
+            field: field_path,
+            message: message,
           )
         end
-      end
-
-      # The tagged fields a template references: scans `{{ path }}`
-      # variables, resolves each path's root segment against the doctype's
-      # fields, and returns the (field, tags) pairs whose tags are set —
-      # untagged fields are visible to every role, so naming one is not a
-      # finding. Non-field roots (`display_name` bindings, loop variables)
-      # resolve to nothing.
-      private def self.template_tags(definition : DoctypeDefinition, template : String) : Array({String, Array(String)})
-        template.scan(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)/).compact_map do |match|
-          field = definition.fields[match[1]]?
-          tags = field.try(&.tags)
-          next if tags.nil? || tags.empty?
-          {match[1], tags}
-        end.uniq!
       end
 
       # For each `reference`-typed field, ensure the target doctype is a

@@ -34,6 +34,13 @@ module Facet
     # The `Origin` header is matched exactly against the registered origins
     # via `OriginCache`. No normalization, no wildcards — same rule as
     # `redirect_uri` on the authorize endpoint.
+    #
+    # ## No credentialed CORS
+    #
+    # The handler never sends `Access-Control-Allow-Credentials`. App-origin
+    # calls authenticate with a bearer or DPoP token, and the session cookie
+    # never travels cross-origin. The allowlist therefore is not a credentialed
+    # trust list.
     class Cors < Kemal::Handler
       # Routes on which CORS is applied. Booleans:
       # - `:preflight_only` — respond 204 to OPTIONS, add headers to actual
@@ -74,7 +81,6 @@ module Facet
           origin = env.request.headers["Origin"]?
           if origin && OriginCache.origin_allowed?(origin)
             env.response.headers["Access-Control-Allow-Origin"] = origin
-            env.response.headers["Access-Control-Allow-Credentials"] = "true"
             env.response.headers["Vary"] = vary_with_origin(env.response.headers["Vary"]?)
           end
         end
@@ -102,7 +108,6 @@ module Facet
         origin = env.request.headers["Origin"]?
         if origin && OriginCache.origin_allowed?(origin)
           env.response.headers["Access-Control-Allow-Origin"] = origin
-          env.response.headers["Access-Control-Allow-Credentials"] = "true"
           env.response.headers["Vary"] = vary_with_origin(env.response.headers["Vary"]?)
         else
           # No CORS headers when the origin is not registered. The browser

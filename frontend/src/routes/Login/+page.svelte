@@ -13,6 +13,7 @@
 	import TwoFactorScreen from '$lib/components/features/auth/TwoFactorScreen.svelte';
 	import BackupCodeScreen from '$lib/components/features/auth/BackupCodeScreen.svelte';
 	import TotpRegistrationScreen from '$lib/components/features/auth/TotpRegistrationScreen.svelte';
+	import MfaConfirmScreen from '$lib/components/features/auth/MfaConfirmScreen.svelte';
 	import ForcedChangeScreen from '$lib/components/features/auth/ForcedChangeScreen.svelte';
 	import LoginAttemptsWarning from '$lib/components/features/auth/LoginAttemptsWarning.svelte';
 	import { apiFetch } from '$lib/session.svelte';
@@ -28,6 +29,7 @@
 		discardSessionForLogin,
 		mustDiscardSessionAtLogin
 	} from '$lib/auth.svelte';
+	import type { MfaConfirmation } from '$lib/auth.svelte';
 	import {
 		clearEnrollContext,
 		isEnrollContextExpired,
@@ -57,6 +59,7 @@
 		| 'mfa_backup'
 		| 'mfa_enroll'
 		| 'mfa_enroll_done'
+		| 'mfa_confirm'
 		| 'mfa_interstitial';
 
 	let step = $state<Step>('credentials');
@@ -81,10 +84,12 @@
 	let initialized = $state(false);
 	// The one-time backup codes of a completed enroll-at-login flow.
 	let enrollDone = $state<{ backupCodes: string[] } | null>(null);
+	let mfaConfirmAccount = $state<string | null>(null);
 	let prompt = $state<{
 		secret: string;
 		otpauthUri: string;
 		account: string;
+		confirmation: MfaConfirmation;
 		done: boolean;
 		backupCodes: string[];
 	} | null>(null);
@@ -182,15 +187,9 @@
 		try {
 			const me = await getMfaState();
 			if (shouldPromptEnrollment(me)) {
-				const setup = await mfaSetup(me.email);
-				prompt = {
-					secret: setup.secret,
-					otpauthUri: setup.otpauthUri,
-					account: me.email,
-					done: false,
-					backupCodes: []
-				};
-				step = 'mfa_interstitial';
+				loading = false;
+				mfaConfirmAccount = me.email;
+				step = 'mfa_confirm';
 				return;
 			}
 		} catch {
@@ -215,6 +214,7 @@
 		challengeId = null;
 		enroll = null;
 		enrollDone = null;
+		mfaConfirmAccount = null;
 		prompt = null;
 	}
 
@@ -373,13 +373,36 @@
 		}
 	}
 
+	async function handleMfaConfirm(password: string) {
+		if (!mfaConfirmAccount) return;
+		error = null;
+		loading = true;
+		const confirmation: MfaConfirmation = { kind: 'password', value: password };
+		try {
+			const setup = await mfaSetup(confirmation, mfaConfirmAccount);
+			prompt = {
+				secret: setup.secret,
+				otpauthUri: setup.otpauthUri,
+				account: mfaConfirmAccount,
+				confirmation,
+				done: false,
+				backupCodes: []
+			};
+			loading = false;
+			step = 'mfa_interstitial';
+		} catch (err) {
+			error = (err as Error).message;
+			loading = false;
+		}
+	}
+
 	async function handlePromptVerify(code: string) {
 		if (!prompt) return;
 		prompt.done = false;
 		error = null;
 		loading = true;
 		try {
-			const backupCodes = await verifyMfa(code);
+			const backupCodes = await verifyMfa(code, prompt.confirmation);
 			prompt.backupCodes = backupCodes;
 			prompt.done = true;
 		} catch (err) {
@@ -426,6 +449,15 @@
 		backupCodes={enrollDone.backupCodes}
 		error={error ?? undefined}
 		onDone={finish}
+		onCancel={finish}
+		cancelLabel={m.auth_totp_skip_now()}
+		cancelArrow="right"
+	/>
+{:else if step === 'mfa_confirm' && mfaConfirmAccount}
+	<MfaConfirmScreen
+		{loading}
+		error={error ?? undefined}
+		onsubmit={handleMfaConfirm}
 		onCancel={finish}
 		cancelLabel={m.auth_totp_skip_now()}
 		cancelArrow="right"

@@ -25,6 +25,19 @@ module Facet
         acc.to_a.sort
       end
 
+      # Collects the full variable paths referenced by `{{ ... }}`
+      # expressions, for authoring-time checks that must resolve a member
+      # path (a dotted object path, a `content.<field>` access, or a string
+      # index). A path is the literal identifier chain, e.g. `a.b` yields
+      # `["a", "b"]`. Expressions that cannot form a literal chain yield
+      # their sub-expression paths instead.
+      def self.paths(source : String) : Array(Array(String))
+        template = compile(source)
+        acc = Set(Array(String)).new
+        collect_paths(template.nodes, acc)
+        acc.to_a.sort!
+      end
+
       # Compiles (or fetches from cache) a template. Raises `Error` on
       # invalid syntax.
       def self.compile(source : String) : Crinja::Template
@@ -131,6 +144,90 @@ module Facet
           # root variable.
           collect_expression(node.identifier, acc) unless node.identifier.is_a?(Crinja::AST::IdentifierLiteral)
           collect_expression(node.argumentlist, acc)
+        end
+      end
+
+      private def self.collect_paths(node : Crinja::AST::ASTNode, acc : Set(Array(String))) : Nil
+        case node
+        when Crinja::AST::NodeList
+          node.children.each { |child| collect_paths(child, acc) }
+        when Crinja::AST::PrintStatement
+          collect_paths_expression(node.expression, acc)
+        when Crinja::AST::TagNode
+          collect_paths(node.block, acc)
+        when Crinja::AST::ExpressionNode
+          collect_paths_expression(node, acc)
+        end
+      end
+
+      private def self.collect_paths_expression(node : Crinja::AST::ASTNode, acc : Set(Array(String))) : Nil
+        case node
+        when Crinja::AST::Expressions, Crinja::AST::ExpressionList,
+             Crinja::AST::ArrayLiteral, Crinja::AST::TupleLiteral
+          node.children.each { |child| collect_paths_expression(child, acc) }
+        when Crinja::AST::IdentifierLiteral
+          acc << [node.name]
+        when Crinja::AST::MemberExpression, Crinja::AST::IndexExpression,
+             Crinja::AST::FilterExpression, Crinja::AST::TestExpression,
+             Crinja::AST::CallExpression
+          collect_target_paths(node, acc)
+        when Crinja::AST::BinaryExpression, Crinja::AST::ComparisonExpression
+          collect_paths_expression(node.left, acc)
+          collect_paths_expression(node.right, acc)
+        when Crinja::AST::UnaryExpression
+          collect_paths_expression(node.right, acc)
+        when Crinja::AST::DictLiteral
+          node.children.each do |key, value|
+            collect_paths_expression(key, acc)
+            collect_paths_expression(value, acc)
+          end
+        end
+      end
+
+      private def self.collect_target_paths(node : Crinja::AST::ASTNode, acc : Set(Array(String))) : Nil
+        case node
+        when Crinja::AST::MemberExpression
+          if base = expression_path(node.identifier)
+            acc << base + [node.member.name]
+          else
+            collect_paths_expression(node.identifier, acc)
+          end
+        when Crinja::AST::IndexExpression
+          if (base = expression_path(node.identifier)) && (lit = node.argument.as?(Crinja::AST::StringLiteral))
+            acc << base + [lit.value]
+          else
+            collect_paths_expression(node.identifier, acc)
+            collect_paths_expression(node.argument, acc)
+          end
+        when Crinja::AST::FilterExpression, Crinja::AST::TestExpression
+          collect_paths_expression(node.target, acc)
+          collect_paths_arguments(node, acc)
+        when Crinja::AST::CallExpression
+          collect_paths_expression(node.identifier, acc) unless node.identifier.is_a?(Crinja::AST::IdentifierLiteral)
+          collect_paths_arguments(node, acc)
+        end
+      end
+
+      private def self.collect_paths_arguments(node, acc : Set(Array(String))) : Nil
+        collect_paths_expression(node.argumentlist, acc)
+        node.keyword_arguments.each_value { |value| collect_paths_expression(value, acc) }
+      end
+
+      # Builds the literal path for an identifier/member/string-index chain,
+      # or nil when the expression is not such a chain.
+      private def self.expression_path(node : Crinja::AST::ASTNode) : Array(String)?
+        case node
+        when Crinja::AST::IdentifierLiteral
+          [node.name]
+        when Crinja::AST::MemberExpression
+          base = expression_path(node.identifier)
+          base ? base + [node.member.name] : nil
+        when Crinja::AST::IndexExpression
+          base = expression_path(node.identifier)
+          lit = node.argument.as?(Crinja::AST::StringLiteral)
+          base && lit ? base + [lit.value] : nil
+        else
+          nil
         end
       end
     end

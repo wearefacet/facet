@@ -122,6 +122,19 @@ def rest_etag_no_access_ctx : Facet::RBAC::AuthContext
   Facet::RBAC::AuthContext.authenticated("01RESTETAGNOACCESS", role)
 end
 
+# A caller that may read the Customer parent but holds no read line on its
+# Contact child.
+def rest_etag_parent_only_ctx : Facet::RBAC::AuthContext
+  role = Facet::RBAC::ActiveRole.new(
+    role_id: "rest_etag_parent_only",
+    visible_tags: Set{"default"},
+    permissions: [
+      Facet::RBAC::Permission.new(action: "read", domain: "etagrest", path: ["Customer"]),
+    ],
+  )
+  Facet::RBAC::AuthContext.authenticated("01RESTETAGPARENTONLY", role)
+end
+
 # ── Tests ────────────────────────────────────────────────────────────────
 
 describe "HTTP ETag — nested child single reads" do
@@ -307,6 +320,23 @@ describe "HTTP ETag — nested child collection reads" do
     assert_http_status(again, 304)
     cross = rest_etag_get("/Api/etagrest/Customer/#{customer_id}/contacts", {"If-None-Match" => count_resp.headers["ETag"]})
     assert_http_status(cross, 200)
+  end
+
+  it "checks the child list gate before a 304" do
+    customer_id = rest_etag_create_customer!("EtagListNoChild")
+    rest_etag_create_contact!(customer_id, "EtagListNoChildContact")
+
+    # The parent gate passes (read on Customer), but the child list needs
+    # its own Contact line. `If-None-Match: *` must not buy a 304 past it.
+    denied = call_api_as(
+      HTTP::Request.new(
+        "GET",
+        "/Api/etagrest/Customer/#{customer_id}/contacts",
+        headers: HTTP::Headers{"If-None-Match" => "*"},
+      ),
+      rest_etag_parent_only_ctx,
+    )
+    assert_http_status(denied, 403)
   end
 end
 

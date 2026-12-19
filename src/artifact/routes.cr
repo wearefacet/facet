@@ -2,14 +2,19 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "json"
+require "http/formdata"
+require "mime/multipart"
 require "kemal"
 require "../database"
 require "../config"
+require "../error"
+require "../http/body_limit"
 require "../http/helpers"
 require "../http/list_request"
 require "../rbac"
 require "../iam/helpers"
 require "./uploader"
+require "./upload_limits"
 require "./store"
 require "./access"
 require "./grants"
@@ -125,25 +130,14 @@ module Facet
           )
         end
 
-        filename : String? = nil
+        max_bytes = UploadLimits.max_upload_bytes
         tempfile = File.tempfile("facet-upload")
         begin
-          wrote_bytes = false
-          begin
-            ::HTTP::FormData.parse(env.request) do |part|
-              next unless part.name == "file"
-              filename = part.filename || "upload"
-              IO.copy(part.body, tempfile)
-              wrote_bytes = true
-              break
-            end
-          rescue ex : ::HTTP::FormData::Error
-            return Facet::HTTP::Helpers.error_response(env, 422, "Invalid multipart body: #{ex.message}")
+          spooled = spool_account_file(env, content_type, tempfile, max_bytes)
+          if spooled.is_a?(Facet::ServiceError)
+            return Facet::HTTP::Helpers.error_response(env, spooled.status, spooled.message)
           end
-
-          unless wrote_bytes
-            return Facet::HTTP::Helpers.error_response(env, 422, "Multipart body must include a 'file' part")
-          end
+          filename = spooled
 
           tempfile.flush
           tempfile.rewind
@@ -179,6 +173,56 @@ module Facet
           tempfile.close
           File.delete?(tempfile.path)
         end
+      end
+
+      # Parses the multipart `file` part of a standalone upload into
+      # `tempfile`, enforcing the per-part cap and the whole-request cap
+      # while streaming. Returns the part filename, or a `ServiceError` for
+      # a malformed body, a missing `file` part, or an oversized upload.
+      private def self.spool_account_file(
+        env,
+        content_type : String,
+        tempfile : File,
+        max_bytes : Int64,
+      ) : String | Facet::ServiceError
+        body_io = env.request.body
+        if body_io.nil?
+          return Facet::ServiceError.new(422, "Invalid multipart body: request body is empty")
+        end
+
+        boundary = ::MIME::Multipart.parse_boundary(content_type)
+        if boundary.nil?
+          return Facet::ServiceError.new(422, "Invalid multipart body: could not find boundary in Content-Type")
+        end
+
+        request_io = ::Facet::HTTP::BodyLimit::CappedIO.new(
+          body_io, UploadLimits.multipart_request_bytes(max_bytes),
+        )
+        filename : String? = nil
+        begin
+          ::HTTP::FormData.parse(request_io, boundary) do |part|
+            next unless part.name == "file"
+            filename = part.filename || "upload"
+            begin
+              ::Facet::HTTP::BodyLimit.copy(part.body, tempfile, max_bytes)
+            rescue ex : ::Facet::HTTP::BodyLimit::LimitExceeded
+              request_io.abort!(ex.limit)
+              raise ex
+            end
+            break
+          end
+        rescue ex : ::Facet::HTTP::BodyLimit::LimitExceeded
+          request_io.abort!(ex.limit)
+          return UploadLimits.payload_too_large(max_bytes)
+        rescue ex : ::HTTP::FormData::Error
+          request_io.abort!
+          return Facet::ServiceError.new(422, "Invalid multipart body: #{ex.message}")
+        end
+
+        if filename.nil?
+          return Facet::ServiceError.new(422, "Multipart body must include a 'file' part")
+        end
+        filename
       end
 
       # `POST /A/upload/:uid?exp=…&sig=…` — the one-time upload capability.
@@ -344,7 +388,10 @@ module Facet
         auth = Facet::HTTP::Helpers.auth_context(env)
         artifact_id = env.params.url["id"]
 
-        body = Facet::HTTP::Helpers.parse_body(env)
+        body = Facet::HTTP::Helpers.parse_body_capped(env, UploadLimits::PUBLISH_JSON_BYTES)
+        if body.is_a?(Facet::ServiceError)
+          return Facet::HTTP::Helpers.error_response(env, body.status, body.message)
+        end
         if body.nil? || body.empty?
           return Facet::HTTP::Helpers.error_response(env, 422, "Request body is required")
         end
@@ -454,7 +501,7 @@ module Facet
       # Handler for `GET /Api/Artifacts` — builds the list request from
       # the query string and renders the listing.
       private def self.handle_admin_list(env) : Nil
-        list_req = HTTP::Helpers.get_list_request(env) || return
+        list_req = HTTP::Helpers.get_list_request(env, max_body_bytes: UploadLimits::ADMIN_LIST_JSON_BYTES) || return
         render_admin_list(env, list_req)
       end
 
@@ -462,7 +509,7 @@ module Facet
       # body only; `query_list_request` answers 422 when the URL carries
       # query parameters.
       private def self.handle_admin_query(env) : Nil
-        list_req = HTTP::Helpers.query_list_request(env) || return
+        list_req = HTTP::Helpers.query_list_request(env, max_body_bytes: UploadLimits::ADMIN_LIST_JSON_BYTES) || return
         render_admin_list(env, list_req)
       end
 
@@ -476,7 +523,11 @@ module Facet
         artifact_id = env.params.url["id"]
 
         reason : String? = nil
-        if (body = Facet::HTTP::Helpers.parse_body(env)) && !body.empty?
+        body = Facet::HTTP::Helpers.parse_body_capped(env, UploadLimits::PURGE_JSON_BYTES)
+        if body.is_a?(Facet::ServiceError)
+          return Facet::HTTP::Helpers.error_response(env, body.status, body.message)
+        end
+        if body && !body.empty?
           begin
             reason = JSON.parse(body)["reason"]?.try(&.as_s?)
           rescue ex : JSON::ParseException

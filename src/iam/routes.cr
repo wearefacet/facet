@@ -18,6 +18,7 @@ require "../system_settings"
 require "../util/client_ip"
 require "../util/time_helper"
 require "./policy"
+require "./credential_revocation"
 require "./oidc/providers"
 
 module Facet
@@ -33,6 +34,12 @@ module Facet
       # before the account is throttled (429). Matches the login-challenge
       # limiter (5 attempts, 5-minute window).
       MAX_CHANGE_PASSWORD_ATTEMPTS = 5
+
+      # Confirmation fields accepted on MFA management routes. A caller must
+      # supply the account's current password or a code from the active MFA
+      # enrollment (TOTP or single-use backup code).
+      CONFIRM_PASSWORD_FIELDS = ["password", "current_password", "old_password", "confirm_password"]
+      CONFIRM_MFA_FIELDS      = ["mfa_code", "current_code", "totp_code", "otp", "confirmation_code", "backup_code"]
 
       # Registers all IAM routes on the Kemal router. Grouped by concern —
       # one private method per group, each holding only the route
@@ -919,9 +926,10 @@ module Facet
       # ── POST /Api/iam/mfa/totp/setup ─────────────────────────────
       private def self.handle_mfa_setup(env) : Nil
         body = guard(env) || return
-        account_id = Facet::HTTP::Helpers.require_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
 
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
+        return unless confirm_mfa_management(env, parsed, account_id, allow_code: true)
         account_name = parsed["account"]?.try(&.as_s?) || account_id
 
         result = Database.with_db do |db|
@@ -940,10 +948,11 @@ module Facet
       # ── POST /Api/iam/mfa/totp/verify ────────────────────────────────
       private def self.handle_mfa_verify(env) : Nil
         body = guard(env) || return
-        account_id = Facet::HTTP::Helpers.require_account(env) || return
+        account_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
 
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
         code = require_field(env, parsed, "code") || return
+        return unless confirm_mfa_management(env, parsed, account_id, allow_code: false)
 
         result = Database.with_db do |db|
           Facet::IAM::MFA.verify(db, account_id, code)
@@ -987,7 +996,7 @@ module Facet
       # ── POST /Api/iam/mfa/disable ────────────────────────────────────
       private def self.handle_mfa_disable(env) : Nil
         body = guard(env) || return
-        Facet::HTTP::Helpers.require_account(env) || return
+        caller_id = Facet::HTTP::Helpers.require_browser_session_account(env) || return
 
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
         target_account_id = require_field(env, parsed, "account_id") || return
@@ -995,6 +1004,7 @@ module Facet
         # RBAC gate: authorize via mfa_disable action on iam.Account.
         # System bypass is rejected — this is a user-facing admin action.
         authorize(env, "mfa_disable", "iam.Account") || return
+        return unless confirm_mfa_management(env, parsed, caller_id, allow_code: true)
 
         result = Database.with_db do |db|
           Facet::IAM::MFA.disable(db, target_account_id)
@@ -1128,6 +1138,9 @@ module Facet
             end
             Facet::IAM::Helpers.write_login_event(txn, account_id, "password_change")
           end
+          # A password change revokes every credential minted under the old
+          # password: all sessions are deleted and all API keys soft-revoked.
+          Facet::IAM::CredentialRevocation.revoke_all(db2, account_id)
         end
         # Token is single-use. Mark the burn first, then delete: a crash
         # between the two steps still leaves the marker, so a retry can
@@ -1148,6 +1161,9 @@ module Facet
       # the response carries it as `link_ttl_seconds` so the frontend
       # confirmation copy can state the effective window.
       # The link base is `Config#scheme_base_url`.
+      # The request carries the resolved client IP into `PasswordReset.request`
+      # so the per-IP and per-account cooldowns can refuse a repeated request
+      # silently (200, no token rotation, no email).
       # Under `oidc_only` the whole password path is refused (`422`) —
       # there is no password to reset, and minting a working reset flow
       # would contradict the mode.
@@ -1171,11 +1187,12 @@ module Facet
         # scheme-less ones (`localhost:3000`), so the reset link is always
         # fully-qualified regardless of the deployed topology.
         reset_link_base = "#{Facet::Config.instance.scheme_base_url}/ResetPassword"
+        ip = Facet::Util::ClientIp.resolve(env.request.headers, env.request.remote_address, Facet::Config.instance.trusted_proxies)
         # The response states the same window the minted token carries —
         # read it the way the issuing paths do (`IAM::Policy`).
         link_ttl = Database.with_db do |db2|
           ttl = Facet::IAM::Policy.change_password_expiration(db2)
-          Facet::IAM::PasswordReset.request(db2, email, reset_link_base)
+          Facet::IAM::PasswordReset.request(db2, email, reset_link_base, ip: ip)
           ttl
         end
         Event::Publisher.flush
@@ -1418,15 +1435,58 @@ module Facet
         nil
       end
 
+      # Checks the recent confirmation credential on an MFA management route
+      # and writes the 403 error when it is missing or wrong. `allow_code`
+      # lets the unprefixed `code` field name the current MFA code on routes
+      # that do not already use `code` for the new enrollment.
+      private def self.confirm_mfa_management(
+        env,
+        parsed : Hash(String, JSON::Any),
+        account_id : String,
+        *,
+        allow_code : Bool,
+      ) : Bool
+        password = confirmation_field(parsed, CONFIRM_PASSWORD_FIELDS)
+        mfa_code = confirmation_field(parsed, CONFIRM_MFA_FIELDS)
+        mfa_code ||= confirmation_field(parsed, ["code"]) if allow_code
+
+        result = Database.with_db do |db|
+          Facet::IAM::MFA.confirm_recent(db, account_id, password, mfa_code)
+        end
+        return true if result.nil?
+
+        error_response(env, result)
+        false
+      end
+
+      # First non-empty string among `fields` in the parsed JSON body.
+      private def self.confirmation_field(parsed : Hash(String, JSON::Any), fields : Array(String)) : String?
+        fields.each do |field|
+          value = parsed[field]?.try(&.as_s?)
+          return value if !value.nil? && !value.empty?
+        end
+        nil
+      end
+
       # Extracts the account id from the request's auth context (set by
       # AuthHandler for both browser sessions and Bearer API keys), or writes
-      # the 401 error and returns `nil`. Use with `|| next`. Unlike
+      # an error and returns `nil`. Use with `|| next`. Unlike
       # `HTTP::Helpers.require_account`, this works for API-key callers,
       # whose requests carry no JWT to decode.
+      #
+      # Key management is a self-service surface for plain account
+      # credentials only. An app-scoped credential (an app token or an
+      # app-owned API key) is refused with 403: a self-service key row has no
+      # `app_id`, so it would receive the full role instead of the caller's
+      # app-grant intersection and escape the grant.
       private def self.require_account_id(env) : String?
         context = Fiber.current.auth_context
         if context.nil? || context.system? || context.account_id == "anonymous"
           Facet::HTTP::Helpers.error_response(env, 401, "Authentication required")
+          return nil
+        end
+        if context.app_scoped?
+          Facet::HTTP::Helpers.error_response(env, 403, "Forbidden")
           return nil
         end
         context.account_id

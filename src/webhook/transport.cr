@@ -25,21 +25,25 @@ module Facet
     # The target gate resolves the webhook host once. A second, independent
     # resolution at dial time lets a rebinding resolver answer public at
     # check time and private at dial time. To close that window the transport
-    # resolves the host again through the gate (`TargetCheck.checked_address`)
+    # resolves the host again through the gate (`TargetCheck.dial_target`)
     # and dials the address it returns, while keeping the original hostname
-    # for the TLS SNI and the `Host` header. A hostname-only allowlist entry
-    # (no DNS at check time) has no address to pin to; the transport then
-    # falls back to a plain `HTTP::Client`, which is the operator-approved
-    # internal case.
+    # for the TLS SNI and the `Host` header. A rejection or resolution failure
+    # aborts the dial — it never falls back to a hostname lookup. Only a
+    # hostname-only allowlist entry with no DNS answer has no address to pin
+    # to; the transport then dials by name, which is the explicit
+    # operator-approved internal case.
     module Transport
       # One POST with connect + read timeouts from the config. No real
       # network is expected in tests — the callers stub this seam.
       def self.post(uri : URI, body : String, headers : ::HTTP::Headers) : ::HTTP::Client::Response
         timeout = Facet::Config.instance.webhook.timeout_s.seconds
-        if address = TargetCheck.checked_address(uri.to_s)
-          post_pinned(uri, address, body, headers, timeout)
-        else
+        decision = TargetCheck.dial_target(uri.to_s)
+        if decision.is_a?(TargetCheck::PinnedTarget)
+          post_pinned(uri, decision.address, body, headers, timeout)
+        elsif decision.is_a?(TargetCheck::UnpinnedTarget)
           post_unpinned(uri, body, headers, timeout)
+        else
+          raise TargetCheck::TargetRejectedError.new(decision.message)
         end
       end
 
@@ -98,10 +102,10 @@ module Facet
         client.post(uri.request_target, headers: effective, body: body)
       end
 
-      # The unpinned fallback: the host resolves at dial time. Reached only
-      # when the gate has no address to pin (a hostname-only allowlist entry
-      # that does not resolve, or a rejected host — which the callers'
-      # `TargetCheck.check` already refused before reaching this module).
+      # The unpinned case: the host resolves at dial time. Reached only for
+      # the explicit operator allowlist case — a hostname-only allowlist
+      # entry with no DNS answer to pin to. Rejected targets raise before
+      # reaching this method.
       private def self.post_unpinned(
         uri : URI,
         body : String,

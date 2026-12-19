@@ -100,6 +100,16 @@ module Facet
         app_id : String? = nil,
         app_content : JSON::Any? = nil
 
+      # One `api_keys` row as the verification pipeline reads it.
+      alias KeyRow = NamedTuple(
+        id: String,
+        account_id: String,
+        role_id: String,
+        expires_at: Time?,
+        revoked_at: Time?,
+        app_id: String?,
+      )
+
       # A listed key row — never contains the secret hash or any usable
       # token material.
       record Row,
@@ -243,7 +253,23 @@ module Facet
 
         row = verify_row(db, token)
         return nil unless row
+        verify_live(db, row, touch: true)
+      end
 
+      # Verifies a key row by its id, without the secret. Execution-time
+      # revalidation (background jobs) stores only the key id, so it runs
+      # the same liveness pipeline as `verify` and leaves `last_used_at`
+      # untouched. Returns `nil` on any failed check.
+      def self.verify_id(db : DB::Connection, key_id : String) : Verified?
+        row = verify_row_by_id(db, key_id)
+        return nil unless row
+        verify_live(db, row, touch: false)
+      end
+
+      # Runs the liveness pipeline over one key row. `touch` controls the
+      # informational `last_used_at` write — request authentication touches
+      # it, execution-time revalidation does not.
+      private def self.verify_live(db : DB::Connection, row : KeyRow, *, touch : Bool) : Verified?
         return nil if row[:revoked_at]
         if expires_at = row[:expires_at]
           return nil if expires_at <= Time.utc
@@ -273,17 +299,19 @@ module Facet
         return nil unless app_gate
         app_id, app_content = app_gate
 
-        # Escalation (§4.6.1): verify runs on the ro pin, and the throttled
-        # `last_used_at` touch is the one sanctioned write here. It opens a
-        # nested rw block of its own — its own connection, its own
-        # transaction, never atomic with anything the caller does.
-        # `ignore_if_set` lets the touch join a caller's transaction when
-        # verification runs inside a rw scope (the pin-reuse contract
-        # returns the held rw connection); the timestamp is informational,
-        # so losing the touch to an outer rollback is acceptable.
-        Database.with_db(:read_write) do |rw_db|
-          Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
-            touch_last_used_at(txn, row[:id])
+        if touch
+          # Escalation (§4.6.1): verify runs on the ro pin, and the throttled
+          # `last_used_at` touch is the one sanctioned write here. It opens a
+          # nested rw block of its own — its own connection, its own
+          # transaction, never atomic with anything the caller does.
+          # `ignore_if_set` lets the touch join a caller's transaction when
+          # verification runs inside a rw scope (the pin-reuse contract
+          # returns the held rw connection); the timestamp is informational,
+          # so losing the touch to an outer rollback is acceptable.
+          Database.with_db(:read_write) do |rw_db|
+            Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
+              touch_last_used_at(txn, row[:id])
+            end
           end
         end
         Verified.new(
@@ -310,14 +338,27 @@ module Facet
 
       # Looks the key row up by the token's SHA-256 (unique index). Returns
       # nil for a token that names no row — liveness checks run in `verify`.
-      private def self.verify_row(db : DB::Connection, token : String)
+      private def self.verify_row(db : DB::Connection, token : String) : KeyRow?
+        query_key_row(db, "secret_hash = $1", Util::ScriptHelpers.sha256(token))
+      end
+
+      # Looks the key row up by its primary key (id). Returns nil when the
+      # id names no row.
+      private def self.verify_row_by_id(db : DB::Connection, key_id : String) : KeyRow?
+        query_key_row(db, "id = $1", key_id)
+      end
+
+      # One row reader behind both verification lookups. `predicate` is a
+      # fixed SQL fragment (an internal constant, never request input) that
+      # names the one bound parameter; `value` binds to it.
+      private def self.query_key_row(db : DB::Connection, predicate : String, value : String) : KeyRow?
         db.query_one?(
           <<-SQL,
             SELECT id, account_id, role_id, expires_at, revoked_at, app_id
             FROM api_keys
-            WHERE secret_hash = $1
+            WHERE #{predicate}
           SQL
-          Util::ScriptHelpers.sha256(token)
+          value
         ) do |rs|
           {
             id:         rs.read(String),
@@ -415,6 +456,22 @@ module Facet
           key_id, account_id
         )
         result.rows_affected > 0
+      end
+
+      # Soft-revokes every live key the account holds. Used by credential
+      # revocation after a password reset/change or operator recovery — keys
+      # minted under the old credential must stop working immediately.
+      # Idempotent; returns the number of keys revoked.
+      def self.revoke_all_for_account(db : DB::Connection, account_id : String) : Int64
+        result = db.exec(
+          <<-SQL,
+            UPDATE api_keys
+            SET revoked_at = now()
+            WHERE account_id = $1 AND revoked_at IS NULL
+          SQL
+          account_id
+        )
+        result.rows_affected.to_i64
       end
 
       # ── Private ────────────────────────────────────────────────────────

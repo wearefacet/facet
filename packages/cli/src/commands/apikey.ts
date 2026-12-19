@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import { requestJson } from '../api.js';
+import { apiKeysSettingsUrl } from '../util.js';
 import { loadContext } from './context.js';
 import {
 	LocalConfigError,
@@ -16,7 +17,7 @@ export class NoStoredKeyError extends Error {
 	constructor(instanceUrl: string) {
 		super(
 			`No API key stored for ${instanceUrl} in ${LOCAL_CONFIG_FILE}. ` +
-				`Run "facet-cli connect" and choose to store a key.`
+				`Create a key at ${apiKeysSettingsUrl(instanceUrl)} and store it with "facet-cli apikey --set -".`
 		);
 		this.name = 'NoStoredKeyError';
 	}
@@ -60,7 +61,7 @@ export async function runApikey(root: string, targetName?: string): Promise<void
 		if (!Number.isNaN(expires) && expires <= Date.now()) {
 			throw new LocalConfigError(
 				`The stored API key for ${instanceUrl} expired at ${stored.expires_at}. ` +
-					`Run "facet-cli connect" again to issue a fresh one.`
+					`Create a new key at ${apiKeysSettingsUrl(instanceUrl)} and store it with "facet-cli apikey --set -".`
 			);
 		}
 	}

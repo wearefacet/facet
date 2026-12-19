@@ -313,7 +313,7 @@ describe "IAM HTTP Integration" do
       "X-Requested-With" => "XMLHttpRequest",
       "Cookie"           => "auth_token=#{token}",
     }
-    body = %({"account": "test@example.com"})
+    body = %({"account": "test@example.com", "password": "test-password"})
     request = HTTP::Request.new("POST", "/Api/iam/mfa/totp/setup", headers: headers, body: body)
     response = call_api(request)
 
@@ -350,7 +350,7 @@ describe "IAM HTTP Integration" do
       "X-Requested-With" => "XMLHttpRequest",
       "Cookie"           => "auth_token=#{token}",
     }
-    body = %({"code": "#{code}"})
+    body = %({"code": "#{code}", "password": "test-password"})
     request = HTTP::Request.new("POST", "/Api/iam/mfa/totp/verify", headers: headers, body: body)
     response = call_api(request)
 
@@ -560,7 +560,7 @@ describe "IAM HTTP Integration" do
       "X-Requested-With" => "XMLHttpRequest",
       "Cookie"           => "auth_token=#{token}",
     }
-    body = %({"account": 42})
+    body = %({"account": 42, "password": "test-password"})
     request = HTTP::Request.new("POST", "/Api/iam/mfa/totp/setup", headers: headers, body: body)
     response = call_api(request)
 

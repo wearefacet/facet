@@ -28,11 +28,11 @@ The storage principle is fixed: **only secret data lives outside the doctype sys
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| `GET` | `/auth/oidc/:provider` | Public (prefix rule) | Starts the flow: stores state + nonce + PKCE verifier, redirects 302 to the IdP's authorization endpoint |
-| `GET` | `/auth/oidc/:provider/callback` | Public (prefix rule) | Consumes the state, exchanges the code, verifies the `id_token`, resolves the identity. Success: session cookies + redirect to `/`. Every denial: redirect to `/Login?error=oidc_denied` |
+| `GET` | `/auth/oidc/:provider` | Public (prefix rule) | Starts the flow: stores state + nonce + PKCE verifier, sets the HttpOnly `oidc_flow` cookie bound to the state, redirects 302 to the IdP's authorization endpoint |
+| `GET` | `/auth/oidc/:provider/callback` | Public (prefix rule) | Requires the query state to match the `oidc_flow` cookie, consumes the state, exchanges the code, verifies the `id_token`, resolves the identity. Clears the flow cookie. Success: session cookies + redirect to `/`. Every denial: redirect to `/Login?error=oidc_denied` |
 | `GET` | `/Api/iam/oidc/providers` | Public (exact entry) | The one pre-auth read the login page needs: `{"auth_mode": "hybrid\|oidc_only", "providers": [{"name", "label"}]}`. Issuer, client id, and secret never leave the server |
 
-The `/auth/oidc/` prefix is public because both routes are GET redirects that authorize through the one-shot Redis state row, not through a session. An unknown provider name and a disabled subsystem deny identically — the browser cannot tell them apart.
+The `/auth/oidc/` prefix is public because both routes are GET redirects that authorize through the one-shot Redis state row, not through a session. The start route binds that state to the initiating browser through the HttpOnly `oidc_flow` cookie, and the callback rejects a state that does not match it. An unknown provider name and a disabled subsystem deny identically — the browser cannot tell them apart.
 
 ---
 
@@ -84,9 +84,10 @@ malformed provider answers `422` at save time:
   among live rows **and** tombstones.
 - `issuer` must be an absolute https URL with a host, or plain `http` on a
   loopback host (`localhost`, `*.localhost`, `127.0.0.1`, `::1`) —
-  `util.valid_issuer_url`. The loopback carve-out is the dev/e2e mock-IdP
-  escape: a plain-http IdP never leaves the machine, so no TLS is needed
-  there (B-329).
+  `util.valid_issuer_url`. The loopback carve-out is a save-time shape
+  rule only (B-329); the runtime destination gate still requires every
+  discovery, JWKS, and token fetch to use `https` and resolve to a public
+  address.
 - `domains` / `scopes` entries must be non-empty strings; domains
   lowercase at write time.
 - `auto_provision` with an empty `domains` list is refused. The email
@@ -131,8 +132,8 @@ federated_identities:
 
 ## Login flow
 
-1. **Start (`GET /auth/oidc/:provider`).** The route fetches the IdP's discovery document, generates `state` and `nonce` (64 hex chars each) and a PKCE verifier (64 URL-safe chars), stores them as one JSON string under `oidc:state:{state}` with a 300 s TTL, and redirects to the authorization endpoint with `response_type=code`, `client_id`, `redirect_uri` (`{scheme_base_url}/auth/oidc/{provider}/callback`), `scope`, `state`, `nonce`, `code_challenge` (S256), and `code_challenge_method=S256`.
-2. **Callback (`GET /auth/oidc/:provider/callback`).** The state row is consumed with `GETDEL` before any processing — a missing, expired, or already-consumed state denies. The code is exchanged at the token endpoint (PKCE verifier attached, client secret in an HTTP Basic header), the `id_token` is verified, and `Identity.authenticate` resolves the identity.
+1. **Start (`GET /auth/oidc/:provider`).** The route fetches the IdP's discovery document, generates `state` and `nonce` (64 hex chars each) and a PKCE verifier (64 URL-safe chars), stores them as one JSON string under `oidc:state:{state}` with a 300 s TTL, sets the HttpOnly `oidc_flow` cookie to the same `state` (`Path=/auth/oidc`, `Max-Age=300`, `SameSite=Lax`, `Secure` per `iam.secure_cookies`), and redirects to the authorization endpoint with `response_type=code`, `client_id`, `redirect_uri` (`{scheme_base_url}/auth/oidc/{provider}/callback`), `scope`, `state`, `nonce`, `code_challenge` (S256), and `code_challenge_method=S256`.
+2. **Callback (`GET /auth/oidc/:provider/callback`).** The query `state` must match the `oidc_flow` cookie in constant time before the state row is consumed — a missing or mismatched cookie denies without consuming the row. Every callback attempt expires the flow cookie. The state row is consumed with `GETDEL` before any further processing — a missing, expired, or already-consumed state denies. The code is exchanged at the token endpoint (PKCE verifier attached, client secret in an HTTP Basic header), the `id_token` is verified, and `Identity.authenticate` resolves the identity.
 
 ```crystal
 # Route level — the flow is HTTP-driven; services compose under it:
@@ -199,9 +200,11 @@ denies. The first resolved role doubles as the account's `default_role`.
 | Algorithm pinning | The token header never selects the algorithm. `alg` must be `RS256` or `ES256`; `none` and every HMAC variant reject before any key is touched. The selected JWK's `kty` must match (`RSA` for RS256, EC `P-256` for ES256) — this closes algorithm-confusion. |
 | PKCE | S256 challenge at start; the verifier rides in the token exchange. The server never stores a challenge in a URL. |
 | One-shot state | Stored under `oidc:state:{state}` as a JSON string, consumed atomically with `GETDEL`, 300 s TTL. A crash after consume invalidates the flow; it never allows a replay. |
+| Browser-bound state | Start sets an HttpOnly `oidc_flow` cookie carrying the same `state` (`Path=/auth/oidc`, `Max-Age=300`, `SameSite=Lax`, `Secure` per `iam.secure_cookies`). The callback requires the query `state` to match the cookie in constant time before consuming the state row, so a captured callback URL replayed in another browser is denied. Every callback attempt expires the cookie. |
 | Nonce | Generated per start, stored in the state row, checked against the `id_token` with a constant-time compare. |
 | Discovery / JWKS cache | Fetched once per issuer, 300 s TTL. An unknown `kid` (key rotation) triggers exactly one forced JWKS refresh, then re-verification. |
-| Injectable fetcher | All IdP HTTP goes through one function (`OIDC::Fetcher.call`); production uses a 5 s-timeout `HTTP::Client`, specs replace the proc. Failures degrade to a non-200 result and deny. |
+| Destination gate | Every server-side OIDC fetch (discovery, JWKS, token exchange) requires an absolute `https` URL and resolves the host through `Webhook::TargetCheck`. Private, loopback, link-local, reserved, and unresolved hosts reject with `discovery_failed` before any request (the shared gate also honors the operator `webhook.allowed_hosts` allowlist). The accepted resolved address is pinned for the dial while the original host stays in TLS SNI and `Host`, closing the DNS-rebinding window. The discovery document's `authorization_endpoint`, `token_endpoint`, and `jwks_uri` all pass the same gate before caching. |
+| Injectable fetcher | All IdP HTTP goes through one function (`OIDC::Fetcher.call`); production uses a 5 s-timeout `HTTP::Client` on the pinned address, specs replace the proc. The destination gate runs before the injected transport; network failures degrade to a non-200 result and deny. |
 | Anti-enumeration | One generic browser error (`/Login?error=oidc_denied`). The denial reason lands only in the audit log. |
 | Confidential client | The client secret rides only in the HTTP Basic header of the token exchange — never in a URL, never in the audit log. |
 | Session mode | Cookie mode only (`TokenEmitter.set_cookies`), like password login. |

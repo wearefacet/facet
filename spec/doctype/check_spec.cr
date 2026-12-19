@@ -286,7 +286,7 @@ module Facet::Doctype
         end
       end
 
-      it "warns when a template references a tagged field" do
+      it "flags an error when a template references a tagged field" do
         with_db do |db|
           ensure_domain(db, "tagsearch")
           defn = DoctypeDefinition.from_json(%({
@@ -306,14 +306,14 @@ module Facet::Doctype
           res = result.as(Check::Result)
           tag_issues = res.issues.select { |i| i.category == :template }
           tag_issues.size.should eq(1)
-          tag_issues.first.severity.should eq(:warning)
+          tag_issues.first.severity.should eq(:error)
           tag_issues.first.field.should eq("salary")
           tag_issues.first.message.should contain("tagged field 'salary'")
           tag_issues.first.message.should contain("payroll")
         end
       end
 
-      it "does not warn for a tagged field the templates never reference" do
+      it "does not flag a tagged field the templates never reference" do
         with_db do |db|
           ensure_domain(db, "tagquiet")
           defn = DoctypeDefinition.from_json(%({

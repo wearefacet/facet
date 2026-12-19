@@ -132,32 +132,34 @@ module Facet
           return HTTP::Helpers.error_response(env, parsed.status, parsed.message)
         end
 
-        result = begin
-          Database.with_transaction do |db|
-            doctype_id = "#{domain}.#{doc_type}"
-            defn = Facet::Doctype::DefinitionStore.fetch!(db, doctype_id)
-            if defn.is_a?(Facet::ServiceError)
-              next defn
-            end
-            if guard = nested_create_guard(defn, domain, doc_type)
-              next guard
-            end
+        begin
+          result = begin
+            Database.with_transaction do |db|
+              doctype_id = "#{domain}.#{doc_type}"
+              defn = Facet::Doctype::DefinitionStore.fetch!(db, doctype_id)
+              if defn.is_a?(Facet::ServiceError)
+                next defn
+              end
+              if guard = nested_create_guard(defn, domain, doc_type)
+                next guard
+              end
 
-            # Mint the doc id up-front so the uploader can record owner rows
-            # against it; `Document::Create` accepts the override.
-            doc_id = Facet::Util::ScriptHelpers.ulid
-            uploaded = Facet::Artifact::Multipart.upload_files(
-              db, auth_ctx, parsed, defn, domain, doc_type, doc_id, auth_ctx.account_id,
-            )
-            Facet::Document::Create.call(db, domain, doc_type, uploaded.to_json, auth_ctx, doc_id: doc_id)
+              # Mint the doc id up-front so the uploader can record owner rows
+              # against it; `Document::Create` accepts the override.
+              doc_id = Facet::Util::ScriptHelpers.ulid
+              uploaded = Facet::Artifact::Multipart.upload_files(
+                db, auth_ctx, parsed, defn, domain, doc_type, doc_id, auth_ctx.account_id,
+              )
+              Facet::Document::Create.call(db, domain, doc_type, uploaded.to_json, auth_ctx, doc_id: doc_id)
+            end
+          rescue ex : Facet::Artifact::Multipart::UploadFailed
+            return HTTP::Helpers.error_response(env, ex.error.status, ex.error.message)
           end
-        rescue ex : Facet::Artifact::Multipart::UploadFailed
+          Event::Publisher.flush
+          HTTP::Helpers.write_result(env, result, 201)
+        ensure
           Facet::Artifact::Multipart.cleanup(parsed)
-          return HTTP::Helpers.error_response(env, ex.error.status, ex.error.message)
         end
-        Event::Publisher.flush
-        Facet::Artifact::Multipart.cleanup(parsed)
-        HTTP::Helpers.write_result(env, result, 201)
       end
 
       private def self.handle_list(env)
@@ -277,6 +279,13 @@ module Facet
         doc_type = env.params.url["doctype"]
         auth_ctx = HTTP::Helpers.auth_context(env)
 
+        # Authorize before the ETag short-circuit: `If-None-Match: *` matches
+        # unconditionally, so an unauthorized caller must never reach a 304.
+        if Facet::RBAC::ReadEnforcer.list_denied?(domain, doc_type, auth_ctx)
+          Database.with_db(:read_only) { |db| Facet::IAM::Helpers.write_layer1_denial(db, auth_ctx, "read", domain, [doc_type]) }
+          return HTTP::Helpers.error_response(env, 403, "Forbidden")
+        end
+
         # ETag short-circuit
         version = Database.with_db(:read_only) { |db| Facet::Document::List.collection_version(db, domain, doc_type) }
         version_tag = version.try(&.to_rfc3339(fraction_digits: 6)) || "empty"
@@ -322,7 +331,7 @@ module Facet
       end
 
       private def self.handle_read(env)
-        raw = env.request.body.try(&.gets_to_end)
+        raw = HTTP::Helpers.parse_body(env, HTTP::BodyLimit::LIST_JSON_BYTES)
         sel = if raw.nil? || raw.empty?
                 query_req = HTTP::ListRequest.from_query(env.params.query)
                 if query_req.is_a?(Facet::ServiceError)
@@ -343,10 +352,11 @@ module Facet
         domain = env.params.url["domain"]
         doc_type = env.params.url["doctype"]
         doc_id = HTTP::Helpers.canonical_doc_id(domain, doc_type, env.params.url["id"])
-        result = Database.with_db(:read_only) { |db| Facet::Document::Read.call(db, domain, doc_type, doc_id, HTTP::Helpers.auth_context(env)) }
+        auth_ctx = HTTP::Helpers.auth_context(env)
+        result = Database.with_db(:read_only) { |db| Facet::Document::Read.call(db, domain, doc_type, doc_id, auth_ctx) }
         case result
         in Facet::Document::Read::Result
-          doc_tag = HTTP::Helpers.document_tag(result.projection.state, result.definition_state)
+          doc_tag = HTTP::Helpers.document_tag(result.projection.state, result.definition_state, auth_ctx)
           if HTTP::Helpers.not_modified?(env, doc_tag)
             env.response.headers["X-Document-Migrated"] = result.migrated.to_s
             return HTTP::Helpers.write_not_modified(env, doc_tag)
@@ -389,26 +399,28 @@ module Facet
             return HTTP::Helpers.error_response(env, parsed.status, parsed.message)
           end
 
-          result = begin
-            Database.with_transaction do |db|
-              next Facet::ServiceError.new(404, "Not found") unless HTTP::Helpers.lock_with_chain(db, domain, doc_type, doc_id)
-              doctype_id = "#{domain}.#{doc_type}"
-              defn = Facet::Doctype::DefinitionStore.fetch!(db, doctype_id)
-              if defn.is_a?(Facet::ServiceError)
-                next defn
+          begin
+            result = begin
+              Database.with_transaction do |db|
+                next Facet::ServiceError.new(404, "Not found") unless HTTP::Helpers.lock_with_chain(db, domain, doc_type, doc_id)
+                doctype_id = "#{domain}.#{doc_type}"
+                defn = Facet::Doctype::DefinitionStore.fetch!(db, doctype_id)
+                if defn.is_a?(Facet::ServiceError)
+                  next defn
+                end
+                uploaded = Facet::Artifact::Multipart.upload_files(
+                  db, auth_ctx, parsed, defn, domain, doc_type, doc_id, auth_ctx.account_id,
+                )
+                Facet::Document::Update.call(db, domain, doc_type, doc_id, uploaded.to_json, auth_ctx)
               end
-              uploaded = Facet::Artifact::Multipart.upload_files(
-                db, auth_ctx, parsed, defn, domain, doc_type, doc_id, auth_ctx.account_id,
-              )
-              Facet::Document::Update.call(db, domain, doc_type, doc_id, uploaded.to_json, auth_ctx)
+            rescue ex : Facet::Artifact::Multipart::UploadFailed
+              return HTTP::Helpers.error_response(env, ex.error.status, ex.error.message)
             end
-          rescue ex : Facet::Artifact::Multipart::UploadFailed
+            Event::Publisher.flush
+            return HTTP::Helpers.write_result(env, result)
+          ensure
             Facet::Artifact::Multipart.cleanup(parsed)
-            return HTTP::Helpers.error_response(env, ex.error.status, ex.error.message)
           end
-          Event::Publisher.flush
-          Facet::Artifact::Multipart.cleanup(parsed)
-          return HTTP::Helpers.write_result(env, result)
         end
 
         body = HTTP::Helpers.require_body(env) || return

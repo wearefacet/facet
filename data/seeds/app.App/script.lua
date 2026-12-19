@@ -88,20 +88,21 @@ local function validate_asset_state(ctx)
 end
 
 -- Validates the optional `allowed_origins` array: every entry must be a
--- bare origin (scheme + host + optional port). This is the CORS surface:
--- the handler echoes a registered origin with
--- `Access-Control-Allow-Credentials: true` on `/Api/*`, so an entry must be
--- a well-formed, credential-safe origin — never a wildcard, a path, or an
--- `http` origin on a remote host (which would carry a `SameSite` cookie in
--- plaintext).
+-- bare origin (scheme + host + optional port) owned by the app. This is the
+-- CORS surface: the handler echoes a registered origin on the token
+-- endpoint and `/Api/*` (without credentials), so an arbitrary origin must
+-- never enter the allowlist.
 --
 -- Shape: one entry is `scheme://host[:port]`, with no path, no userinfo,
 -- no query, no fragment, no wildcard. The scheme is https, or http on a
 -- loopback host (the same scheme-follows-host rule as redirect_uris).
 --
--- The design lets an app register more than one origin (a hosted app plus a
--- local dev build), so the gate is the shape, not a single fixed host. The
--- parse runs through the util.valid_origin binding (Crystal-backed), since
+-- Ownership: the origin's scheme + host must match the app's custom `host`,
+-- one of the registered `redirect_uris`, an automatic origin derived from
+-- `app_hosting.domains` (unless `no_asset`), or be a loopback origin. The
+-- check reads the merged root, so a host or redirect_uris change re-checks
+-- the stored origins. The parse and ownership checks run through the
+-- util.valid_origin and util.origin_owned bindings (Crystal-backed), since
 -- Lua patterns cannot parse a URI.
 local function validate_allowed_origins(ctx, origins)
   if origins == nil then
@@ -114,6 +115,10 @@ local function validate_allowed_origins(ctx, origins)
   for _, origin in ipairs(origins) do
     if type(origin) ~= "string" or not util.valid_origin(origin) then
       ctx.error("allowed_origins entries must be a bare origin (scheme://host[:port], https on any host or http on a loopback host), without path, userinfo, query, fragment, or wildcard")
+      return
+    end
+    if not util.origin_owned(origin, ctx.root.host, ctx.root.redirect_uris, ctx.root.slug, ctx.root.no_asset == true) then
+      ctx.error("allowed_origins entry '" .. origin .. "' must belong to the app host, a registered redirect URI, an automatic app origin, or be a loopback origin")
       return
     end
   end
@@ -157,11 +162,14 @@ end
 -- only at PATCH time so create can still write the initial value.
 --
 -- App-scoped guard: an app-scoped caller (a service account acting for
--- an app — `ctx.actor.app_id` present) may never widen a grant ceiling
--- or swap the pinned service role/account. Without this guard a CLI
--- holder with `update` on app.App could PATCH its own document and
--- self-modify the ceiling — a privilege-escalation path. Operators
--- (session callers, no `app_id` on the actor) keep full edit rights.
+-- an app — `ctx.actor.app_id` present) may never edit the grant ceiling,
+-- service identity, origins, host, deployment pointer, status, or client
+-- type. Without this guard a CLI holder with `update` on app.App could
+-- PATCH its own document and self-modify the ceiling or open its origin —
+-- a privilege-escalation path. Operators (session callers, no `app_id` on
+-- the actor) keep full edit rights. The document update pipeline also
+-- checks the raw patch keys in Crystal, so JSON null values cannot bypass
+-- this Lua check.
 --
 -- `host` IS settable after creation (an app may move to a new hostname),
 -- but every new value passes the same shape + reserved-host validation
@@ -170,16 +178,26 @@ end
 -- `redirect_uris` is validated on every update that carries it, with the
 -- same shape rule as at create time.
 --
--- `allowed_origins` is validated on every update that carries it, and
--- against the merged host: an update that moves the host re-checks the
--- stored origins, and an update that carries origins re-checks them against
--- the stored host.
+-- `allowed_origins` is validated on every update against the merged
+-- app state: a host, redirect_uris, or no_asset change re-checks the stored
+-- origins, and a change that would leave any origin unowned is rejected.
 function export.update(ctx)
   if ctx.patch and ctx.patch.slug ~= nil then
     ctx.error("slug is immutable after creation")
   end
   if ctx.patch and ctx.actor and ctx.actor.app_id then
-    for _, field in ipairs({ "grants", "service_role_id", "service_account_id" }) do
+    for _, field in ipairs({
+      "grants",
+      "service_role_id",
+      "service_account_id",
+      "redirect_uris",
+      "allowed_origins",
+      "host",
+      "active_deployment",
+      "status",
+      "client_type",
+      "no_asset",
+    }) do
       if ctx.patch[field] ~= nil then
         ctx.error(field .. " cannot be modified by an app-scoped caller")
       end
@@ -191,9 +209,7 @@ function export.update(ctx)
   if ctx.patch and ctx.patch.redirect_uris ~= nil then
     validate_redirect_uris(ctx, ctx.patch.redirect_uris)
   end
-  if ctx.patch and (ctx.patch.allowed_origins ~= nil or ctx.patch.host ~= nil) then
-    validate_allowed_origins(ctx, ctx.root.allowed_origins)
-  end
+  validate_allowed_origins(ctx, ctx.root.allowed_origins)
   validate_asset_state(ctx)
 end
 

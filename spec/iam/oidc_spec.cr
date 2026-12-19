@@ -9,8 +9,6 @@ require "../support/oidc_helper"
 
 HTTPTest.init
 
-alias OIDC = Facet::IAM::OIDC
-
 # Reads the `details` of every LoginEvent with the given event name — used
 # to assert audit content without leaking it into responses.
 def oidc_event_details(db, event : String) : Array(String)
@@ -321,6 +319,7 @@ describe Facet::IAM::OIDC::Verify do
       end
     end
     OIDC::Discovery.reset!
+    install_oidc_resolver
 
     token = sign_id_token(id_token_payload(sub: "sub-rot", nonce: "nonce"), rsa_new, kid: "k-new")
     payload = OIDC::Verify.call(token, provider, "nonce")
@@ -747,11 +746,21 @@ describe "GET /auth/oidc/:provider" do
     redirect_param(response, "client_id").should eq("client-123")
     redirect_param(response, "redirect_uri").should eq("https://localhost:3000/auth/oidc/testidp/callback")
     redirect_param(response, "scope").should eq("openid email profile")
-    redirect_param(response, "state").size.should eq(64)
+    state = redirect_param(response, "state")
+    state.size.should eq(64)
     redirect_param(response, "nonce").size.should eq(64)
     redirect_param(response, "code_challenge").size.should eq(43)
     redirect_param(response, "code_challenge_method").should eq("S256")
-    oidc_state_raw(redirect_param(response, "state")).should_not be_nil
+    oidc_state_raw(state).should_not be_nil
+
+    # The HttpOnly flow cookie binds the state to the initiating browser.
+    flow = response.headers.get?("Set-Cookie").try(&.find(&.starts_with?("oidc_flow=")))
+    flow.should_not be_nil
+    flow.not_nil!.should contain("oidc_flow=#{state}")
+    flow.not_nil!.should contain("; path=/auth/oidc")
+    flow.not_nil!.should contain("; max-age=300")
+    flow.not_nil!.should contain("; HttpOnly")
+    flow.not_nil!.should contain("; SameSite=Lax")
   end
 
   it "denies an unknown provider with the generic redirect" do
@@ -778,15 +787,32 @@ describe "GET /auth/oidc/:provider" do
   end
 end
 
+# Returns the `name=value` request pair from one Set-Cookie header, or ""
+# when the response carries no such cookie.
+private def oidc_set_cookie_pair(response : HTTP::Client::Response, name : String) : String
+  header = response.headers.get?("Set-Cookie").try(&.find(&.starts_with?("#{name}=")))
+  return "" unless header
+  header.split(';', 2).first
+end
+
+# Builds the callback request, carrying the browser-bound flow cookie.
+private def oidc_callback_request(state : String, flow_cookie : String,
+                                  headers : HTTP::Headers = HTTP::Headers.new) : HTTP::Request
+  headers["Cookie"] = flow_cookie
+  HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}", headers: headers)
+end
+
 # Starts the flow against the canonical stub IdP (the token endpoint is
-# stubbed but not yet consumed) and returns the state value.
-def start_flow(rsa : OidcRsaKey) : String
+# stubbed but not yet consumed) and returns the state value and the
+# browser-bound flow cookie pair.
+def start_flow(rsa : OidcRsaKey) : NamedTuple(state: String, cookie: String)
   stub = OidcIdpStub.new(discovery_body, jwks_body([rsa.oidc_jwk]))
   stub_oidc(stub)
 
   start = call_api(HTTP::Request.new("GET", "/auth/oidc/testidp"))
   assert_http_status(start, 302)
-  redirect_param(start, "state")
+  state = redirect_param(start, "state")
+  {state: state, cookie: oidc_set_cookie_pair(start, "oidc_flow")}
 end
 
 describe "GET /auth/oidc/:provider/callback" do
@@ -805,7 +831,8 @@ describe "GET /auth/oidc/:provider/callback" do
 
   it "exchanges the code, provisions the account, sets cookies, and redirects home" do
     rsa = oidc_rsa_key("rsa-1")
-    state = start_flow(rsa)
+    flow = start_flow(rsa)
+    state = flow[:state]
 
     # The nonce in the id_token must be the stored one.
     raw = oidc_state_raw(state)
@@ -821,13 +848,16 @@ describe "GET /auth/oidc/:provider/callback" do
     stub = OidcIdpStub.new(discovery_body, jwks_body([rsa.oidc_jwk]), token_body: token_body)
     stub_oidc(stub)
 
-    response = call_api(HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}"))
+    response = call_api(oidc_callback_request(state, flow[:cookie]))
     assert_http_status(response, 302)
     response.headers["Location"].should eq("/")
 
-    # The session rides in cookies.
+    # The session rides in cookies, and the flow cookie is cleared.
     cookies = response.headers.get?("Set-Cookie").try(&.join("; ")) || ""
     cookies.includes?("auth_token=").should be_true
+    cleared = response.headers.get?("Set-Cookie").try(&.find(&.starts_with?("oidc_flow=")))
+    cleared.should_not be_nil
+    cleared.not_nil!.should contain("expires=")
 
     # The exchange carried the code and the PKCE verifier.
     stub.token_calls.should eq(1)
@@ -858,7 +888,8 @@ describe "GET /auth/oidc/:provider/callback" do
 
   it "records the callback request's user_agent and ip on the session" do
     rsa = oidc_rsa_key("rsa-1")
-    state = start_flow(rsa)
+    flow = start_flow(rsa)
+    state = flow[:state]
 
     raw = oidc_state_raw(state)
     raise "missing state row" unless raw
@@ -873,7 +904,7 @@ describe "GET /auth/oidc/:provider/callback" do
 
     user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/126.0.0.0 Safari/537.36"
     headers = HTTP::Headers{"User-Agent" => user_agent}
-    request = HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}", headers: headers)
+    request = oidc_callback_request(state, flow[:cookie], headers)
     request.remote_address = Socket::IPAddress.new("203.0.113.70", 50000)
     response = call_api(request)
     assert_http_status(response, 302)
@@ -894,7 +925,8 @@ describe "GET /auth/oidc/:provider/callback" do
 
   it "denies a replayed state" do
     rsa = oidc_rsa_key("rsa-1")
-    state = start_flow(rsa)
+    flow = start_flow(rsa)
+    state = flow[:state]
 
     raw = oidc_state_raw(state)
     raise "missing state row" unless raw
@@ -906,16 +938,17 @@ describe "GET /auth/oidc/:provider/callback" do
     stub = OidcIdpStub.new(discovery_body, jwks_body([rsa.oidc_jwk]), token_body: token_body)
     stub_oidc(stub)
 
-    first = call_api(HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}"))
+    first = call_api(oidc_callback_request(state, flow[:cookie]))
     assert_http_status(first, 302)
-    second = call_api(HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}"))
+    second = call_api(oidc_callback_request(state, flow[:cookie]))
     assert_http_status(second, 302)
     second.headers["Location"].should eq("/Login?error=oidc_denied")
   end
 
   it "carries the PKCE verifier in the exchange and fails on a wrong one" do
     rsa = oidc_rsa_key("rsa-1")
-    state = start_flow(rsa)
+    flow = start_flow(rsa)
+    state = flow[:state]
 
     raw = oidc_state_raw(state)
     raise "missing state row" unless raw
@@ -939,7 +972,7 @@ describe "GET /auth/oidc/:provider/callback" do
       r.set("oidc:state:#{state}", row_h.to_json, ex: 300.seconds)
     end
 
-    response = call_api(HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}"))
+    response = call_api(oidc_callback_request(state, flow[:cookie]))
     assert_http_status(response, 302)
     response.headers["Location"].should eq("/Login?error=oidc_denied")
     # The exchange DID go out with the (wrong) verifier — the IdP, not
@@ -956,14 +989,68 @@ describe "GET /auth/oidc/:provider/callback" do
     response.headers["Location"].should eq("/Login?error=oidc_denied")
   end
 
+  it "denies a callback whose state does not match the browser's flow cookie" do
+    rsa = oidc_rsa_key("rsa-1")
+    flow = start_flow(rsa)
+
+    # A captured callback URL replayed in another browser carries the
+    # attacker's state but not the matching HttpOnly flow cookie.
+    response = call_api(oidc_callback_request(flow[:state], "oidc_flow=another-browser-flow"))
+    assert_http_status(response, 302)
+    response.headers["Location"].should eq("/Login?error=oidc_denied")
+    with_db do |db|
+      details = oidc_event_details(db, "oidc_denied")
+      details.any?(&.includes?("initiating browser")).should be_true
+      count = db.query_one(
+        "SELECT count(*) FROM projections WHERE domain = 'iam' AND doc_type = 'Account' AND deleted_at IS NULL",
+        as: Int64
+      )
+      count.should eq(0)
+    end
+    # The mismatched browser did not consume the legitimate state row.
+    oidc_state_raw(flow[:state]).should_not be_nil
+  end
+
+  it "denies a callback with no flow cookie even when the state is valid" do
+    rsa = oidc_rsa_key("rsa-1")
+    flow = start_flow(rsa)
+
+    response = call_api(oidc_callback_request(flow[:state], ""))
+    assert_http_status(response, 302)
+    response.headers["Location"].should eq("/Login?error=oidc_denied")
+    oidc_state_raw(flow[:state]).should_not be_nil
+  end
+
+  it "accepts the callback when the state matches the flow cookie" do
+    rsa = oidc_rsa_key("rsa-1")
+    flow = start_flow(rsa)
+
+    raw = oidc_state_raw(flow[:state])
+    raise "missing state row" unless raw
+    nonce = JSON.parse(raw)["nonce"].as_s
+    token_body = {
+      "id_token" => sign_id_token(id_token_payload(sub: "sub-flow-match",
+        email: "flow-match@example.test", email_verified: true, nonce: nonce), rsa, kid: "rsa-1"),
+    }.to_json
+    stub = OidcIdpStub.new(discovery_body, jwks_body([rsa.oidc_jwk]), token_body: token_body)
+    stub_oidc(stub)
+
+    response = call_api(oidc_callback_request(flow[:state], flow[:cookie]))
+    assert_http_status(response, 302)
+    response.headers["Location"].should eq("/")
+    cookies = response.headers.get?("Set-Cookie").try(&.join("; ")) || ""
+    cookies.includes?("auth_token=").should be_true
+  end
+
   it "denies when the token exchange is rejected" do
     rsa = oidc_rsa_key("rsa-1")
-    state = start_flow(rsa)
+    flow = start_flow(rsa)
+    state = flow[:state]
 
     stub = OidcIdpStub.new(discovery_body, jwks_body([rsa.oidc_jwk]), token_body: "", token_status: 400)
     stub_oidc(stub)
 
-    response = call_api(HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}"))
+    response = call_api(oidc_callback_request(state, flow[:cookie]))
     assert_http_status(response, 302)
     response.headers["Location"].should eq("/Login?error=oidc_denied")
     with_db do |db|
@@ -973,7 +1060,8 @@ describe "GET /auth/oidc/:provider/callback" do
 
   it "denies when the provider has no readable client secret (fail closed)" do
     rsa = oidc_rsa_key("rsa-1")
-    state = start_flow(rsa)
+    flow = start_flow(rsa)
+    state = flow[:state]
 
     nonce = JSON.parse(oidc_state_raw(state).not_nil!)["nonce"].as_s
     token_body = {
@@ -991,7 +1079,7 @@ describe "GET /auth/oidc/:provider/callback" do
       )
     end
 
-    response = call_api(HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}"))
+    response = call_api(oidc_callback_request(state, flow[:cookie]))
     assert_http_status(response, 302)
     response.headers["Location"].should eq("/Login?error=oidc_denied")
     # The token endpoint was never reached — the denial precedes the
@@ -1005,7 +1093,8 @@ describe "GET /auth/oidc/:provider/callback" do
 
   it "denies when the id_token fails verification" do
     rsa = oidc_rsa_key("rsa-1")
-    state = start_flow(rsa)
+    flow = start_flow(rsa)
+    state = flow[:state]
 
     raw = oidc_state_raw(state)
     raise "missing state row" unless raw
@@ -1018,7 +1107,7 @@ describe "GET /auth/oidc/:provider/callback" do
     stub = OidcIdpStub.new(discovery_body, jwks_body([rsa.oidc_jwk]), token_body: token_body)
     stub_oidc(stub)
 
-    response = call_api(HTTP::Request.new("GET", "/auth/oidc/testidp/callback?code=auth-code&state=#{state}"))
+    response = call_api(oidc_callback_request(state, flow[:cookie]))
     assert_http_status(response, 302)
     response.headers["Location"].should eq("/Login?error=oidc_denied")
     with_db do |db|

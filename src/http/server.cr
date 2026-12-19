@@ -8,6 +8,7 @@ require "kemal"
 require "./helpers"
 require "./responders"
 require "./gates"
+require "./body_limit"
 require "./caching"
 require "./min_lsn_handler"
 require "./csrf_handler"
@@ -106,7 +107,7 @@ module Facet
         # defense in depth (see `CsrfHandler`).
         Kemal.config.add_handler CsrfHandler.new
         Kemal.config.add_handler AuthHandler.new
-        Kemal.config.max_request_body_size = 200 * 1024 * 1024
+        Kemal.config.max_request_body_size = Facet::HTTP::BodyLimit::MAX_REQUEST_BYTES.to_i32
 
         # ── Self-served error handlers ───────────────────────────────
         # Replace Kemal's default HTML `error 404` / `error 500` pages. This

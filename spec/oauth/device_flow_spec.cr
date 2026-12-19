@@ -25,8 +25,9 @@ HTTPTest.init
 #   approved redemption.
 # - The browser leg: lookup (consent payload + requester fields), approve
 #   (204), deny (`access_denied` on every later poll).
-# - The issued token is a real app session: `/Api/iam/me` and
-#   `/Api/iam/keys` accept it.
+# - The issued token is a real app session: `/Api/iam/me` accepts it, and
+#   the self-service key routes refuse it with `403` (app-scoped credentials
+#   cannot mint unscoped keys).
 # - The error contract: wrong client, unknown device code, unheld role,
 #   second decision, single-use redemption, missing parameters.
 # - Session + CSRF on the browser routes.
@@ -200,15 +201,16 @@ describe "OAuth — device authorization flow (RFC 8628)" do
       session.try(&.user_agent).should eq("facet-cli/1.0")
       session.try(&.ip).should eq("203.0.113.73")
 
-      # 7. The token is a real app session: it reads the account and mints
-      #    an API key.
+      # 7. The token is a real app session: it reads the account, while the
+      #    self-service key route refuses the app-scoped credential (403).
       me = call_api(HTTP::Request.new("GET", "/Api/iam/me",
         headers: bearer_headers(access_token)))
       assert_http_status(me, 200)
       keys = call_api(HTTP::Request.new("POST", "/Api/iam/keys",
         headers: bearer_headers(access_token),
         body: %({"name": "device-flow-key", "role": "iam.Roles.reader"})))
-      assert_http_status(keys, 201)
+      assert_http_status(keys, 403)
+      JSON.parse(keys.body)["error"].as_s.should eq("Forbidden")
     end
   end
 

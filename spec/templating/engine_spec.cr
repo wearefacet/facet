@@ -65,6 +65,23 @@ describe Facet::Templating::Engine do
       Facet::Templating::Engine.roots("plain text").should be_empty
     end
   end
+
+  describe ".paths" do
+    it "collects dotted and string-indexed variable paths" do
+      Facet::Templating::Engine.paths("{{ a }} {{ b.c }} {{ content['salary'] }}")
+        .should eq([["a"], ["b", "c"], ["content", "salary"]])
+    end
+
+    it "collects paths from tag bodies and filter arguments" do
+      Facet::Templating::Engine.paths("{% if flag %}{{ name | default(alias) }}{% endif %}")
+        .should eq([["alias"], ["name"]])
+    end
+
+    it "excludes function and filter names" do
+      Facet::Templating::Engine.paths("{{ range(3) }} {{ a | upper }}")
+        .should eq([["a"]])
+    end
+  end
 end
 
 describe Facet::Templating::Context do

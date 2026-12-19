@@ -104,6 +104,7 @@ The loaders read the keys below:
 | hooks | `scheduler_poll_interval_s` | number | 5.0 | Seconds between hook scheduler polls. |
 | iam | `change_password_expiration` | integer | 86400 | Lifetime of credential links (reset, invite, first credential), in seconds. |
 | iam | `invite_cooldown_seconds` | integer | 300 | Minimum delay between two invitation emails for one account, in seconds; 0 disables the guard. |
+| iam | `password_reset_cooldown_seconds` | integer | 300 | Minimum delay between two password-reset requests for one account or client IP, in seconds; 0 disables the guard. |
 | iam | `secure_cookies` | boolean | true | Set the Secure flag on auth cookies; disable only for plain-HTTP dev. |
 | iam.auth | `mode` | string | "hybrid" | Login modes: hybrid keeps passwords, oidc_only removes them. |
 | iam.jwt | `access_token_ttl` | integer | 900 | Access-token lifetime, in seconds. |

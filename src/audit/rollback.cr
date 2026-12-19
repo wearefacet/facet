@@ -27,8 +27,9 @@ module Facet
     # - `cluster` — undo a whole causal cluster (`cause_trace`): every document
     #   the cluster touched is restored to its pre-cluster state; documents
     #   born inside the cluster (or already tombstoned before it) are
-    #   re-tombstoned. RBAC gates on the cluster's root document, with a
-    #   fallback to update rights on every affected document.
+    #   re-tombstoned. RBAC gates every affected document with its own action
+    #   enforcer (delete on the re-tombstone branch, update on the restore
+    #   branch).
     #
     # The rollback algorithm per document:
     # 1. Fetch the target mutation by ULID to get (domain, doc_type, doc_id, idx)
@@ -325,10 +326,13 @@ module Facet
         RBAC::WriteEnforcer.authorize_field_changes(definition, current, state.content, auth_context)
       end
 
-      # Cluster preflight: authorizes every document's undo — the delete
-      # branch against the current content, the restore branch against the
-      # replayed pre-cluster state — before any write happens.
-      private def self.authorize_cluster_transition(
+      # Cluster preflight: authorizes every affected document's undo with its
+      # action enforcer and transition gates before any write happens. The
+      # delete branch re-tombstones, so it uses the delete enforcer and the
+      # delete authority transition; the restore branch uses the
+      # tombstone-tolerant update enforcer and the rollback transition. One
+      # denial aborts the complete cluster.
+      private def self.authorize_cluster_preflight(
         db : DB::Connection,
         groups : Hash(Tuple(String, String, String), NamedTuple(id: String, idx: Int32)),
         auth_context : RBAC::AuthContext,
@@ -337,17 +341,48 @@ module Facet
           domain = doc[0]
           doc_type = doc[1]
           doc_id = doc[2]
-          if first[:idx] == 1 || pre_cluster_state_is_tombstone?(db, domain, doc_type, doc_id, first[:idx])
-            # The undo re-tombstones: authorize the delete against the
-            # document's current content.
-            current = current_projection_content(db, domain, doc_type, doc_id)
-            error = RBAC::RoleAuthority.authorize_transition(db, "delete", domain, doc_type, current, nil, auth_context)
-          else
-            error = authorize_rollback_transition(db, domain, doc_type, doc_id, first[:idx] - 1, auth_context)
-          end
+          error = if first[:idx] == 1 || pre_cluster_state_is_tombstone?(db, domain, doc_type, doc_id, first[:idx])
+                    authorize_cluster_delete(db, domain, doc_type, doc_id, auth_context)
+                  else
+                    authorize_cluster_restore(db, domain, doc_type, doc_id, first[:idx] - 1, auth_context)
+                  end
           return error if error
         end
         nil
+      end
+
+      private def self.authorize_cluster_delete(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        unless RBAC::WriteEnforcer.authorize_delete_tombstone(db, domain, doc_type, doc_id, auth_context)
+          return cluster_write_refusal
+        end
+
+        current = current_projection_content(db, domain, doc_type, doc_id)
+        RBAC::RoleAuthority.authorize_transition(db, "delete", domain, doc_type, current, nil, auth_context)
+      end
+
+      private def self.authorize_cluster_restore(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        target_idx : Int32,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        unless RBAC::WriteEnforcer.authorize_restore(db, domain, doc_type, doc_id, auth_context)
+          return cluster_write_refusal
+        end
+
+        authorize_rollback_transition(db, domain, doc_type, doc_id, target_idx, auth_context)
+      end
+
+      private def self.cluster_write_refusal : Facet::ServiceError
+        Facet::ServiceError.new(403, "rollback refused: your role cannot write every document in the cluster")
       end
 
       # The document's current content, or an empty object when the
@@ -375,11 +410,9 @@ module Facet
       #   delete hooks re-run — the cluster's writes are undone, not
       #   re-executed.
       #
-      # RBAC gates on the cluster's root document (the trace root's document —
-      # where the action was born), with a fallback to update rights on every
-      # affected document (a cron/hook-born cluster's origin document may be
-      # unrelated to the undo, or a system document the actor cannot edit).
-      # One denial → 403; the undo is all-or-nothing in one transaction.
+      # RBAC gates on every affected document — the delete branch requires
+      # delete rights, the restore branch update rights — plus the transition
+      # gates. One denial → 403; the undo is all-or-nothing in one transaction.
       private def self.rollback_cluster(
         db : DB::Connection,
         t : NamedTuple(domain: String, doc_type: String, doc_id: String, idx: Int32, action: String, cause_trace: String),
@@ -398,21 +431,10 @@ module Facet
           return Facet::ServiceError.new(404, "No mutations found for cluster #{trace}")
         end
 
-        # 2. RBAC: update on the root document, or on every affected document.
-        root = fetch_mutation(db, trace, nil)
-        root_ok = !root.is_a?(Facet::ServiceError) &&
-                  RBAC::WriteEnforcer.authorize_update(db, root[:domain], root[:doc_type], root[:doc_id], auth_context)
-        all_ok = !root_ok && groups.keys.all? do |doc|
-          RBAC::WriteEnforcer.authorize_update(db, doc[0], doc[1], doc[2], auth_context)
-        end
-        unless root_ok || all_ok
-          return Facet::ServiceError.new(403, "rollback refused: your role cannot write every document in the cluster")
-        end
-
-        # 2a. Role-authority preflight: every resulting restore and delete
-        # in the cluster runs the IAM transition check BEFORE any document
-        # is written. One denial aborts the complete cluster.
-        if auth_error = authorize_cluster_transition(db, groups, auth_context)
+        # 2. RBAC preflight: every affected document must pass its own action
+        # enforcer (row scope and app grant included) and transition gates
+        # before any write. One denial aborts the complete cluster.
+        if auth_error = authorize_cluster_preflight(db, groups, auth_context)
           return auth_error
         end
 

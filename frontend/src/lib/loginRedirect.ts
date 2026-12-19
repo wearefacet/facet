@@ -19,14 +19,33 @@
 /** Query-string key carrying the post-login return destination. */
 export const REDIRECT_TO_PARAM = 'redirectTo';
 
+/** Fixed origin used only to parse and validate candidate return targets. */
+const RETURN_ORIGIN = 'http://facet.invalid';
+
+/** ASCII C0/C1 control characters and DEL — browsers may strip or reinterpret them. */
+const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F-\u009F]/;
+
 /**
  * Whether `path` may be used as a post-login return target: relative,
  * same-origin (a leading `//` would be protocol-relative and off-site), and
  * not the login page itself (a `/Login` target would loop back into the
  * login flow).
+ *
+ * Rejects backslashes and control characters, then parses the target against
+ * a fixed origin and requires the parsed origin to match. Browsers treat a
+ * backslash as a slash in special URLs, so `/[backslash]evil.example` would
+ * otherwise parse as an off-site URL.
  */
 export function isSafeReturnTarget(path: string): boolean {
-	return path.startsWith('/') && !path.startsWith('//') && !path.startsWith('/Login');
+	if (!path.startsWith('/') || path.startsWith('//')) return false;
+	if (path.includes('\\') || CONTROL_CHARACTERS.test(path)) return false;
+	let parsed: URL;
+	try {
+		parsed = new URL(path, RETURN_ORIGIN);
+	} catch {
+		return false;
+	}
+	return parsed.origin === RETURN_ORIGIN && !parsed.pathname.startsWith('/Login');
 }
 
 /**

@@ -104,15 +104,62 @@ end
 
 # One `domain_export` job in pending state, exactly as the enqueue route
 # stages it.
-private def seed_pending_domain_export(db, domain : String, account_id : String) : String
+private def seed_pending_domain_export(
+  db,
+  domain : String,
+  account_id : String,
+  role_id : String? = nil,
+  app_id : String? = nil,
+  api_key_id : String? = nil,
+) : String
   payload = {
     "domain"     => JSON::Any.new(domain),
     "account_id" => JSON::Any.new(account_id),
   } of String => JSON::Any
+  payload["role_id"] = JSON::Any.new(role_id) if role_id
+  payload["app_id"] = JSON::Any.new(app_id) if app_id
+  payload["api_key_id"] = JSON::Any.new(api_key_id) if api_key_id
   id = Facet::Util::ScriptHelpers.ulid
   Facet::Jobs::Queries.insert(db, id, Facet::Domain::Portable::ExportJob::KIND, JSON.parse(payload.to_json),
     max_attempts: 1, backoff: [] of Int32, lease_ttl_s: 600)
   id
+end
+
+# Creates one active app.App projection with a required read grant on
+# *target* — the minimal live app fixture the download recheck reads.
+private def create_portable_route_app(db, app_id : String, target : String) : Nil
+  content = JSON::Any.new({
+    "slug"   => JSON::Any.new(app_id),
+    "name"   => JSON::Any.new("Portable Route App"),
+    "status" => JSON::Any.new("active"),
+    "grants" => JSON::Any.new([
+      JSON::Any.new({
+        "target"  => JSON::Any.new(target),
+        "actions" => JSON::Any.new([
+          JSON::Any.new({
+            "name"     => JSON::Any.new("read"),
+            "required" => JSON::Any.new(true),
+          }),
+        ]),
+      }),
+    ]),
+  })
+  Facet::Mutation::Client.create(db, "app", "App", doc_id: app_id, content: content.to_json, actioner_id: "system")
+end
+
+private def portable_caller_auth(
+  db,
+  account_id : String,
+  role_id : String,
+  app_id : String? = nil,
+  api_key_id : String? = nil,
+) : Facet::RBAC::AuthContext
+  Facet::ImportExport::CallerContext.rebuild(db, Facet::ImportExport::CallerContext::Caller.new(
+    account_id: account_id,
+    role_id: role_id,
+    app_id: app_id,
+    api_key_id: api_key_id,
+  ))
 end
 
 # Claims one row and records the outcome the way the worker does — the
@@ -542,6 +589,73 @@ describe Facet::Domain::Portable::Routes do
         get_domain_download(import_id).status_code.should eq(404)
       end
     end
+
+    it "binds the download to the job's full caller provenance" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipprov")
+
+        perms = [permission_json("read", "core.Domain"), permission_json("read", "zipprov.Widget")]
+        role_id = create_test_role(db, "zipprov_owner", perms)
+        other_role_id = create_test_role(db, "zipprov_other", perms)
+        account_id = "iam.Account.zipprov"
+        create_account_projection(db, account_id, [role_id, other_role_id])
+
+        # Same account and role: allowed. Another role for the same account: 404.
+        role_job = seed_pending_domain_export(db, "zipprov", account_id, role_id: role_id)
+        run_claimed_domain_job(db, role_job)
+        request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{role_job}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, role_id)).status_code.should eq(200)
+        request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{role_job}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, other_role_id)).status_code.should eq(404)
+
+        # Same key: allowed. Another key for the same account and role: 404.
+        key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "zipprov key")
+        other_key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "zipprov other key")
+        key_job = seed_pending_domain_export(db, "zipprov", account_id, role_id: role_id, api_key_id: key.id)
+        run_claimed_domain_job(db, key_job)
+        request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{key_job}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, role_id, api_key_id: key.id)).status_code.should eq(200)
+        request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{key_job}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, role_id, api_key_id: other_key.id)).status_code.should eq(404)
+
+        # Same app: allowed. Another app for the same account and role: 404.
+        app_id = "zipprov_app"
+        other_app_id = "zipprov_other_app"
+        create_portable_route_app(db, app_id, "zipprov.Widget")
+        create_portable_route_app(db, other_app_id, "zipprov.Widget")
+        app_job = seed_pending_domain_export(db, "zipprov", account_id, role_id: role_id, app_id: app_id)
+        run_claimed_domain_job(db, app_job)
+        request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{app_job}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, role_id, app_id: app_id)).status_code.should eq(200)
+        request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{app_job}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, role_id, app_id: other_app_id)).status_code.should eq(404)
+      end
+    end
+
+    it "rechecks the current read permission at download time" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipperm")
+
+        role_id = create_test_role(db, "zipperm_role", [permission_json("read", "core.Domain")])
+        account_id = "iam.Account.zipperm"
+        create_account_projection(db, account_id, [role_id])
+
+        job_id = seed_pending_domain_export(db, "zipperm", account_id, role_id: role_id)
+        run_claimed_domain_job(db, job_id)
+        auth = portable_caller_auth(db, account_id, role_id)
+
+        # The export finished while the role could read; the role then loses
+        # the permission. The same caller must no longer download the file.
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{permissions}', '[]'::jsonb) WHERE id = $1", role_id)
+
+        request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{job_id}/download")
+        call_api_as(request, auth).status_code.should eq(404)
+      end
+    end
   end
 
   describe "wait mode" do
@@ -576,6 +690,7 @@ describe Facet::Domain::Portable::Routes do
             content: %({"name": "portable_route_real", "visible_tags": {"*.*": ["default"]}, "permissions": [{"action": "read", "on": "core.Domain"}]}),
             actioner_id: "system",
           ).should be_a(String)
+          create_account_projection(db, "iam.Account.portable_real", ["iam.Roles.portable_route_real"])
           role_content = Facet::IAM::Helpers.find_role_content(db, "iam.Roles.portable_route_real").not_nil!
           auth = Facet::RBAC::AuthContext.authenticated(
             "iam.Account.portable_real",

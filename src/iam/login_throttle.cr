@@ -22,10 +22,16 @@ module Facet
     #   repeated logins in the window.
     # - `challenge_active:{account_id}` — the account's current live challenge
     #   id. A new login replaces (and deletes) the previous challenge.
+    # - `pwd_reset:account:{account_id}` — password-reset request cooldown
+    #   for one account.
+    # - `pwd_reset:ip:{ip}` — password-reset request cooldown for one client
+    #   IP.
     #
     # Each counter sets its TTL on the first increment and expires after the
     # window. `reset_pwd_attempts` deletes the password counters after a
-    # successful login.
+    # successful login. The password-reset cooldowns are atomic `SET … NX
+    # EX` claims instead of counters: the first request in the window wins
+    # the key, and every later request loses until the key expires.
     module LoginThrottle
       # Checks whether the account is locked out.
       def self.locked_out?(account_id : String) : Bool
@@ -185,6 +191,33 @@ module Facet
         current = r.get(key)
         r.del(key) if current.is_a?(String) && current == challenge_id
         r.del("challenge:#{challenge_id}")
+      end
+
+      # Redis key prefix for the per-account password-reset request cooldown.
+      PASSWORD_RESET_ACCOUNT_PREFIX = "pwd_reset:account:"
+      # Redis key prefix for the per-IP password-reset request cooldown.
+      PASSWORD_RESET_IP_PREFIX = "pwd_reset:ip:"
+
+      # Atomically claims the per-account password-reset cooldown. Returns
+      # true when the claim wins (no live cooldown), false when a request
+      # already ran inside the window. `SET … NX EX` is one atomic Redis
+      # command, so concurrent requests cannot both claim.
+      def self.claim_password_reset_account(account_id : String, window_s : Int32) : Bool
+        claim_cooldown("#{PASSWORD_RESET_ACCOUNT_PREFIX}#{account_id}", window_s)
+      end
+
+      # Atomically claims the per-IP password-reset cooldown. A missing IP
+      # fails open (same rule as the OAuth per-IP limiter): a degenerate
+      # request without a socket host still gets the per-account claim.
+      def self.claim_password_reset_ip(ip : String?, window_s : Int32) : Bool
+        return true if ip.nil? || ip.empty?
+        claim_cooldown("#{PASSWORD_RESET_IP_PREFIX}#{ip}", window_s)
+      end
+
+      # One atomic cooldown claim. A non-positive window disables the guard.
+      private def self.claim_cooldown(key : String, window_s : Int32) : Bool
+        return true if window_s <= 0
+        RedisSession.redis.set(key, "1", ex: window_s, nx: true) == "OK"
       end
     end
   end

@@ -36,15 +36,44 @@ end
 # the id `Document::Create` derives from `name`, and the only form
 # `IAM::Helpers.find_role_content` resolves. The raw `Mutation::Client`
 # bypasses the named-id rule, so the id is stamped here.
-private def create_role_for(db, name : String, permissions : Array(JSON::Any)) : Nil
+private def create_role_for(
+  db,
+  name : String,
+  permissions : Array(JSON::Any),
+  connectivity : Array(String) = [] of String,
+) : Nil
   content = JSON::Any.new({
     "name"         => JSON::Any.new(name),
     "level"        => JSON::Any.new(20_i64),
     "permissions"  => JSON::Any.new(permissions),
     "visible_tags" => JSON::Any.new(["default"].map { |t| JSON::Any.new(t) }),
+    "connectivity" => JSON::Any.new(connectivity.map { |c| JSON::Any.new(c) }),
   })
   Facet::Mutation::Client.create(db, "iam", "Roles",
     doc_id: "iam.Roles.#{name}", content: content.to_json, actioner_id: "system")
+end
+
+# Creates one active `app.App` projection with a single required `read`
+# grant on *target* — the minimal live app fixture execution-time
+# revalidation reads.
+private def create_job_app(db : DB::Connection, app_id : String, target : String) : Nil
+  content = JSON::Any.new({
+    "slug"   => JSON::Any.new(app_id),
+    "name"   => JSON::Any.new("Export Job App"),
+    "status" => JSON::Any.new("active"),
+    "grants" => JSON::Any.new([
+      JSON::Any.new({
+        "target"  => JSON::Any.new(target),
+        "actions" => JSON::Any.new([
+          JSON::Any.new({
+            "name"     => JSON::Any.new("read"),
+            "required" => JSON::Any.new(true),
+          }),
+        ]),
+      }),
+    ]),
+  })
+  Facet::Mutation::Client.create(db, "app", "App", doc_id: app_id, content: content.to_json, actioner_id: "system")
 end
 
 # Replaces the role's permission list in place (raw diff, same convention
@@ -76,6 +105,8 @@ private def enqueue_export_job(
   columns : Array(String)? = nil,
   sort : Array(String)? = nil,
   timezone : String? = nil,
+  app_id : String? = nil,
+  api_key_id : String? = nil,
 ) : String
   payload = {
     "domain"     => JSON::Any.new(domain),
@@ -85,6 +116,8 @@ private def enqueue_export_job(
     "filters"    => JSON::Any.new(filters),
   } of String => JSON::Any
   payload["role_id"] = JSON::Any.new(role_id) if role_id
+  payload["app_id"] = JSON::Any.new(app_id) if app_id
+  payload["api_key_id"] = JSON::Any.new(api_key_id) if api_key_id
   payload["columns"] = JSON.parse(columns.to_json) if columns
   payload["sort"] = JSON.parse(sort.to_json) if sort
   payload["timezone"] = JSON::Any.new(timezone) if timezone
@@ -207,6 +240,7 @@ describe Facet::Document::ExportJob do
         create_job_doc(db, domain, dt, %({"label": "x"}))
 
         create_role_for(db, "exp_job_own_role", [permission_json("read", "#{domain}.#{dt}")])
+        create_account_projection(db, "exp_job_own_acct", ["iam.Roles.exp_job_own_role"])
         job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_own_acct", "iam.Roles.exp_job_own_role")
         run_export_job(db, job_id)
 
@@ -329,6 +363,8 @@ describe Facet::Document::ExportJob do
         # The role starts with NO permissions — an enqueue-time compile
         # would have produced an empty export.
         create_role_for(db, "exp_job_scope_role", [] of JSON::Any)
+        db.exec("UPDATE projections SET content = jsonb_set(jsonb_set(content, '{roles}', $2::jsonb), '{status}', to_jsonb($3::text)) WHERE id = $1",
+          "exp_job_rb_owner", %(["iam.Roles.exp_job_scope_role"]), "active")
 
         job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_rb_owner", "iam.Roles.exp_job_scope_role")
 
@@ -343,6 +379,88 @@ describe Facet::Document::ExportJob do
         rows = CSV.parse(artifact_text(db, artifact_id_of(db, job_id)))
         rows.size.should eq(2) # header + the one in-scope row
         rows[1][0].should eq(own_id)
+      end
+    end
+
+    it "aborts a queued export when the account is disabled before execution" do
+      with_temp_doctype("expjoboff") do |db, domain, dt|
+        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_role_for(db, "exp_job_off_role", [permission_json("read", "#{domain}.#{dt}")])
+        create_account_projection(db, "exp_job_off_acct", ["iam.Roles.exp_job_off_role"])
+        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_off_acct", "iam.Roles.exp_job_off_role")
+
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) WHERE id = $1",
+          "exp_job_off_acct", "suspended")
+
+        expect_raises(Facet::Jobs::JobError, /not active/) do
+          run_export_job(db, job_id)
+        end
+        outcome_of(db, job_id).result.should be_nil
+      end
+    end
+
+    it "aborts a queued export when the role is unassigned from the account" do
+      with_temp_doctype("expjobrole") do |db, domain, dt|
+        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_role_for(db, "exp_job_role_role", [permission_json("read", "#{domain}.#{dt}")])
+        create_account_projection(db, "exp_job_role_acct", ["iam.Roles.exp_job_role_role"])
+        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_role_acct", "iam.Roles.exp_job_role_role")
+
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) WHERE id = $1",
+          "exp_job_role_acct")
+
+        expect_raises(Facet::Jobs::JobError, /no longer assigned/) do
+          run_export_job(db, job_id)
+        end
+        outcome_of(db, job_id).result.should be_nil
+      end
+    end
+
+    it "runs a queued export under a live API key and aborts after revocation" do
+      with_temp_doctype("expjobkey") do |db, domain, dt|
+        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_role_for(db, "exp_job_key_role", [permission_json("read", "#{domain}.#{dt}")], ["api"])
+        create_account_projection(db, "exp_job_key_acct", ["iam.Roles.exp_job_key_role"])
+        key = Facet::IAM::ApiKey.generate(db, "exp_job_key_acct", "iam.Roles.exp_job_key_role", "job key")
+
+        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_key_acct", "iam.Roles.exp_job_key_role",
+          api_key_id: key.id)
+        run_export_job(db, job_id)
+        outcome_of(db, job_id).status.should eq("succeeded")
+
+        Facet::IAM::ApiKey.revoke(db, "exp_job_key_acct", key.id).should be_true
+        queued = enqueue_export_job(db, domain, dt, "csv", "exp_job_key_acct", "iam.Roles.exp_job_key_role",
+          api_key_id: key.id)
+        expect_raises(Facet::Jobs::JobError, /API key .* no longer valid/) do
+          run_export_job(db, queued)
+        end
+      end
+    end
+
+    it "runs a queued export under a live app grant and aborts after the app is disabled" do
+      with_temp_doctype("expjobapp") do |db, domain, dt|
+        create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_role_for(db, "exp_job_app_role", [permission_json("read", "#{domain}.#{dt}")])
+        create_account_projection(db, "exp_job_app_acct", ["iam.Roles.exp_job_app_role"])
+        app_id = "exp_job_app"
+        create_job_app(db, app_id, "#{domain}.#{dt}")
+
+        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_app_acct", "iam.Roles.exp_job_app_role",
+          app_id: app_id)
+        run_export_job(db, job_id)
+        outcome_of(db, job_id).status.should eq("succeeded")
+
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) WHERE id = $1",
+          app_id, "disabled")
+        queued = enqueue_export_job(db, domain, dt, "csv", "exp_job_app_acct", "iam.Roles.exp_job_app_role",
+          app_id: app_id)
+        expect_raises(Facet::Jobs::JobError, /app grant for #{app_id} no longer resolvable/) do
+          run_export_job(db, queued)
+        end
       end
     end
   end

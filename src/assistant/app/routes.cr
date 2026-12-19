@@ -15,6 +15,7 @@ require "./context"
 require "./gate"
 require "./registrar"
 require "./system_prompt"
+require "../route_gate"
 
 module Facet
   module Assistant
@@ -51,6 +52,7 @@ module Facet
 
         private def self.handle_create(env) : Nil
           return unless Facet::HTTP::Helpers.require_csrf(env)
+          return unless Facet::Assistant::RouteGate.require_authenticated(env)
 
           # The body is validated as JSON. The one field the route reads is
           # `language` — the client's current language tag, baked into the

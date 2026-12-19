@@ -76,9 +76,12 @@ module Facet
     # draft). Overwrite publish additionally replaces a live target's
     # definition, so the service itself enforces the target side:
     # `authorize_update` on the target's `core.Domain` row must pass — an
-    # editor must edit the target domain too, not just the draft. Admin
-    # passes as always. The draft creator is the publisher — no separate
-    # `publish` meta-permission.
+    # editor must edit the target domain too, not just the draft. Fresh
+    # publish creates the target `core.Domain` document through
+    # `Copy.structure`'s raw mutation client, so the service requires
+    # `authorize_create` on `core.Domain` before copying. Admin passes as
+    # always. The draft creator is the publisher — no separate `publish`
+    # meta-permission.
     #
     # ## Post-commit wiring
     #
@@ -193,19 +196,20 @@ module Facet
             return Telemetry.record_error(span, documents_error)
           end
 
-          # 3. When overwriting an existing domain, run the version gate on
-          #    every doctype the draft defines, then publish doctypes one by
-          #    one. When the target is fresh, fall back to the bulk
-          #    `Copy.structure` (which also creates the target core.Domain
-          #    document).
-          if target_exists
-            # Overwrite guard: the live target's definition is replaced, so
-            # the caller must also edit the target domain — not just the
-            # draft. The route already gated the draft row.
-            unless RBAC::WriteEnforcer.authorize_update(db, "core", "Domain", target_name, auth_context)
-              return Telemetry.record_error(span, Facet::ServiceError.new(403, "Forbidden"))
-            end
+          # 3. Target-side authorisation: overwrite replaces a live target's
+          #    definition (update on the target row); fresh publish creates
+          #    the target `core.Domain` document (create on core.Domain). The
+          #    route already gated the draft row.
+          if auth_error = target_authorization_error(db, target_exists, target_name, auth_context)
+            return Telemetry.record_error(span, auth_error)
+          end
 
+          # When overwriting an existing domain, run the version gate on
+          # every doctype the draft defines, then publish doctypes one by
+          # one. When the target is fresh, fall back to the bulk
+          # `Copy.structure` (which also creates the target core.Domain
+          # document).
+          if target_exists
             gate_result = gate_draft_against_target(db, draft_definitions, draft_domain_id, target_name)
             return gate_result if gate_result.is_a?(Facet::ServiceError)
 
@@ -287,6 +291,25 @@ module Facet
             documents_imported: documents_imported,
           )
         end
+      end
+
+      # Authorises the target side of a publish. Overwrite replaces a live
+      # target's definition, so the caller must edit the target's `core.Domain`
+      # row. A fresh target is a new `core.Domain` document created through
+      # `Copy.structure`'s raw mutation client, so the caller must hold `create`
+      # on `core.Domain` — the draft edit alone is not enough.
+      private def self.target_authorization_error(
+        db : DB::Connection,
+        target_exists : Bool,
+        target_name : String,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        authorized = if target_exists
+                       RBAC::WriteEnforcer.authorize_update(db, "core", "Domain", target_name, auth_context)
+                     else
+                       RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth_context)
+                     end
+        authorized ? nil : Facet::ServiceError.new(403, "Forbidden")
       end
 
       # The 409 a fresh publish answers when the target name is taken. A

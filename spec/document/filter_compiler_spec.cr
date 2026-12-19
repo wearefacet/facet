@@ -92,6 +92,19 @@ def field_tag_caller(visible : Array(String)) : Facet::RBAC::AuthContext
   Facet::RBAC::AuthContext.authenticated("field_tag_account", role)
 end
 
+# Eleven string fields, each accepting `__in`: eleven 100-value filters
+# compile to 1,100 binds and cross `MAX_FILTER_BINDS`.
+private def filter_bind_cap_doctype : DoctypeDef
+  fields = {} of String => FieldDef
+  11.times do |i|
+    fields["f#{i}"] = FieldDef.new(
+      type: Facet::Doctype::StringType.new,
+      filters: [Facet::Doctype::FilterCapability::Comparison],
+    )
+  end
+  DoctypeDef.new(doctype: "BindCap", domain: "core", fields: fields)
+end
+
 describe Facet::Document::FilterCompiler do
   # Money filters validate tickers against the currency registry, which
   # `Currency::Registry` populates from `core.Currency` projections. Pure
@@ -787,5 +800,51 @@ describe Facet::Document::FilterCompiler do
     clauses, params = FC.compile(definition, {} of String => JSON::Any)
     clauses.should eq([] of String)
     params.should eq([] of ::DB::Any)
+  end
+
+  # ── Resource caps ───────────────────────────────────────────────────
+
+  it "rejects a filter map above MAX_FILTERS with too_many_filters" do
+    filters = {} of String => JSON::Any
+    (Facet::Util::FilterSet::MAX_FILTERS + 1).times do |i|
+      filters["ghost_#{i}__eq"] = jv("v")
+    end
+
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /Too many filters/) do
+      compile_one(definition, filters)
+    end
+    ex.reason.should eq("too_many_filters")
+    ex.filter_key.should eq("filters")
+  end
+
+  it "rejects a container filter above MAX_CONTAINER_VALUES" do
+    over = Array.new(Facet::Util::FilterSet::MAX_CONTAINER_VALUES + 1) { |i| jv("t#{i}") }
+
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /accepts at most #{Facet::Util::FilterSet::MAX_CONTAINER_VALUES} values/) do
+      compile_one(definition, {"tags__overlaps" => jarr(over)})
+    end
+    ex.reason.should eq("too_many_filter_values")
+    ex.filter_key.should eq("tags__overlaps")
+  end
+
+  it "keeps a container filter at MAX_CONTAINER_VALUES working" do
+    exact = Array.new(Facet::Util::FilterSet::MAX_CONTAINER_VALUES) { |i| jv("t#{i}") }
+    clauses, params = compile_one(definition, {"tags__overlaps" => jarr(exact)})
+    clauses.size.should eq(1)
+    params.size.should eq(Facet::Util::FilterSet::MAX_CONTAINER_VALUES)
+  end
+
+  it "rejects a filter map whose compiled binds exceed MAX_FILTER_BINDS" do
+    bind_def = filter_bind_cap_doctype
+    filters = {} of String => JSON::Any
+    11.times do |i|
+      values = Array.new(Facet::Util::FilterSet::MAX_IN_VALUES) { |j| jv("v#{i}_#{j}") }
+      filters["f#{i}__in"] = jarr(values)
+    end
+
+    ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /too many bound values/) do
+      compile_one(bind_def, filters)
+    end
+    ex.reason.should eq("too_many_filter_binds")
   end
 end

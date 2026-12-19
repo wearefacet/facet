@@ -41,4 +41,17 @@ describe Facet::IAM::LoginThrottle do
     Facet::IAM::LoginThrottle.reset_pwd_attempts("account_123", "192.168.1.1")
     Facet::IAM::LoginThrottle.get_ip_attempts("192.168.1.1").should eq(0)
   end
+
+  it "claims password-reset cooldowns atomically per account and IP" do
+    Facet::IAM::LoginThrottle.claim_password_reset_account("account_123", 60).should be_true
+    Facet::IAM::LoginThrottle.claim_password_reset_account("account_123", 60).should be_false
+
+    Facet::IAM::LoginThrottle.claim_password_reset_ip("203.0.113.5", 60).should be_true
+    Facet::IAM::LoginThrottle.claim_password_reset_ip("203.0.113.5", 60).should be_false
+
+    # A missing IP fails open; a zero window disables the guard.
+    Facet::IAM::LoginThrottle.claim_password_reset_ip(nil, 60).should be_true
+    Facet::IAM::LoginThrottle.claim_password_reset_account("account_456", 0).should be_true
+    Facet::IAM::LoginThrottle.claim_password_reset_account("account_456", 0).should be_true
+  end
 end

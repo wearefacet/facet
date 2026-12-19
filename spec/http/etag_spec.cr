@@ -34,6 +34,30 @@ def create_person_id(full_name : String, email : String) : String
   create_doc_id_http("identity", "Person", %({"full_name": "#{full_name}", "email": "#{email}", "date_of_birth": "1990-01-01"}))
 end
 
+# A permissionless authenticated caller — every read gate denies.
+def etag_no_access_ctx : Facet::RBAC::AuthContext
+  role = Facet::RBAC::ActiveRole.new(
+    role_id: "etag_no_access",
+    visible_tags: Set{"default"},
+    permissions: [] of Facet::RBAC::Permission,
+  )
+  Facet::RBAC::AuthContext.authenticated("01ETAGNOACCESS", role)
+end
+
+# A reader role on identity.Person with optional extra actions. The role id
+# stays constant so a fingerprint change comes only from the permissions.
+def etag_person_reader_ctx(extra_actions : Array(String) = [] of String) : Facet::RBAC::AuthContext
+  permissions = ["read"].concat(extra_actions).map do |action|
+    Facet::RBAC::Permission.new(action: action, domain: "identity", path: ["Person"])
+  end
+  role = Facet::RBAC::ActiveRole.new(
+    role_id: "etag_reader",
+    visible_tags: Set{"default"},
+    permissions: permissions,
+  )
+  Facet::RBAC::AuthContext.authenticated("01ETAGREADER", role)
+end
+
 describe "HTTP ETag — single-document reads" do
   before_each { seed_etag_doctypes }
 
@@ -76,6 +100,56 @@ describe "HTTP ETag — single-document reads" do
     doc_id = create_person_id("EtagFour", "etag-four@test.com")
     resp = get_with_headers("/Api/identity/Person/#{doc_id}", {"If-None-Match" => "*"})
     assert_http_status(resp, 304)
+  end
+
+  it "sets Cache-Control: private, no-store on 200 and 304" do
+    doc_id = create_person_id("EtagCachePolicy", "etag-cache-policy@test.com")
+    first = get_document_http("identity", "Person", doc_id)
+    assert_http_status(first, 200)
+    first.headers["Cache-Control"]?.should eq("private, no-store")
+
+    second = get_with_headers("/Api/identity/Person/#{doc_id}", {"If-None-Match" => first.headers["ETag"]})
+    assert_http_status(second, 304)
+    second.headers["Cache-Control"]?.should eq("private, no-store")
+  end
+
+  it "returns 403, not 304, for an unauthorized caller sending If-None-Match" do
+    doc_id = create_person_id("EtagNoAccess", "etag-no-access@test.com")
+    authorized = call_api_as(
+      HTTP::Request.new("GET", "/Api/identity/Person/#{doc_id}"),
+      etag_person_reader_ctx,
+    )
+    assert_http_status(authorized, 200)
+    etag = authorized.headers["ETag"]
+
+    star = call_api_as(
+      HTTP::Request.new("GET", "/Api/identity/Person/#{doc_id}", headers: HTTP::Headers{"If-None-Match" => "*"}),
+      etag_no_access_ctx,
+    )
+    assert_http_status(star, 403)
+
+    tagged = call_api_as(
+      HTTP::Request.new("GET", "/Api/identity/Person/#{doc_id}", headers: HTTP::Headers{"If-None-Match" => etag}),
+      etag_no_access_ctx,
+    )
+    assert_http_status(tagged, 403)
+  end
+
+  it "rotates the validator when the role's effective permissions change" do
+    doc_id = create_person_id("EtagPermChange", "etag-perm-change@test.com")
+    before_ctx = etag_person_reader_ctx
+    after_ctx = etag_person_reader_ctx(["create"])
+
+    first = call_api_as(HTTP::Request.new("GET", "/Api/identity/Person/#{doc_id}"), before_ctx)
+    assert_http_status(first, 200)
+    etag_before = first.headers["ETag"]
+
+    second = call_api_as(
+      HTTP::Request.new("GET", "/Api/identity/Person/#{doc_id}", headers: HTTP::Headers{"If-None-Match" => etag_before}),
+      after_ctx,
+    )
+    assert_http_status(second, 200)
+    second.headers["ETag"].should_not eq(etag_before)
   end
 
   it "changes the ETag after a mutation (PATCH)" do
@@ -293,6 +367,56 @@ describe "HTTP ETag — collection reads" do
     create_person_id("ListEtag4", "list-etag-4@test.com")
     resp = get_with_headers("/Api/identity/Person", {"If-None-Match" => "*"})
     assert_http_status(resp, 304)
+  end
+
+  it "sets Cache-Control: private, no-store on 200 and 304" do
+    create_person_id("ListEtagCachePolicy", "list-etag-cache-policy@test.com")
+    first = list_documents_http("identity", "Person")
+    assert_http_status(first, 200)
+    first.headers["Cache-Control"]?.should eq("private, no-store")
+
+    second = list_with_if_none_match("identity", "Person", first.headers["ETag"])
+    assert_http_status(second, 304)
+    second.headers["Cache-Control"]?.should eq("private, no-store")
+  end
+
+  it "returns 403, not 304, for an unauthorized caller sending If-None-Match" do
+    create_person_id("ListEtagNoAccess", "list-etag-no-access@test.com")
+    authorized = call_api_as(
+      HTTP::Request.new("GET", "/Api/identity/Person"),
+      etag_person_reader_ctx,
+    )
+    assert_http_status(authorized, 200)
+    etag = authorized.headers["ETag"]
+
+    star = call_api_as(
+      HTTP::Request.new("GET", "/Api/identity/Person", headers: HTTP::Headers{"If-None-Match" => "*"}),
+      etag_no_access_ctx,
+    )
+    assert_http_status(star, 403)
+
+    tagged = call_api_as(
+      HTTP::Request.new("GET", "/Api/identity/Person", headers: HTTP::Headers{"If-None-Match" => etag}),
+      etag_no_access_ctx,
+    )
+    assert_http_status(tagged, 403)
+  end
+
+  it "changes the collection ETag when the role's effective permissions change" do
+    create_person_id("ListEtagPermChange", "list-etag-perm-change@test.com")
+    before_ctx = etag_person_reader_ctx
+    after_ctx = etag_person_reader_ctx(["create"])
+
+    first = call_api_as(HTTP::Request.new("GET", "/Api/identity/Person"), before_ctx)
+    assert_http_status(first, 200)
+    etag_before = first.headers["ETag"]
+
+    second = call_api_as(
+      HTTP::Request.new("GET", "/Api/identity/Person", headers: HTTP::Headers{"If-None-Match" => etag_before}),
+      after_ctx,
+    )
+    assert_http_status(second, 200)
+    second.headers["ETag"].should_not eq(etag_before)
   end
 
   it "changes the ETag after a document is created" do

@@ -37,11 +37,9 @@ describe('prompt on non-terminal stdin', () => {
 	it('rejects with PromptError at once when stdin is already at EOF', async () => {
 		stubStdin('');
 
-		await expect(prompt('Store an API key for this project?')).rejects.toThrow(PromptError);
-		await expect(
-			prompt('Store an API key for this project?', undefined, 'Pass --yes or --no-key.')
-		).rejects.toThrow(
-			'Cannot ask "Store an API key for this project?" — stdin is not a terminal. Pass --yes or --no-key.'
+		await expect(prompt('Facet URL')).rejects.toThrow(PromptError);
+		await expect(prompt('Facet URL', undefined, 'Pass --url <url>.')).rejects.toThrow(
+			'Cannot ask "Facet URL" — stdin is not a terminal. Pass --url <url>.'
 		);
 	});
 
@@ -54,7 +52,7 @@ describe('prompt on non-terminal stdin', () => {
 	it('rejects a pending question when stdin closes', async () => {
 		const stream = stubOpenStdin();
 
-		const pending = prompt('Store an API key for this project?', undefined, 'Pass --yes.');
+		const pending = prompt('Facet URL', undefined, 'Pass --url <url>.');
 		stream.end();
 
 		await expect(pending).rejects.toThrow(PromptError);
@@ -63,7 +61,7 @@ describe('prompt on non-terminal stdin', () => {
 	it('rejects a pending terminal question when stdin closes', async () => {
 		const stream = stubOpenStdin({ isTTY: true });
 
-		const pending = prompt('Store an API key for this project?');
+		const pending = prompt('Facet URL');
 		stream.end();
 
 		await expect(pending).rejects.toThrow(PromptError);

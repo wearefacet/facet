@@ -17,7 +17,7 @@ All paths are relative to `packages/cli/`:
 | `src/commands/dev-key.ts` | `dev:key`: mint (or `--force` re-mint) the dev admin's API key on an existing dev stack |
 | `src/commands/dev-status.ts` | `dev:status`: read-only report of project, URL, seed time, service health, and volumes; exit `1` when absent or unhealthy |
 | `src/commands/dev-stop.ts` | `dev:stop`: stop the stack, keeping every volume (`--remove` drops the containers too) |
-| `src/commands/connect.ts` | `connect`: sign in (loopback or device flow), then optionally issue and store a project API key (pinned to the active role, or `--role`) |
+| `src/commands/connect.ts` | `connect`: sign in (loopback or device flow), then print how to create and store a project API key (the app-scoped CLI session cannot mint one) |
 | `src/commands/apikey.ts` | `apikey`: print the stored project API key for shell substitution; `--set` stores a key made in the web UI |
 | `src/commands/host.ts` | `host`: print the resolved target's instance URL for shell substitution |
 | `src/commands/login.ts` | Command wrapper around the OAuth flow in `src/login.ts` |
@@ -32,7 +32,7 @@ All paths are relative to `packages/cli/`:
 | `src/keyfile.ts` | `.facet.local.json` storage — per-folder user API keys, mode 600 |
 | `src/config.ts` | `facet.config.json` load + validate + target resolution |
 | `src/devcompose.ts` | Pure builders for the `dev:install` stack files (compose, `.env`, `config.dev.yml`, Caddyfile, facet config, gitignore, stack marker) and the per-folder compose project name |
-| `src/deploy.ts` | Build-folder walk + multipart body builder |
+| `src/deploy.ts` | Build-folder walk (rejects symlinks and entries resolving outside the root) + multipart body builder |
 | `src/login.ts` | OAuth flows: PKCE loopback flow and the RFC 8628 device flow (request, poll, `slow_down` back-off), shared login tail |
 
 User-facing documentation lives in [`packages/cli/README.md`](../../packages/cli/README.md) — it ships in the npm tarball. This doc covers the module layout and the contracts behind it.
@@ -90,7 +90,9 @@ Steps: pre-flight `docker compose version` and the port probe, prompt hostname/p
 
 ## Connect and API keys
 
-`connect` signs in, then offers to issue a **user-owned API key**. The key is created through `POST /Api/iam/keys` with `{name, role}` — the key is pinned to the signed-in account and that role, exactly like the self-service key route documented for operators. No app-owned key is involved: the seeded `facet-cli` app is a public client and `App::ApiKeys.issue` refuses it (`422 App is not a backend app`), so `connect` never asks an app to mint a key for itself.
+`connect` signs in and prints how to store a **user-owned API key**. The CLI signs in through the `facet-cli` OAuth app, so its session is app-scoped. The backend refuses app-scoped credentials on the self-service key routes (`POST /Api/iam/keys`, `GET /Api/iam/keys`, and `DELETE /Api/iam/keys/:key_id` answer `403`): a self-service key row has no `app_id`, so it would receive the full role instead of the app-grant intersection and escape the app's grant. `connect` therefore never calls `POST /Api/iam/keys` and never writes `.facet.local.json`.
+
+After sign-in, `connect` prints the web UI page for the instance (`<instance>/Settings/api-keys`) and the command that stores the key: `facet-cli apikey --set -`. A folder with no `facet.config.json` also receives the `facet-cli init` hint, because `apikey` resolves its target from the config. The user creates the key in the web UI, then pipes or pastes it into `apikey --set`.
 
 Flags:
 
@@ -98,19 +100,15 @@ Flags:
 | ---- | ------ |
 | `--target <name>` | Named target from `facet.config.json` |
 | `--url <url>` | Instance URL when the folder holds no `facet.config.json`. Together with `--target` → `ConfigError` |
-| `--role <name>` | Role to pin the key to (bare name or qualified id); default is the caller's `active_role` |
-| `--yes` | Store the key without asking |
-| `--no-key` | Sign in only; never ask |
-| `--name <name>` | API key name, default `facet-cli` |
 | `--json` | Print one JSON result object instead of text lines |
 | `--device` | Sign in with the device flow (see below) |
 | `--no-wait` / `--resume` / `--timeout <s>` | Two-step device mode for agents (see below) |
 
-`--yes` and `--no-key` together raise `ConfigError`. On success the command prints `Issued API key <prefix> (role <role>).`; with `--json` it prints one object `{instance, account, role, key_id, display_prefix, expires_at, stored: ".facet.local.json"}` — never the raw key; `apikey` stays the only command that prints it.
+With `--json` the command prints one object `{instance, account, role, api_keys_url, next}` — never a raw key; `apikey` stays the only command that prints a key. `next` is the storage command, prefixed with `facet-cli init &&` when the folder has no config.
 
-**The prompt guard.** Every prompt in the CLI refuses to hang: when stdin is not a terminal, `prompt()` raises `PromptError` naming the question and the flag that answers it, and a pending question rejects when stdin closes. The error boundary in `src/index.ts` maps `PromptError` to exit code **2** — a usage error. The one exception is `init`'s documented piped-stdin path (three lines on stdin). So `facet-cli connect </dev/null` exits 2 with the flag hint; no command exits 0 after an unanswered prompt.
+**The prompt guard.** Every prompt in the CLI refuses to hang: when stdin is not a terminal, `prompt()` raises `PromptError` naming the question and the flag that answers it, and a pending question rejects when stdin closes. The error boundary in `src/index.ts` maps `PromptError` to exit code **2** — a usage error. The one exception is `init`'s documented piped-stdin path (three lines on stdin). `connect` asks only for the instance URL, when the folder has no `facet.config.json` and `--url` is absent: `facet-cli connect </dev/null` in such a folder exits 2 with the `--url` hint; no command exits 0 after an unanswered prompt.
 
-The instance refuses the key with `422` when the role is not assigned to the account or its `connectivity` excludes the `api` channel. The command prints the server's message and exits failing; no key is stored.
+The web UI and the backend CLI (`facet keys:create`) use the same `ApiKey.issue` service: key creation is refused with `422` when the role is not assigned to the account or its `connectivity` excludes the `api` channel.
 
 Stored keys live in `.facet.local.json` at the project root, next to `facet.config.json` — **per folder, not global**, so several Facet setups can sit side by side. The file is gitignored and written mode 600. Shape:
 
@@ -130,11 +128,13 @@ Stored keys live in `.facet.local.json` at the project root, next to `facet.conf
 
 `--device` (or `FACET_LOGIN_FLOW=device`) swaps the loopback callback for the RFC 8628 device grant: the CLI requests a device code, prints `To sign in, open: <verification_uri_complete>` on stderr, and polls the token endpoint — `authorization_pending` waits, `slow_down` widens the interval by 5 s, `access_denied` and `expired_token` fail with a clear message. The loopback flow stays the default; on a loopback timeout the error now hints at `connect --device`.
 
+The CLI accepts `verification_uri` and `verification_uri_complete` only when they are HTTPS URLs on the instance origin. The browser launch calls the platform opener directly (`open`, `xdg-open`, or `rundll32` on Windows) and never passes a URL through a shell.
+
 Agents cannot block for 10 minutes, and they must show the code to a human first, so the device flow splits:
 
 - `connect --device --no-wait [--json]` runs the request step, prints the instructions (with `--json`: one object `{verification_uri, verification_uri_complete, user_code, expires_at}` on stdout), saves the pending state, and exits 0 at once.
 - The pending state lives in `~/.config/facet/pending-device.json` (mode 600), keyed by instance URL: `{device_code, client_id, interval, expires_at}`.
-- `connect --device --resume [--timeout <seconds>] [--yes\|--no-key] [--role]` polls until approval, then finishes the connect flow (key issue + `.facet.local.json`) and deletes the pending state. The default `--timeout` is the time left before expiry.
+- `connect --device --resume [--timeout <seconds>] [--json]` polls until approval, prints the sign-in result and key guidance, and deletes the pending state. The default `--timeout` is the time left before expiry.
 - A `--resume` that runs out of time exits **3** (`Still waiting for approval. Run the same command again.`) and keeps the pending state — run the same command again to continue. A denied or expired flow exits 1 and deletes it. `--resume` with no pending state exits 1 with a hint to start again.
 
 `login` carries the same `--device`, `--no-wait`, `--resume`, and `--timeout` flags.
@@ -162,7 +162,6 @@ The piped-stdin path is the one prompt exemption in the CLI: a non-TTY stdin car
 | Device sign-in request | `POST /OAuth/device_authorization` (public; form `client_id`) |
 | Device sign-in poll | `POST /OAuth/token` with `grant_type=urn:ietf:params:oauth:grant-type:device_code` (`authorization_pending` / `slow_down` / `access_denied` / `expired_token` / tokens) |
 | Session validation | `GET /Api/iam/me` |
-| API key issue | `POST /Api/iam/keys` (`{name, role}`; raw token returned once) |
 | Stored-key check / `apikey --set` validation | `GET /Api/iam/me` (Bearer key) |
 | `apikey --set` id + prefix fill | `GET /Api/iam/keys` (bare array; match on `display_prefix`, `revoked_at` null) |
 | Slug → app id | `GET /Api/app/App?filters[slug__eq]=…` |
@@ -171,8 +170,10 @@ The piped-stdin path is the one prompt exemption in the CLI: a non-TTY stdin car
 | Deploy | `POST /Api/app/:id/deploy` (multipart; `$content` part + `files[<i>].file` parts; `activate` read from `$content`) |
 | Discovery | `GET /Api/iam/apps/:slug/discovery` (`?role=`); `If-None-Match` → `304` means the stored file stays as it is |
 
+The CLI never calls `POST /Api/iam/keys`: the app-scoped OAuth session cannot mint a user-owned key (see [Connect and API keys](#connect-and-api-keys)). API keys come from the web UI or, on a dev stack, from backend `facet keys:create`.
+
 The deploy route answers `{id, revision, activated, files}` — not a document envelope. Reference filters carry the qualified form (`app.App.<id>`), and `active_deployment` is set to a qualified `app.Deployment.<id>` token.
 
 ## Testing
 
-Vitest, `pnpm test` inside `packages/cli`. The module tests (`test/*.test.ts`) cover pure logic and HTTP mocks; the command tests (`test/commands/*.test.ts`) mock the `api`/`auth`/`login` modules and assert printed output; `test/program.test.ts` wires commander actions through the real argument parsing, including the exit-code error boundary. `test/keyfile.test.ts` covers the `.facet.local.json` store (round-trip, mode 600, per-instance keys, malformed input).
+Vitest, `pnpm test` inside `packages/cli`. The module tests (`test/*.test.ts`) cover pure logic and HTTP mocks; the command tests (`test/commands/*.test.ts`) mock the `api`/`auth`/`login` modules and assert printed output; `test/program.test.ts` wires commander actions through the real argument parsing, including the exit-code error boundary. `test/keyfile.test.ts` covers the `.facet.local.json` store (round-trip, mode 600, per-instance keys, malformed input). `test/commands/connect.test.ts` and `test/commands/connect-device.test.ts` pin that `connect` never calls the API and never writes a key.

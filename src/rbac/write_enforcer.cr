@@ -183,6 +183,31 @@ module Facet
         authorize_existing(db, "delete", domain, doc_type, doc_id, auth_context, authorize_path)
       end
 
+      # Authorizes a delete on a tombstoned document for the cluster-rollback
+      # re-tombstone path.
+      #
+      # Same class-level gate as `authorize_delete` — the caller must hold a
+      # `delete` permission on the doctype — but the row and its ancestor
+      # chain are evaluated as they were pre-delete: `deleted_at` is ignored
+      # on the target row and on every ancestor. The rows being authorized
+      # are tombstones the cluster undo re-tombstones, so the live-row
+      # predicate `authorize_delete` pins can never pass. Used only by
+      # `Audit::Rollback`'s cluster preflight; every other delete keeps the
+      # live-row gate.
+      def self.authorize_delete_tombstone(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : AuthContext,
+        authorize_path : Array(String)? = nil,
+      ) : Bool
+        return true if auth_context.system?
+        return PreviewEnforcer.authorizes?(db, "delete", domain, doc_type, doc_id, auth_context) if auth_context.preview?
+
+        EnforcerSupport.row_authorized?(db, "delete", domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: true)
+      end
+
       # Enforces RBAC for a named action operation.
       #
       # The action name must match a permission's `action` value.

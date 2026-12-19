@@ -3,6 +3,7 @@
 
 require "./oauth/code_store"
 require "./oauth/client_info"
+require "./oauth/client_store"
 require "./oauth/register"
 require "./oauth/dpop"
 require "./oauth/replay_cache"

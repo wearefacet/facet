@@ -17,6 +17,7 @@ require "./context"
 require "./system_prompt"
 require "./auth"
 require "./tools"
+require "../route_gate"
 require "../custom_prompt"
 require "../language"
 
@@ -91,15 +92,7 @@ module Facet
             return {true, preview_domain}
           end
 
-          # Also need `write core.Domain` to create the draft domain.
-          create_domain_ok = Facet::Database.with_db(:read_only) do |db|
-            Facet::RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth_context)
-          end
-          create_doctype_ok = Facet::Database.with_db(:read_only) do |db|
-            Facet::RBAC::WriteEnforcer.authorize_create(db, "core", "DocType", auth_context)
-          end
-
-          unless create_domain_ok && create_doctype_ok
+          unless permission_granted?(auth_context)
             env.response.status_code = 403
             env.response.print(Facet::HTTP::Helpers.json_error(403, "Forbidden: requires write core.Domain and write core.DocType"))
             return {false, nil}
@@ -108,10 +101,34 @@ module Facet
           {true, existing_draft}
         end
 
+        # True when `auth_context` may drive the domain-builder against
+        # `draft_domain`: a preview capability bound to that draft, or a
+        # principal holding `create` on `core.Domain` and `core.DocType`.
+        # Re-run on every streamed turn so a role change between turns
+        # applies on the next message — the tools themselves run under the
+        # system-tier RBAC bypass.
+        def self.authorized_for_draft?(auth_context : RBAC::AuthContext, draft_domain : String) : Bool
+          if preview_domain = auth_context.preview_domain
+            return preview_domain == draft_domain
+          end
+
+          permission_granted?(auth_context)
+        end
+
+        # `write core.Domain` + `write core.DocType` on the caller's real
+        # auth context. The system bypass passes through `WriteEnforcer`.
+        private def self.permission_granted?(auth_context : RBAC::AuthContext) : Bool
+          Facet::Database.with_db(:read_only) do |db|
+            Facet::RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth_context) &&
+              Facet::RBAC::WriteEnforcer.authorize_create(db, "core", "DocType", auth_context)
+          end
+        end
+
         # ── Handler ───────────────────────────────────────────────
 
         private def self.handle_create(env) : Nil
           return unless Facet::HTTP::Helpers.require_csrf(env)
+          return unless Facet::Assistant::RouteGate.require_authenticated(env)
 
           body = Facet::HTTP::Helpers.require_body(env) || return
           parsed = Facet::HTTP::Helpers.parse_json_body(env, body) || return
