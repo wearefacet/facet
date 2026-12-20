@@ -120,7 +120,10 @@ module Facet
         when "else", "raw"
           parse_without_arguments(node)
           collect(node.block, acc, locals)
-        when "if", "elif", "do", "autoescape"
+        when "if"
+          collect_expression(parse_tag_expression(node), acc, locals)
+          collect_if_block(node.block, acc, locals)
+        when "elif", "do", "autoescape"
           collect_expression(parse_tag_expression(node), acc, locals)
           collect(node.block, acc, locals)
         when "for"
@@ -154,6 +157,46 @@ module Facet
         else
           raise Error.new("Cannot check the dependencies of the '#{node.name}' tag — remove it or use a supported tag")
         end
+      end
+
+      # Walks an `if` block branch by branch. Each branch gets a copy of the
+      # enclosing locals so a conditional `set` never shadows a document
+      # field outside the branch; a local is merged back only when every
+      # branch assigns it (the implicit empty branch counts when `else` is
+      # absent).
+      private def self.collect_if_block(
+        block : Crinja::AST::NodeList,
+        acc : Set(String),
+        outer_locals : Set(String),
+      ) : Nil
+        branches = [] of Set(String)
+        current = outer_locals.dup
+        else_seen = false
+        block.children.each do |child|
+          if child.is_a?(Crinja::AST::TagNode) && (child.name == "elif" || child.name == "else")
+            branches << current
+            if child.name == "elif"
+              collect_expression(parse_tag_expression(child), acc, outer_locals)
+            else
+              parse_without_arguments(child)
+              else_seen = true
+            end
+            current = outer_locals.dup
+          else
+            collect(child, acc, current)
+          end
+        end
+        branches << current
+        branches << outer_locals.dup unless else_seen
+        merge_guaranteed_locals(branches, outer_locals)
+      end
+
+      # Merges the names assigned in every branch back into `outer_locals`.
+      private def self.merge_guaranteed_locals(branches : Array(Set(String)), outer_locals : Set(String)) : Nil
+        return if branches.empty?
+        guaranteed = branches.first.dup
+        branches[1..].each { |branch| guaranteed &= branch }
+        guaranteed.each { |name| outer_locals << name }
       end
 
       # Walks a `for` block: item variables and `loop` belong to the loop
@@ -258,7 +301,10 @@ module Facet
         when "else", "raw"
           parse_without_arguments(node)
           collect_paths(node.block, acc, locals)
-        when "if", "elif", "do", "autoescape"
+        when "if"
+          collect_paths_expression(parse_tag_expression(node), acc, locals)
+          collect_paths_if_block(node.block, acc, locals)
+        when "elif", "do", "autoescape"
           collect_paths_expression(parse_tag_expression(node), acc, locals)
           collect_paths(node.block, acc, locals)
         when "for"
@@ -292,6 +338,36 @@ module Facet
         else
           raise Error.new("Cannot check the dependencies of the '#{node.name}' tag — remove it or use a supported tag")
         end
+      end
+
+      # Path-walker counterpart of `collect_if_block`: branch-local
+      # assignments stay inside their branch, and only guaranteed
+      # assignments merge back into the enclosing scope.
+      private def self.collect_paths_if_block(
+        block : Crinja::AST::NodeList,
+        acc : Set(Array(String)),
+        outer_locals : Set(String),
+      ) : Nil
+        branches = [] of Set(String)
+        current = outer_locals.dup
+        else_seen = false
+        block.children.each do |child|
+          if child.is_a?(Crinja::AST::TagNode) && (child.name == "elif" || child.name == "else")
+            branches << current
+            if child.name == "elif"
+              collect_paths_expression(parse_tag_expression(child), acc, outer_locals)
+            else
+              parse_without_arguments(child)
+              else_seen = true
+            end
+            current = outer_locals.dup
+          else
+            collect_paths(child, acc, current)
+          end
+        end
+        branches << current
+        branches << outer_locals.dup unless else_seen
+        merge_guaranteed_locals(branches, outer_locals)
       end
 
       private def self.collect_paths_for_block(

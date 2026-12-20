@@ -120,6 +120,10 @@ module Facet
           port = uri.port || 443
           socket = TCPSocket.new(address.address, port, connect_timeout: TIMEOUT)
           begin
+            # The TLS handshake reads and writes through this socket, so its
+            # timeouts must be set before the SSL client starts the handshake.
+            socket.read_timeout = TIMEOUT
+            socket.write_timeout = TIMEOUT
             context = OpenSSL::SSL::Context::Client.new
             io = OpenSSL::SSL::Socket::Client.new(socket, context: context, sync_close: true, hostname: sni)
             effective = ::HTTP::Headers.new
@@ -128,6 +132,7 @@ module Facet
             client = ::HTTP::Client.new(io)
             client.connect_timeout = TIMEOUT
             client.read_timeout = TIMEOUT
+            client.write_timeout = TIMEOUT
             request = ::HTTP::Request.new(method.upcase, uri.request_target, effective, body)
             response = client.exec(request)
             {status: response.status_code, body: response.body}

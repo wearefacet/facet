@@ -6,6 +6,7 @@ require "base64"
 require "../database"
 require "../mutation/client"
 require "../error"
+require "../iam/credential_revocation"
 require "../iam/helpers"
 require "../iam/jwt"
 require "../iam/redis_session"
@@ -126,6 +127,12 @@ module Facet
         # names — the check answers here and the session survives.
         check_client_binding(session, client_id)
 
+        if IAM::CredentialRevocation.password_changed?(db, session)
+          revoke_failed(db, session_id, session.account_id,
+            "Password changed for the account", app: session.app,
+            message: "Session revoked due to password change")
+        end
+
         # ── 2. Refresh floor ─────────────────────────────────────────
         check_refresh_floor(session)
 
@@ -225,6 +232,12 @@ module Facet
         # Client binding, before the floor and reuse detection: a wrong-client
         # attempt must not revoke the session it names.
         check_client_binding(session, client_id)
+
+        if IAM::CredentialRevocation.password_changed?(db, session)
+          revoke_failed(db, session_id, session.account_id,
+            "Password changed for the account",
+            message: "Session revoked due to password change")
+        end
 
         # The floor applies on the MCP path too — MCP agents poll on a
         # schedule just like a CLI.

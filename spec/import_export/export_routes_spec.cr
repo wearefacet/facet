@@ -758,6 +758,16 @@ describe Facet::ImportExport::Routes do
 
         operator_role_id = create_test_role(db, "rtprov_operator", [permission_json("download", "*.*")])
         create_account_projection(db, "rtprov_operator_account", [operator_role_id])
+
+        # Job provenance outlives the job row: pruning the terminal job does
+        # not reopen the legacy owner row or the operator fallback.
+        db.exec("UPDATE background_jobs SET updated_at = now() - interval '1 hour' WHERE id = $1", role_job)
+        Facet::Jobs::Queries.prune_terminal(db, 0).should eq(1)
+        Facet::Jobs::Queries.find(db, role_job).should be_nil
+        Facet::Artifact::Store.job_artifact?(db, role_artifact_id).should be_true
+
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(403)
         request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
         call_api_as(request, route_caller_auth(db, "rtprov_operator_account", operator_role_id)).status_code.should eq(403)
 

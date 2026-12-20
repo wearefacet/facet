@@ -49,8 +49,10 @@ Rules the validator enforces at save time:
   validated too. Local variables introduced by `{% for %}` (the item and
   `loop`), `{% set %}`, and `{% with %}` are not field references inside
   their scope, but the expressions that feed them are still validated. A
-  shared template that uses a tag whose dependencies cannot be checked is
-  rejected — the validator fails closed.
+  `{% set %}` inside an `{% if %}` branch is local to that branch and
+  counts as local outside it only when every branch assigns it. A shared
+  template that uses a tag whose dependencies cannot be checked is rejected
+  — the validator fails closed.
 
 ### How values render
 

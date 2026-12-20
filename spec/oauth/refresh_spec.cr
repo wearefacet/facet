@@ -101,6 +101,26 @@ describe "OAuth::Refresh" do
     end
   end
 
+  it "revokes an app session after the account password changed" do
+    with_db do |db|
+      ctx = issue_app_token(db,
+        [oauth_grant("crm.Contact", [oauth_action("read", required: true)])],
+        [oauth_perm("read", "crm.Contact")])
+
+      Facet::Secrets.set(db, "iam.Account.#{ctx[:account_id]}", "password", "new-password-1",
+        mode: "hash", set_by: ctx[:account_id])
+      backdate_refresh_issued_at(ctx[:refresh_token])
+
+      ex = expect_raises(Facet::OAuth::Refresh::Error) do
+        Facet::OAuth::Refresh.call(db, ctx[:refresh_token], client_id: ctx[:client_id])
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("password change")
+      sid = ctx[:refresh_token].split('.', 2)[0]
+      Facet::IAM::RedisSession.load(sid).should be_nil
+    end
+  end
+
   it "updates the session's user_agent and ip on refresh" do
     with_db do |db|
       ctx = issue_app_token(db,

@@ -3,6 +3,7 @@
 
 require "pg"
 require "../error"
+require "./credential_revocation"
 require "./roles"
 
 module Facet
@@ -65,13 +66,16 @@ module Facet
         end
 
         # Create session. The stored delivery mode lets refresh pin the
-        # request flag to the channel the tokens used at issuance.
+        # request flag to the channel the tokens used at issuance. The
+        # password version binds the session to the credential that minted it.
+        password_version = CredentialRevocation.password_version(db, account_id)
         session_id, refresh_id = RedisSession.create(
           account_id: account_id,
           active_role: active_role,
           user_agent: user_agent,
           ip: ip,
           cookie_delivery: cookie_requested,
+          password_version: password_version,
         )
 
         # Build permission manifest

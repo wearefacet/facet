@@ -27,7 +27,10 @@ describe "IAM credential revocation on password write" do
   it "keeps the durable API-key revocation when Redis session deletion fails" do
     with_db do |db|
       account_id = create_test_account(db, email: "reset-redis-down@example.com", password: "old-password-1")
-      sid, _ = Facet::IAM::RedisSession.create(account_id: account_id, active_role: "iam.Roles.admin")
+      sid, rid = Facet::IAM::RedisSession.create(account_id: account_id, active_role: "iam.Roles.admin")
+      with_redis do |r|
+        r.hset("session:#{sid}", "created_at", (Time.utc - 60.seconds).to_rfc3339)
+      end
       key = Facet::IAM::ApiKey.generate(db, account_id, "iam.Roles.admin", "ci")
       token = mint_reset_token(db, account_id)
 
@@ -87,6 +90,31 @@ describe "IAM credential revocation on password write" do
 
       Facet::IAM::ApiKey.verify(db, key.key).should be_nil
       Facet::IAM::RedisSession.load(sid).should_not be_nil
+
+      # The durably recorded password change still refuses the old refresh
+      # token once Redis is reachable again, and deletes the stale session.
+      refresh = Facet::IAM::Refresh.call(db, "#{sid}.#{rid}")
+      refresh.should be_a(Facet::ServiceError)
+      refresh.as(Facet::ServiceError).status.should eq(401)
+      Facet::IAM::RedisSession.load(sid).should be_nil
+    end
+  end
+
+  it "revokes a session minted under an old password version without Redis deletion" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "version-revoke@example.com", password: "old-password-1")
+      login = Facet::IAM::Login.call(db, email: "version-revoke@example.com",
+        password: "old-password-1", cookie: false).as(Facet::IAM::Login::TokensEmitted).result
+      Facet::IAM::RedisSession.load(login.session_id).not_nil!.password_version.should_not be_nil
+
+      # Simulate a password write whose best-effort Redis deletion did not run.
+      Facet::Secrets.set(db, "iam.Account.#{account_id}", "password", "new-password-1",
+        mode: "hash", set_by: account_id)
+
+      result = Facet::IAM::Refresh.call(db, login.refresh_token, cookie: false)
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(401)
+      Facet::IAM::RedisSession.load(login.session_id).should be_nil
     end
   end
 

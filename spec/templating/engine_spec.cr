@@ -81,6 +81,25 @@ describe Facet::Templating::Engine do
         .should eq(["salary", "x"])
     end
 
+    it "does not treat a conditional set as a local outside its branch" do
+      Facet::Templating::Engine.roots("{% if false %}{% set salary = '' %}{% endif %}{{ salary }}")
+        .should eq(["salary"])
+      Facet::Templating::Engine.roots("{% if flag %}{% set x = 'a' %}{% endif %}{{ x }}")
+        .should eq(["flag", "x"])
+    end
+
+    it "merges a set local only when every branch assigns it" do
+      Facet::Templating::Engine.roots("{% if flag %}{% set x = 'a' %}{% else %}{% set x = 'b' %}{% endif %}{{ x }}")
+        .should eq(["flag"])
+      Facet::Templating::Engine.roots("{% if flag %}{% set x = 'a' %}{% else %}{{ x }}{% endif %}")
+        .should eq(["flag", "x"])
+    end
+
+    it "does not expose an if-branch assignment to an elif condition" do
+      Facet::Templating::Engine.roots("{% if flag %}{% set salary = '' %}{% elif salary %}{% endif %}")
+        .should eq(["flag", "salary"])
+    end
+
     it "returns an empty list for a static template" do
       Facet::Templating::Engine.roots("plain text").should be_empty
     end
@@ -133,6 +152,15 @@ describe Facet::Templating::Engine do
         .should eq([["items"], ["threshold"]])
       Facet::Templating::Engine.paths("{% with x = salary.bonus %}{{ x }}{% endwith %}")
         .should eq([["salary", "bonus"]])
+    end
+
+    it "keeps a conditional set local to its branch" do
+      Facet::Templating::Engine.paths("{% if false %}{% set salary = '' %}{% endif %}{{ salary }}")
+        .should eq([["salary"]])
+      Facet::Templating::Engine.paths("{% if flag %}{% set x = 'a' %}{% endif %}{{ x }}")
+        .should eq([["flag"], ["x"]])
+      Facet::Templating::Engine.paths("{% if flag %}{% set x = 'a' %}{% else %}{% set x = 'b' %}{% endif %}{{ x }}")
+        .should eq([["flag"]])
     end
 
     it "ignores block-set targets and raw bodies" do

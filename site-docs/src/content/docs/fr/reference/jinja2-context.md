@@ -52,8 +52,10 @@ Règles que le validateur impose à l’enregistrement :
   sont aussi validées. Les variables locales introduites par `{% for %}`
   (l’élément et `loop`), `{% set %}` et `{% with %}` ne sont pas des
   références de champ dans leur portée, mais les expressions qui les
-  alimentent restent validées. Si le validateur ne peut pas vérifier les
-  dépendances d’une balise, il refuse le modèle partagé.
+  alimentent restent validées. Un `{% set %}` dans une branche `{% if %}`
+  reste local à cette branche et n’est considéré local à l’extérieur que si
+  toutes les branches l’assignent. Si le validateur ne peut pas vérifier
+  les dépendances d’une balise, il refuse le modèle partagé.
 
 ### Rendu des valeurs
 

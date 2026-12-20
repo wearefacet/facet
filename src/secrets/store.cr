@@ -123,6 +123,18 @@ module Facet
       )
     end
 
+    # Returns the `version` counter of one slot, or `nil` when the slot is
+    # empty. `upsert` starts at 1 and increments on every write, so a value
+    # change is visible even when two writes land in the same clock tick.
+    def self.version(db : DB::Connection, doc_ref : String, slot : String) : Int32?
+      ref = resolve(doc_ref)
+      db.query_one?(
+        "SELECT version FROM secrets WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND slot = $4",
+        ref.domain, ref.doc_type, ref.doc_id, slot,
+        as: Int32,
+      )
+    end
+
     # Copies one slot from one document to another.
     #
     # - `hash`: the payload copies as-is (bcrypt is position-independent).
