@@ -7,6 +7,7 @@ require "db"
 require "./list_request"
 require "../rbac"
 require "../doctype/definition_store"
+require "../document/collection_version"
 
 module Facet
   module HTTP
@@ -319,11 +320,14 @@ module Facet
       # export artifact. It combines the effective role policy (permissions,
       # visible tags, app grant — the same `role_fingerprint` collection
       # caching uses), the live resolved scope inputs (account organizational
-      # unit and domain context sets — the same `scope_fingerprint`), and the
+      # unit and domain context sets — the same `scope_fingerprint`), the
       # doctype definition state (field sensitivity tags and named scope
-      # definitions). The export job stores this digest in its result; the
-      # download route recomputes it and answers `404` when it changed, so a
-      # narrowed row scope or visible tags cannot serve an old file.
+      # definitions), and the source/ancestor collection version (row
+      # mutation state). The export job stores this digest in its result;
+      # the download route recomputes it and answers `404` when it changed,
+      # so a narrowed row scope, visible tag change, or a source/ancestor row
+      # mutation that removes rows from the caller's read reach cannot serve
+      # an old file.
       def export_artifact_fingerprint(
         db : DB::Connection,
         auth_context : Facet::RBAC::AuthContext,
@@ -331,10 +335,13 @@ module Facet
         doc_type : String,
       ) : String
         definition_state = Facet::Doctype::DefinitionStore.fetch_state(db, "#{domain}.#{doc_type}") || "none"
+        source_version = Facet::Document::CollectionVersion.collection_version(db, domain, doc_type)
+          .try(&.to_rfc3339(fraction_digits: 6)) || "none"
         Digest::SHA256.hexdigest([
           role_fingerprint(auth_context),
           scope_fingerprint(db, auth_context, domain),
           definition_state,
+          source_version,
         ].join(":"))[0, 16]
       end
 

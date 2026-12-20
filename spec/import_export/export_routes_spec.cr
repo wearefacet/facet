@@ -934,6 +934,78 @@ describe Facet::ImportExport::Routes do
       end
     end
 
+    it "rejects the download when an exported row's owner changes after export" do
+      with_temp_doctype("rtsrc", "Invoice") do |db, domain, dt|
+        create_route_doctype(db, domain, dt,
+          %({"label": {"type": "string"}, "owner": {"type": "string"}}),
+          %(, "scopes": {"mine": {"where": {"owner": "$self"}}}))
+        account_id = "rtsrc_account"
+        row_id = create_route_doc(db, domain, dt, %({"label": "mine", "owner": "#{account_id}"}))
+
+        role_id = create_test_role(db, "rtsrc_role", [permission_json("read", "#{domain}.#{dt}", "$mine")])
+        create_account_projection(db, account_id, [role_id])
+
+        job_id = seed_pending_export(db, domain, dt, account_id, role_id: role_id)
+        run_claimed_export(db, job_id)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(200)
+
+        Facet::Document::Update.call(
+          db, domain, dt, row_id,
+          %({"owner": "someone_else"}),
+          Facet::RBAC::AuthContext.system,
+        ).should be_a(Facet::Document::Update::Result)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        response = call_api_as(request, route_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(404)
+        body_json(response)["error"].as_s.should eq("Not found")
+      end
+    end
+
+    it "rejects a child export download when an ancestor row changes readability" do
+      with_temp_doctype("rtanc", "Order") do |db, domain, _dt|
+        parent_fields = %({"label": {"type": "string"}, "owner": {"type": "string"}})
+        parent_extra = %(, "aggregate_root": true, "search": "{{ label }}", ) +
+                       %("scopes": {"mine": {"where": {"owner": "$self"}}}, ) +
+                       %("children": {"lines": {"doctype": "Line", "collection": true}})
+        create_route_doctype(db, domain, "Order", parent_fields, parent_extra)
+        create_route_doctype(db, domain, "Line", %({"label": {"type": "string"}}),
+          %(, "aggregate_root": false, "member_of": "Order"))
+
+        account_id = "rtanc_account"
+        parent_id = create_route_doc(db, domain, "Order", %({"label": "mine", "owner": "#{account_id}"}))
+        Facet::Document::Create.call(
+          db, domain, "Line", %({"label": "line"}), Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
+        ).should be_a(Facet::Document::Create::Result)
+
+        role_id = create_test_role(db, "rtanc_role", [
+          permission_json("read", "#{domain}.Order", "$mine"),
+          permission_json("read", "#{domain}.Line"),
+        ])
+        create_account_projection(db, account_id, [role_id])
+
+        job_id = seed_pending_export(db, domain, "Line", account_id, role_id: role_id)
+        run_claimed_export(db, job_id)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/Line/import_export/#{job_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(200)
+
+        Facet::Document::Update.call(
+          db, domain, "Order", parent_id,
+          %({"owner": "someone_else"}),
+          Facet::RBAC::AuthContext.system,
+        ).should be_a(Facet::Document::Update::Result)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/Line/import_export/#{job_id}/download")
+        response = call_api_as(request, route_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(404)
+        body_json(response)["error"].as_s.should eq("Not found")
+      end
+    end
+
     it "rechecks the current read permission at download time" do
       with_temp_doctype("rtperm", "Invoice") do |db, domain, dt|
         create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
