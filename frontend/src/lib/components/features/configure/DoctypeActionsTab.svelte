@@ -2,6 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
+	import { SvelteMap } from 'svelte/reactivity';
 	import type { ActionDef } from '$lib/doctype/types.js';
 	import { sanitizeKeyInput } from '$lib/doctype/keys.js';
 	import { FIELD_TYPE_OPTIONS } from './field-type-options.js';
@@ -27,20 +28,50 @@
 		onaddarg: (action: ActionDef) => void;
 		ondeletearg: (action: ActionDef, arg: ActionDef['args'][number]) => void;
 	} = $props();
+
+	// Refuse a rename that would duplicate another key: the backend keys
+	// actions and arguments by key. The rows render by index so a key edit
+	// keeps the input focused while typing.
+	const actionKeyErrors = new SvelteMap<ActionDef, string>();
+	const argKeyErrors = new SvelteMap<ActionDef['args'][number], string>();
+
+	function handleActionKeyInput(action: ActionDef, raw: string) {
+		const key = sanitizeKeyInput(raw);
+		if (actions.some((other) => other !== action && other.key === key)) {
+			actionKeyErrors.set(action, m.configure_doctypes_key_duplicate_error({ key }));
+			return;
+		}
+		actionKeyErrors.delete(action);
+		action.key = key;
+	}
+
+	function handleArgKeyInput(action: ActionDef, arg: ActionDef['args'][number], raw: string) {
+		const key = sanitizeKeyInput(raw);
+		if (action.args.some((other) => other !== arg && other.key === key)) {
+			argKeyErrors.set(arg, m.configure_doctypes_key_duplicate_error({ key }));
+			return;
+		}
+		argKeyErrors.delete(arg);
+		arg.key = key;
+	}
 </script>
 
 <div class="scrollpane">
 	<div class="maxw">
-		{#each actions as action (action.key)}
+		{#each actions as action, actionIndex (actionIndex)}
 			<div class="card">
 				<div class="ch">
 					<input
 						class="inp mono keyinp"
 						value={action.key}
 						oninput={(e) =>
-							(action.key = sanitizeKeyInput((e.currentTarget as HTMLInputElement).value))}
+							handleActionKeyInput(action, (e.currentTarget as HTMLInputElement).value)}
+						aria-invalid={actionKeyErrors.has(action)}
 						disabled={readonly}
 					/>
+					{#if actionKeyErrors.has(action)}
+						<span class="keyerr" role="alert">{actionKeyErrors.get(action)}</span>
+					{/if}
 					<span class="sp"></span>
 					{#if !readonly}
 						<button
@@ -85,15 +116,19 @@
 							</button>
 						{/if}
 					</div>
-					{#each action.args as arg (arg.key)}
+					{#each action.args as arg, argIndex (argIndex)}
 						<div class="argrow">
 							<input
 								class="inp mono an"
 								value={arg.key}
 								oninput={(e) =>
-									(arg.key = sanitizeKeyInput((e.currentTarget as HTMLInputElement).value))}
+									handleArgKeyInput(action, arg, (e.currentTarget as HTMLInputElement).value)}
+								aria-invalid={argKeyErrors.has(arg)}
 								disabled={readonly}
 							/>
+							{#if argKeyErrors.has(arg)}
+								<span class="keyerr" role="alert">{argKeyErrors.get(arg)}</span>
+							{/if}
 							<div class="at">
 								<Select options={FIELD_TYPE_OPTIONS} bind:value={arg.type} {readonly} />
 							</div>
@@ -208,6 +243,11 @@
 	.inp:disabled {
 		opacity: 0.55;
 		cursor: not-allowed;
+	}
+	.keyerr {
+		font-size: 11px;
+		color: var(--danger);
+		white-space: nowrap;
 	}
 	.textarea {
 		resize: vertical;

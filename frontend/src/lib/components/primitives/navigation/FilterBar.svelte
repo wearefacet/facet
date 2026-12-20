@@ -505,10 +505,13 @@
 		return ['', ''];
 	}
 
-	/** The `in` chip's selected values, normalized to a string array. */
+	/** The `in` chip's selected values, normalized to a unique string array.
+	 *  URL filters and stored view state can repeat an id; the chip lists key
+	 *  by id (`each_key_duplicate`). */
 	function multiValue(af: ActiveFilter): string[] {
 		const v = af.value;
-		return Array.isArray(v) ? v.map((x) => String(x)) : [];
+		if (!Array.isArray(v)) return [];
+		return [...new Set(v.map((x) => String(x)))];
 	}
 
 	function updateBetweenBound(af: ActiveFilter, idx: 0 | 1, raw: string) {

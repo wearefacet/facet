@@ -179,10 +179,13 @@ Rules:
 | `replica_trip_poll_interval_ms` | 10000 | Poll cadence while the breaker is open |
 | `replica_trip_after` | 2 | Failed polls in a row that trip the breaker |
 | `replica_recover_after` | 3 | Healthy polls in a row that recover it |
-| `replica_trip_lag_ms` | 30000 | Validated but not read — the breaker's lag ceiling is `replica_recover_lag_ms` |
-| `replica_recover_lag_ms` | 10000 | The lag ceiling: a poll above it trips the breaker at once, a poll at or under it counts toward recovery |
+| `replica_trip_lag_bytes` | 30720000 | The trip lag ceiling in WAL bytes: a lag above it for `replica_trip_lag_sustained_ms` trips the breaker |
+| `replica_recover_lag_bytes` | 10240000 | The recovery lag ceiling in WAL bytes: a poll at or under it counts toward recovery |
+| `replica_trip_lag_sustained_ms` | 1000 | Milliseconds the lag must stay above the trip ceiling before the breaker trips |
+| `replica_trip_lag_ms` | — | Deprecated alias for `replica_trip_lag_bytes`, converted at 1024 bytes per millisecond; set one of the two |
+| `replica_recover_lag_ms` | — | Deprecated alias for `replica_recover_lag_bytes`, converted at 1024 bytes per millisecond; set one of the two |
 
-All `_ms` keys must be positive; the two counts must be positive. A `replica:` that can be lost should open lazily (`initial_pool_size: 0`) and carry a short `checkout_timeout_s` — a dead node hangs a connect instead of refusing it. See [`read-replica.md`](read-replica.md) → Circuit breaker.
+All `_ms` and `_bytes` keys must be positive; the two counts must be positive. A `replica:` that can be lost should open lazily (`initial_pool_size: 0`) and carry a short `checkout_timeout_s` — a dead node hangs a connect instead of refusing it. See [`read-replica.md`](read-replica.md) → Circuit breaker.
 
 The test suite runs the cluster with a same-URL `replica:` — the read-only tripwire (see [`test-database.md`](test-database.md)).
 

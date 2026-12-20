@@ -329,7 +329,7 @@
 	// submenu update immediately after a role switch; the `data` snapshot is
 	// the fallback until the layout load hydrates the stores.
 	const activeRole = $derived(getActiveRole() ?? data.activeRole);
-	const availableRoles = $derived(getAvailableRoles() ?? data.availableRoles ?? []);
+	const availableRoles = $derived([...new Set(getAvailableRoles() ?? data.availableRoles ?? [])]);
 
 	// A roleless account connects under the anonymous role (B-120), so
 	// `data.authenticated` is true with an empty `available_roles`. There is

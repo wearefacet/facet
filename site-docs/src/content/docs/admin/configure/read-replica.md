@@ -92,10 +92,13 @@ of them must be positive — the boot refuses zero or a negative value.
 | `database.replica_max_wait_ms` | `100` | How long a read waits for catch-up before it reads on the primary. |
 | `database.replica_stale_after_ms` | `2000` | How long without a successful poll marks the replica unhealthy — every read goes to the primary until a poll succeeds. |
 | `database.replica_trip_after` | `2` | Failed polls in a row that trip the breaker and move reads off the replica. |
-| `database.replica_recover_after` | `3` | Good polls in a row, each at or under the lag ceiling, that bring reads back to the replica. |
+| `database.replica_recover_after` | `3` | Good polls in a row, each at or under the recovery lag ceiling, that bring reads back to the replica. |
 | `database.replica_trip_poll_interval_ms` | `10000` | How often Facet polls the replica while the breaker is open — a slow cadence for a replica that is already out. |
-| `database.replica_recover_lag_ms` | `10000` | The lag ceiling, in replay time at about 1 MiB per second. A poll that measures more lag trips the breaker at once; a poll at or under it counts toward recovery. |
-| `database.replica_trip_lag_ms` | `30000` | Validated, but the breaker does not read it today — `replica_recover_lag_ms` is the ceiling that works. |
+| `database.replica_trip_lag_bytes` | `30720000` | The trip lag ceiling in WAL bytes. A lag above it for `replica_trip_lag_sustained_ms` trips the breaker. |
+| `database.replica_recover_lag_bytes` | `10240000` | The recovery lag ceiling in WAL bytes. A poll at or under it counts toward recovery. |
+| `database.replica_trip_lag_sustained_ms` | `1000` | How long the lag must stay above the trip ceiling before the breaker opens — a brief spike does not trip it. |
+| `database.replica_trip_lag_ms` | — | Deprecated alias for `replica_trip_lag_bytes`, converted at 1024 bytes per millisecond. Set one of the two. |
+| `database.replica_recover_lag_ms` | — | Deprecated alias for `replica_recover_lag_bytes`, converted at 1024 bytes per millisecond. Set one of the two. |
 
 ```yaml
 database:
@@ -104,7 +107,9 @@ database:
   replica_stale_after_ms: 2000
   replica_trip_after: 2
   replica_recover_after: 3
-  replica_recover_lag_ms: 10000
+  replica_trip_lag_bytes: 30720000
+  replica_recover_lag_bytes: 10240000
+  replica_trip_lag_sustained_ms: 1000
 ```
 
 ## How it stays consistent
@@ -156,17 +161,19 @@ A dead or lagging replica never fails a read, and it never serves stale
 rows. A circuit breaker watches the polls and moves the reads off the
 replica until it proves itself again:
 
-- **Trip.** After `replica_trip_after` failed polls in a row, one measured
-  lag above `replica_recover_lag_ms`, or one failed checkout on the replica
-  pool, the breaker opens. A failed checkout retries that read on the
+- **Trip.** After `replica_trip_after` failed polls in a row, a lag above
+  `replica_trip_lag_bytes` that persists for `replica_trip_lag_sustained_ms`,
+  or one failed checkout on the replica pool, the breaker opens. A single
+  high lag sample does not trip it. A failed checkout retries that read on the
   primary at once — no statement ran on the replica yet.
 - **While open.** Reads run on a small read-only pool that Facet opens at
   the primary URL on the first degraded read. The primary enforces
   read-only on it, so a read can never write. The polls slow to every
   `replica_trip_poll_interval_ms`.
 - **Recover.** After `replica_recover_after` good polls in a row, each with
-  a lag at or under `replica_recover_lag_ms`, the breaker closes and reads
-  return to the replica.
+  a lag at or under `replica_recover_lag_bytes`, the breaker closes and reads
+  return to the replica. A lag between the two ceilings resets the recovery
+  run without tripping the breaker.
 
 You watch the state two ways:
 
@@ -211,7 +218,7 @@ replication link, or raise the max wait.
 
 The watermark poll fails, or the breaker is open: the replica is
 unreachable, the credentials are wrong, or the lag sits above
-`replica_recover_lag_ms`. The gauge `facet_db_replica_healthy{database="main"}` reads
+`replica_recover_lag_bytes`. The gauge `facet_db_replica_healthy{database="main"}` reads
 `0` while the poll fails, and the log carries a `WARN` from source
 `facet.db.replica` at most every ten seconds. Fix the connection. While the
 breaker is open, reads return to the replica after `replica_recover_after`
@@ -222,7 +229,7 @@ consecutive successful polls, each with lag at or under
 
 The breaker is open and reads run on the read-only fallback pool. Check
 the standby: it is down, or its replay lag sits above
-`replica_recover_lag_ms`. The `replica_breaker_tripped` and
+`replica_recover_lag_bytes`. The `replica_breaker_tripped` and
 `replica_breaker_recovered` log lines from source `facet.db.replica`
 name the reason. Bring the standby back and the gauge returns to `0`.
 
@@ -248,7 +255,9 @@ database:
   replica_trip_poll_interval_ms: 10000
   replica_trip_after: 2
   replica_recover_after: 3
-  replica_recover_lag_ms: 10000
+  replica_trip_lag_bytes: 30720000
+  replica_recover_lag_bytes: 10240000
+  replica_trip_lag_sustained_ms: 1000
   cluster:
     databases:
       main:

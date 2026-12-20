@@ -337,7 +337,7 @@
 								{m.packages_upgrade_drift_warning({ count: plan.drift.length })}
 							</p>
 							<ul class="drift-list">
-								{#each plan.drift as entry (entry.kind + entry.id)}
+								{#each plan.drift as entry, index (index)}
 									<li>
 										<span class="drift-kind">{entry.kind}</span>
 										<span class="drift-id">{entry.id}</span>
@@ -348,7 +348,7 @@
 							{#if (plan.seed_conflicts?.length ?? 0) > 0}
 								<p class="seed-conflicts-label">{m.packages_upgrade_seed_conflicts()}</p>
 								<ul class="seed-conflicts">
-									{#each plan.seed_conflicts as conflict (conflict)}
+									{#each plan.seed_conflicts as conflict, index (index)}
 										<li>{conflict}</li>
 									{/each}
 								</ul>
@@ -363,10 +363,10 @@
 					{#if plan.template_impact.length > 0}
 						<div class="section">
 							<p class="section-label">{m.packages_upgrade_impact_label()}</p>
-							{#each plan.template_impact as impact (impact.template)}
+							{#each plan.template_impact as impact, index (index)}
 								<div class="impact">
 									<p class="impact-template">{impact.template}</p>
-									{#each impact.roles as role (role.role)}
+									{#each impact.roles as role, roleIndex (roleIndex)}
 										<p class="impact-role">
 											<span class="impact-role-name">{roleName(role.role)}</span>
 											<span class="impact-role-meta">

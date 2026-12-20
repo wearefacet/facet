@@ -316,7 +316,7 @@
 					<p class="form-error-headline">{formError.message}</p>
 					{#if formError.details.length > 0}
 						<ul class="form-error-details">
-							{#each formError.details as detail (detail)}
+							{#each formError.details as detail, index (index)}
 								<li>{detail}</li>
 							{/each}
 						</ul>

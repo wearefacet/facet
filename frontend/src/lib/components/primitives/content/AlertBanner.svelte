@@ -37,7 +37,7 @@
 	{/if}
 	{#if details.length > 0}
 		<ul class="alert-details">
-			{#each details as detail (detail)}
+			{#each details as detail, index (index)}
 				<li>{detail}</li>
 			{/each}
 		</ul>

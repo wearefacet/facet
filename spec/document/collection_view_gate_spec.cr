@@ -309,6 +309,14 @@ describe "CollectionView config write gate" do
     cv_gate_expect_422(cv_gate_create(parent_id, "table", config), "config.columns")
   end
 
+  it "rejects duplicate table column keys" do
+    parent_id = cv_gate_parent_doctype("CvGateTableDup", cv_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "name"}]}))
+    err = cv_gate_expect_422(cv_gate_create(parent_id, "table", config), "config.columns.1.key")
+    detail = err.details.not_nil!.find! { |e| e.field == "config.columns.1.key" && e.code == "duplicate_value" }
+    detail.message.should contain("name")
+  end
+
   it "accepts system timestamp columns" do
     parent_id = cv_gate_parent_doctype("CvGateTableTs", cv_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "created_at"}]}))
@@ -363,6 +371,12 @@ describe "CollectionView config write gate" do
   it "rejects a grid column key absent from the parent doctype (F10-02)" do
     parent_id = cv_gate_parent_doctype("CvGateGridCol", cv_grid_fields)
     config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "ghost"}]}))
+    cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.columns.1.key")
+  end
+
+  it "rejects duplicate grid column keys" do
+    parent_id = cv_gate_parent_doctype("CvGateGridDup", cv_grid_fields)
+    config = JSON.parse(%({"columns": [{"key": "name"}, {"key": "name"}]}))
     cv_gate_expect_422(cv_gate_create(parent_id, "grid", config), "config.columns.1.key")
   end
 

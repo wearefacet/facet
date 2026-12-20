@@ -540,7 +540,7 @@
 							</tr>
 						</thead>
 						<tbody>
-							{#each references as ref (ref.domain + ref.resource_id + ref.resource_field)}
+							{#each references as ref (`${ref.domain}\u0000${ref.resource_id}\u0000${ref.resource_field}`)}
 								<tr>
 									<td>
 										{#if ref.doc_type && driver}

@@ -99,10 +99,13 @@ démarrage refuse zéro ou une valeur négative.
 | `database.replica_max_wait_ms` | `100` | Combien de temps une lecture attend le rattrapage avant de repartir sur le primaire. |
 | `database.replica_stale_after_ms` | `2000` | Combien de temps sans sondage réussi rend la réplique malsaine — chaque lecture part sur le primaire jusqu’à un sondage réussi. |
 | `database.replica_trip_after` | `2` | Sondages échoués d’affilée qui déclenchent le coupe-circuit et retirent les lectures à la réplique. |
-| `database.replica_recover_after` | `3` | Sondages réussis d’affilée, chacun avec un retard inférieur ou égal au plafond, qui rendent les lectures à la réplique. |
+| `database.replica_recover_after` | `3` | Sondages réussis d’affilée, chacun avec un retard inférieur ou égal au plafond de reprise, qui rendent les lectures à la réplique. |
 | `database.replica_trip_poll_interval_ms` | `10000` | À quelle fréquence Facet interroge la réplique quand le coupe-circuit est ouvert — un rythme lent pour une réplique déjà sortie. |
-| `database.replica_recover_lag_ms` | `10000` | Le plafond de retard, en temps de rejeu à environ 1 Mio par seconde. Un sondage qui mesure un retard supérieur déclenche aussitôt le coupe-circuit ; un sondage avec un retard inférieur ou égal au plafond compte vers la reprise. |
-| `database.replica_trip_lag_ms` | `30000` | Validée, mais le coupe-circuit ne la lit pas aujourd’hui — `replica_recover_lag_ms` est le plafond qui fonctionne. |
+| `database.replica_trip_lag_bytes` | `30720000` | Le plafond de retard de déclenchement, en octets de WAL. Un retard supérieur pendant `replica_trip_lag_sustained_ms` déclenche le coupe-circuit. |
+| `database.replica_recover_lag_bytes` | `10240000` | Le plafond de retard de reprise, en octets de WAL. Un sondage avec un retard inférieur ou égal compte vers la reprise. |
+| `database.replica_trip_lag_sustained_ms` | `1000` | Combien de temps le retard doit rester au-dessus du plafond de déclenchement avant l’ouverture — un pic bref ne le déclenche pas. |
+| `database.replica_trip_lag_ms` | — | Alias obsolète de `replica_trip_lag_bytes`, converti à 1024 octets par milliseconde. Définissez l’un des deux. |
+| `database.replica_recover_lag_ms` | — | Alias obsolète de `replica_recover_lag_bytes`, converti à 1024 octets par milliseconde. Définissez l’un des deux. |
 
 ```yaml
 database:
@@ -111,7 +114,9 @@ database:
   replica_stale_after_ms: 2000
   replica_trip_after: 2
   replica_recover_after: 3
-  replica_recover_lag_ms: 10000
+  replica_trip_lag_bytes: 30720000
+  replica_recover_lag_bytes: 10240000
+  replica_trip_lag_sustained_ms: 1000
 ```
 
 ## Comment la cohérence est garantie
@@ -166,18 +171,21 @@ sert jamais de lignes périmées. Un coupe-circuit surveille les sondages et
 retire les lectures à la réplique jusqu’à ce qu’elle fasse ses preuves :
 
 - **Déclenchement.** Après `replica_trip_after` sondages échoués d’affilée,
-  un retard mesuré au-dessus de `replica_recover_lag_ms`, ou un échec de
-  réservation sur le pool de réplique, le coupe-circuit s’ouvre. Un échec
-  de réservation relance cette lecture sur le primaire aussitôt — aucune
-  requête n’a encore tourné sur la réplique.
+  un retard au-dessus de `replica_trip_lag_bytes` qui persiste pendant
+  `replica_trip_lag_sustained_ms`, ou un échec de réservation sur le pool de
+  réplique, le coupe-circuit s’ouvre. Un seul échantillon de retard élevé ne
+  le déclenche pas. Un échec de réservation relance cette lecture sur le
+  primaire aussitôt — aucune requête n’a encore tourné sur la réplique.
 - **Pendant l’ouverture.** Les lectures tournent sur un petit pool en
   lecture seule que Facet ouvre à l’URL du primaire à la première lecture
   dégradée. Le primaire y applique la lecture seule, donc une lecture ne
   peut jamais écrire. Les sondages ralentissent à toutes les
   `replica_trip_poll_interval_ms`.
 - **Reprise.** Après `replica_recover_after` bons sondages d’affilée,
-  chacun avec un retard inférieur ou égal à `replica_recover_lag_ms`, le
-  coupe-circuit se referme et les lectures reviennent à la réplique.
+  chacun avec un retard inférieur ou égal à `replica_recover_lag_bytes`, le
+  coupe-circuit se referme et les lectures reviennent à la réplique. Un
+  retard entre les deux plafonds remet à zéro la série de reprise sans
+  déclencher le coupe-circuit.
 
 Vous pouvez suivre l’état de deux façons :
 
@@ -224,19 +232,19 @@ réplication, ou augmentez l’attente maximale.
 
 Le sondage de position échoue, ou le coupe-circuit est ouvert : la réplique
 est injoignable, les identifiants sont faux, ou le retard dépasse
-`replica_recover_lag_ms`. La jauge
+`replica_recover_lag_bytes`. La jauge
 `facet_db_replica_healthy{database="main"}` vaut `0` tant que le sondage
 échoue, et le journal porte un `WARN` de la source `facet.db.replica` au
 plus toutes les dix secondes. Réparez la connexion. Quand le coupe-circuit
 est ouvert, les lectures reviennent à la réplique après
 `replica_recover_after` sondages réussis d’affilée, chacun avec un retard
-inférieur ou égal à `replica_recover_lag_ms`.
+inférieur ou égal à `replica_recover_lag_bytes`.
 
 **`facet_db_ro_fallback` vaut `1` longtemps.**
 
 Le coupe-circuit est ouvert et les lectures tournent sur le pool de repli
 en lecture seule. Vérifiez la réplique : elle est indisponible, ou son retard
-de rejeu dépasse `replica_recover_lag_ms`. Les lignes de journal
+de rejeu dépasse `replica_recover_lag_bytes`. Les lignes de journal
 `replica_breaker_tripped` et `replica_breaker_recovered` de la source
 `facet.db.replica` nomment la raison. Remettez la réplique en service ; la
 jauge revient alors à `0`.
@@ -263,7 +271,9 @@ database:
   replica_trip_poll_interval_ms: 10000
   replica_trip_after: 2
   replica_recover_after: 3
-  replica_recover_lag_ms: 10000
+  replica_trip_lag_bytes: 30720000
+  replica_recover_lag_bytes: 10240000
+  replica_trip_lag_sustained_ms: 1000
   cluster:
     databases:
       main:

@@ -75,6 +75,9 @@
 	 * (the backend denies the routes regardless). */
 	let canApiKeys = $derived(!connectivity || connectivity.includes('api'));
 	let canWebhooks = $derived(!connectivity || connectivity.includes('webhook'));
+	// The switch-role submenu keys roles by id; a repeated account role id
+	// would throw `each_key_duplicate`.
+	let uniqueRoles = $derived([...new Set(availableRoles)]);
 
 	async function handleLogout() {
 		await logout();
@@ -190,7 +193,7 @@
 					<DropdownMenu.Separator class="menu-separator" />
 					<!-- The submenu renders only when the account holds two or more
 					     roles — with one role there is nothing to switch to. -->
-					{#if availableRoles.length >= 2}
+					{#if uniqueRoles.length >= 2}
 						<DropdownMenu.Sub>
 							<DropdownMenu.SubTrigger class="foot-item menu-item">
 								<Users class="foot-item-ic" size={15} stroke-width={1.8} />
@@ -203,7 +206,7 @@
 									sideOffset={6}
 									alignOffset={-4}
 								>
-									{#each availableRoles as role (role)}
+									{#each uniqueRoles as role (role)}
 										<DropdownMenu.Item
 											class="foot-item menu-item"
 											disabled={role === activeRole}

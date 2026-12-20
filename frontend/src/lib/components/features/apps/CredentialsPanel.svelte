@@ -86,6 +86,7 @@
 	);
 	let primaryOrigin = $derived(primaryAppOrigin(app, appHosting));
 	let grants = $derived(summarizeAppGrants(app.grants));
+	let compatibleRoles = $derived([...new Set(app.compatible_roles ?? [])]);
 	let ownerLabel = $derived(ownerName ?? app.owner_id ?? null);
 	let ownerInitials = $derived(
 		(ownerLabel ?? '?')
@@ -323,9 +324,9 @@
 			<div class="access-label">{m.configure_apps_shown_in_launcher()}</div>
 			{#if app.no_launcher}
 				<div class="access-sub">{m.configure_apps_hidden_from_launcher()}</div>
-			{:else if (app.compatible_roles ?? []).length > 0}
+			{:else if compatibleRoles.length > 0}
 				<div class="chips role-chips">
-					{#each app.compatible_roles ?? [] as role (role)}
+					{#each compatibleRoles as role (role)}
 						<Chip label={role} />
 					{/each}
 				</div>

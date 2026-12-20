@@ -60,6 +60,12 @@ import flow.
   place; add/delete and cross-entry concerns stay in the parent through
   callbacks. Selection is tracked by object reference so a key rename does not
   lose it (read the pushed row back through the proxy after `sort`).
+- **A key rename cannot collide with a sibling key.** Field, action, argument,
+  and child key inputs refuse a write that matches another entry's key: the
+  definition keeps its last legal value, the input keeps the typed text, and an
+  inline alert names the existing key. Actions, arguments, and children render
+  by index so the input stays focused while the key is typed; the backend keys
+  these entries by key and refuses duplicates.
 - **Add field lands on the new field's config.** `addField` selects the fresh
   field, writes the `?field=` deep link (the same write a row click does), and
   calls the field editor's `focusKey()` export — the Key input takes focus with

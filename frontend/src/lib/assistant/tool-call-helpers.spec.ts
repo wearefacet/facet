@@ -263,6 +263,29 @@ describe('applyChunkToParts — list_documents → rows part', () => {
 	});
 });
 
+describe('parseListRowsResult', () => {
+	it('collapses repeated rows to the first occurrence', () => {
+		const envelope = JSON.stringify({
+			ok: true,
+			data: {
+				data: [
+					{ data: {}, meta: { id: 'crm.Customer.1', domain: 'crm', doc_type: 'Customer' } },
+					{ data: {}, meta: { id: 'crm.Customer.1', domain: 'crm', doc_type: 'Customer' } },
+					{ data: {}, meta: { id: 'crm.Customer.2', domain: 'crm', doc_type: 'Customer' } }
+				],
+				meta: { total: 3 }
+			}
+		});
+		expect(parseListRowsResult(envelope)).toEqual({
+			rows: [
+				{ domain: 'crm', doctype: 'Customer', id: 'crm.Customer.1' },
+				{ domain: 'crm', doctype: 'Customer', id: 'crm.Customer.2' }
+			],
+			total: 3
+		});
+	});
+});
+
 describe('applyChunkToParts — aggregate_documents → stats part', () => {
 	it('replaces the running bar in place with the stats part', () => {
 		const parts = applyAll([

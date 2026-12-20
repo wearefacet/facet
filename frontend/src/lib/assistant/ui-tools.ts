@@ -97,7 +97,18 @@ export function parseViewPreview(argsJson: string | undefined): ViewPreviewSpec 
 		spec.surface = surface;
 		const config = raw['config'];
 		if (typeof config === 'object' && config !== null && !Array.isArray(config)) {
-			spec.config = config as ViewPreviewSpec['config'];
+			const cfg = config as Record<string, unknown>;
+			const normalized: Record<string, unknown> = { ...cfg };
+			if ('columns' in cfg) {
+				const columns = Array.isArray(cfg['columns'])
+					? normalizePreviewColumns(cfg['columns'])
+					: [];
+				// A model can repeat a column key, and the preview table keys
+				// columns by `key` (`each_key_duplicate`). Keep first occurrence.
+				if (columns.length > 0) normalized['columns'] = columns;
+				else delete normalized['columns'];
+			}
+			spec.config = normalized as ViewPreviewSpec['config'];
 		}
 	}
 	if (typeof raw['sample_data'] === 'object' && raw['sample_data'] !== null) {
@@ -107,6 +118,26 @@ export function parseViewPreview(argsJson: string | undefined): ViewPreviewSpec 
 		spec.title = raw['title'];
 	}
 	return spec;
+}
+
+/** Keeps the first well-formed column for each key. */
+function normalizePreviewColumns(
+	raw: unknown[]
+): { key: string; label?: string; width?: string }[] {
+	const seen = new Set<string>();
+	const out: { key: string; label?: string; width?: string }[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+		const rec = item as Record<string, unknown>;
+		const key = rec['key'];
+		if (typeof key !== 'string' || key.length === 0 || seen.has(key)) continue;
+		seen.add(key);
+		const col: { key: string; label?: string; width?: string } = { key };
+		if (typeof rec['label'] === 'string') col.label = rec['label'];
+		if (typeof rec['width'] === 'string') col.width = rec['width'];
+		out.push(col);
+	}
+	return out;
 }
 
 export interface GoToPageArgs {
