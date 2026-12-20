@@ -1200,6 +1200,40 @@ module Facet::Doctype
       errors.any? { |e| e.message.includes?("search: Cannot check the dependencies of the 'include' tag") }.should be_true
     end
 
+    it "accepts a loop variable as a local in a supported template" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{% for item in items if item.active %}{{ item.name }}{% endfor %}",
+        "fields": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "active": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      })
+      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
+    end
+
+    it "accepts assignment and with locals in shared templates" do
+      json = %({
+        "doctype": "WorkOrder",
+        "domain": "production",
+        "search": "{% set label = name %}{{ label }}",
+        "display_name": "{% with x = name %}{{ x }}{% endwith %}",
+        "fields": {
+          "name": { "type": "string" }
+        }
+      })
+      Validation.validate(DoctypeDefinition.from_json(json)).should be_empty
+    end
+
     it "accepts non-tagged tag conditions and assignments beside tagged fields" do
       json = %({
         "doctype": "WorkOrder",

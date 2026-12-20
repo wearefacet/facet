@@ -46,8 +46,11 @@ Rules the validator enforces at save time:
   reference the secret field '…'` (same wording for `display_name`).
 - Variables used inside tag arguments (`{% if %}`, `{% for %}`, `{% set %}`,
   `{% with %}`, `{% filter %}`, `{% do %}`, `{% autoescape %}`) are
-  validated too. A shared template that uses a tag whose dependencies
-  cannot be checked is rejected — the validator fails closed.
+  validated too. Local variables introduced by `{% for %}` (the item and
+  `loop`), `{% set %}`, and `{% with %}` are not field references inside
+  their scope, but the expressions that feed them are still validated. A
+  shared template that uses a tag whose dependencies cannot be checked is
+  rejected — the validator fails closed.
 
 ### How values render
 

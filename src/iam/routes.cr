@@ -1137,10 +1137,14 @@ module Facet
                 {"status" => JSON::Any.new("active")})
             end
             Facet::IAM::Helpers.write_login_event(txn, account_id, "password_change")
+            # API-key revocation joins the password transaction so it
+            # commits with the new password and cannot be skipped by a
+            # Redis failure.
+            Facet::IAM::CredentialRevocation.revoke_api_keys(txn, account_id)
           end
-          # A password change revokes every credential minted under the old
-          # password: all sessions are deleted and all API keys soft-revoked.
-          Facet::IAM::CredentialRevocation.revoke_all(db2, account_id)
+          # A password change revokes every Redis session minted under the
+          # old password.
+          Facet::IAM::CredentialRevocation.delete_sessions(account_id)
         end
         # Token is single-use. Mark the burn first, then delete: a crash
         # between the two steps still leaves the marker, so a retry can
@@ -1478,14 +1482,17 @@ module Facet
       # credentials only. An app-scoped credential (an app token or an
       # app-owned API key) is refused with 403: a self-service key row has no
       # `app_id`, so it would receive the full role instead of the caller's
-      # app-grant intersection and escape the grant.
+      # app-grant intersection and escape the grant. A preview credential is
+      # refused with 403 too: it has a real account id but only draft-domain
+      # access, so minting an unscoped key (or listing or revoking the
+      # account's keys) would escape the preview restriction.
       private def self.require_account_id(env) : String?
         context = Fiber.current.auth_context
         if context.nil? || context.system? || context.account_id == "anonymous"
           Facet::HTTP::Helpers.error_response(env, 401, "Authentication required")
           return nil
         end
-        if context.app_scoped?
+        if context.app_scoped? || context.preview?
           Facet::HTTP::Helpers.error_response(env, 403, "Forbidden")
           return nil
         end

@@ -87,7 +87,7 @@ malformed provider answers `422` at save time:
   `util.valid_issuer_url`. The loopback carve-out is a save-time shape
   rule only (B-329); the runtime destination gate still requires every
   discovery, JWKS, and token fetch to use `https` and resolve to a public
-  address.
+  address. The gate does not consult `webhook.allowed_hosts`.
 - `domains` / `scopes` entries must be non-empty strings; domains
   lowercase at write time.
 - `auto_provision` with an empty `domains` list is refused. The email
@@ -203,7 +203,7 @@ denies. The first resolved role doubles as the account's `default_role`.
 | Browser-bound state | Start sets an HttpOnly `oidc_flow` cookie carrying the same `state` (`Path=/auth/oidc`, `Max-Age=300`, `SameSite=Lax`, `Secure` per `iam.secure_cookies`). The callback requires the query `state` to match the cookie in constant time before consuming the state row, so a captured callback URL replayed in another browser is denied. Every callback attempt expires the cookie. |
 | Nonce | Generated per start, stored in the state row, checked against the `id_token` with a constant-time compare. |
 | Discovery / JWKS cache | Fetched once per issuer, 300 s TTL. An unknown `kid` (key rotation) triggers exactly one forced JWKS refresh, then re-verification. |
-| Destination gate | Every server-side OIDC fetch (discovery, JWKS, token exchange) requires an absolute `https` URL and resolves the host through `Webhook::TargetCheck`. Private, loopback, link-local, reserved, and unresolved hosts reject with `discovery_failed` before any request (the shared gate also honors the operator `webhook.allowed_hosts` allowlist). The accepted resolved address is pinned for the dial while the original host stays in TLS SNI and `Host`, closing the DNS-rebinding window. The discovery document's `authorization_endpoint`, `token_endpoint`, and `jwks_uri` all pass the same gate before caching. |
+| Destination gate | Every server-side OIDC fetch (discovery, JWKS, token exchange) requires an absolute `https` URL and resolves the host through `Webhook::TargetCheck.public_dial_target` — the public-only check. Private, loopback, link-local, reserved, and unresolved hosts reject with `discovery_failed` before any request. The public-only check does not consult the operator `webhook.allowed_hosts` allowlist. The accepted resolved address is pinned for the dial while the original host stays in TLS SNI and `Host`, closing the DNS-rebinding window. The discovery document's `authorization_endpoint`, `token_endpoint`, and `jwks_uri` all pass the same gate before caching. |
 | Injectable fetcher | All IdP HTTP goes through one function (`OIDC::Fetcher.call`); production uses a 5 s-timeout `HTTP::Client` on the pinned address, specs replace the proc. The destination gate runs before the injected transport; network failures degrade to a non-200 result and deny. |
 | Anti-enumeration | One generic browser error (`/Login?error=oidc_denied`). The denial reason lands only in the audit log. |
 | Confidential client | The client secret rides only in the HTTP Basic header of the token exchange — never in a URL, never in the audit log. |

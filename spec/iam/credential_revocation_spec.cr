@@ -24,6 +24,72 @@ describe "IAM credential revocation on password write" do
     end
   end
 
+  it "keeps the durable API-key revocation when Redis session deletion fails" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "reset-redis-down@example.com", password: "old-password-1")
+      sid, _ = Facet::IAM::RedisSession.create(account_id: account_id, active_role: "iam.Roles.admin")
+      key = Facet::IAM::ApiKey.generate(db, account_id, "iam.Roles.admin", "ci")
+      token = mint_reset_token(db, account_id)
+
+      original = Facet::Config.instance
+      proxy = RedisProxy.new(original.event.url)
+      proxied_url = proxy.start
+      Facet::Config.instance = Facet::Config.new(
+        snapshot_every: original.snapshot_every,
+        iam: original.iam,
+        event: Facet::Event::Config.new(
+          url: proxied_url,
+          partitions: original.event.partitions,
+          maxlen: original.event.maxlen,
+          stream: original.event.stream,
+        ),
+        host: original.host,
+        base_url: original.base_url,
+        artifact_base_url: original.artifact_base_url,
+        artifact_grant_secret: original.artifact_grant_secret,
+        artifact_grant_secret_previous: original.artifact_grant_secret_previous,
+        artifact: original.artifact,
+        domains: original.domains,
+        mail: original.mail,
+        assistant: original.assistant,
+        lua: original.lua,
+        hooks: original.hooks,
+        mcp: original.mcp,
+        sidecar: original.sidecar,
+        tombstone: original.tombstone,
+        mutations: original.mutations,
+        cache: original.cache,
+        websocket: original.websocket,
+        jobs: original.jobs,
+        webhook: original.webhook,
+        secrets: original.secrets,
+        import_export: original.import_export,
+        memory: original.memory,
+        dev: original.dev,
+        database: original.database,
+        logs: original.logs,
+        localization: original.localization,
+        write_limiter: original.write_limiter,
+        notifications: original.notifications,
+        packages: original.packages,
+        app_hosting: original.app_hosting,
+        trusted_proxies: original.trusted_proxies,
+      )
+      begin
+        proxy.pause
+        result = Facet::IAM::PasswordReset.confirm(db, token, "new-password-1")
+        result.should be_a(Facet::IAM::PasswordReset::Confirmed)
+      ensure
+        proxy.resume
+        proxy.close
+        Facet::Config.instance = original
+      end
+
+      Facet::IAM::ApiKey.verify(db, key.key).should be_nil
+      Facet::IAM::RedisSession.load(sid).should_not be_nil
+    end
+  end
+
   it "revokes sessions and API keys on password reset confirm" do
     with_db do |db|
       account_id = create_test_account(db, email: "reset-revoke@example.com", password: "old-password-1")

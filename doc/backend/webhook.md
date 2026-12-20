@@ -149,6 +149,15 @@ DNS) has no address to pin to; the transport then dials by name
 (`post_unpinned`), which is the explicit operator-approved internal case.
 The DNS-rebinding window is thus closed for every resolved host.
 
+**Public-only gate (OIDC).** `Webhook::TargetCheck.public_dial_target` applies the
+same https/address judgement without consulting `webhook.allowed_hosts` —
+neither hostname entries nor IP/CIDR entries. It resolves through the same
+`TargetCheck.resolver` seam, rejects private, loopback, link-local, reserved,
+and unresolved targets, pins a public address, and never returns
+`UnpinnedTarget`. OIDC discovery, JWKS, and token fetches use this gate so a
+webhook allowlist entry cannot open an internal IdP endpoint; the dial-time
+webhook gate (`dial_target`) keeps consulting the allowlist.
+
 actions: {}  # no named actions — enable/disable is `PATCH enabled=true|false`.
 ```
 

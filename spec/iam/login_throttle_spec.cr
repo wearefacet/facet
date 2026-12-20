@@ -42,6 +42,31 @@ describe Facet::IAM::LoginThrottle do
     Facet::IAM::LoginThrottle.get_ip_attempts("192.168.1.1").should eq(0)
   end
 
+  it "reserves recent-confirmation attempts atomically up to the limit" do
+    (1..5).each do |attempt|
+      Facet::IAM::LoginThrottle.reserve_mfa_confirm_attempt("account_123", 5).should eq(attempt)
+    end
+    Facet::IAM::LoginThrottle.reserve_mfa_confirm_attempt("account_123", 5).should be_nil
+    Facet::IAM::LoginThrottle.get_mfa_confirm_attempts("account_123").should eq(5)
+
+    Facet::IAM::LoginThrottle.reset_mfa_confirm_attempts("account_123")
+    Facet::IAM::LoginThrottle.get_mfa_confirm_attempts("account_123").should eq(0)
+    Facet::IAM::LoginThrottle.reserve_mfa_confirm_attempt("account_123", 5).should eq(1)
+  end
+
+  it "grants at most the limit under concurrent reservations" do
+    results = Channel(Int32?).new
+    20.times do
+      spawn do
+        results.send(Facet::IAM::LoginThrottle.reserve_mfa_confirm_attempt("account_concurrent", 5))
+      end
+    end
+    counts = Array(Int32?).new(20) { results.receive }
+    counts.compact.size.should eq(5)
+    counts.compact.sort!.should eq([1, 2, 3, 4, 5])
+    Facet::IAM::LoginThrottle.get_mfa_confirm_attempts("account_concurrent").should eq(5)
+  end
+
   it "claims password-reset cooldowns atomically per account and IP" do
     Facet::IAM::LoginThrottle.claim_password_reset_account("account_123", 60).should be_true
     Facet::IAM::LoginThrottle.claim_password_reset_account("account_123", 60).should be_false

@@ -29,11 +29,12 @@ module Facet
 
       # Destination gate for every server-side OIDC fetch (discovery, JWKS,
       # token exchange). The URL must be HTTPS and the host must resolve
-      # through `Webhook::TargetCheck` to a public address: loopback,
-      # link-local, RFC 1918 / unique-local, carrier NAT, benchmarking,
-      # documentation, multicast, reserved, and unresolved hosts are refused
-      # (fail closed). The accepted resolved address is pinned for the dial,
-      # so the transport never performs a second hostname lookup.
+      # through `Webhook::TargetCheck.public_dial_target` to a public address:
+      # loopback, link-local, RFC 1918 / unique-local, carrier NAT,
+      # benchmarking, documentation, multicast, reserved, and unresolved hosts
+      # are refused (fail closed). The public-only check does not consult
+      # `webhook.allowed_hosts`. The accepted resolved address is pinned for
+      # the dial, so the transport never performs a second hostname lookup.
       module Destination
         record Allowed, uri : URI, address : Socket::IPAddress
         record Denied, reason : String
@@ -44,7 +45,7 @@ module Facet
           host = uri.host
           return Denied.new("the URL has no host") if host.nil? || host.empty?
 
-          case decision = Webhook::TargetCheck.dial_target(url)
+          case decision = Webhook::TargetCheck.public_dial_target(url)
           when Webhook::TargetCheck::PinnedTarget
             Allowed.new(uri, decision.address)
           when Webhook::TargetCheck::RejectedTarget

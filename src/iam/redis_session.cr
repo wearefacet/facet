@@ -464,7 +464,9 @@ module Facet
           delete(sid_str)
           count += 1
         end
-        r.del("#{APP_SESSIONS_PREFIX}#{app}")
+        # Do not delete the whole set: `delete(sid)` already removes every
+        # processed member from it, and a session added between `smembers`
+        # and here must keep its index entry.
         count
       end
 
@@ -477,7 +479,9 @@ module Facet
         members = r.smembers("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}")
         arr = members.is_a?(Array) ? members : [] of ::Redis::Value
         arr.each { |sid| delete(sid.to_s) }
-        r.del("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}")
+        # Do not delete the whole set: `delete(sid)` already removes every
+        # processed member from it, and a session added between `smembers`
+        # and here must keep its index entry.
         arr.size
       end
 

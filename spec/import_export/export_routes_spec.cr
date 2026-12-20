@@ -740,6 +740,27 @@ describe Facet::ImportExport::Routes do
         request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
         call_api_as(request, route_caller_auth(db, account_id, other_role_id)).status_code.should eq(403)
 
+        # A legacy job artifact can still carry an `_account` owner row from
+        # an older version. The gateway still refuses it for the account and
+        # for an operator holding `download *.*`.
+        Facet::Artifact::Store.insert_owner_row_idempotent(
+          db, role_artifact_id,
+          Facet::Artifact::Store::ACCOUNT_OWNER_DOMAIN,
+          Facet::Artifact::Store::ACCOUNT_OWNER_DOC_TYPE,
+          account_id,
+          Facet::Artifact::Store::ACCOUNT_OWNER_FIELD_PATH,
+          nil, account_id,
+        )
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(403)
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, other_role_id)).status_code.should eq(403)
+
+        operator_role_id = create_test_role(db, "rtprov_operator", [permission_json("download", "*.*")])
+        create_account_projection(db, "rtprov_operator_account", [operator_role_id])
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, "rtprov_operator_account", operator_role_id)).status_code.should eq(403)
+
         # Same key: allowed. Another key for the same account and role: 404.
         key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "rtprov key")
         other_key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "rtprov other key")
@@ -767,6 +788,33 @@ describe Facet::ImportExport::Routes do
         call_api_as(request, route_caller_auth(db, account_id, role_id, app_id: other_app_id)).status_code.should eq(404)
         request = HTTP::Request.new("GET", "/Api/core/artifacts/#{app_artifact_id}/download")
         call_api_as(request, route_caller_auth(db, account_id, role_id, app_id: other_app_id)).status_code.should eq(403)
+      end
+    end
+
+    it "keeps standalone uploads readable through the generic gateway" do
+      with_temp_doctype("rtstandalone", "Invoice") do |db, domain, dt|
+        create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        target = "#{domain}.#{dt}"
+        role_id = create_test_role(db, "rtstandalone_role", [permission_json("read", target)])
+        account_id = "rtstandalone_account"
+        create_account_projection(db, account_id, [role_id])
+
+        artifact_id = Facet::Util::ScriptHelpers.ulid
+        Facet::Artifact::Store.insert_artifact(
+          db, artifact_id, "upload.txt", "text/plain", 1_i64, "standalone", "standalone/#{artifact_id}",
+        )
+        Facet::Artifact::Store.insert_owner_row_idempotent(
+          db, artifact_id,
+          Facet::Artifact::Store::ACCOUNT_OWNER_DOMAIN,
+          Facet::Artifact::Store::ACCOUNT_OWNER_DOC_TYPE,
+          account_id,
+          Facet::Artifact::Store::ACCOUNT_OWNER_FIELD_PATH,
+          nil, account_id,
+        )
+
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{artifact_id}/download")
+        response = call_api_as(request, route_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(302)
       end
     end
 

@@ -49,8 +49,11 @@ Règles que le validateur impose à l’enregistrement :
   reference the secret field '…'` (même formulation pour `display_name`).
 - Les variables utilisées dans les arguments de balise (`{% if %}`, `{% for %}`,
   `{% set %}`, `{% with %}`, `{% filter %}`, `{% do %}`, `{% autoescape %}`)
-  sont aussi validées. Si le validateur ne peut pas vérifier les dépendances
-  d’une balise, il refuse le modèle partagé.
+  sont aussi validées. Les variables locales introduites par `{% for %}`
+  (l’élément et `loop`), `{% set %}` et `{% with %}` ne sont pas des
+  références de champ dans leur portée, mais les expressions qui les
+  alimentent restent validées. Si le validateur ne peut pas vérifier les
+  dépendances d’une balise, il refuse le modèle partagé.
 
 ### Rendu des valeurs
 

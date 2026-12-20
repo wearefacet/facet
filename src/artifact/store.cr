@@ -177,6 +177,31 @@ module Facet
         owner_row_from_row(row) if row
       end
 
+      # Returns true when `artifact_id` belongs to a background job — an
+      # import/export staged file or manifest, an export result, a portable
+      # domain bundle or export, or a package archive. Legacy job artifacts
+      # (written before job artifacts became ownerless) can still carry an
+      # `_account` owner row; callers use this check to keep them out of the
+      # generic account-access path and the operator fallback.
+      def self.job_artifact?(db : DB::Connection, artifact_id : String) : Bool
+        exists = db.query_one?(
+          <<-SQL,
+            SELECT 1
+            FROM background_jobs
+            WHERE payload->>'file_artifact_id' = $1
+               OR payload->>'manifest_artifact_id' = $1
+               OR payload->>'bundle_artifact_id' = $1
+               OR payload->>'package_artifact_id' = $1
+               OR payload->>'artifact_id' = $1
+               OR result->>'artifact_id' = $1
+            LIMIT 1
+          SQL
+          artifact_id,
+          as: Int32,
+        )
+        !exists.nil?
+      end
+
       # Returns true when a document projection row exists and is not
       # soft-deleted. The access check needs this to fail-closed an owner
       # whose underlying document was deleted (otherwise a tombstoned

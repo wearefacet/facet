@@ -167,13 +167,15 @@ module Facet
           if first_invite
             AccountPatch.call(txn, account_id, {"status" => JSON::Any.new("active")})
           end
+          # API-key revocation joins the password transaction so it commits
+          # with the new password and cannot be skipped by a Redis failure.
+          CredentialRevocation.revoke_api_keys(txn, account_id)
         end
 
-        # A password write revokes every credential minted under the old
-        # password: sessions are deleted and API keys are soft-revoked. On
-        # the first-credential path this runs before the new session is
-        # emitted.
-        CredentialRevocation.revoke_all(db, account_id)
+        # A password write revokes every Redis session minted under the old
+        # password. On the first-credential path this runs before the new
+        # session is emitted.
+        CredentialRevocation.delete_sessions(account_id)
 
         if first_invite
           # The `always` enrollment hold (B-141): an un-enrolled account gets
