@@ -324,8 +324,11 @@ module Facet
         # Rollback and restore persist a snapshot without running
         # `Document::Update` (or its Lua hook), so the app-scoped protected
         # field guard must run on the current-versus-restored transition here.
+        # The field-visibility gate below still applies to every caller.
         if {domain, doc_type} == {"app", "App"}
-          return App::FieldGuard.validate_change(current, state.content, auth_context)
+          if field_error = App::FieldGuard.validate_change(current, state.content, auth_context)
+            return field_error
+          end
         end
 
         definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")

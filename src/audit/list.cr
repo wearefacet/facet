@@ -167,7 +167,8 @@ module Facet
         limit = items_per_page
 
         exclusions = if doc_id.nil?
-                       auth_context.wildcard_exclusions("read") || [] of {String, Array(String)}
+                       raw = auth_context.wildcard_exclusions("read") || [] of {String, Array(String)}
+                       resolve_exclusions(db, raw)
                      else
                        [] of {String, Array(String)}
                      end
@@ -302,8 +303,8 @@ module Facet
         # FilterSet (which assumes content->>'field').
         filter_clauses, params, param_idx = build_filter_clauses(filters, params, param_idx, "")
 
-        # Wildcard `except` carve-outs on the global view: each exclusion
-        # removes its domain and doctype subtree (prefix-matched like a
+        # Wildcard `except` carve-outs on the global view: each resolved
+        # exclusion removes one doctype subtree (prefix-matched like a
         # permission path).
         exclusion_clauses = [] of String
         exclusions.each do |ex_domain, ex_path|
@@ -323,6 +324,68 @@ module Facet
           params: params,
           aggregate: false,
         )
+      end
+
+      # Expands wildcard `except` carve-outs into the bare doctypes mutation
+      # rows can carry. A permission exclusion matches the composition path
+      # (`crm.Order` also excludes `crm.Order.Line`), but a mutation row
+      # stores the document's own doctype (`Line`). For each excluded path,
+      # start at its leaf doctype and walk the live `core.DocType`
+      # `member_of` links of that domain.
+      private def self.resolve_exclusions(
+        db : DB::Connection,
+        exclusions : Array({String, Array(String)}),
+      ) : Array({String, Array(String)})
+        return [] of {String, Array(String)} if exclusions.empty?
+
+        children_by_domain = {} of String => Hash(String, Array(String))
+        resolved = [] of {String, Array(String)}
+
+        exclusions.each do |domain, path|
+          target = path.last?
+          next if target.nil? || target.empty?
+
+          children = children_by_domain[domain] ||= composition_children(db, domain)
+          excluded = [] of String
+          queue = [target]
+          until queue.empty?
+            current = queue.shift
+            next if excluded.includes?(current)
+            excluded << current
+            children[current]?.try &.each { |child| queue << child unless excluded.includes?(child) }
+          end
+          excluded.each { |name| resolved << {domain, [name]} }
+        end
+
+        resolved.uniq!
+        resolved
+      end
+
+      # Maps each live doctype of a domain to its live composed children
+      # (`member_of`). Used by `resolve_exclusions`.
+      private def self.composition_children(
+        db : DB::Connection,
+        domain : String,
+      ) : Hash(String, Array(String))
+        children = {} of String => Array(String)
+        db.query(
+          <<-SQL,
+            SELECT content->>'doctype', content->>'member_of'
+            FROM projections
+            WHERE domain = 'core' AND doc_type = 'DocType'
+              AND deleted_at IS NULL
+              AND content->>'domain' = $1
+          SQL
+          domain
+        ) do |rs|
+          rs.each do
+            child = rs.read(String?)
+            parent = rs.read(String?)
+            next if child.nil? || parent.nil? || parent.empty?
+            (children[parent] ||= [] of String) << child
+          end
+        end
+        children
       end
 
       private def self.build_aggregate_query(

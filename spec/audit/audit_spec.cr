@@ -334,6 +334,72 @@ describe Facet::Audit do
       end
     end
 
+    it "applies wildcard except carve-outs to composed child doctypes" do
+      with_db do |db|
+        ensure_domain(db, DOMAIN)
+        parent_body = %({
+          "doctype": "LAuditParent", "domain": "#{DOMAIN}", "schema_version": 1,
+          "aggregate_root": true, "search": "{{ title }}",
+          "fields": {"title": {"type": "string"}},
+          "children": {"children": {"doctype": "LAuditChild", "collection": true}}
+        })
+        child_body = %({
+          "doctype": "LAuditChild", "domain": "#{DOMAIN}", "schema_version": 1,
+          "aggregate_root": false, "member_of": "LAuditParent", "search": "{{ title }}",
+          "fields": {"title": {"type": "string"}}
+        })
+        other_body = %({
+          "doctype": "LAuditOther", "domain": "#{DOMAIN}", "schema_version": 1,
+          "aggregate_root": true, "search": "{{ title }}",
+          "fields": {"title": {"type": "string"}}
+        })
+        [parent_body, child_body, other_body].each do |body|
+          Facet::Document::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
+            .should be_a(Facet::Document::Create::Result)
+        end
+
+        parent = Facet::Document::Create.call(db, DOMAIN, "LAuditParent", %({"title": "parent"}), Facet::RBAC::AuthContext.system)
+        parent.should be_a(Facet::Document::Create::Result)
+        parent_id = parent.as(Facet::Document::Create::Result).projection.id
+        Facet::Document::Create.call(db, DOMAIN, "LAuditChild", %({"title": "child"}), Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)}).should be_a(Facet::Document::Create::Result)
+        Facet::Document::Create.call(db, DOMAIN, "LAuditOther", %({"title": "other"}), Facet::RBAC::AuthContext.system)
+          .should be_a(Facet::Document::Create::Result)
+
+        # An exclusion on the parent removes the parent and its composed child.
+        parent_role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.except_parent",
+          visible_tags: Set.new(["default"]),
+          permissions: [Facet::RBAC::Permission.new(
+            action: "read", domain: "*", path: ["*"], except: ["#{DOMAIN}.LAuditParent"],
+          )],
+        )
+        parent_ctx = Facet::RBAC::AuthContext.authenticated("audit_except_parent", parent_role)
+        result = Facet::Audit::List.call(db, domain: DOMAIN, auth_context: parent_ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        parent_items = result.as(Facet::Audit::List::Result).items
+        parent_items.any? { |m| m.doc_type == "LAuditParent" }.should be_false
+        parent_items.any? { |m| m.doc_type == "LAuditChild" }.should be_false
+        parent_items.any? { |m| m.doc_type == "LAuditOther" }.should be_true
+
+        # An exclusion naming the child through its composition path removes
+        # the child too.
+        child_role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.except_child",
+          visible_tags: Set.new(["default"]),
+          permissions: [Facet::RBAC::Permission.new(
+            action: "read", domain: "*", path: ["*"], except: ["#{DOMAIN}.LAuditParent.LAuditChild"],
+          )],
+        )
+        child_ctx = Facet::RBAC::AuthContext.authenticated("audit_except_child", child_role)
+        result = Facet::Audit::List.call(db, domain: DOMAIN, auth_context: child_ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        child_items = result.as(Facet::Audit::List::Result).items
+        child_items.any? { |m| m.doc_type == "LAuditChild" }.should be_false
+        child_items.any? { |m| m.doc_type == "LAuditParent" }.should be_true
+      end
+    end
+
     it "keeps the document-history gate non-disclosing (404 on a denied target)" do
       with_db do |db|
         doc = create_test_doc(db, "LAuthDoc")

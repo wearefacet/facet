@@ -2,6 +2,8 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "db"
+require "../doctype/definition_store"
+require "../rbac/enforcer_support"
 
 module Facet
   module Document
@@ -33,7 +35,7 @@ module Facet
       #
       # Returns `nil` when the doctype has no rows at all.
       def self.collection_version(db : DB::Connection, domain : String, doc_type : String) : Time?
-        max_updated_at(db, domain, doc_type)
+        max_updated_at(db, domain, doc_type, ancestors: ancestor_chain(db, domain, doc_type))
       end
 
       # Parent-scoped variant of `collection_version` for nested child list
@@ -57,7 +59,11 @@ module Facet
         doc_type : String,
         parent_id : String,
       ) : Time?
-        max_updated_at(db, domain, doc_type, "meta->>'parent_id' = $4", [parent_id])
+        max_updated_at(
+          db, domain, doc_type,
+          "meta->>'parent_id' = $4", [parent_id],
+          ancestors: ancestor_chain(db, domain, doc_type),
+        )
       end
 
       # Sidecar-scoped variant of `collection_version`: the `GREATEST` of the
@@ -94,6 +100,13 @@ module Facet
         )
       end
 
+      # The ancestor doctypes whose rows and definitions can change the
+      # readable rows of `doc_type`. Empty for an aggregate root and for the
+      # metadata-exempt doctypes.
+      private def self.ancestor_chain(db : DB::Connection, domain : String, doc_type : String) : Array(String)
+        Facet::RBAC::EnforcerSupport.authorization_parent_chain(db, domain, doc_type)
+      end
+
       # Highest `updated_at` over the rows of one doctype, optionally
       # narrowed by an extra predicate, folded with the doctype's
       # definition-row `updated_at` via `GREATEST`. Shared by the three
@@ -107,26 +120,46 @@ module Facet
       # which moves its `updated_at` and — through this fold — every
       # collection ETag of that doctype. `GREATEST` ignores a NULL side,
       # so an unknown doctype id degrades to the plain row maximum.
+      #
+      # For a composed child doctype, each ancestor's rows and definition
+      # row join the fold: child-list authorization narrows rows through the
+      # parent chain (parent scopes) and reads scope definitions from the
+      # ancestor definitions, so an ancestor mutation or definition edit
+      # must rotate the child validator too.
       private def self.max_updated_at(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         extra_where : String? = nil,
         params : Array(::DB::Any) = [] of ::DB::Any,
+        ancestors : Array(String) = [] of String,
       ) : Time?
-        sql = String.build do |io|
-          io << "SELECT GREATEST(\n"
-          io << "  (SELECT updated_at FROM projections\n"
-          io << "   WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1\n"
-          io << "     AND deleted_at IS NULL),\n"
-          io << "  (SELECT max(updated_at) FROM projections\n"
-          io << "   WHERE domain = $2 AND doc_type = $3\n"
-          io << "     AND #{extra_where}\n" if extra_where
-          io << "  )\n"
-          io << ")"
-        end
         args = ["#{domain}.#{doc_type}", domain, doc_type] of ::DB::Any
         args.concat(params)
+
+        expressions = [
+          "(SELECT updated_at FROM projections\n   WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1\n     AND deleted_at IS NULL)",
+        ]
+
+        child_expr = String.build do |io|
+          io << "  (SELECT max(updated_at) FROM projections\n"
+          io << "   WHERE domain = $2 AND doc_type = $3"
+          io << "\n     AND #{extra_where}" if extra_where
+          io << ")"
+        end
+        expressions << child_expr
+
+        ancestors.each do |ancestor|
+          args << "#{domain}.#{ancestor}"
+          def_idx = args.size
+          expressions << "(SELECT updated_at FROM projections\n   WHERE domain = 'core' AND doc_type = 'DocType' AND id = $#{def_idx}\n     AND deleted_at IS NULL)"
+
+          args << ancestor
+          row_idx = args.size
+          expressions << "(SELECT max(updated_at) FROM projections\n   WHERE domain = $2 AND doc_type = $#{row_idx})"
+        end
+
+        sql = "SELECT GREATEST(\n#{expressions.join(",\n")}\n)"
         db.query_one?(sql, args: args) do |rs|
           rs.read(Time?)
         end

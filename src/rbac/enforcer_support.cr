@@ -531,6 +531,23 @@ module Facet
         chain
       end
 
+      # The ancestor doctypes whose rows and definition can change the set of
+      # readable rows of `doc_type`: the composition chain minus the
+      # metadata-exempt doctypes (structural metadata and definition-plane
+      # children of `core.DocType`). Collection ETag validators fold these
+      # rows and definitions in, so an ancestor mutation or scope-definition
+      # edit rotates a child list validator.
+      def self.authorization_parent_chain(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+      ) : Array(String)
+        chain = parent_chain(db, domain, doc_type)
+        return [] of String if chain.empty?
+        return [] of String if metadata_chain_exempt?(domain, doc_type, chain)
+        chain
+      end
+
       # The parent-chain scope clause for a child row (see
       # `parent_chain_scope_clauses`), resolving the chain from the doctype
       # definition.

@@ -298,6 +298,45 @@ describe "facet-cli seed" do
       end
     end
 
+    it "still enforces field visibility on a plain-account rollback" do
+      app = with_db { |db| seed_facet_cli_app(db) }
+      operator = Facet::RBAC::AuthContext.authenticated(
+        "operator-#{unique_suffix}",
+        Facet::RBAC::ActiveRole.new(
+          role_id: "app_admin",
+          visible_tags: Set{"default"},
+          permissions: [Facet::RBAC::Permission.new(action: "update", domain: "app", path: ["App"])],
+        ),
+      )
+      blind = Facet::RBAC::AuthContext.authenticated(
+        "operator-blind-#{unique_suffix}",
+        Facet::RBAC::ActiveRole.new(
+          role_id: "app_updater_blind",
+          visible_tags: Set{"restricted"},
+          permissions: [Facet::RBAC::Permission.new(action: "update", domain: "app", path: ["App"])],
+        ),
+      )
+      with_db do |db|
+        create_mut_id = db.query_one(
+          "SELECT id FROM mutations WHERE domain = 'app' AND doc_type = 'App' AND doc_id = $1 " \
+          "AND action = 'create' ORDER BY idx ASC LIMIT 1",
+          app.id, as: String)
+        update = Facet::Document::Update.call(
+          db, "app", "App", app.id,
+          %({"grants": [{"target": "app.App", "actions": [{"name": "read"}]}]}),
+          operator,
+        )
+        update.should be_a(Facet::Document::Update::Result)
+
+        result = Facet::Audit::Rollback.call(db, create_mut_id, blind)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+
+        content = Facet::Mutation::Client.fetch_content(db, "app", "App", app.id)
+        content["grants"].as_a.size.should eq(1)
+      end
+    end
+
     it "lets an operator update origins and host" do
       app = with_db { |db| seed_facet_cli_app(db) }
       operator = Facet::RBAC::AuthContext.authenticated(
