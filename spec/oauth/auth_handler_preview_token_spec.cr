@@ -107,6 +107,8 @@ describe "AuthHandler — preview token (typ: preview)" do
   before_each do
     with_db do |db|
       create_draft_domain_row(db, "_abc")
+      create_test_account(db, email: "account_1@example.com",
+        roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor", doc_id: "account_1")
     end
   end
 
@@ -182,6 +184,56 @@ describe "AuthHandler — preview token (typ: preview)" do
     end
   end
 
+  it "fail-closed (401) when the role claim is missing from the token" do
+    with_db do |_db|
+      now = Time.utc.to_unix
+      payload = {
+        "sub"            => JSON::Any.new("account_1"),
+        "sid"            => JSON::Any.new("sid"),
+        "preview_domain" => JSON::Any.new("_abc"),
+        "jti"            => JSON::Any.new("jti"),
+        "typ"            => JSON::Any.new(Facet::IAM::JWT::PREVIEW_TOKEN_TYP),
+        "iat"            => JSON::Any.new(now),
+        "exp"            => JSON::Any.new(now + 900),
+      } of String => JSON::Any
+      token = Facet::IAM::JWT.sign(payload, Facet::IAM::TokenEmitter.signing_key, Facet::IAM::TokenEmitter.kid)
+
+      ctx = Facet::HTTP::AuthHandler.auth_context_from_request(request_with_token(token))
+      ctx.should be_nil
+    end
+  end
+
+  it "fail-closed (401) when the account is disabled after token issuance" do
+    with_db do |db|
+      token = sign_preview_token("account_1", "_abc")
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+        "account_1", "disabled")
+
+      ctx = Facet::HTTP::AuthHandler.auth_context_from_request(request_with_token(token))
+      ctx.should be_nil
+    end
+  end
+
+  it "fail-closed (401) when the account no longer exists" do
+    with_db do |_db|
+      token = sign_preview_token("account_ghost", "_abc")
+      ctx = Facet::HTTP::AuthHandler.auth_context_from_request(request_with_token(token))
+      ctx.should be_nil
+    end
+  end
+
+  it "fail-closed (401) when the account no longer holds the preview role" do
+    with_db do |db|
+      token = sign_preview_token("account_1", "_abc")
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", "account_1")
+
+      ctx = Facet::HTTP::AuthHandler.auth_context_from_request(request_with_token(token))
+      ctx.should be_nil
+    end
+  end
+
   describe "cookie / Bearer precedence" do
     # The Builder preview overlay sends its capability token as a Bearer
     # header (set by the frontend's `apiFetch`), but the same request ALSO
@@ -215,8 +267,6 @@ describe "AuthHandler — preview token (typ: preview)" do
       # Bearer header authoritative: the cookie wins only in the
       # header's absence.
       with_db do |db|
-        create_test_account(db, email: "one@example.com", roles: ["iam.Roles.editor"],
-          default_role: "iam.Roles.editor", doc_id: "account_1")
         create_test_account(db, email: "two@example.com", roles: ["iam.Roles.editor"],
           default_role: "iam.Roles.editor", doc_id: "account_2")
 

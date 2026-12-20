@@ -91,9 +91,9 @@ def upload_purge_fixture(db)
   result.as(Facet::Artifact::Uploader::Result)
 end
 
-def purge_role_context(db, account_id, role_id, with_purge)
+def purge_role_context(db, account_id, role_id, with_purge, purge_scope : String | Array(String)? = nil)
   perms = [permission_json("read", "#{DOMAIN_PURGE}.Asset")]
-  perms << permission_json("purge", "*.*") if with_purge
+  perms << permission_json("purge", "*.*", purge_scope) if with_purge
   create_role_projection(db, role_id, perms)
   create_account_projection(db, account_id, [role_id])
   role = Facet::RBAC::ActiveRole.from_projection_content(
@@ -249,6 +249,37 @@ describe Facet::Artifact::Purge do
         operator = purge_role_context(db, "purge_op2", "purge_op2_role", true)
         Facet::Artifact::Purge.destroy(db, operator, res.artifact_id, nil).should be_a(Facet::Artifact::Purge::Result)
         Facet::Artifact::Store.find_artifact(db, res.artifact_id).should be_nil
+      end
+    end
+
+    it "denies a caller holding only a scoped purge *.* action" do
+      with_db do |db|
+        seed_purge_doctypes(db)
+        res = upload_purge_fixture(db)
+
+        operator = purge_role_context(db, "purge_op_scoped", "purge_op_scoped_role", true, "$mine")
+        result = Facet::Artifact::Purge.destroy(db, operator, res.artifact_id, nil)
+        result.as(Facet::ServiceError).status.should eq(403)
+        Facet::Artifact::Store.find_artifact(db, res.artifact_id).should_not be_nil
+      end
+    end
+
+    it "denies an app-scoped caller carrying the purge *.* action" do
+      with_db do |db|
+        seed_purge_doctypes(db)
+        res = upload_purge_fixture(db)
+
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "purge_app_role",
+          visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+          permissions: [Facet::RBAC::Permission.new(action: "purge", domain: "*", path: ["*"])],
+        )
+        grant = Facet::RBAC::EffectiveScope.new([] of Facet::RBAC::EffectiveScope::Entry)
+        operator = Facet::RBAC::AuthContext.app_scoped("purge_app_acc", role, grant, "app_purge")
+
+        result = Facet::Artifact::Purge.destroy(db, operator, res.artifact_id, nil)
+        result.as(Facet::ServiceError).status.should eq(403)
+        Facet::Artifact::Store.find_artifact(db, res.artifact_id).should_not be_nil
       end
     end
   end

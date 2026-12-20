@@ -65,11 +65,9 @@ export interface ReplayResult {
 	job_id: string;
 }
 
-/** The test action's answer — the receiver's response as data. */
+/** The test action's answer — receiver status and transport outcome as data. */
 export interface WebhookTestResult {
 	http_status: number | null;
-	response_body: string | null;
-	response_headers: Record<string, string> | null;
 	transport_error: string | null;
 	duration_ms: number | null;
 	signed_body: string;

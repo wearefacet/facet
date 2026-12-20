@@ -124,15 +124,16 @@ module Facet
 
       # Operator action that authorizes revocation from the artifact admin
       # surface (`GET /Api/Artifacts`). Artifacts are not RBAC doctype
-      # targets — the ACL is provenance-based — so the permission carries no
-      # scope semantics: only the wildcard target `*.*` is meaningful, and
-      # the check is deny-only-`Denied`, the same rule the other operator
-      # surfaces apply (`Index::List`, `Audit::List`).
+      # targets — the ACL is provenance-based — so only an unrestricted
+      # wildcard target `*.*` (`CanResult::All`) with no app-grant ceiling
+      # is meaningful, the same rule the other operator surfaces apply
+      # (`Index::List`, `Audit::List`).
       REVOKE_ACTION = "revoke"
 
       # Operator action that authorizes an operator-path download through
-      # the gateway — deny-only-`Denied`, the same rule the other operator
-      # surfaces apply (`Index::List`, `Audit::List`). See
+      # the gateway — an unrestricted wildcard `*.*` (`CanResult::All`)
+      # with no app-grant ceiling, the same rule the other operator surfaces
+      # apply (`Index::List`, `Audit::List`). See
       # `doc/backend/artifact.md` → Download gateway.
       DOWNLOAD_ACTION = "download"
 
@@ -225,9 +226,10 @@ module Facet
       # whose provenance documents are gone, the two cases provenance can
       # never cover.
       #
-      # The gate is re-checked here (deny-only-`Denied`) so a future caller
-      # cannot bypass by calling `Grants` directly — the same discipline
-      # `mint_ephemeral_for_app` applies. Job artifacts are refused even
+      # The gate is re-checked here (unrestricted wildcard `All`, no app
+      # grant) so a future caller cannot bypass by calling `Grants`
+      # directly — the same discipline `mint_ephemeral_for_app` applies.
+      # Job artifacts are refused even
       # when a legacy `_account` owner row exists. The grant binds to the
       # artifact's first owner row of any kind (the `_account` standalone-upload
       # row qualifies); an artifact with no owner rows at all cannot bind a
@@ -238,8 +240,7 @@ module Facet
         auth_context : ::Facet::RBAC::AuthContext,
         artifact_id : String,
       ) : SignedURL | Error
-        result = auth_context.can?(DOWNLOAD_ACTION, "*.*")
-        return Error.new(403, "Forbidden") if result.is_a?(::Facet::RBAC::CanResult::Denied)
+        return Error.new(403, "Forbidden") unless auth_context.operator_authorized?(DOWNLOAD_ACTION)
 
         artifact = load_live_artifact(db, artifact_id)
         return artifact if artifact.is_a?(Error)
@@ -346,8 +347,7 @@ module Facet
           # publisher may revoke stays publisher-scoped, and the operator
           # action reaches grants whose owner doctype grants them nothing.
           unless authorized
-            result = auth_context.can?(REVOKE_ACTION, "*.*")
-            return Error.new(403, "Forbidden") if result.is_a?(::Facet::RBAC::CanResult::Denied)
+            return Error.new(403, "Forbidden") unless auth_context.operator_authorized?(REVOKE_ACTION)
           end
         end
 

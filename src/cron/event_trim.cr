@@ -41,8 +41,9 @@ module Facet
     # leaves a small stream (a single node) untouched — so a quiet stream
     # would never be trimmed, and the time bound would not hold.
     #
-    # `retention_seconds <= 0` disables the trim before any Redis call, so
-    # an explicit `0` leaves `maxlen` as the only bound.
+    # `retention_seconds <= 0` disables the trim before any Redis call in
+    # both `call` and the public `trim`, so an explicit `0` leaves `maxlen`
+    # as the only bound.
     class EventTrim
       Log = ::Log.for("facet.cron.event_trim")
 
@@ -50,7 +51,9 @@ module Facet
       # `held_id` is the group's `last-delivered-id` (the lowest across the
       # stream's groups). `held_seconds` uses that ID for a nonzero group and
       # the oldest stream entry for a `0-0` group; it never uses `0-0` as an
-      # epoch. `trimmed_to` is the actual `MINID` used. `lag` is nil when Redis
+      # epoch. A nonzero ID with millisecond 0 falls back to the pass's time
+      # boundary, and an oldest entry with millisecond 0 skips the warn.
+      # `trimmed_to` is the actual `MINID` used. `lag` is nil when Redis
       # could not compute it.
       record HeldWarn,
         stream : String,
@@ -98,8 +101,9 @@ module Facet
         raise ex
       end
 
-      # The result of one pass: the number of keys trimmed, and every
-      # stream whose trim was held back by a consumer group.
+      # The result of one pass: the number of keys whose trim deleted at
+      # least one entry, and every stream whose trim was held back by a
+      # consumer group.
       record Result, trimmed : Int32, held : Array(HeldWarn)
 
       # The `MINID` boundary for *now* and *retention_seconds*: an entry ID
@@ -110,21 +114,24 @@ module Facet
       end
 
       # One pass: for each stream key, trim to
-      # `min(time_boundary, lowest last-delivered-id)`. Returns the trimmed
-      # key count and the held streams. Public (and client-injectable) so
-      # specs drive the pass against a real Redis.
+      # `min(time_boundary, lowest last-delivered-id)`. Returns the number of
+      # keys whose trim deleted at least one entry and the held streams.
+      # `retention_seconds <= 0` disables the pass before any Redis call and
+      # returns an empty result. Public (and client-injectable) so specs drive
+      # the pass against a real Redis.
       def self.trim(
         redis : ::Redis::Client,
         time_boundary : String,
         retention_seconds : Int64,
       ) : Result
         held = [] of HeldWarn
-        trimmed = 0
+        return Result.new(trimmed: 0, held: held) if retention_seconds <= 0
 
+        trimmed = 0
         keys_reply = redis.keys("#{EventLagCheck::STREAM_KEY_PREFIX}*")
         return Result.new(trimmed: 0, held: held) unless keys_reply.is_a?(Array)
 
-        time_boundary_ms = EventLagCheck.id_ms(time_boundary) || 0_i64
+        time_boundary_ms = EventLagCheck.id_ms(time_boundary)
         now_ms = Time.utc.to_unix_ms
 
         keys_reply.each do |key|
@@ -137,38 +144,14 @@ module Facet
 
           # Exact trim: `XTRIM <key> MINID <id>` (no `~` token). The
           # client helper always emits a two-token strategy pair, so the
-          # exact form goes through the raw command.
-          redis.run({"XTRIM", stream, "MINID", floor_id})
-          trimmed += 1
+          # exact form goes through the raw command. Its reply is the number
+          # of entries deleted, so a no-op trim does not count as trimmed.
+          deleted = redis.run({"XTRIM", stream, "MINID", floor_id})
+          trimmed += 1 if deleted.is_a?(Int64) && deleted > 0
 
-          if pin = pinned
-            # A caught-up group holds no unread entry and never warns. Warn
-            # only while unread entries wait (`lag > 0`) or the lag is unknown
-            # (`nil`).
-            next if pin.lag == 0
-
-            held_ms = if pin.held_id == "0-0"
-                        EventLagCheck.oldest_entry_ms(redis, stream)
-                      else
-                        EventLagCheck.id_ms(pin.held_id) || time_boundary_ms
-                      end
-            next if held_ms.nil?
-
-            held_seconds = {((now_ms - held_ms) // 1000), 0_i64}.max
-            # A `0-0` pin stays silent while its oldest unread entry is inside
-            # the retention window. The stream remains pinned at `0-0`.
-            next if pin.held_id == "0-0" && now_ms - held_ms <= retention_seconds * 1000
-
-            held << HeldWarn.new(
-              stream: stream,
-              group: pin.group,
-              held_id: pin.held_id,
-              held_seconds: held_seconds,
-              retention_seconds: retention_seconds,
-              trimmed_to: floor_id,
-              lag: pin.lag,
-            )
-          end
+          next unless pin = pinned
+          warn = held_warn(redis, stream, pin, floor_id, now_ms, time_boundary_ms, retention_seconds)
+          held << warn if warn
         rescue e : ::Redis::Error
           # A key can vanish between KEYS and XTRIM (the keyspace is
           # flushed) or not be a stream — the pass moves on.
@@ -176,6 +159,57 @@ module Facet
         end
 
         Result.new(trimmed: trimmed, held: held)
+      end
+
+      # Builds the held warn for one pinning group, or nil when the group
+      # must stay silent.
+      private def self.held_warn(
+        redis : ::Redis::Client,
+        stream : String,
+        pin : Pin,
+        floor_id : String,
+        now_ms : Int64,
+        time_boundary_ms : Int64?,
+        retention_seconds : Int64,
+      ) : HeldWarn?
+        # A caught-up group holds no unread entry and never warns. Warn only
+        # while unread entries wait (`lag > 0`) or the lag is unknown (`nil`).
+        return nil if pin.lag == 0
+
+        held_ms = held_ms_for(redis, stream, pin, time_boundary_ms)
+        return nil if held_ms.nil?
+
+        held_seconds = EventLagCheck.age_from_ms(now_ms, held_ms)
+        return nil if held_seconds.nil?
+        # A `0-0` pin stays silent while its oldest unread entry is inside
+        # the retention window. The stream remains pinned at `0-0`.
+        return nil if pin.held_id == "0-0" && now_ms - held_ms <= retention_seconds * 1000
+
+        HeldWarn.new(
+          stream: stream,
+          group: pin.group,
+          held_id: pin.held_id,
+          held_seconds: held_seconds,
+          retention_seconds: retention_seconds,
+          trimmed_to: floor_id,
+          lag: pin.lag,
+        )
+      end
+
+      # The held position in milliseconds for age reporting. A `0-0` pin uses
+      # the oldest stream entry; a nonzero pin uses its own id, with the pass
+      # time boundary as fallback when the id has no usable timestamp.
+      private def self.held_ms_for(
+        redis : ::Redis::Client,
+        stream : String,
+        pin : Pin,
+        time_boundary_ms : Int64?,
+      ) : Int64?
+        if pin.held_id == "0-0"
+          EventLagCheck.oldest_entry_ms(redis, stream)
+        else
+          EventLagCheck.id_ms(pin.held_id) || time_boundary_ms
+        end
       end
 
       # The `MINID` floor for one stream and the group that pins it, if

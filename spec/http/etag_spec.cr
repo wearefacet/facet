@@ -216,6 +216,55 @@ describe "HTTP ETag — single-document reads" do
     etag_after = get_document_http("identity", "Person", doc_id).headers["ETag"]
     etag_after.should_not eq(etag_before)
   end
+
+  it "does not return 304 for a selected read using the full-document ETag" do
+    doc_id = create_person_id("EtagSelectFull", "etag-select-full@test.com")
+    full = get_document_http("identity", "Person", doc_id)
+    assert_http_status(full, 200)
+    full_etag = full.headers["ETag"]
+
+    selected = get_with_headers(
+      "/Api/identity/Person/#{doc_id}?select=full_name",
+      {"If-None-Match" => full_etag},
+    )
+    assert_http_status(selected, 200)
+    selected.headers["ETag"].should_not eq(full_etag)
+    JSON.parse(selected.body)["data"].as_h.keys.should eq(["full_name"])
+  end
+
+  it "does not return 304 for a full read using a selected-document ETag" do
+    doc_id = create_person_id("EtagSelectSub", "etag-select-sub@test.com")
+    selected = get_with_headers("/Api/identity/Person/#{doc_id}?select=full_name")
+    assert_http_status(selected, 200)
+    selected_etag = selected.headers["ETag"]
+
+    full = get_with_headers(
+      "/Api/identity/Person/#{doc_id}",
+      {"If-None-Match" => selected_etag},
+    )
+    assert_http_status(full, 200)
+    full.headers["ETag"].should_not eq(selected_etag)
+    JSON.parse(full.body)["data"].as_h.keys.size.should be > 1
+  end
+
+  it "revalidates a selected read with its own canonical ETag" do
+    doc_id = create_person_id("EtagSelectCanon", "etag-select-canon@test.com")
+    first = get_with_headers("/Api/identity/Person/#{doc_id}?select=full_name,email")
+    assert_http_status(first, 200)
+    etag = first.headers["ETag"]
+
+    same = get_with_headers(
+      "/Api/identity/Person/#{doc_id}?select=email,full_name",
+      {"If-None-Match" => etag},
+    )
+    assert_http_status(same, 304)
+
+    different = get_with_headers(
+      "/Api/identity/Person/#{doc_id}?select=full_name",
+      {"If-None-Match" => etag},
+    )
+    assert_http_status(different, 200)
+  end
 end
 
 # ── Write responses ────────────────────────────────────────────────────

@@ -277,6 +277,183 @@ module Facet
           )
         end
 
+        # Preflights the caller's write permissions for every surface the
+        # import writes, and the role-authority ceiling for every role
+        # template. Returns `nil` when the caller may run the import, or the
+        # first `403` refusal. `merge_onto_existing` selects the update and
+        # delete checks on the standing definitions; a fresh import requires
+        # create on every new surface.
+        def self.authorization_error(
+          db : DB::Connection,
+          bundle : Archive::Bundle,
+          target_domain : String,
+          merge_onto_existing : Bool,
+          caller : RBAC::AuthContext,
+        ) : Facet::ServiceError?
+          bundle.doctypes.each do |entry|
+            source_qualified = entry[:doctype]
+            target_qualified = target_qualified_name(source_qualified, bundle.source_domain, target_domain)
+            if merge_onto_existing && Util::Projections.exists?(db, "core", "DocType", target_qualified)
+              unless RBAC::WriteEnforcer.authorize_update(db, "core", "DocType", target_qualified, caller)
+                return Facet::ServiceError.new(403, "Forbidden — missing update on core.DocType")
+              end
+            else
+              unless RBAC::WriteEnforcer.authorize_create(db, "core", "DocType", caller)
+                return Facet::ServiceError.new(403, "Forbidden — missing create on core.DocType")
+              end
+            end
+
+            if err = document_views_authorization_error(
+                 db, bundle, source_qualified, target_qualified, merge_onto_existing, caller
+               )
+              return err
+            end
+            if err = collection_views_authorization_error(
+                 db, bundle, source_qualified, target_qualified, merge_onto_existing, caller
+               )
+              return err
+            end
+          end
+
+          if err = documents_authorization_error(
+               db, bundle.documents.to_hash, {bundle.source_domain => target_domain}, caller
+             )
+            return err
+          end
+
+          role_templates_authorization_error(db, bundle, target_domain, caller)
+        end
+
+        # Preflights the create permission of every bundled document that is
+        # not yet live on the target. `documents` is keyed by the source
+        # qualified doctype and `rewrite_map` maps the source domain to the
+        # target identity. Existing rows are skipped by the import, so they
+        # need no create permission.
+        def self.documents_authorization_error(
+          db : DB::Connection,
+          documents : Hash(String, Array(Archive::DocumentEntry)),
+          rewrite_map : Hash(String, String),
+          caller : RBAC::AuthContext,
+        ) : Facet::ServiceError?
+          checked = Set(String).new
+          documents.each do |source_qualified, docs|
+            next if docs.empty?
+            target_qualified = Portable::Rewrite.leading_segment(source_qualified, rewrite_map)
+            domain_segment, _, doctype_segment = target_qualified.partition('.')
+            docs.each do |doc|
+              target_id = Portable::Rewrite.leading_segment(doc.id, rewrite_map)
+              next if document_exists?(db, target_qualified, target_id)
+              next if checked.includes?(target_qualified)
+              unless RBAC::WriteEnforcer.authorize_create(db, domain_segment, doctype_segment, caller)
+                return Facet::ServiceError.new(403, "Forbidden — missing create on #{target_qualified}")
+              end
+              checked << target_qualified
+            end
+          end
+          nil
+        end
+
+        # Preflights the document-view writes for one doctype. The import
+        # leaves the live set untouched when the bundle carries no view
+        # section for the doctype; a non-empty section creates, updates, or
+        # deletes to converge to the bundle.
+        private def self.document_views_authorization_error(
+          db : DB::Connection,
+          bundle : Archive::Bundle,
+          source_qualified : String,
+          target_qualified : String,
+          merge_onto_existing : Bool,
+          caller : RBAC::AuthContext,
+        ) : Facet::ServiceError?
+          bundled = bundle.document_views[source_qualified]?
+          return nil if bundled.nil? || bundled.empty?
+
+          live = merge_onto_existing ? fetch_live_document_views(db, target_qualified) : [] of ViewReconciler::Live
+          desired_kinds = bundled.map { |bv| bv[:kind] }
+
+          desired_kinds.each do |kind|
+            existing = live.find { |row| row.kind == kind }
+            if existing
+              unless RBAC::WriteEnforcer.authorize_update(db, "core", "DocumentView", existing.id, caller)
+                return Facet::ServiceError.new(403, "Forbidden — missing update on core.DocumentView")
+              end
+            else
+              unless RBAC::WriteEnforcer.authorize_create(db, "core", "DocumentView", caller)
+                return Facet::ServiceError.new(403, "Forbidden — missing create on core.DocumentView")
+              end
+            end
+          end
+
+          return nil unless merge_onto_existing
+
+          live.each do |row|
+            next if row.kind && desired_kinds.includes?(row.kind)
+            unless RBAC::WriteEnforcer.authorize_delete(db, "core", "DocumentView", row.id, caller)
+              return Facet::ServiceError.new(403, "Forbidden — missing delete on core.DocumentView")
+            end
+          end
+          nil
+        end
+
+        # Preflights the general collection-view writes for one doctype. The
+        # import matches general views by name and never deletes one.
+        private def self.collection_views_authorization_error(
+          db : DB::Connection,
+          bundle : Archive::Bundle,
+          source_qualified : String,
+          target_qualified : String,
+          merge_onto_existing : Bool,
+          caller : RBAC::AuthContext,
+        ) : Facet::ServiceError?
+          bundled = bundle.collection_views[source_qualified]?
+          return nil if bundled.nil? || bundled.empty?
+
+          target_views = merge_onto_existing ? fetch_general_collection_views(db, target_qualified) : {} of String => String
+          bundled.each do |cv|
+            name = view_name(cv.entry.content)
+            target_id = name.empty? ? nil : target_views[name]?
+            if target_id
+              unless RBAC::WriteEnforcer.authorize_update(db, "core", "CollectionView", target_id, caller)
+                return Facet::ServiceError.new(403, "Forbidden — missing update on core.CollectionView")
+              end
+            else
+              unless RBAC::WriteEnforcer.authorize_create(db, "core", "CollectionView", caller)
+                return Facet::ServiceError.new(403, "Forbidden — missing create on core.CollectionView")
+              end
+            end
+          end
+          nil
+        end
+
+        # Preflights the role-template writes and enforces the role-authority
+        # ceiling on every bundled template.
+        private def self.role_templates_authorization_error(
+          db : DB::Connection,
+          bundle : Archive::Bundle,
+          target_domain : String,
+          caller : RBAC::AuthContext,
+        ) : Facet::ServiceError?
+          bundle.role_templates.each do |rt|
+            bare = strip_source(rt.entry.content)
+            bare = rewrite_template_content(bare, bundle.source_domain, target_domain)
+            id = "iam.RoleTemplate.#{rt.name}"
+            previous = fetch_role_template_content(db, id)
+            operation = previous ? "update" : "create"
+            authorized = if previous
+                           RBAC::WriteEnforcer.authorize_update(db, "iam", "RoleTemplate", id, caller)
+                         else
+                           RBAC::WriteEnforcer.authorize_create(db, "iam", "RoleTemplate", caller)
+                         end
+            unless authorized
+              return Facet::ServiceError.new(403, "Forbidden — missing #{operation} on iam.RoleTemplate")
+            end
+            if err = RBAC::RoleAuthority.authorize_transition(db, operation, "iam", "RoleTemplate", previous, bare, caller)
+              return err
+            end
+          end
+          nil
+        end
+
         # The gates every import passes before touching the target: a
         # draft bundle is rejected outright (defense-in-depth — `Export`
         # also refuses draft exports, but a hand-crafted bundle could

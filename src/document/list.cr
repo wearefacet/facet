@@ -13,6 +13,7 @@ require "../util/money"
 require "../util/money_filter_value"
 require "../doctype/doctype_definition"
 require "../doctype/derived_operators"
+require "../doctype/validation"
 require "../rbac"
 require "../mutation/client"
 require "./migrate"
@@ -455,11 +456,27 @@ module Facet
         # holds the folded display_name (the write-path fallback, B-115) and
         # the bare `search` filter is pulled out and re-added as a search /
         # display_name / id contains probe so the picker keeps working there.
-        fallback_filters, search_fallback = extract_search_fallback(definition, filters)
-        filter_clauses, filter_params = FilterCompiler.compile(definition, fallback_filters, offset: all_params.size, skip_capability_check: skip_filter_capability_check, auth_context: auth_context, skip_visibility_check: skip_authorization, parent_id: parent_id)
+        leaks = shared_column_leaks(definition, auth_context)
+        filters_for_compile : Hash(String, JSON::Any) = filters
+        search_fallback : JSON::Any? = nil
+        leaked_search : JSON::Any? = nil
+        if leaks[:search]
+          if raw = filters["search"]?
+            filters_for_compile = filters.dup
+            filters_for_compile.delete("search")
+            leaked_search = raw
+          end
+        else
+          filters_for_compile, search_fallback = extract_search_fallback(definition, filters)
+        end
+        filter_clauses, filter_params = FilterCompiler.compile(definition, filters_for_compile, offset: all_params.size, skip_capability_check: skip_filter_capability_check, auth_context: auth_context, skip_visibility_check: skip_authorization, parent_id: parent_id)
         where_clauses.concat(filter_clauses)
         all_params.concat(filter_params)
-        add_search_fallback_clause(where_clauses, all_params, search_fallback)
+        if leaks[:search]
+          add_id_search_clause(where_clauses, all_params, leaked_search)
+        else
+          add_search_fallback_clause(where_clauses, all_params, search_fallback)
+        end
 
         {where_clauses.join(" AND "), all_params}
       end
@@ -486,6 +503,26 @@ module Facet
         rest = filters.dup
         rest.delete("search")
         {rest, raw}
+      end
+
+      # Re-adds a leaked `search` filter as an id-only contains probe. The
+      # stored corpus (and its display_name fallback) is tainted for a role
+      # that cannot see a tagged field its definition references; the row id
+      # is the one visible match target that leaks nothing.
+      private def self.add_id_search_clause(
+        where_clauses : Array(String),
+        all_params : Array(::DB::Any),
+        value : JSON::Any?,
+      ) : Nil
+        return if value.nil?
+
+        search_val = value.raw
+        return if search_val.nil?
+
+        folded = Util::LikeEscape.escape(Util::DiacriticFold.fold(search_val.to_s))
+        n = all_params.size + 1
+        where_clauses << "id ILIKE '%' || $#{n} || '%' ESCAPE '\\'"
+        all_params << folded
       end
 
       # Re-adds the `search` filter as a three-arm contains probe for a
@@ -920,16 +957,60 @@ module Facet
         end
       end
 
-      # Applies the field-level read mask to each item.
+      # Applies the field-level read mask to each item, and redacts a
+      # display_name derived from a hidden tagged field. The label column is
+      # shared across roles, so field visibility alone cannot protect it.
       private def self.apply_read_mask(
         items : Array(Mutation::Client::Projection),
         auth_context : RBAC::AuthContext,
         definition : Doctype::DoctypeDefinition,
       ) : Array(Mutation::Client::Projection)
+        leaks = shared_column_leaks(definition, auth_context)
         items.map do |item|
           masked_content = RBAC::ReadEnforcer.mask_content(item.content, auth_context, definition)
-          item.with_content(masked_content)
+          presented = item.with_content(masked_content)
+          leaks[:display_name] ? redact_display_name(presented) : presented
         end
+      end
+
+      # Returns a copy of the projection with its shared label removed.
+      private def self.redact_display_name(item : Mutation::Client::Projection) : Mutation::Client::Projection
+        Mutation::Client::Projection.new(
+          domain: item.domain,
+          doc_type: item.doc_type,
+          id: item.id,
+          content: item.content,
+          version: item.version,
+          links: item.links,
+          meta: item.meta,
+          state: item.state,
+          display_name: nil,
+          deleted_at: item.deleted_at,
+          updated_at: item.updated_at,
+          created_at: item.created_at,
+          created_by: item.created_by,
+          last_updated_by: item.last_updated_by,
+        )
+      end
+
+      # Returns whether the doctype's shared `display_name` / `search` columns
+      # expose hidden tagged fields to this caller.
+      private def self.shared_column_leaks(
+        definition : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+      ) : NamedTuple(display_name: Bool, search: Bool)
+        Doctype::Validation.shared_column_leaks(definition, visible_tags_for(auth_context, definition))
+      end
+
+      # The caller's effective tag set for the doctype, or `nil` for a
+      # bypass principal (System / Preview) that sees every field.
+      private def self.visible_tags_for(
+        auth_context : RBAC::AuthContext,
+        definition : Doctype::DoctypeDefinition,
+      ) : Set(String)?
+        return nil if auth_context.system? || auth_context.preview?
+        principal = auth_context.principal.as(RBAC::Principal::Real)
+        principal.active_role.tags_for(definition.domain, [definition.doctype])
       end
 
       # Applies the field-level read mask to each item. Extracted so `call`

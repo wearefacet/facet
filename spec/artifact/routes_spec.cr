@@ -340,6 +340,24 @@ describe "Artifact HTTP routes" do
     JSON.parse(response.body)["error"].to_s.should contain("maximum allowed size")
   end
 
+  it "POST /Api/core/artifacts returns 422 for malformed multipart framing and deletes the tempfile" do
+    auth = nil
+    with_db do |db|
+      doctype, _doc_id = setup_routes_doctype(db)
+      auth = routes_auth(db, "alice", "alice_role", doctype)
+    end
+
+    body = "--facet\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\npartial-body-without-closing-boundary"
+    before = Dir.glob(File.join(Dir.tempdir, "facet-upload*")).size
+    request = HTTP::Request.new("POST", "/Api/core/artifacts",
+      headers: HTTP::Headers{"Content-Type" => "multipart/form-data; boundary=facet"},
+      body: body)
+    response = call_api_as(request, auth)
+    assert_http_status(response, 422)
+    JSON.parse(response.body)["error"].to_s.should contain("Invalid multipart body")
+    Dir.glob(File.join(Dir.tempdir, "facet-upload*")).size.should eq(before)
+  end
+
   it "POST /Api/core/artifacts rejects a request without a 'file' part" do
     auth = nil
     with_db do |db|
@@ -855,7 +873,7 @@ describe "Artifact HTTP routes" do
     end
 
     # Phase D: operator fallback (the `download *.*` action).
-    it "falls back to the download *.* operator action when provenance denies" do
+    it "falls back to the unrestricted download *.* operator action when provenance denies" do
       with_db do |db|
         doctype, doc_id = setup_routes_doctype(db)
         art_id, _owner_id = upload_routes_fixture(db, doctype, doc_id)
@@ -907,6 +925,49 @@ describe "Artifact HTTP routes" do
         request = HTTP::Request.new("GET", "/Api/core/artifacts/#{art_id}/download")
         response = call_api_as(request, operator)
         assert_http_status(response, 302)
+      end
+    end
+
+    it "refuses a scoped download *.* permission on the operator path" do
+      with_db do |db|
+        doctype, doc_id = setup_routes_doctype(db)
+        art_id, _owner_id = upload_routes_fixture(db, doctype, doc_id)
+        perms = [permission_json("download", "*.*", "$mine")]
+        create_role_projection(db, "operator_role", perms)
+        create_account_projection(db, "operator", ["operator_role"])
+        operator = Facet::RBAC::AuthContext.authenticated(
+          "operator",
+          Facet::RBAC::ActiveRole.from_projection_content(
+            Facet::Mutation::Client.fetch_content(db, "iam", "Role", "operator_role"),
+          ),
+        )
+
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{art_id}/download")
+        response = call_api_as(request, operator)
+        assert_http_status(response, 403)
+      end
+    end
+
+    it "refuses an app-scoped caller holding download *.* on the operator path" do
+      with_db do |db|
+        doctype, doc_id = setup_routes_doctype(db)
+        art_id, _owner_id = upload_routes_fixture(db, doctype, doc_id)
+        perms = [permission_json("download", "*.*")]
+        create_role_projection(db, "operator_role", perms)
+        create_account_projection(db, "operator", ["operator_role"])
+        role = Facet::RBAC::ActiveRole.from_projection_content(
+          Facet::Mutation::Client.fetch_content(db, "iam", "Role", "operator_role"),
+        )
+        effective = Facet::RBAC::EffectiveScope.new(
+          [] of Facet::RBAC::EffectiveScope::Entry,
+        )
+        operator = Facet::RBAC::AuthContext.app_scoped(
+          "operator", role, effective, "01APPTEST0000000000000000",
+        )
+
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{art_id}/download")
+        response = call_api_as(request, operator)
+        assert_http_status(response, 403)
       end
     end
 

@@ -379,10 +379,12 @@ module Facet
       # concrete doctype, so `can?(action, "*.*")` answers `All` for a
       # wildcard permission with `except` entries even though the carve-outs
       # still apply. This method exposes those carve-outs so the query can
-      # apply them. An exclusion fully covered by another unrestricted
-      # permission is not returned. The wildcard lines' exclusions are unioned
-      # (conservative: a carve-out shared by any wildcard line is always
-      # applied).
+      # apply them. An exclusion fully covered by a plain unrestricted global
+      # wildcard, or by another unrestricted permission with no carve-outs
+      # and a matching target prefix, is not returned. A wildcard line that
+      # carries its own `except` entries does not cover another wildcard
+      # line's carve-outs: the carve-outs are unioned conservatively, so a
+      # carve-out shared by any wildcard line is always applied.
       def wildcard_exclusions(action : String) : Array({String, Array(String)})?
         return [] of {String, Array(String)} if @principal.is_a?(Principal::System)
         return nil if @principal.is_a?(Principal::Preview)
@@ -412,14 +414,36 @@ module Facet
           permission.unrestricted?
       end
 
+      # A plain unrestricted global wildcard (no `except` entries) covers
+      # every carve-out. Any other unrestricted line covers an entry only
+      # when its domain matches and its path is a prefix of the entry path;
+      # a line with `except` entries covers nothing (conservative union).
       private def exclusion_covers?(permission : Permission, action : String,
                                     entry_domain : String, entry_path : Array(String)) : Bool
-        return false if global_wildcard?(permission, action)
         return false unless permission.unrestricted? && permission.matches_action?(action)
         return false unless permission.except_paths.empty?
+
+        if permission.domain == Permission::WILDCARD_DOMAIN
+          return permission.path == [Permission::WILDCARD_DOCTYPE]
+        end
+
         return false unless permission.domain == entry_domain
         permission.path.size <= entry_path.size &&
           permission.path.zip(entry_path).all? { |a, b| a == b }
+      end
+
+      # True when this caller may use an operator surface gated on `action`
+      # over the wildcard target `*.*`. Operator surfaces (global audit,
+      # managed indexes, artifact administration) name no concrete doctype,
+      # so they accept only an unrestricted wildcard grant (`All`) and no
+      # app-grant ceiling. A scoped wildcard line answers `Scoped`, an
+      # app-scoped identity carries a grant, and a preview principal does
+      # not consult role permissions; all three answer false. The system
+      # principal answers true through `can?`.
+      def operator_authorized?(action : String) : Bool
+        return false unless @app_grant.nil?
+        return false if @principal.is_a?(Principal::Preview)
+        can?(action, "*.*").is_a?(CanResult::All)
       end
 
       # Checks whether this principal may perform `action` on the given

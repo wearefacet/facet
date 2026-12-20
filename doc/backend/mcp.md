@@ -96,7 +96,9 @@ Every request runs this chain before any tool dispatch:
 1. Token decodes and verifies (ES256, alg-pinned).
 2. `aud` equals `https://<host>/Api/_mcp/<role_slug>` exactly.
 3. URL `:role_slug` equals the token's `role` claim.
-4. Account is `active` and not soft-deleted; role projection exists.
+4. The `iam.Account` row exists, is `active`, and still holds the pinned
+   role; the role projection exists and its connectivity includes `mcp`.
+   A missing account row or status fails closed.
 5. `AuthContext.mcp` is built (the pinned role rides as `acting_role`);
    `system?` asserted false.
 
@@ -118,10 +120,11 @@ document, then self-registers through RFC 7591 dynamic client registration
 (`POST /OAuth/register`, advertised as `registration_endpoint` in the
 AS metadata — see [`oauth.md`](oauth.md) → Dynamic client registration).
 Registration persists the client id and its redirect URIs in `oauth_clients`
-through `OAuth::ClientStore`. The MCP authorize branch requires the
-`client_id` to name a registered client and the presented `redirect_uri` to
-match one of that client's registered URIs; the consent screen and PKCE
-remain additional controls.
+through `OAuth::ClientStore`. The registry is bounded (`ClientStore::MAX_CLIENTS`
+rows; a new registration evicts the oldest one). The MCP authorize branch
+requires the `client_id` to name a registered client and the presented
+`redirect_uri` to match one of that client's registered URIs; the consent
+screen and PKCE remain additional controls.
 
 The existing authorize/token endpoints branch on the RFC 8707 `resource`
 parameter. When `resource` names a per-role MCP identifier:
@@ -138,7 +141,9 @@ parameter. When `resource` names a per-role MCP identifier:
 - `Token.call` mints an access token with `aud` + `role` and **no `app`
   claim**, backed by an explicit MCP Redis session (`kind: mcp`, the stored
   resource `audience`, the issuing `client_id`, and a pinned role; `app`
-  stays empty).
+  stays empty). At redemption it revalidates that the account is active,
+  still holds the elected role, and the role's connectivity includes `mcp`;
+  each failure answers `invalid_grant`.
 - Refresh dispatches on the explicit session kind: MCP sessions
   (`Refresh.call_mcp`) require the bound `client_id`, revalidate the stored
   audience against the pinned role, and revalidate account-active + role-held

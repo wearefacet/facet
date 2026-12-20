@@ -354,7 +354,8 @@ end
 # Creates an `iam.Account` projection that holds the given role ids.
 def create_account_projection(db, account_id, role_ids)
   content = JSON::Any.new({
-    "roles" => JSON::Any.new(role_ids.map { |r| JSON::Any.new(r) }),
+    "status" => JSON::Any.new("active"),
+    "roles"  => JSON::Any.new(role_ids.map { |r| JSON::Any.new(r) }),
   })
   Facet::Mutation::Client.create(
     db, "iam", "Account",

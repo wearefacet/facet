@@ -26,10 +26,10 @@ module Facet
     #
     # The request endpoint is anti-enumeration: it always returns `Requested`
     # (HTTP 200 with `{ok: true}`) whether or not the email exists in the
-    # system. A link is sent only when the account exists **and** holds a
-    # `password` slot — a credential-less account (first-invite pending, or a
-    # service account) would receive a link whose confirm can never succeed,
-    # so the request is a silent no-op for it.
+    # system. A link is sent only when the account exists, is not `disabled`,
+    # and holds a `password` slot — a credential-less account (first-invite
+    # pending, or a service account) or a disabled account would receive a
+    # link whose confirm cannot succeed, so the request is a silent no-op.
     #
     # Request throttling: every request atomically claims a per-IP cooldown
     # and, when the account can confirm, a per-account cooldown
@@ -40,9 +40,11 @@ module Facet
     #
     # Convergence: a confirm on a first-invite account sets the
     # first credential and auto-logs the recipient in — the account flips to
-    # `active` and a session is emitted in the response. Under MFA
-    # enforcement `always` an un-enrolled account gets no session: the
-    # invitee signs in and is held at the enrollment step (B-141). An
+    # `active` and a session is emitted in the response. A `disabled` account
+    # is refused with `403` and no credential or status write runs, so a
+    # pending reset or invite link can never reactivate a disabled account.
+    # Under MFA enforcement `always` an un-enrolled account gets no session:
+    # the invitee signs in and is held at the enrollment step (B-141). An
     # account that already holds a password keeps the no-session rule.
     module PasswordReset
       record Requested
@@ -89,11 +91,15 @@ module Facet
 
         account = Helpers.find_account_by_email(db, normalized)
 
-        # Only deliver when the account exists and can actually confirm —
-        # it must hold a `password` slot. Otherwise silently succeed: the
-        # endpoint stays anti-enumeration, and a credential-less account
-        # never receives a dead link.
-        if account && !account[:service_account] && Helpers.password_slot_exists?(db, account[:id])
+        # Only deliver when the account exists, has a deliverable status,
+        # and can actually confirm — it must hold a `password` slot.
+        # Otherwise silently succeed: the endpoint stays anti-enumeration,
+        # and a credential-less, disabled, or malformed account never
+        # receives a dead link.
+        status = account.try(&.[:status])
+        deliverable_status = status == "active" || status == "pending" || status == "suspended"
+        if account && !account[:service_account] && deliverable_status &&
+           Helpers.password_slot_exists?(db, account[:id])
           # The per-account claim runs before token rotation or delivery so
           # a second request cannot replace a live link or email twice.
           return Requested.new unless LoginThrottle.claim_password_reset_account(account[:id], window)
@@ -114,6 +120,21 @@ module Facet
       end
 
       # ── Confirm ─────────────────────────────────────────────────────
+
+      # Returns the refusal for an account that cannot confirm a reset or
+      # accept an invite, or nil when the account may proceed. Missing and
+      # malformed accounts fail closed.
+      private def self.confirm_account_error(account : Helpers::AccountRow?) : Facet::ServiceError?
+        return Facet::ServiceError.new(401, "Reset token is invalid or expired") unless account
+        case account[:status]
+        when "active", "pending", "suspended"
+          nil
+        when "disabled"
+          Facet::ServiceError.new(403, "Account is disabled")
+        else
+          Facet::ServiceError.new(403, "Account is not active")
+        end
+      end
 
       # Handles `POST /Api/iam/password-reset/confirm`.
       #
@@ -149,7 +170,14 @@ module Facet
 
         first_invite = false
         new_password_version = 0
-        Database.with_transaction(db, ignore_if_set: true) do |txn|
+        transaction_result = Database.with_transaction(db, ignore_if_set: true) do |txn|
+          # A missing, disabled, or malformed account cannot confirm a reset
+          # or accept an invite. The check runs inside the transaction so no
+          # credential or status write can race with an account change.
+          if error = confirm_account_error(Helpers.find_account_by_id(txn, account_id))
+            next error
+          end
+
           # Detect the first-credential state before the write — the slot
           # presence check must see the account as it was.
           first_invite = !Helpers.password_slot_exists?(txn, account_id)
@@ -171,7 +199,9 @@ module Facet
           # API-key revocation joins the password transaction so it commits
           # with the new password and cannot be skipped by a Redis failure.
           CredentialRevocation.revoke_api_keys(txn, account_id)
+          nil
         end
+        return transaction_result if transaction_result.is_a?(Facet::ServiceError)
 
         # A password write revokes every Redis session minted under the old
         # password. On the first-credential path this runs before the new

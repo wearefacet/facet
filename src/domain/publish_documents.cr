@@ -139,7 +139,9 @@ module Facet
 
       # Expands the selection to the draft definitions it names, in draft
       # order. `nil` selects every definition; an empty list selects none.
-      private def self.resolve_selection(
+      # Public so the publish preflight authorizes the same target doctypes
+      # the document carry pass writes.
+      def self.resolve_selection(
         definitions : Array(Doctype::DoctypeDefinition),
         selection : Selection,
       ) : Array(Doctype::DoctypeDefinition)

@@ -79,7 +79,11 @@ describe "Webhook test action" do
   it "delivers the synthetic envelope inline and answers 200 on a receiver 2xx" do
     with_db do |db|
       account_id, role_id = setup_webhook(db)
-      Facet::Webhook::Test.next_response = HTTP::Client::Response.new(200, body: "ok")
+      Facet::Webhook::Test.next_response = HTTP::Client::Response.new(
+        200,
+        body: "receiver-internal-body",
+        headers: HTTP::Headers{"X-Receiver-Internal" => "internal-header-value"},
+      )
 
       response = call_api_as(
         HTTP::Request.new("POST", "/Api/core/Webhook/wh-test/test"),
@@ -89,9 +93,13 @@ describe "Webhook test action" do
 
       json = JSON.parse(response.body)
       json["http_status"].as_i.should eq(200)
-      json["response_body"].as_s.should eq("ok")
       json["transport_error"].raw.should be_nil
       json["duration_ms"].as_i.should be >= 0
+      # Receiver response data never returns through the test route.
+      json["response_body"]?.should be_nil
+      json["response_headers"]?.should be_nil
+      response.body.should_not contain("receiver-internal-body")
+      response.body.should_not contain("internal-header-value")
       # signed_body rides as a JSON string — the exact bytes the transport
       # sent — so the test dialog can render it verbatim (B-79).
       json["signed_body"].as_s.should eq(Facet::Webhook::Test.sent.first.body)
@@ -224,8 +232,10 @@ describe "Webhook test action" do
 
       json = JSON.parse(response.body)
       json["http_status"].as_i.should eq(401)
-      json["response_body"].as_s.should eq("denied")
+      json["response_body"]?.should be_nil
+      json["response_headers"]?.should be_nil
       json["transport_error"].raw.should be_nil
+      response.body.should_not contain("denied")
     end
   end
 
@@ -330,7 +340,7 @@ describe "Webhook test action" do
     end
   end
 
-  it "truncates the response body above 4 KB" do
+  it "truncates the captured call-log response body above 4 KB" do
     with_db do |db|
       setup_webhook(db)
       big_body = "a" * 5000
@@ -338,10 +348,14 @@ describe "Webhook test action" do
 
       response = call_api(HTTP::Request.new("POST", "/Api/core/Webhook/wh-test/test"))
       assert_http_status(response, 200)
+      JSON.parse(response.body)["response_body"]?.should be_nil
 
-      body = JSON.parse(response.body)["response_body"].as_s
-      body.should end_with("… [truncated]")
-      body.bytesize.should eq(Facet::Webhook::Test::MAX_RESPONSE_BODY_BYTES + "… [truncated]".bytesize)
+      captured = db.query_one(
+        "SELECT response_body FROM webhook_calls WHERE webhook_id = 'wh-test' AND event = 'test'",
+        as: String?,
+      ).not_nil!
+      captured.should end_with("… [truncated]")
+      captured.bytesize.should eq(Facet::Webhook::Test::MAX_RESPONSE_BODY_BYTES + "… [truncated]".bytesize)
     end
   end
 

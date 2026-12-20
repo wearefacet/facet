@@ -18,8 +18,8 @@ Queries the `mutations` table with optional filters and pagination. Returns muta
 
 Two modes, selected by the `doc_id` argument:
 
-- **Document history** (`doc_id` present, with `domain` and `doc_type`): the target document's read gate applies. A caller that holds no read permission on the doctype at all — role denial, or the layer-1 app-grant ceiling — answers `403`. A grant holder that cannot see the target document answers the non-disclosing `404`: an inaccessible document is indistinguishable from a missing one.
-- **Global** (`doc_id` absent): requires an unrestricted wildcard `*.*` `read` (or system bypass). A scoped wildcard read answers `403`: the global view has no target doctype to resolve a named scope against, so the scope cannot narrow the rows. `except` carve-outs on an unrestricted wildcard `*.*` line are applied to the query, so the view never returns a doctype the caller cannot read directly. Each exclusion resolves through the domain's composition hierarchy: `crm.Order` removes `Order` and every composed child (`Order.Line`), and `crm.Order.Line` removes the child, because mutation rows store the document's own doctype. An exclusion covered by another unrestricted read permission is not applied. `domain` / `doc_type` act as **filters**, never as gates — a wildcard-read holder asks "what changed in domain X" in one call. Denied → `403`. App-scoped callers (channel `oauth_app` or `app_api_key`) are denied regardless of role: a grant names one concrete domain, so no grant can cover a cross-domain view, and the row's `arguments` would leak non-granted doctypes. Document history inside the grant reach stays open.
+- **Document history** (`doc_id` present, with `domain` and `doc_type`): the target document's read gate applies. A caller that holds no read permission on the doctype at all — role denial, or the layer-1 app-grant ceiling — answers `403`. A grant holder that cannot see the target document answers the non-disclosing `404`: an inaccessible document is indistinguishable from a missing one. The resolved wildcard `except` carve-outs also filter the returned rows in plain and aggregate history, so an excluded doctype subtree stays hidden from its own history even when an explicit scoped line re-grants the target doctype.
+- **Global** (`doc_id` absent): requires an unrestricted wildcard `*.*` `read` (or system bypass). A scoped wildcard read answers `403`: the global view has no target doctype to resolve a named scope against, so the scope cannot narrow the rows. `except` carve-outs on an unrestricted wildcard `*.*` line are applied to the query, so the view never returns a doctype the caller cannot read directly. Carve-outs from wildcard lines are unioned conservatively; a carve-out is not applied when a plain unrestricted `*.*` wildcard line (no `except`) or another unrestricted read permission whose path matches the excluded path covers it. Each exclusion resolves through the domain's composition hierarchy: `crm.Order` removes `Order` and every composed child (`Order.Line`), and `crm.Order.Line` removes the child, because mutation rows store the document's own doctype. `domain` / `doc_type` act as **filters**, never as gates — a wildcard-read holder asks "what changed in domain X" in one call. Denied → `403`. App-scoped callers (channel `oauth_app` or `app_api_key`) are denied regardless of role: a grant names one concrete domain, so no grant can cover a cross-domain view, and the row's `arguments` would leak non-granted doctypes. Document history inside the grant reach stays open.
 
 ### Filterable fields
 
@@ -51,7 +51,11 @@ calendar date or a relative date answers `422` (`unparseable_filter_value`)
 naming the key and the accepted shapes. The message and the structured detail (`field`, `code`)
 follow the same shape as the document list's filter errors. A wrong filter
 key or an unparseable timestamp value always answers `422` — it never
-returns a silent unfiltered result (B-145, the B-20 contract).
+returns a silent unfiltered result (B-145, the B-20 contract). The filter
+map is bounded: more than `FilterSet::MAX_FILTERS` (100) keys answers `422`
+(`too_many_filters`), and a compiled filter set that binds more than
+`FilterSet::MAX_FILTER_BINDS` (1000) values answers `422`
+(`too_many_filter_binds`).
 
 ### Public API
 
@@ -132,11 +136,12 @@ Cluster rollback preflight authorizes every affected document with its action en
 
 - The child doctype set comes from the parent definition's `children` map. A missing child definition adds no branch.
 - Per child doctype, the query pre-resolves readable child ids with that doctype's own `ReadEnforcer.list_where_clauses`. A denied scope resolves no ids, so the query omits the branch.
+- The resolved wildcard `except` carve-outs apply to both branches: the exclusions (expanded through the composition hierarchy) add NOT clauses to the parent branch and skip any excluded child doctype. Plain and aggregate history apply the same exclusion set.
 - One WHERE joins the parent branch and the per-child branches. A child branch pins the child `doc_type`, `parent_doc_id`, and the readable id list.
 - The merge order is `emitted_at` (DESC by default) with the mutation id as tiebreak. The per-document `idx` does not join the merge sort.
 - The COUNT query mirrors both branches, so the total counts each row once. The count itself is unbounded — the HTTP layer applies the cap.
 
-Access follows a two-rule model. The parent read gates the request: a caller that holds no read permission on the parent doctype at all answers `403`; a grant holder that cannot see the parent answers the non-disclosing `404`. The query then filters each child branch through the child doctype's own list scope. A caller with no grant on a child doctype sees no child rows, never a `403`.
+Access follows a two-rule model. The parent read gates the request: a caller that holds no read permission on the parent doctype at all answers `403`; a grant holder that cannot see the parent answers the non-disclosing `404`. The query then filters each child branch through the child doctype's own list scope. A caller with no grant on a child doctype sees no child rows, never a `403`. Resolved wildcard `except` carve-outs also drop any excluded child doctype even when the leaf doctype name alone would match the wildcard.
 
 Tombstones shape child visibility. A delete tombstone keeps its payload until `Cron::TombstoneContentPrune` clears it after the retention window. Before the prune, a reader whose scope matches still sees the child's rows, with its label. After the prune, the scope no longer matches, and the rows drop out — fail-closed. A reader with an unrestricted grant keeps seeing them.
 

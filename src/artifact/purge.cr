@@ -40,8 +40,9 @@ module Facet
     # The storage object delete runs **after** the transaction commits and
     # is best-effort (failures logged, swept by `artifacts:reconcile`).
     module Purge
-      # The operator action that authorizes a purge — deny-only-`Denied`,
-      # the same rule the artifact admin listing applies (`read *.*`).
+      # The operator action that authorizes a purge — an unrestricted
+      # wildcard `*.*` (`CanResult::All`) with no app-grant ceiling, the same
+      # rule the other operator surfaces apply.
       PURGE_ACTION = "purge"
 
       record Result,
@@ -59,19 +60,15 @@ module Facet
 
       # Purges one artifact on behalf of an authenticated caller. Answers
       # `404` when the artifact row does not exist, `403` when the caller
-      # is neither system nor holds the `purge *.*` operator action
-      # (deny-only-`Denied` — scoped results pass, the same non-doctype
-      # rule as the admin listing).
+      # is neither system nor holds an unrestricted `purge *.*` operator
+      # action with no app-grant ceiling.
       def self.destroy(
         db : DB::Connection,
         auth_context : ::Facet::RBAC::AuthContext,
         artifact_id : String,
         details : String?,
       ) : Result | Facet::ServiceError
-        unless auth_context.system?
-          result = auth_context.can?(PURGE_ACTION, "*.*")
-          return error(403, "Forbidden") if result.is_a?(::Facet::RBAC::CanResult::Denied)
-        end
+        return error(403, "Forbidden") unless auth_context.operator_authorized?(PURGE_ACTION)
 
         destroy_unchecked(db, artifact_id, auth_context.account_id, details)
       end

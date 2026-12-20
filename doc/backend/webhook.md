@@ -449,8 +449,9 @@ secret, so no payload stripping is needed.
 ## Test action
 
 `POST /Api/core/Webhook/:id/test` (`Webhook::Test`) issues one inline
-outbound POST with a synthetic envelope and returns the receiver's
-response as JSON. No `background_jobs` row, no retry machinery.
+outbound POST with a synthetic envelope and returns the receiver's status
+and transport outcome as JSON. No `background_jobs` row, no retry
+machinery.
 
 - The envelope is signed by `Dispatcher.build_signed_request` — the shared
   code path — so the signature verifies exactly like a real delivery. The
@@ -463,11 +464,14 @@ response as JSON. No `background_jobs` row, no retry machinery.
   bound role whose `connectivity` excludes the `webhook` channel — the
   same gate the dispatcher applies at enqueue, so the probe route is
   never a way around it).
-- The response body is capped at 4 KB with a truncation marker. A
-  transport error is data too: `http_status: null`, `transport_error` set.
+- The 200 JSON returns `http_status`, `transport_error`, `duration_ms`,
+  and `signed_body`. Receiver response bodies and headers are **not**
+  returned through the test route. A transport error is data too:
+  `http_status: null`, `transport_error` set.
 - The probe is logged as a call row: `event = 'test'`, `job_id` NULL,
-  attempt 1. A probe is a call; the log should show it. Facet-side
-  rejections never reach the wire and write nothing.
+  attempt 1. A probe is a call; the log should show it. The call log
+  keeps the bounded receiver body capture (4 KB with a truncation
+  marker). Facet-side rejections never reach the wire and write nothing.
 
 ## Manager lifecycle
 
@@ -568,7 +572,7 @@ valid = headers["X-Facet-Signature"] == "sha256=" + expected
 | `spec/webhook/calls_spec.cr`        | Newest-first pagination, status filter, webhook-scoped find.                                                   |
 | `spec/webhook/manager_spec.cr`      | Singleton, idempotent start / stop, channel provider, `core` subscriber at boot with zero webhooks + live delivery without a restart, no double registration, handler registration order, no Redis (stub). |
 | `spec/webhook/routes_spec.cr`       | Call list / show pagination + scoping + status filter, replay via call id + 422 paths, RBAC denials.           |
-| `spec/webhook/test_spec.cr`         | Test-action envelope, signature parity with real deliveries, receiver-status-as-data, probe call rows, no job row. |
+| `spec/webhook/test_spec.cr`         | Test-action envelope, signature parity with real deliveries, receiver-status-as-data without receiver body/header leakage, probe call rows, bounded call-log capture, no job row. |
 
 `spec/support/webhook_helper.cr` seeds the source doctype, roles, accounts,
 and bound webhooks. `background_jobs` and `webhook_calls` are not in the

@@ -56,6 +56,8 @@ describe "MCP read_skill" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)
+      # The seeded test editor omits the `mcp` channel; this role opens it.
+      create_test_role(db, "editor", [{action: "*", on: "*.*"}])
     end
   end
 

@@ -56,6 +56,36 @@ describe Facet::IAM::PasswordReset do
       end
     end
 
+    it "is a silent no-op for a disabled account" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "disabled-reset@example.com", status: "disabled")
+
+        result = Facet::IAM::PasswordReset.request(
+          db, "disabled-reset@example.com", "https://example.test/ResetPassword"
+        )
+        result.should be_a(Facet::IAM::PasswordReset::Requested)
+
+        reset_slot_exists?(db, account_id).should be_false
+        login_events(db).should_not contain("password_reset_requested")
+      end
+    end
+
+    it "is a silent no-op for an account with no status (fail closed)" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "no-status-reset@example.com")
+        db.exec("UPDATE projections SET content = content - 'status' " \
+                "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+
+        result = Facet::IAM::PasswordReset.request(
+          db, "no-status-reset@example.com", "https://example.test/ResetPassword"
+        )
+        result.should be_a(Facet::IAM::PasswordReset::Requested)
+
+        reset_slot_exists?(db, account_id).should be_false
+        login_events(db).should_not contain("password_reset_requested")
+      end
+    end
+
     it "is a silent no-op for a service account (no email, no token)" do
       with_db do |db|
         service_id = create_service_account(db, "svc@example.com")
@@ -323,6 +353,64 @@ describe Facet::IAM::PasswordReset do
         )
         status.should eq("active")
         login_events(db).should contain("invite_accepted")
+      end
+    end
+
+    it "rejects a disabled account without changing the password or status" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "disabled-confirm@example.com",
+          password: "old-password-1", status: "disabled")
+        reset_token = mint_reset_token(db, account_id)
+
+        result = Facet::IAM::PasswordReset.confirm(db, reset_token, "new-password-1")
+        result.should be_a(Facet::ServiceError)
+        err = result.as(Facet::ServiceError)
+        err.status.should eq(403)
+        err.message.should eq("Account is disabled")
+
+        Facet::Secrets.verify(db, "iam.Account.#{account_id}", "password", "old-password-1").should be_true
+        Facet::Secrets.verify(db, "iam.Account.#{account_id}", "password", "new-password-1").should be_false
+        status = db.query_one(
+          "SELECT content->>'status' FROM projections WHERE id = $1",
+          account_id, as: String
+        )
+        status.should eq("disabled")
+        login_events(db).should_not contain("password_reset_used")
+      end
+    end
+
+    it "cannot reactivate a disabled passwordless account through a pending invite" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "disabled-invite-confirm@example.com", status: "disabled")
+        Facet::Secrets.clear(db, "iam.Account.#{account_id}", "password")
+        reset_token = mint_reset_token(db, account_id)
+
+        result = Facet::IAM::PasswordReset.confirm(db, reset_token, "new-password-1")
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+
+        status = db.query_one(
+          "SELECT content->>'status' FROM projections WHERE id = $1",
+          account_id, as: String
+        )
+        status.should eq("disabled")
+        Facet::IAM::Helpers.password_slot_exists?(db, account_id).should be_false
+        login_events(db).should_not contain("invite_accepted")
+      end
+    end
+
+    it "rejects a reset token whose account no longer exists" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "gone-confirm@example.com")
+        reset_token = mint_reset_token(db, account_id)
+        db.exec("UPDATE projections SET deleted_at = now() " \
+                "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+
+        result = Facet::IAM::PasswordReset.confirm(db, reset_token, "new-password-1")
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(401)
+        Facet::Secrets.verify(db, "iam.Account.#{account_id}", "password", "test-password").should be_true
+        Facet::Secrets.verify(db, "iam.Account.#{account_id}", "password", "new-password-1").should be_false
       end
     end
 

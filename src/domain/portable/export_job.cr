@@ -4,6 +4,7 @@
 require "json"
 require "log"
 require "../../database"
+require "../../http/caching"
 require "../../rbac"
 require "../../jobs/handler"
 require "../../import_export/artifacts"
@@ -35,7 +36,9 @@ module Facet
       # captures document data), `Archive.write` produces the zip, the
       # bytes store as an ownerless artifact, the temp file is deleted,
       # and the job result records `{artifact_id, doctype_count,
-      # document_view_count, collection_view_count, format}`. The
+      # document_view_count, collection_view_count, role_template_count,
+      # format, authorization_fingerprint}`. The download route compares
+      # the fingerprint against the live caller authorization. The
       # completion notification goes to the requesting account and the
       # `domain_export_completed` event publishes on the `core.Domain`
       # stream. An expected failure (draft domain, vanished domain,
@@ -72,6 +75,9 @@ module Facet
 
           Database.with_db(:read_write) do |db|
             auth_context = rebuild_context(db, payload)
+            authorization_fingerprint = HTTP::Caching.export_artifact_fingerprint(
+              db, auth_context, "core", "Domain",
+            )
 
             gate_message = denied_read_message(db, payload, auth_context)
             if gate_message
@@ -106,7 +112,7 @@ module Facet
               emit_success(db, payload, job.id, exported, put)
               Jobs::Handler::Result.new(
                 status: Jobs::Handler::Kind::Succeeded,
-                result: result_json(payload, exported, put),
+                result: result_json(payload, exported, put, authorization_fingerprint),
               )
             end
           end
@@ -165,19 +171,22 @@ module Facet
         end
 
         # The job result the status route surfaces: the artifact
-        # coordinates of the finished export.
+        # coordinates of the finished export and the authorization binding
+        # the download route compares against the live caller.
         private def result_json(
           payload : Payload,
           exported : Export::Result,
           put : ImportExport::Artifacts::Put,
+          authorization_fingerprint : String,
         ) : JSON::Any
           JSON.parse({
-            "artifact_id"           => put.artifact_id,
-            "doctype_count"         => exported.doctype_count,
-            "document_view_count"   => exported.document_view_count,
-            "collection_view_count" => exported.collection_view_count,
-            "role_template_count"   => exported.role_template_count,
-            "format"                => "zip",
+            "artifact_id"               => put.artifact_id,
+            "doctype_count"             => exported.doctype_count,
+            "document_view_count"       => exported.document_view_count,
+            "collection_view_count"     => exported.collection_view_count,
+            "role_template_count"       => exported.role_template_count,
+            "format"                    => "zip",
+            "authorization_fingerprint" => authorization_fingerprint,
           }.to_json)
         end
 

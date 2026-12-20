@@ -97,6 +97,29 @@ private def post_domain_import(bytes : Bytes, query : String = "", csrf : Bool =
   call_api_raw(request)
 end
 
+private def post_domain_import_as(
+  bytes : Bytes,
+  query : String,
+  auth : Facet::RBAC::AuthContext,
+) : HTTP::Client::Response
+  suffix = query.empty? ? "" : "?#{query}"
+  request = HTTP::Request.new(
+    "POST",
+    "/Api/core/Domain/import#{suffix}",
+    headers: HTTP::Headers{"Content-Type" => "application/zip", "X-Requested-With" => "XMLHttpRequest"},
+    body: bytes,
+  )
+  call_api_raw_as(request, auth)
+end
+
+private def portable_http_zip_of(bundle : Facet::Domain::Portable::Archive::Bundle) : Bytes
+  path = File.tempname("spec-bundle", ".zip")
+  Facet::Domain::Portable::Archive.write(bundle, path)
+  bytes = File.read(path).to_slice
+  File.delete?(path)
+  bytes
+end
+
 private def get_domain_status(job_id : String) : HTTP::Client::Response
   call_api(HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{job_id}"))
 end
@@ -248,6 +271,38 @@ private def with_hooked_domain_worker(
   ensure
     stop_worker_draining(worker)
     HookedExportJob.after_execute = nil
+  end
+end
+
+# Simulates a legacy export job result without the authorization
+# fingerprint the download and wait-mode routes require.
+private class FingerprintlessExportJob < Facet::Domain::Portable::ExportJob
+  def execute(job : Facet::Jobs::Job) : Facet::Jobs::Handler::Result
+    result = super
+    body = result.result.try(&.as_h?) || return result
+    copy = body.dup
+    copy.delete("authorization_fingerprint")
+    Facet::Jobs::Handler::Result.new(
+      status: result.status,
+      error: result.error,
+      result: JSON.parse(copy.to_json),
+    )
+  end
+end
+
+private def with_fingerprintless_domain_worker(& : Facet::Jobs::Worker -> Nil) : Nil
+  worker = Facet::Jobs::Worker.new(
+    poll_interval_s: 0.01,
+    handlers: {
+      Facet::Domain::Portable::ExportJob::KIND => FingerprintlessExportJob,
+      Facet::Domain::Portable::ImportJob::KIND => Facet::Domain::Portable::ImportJob,
+    } of String => Facet::Jobs::Handler.class,
+  )
+  worker.start
+  begin
+    yield worker
+  ensure
+    stop_worker_draining(worker)
   end
 end
 
@@ -491,6 +546,189 @@ describe Facet::Domain::Portable::Routes do
       end
     end
 
+    it "answers 403 when the caller lacks create on core.DocType for a fresh import" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipauthsrc")
+        bytes = portable_http_bundle_zip(db, "zipauthsrc")
+
+        auth = Facet::RBAC::AuthContext.authenticated("iam.Account.zipauthdt",
+          rbac_role([rbac_perm("create", "core.Domain")], "zipauth_doctype"))
+        response = post_domain_import_as(bytes, "into=zipauthtgt", auth)
+        response.status_code.should eq(403)
+        body_json(response)["error"].as_s.should contain("create on core.DocType")
+
+        jobs = db.query_one(
+          "SELECT COUNT(*) FROM background_jobs WHERE kind = 'domain_import' AND payload->>'into' = 'zipauthtgt'",
+          as: Int64)
+        jobs.should eq(0)
+        artifacts = db.query_one("SELECT COUNT(*) FROM artifacts WHERE filename = 'zipauthsrc.facet-domain.zip'", as: Int64)
+        artifacts.should eq(0)
+      end
+    end
+
+    it "answers 403 when the caller lacks update on core.DocType for a merge import" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipauthmsrc")
+        portable_http_seed_domain(db, "zipauthmtgt")
+        bytes = portable_http_bundle_zip(db, "zipauthmsrc")
+
+        auth = Facet::RBAC::AuthContext.authenticated("iam.Account.zipauthmd",
+          rbac_role([rbac_perm("update", "core.Domain")], "zipauth_merge_domain"))
+        response = post_domain_import_as(bytes, "into=zipauthmtgt&merge=true", auth)
+        response.status_code.should eq(403)
+        body_json(response)["error"].as_s.should contain("update on core.DocType")
+
+        jobs = db.query_one(
+          "SELECT COUNT(*) FROM background_jobs WHERE kind = 'domain_import' AND payload->>'into' = 'zipauthmtgt'",
+          as: Int64)
+        jobs.should eq(0)
+      end
+    end
+
+    it "answers 403 when the caller lacks create on core.DocumentView for a bundled view" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipviewsrc")
+        Facet::Mutation::Client.create(
+          db, "core", "DocumentView",
+          doc_id: "zipviewsrc.Widget.view",
+          content: %({"parent_doctype": "zipviewsrc.Widget", "kind": "view"}),
+          meta: %({"parent_id": "zipviewsrc.Widget"}),
+          actioner_id: "system:test",
+        )
+        bytes = portable_http_bundle_zip(db, "zipviewsrc")
+
+        auth = Facet::RBAC::AuthContext.authenticated("iam.Account.zipview",
+          rbac_role([rbac_perm("create", "core.Domain"), rbac_perm("create", "core.DocType")], "zipauth_view"))
+        response = post_domain_import_as(bytes, "into=zipviewtgt", auth)
+        response.status_code.should eq(403)
+        body_json(response)["error"].as_s.should contain("create on core.DocumentView")
+      end
+    end
+
+    it "answers 403 when the caller lacks create on core.CollectionView for a bundled view" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipcvs")
+        Facet::Mutation::Client.create(
+          db, "core", "CollectionView",
+          doc_id: "zipcvs.Widget.board",
+          content: %({"parent_doctype": "zipcvs.Widget", "name": "Board", "config": {}}),
+          meta: %({"parent_id": "zipcvs.Widget"}),
+          actioner_id: "system:test",
+        )
+        bytes = portable_http_bundle_zip(db, "zipcvs")
+
+        auth = Facet::RBAC::AuthContext.authenticated("iam.Account.zipcv",
+          rbac_role([
+            rbac_perm("create", "core.Domain"),
+            rbac_perm("create", "core.DocType"),
+            rbac_perm("create", "core.DocumentView"),
+          ], "zipauth_collection"))
+        response = post_domain_import_as(bytes, "into=zipcvtgt", auth)
+        response.status_code.should eq(403)
+        body_json(response)["error"].as_s.should contain("create on core.CollectionView")
+      end
+    end
+
+    it "answers 403 when the caller lacks create on iam.RoleTemplate for a bundled template" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "ziptplsrc")
+        template_id = "iam.RoleTemplate.zipauthtpl"
+        Facet::Mutation::Client.create(
+          db, "iam", "RoleTemplate",
+          doc_id: template_id,
+          content: %({"name": "zipauthtpl", "label": "Zip Auth", "description": "d", "permissions": [{"action": "read", "on": "ziptplsrc.Widget"}], "visible_tags": {"*.*": ["default"]}}),
+          meta: %({}),
+          actioner_id: "system:test",
+        )
+        exported = Facet::Domain::Portable::Export.call(db, "ziptplsrc")
+        exported.should be_a(Facet::Domain::Portable::Export::Result)
+        bytes = portable_http_zip_of(exported.as(Facet::Domain::Portable::Export::Result).bundle)
+        db.exec("UPDATE projections SET deleted_at = now() WHERE id = $1", template_id)
+
+        auth = Facet::RBAC::AuthContext.authenticated("iam.Account.ziptpl",
+          rbac_role([rbac_perm("create", "core.Domain"), rbac_perm("create", "core.DocType")], "zipauth_template"))
+        response = post_domain_import_as(bytes, "into=ziptpltgt", auth)
+        response.status_code.should eq(403)
+        body_json(response)["error"].as_s.should contain("create on iam.RoleTemplate")
+      end
+    end
+
+    it "answers 403 when the caller lacks update on iam.RoleTemplate for a bundled template" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "ziptplupdsrc")
+        template_id = "iam.RoleTemplate.zipupdate_tpl"
+        Facet::Mutation::Client.create(
+          db, "iam", "RoleTemplate",
+          doc_id: template_id,
+          content: %({"name": "zipupdate_tpl", "label": "Zip Update", "description": "d", "permissions": [{"action": "read", "on": "ziptplupdsrc.Widget"}], "visible_tags": {"*.*": ["default"]}}),
+          meta: %({}),
+          actioner_id: "system:test",
+        )
+        bytes = portable_http_bundle_zip(db, "ziptplupdsrc")
+
+        auth = Facet::RBAC::AuthContext.authenticated("iam.Account.ziptplupd",
+          rbac_role([
+            rbac_perm("create", "core.Domain"),
+            rbac_perm("create", "core.DocType"),
+            rbac_perm("create", "iam.RoleTemplate"),
+          ], "zipauth_template_update"))
+        response = post_domain_import_as(bytes, "into=ziptplupdtgt", auth)
+        response.status_code.should eq(403)
+        body_json(response)["error"].as_s.should contain("update on iam.RoleTemplate")
+      end
+    end
+
+    it "answers 403 when the caller is below the role-authority ceiling of a bundled template" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipceilsrc")
+        template_id = "iam.RoleTemplate.zipceil_tpl"
+        Facet::Mutation::Client.create(
+          db, "iam", "RoleTemplate",
+          doc_id: template_id,
+          content: %({"name": "zipceil_tpl", "label": "Zip Ceil", "description": "d", "permissions": [{"action": "read", "on": "zipceilsrc.Widget"}], "visible_tags": {"*.*": ["default"]}}),
+          meta: %({}),
+          actioner_id: "system:test",
+        )
+        Facet::Mutation::Client.create(
+          db, "iam", "Roles",
+          doc_id: "iam.Roles.zipauth_high",
+          content: %({"name": "zipauth_high", "level": 80, "template_refs": ["zipceil_tpl"]}),
+          meta: %({"parent_id": "iam"}),
+          actioner_id: "system",
+        )
+        bytes = portable_http_bundle_zip(db, "zipceilsrc")
+
+        low_role = Facet::RBAC::ActiveRole.new(
+          role_id: "zipauth_low",
+          visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+          permissions: [
+            rbac_perm("create", "core.Domain"),
+            rbac_perm("create", "core.DocType"),
+            rbac_perm("update", "iam.RoleTemplate"),
+          ],
+          level: 10,
+        )
+        auth = Facet::RBAC::AuthContext.authenticated("iam.Account.zipauthlow", low_role)
+        response = post_domain_import_as(bytes, "into=zipceiltgt", auth)
+        response.status_code.should eq(403)
+        body_json(response)["error"].as_s.should contain("Role authority refused this write")
+      end
+    end
+
     it "answers 403 without the CSRF header" do
       install_portable_enqueue_only_manager
       with_db do |db|
@@ -716,9 +954,99 @@ describe Facet::Domain::Portable::Routes do
         call_api_as(request, auth).status_code.should eq(404)
       end
     end
+
+    it "stores the authorization fingerprint and rejects the download when the policy changes" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipfp")
+
+        role_id = create_test_role(db, "zipfp_role", [
+          permission_json("read", "core.Domain"),
+          permission_json("read", "zipfp.Widget"),
+        ])
+        account_id = "iam.Account.zipfp"
+        create_account_projection(db, account_id, [role_id])
+
+        job_id = seed_pending_domain_export(db, "zipfp", account_id, role_id: role_id)
+        run_claimed_domain_job(db, job_id)
+        outcome = Facet::Jobs::Queries.find_outcome(db, job_id).not_nil!
+        outcome.result.not_nil!["authorization_fingerprint"].as_s.should_not be_empty
+
+        request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{job_id}/download")
+        call_api_as(request, portable_caller_auth(db, account_id, role_id)).status_code.should eq(200)
+
+        # The role keeps read on core.Domain but loses another permission: the
+        # authorization binding changed, so the old artifact is no longer served.
+        db.exec("UPDATE projections SET content = jsonb_set(content, '{permissions}', $2::jsonb) WHERE id = $1",
+          role_id, [permission_json("read", "core.Domain")].to_json)
+
+        request = HTTP::Request.new("GET", "/Api/core/Domain/import_export/#{job_id}/download")
+        response = call_api_as(request, portable_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(404)
+        body_json(response)["error"].as_s.should eq("Not found")
+      end
+    end
+
+    it "rejects a succeeded export job result with no authorization fingerprint" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "ziplegacy")
+        job_id = seed_pending_domain_export(db, "ziplegacy", "system")
+
+        claimed = Facet::Jobs::Queries.claim(db, "spec-worker", 600, 10)
+        job = claimed.find! { |j| j.id == job_id }
+        Facet::Jobs::Queries.write_succeeded(db, job.id,
+          result: JSON.parse(%({"artifact_id": "01J00000000000000000000000", "format": "zip"})))
+
+        get_domain_download(job_id).status_code.should eq(404)
+      end
+    end
   end
 
   describe "wait mode" do
+    it "rejects a wait-mode export result with no authorization fingerprint" do
+      with_fingerprintless_domain_worker do
+        with_db do |db|
+          portable_http_reseed_core(db)
+          portable_http_seed_domain(db, "zipwaitnofp")
+
+          response = post_domain_export("zipwaitnofp", "wait=true")
+          response.status_code.should eq(404)
+          body_json(response)["error"].as_s.should eq("Not found")
+        end
+      end
+    end
+
+    it "aborts the wait-mode stream when the role policy changes but read access remains" do
+      account_id = "iam.Account.zipwaitfp"
+      role_id = "iam.Roles.zipwait_fp_role"
+      with_hooked_domain_worker(->(_job : Facet::Jobs::Job) {
+        Facet::Database.with_db do |db|
+          db.exec("UPDATE projections SET content = jsonb_set(content, '{permissions}', $2::jsonb) WHERE id = $1",
+            role_id, [permission_json("read", "core.Domain")].to_json)
+        end
+        nil
+      }) do
+        with_db do |db|
+          portable_http_reseed_core(db)
+          portable_http_seed_domain(db, "zipwaitfp")
+
+          create_test_role(db, "zipwait_fp_role", [
+            permission_json("read", "core.Domain"),
+            permission_json("read", "zipwaitfp.Widget"),
+          ])
+          create_account_projection(db, account_id, [role_id])
+          auth = portable_caller_auth(db, account_id, role_id)
+
+          response = post_domain_export_as("zipwaitfp", "wait=true", auth)
+          response.status_code.should eq(404)
+          body_json(response)["error"].as_s.should eq("Not found")
+        end
+      end
+    end
+
     it "resolves to the zip bytes when a real worker finishes the export" do
       with_domain_worker do
         with_db do |db|

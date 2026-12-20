@@ -3,6 +3,7 @@
 
 require "json"
 require "pg"
+require "../util/filter_clauses"
 require "../util/filter_set"
 require "../util/pagination"
 require "../util/time_helper"
@@ -166,17 +167,21 @@ module Facet
         return Facet::Util::Pagination.error if offset.nil?
         limit = items_per_page
 
-        exclusions = if doc_id.nil?
-                       raw = auth_context.wildcard_exclusions("read") || [] of {String, Array(String)}
-                       resolve_exclusions(db, raw)
-                     else
-                       [] of {String, Array(String)}
-                     end
-        q = if include_children && domain && doc_type && doc_id
-              build_aggregate_query(db, domain, doc_type, doc_id, filters, auth_context, sort)
-            else
-              build_plain_query(domain, doc_type, doc_id, filters, sort, exclusions)
-            end
+        # Resolve the wildcard `except` carve-outs once for every mode: the
+        # global view applies them directly and the aggregate history applies
+        # the same resolved set to its parent and child branches. A scoped
+        # explicit grant does not lift a wildcard carve-out.
+        raw_exclusions = auth_context.wildcard_exclusions("read") || [] of {String, Array(String)}
+        exclusions = resolve_exclusions(db, raw_exclusions)
+        q = begin
+          if include_children && domain && doc_type && doc_id
+            build_aggregate_query(db, domain, doc_type, doc_id, filters, auth_context, sort, exclusions)
+          else
+            build_plain_query(domain, doc_type, doc_id, filters, sort, exclusions)
+          end
+        rescue ex : Util::FilterClauses::FilterGrammarError
+          return filter_grammar_error(ex.filter_key, ex.reason, ex.message.to_s)
+        end
 
         # Count matching mutations, capped: read `COUNT_CAP + 1` rows so the
         # caller learns the real count up to the cap instead of paying for a
@@ -220,6 +225,11 @@ module Facet
       # timestamp bound would read as "the whole log matched" on a
       # forensics surface.
       private def self.validate_filters(filters : Hash(String, JSON::Any)) : Facet::ServiceError?
+        if filters.size > Util::FilterSet::MAX_FILTERS
+          return filter_grammar_error("filters", "too_many_filters",
+            "Too many filters: #{filters.size} (maximum #{Util::FilterSet::MAX_FILTERS})")
+        end
+
         filters.each do |key, value|
           field, op = Util::FilterSet.parse_filter_key(key)
 
@@ -303,19 +313,10 @@ module Facet
         # FilterSet (which assumes content->>'field').
         filter_clauses, params, param_idx = build_filter_clauses(filters, params, param_idx, "")
 
-        # Wildcard `except` carve-outs on the global view: each resolved
-        # exclusion removes one doctype subtree (prefix-matched like a
-        # permission path).
-        exclusion_clauses = [] of String
-        exclusions.each do |ex_domain, ex_path|
-          param_idx += 1
-          domain_ph = "$#{param_idx}"
-          params << ex_domain
-          param_idx += 1
-          doc_type_ph = "$#{param_idx}"
-          params << ex_path.join(".")
-          exclusion_clauses << "NOT (domain = #{domain_ph} AND (doc_type = #{doc_type_ph} OR doc_type LIKE #{doc_type_ph} || '.%'))"
-        end
+        # Wildcard `except` carve-outs: each resolved exclusion removes one
+        # doctype subtree (prefix-matched like a permission path).
+        exclusion_clauses, params, _ =
+          build_exclusion_clauses(exclusions, params, param_idx, "")
 
         QueryShape.new(
           where: build_where_sql(pin_clauses + filter_clauses + exclusion_clauses),
@@ -324,6 +325,31 @@ module Facet
           params: params,
           aggregate: false,
         )
+      end
+
+      # Builds the NOT clauses for the resolved wildcard `except` carve-outs.
+      # Each pair excludes one doctype subtree (prefix-matched like a
+      # permission path). Returns `{clauses, params, next_idx}`.
+      private def self.build_exclusion_clauses(
+        exclusions : Array({String, Array(String)}),
+        params : Array(::DB::Any),
+        param_idx : Int32,
+        qual : String,
+      ) : {Array(String), Array(::DB::Any), Int32}
+        clauses = [] of String
+        idx = param_idx
+
+        exclusions.each do |ex_domain, ex_path|
+          idx += 1
+          domain_ph = "$#{idx}"
+          params << ex_domain
+          idx += 1
+          doc_type_ph = "$#{idx}"
+          params << ex_path.join(".")
+          clauses << "NOT (#{qual}domain = #{domain_ph} AND (#{qual}doc_type = #{doc_type_ph} OR #{qual}doc_type LIKE #{doc_type_ph} || '.%'))"
+        end
+
+        {clauses, params, idx}
       end
 
       # Expands wildcard `except` carve-outs into the bare doctypes mutation
@@ -396,14 +422,18 @@ module Facet
         filters : Hash(String, JSON::Any),
         auth_context : RBAC::AuthContext,
         sort : Array(String),
+        exclusions : Array({String, Array(String)}) = [] of {String, Array(String)},
       ) : QueryShape
         pin_clauses, params, param_idx = build_pin_clauses(domain, doc_type, doc_id, "m.")
         filter_clauses, params, param_idx = build_filter_clauses(filters, params, param_idx, "m.")
+        exclusion_clauses, params, param_idx =
+          build_exclusion_clauses(exclusions, params, param_idx, "m.")
+        shared_clauses = filter_clauses + exclusion_clauses
 
         child_branches, params = build_child_branches(
-          db, domain, doc_type, doc_id, auth_context, filter_clauses, params, param_idx,
+          db, domain, doc_type, doc_id, auth_context, shared_clauses, exclusions, params, param_idx,
         )
-        parent_branch = "(#{(pin_clauses + filter_clauses).join(" AND ")})"
+        parent_branch = "(#{(pin_clauses + shared_clauses).join(" AND ")})"
         where_sql = ([parent_branch] + child_branches).join(" OR ")
 
         QueryShape.new(
@@ -466,6 +496,12 @@ module Facet
           end
         end
 
+        binds = idx - param_idx
+        if binds > Util::FilterSet::MAX_FILTER_BINDS
+          raise Util::FilterClauses::FilterGrammarError.new("filters", "too_many_filter_binds",
+            "Filters emit too many bound values: #{binds} (maximum #{Util::FilterSet::MAX_FILTER_BINDS})")
+        end
+
         {clauses, params, idx}
       end
 
@@ -494,6 +530,7 @@ module Facet
         parent_doc_id : String,
         auth_context : RBAC::AuthContext,
         filter_clauses : Array(String),
+        exclusions : Array({String, Array(String)}),
         params : Array(::DB::Any),
         param_idx : Int32,
       ) : {Array(String), Array(::DB::Any)}
@@ -501,6 +538,7 @@ module Facet
         idx = param_idx
 
         aggregate_child_doctypes(db, domain, parent_doc_type).each do |child_doc_type|
+          next if excluded_doctype?(exclusions, domain, child_doc_type)
           child_ids = readable_child_ids(db, domain, child_doc_type, parent_doc_id, auth_context)
           next if child_ids.empty?
 
@@ -532,6 +570,19 @@ module Facet
         end
 
         {branches, params}
+      end
+
+      # True when a resolved wildcard `except` carve-out excludes the child
+      # doctype in `domain`. Resolved exclusions carry one leaf doctype name
+      # per path, because `resolve_exclusions` expands the composition tree.
+      private def self.excluded_doctype?(
+        exclusions : Array({String, Array(String)}),
+        domain : String,
+        doc_type : String,
+      ) : Bool
+        exclusions.any? do |ex_domain, ex_path|
+          ex_domain == domain && ex_path.size == 1 && ex_path[0] == doc_type
+        end
       end
 
       # The child doctype set of the aggregate feed: every entry in the

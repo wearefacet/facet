@@ -258,6 +258,50 @@ module Facet::RBAC
       end
     end
 
+    # ── operator_authorized? ──────────────────────────────────────
+
+    describe "#operator_authorized?" do
+      it "allows the system principal" do
+        AuthContext.system.operator_authorized?("read").should be_true
+      end
+
+      it "allows an unrestricted wildcard grant" do
+        role = ActiveRole.new(
+          role_id: "operator",
+          visible_tags: ActiveRole::DEFAULT_VISIBLE_TAGS,
+          permissions: [Permission.new(action: "read", domain: "*", path: ["*"])],
+        )
+        ctx = AuthContext.authenticated("operator_1", role)
+        ctx.operator_authorized?("read").should be_true
+      end
+
+      it "refuses a scoped wildcard grant" do
+        role = ActiveRole.new(
+          role_id: "scoped_operator",
+          visible_tags: ActiveRole::DEFAULT_VISIBLE_TAGS,
+          permissions: [Permission.new(action: "read", domain: "*", path: ["*"], scope: "$mine")],
+        )
+        ctx = AuthContext.authenticated("operator_1", role)
+        ctx.operator_authorized?("read").should be_false
+      end
+
+      it "refuses an app-scoped identity carrying a wildcard role" do
+        role = ActiveRole.new(
+          role_id: "operator",
+          visible_tags: ActiveRole::DEFAULT_VISIBLE_TAGS,
+          permissions: [Permission.new(action: "read", domain: "*", path: ["*"])],
+        )
+        grant = EffectiveScope.new([] of EffectiveScope::Entry)
+        ctx = AuthContext.app_scoped("operator_app", role, grant, "app_1")
+        ctx.operator_authorized?("read").should be_false
+      end
+
+      it "refuses a denied or preview principal" do
+        AuthContext.denied.operator_authorized?("read").should be_false
+        AuthContext.preview("operator_1", "_draft").operator_authorized?("read").should be_false
+      end
+    end
+
     # ── CanResult type hierarchy ──────────────────────────────────────────
 
     describe CanResult do

@@ -69,6 +69,10 @@ describe "MCP tools/call JSON-RPC envelope" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)
+      # Seed the roles with the `mcp` channel enabled; the lighter
+      # `seed_test_roles` editor and viewer omit it.
+      create_test_role(db, "editor", [{action: "*", on: "*.*"}])
+      create_test_role(db, "viewer", [oauth_perm("read", "*.*")])
     end
   end
 

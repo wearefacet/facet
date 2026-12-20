@@ -28,7 +28,9 @@ module Facet
     #   changes `meta.display_name` without touching the document); and
     #   the authorization component rotates the validator when permissions,
     #   visible tags, or app grants change, so a revoked or narrowed caller
-    #   cannot receive a cached 304. The top-level route emits it inline;
+    #   cannot receive a cached 304. A `select` read adds a canonical digest
+    #   of the selected field set, so a full response and a subset response
+    #   cannot receive each other's 304. The top-level route emits it inline;
     #   nested child reads inherit it from the `Document::Read::Result`
     #   branch of `write_result`.
     #
@@ -82,17 +84,40 @@ module Facet
       end
 
       # Builds the single-document validator: the projection `state`, the
-      # doctype definition row's `state`, and the caller's effective
-      # authorization fingerprint. The definition component lets a
-      # derived-column back-fill rotate every document's validator with one
-      # definition-row touch. The authorization component rotates the
-      # validator when permissions, visible tags, or app grants change, so a
-      # revoked or narrowed caller never receives a cached 304. A nil
-      # definition state (definition row missing) degrades to the bare
-      # document state, still joined with the authorization fingerprint.
-      def document_tag(state : String, definition_state : String?, auth_context : Facet::RBAC::AuthContext) : String
+      # doctype definition row's `state`, the caller's effective authorization
+      # fingerprint, and (when present) a canonical digest of the `select`
+      # fields. The definition component lets a derived-column back-fill
+      # rotate every document's validator with one definition-row touch. The
+      # authorization component rotates the validator when permissions,
+      # visible tags, or app grants change, so a revoked or narrowed caller
+      # never receives a cached 304. The select component keeps a full response
+      # and a subset response distinct; its canonical form ignores order and
+      # duplicates. A nil definition state (definition row missing) degrades
+      # to the bare document state, still joined with the authorization
+      # fingerprint.
+      def document_tag(
+        state : String,
+        definition_state : String?,
+        auth_context : Facet::RBAC::AuthContext,
+        select_fields : Array(String)? = nil,
+      ) : String
         base = definition_state ? "#{state}:#{definition_state}" : state
-        "#{base}:#{role_fingerprint(auth_context)}"
+        tag = "#{base}:#{role_fingerprint(auth_context)}"
+        return tag if select_fields.nil?
+
+        "#{tag}:select:#{select_fingerprint(select_fields)}"
+      end
+
+      # Canonical digest of a selected field set. Sorted and deduplicated so
+      # equivalent selections share one validator, and hashed so arbitrary
+      # field names never enter the ETag header.
+      private def select_fingerprint(select_fields : Array(String)) : String
+        canonical = JSON.build do |json|
+          json.array do
+            select_fields.uniq.sort!.each { |field| json.string(field) }
+          end
+        end
+        Digest::SHA256.hexdigest(canonical)[0, 16]
       end
 
       # The single-document validator for a write response — the same

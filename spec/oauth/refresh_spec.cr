@@ -356,6 +356,48 @@ describe "OAuth::Refresh" do
     end
   end
 
+  it "fails refresh closed when the account status is missing" do
+    with_db do |db|
+      ctx = issue_app_token(db,
+        [oauth_grant("crm.Contact", [oauth_action("read", required: true)])],
+        [oauth_perm("read", "crm.Contact")])
+
+      db.exec("UPDATE projections SET content = content - 'status' " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", ctx[:account_id])
+
+      backdate_refresh_issued_at(ctx[:refresh_token])
+      ex = expect_raises(Facet::OAuth::Refresh::Error) do
+        Facet::OAuth::Refresh.call(db, ctx[:refresh_token], client_id: ctx[:client_id])
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("Account is not active")
+    end
+  end
+
+  it "fails refresh when the account row is outside iam.Account scope" do
+    with_db do |db|
+      account_id = "account_scope_moved"
+      Facet::Mutation::Client.create(db, "iam", "Account",
+        doc_id: account_id,
+        content: %({"status": "active", "roles": ["iam.Roles.reader"]}),
+        actioner_id: "system")
+      db.exec("UPDATE projections SET domain = 'crm', doc_type = 'Contact' " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+
+      session_id, refresh_id = Facet::IAM::RedisSession.create_app_session(
+        account_id: account_id, active_role: "iam.Roles.reader",
+        app: "app_scope_test", client_id: "cid_scope")
+      refresh_token = "#{session_id}.#{refresh_id}"
+      backdate_refresh_issued_at(refresh_token)
+
+      ex = expect_raises(Facet::OAuth::Refresh::Error) do
+        Facet::OAuth::Refresh.call(db, refresh_token, client_id: "cid_scope")
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("Account not found")
+    end
+  end
+
   it "rejects a browser-session refresh token (no app field) with invalid_grant" do
     with_db do |db|
       create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])

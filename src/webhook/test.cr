@@ -18,11 +18,13 @@ module Facet
     #
     # Unlike the delivery path nothing is enqueued — no `background_jobs`
     # row, no retry machinery. The operator wants one observed round trip,
-    # so the receiver's status / body / transport error are returned as
-    # data and the route answers 200 regardless of what the receiver did.
-    # Only Facet-side failures surface as their own status: 404 when the
-    # webhook does not exist, 422 when it is disabled or its transport
-    # fields cannot support a signed request.
+    # so the receiver's status / transport error are returned as data and
+    # the route answers 200 regardless of what the receiver did. Receiver
+    # response bodies and headers are not returned to the caller — the
+    # bounded body capture lives only in the call log. Only Facet-side
+    # failures surface as their own status: 404 when the webhook does not
+    # exist, 422 when it is disabled or its transport fields cannot support
+    # a signed request.
     #
     # The probe is logged as a call row (decision 8): `event = 'test'`,
     # `job_id` NULL, attempt 1. Only observed round trips are logged —
@@ -39,10 +41,10 @@ module Facet
     # is returned as a `Result` with `http_status` nil and
     # `transport_error` set.
     module Test
-      # The receiver's response body is capped at 4 KB — a receiver can
-      # return megabytes and the operator only needs enough to identify
-      # the failure. Shared convention with the dispatcher's call-log
-      # capture.
+      # The receiver's response body captured in the call log is capped at
+      # 4 KB — a receiver can return megabytes and the operator only needs
+      # enough to identify the failure. Shared convention with the
+      # dispatcher's call-log capture.
       MAX_RESPONSE_BODY_BYTES = Dispatcher::MAX_RESPONSE_BODY_BYTES
       TRUNCATION_MARKER       = Dispatcher::TRUNCATION_MARKER
 
@@ -50,11 +52,10 @@ module Facet
       # `signed_body` carries the exact JSON body that was signed and sent,
       # as the raw string (byte-identical to what went over the wire), so
       # the operator can verify a receiver-side signature failure offline.
-      # `duration_ms` is the transport wall time of the POST.
+      # `duration_ms` is the transport wall time of the POST. Receiver
+      # response bodies and headers are never part of this result.
       record Result,
         http_status : Int32?,
-        response_body : String?,
-        response_headers : Hash(String, String)?,
         transport_error : String?,
         duration_ms : Int64?,
         signed_body : String
@@ -130,8 +131,6 @@ module Facet
 
         Result.new(
           http_status: response.status.code,
-          response_body: response_body,
-          response_headers: header_map(response.headers),
           transport_error: nil,
           duration_ms: duration,
           signed_body: body,
@@ -245,8 +244,6 @@ module Facet
         )
         Result.new(
           http_status: nil,
-          response_body: nil,
-          response_headers: nil,
           transport_error: transport_error,
           duration_ms: duration,
           signed_body: body,
@@ -260,15 +257,6 @@ module Facet
       # Wall time of one POST, in whole milliseconds.
       private def self.elapsed_ms(started : Time::Instant) : Int64
         Transport.elapsed_ms(started)
-      end
-
-      # Multi-value headers collapse to one comma-joined entry per name.
-      private def self.header_map(headers : ::HTTP::Headers) : Hash(String, String)
-        map = Hash(String, String).new
-        headers.each do |name, values|
-          map[name] = values.join(", ")
-        end
-        map
       end
     end
   end

@@ -96,10 +96,10 @@ module Facet
       # the configured TTL, and emails the invite link. A second invite
       # upserts the slot, so the previous email's link dies immediately.
       #
-      # Rejected (422) for a missing or service account. `suspended` is
-      # allowed — the operator may bring the account back through the
-      # invite. Returns `first_invite` (true when the account held no
-      # `password` slot before the call) so the UI can label the button.
+      # Rejected (422) for a missing, service, or `disabled` account.
+      # `suspended` is allowed — the operator may bring the account back
+      # through the invite. Returns `first_invite` (true when the account held
+      # no `password` slot before the call) so the UI can label the button.
       #
       # A second invite inside the cooldown window
       # (`iam.invite_cooldown_seconds`) is refused with 429 before the
@@ -113,6 +113,10 @@ module Facet
         account = Helpers.find_account_by_id(db, account_id)
         return Facet::ServiceError.new(422, "Account not found") if account.nil?
         return Facet::ServiceError.new(422, "Service accounts cannot be invited") if account[:service_account]
+        return Facet::ServiceError.new(422, "Account is disabled") if account[:status] == "disabled"
+        unless account[:status].in?("active", "pending", "suspended")
+          return Facet::ServiceError.new(422, "Account is not active")
+        end
 
         if error = cooldown_error(db, account_id)
           return error

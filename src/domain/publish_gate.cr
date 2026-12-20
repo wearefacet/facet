@@ -69,22 +69,25 @@ module Facet
         context : String? = nil,
       ) : Array(Problem)
         domained = domained_definition(draft_def, target_domain)
-        return [] of Problem if Doctype::Structure.equal?(live_def, domained)
-
         id = subject_id || "#{target_domain}.#{domained.doctype}"
         tail = context || "the existing domain"
         problems = [] of Problem
 
-        if domained.schema_version != live_def.schema_version + 1
-          problems << Problem.new(
-            kind: :schema_version,
-            field: nil,
-            message: "Doctype '#{id}' changed structure: schema_version must be " \
-                     "#{live_def.schema_version + 1} (draft has #{domained.schema_version}) to publish over #{tail}",
-          )
-          # If the version itself is wrong, further migration-gap checks are
-          # meaningless — the gate would fail on the version first.
-          return problems
+        # Structural equality skips only the version-bump requirement. The
+        # definition is still validated: a legacy draft stored before an
+        # authoring gate must not republish unchanged without the gate.
+        unless Doctype::Structure.equal?(live_def, domained)
+          if domained.schema_version != live_def.schema_version + 1
+            problems << Problem.new(
+              kind: :schema_version,
+              field: nil,
+              message: "Doctype '#{id}' changed structure: schema_version must be " \
+                       "#{live_def.schema_version + 1} (draft has #{domained.schema_version}) to publish over #{tail}",
+            )
+            # If the version itself is wrong, further migration-gap checks are
+            # meaningless — the gate would fail on the version first.
+            return problems
+          end
         end
 
         # Full live validation + migration-gap check on the relinked

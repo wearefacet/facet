@@ -26,7 +26,8 @@ module Facet
     #    vocabulary is `read`/`create`/`update`/`delete`/`*`/a named action.
     #    A `write` line matches no operation, so it is refused here.
     # 2. Path locality — all nodes in a permission's `on` share one domain.
-    # 3. Wildcard path (`*.*` only — admin role).
+    # 3. Wildcard path (`*.*` only — admin role); a wildcard target cannot
+    #    carry a named scope.
     # 4. Scope reference — if `scope` is present and not `$all`, it must name
     #    a `$<named_scope>` alias. The alias must be declared on the leaf
     #    doctype definition's `scopes:` block. Resolves via `DefinitionStore`
@@ -819,9 +820,21 @@ module Facet
         idx : Int32,
         errors : Array(ValidationError),
       ) : Nil
-        # Wildcard permissions (admin) and unrestricted scopes are valid.
+        # Unrestricted permissions are valid.
         return if perm.unrestricted?
-        return if perm.domain == Permission::WILDCARD_DOMAIN
+
+        # A wildcard target `*.*` names no doctype, so a named scope cannot
+        # resolve against it. Refuse the line at authoring time instead of
+        # letting it answer `Scoped` on a surface that has no target doctype.
+        if perm.domain == Permission::WILDCARD_DOMAIN
+          errors << ValidationError.new(
+            field: nil,
+            message: "Permission ##{idx}: wildcard target '*.*' cannot carry a scope " \
+                     "(a wildcard names no doctype to resolve '$<name>' against)",
+            code: "rbac",
+          )
+          return
+        end
 
         aliases = perm.scope_aliases
         if aliases.empty?

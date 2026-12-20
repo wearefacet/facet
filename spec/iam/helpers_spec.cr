@@ -211,6 +211,33 @@ describe "Facet::IAM::Helpers.link_validity_text" do
   end
 end
 
+describe "Facet::IAM::Helpers account finders" do
+  it "reads a missing account status as empty, not active" do
+    with_db do |db|
+      account_id = "iam_account_no_status"
+      Facet::Mutation::Client.create(db, "iam", "Account",
+        doc_id: account_id, content: %({"roles": []}), actioner_id: "system")
+
+      account = Facet::IAM::Helpers.find_account_by_id(db, account_id)
+      account.should_not be_nil
+      account.not_nil![:status].should eq("")
+    end
+  end
+
+  it "scopes both finders to iam.Account rows" do
+    with_db do |db|
+      contact_id = "crm_contact_not_account"
+      Facet::Mutation::Client.create(db, "crm", "Contact",
+        doc_id: contact_id,
+        content: %({"status": "active", "roles": ["iam.Roles.admin"], "email": "contact@example.com"}),
+        actioner_id: "system")
+
+      Facet::IAM::Helpers.find_account_by_id(db, contact_id).should be_nil
+      Facet::IAM::Helpers.find_account_by_email(db, "contact@example.com").should be_nil
+    end
+  end
+end
+
 describe "Facet::IAM::Helpers.find_role_content" do
   it "refuses a bare role name — only the qualified projection id resolves" do
     with_db do |db|

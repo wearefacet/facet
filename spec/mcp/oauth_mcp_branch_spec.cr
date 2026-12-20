@@ -250,6 +250,85 @@ describe "OAuth MCP branch" do
     end
   end
 
+  it "rejects token redemption when the account is disabled between authorize and token" do
+    with_db do |db|
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
+      issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
+
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+        account_id, "disabled")
+
+      ex = expect_raises(Facet::OAuth::Token::Error) do
+        Facet::OAuth::Token.call(
+          db,
+          grant_type: "authorization_code",
+          code: issued_code.code,
+          redirect_uri: params.redirect_uri,
+          code_verifier: "mcp_verifier",
+          client_id: client_id,
+        )
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("Account is not active")
+    end
+  end
+
+  it "rejects token redemption when the account status is missing (fail closed)" do
+    with_db do |db|
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
+      issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
+
+      db.exec("UPDATE projections SET content = content - 'status' " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+
+      ex = expect_raises(Facet::OAuth::Token::Error) do
+        Facet::OAuth::Token.call(
+          db,
+          grant_type: "authorization_code",
+          code: issued_code.code,
+          redirect_uri: params.redirect_uri,
+          code_verifier: "mcp_verifier",
+          client_id: client_id,
+        )
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("Account is not active")
+    end
+  end
+
+  it "rejects token redemption when the role connectivity excludes mcp" do
+    with_db do |db|
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      client_id = create_test_mcp_client(db)
+      params = mcp_params(client_id)
+      issued_code = Facet::OAuth::Authorize.issue_mcp_code(db, account_id, params, "iam.Roles.editor")
+
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{connectivity}', '[]'::jsonb) " \
+              "WHERE domain = 'iam' AND doc_type = 'Roles' AND id = 'iam.Roles.editor' AND deleted_at IS NULL")
+
+      ex = expect_raises(Facet::OAuth::Token::Error) do
+        Facet::OAuth::Token.call(
+          db,
+          grant_type: "authorization_code",
+          code: issued_code.code,
+          redirect_uri: params.redirect_uri,
+          code_verifier: "mcp_verifier",
+          client_id: client_id,
+        )
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("connectivity excludes")
+    end
+  end
+
   it "refreshes an MCP session with account-active + role-held revalidation only" do
     with_db do |db|
       create_test_role(db, "editor", [oauth_perm("read", "*.*")])

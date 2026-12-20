@@ -618,19 +618,65 @@ describe "app.App allowed_origins (CORS origin gate)" do
     with_db { |db| seed_app_doctypes(db) }
   end
 
-  it "accepts owned origins (app host, redirect host, loopback, several entries)" do
+  it "accepts owned origins (app host and redirect host with matching ports)" do
     with_db do |db|
       body = %({
         "slug": "origins-ok-#{unique_suffix}",
         "name": "Origins OK",
         "host": "crm.example.com",
         "redirect_uris": ["https://partner.example.org:8443/cb"],
-        "allowed_origins": ["https://crm.example.com", "http://localhost:5173", "https://partner.example.org:8443"]
+        "allowed_origins": ["https://crm.example.com", "https://partner.example.org:8443"]
       })
       result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
       proj = expect_create_success(result).projection
       proj.content["allowed_origins"].as_a.map(&.as_s).should eq(
-        ["https://crm.example.com", "http://localhost:5173", "https://partner.example.org:8443"])
+        ["https://crm.example.com", "https://partner.example.org:8443"])
+    end
+  end
+
+  it "accepts a loopback origin only when the app has a matching loopback rule" do
+    with_db do |db|
+      body = %({
+        "slug": "origins-loopback-#{unique_suffix}",
+        "name": "Origins Loopback",
+        "redirect_uris": ["http://localhost:*"],
+        "allowed_origins": ["http://localhost:5173"]
+      })
+      result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+      proj = expect_create_success(result).projection
+      proj.content["allowed_origins"].as_a.map(&.as_s).should eq(["http://localhost:5173"])
+    end
+  end
+
+  it "rejects arbitrary localhost and port mismatches" do
+    with_db do |db|
+      cases = [
+        {
+          %({ "host": "crm.example.com" }),
+          "http://localhost:5173",
+        },
+        {
+          %({ "host": "crm.example.com" }),
+          "https://crm.example.com:8443",
+        },
+        {
+          %({ "redirect_uris": ["https://partner.example.org:8443/cb"] }),
+          "https://partner.example.org:9443",
+        },
+      ]
+      cases.each do |overrides, origin|
+        body = %({
+          "slug": "origins-own-#{unique_suffix}",
+          "name": "Origins Ownership",
+          "allowed_origins": [#{origin.to_json}]
+        })
+        body = JSON.parse(body).as_h.merge(JSON.parse(overrides).as_h).to_json
+        result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+        err = expect_create_error(result, 422)
+        err.details.not_nil!.any? do |e|
+          e.message.includes?("allowed_origins") && e.message.includes?("must belong to the app host")
+        end.should be_true
+      end
     end
   end
 

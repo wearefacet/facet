@@ -347,5 +347,62 @@ describe "Artifact multipart intake" do
       result.as(Facet::ServiceError).status.should eq(413)
       multipart_tempfile_count.should eq(before)
     end
+
+    it "rejects many tiny file parts once the part cap is reached and cleans up tempfiles" do
+      part_count = 500
+      io = IO::Memory.new
+      HTTP::FormData.build(io, MP_BOUNDARY) do |form|
+        form.field("$content", %({}))
+        part_count.times do |i|
+          form.file("file", IO::Memory.new(Bytes.new(0)),
+            HTTP::FormData::FileMetadata.new(filename: "f#{i}.txt"))
+        end
+      end
+      env = multipart_parse_env(IO::Memory.new(io.to_s))
+      before = multipart_tempfile_count
+
+      result = Facet::Artifact::Multipart.parse(env, max_file_parts: 8)
+
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(413)
+      err.message.should contain("file part count")
+      multipart_tempfile_count.should eq(before)
+    end
+
+    it "rejects a request with more file parts than the default cap and cleans up" do
+      io = IO::Memory.new
+      HTTP::FormData.build(io, MP_BOUNDARY) do |form|
+        form.field("$content", %({}))
+        (Facet::Artifact::Multipart::MULTIPART_MAX_FILE_PARTS + 1).times do |i|
+          form.file("file", IO::Memory.new(Bytes.new(0)),
+            HTTP::FormData::FileMetadata.new(filename: "f#{i}.txt"))
+        end
+      end
+      env = multipart_parse_env(IO::Memory.new(io.to_s))
+      before = multipart_tempfile_count
+
+      result = Facet::Artifact::Multipart.parse(env)
+
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(413)
+      multipart_tempfile_count.should eq(before)
+    end
+
+    it "returns 422 for malformed multipart framing and cleans up earlier tempfiles" do
+      body = "--#{MP_BOUNDARY}\r\n" \
+             "Content-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\n" \
+             "partial-body-without-closing-boundary"
+      env = multipart_parse_env(IO::Memory.new(body))
+      before = multipart_tempfile_count
+
+      result = Facet::Artifact::Multipart.parse(env)
+
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(422)
+      err.message.should contain("Invalid multipart body")
+      multipart_tempfile_count.should eq(before)
+    end
   end
 end

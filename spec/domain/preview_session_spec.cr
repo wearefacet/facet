@@ -109,6 +109,12 @@ describe "POST /Api/core/Domain/:id/preview-session" do
     assert_http_status(resp, 201)
     token = JSON.parse(resp.body)["data"]["token"].as_s
 
+    # The preview token revalidates the live account and its role claim.
+    with_db do |db|
+      create_test_account(db, email: "editor@example.com",
+        roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor", doc_id: "account_editor")
+    end
+
     Facet::HTTP::AuthHandler.enabled = true
     begin
       ctx = Facet::HTTP::AuthHandler.auth_context_from_request(

@@ -12,6 +12,7 @@ require "../doctype/definition_store"
 require "../document/create"
 require "../document/update"
 require "../util/script_helpers"
+require "./field_guard"
 
 module Facet
   module App
@@ -156,6 +157,13 @@ module Facet
         # only passes when the target row satisfies the scope's `where` —
         # the same rule as update.
         return Facet::ServiceError.new(403, "Forbidden") unless RBAC::WriteEnforcer.authorize_action(db, "app", "App", app_id, "deploy", caller)
+
+        # App-scoped callers deploy only their own app; `caller.app_id` is
+        # the app projection id. Operators and system callers carry no
+        # `app_id` and keep the standard gate.
+        if owner_error = Facet::App::FieldGuard.validate_ownership(app_id, caller)
+          return owner_error
+        end
 
         # A draft or disabled app cannot receive a deployment on any
         # credential path. Neither can a registration marked `no_asset` —

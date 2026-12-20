@@ -243,8 +243,10 @@ describe "MFA management security" do
       mfa_enabled?(db, account_id).should be_true
 
       new_code = Facet::IAM::TOTP.generate(new_secret)
+      # The setup confirmation consumed the current TOTP step; use the next
+      # step so the confirmation is not a replay.
       verify = mfa_security_post("/Api/iam/mfa/totp/verify", headers,
-        {"code" => new_code, "mfa_code" => Facet::IAM::TOTP.generate(old_secret)})
+        {"code" => new_code, "mfa_code" => Facet::IAM::TOTP.generate(old_secret, Time.utc.to_unix + 30)})
       assert_http_status(verify, 200)
       Facet::Secrets.reveal(db, doc_ref, "mfa").should eq(new_secret)
       Facet::Secrets.reveal(db, doc_ref, "mfa_pending").should be_nil
@@ -254,6 +256,26 @@ describe "MFA management security" do
       replay = Facet::IAM::MFA.verify(db, account_id, new_code)
       replay.should be_a(Facet::ServiceError)
       replay.as(Facet::ServiceError).status.should eq(401)
+    end
+  end
+
+  it "rejects replaying the same TOTP code for a second recent confirmation" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "mfa-confirm-replay@example.com",
+        password: "pw-pw-pw", mfa_enabled: true)
+      doc_ref = "iam.Account.#{account_id}"
+      secret = Facet::IAM::TOTP.generate_secret
+      Facet::Secrets.set(db, doc_ref, "mfa", secret,
+        mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
+      code = Facet::IAM::TOTP.generate(secret)
+
+      Facet::IAM::MFA.confirm_recent(db, account_id, nil, code).should be_nil
+
+      replay = Facet::IAM::MFA.confirm_recent(db, account_id, nil, code)
+      replay.should be_a(Facet::ServiceError)
+      err = replay.as(Facet::ServiceError)
+      err.status.should eq(403)
+      err.message.should eq("Recent confirmation is invalid")
     end
   end
 

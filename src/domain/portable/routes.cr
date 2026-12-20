@@ -5,6 +5,7 @@ require "json"
 require "kemal"
 require "../../database"
 require "../../config"
+require "../../http/caching"
 require "../../http/helpers"
 require "../../rbac"
 require "../../rbac/read_enforcer"
@@ -40,10 +41,13 @@ module Facet
       # download routes are requester-scoped: the job payload carries the
       # requesting account, role, app, and API key, and the route answers
       # only when the full provenance matches the caller. The download and
+      # The download and
       # the wait-mode success stream also rebuild the stored caller's live
-      # principal and recheck current read permission. An unknown job, a
-      # provenance mismatch, and a pruned artifact all answer `404`, never
-      # `403`, so job ids do not leak.
+      # principal, recheck current read permission, and compare the live
+      # authorization fingerprint with the fingerprint stored in the job
+      # result. An unknown job, a provenance mismatch, a missing or changed
+      # fingerprint, and a pruned artifact all answer `404`, never `403`, so
+      # job ids do not leak.
       #
       # Export gates on **read** access to the `core.Domain` document
       # (the domain document); import gates on **write** access — create
@@ -365,19 +369,8 @@ module Facet
           target = into && !into.empty? ? into : bundle.source_domain
           target_exists = Util::Projections.exists?(db, "core", "Domain", target)
 
-          # Gate before conflict: a caller without the write permission
-          # the operation would use never learns whether the target
-          # exists. A fresh import answers under the create gate even
-          # when the target exists — the operation it asked for is a
-          # create, so create is the permission it must hold.
-          gate_message = denied_write_message(db, auth, target, target_exists && merge)
-          return ServiceError.new(403, gate_message) if gate_message
-
-          if target_exists && !merge
-            return ServiceError.new(
-              409,
-              "Domain '#{target}' already exists; pass merge=true to overwrite.",
-            )
+          if gate_error = target_gate_error(db, bundle, target, target_exists, merge, auth)
+            return gate_error
           end
 
           artifact = ImportExport::Artifacts.put(
@@ -391,6 +384,36 @@ module Facet
         end
 
         private record Staged, payload : JSON::Any, target : String
+
+        # The target-side gates of an import, in order: the `core.Domain`
+        # write gate, the bundle surface preflight, and the conflict check.
+        # The write gate runs before the conflict check so a caller without
+        # the permission never learns whether the target exists. A fresh
+        # import answers under the create gate even when the target exists —
+        # the operation it asked for is a create, so create is the permission
+        # it must hold.
+        private def self.target_gate_error(
+          db : DB::Connection,
+          bundle : Archive::Bundle,
+          target : String,
+          target_exists : Bool,
+          merge : Bool,
+          auth : RBAC::AuthContext,
+        ) : ServiceError?
+          if gate_message = denied_write_message(db, auth, target, target_exists && merge)
+            return ServiceError.new(403, gate_message)
+          end
+          if preflight = Import.authorization_error(db, bundle, target, target_exists && merge, auth)
+            return preflight
+          end
+          if target_exists && !merge
+            return ServiceError.new(
+              409,
+              "Domain '#{target}' already exists; pass merge=true to overwrite.",
+            )
+          end
+          nil
+        end
 
         # The live-domain name grammar, shared with `Domain::Publish`:
         # lowercase alphanumeric + dashes, no `_` prefix (reserved for
@@ -518,11 +541,14 @@ module Facet
             next nil unless found
             next nil unless found.kind == ExportJob::KIND
 
-            domain = download_domain(db, found)
-            next nil unless domain
-
             outcome = Jobs::Queries.find_outcome(db, job_id)
             next nil unless outcome && outcome.status == "succeeded"
+
+            expected_fingerprint = authorization_fingerprint_of(outcome.result)
+            next nil unless expected_fingerprint
+
+            domain = download_domain(db, found, expected_fingerprint)
+            next nil unless domain
 
             artifact_id = outcome.result.try(&.as_h?).try(&.["artifact_id"]?).try(&.as_s?)
             next nil if artifact_id.nil? || artifact_id.empty?
@@ -584,24 +610,25 @@ module Facet
               if artifact_id.nil? || artifact_id.empty?
                 return Facet::HTTP::Helpers.write_json(env, 500, {job_id: job_id, error: "Export result carries no artifact id"})
               end
+              expected_fingerprint = authorization_fingerprint_of(resolved[:result])
+              return Facet::HTTP::Helpers.error_response(env, 404, "Not found") unless expected_fingerprint
 
-              resolved2 = Database.with_db(:read_only) do |db|
-                artifact = Artifact::Store.find_artifact(db, artifact_id)
-                next nil if artifact.nil? || artifact.deleted_at
+              checked = Database.with_db(:read_only) do |db|
                 job = Jobs::Queries.find(db, job_id)
                 next nil unless job
-                {artifact: artifact, domain: download_domain(db, job)}
+                domain = download_domain(db, job, expected_fingerprint)
+                next nil unless domain
+                artifact = Artifact::Store.find_artifact(db, artifact_id)
+                {artifact: artifact, domain: domain}
               end
-              unless resolved2
+              return Facet::HTTP::Helpers.error_response(env, 404, "Not found") unless checked
+
+              artifact = checked[:artifact]
+              if artifact.nil? || artifact.deleted_at
                 return Facet::HTTP::Helpers.write_json(env, 500, {job_id: job_id, error: "Export artifact is gone (pruned)"})
               end
 
-              domain = resolved2[:domain]
-              unless domain
-                return Facet::HTTP::Helpers.error_response(env, 404, "Not found")
-              end
-
-              return stream_zip(env, domain, resolved2[:artifact])
+              return stream_zip(env, checked[:domain], artifact)
             end
 
             return Facet::HTTP::Helpers.write_json(env, 200, {
@@ -646,13 +673,18 @@ module Facet
           job
         end
 
-        # Rebuilds the stored caller's live principal and rechecks read
-        # access on the exported `core.Domain` document at download and
-        # wait-mode stream time — provenance matching alone must not keep
-        # the file reachable after authorization is revoked. Returns the
-        # exported domain when the caller is live and may read it, else
-        # `nil`.
-        private def self.download_domain(db : DB::Connection, job : Jobs::Job) : String?
+        # Rebuilds the stored caller's live principal, rechecks read access
+        # on the exported `core.Domain` document, and compares the live
+        # authorization fingerprint with the stored one at download and
+        # wait-mode stream time — provenance matching alone must not keep the
+        # file reachable after authorization is revoked or changed. Returns
+        # the exported domain when the caller may still download the artifact,
+        # else `nil`.
+        private def self.download_domain(
+          db : DB::Connection,
+          job : Jobs::Job,
+          expected_fingerprint : String,
+        ) : String?
           domain = job.payload["domain"]?.try(&.as_s?)
           return nil if domain.nil? || domain.empty?
           caller = job.payload.as_h?.try { |h| ImportExport::CallerContext.caller_from_payload(h) }
@@ -660,7 +692,17 @@ module Facet
           auth = ImportExport::CallerContext.rebuild_or_nil(db, caller)
           return nil unless auth
           return nil unless RBAC::ReadEnforcer.authorized?(db, "core", "Domain", domain, auth)
+          current = HTTP::Caching.export_artifact_fingerprint(db, auth, "core", "Domain")
+          return nil unless current == expected_fingerprint
           domain
+        end
+
+        # The stored authorization binding of an export result. A result
+        # without one (a legacy job) is rejected: the route fails closed
+        # rather than serving an unbound artifact.
+        private def self.authorization_fingerprint_of(result : JSON::Any?) : String?
+          value = result.try(&.as_h?).try(&.["authorization_fingerprint"]?).try(&.as_s?)
+          value.nil? || value.empty? ? nil : value
         end
 
         private def self.terminal?(status : String) : Bool

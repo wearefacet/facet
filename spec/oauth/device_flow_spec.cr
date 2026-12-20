@@ -381,6 +381,47 @@ describe "OAuth — device authorization flow (RFC 8628)" do
     end
   end
 
+  it "rejects redemption when the account is disabled before the poll" do
+    with_db do |db|
+      world = seed_cli_world(db)
+      resp = device_post_authorization(URI::Params.encode({"client_id" => world[:client_id]}))
+      user_code = JSON.parse(resp.body)["user_code"].as_s
+      device_code = JSON.parse(resp.body)["device_code"].as_s
+
+      approve = device_post_json("/OAuth/device/approve", world[:session],
+        %({"user_code": #{user_code.to_json}, "role": "iam.Roles.reader"}))
+      assert_http_status(approve, 204)
+
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+        world[:account_id], "disabled")
+
+      denied = device_post_token(device_poll_body(device_code, world[:client_id]))
+      assert_http_status(denied, 400)
+      JSON.parse(denied.body)["error"].as_s.should eq("invalid_grant")
+    end
+  end
+
+  it "rejects redemption when the account lost the role before the poll" do
+    with_db do |db|
+      world = seed_cli_world(db)
+      resp = device_post_authorization(URI::Params.encode({"client_id" => world[:client_id]}))
+      user_code = JSON.parse(resp.body)["user_code"].as_s
+      device_code = JSON.parse(resp.body)["device_code"].as_s
+
+      approve = device_post_json("/OAuth/device/approve", world[:session],
+        %({"user_code": #{user_code.to_json}, "role": "iam.Roles.reader"}))
+      assert_http_status(approve, 204)
+
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", world[:account_id])
+
+      denied = device_post_token(device_poll_body(device_code, world[:client_id]))
+      assert_http_status(denied, 400)
+      JSON.parse(denied.body)["error"].as_s.should eq("invalid_grant")
+    end
+  end
+
   it "answers 401 for an unauthenticated lookup, approve, and deny" do
     with_db do |db|
       seed_cli_world(db)

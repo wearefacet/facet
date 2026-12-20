@@ -204,7 +204,7 @@ describe Facet::Index::List do
     end
   end
 
-  it "allows a scoped wildcard-read caller (Scoped passes like the global audit)" do
+  it "denies a scoped wildcard-read caller" do
     with_db do |db|
       role_content = %({"name": "idxlist_scoped_role", "visible_tags": ["default"], "permissions": [{"action": "read", "on": "*.*", "scope": ["mine"]}]})
       Facet::Mutation::Client.create(db, "iam", "Role", doc_id: "idxlist_scoped_role", content: role_content, actioner_id: "system")
@@ -216,7 +216,41 @@ describe Facet::Index::List do
       idx_list_insert(db, IDX_DOMAIN, "LScoped", "name", "btree", "active", "idx_env_idxlist_s")
 
       result = Facet::Index::List.call(db, auth_context: auth)
-      result.should be_a(Facet::Index::List::Result)
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(403)
+    end
+  end
+
+  it "denies an app-scoped caller carrying a wildcard read" do
+    with_db do |db|
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "idxlist_app_role",
+        visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+        permissions: [Facet::RBAC::Permission.new(action: "read", domain: "*", path: ["*"])],
+      )
+      grant = Facet::RBAC::EffectiveScope.new([] of Facet::RBAC::EffectiveScope::Entry)
+      auth = Facet::RBAC::AuthContext.app_scoped("idxlist_app_acc", role, grant, "app_idx")
+
+      result = Facet::Index::List.call(db, auth_context: auth)
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(403)
+    end
+  end
+
+  it "answers 422 when the filter map exceeds MAX_FILTERS" do
+    with_db do |db|
+      filters = {} of String => JSON::Any
+      (Facet::Util::FilterSet::MAX_FILTERS + 1).times do |i|
+        filters["field_#{i}__eq"] = JSON::Any.new("v")
+      end
+
+      result = Facet::Index::List.call(db, filters: filters, auth_context: Facet::RBAC::AuthContext.system)
+      error = result.as(Facet::ServiceError)
+      error.status.should eq(422)
+      error.message.should contain("Too many filters: 101")
+      detail = error.details.try(&.first?)
+      detail.try(&.field).should eq("filters")
+      detail.try(&.code).should eq("too_many_filters")
     end
   end
 end
@@ -551,6 +585,17 @@ describe "POST /Api/Indexes/:id/retry" do
 
   it "answers 403 for a denied caller" do
     resp = call_api_as(HTTP::Request.new("POST", "/Api/Indexes/01HZZZZZZZZZZZZZZZZZZZZZZZ/retry"), Facet::RBAC::AuthContext.denied)
+    assert_http_status(resp, 403)
+  end
+
+  it "answers 403 for a scoped wildcard-read caller" do
+    role = Facet::RBAC::ActiveRole.new(
+      role_id: "idxlist_retry_scoped",
+      visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+      permissions: [Facet::RBAC::Permission.new(action: "read", domain: "*", path: ["*"], scope: "$mine")],
+    )
+    auth = Facet::RBAC::AuthContext.authenticated("idxlist_retry_scoped_acc", role)
+    resp = call_api_as(HTTP::Request.new("POST", "/Api/Indexes/01HZZZZZZZZZZZZZZZZZZZZZZZ/retry"), auth)
     assert_http_status(resp, 403)
   end
 

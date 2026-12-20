@@ -214,5 +214,99 @@ module Facet
         Cron::EventLagCheck.max_lag.should eq(0)
       end
     end
+
+    it "warns on age for an unknown-lag group that still has unread entries" do
+      with_event_redis(TEST_LAG_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        held_id = "#{now_ms - 700_000}-0"
+        deleted_id = "#{now_ms - 300_000}-0"
+        unread_id = "#{now_ms - 1_000}-0"
+        redis.xadd(key, held_id, {"msg" => "held"})
+        redis.xadd(key, deleted_id, {"msg" => "deleted"})
+        redis.xadd(key, unread_id, {"msg" => "unread"})
+        redis.xgroup_create(key, "cg:repl:sales", id: held_id)
+        # Deleting an unread entry above the group position makes Redis
+        # unable to compute its lag. One unread entry remains.
+        redis.xdel(key, deleted_id)
+        parsed_lag = Cron::EventLagCheck.parse_group(redis.xinfo_groups(key).as(Array).first)[1]
+        parsed_lag.should be_nil
+
+        warns = Cron::EventLagCheck.scan(
+          redis, warn_entries: 100_i64, maxlen: 1_000_000_i64, retention_seconds: 600_i64
+        )
+
+        warns.size.should eq(1)
+        warn = warns.first
+        warn.group.should eq("cg:repl:sales")
+        # The fallback counts the one remaining unread entry.
+        warn.lag.should eq(1)
+        warn.over_age.should be_true
+        warn.age_seconds.not_nil!.should be >= 700
+        # Seven hundred seconds, not an epoch-sized value.
+        warn.age_seconds.not_nil!.should be < 86_400
+        Cron::EventLagCheck.max_lag.should eq(1)
+      end
+    end
+
+    it "warns on count for an unknown-lag group with unread entries over the threshold" do
+      with_event_redis(TEST_LAG_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        held_id = "#{now_ms - 60_000}-0"
+        deleted_id = "#{now_ms - 50_000}-0"
+        redis.xadd(key, held_id, {"msg" => "held"})
+        redis.xadd(key, deleted_id, {"msg" => "deleted"})
+        unread_ms = now_ms - 10_000
+        4.times do |seq|
+          redis.xadd(key, "#{unread_ms}-#{seq}", {"msg" => "unread"})
+        end
+        redis.xgroup_create(key, "cg:repl:sales", id: held_id)
+        redis.xdel(key, deleted_id)
+        parsed_lag = Cron::EventLagCheck.parse_group(redis.xinfo_groups(key).as(Array).first)[1]
+        parsed_lag.should be_nil
+
+        warns = Cron::EventLagCheck.scan(
+          redis, warn_entries: 2_i64, maxlen: 1_000_000_i64, retention_seconds: 600_i64
+        )
+
+        warns.size.should eq(1)
+        warn = warns.first
+        warn.group.should eq("cg:repl:sales")
+        # Four unread entries exist; the bounded XRANGE reply stops at
+        # warn_entries + 1, which still exceeds the threshold.
+        warn.lag.should eq(3)
+        warn.over_age.should be_false
+        Cron::EventLagCheck.max_lag.should eq(3)
+      end
+    end
+
+    it "stays silent for a caught-up group whose lag is unknown" do
+      with_event_redis(TEST_LAG_REDIS_URL) do |redis|
+        key = "FACET:RESOURCE:sales:Invoice$0"
+        now_ms = Time.utc.to_unix_ms
+        held_id = "#{now_ms - 700_000}-0"
+        deleted_id = "#{now_ms - 300_000}-0"
+        redis.xadd(key, held_id, {"msg" => "held"})
+        redis.xadd(key, deleted_id, {"msg" => "deleted"})
+        redis.xgroup_create(key, "cg:repl:sales", id: held_id)
+        redis.xdel(key, deleted_id)
+        parsed_lag = Cron::EventLagCheck.parse_group(redis.xinfo_groups(key).as(Array).first)[1]
+        parsed_lag.should be_nil
+
+        warns = Cron::EventLagCheck.scan(
+          redis, warn_entries: 100_i64, maxlen: 1_000_000_i64, retention_seconds: 600_i64
+        )
+
+        # No entry waits above last-delivered-id: the old position is safe.
+        warns.should be_empty
+        Cron::EventLagCheck.max_lag.should eq(0)
+      end
+    end
+
+    it "treats millisecond 0 as no usable timestamp" do
+      Cron::EventLagCheck.id_ms("0-1").should be_nil
+      Cron::EventLagCheck.id_ms("1000-1").should eq(1000)
+    end
   end
 end

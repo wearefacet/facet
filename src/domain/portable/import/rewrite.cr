@@ -168,43 +168,50 @@ module Facet
           # render — a recording pass collects the tokens, one query per
           # target doctype fetches the stored labels, and the second
           # render computes the final values — never one query per row.
-          last_id = ""
-          loop do
-            rows = db.query_all(
-              "SELECT id, content, display_name FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL AND id > $3 ORDER BY id LIMIT #{BACKFILL_BATCH}",
-              domain_segment, doctype_segment, last_id,
-            ) do |rs|
-              {rs.read(String), rs.read(JSON::Any), rs.read(String?)}
-            end
-            break if rows.empty?
-            last_id = rows.last[0]
+          begin
+            last_id = ""
+            loop do
+              rows = db.query_all(
+                "SELECT id, content, display_name FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL AND id > $3 ORDER BY id LIMIT #{BACKFILL_BATCH}",
+                domain_segment, doctype_segment, last_id,
+              ) do |rs|
+                {rs.read(String), rs.read(JSON::Any), rs.read(String?)}
+              end
+              break if rows.empty?
+              last_id = rows.last[0]
 
-            tokens = Set({String, String}).new
-            rows.each do |(_, content, _)|
-              recorder = RecordingResolver.new
-              display = Document::DisplayName.compute(defn, content, recorder)
-              Document::Search.compute(defn, content, recorder, display)
-              tokens.concat(recorder.tokens)
-            end
-            resolver = MapResolver.new(prefetch_display_names(db, tokens))
+              tokens = Set({String, String}).new
+              rows.each do |(_, content, _)|
+                recorder = RecordingResolver.new
+                display = Document::DisplayName.compute(defn, content, recorder)
+                Document::Search.compute(defn, content, recorder, display)
+                tokens.concat(recorder.tokens)
+              end
+              resolver = MapResolver.new(prefetch_display_names(db, tokens))
 
-            rows.each do |(doc_id, content, current_dn)|
-              new_dn = Document::DisplayName.compute(defn, content, resolver)
-              next if new_dn == current_dn
+              rows.each do |(doc_id, content, current_dn)|
+                new_dn = Document::DisplayName.compute(defn, content, resolver)
+                next if new_dn == current_dn
 
-              if search_template.nil? || search_template.empty?
-                new_search = Document::Search.compute(defn, content, resolver, new_dn)
-                db.exec(
-                  "UPDATE projections SET display_name = $1, search = $2, updated_at = now() WHERE domain = $3 AND doc_type = $4 AND id = $5",
-                  new_dn, new_search, domain_segment, doctype_segment, doc_id,
-                )
-              else
-                db.exec(
-                  "UPDATE projections SET display_name = $1, updated_at = now() WHERE domain = $2 AND doc_type = $3 AND id = $4",
-                  new_dn, domain_segment, doctype_segment, doc_id,
-                )
+                if search_template.nil? || search_template.empty?
+                  new_search = Document::Search.compute(defn, content, resolver, new_dn)
+                  db.exec(
+                    "UPDATE projections SET display_name = $1, search = $2, updated_at = now() WHERE domain = $3 AND doc_type = $4 AND id = $5",
+                    new_dn, new_search, domain_segment, doctype_segment, doc_id,
+                  )
+                else
+                  db.exec(
+                    "UPDATE projections SET display_name = $1, updated_at = now() WHERE domain = $2 AND doc_type = $3 AND id = $4",
+                    new_dn, domain_segment, doctype_segment, doc_id,
+                  )
+                end
               end
             end
+          rescue ex : Templating::Error
+            # This backfill runs after the import committed. A legacy
+            # template that fails to render must not turn a committed
+            # import into an unhandled failure.
+            Log.warn { "Skipping display_name backfill for #{target_qualified}: #{ex.message}" }
           end
         end
 
@@ -296,6 +303,12 @@ module Facet
             field = defn.fields[root]?
             field && field.reference?
           end
+        rescue ex : Templating::Error
+          # A legacy template may use a tag that inspection does not
+          # support. Skip the post-commit refresh instead of raising after
+          # the import committed.
+          Log.warn { "Skipping display_name backfill: cannot inspect template: #{ex.message}" }
+          false
         end
       end
     end

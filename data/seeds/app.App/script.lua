@@ -2,6 +2,53 @@
 -- Module pattern: returns a table of exported functions.
 local export = {}
 
+-- Fields an app-scoped caller may never write on app.App.
+local APP_SCOPED_PROTECTED_FIELDS = {
+  "grants",
+  "service_role_id",
+  "service_account_id",
+  "redirect_uris",
+  "allowed_origins",
+  "host",
+  "active_deployment",
+  "status",
+  "client_type",
+  "no_asset",
+  "assistant_enabled",
+  "assistant_prompt",
+  "owner_id",
+  "compatible_roles",
+}
+
+-- Defaults the create pipeline applies before the hook runs. The create
+-- hook sees these values even when the caller omitted the field, so an
+-- app-scoped create accepts the default value only. The Crystal raw-key
+-- guard rejects any explicitly supplied protected field before this hook.
+local APP_SCOPED_CREATE_DEFAULTS = {
+  status = "draft",
+  client_type = "public",
+  no_asset = false,
+  assistant_enabled = false,
+}
+
+-- Defence-in-depth create guard for app-scoped actors. The Crystal guard
+-- is the primary check because ctx.root is post-default and cannot tell an
+-- explicit null from an absent key.
+local function guard_app_scoped_create(ctx)
+  if not (ctx.actor and ctx.actor.app_id) then
+    return
+  end
+  for _, field in ipairs(APP_SCOPED_PROTECTED_FIELDS) do
+    local value = ctx.root[field]
+    if value ~= nil then
+      local default = APP_SCOPED_CREATE_DEFAULTS[field]
+      if default == nil or value ~= default then
+        ctx.error(field .. " cannot be modified by an app-scoped caller")
+      end
+    end
+  end
+end
+
 -- Validates the optional `host` field: shape first, then the Facet
 -- reserved-host set. Runs on create and on every update that touches the
 -- field, so a host can never enter the document in a form the dispatcher
@@ -97,13 +144,15 @@ end
 -- no query, no fragment, no wildcard. The scheme is https, or http on a
 -- loopback host (the same scheme-follows-host rule as redirect_uris).
 --
--- Ownership: the origin's scheme + host must match the app's custom `host`,
--- one of the registered `redirect_uris`, an automatic origin derived from
--- `app_hosting.domains` (unless `no_asset`), or be a loopback origin. The
--- check reads the merged root, so a host or redirect_uris change re-checks
--- the stored origins. The parse and ownership checks run through the
--- util.valid_origin and util.origin_owned bindings (Crystal-backed), since
--- Lua patterns cannot parse a URI.
+-- Ownership: the origin's scheme, host, and port must match the app's
+-- custom `host` (https, no port), one of the registered `redirect_uris`
+-- (same port; a `*` loopback redirect port accepts any port), or an
+-- automatic origin derived from `app_hosting.domains` (unless `no_asset`).
+-- A loopback origin is accepted only when one of those rules is loopback.
+-- The check reads the merged root, so a host or redirect_uris change
+-- re-checks the stored origins. The parse and ownership checks run through
+-- the util.valid_origin and util.origin_owned bindings (Crystal-backed),
+-- since Lua patterns cannot parse a URI.
 local function validate_allowed_origins(ctx, origins)
   if origins == nil then
     return
@@ -118,7 +167,7 @@ local function validate_allowed_origins(ctx, origins)
       return
     end
     if not util.origin_owned(origin, ctx.root.host, ctx.root.redirect_uris, ctx.root.slug, ctx.root.no_asset == true) then
-      ctx.error("allowed_origins entry '" .. origin .. "' must belong to the app host, a registered redirect URI, an automatic app origin, or be a loopback origin")
+      ctx.error("allowed_origins entry '" .. origin .. "' must belong to the app host, a registered redirect URI, or an automatic app origin (scheme, host, and port must match)")
       return
     end
   end
@@ -137,6 +186,7 @@ end
 -- hook is the only writer. It overwrites any caller-supplied value to
 -- guarantee the invariant.
 function export.create(ctx)
+  guard_app_scoped_create(ctx)
   ctx.root.client_id = util.ulid()
   validate_host(ctx, ctx.root.host)
   validate_redirect_uris(ctx, ctx.root.redirect_uris)
@@ -163,13 +213,13 @@ end
 --
 -- App-scoped guard: an app-scoped caller (a service account acting for
 -- an app — `ctx.actor.app_id` present) may never edit the grant ceiling,
--- service identity, origins, host, deployment pointer, status, or client
--- type. Without this guard a CLI holder with `update` on app.App could
--- PATCH its own document and self-modify the ceiling or open its origin —
--- a privilege-escalation path. Operators (session callers, no `app_id` on
--- the actor) keep full edit rights. The document update pipeline also
--- checks the raw patch keys in Crystal, so JSON null values cannot bypass
--- this Lua check.
+-- service identity, origins, host, deployment pointer, status, client
+-- type, asset flag, or assistant/ownership metadata. Without this guard a
+-- CLI holder with `update` on app.App could PATCH its own document and
+-- self-modify the ceiling or open its origin — a privilege-escalation
+-- path. Operators (session callers, no `app_id` on the actor) keep full
+-- edit rights. The document update pipeline also checks the raw patch
+-- keys in Crystal, so JSON null values cannot bypass this Lua check.
 --
 -- `host` IS settable after creation (an app may move to a new hostname),
 -- but every new value passes the same shape + reserved-host validation
@@ -186,18 +236,7 @@ function export.update(ctx)
     ctx.error("slug is immutable after creation")
   end
   if ctx.patch and ctx.actor and ctx.actor.app_id then
-    for _, field in ipairs({
-      "grants",
-      "service_role_id",
-      "service_account_id",
-      "redirect_uris",
-      "allowed_origins",
-      "host",
-      "active_deployment",
-      "status",
-      "client_type",
-      "no_asset",
-    }) do
+    for _, field in ipairs(APP_SCOPED_PROTECTED_FIELDS) do
       if ctx.patch[field] ~= nil then
         ctx.error(field .. " cannot be modified by an app-scoped caller")
       end

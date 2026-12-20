@@ -326,6 +326,9 @@ module Facet
         # field guard must run on the current-versus-restored transition here.
         # The field-visibility gate below still applies to every caller.
         if {domain, doc_type} == {"app", "App"}
+          if owner_error = App::FieldGuard.validate_ownership(doc_id, auth_context)
+            return owner_error
+          end
           if field_error = App::FieldGuard.validate_change(current, state.content, auth_context)
             return field_error
           end

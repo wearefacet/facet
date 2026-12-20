@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "../database"
 require "../doctype/definition_store"
+require "../doctype/validation"
 require "../rbac"
 require "../util/diacritic_fold"
 require "../util/like_escape"
@@ -169,6 +170,10 @@ module Facet
           next unless readable?(auth_context, owner, doctype)
           definition = Doctype::DefinitionStore.fetch(db, id)
           next if definition.nil?
+          # A corpus derived from a hidden tagged field cannot be matched
+          # without leaking that field. Omit the doctype for callers whose
+          # visible_tags do not cover the template's references.
+          next if shared_column_leaks(definition, auth_context)[:search]
           contributions << Contribution.new(owner, doctype, definition)
         end
         contributions
@@ -193,14 +198,22 @@ module Facet
         term : String,
         auth_context : RBAC::AuthContext,
       ) : Array(Hit)
-        sql, params = build_statement(db, contributions, term, auth_context)
+        hidden_labels = {} of Tuple(String, String) => Bool
+        sql, params = build_statement(db, contributions, term, auth_context, hidden_labels)
         rows = db.query_all(
           sql,
           args: params,
           as: {String, String, String, String?, Float64, String, String, String?, String?},
         )
         rows.map do |(domain, doc_type, id, display_name, score, root_type, root_id, root_display_name, child_label)|
-          Hit.new(domain, doc_type, id, display_name, score, root_type, root_id, root_display_name, child_label)
+          own_hidden = hidden_labels[{domain, doc_type}]? || false
+          root_hidden = hidden_labels[{domain, root_type}]? || false
+          hit = Hit.new(domain, doc_type, id,
+            own_hidden ? nil : display_name, score,
+            root_type, root_id,
+            root_hidden ? nil : root_display_name,
+            own_hidden ? nil : child_label)
+          hit
         end
       end
 
@@ -218,6 +231,7 @@ module Facet
         contributions : Array(Contribution),
         term : String,
         auth_context : RBAC::AuthContext,
+        hidden_labels : Hash(Tuple(String, String), Bool),
       ) : {String, Array(::DB::Any)}
         params = [] of ::DB::Any
         params << Util::LikeEscape.escape(Util::DiacriticFold.fold(term))
@@ -235,15 +249,19 @@ module Facet
           params << c.domain
           doctype_idx = params.size + 1
           params << c.doctype
+          hidden_labels[{c.domain, c.doctype}] = shared_column_leaks(c.definition, auth_context)[:display_name]
 
           frag = scope_fragments(db, c.domain, c.doctype, auth_context, params, fragments)
           branches << branch_sql(c, domain_idx, doctype_idx, term_idx, cap_idx, frag)
 
           member_of = c.definition.member_of
           next if member_of.nil?
-          chain, root = walk_chain(c.domain, c.doctype, member_of, db)
+          chain, root, root_def = walk_chain(c.domain, c.doctype, member_of, db)
           chain_rows.concat(chain)
-          root_pairs << {c.domain, root} unless root.nil?
+          if root && root_def
+            root_pairs << {c.domain, root}
+            hidden_labels[{c.domain, root}] = shared_column_leaks(root_def, auth_context)[:display_name]
+          end
         end
 
         hits_sql = branches.join("\nUNION ALL\n")
@@ -307,10 +325,11 @@ module Facet
         doctype : String,
         first_parent : String,
         db : DB::Connection,
-      ) : {Array(Tuple(String, String, String)), String?}
+      ) : {Array(Tuple(String, String, String)), String?, Doctype::DoctypeDefinition?}
         chain = [] of Tuple(String, String, String)
         current = doctype
         parent = first_parent
+        root_def = nil
 
         while chain.size < MAX_COMPOSITION_DEPTH
           parent_name = parent
@@ -318,12 +337,33 @@ module Facet
           chain << {domain, current, parent_name}
           parent_def = Doctype::DefinitionStore.fetch(db, "#{domain}.#{parent_name}")
           current = parent_name
-          return {chain, nil} if parent_def.nil?
+          return {chain, nil, nil} if parent_def.nil?
           parent = parent_def.member_of
+          root_def = parent_def
         end
 
         root = parent.nil? ? current : nil
-        {chain, root}
+        {chain, root, root.nil? ? nil : root_def}
+      end
+
+      # Returns whether the doctype's shared `display_name` / `search` columns
+      # expose hidden tagged fields to this caller.
+      private def self.shared_column_leaks(
+        definition : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+      ) : NamedTuple(display_name: Bool, search: Bool)
+        Doctype::Validation.shared_column_leaks(definition, visible_tags_for(auth_context, definition))
+      end
+
+      # The caller's effective tag set for the doctype, or `nil` for a
+      # bypass principal (System / Preview) that sees every field.
+      private def self.visible_tags_for(
+        auth_context : RBAC::AuthContext,
+        definition : Doctype::DoctypeDefinition,
+      ) : Set(String)?
+        return nil if auth_context.system? || auth_context.preview?
+        principal = auth_context.principal.as(RBAC::Principal::Real)
+        principal.active_role.tags_for(definition.domain, [definition.doctype])
       end
 
       # ── Statement shapes ────────────────────────────────────────────────
