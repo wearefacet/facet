@@ -71,6 +71,40 @@ describe('FacetAssistant.open — floating window', () => {
 		const el = await windowElement();
 		expect(el.style.getPropertyValue('--facet-accent')).toBe('#008f79');
 	});
+
+	it('updates live UI copy and restores English with an empty catalog', async () => {
+		FacetAssistant.open({
+			...CONFIG,
+			messages: { assistant_input_placeholder: () => 'Premier message…' }
+		});
+		const el = await windowElement();
+		const placeholder = () => el.shadowRoot?.querySelector('textarea')?.placeholder;
+		await vi.waitFor(() => expect(placeholder()).toBe('Premier message…'));
+
+		FacetAssistant.configure({
+			messages: { assistant_input_placeholder: () => 'Deuxième message…' }
+		});
+		await vi.waitFor(() => expect(placeholder()).toBe('Deuxième message…'));
+
+		FacetAssistant.configure({ messages: {} });
+		await vi.waitFor(() => expect(placeholder()).toBe('Type a message…'));
+	});
+
+	it('switches the built-in locale on a live mount', async () => {
+		FacetAssistant.open({ ...CONFIG, locale: 'fr' });
+		const el = await windowElement();
+		const placeholder = () => el.shadowRoot?.querySelector('textarea')?.placeholder;
+		await vi.waitFor(() => expect(placeholder()).toBe('Saisissez un message…'));
+
+		FacetAssistant.configure({ locale: 'en' });
+		await vi.waitFor(() => expect(placeholder()).toBe('Type a message…'));
+
+		FacetAssistant.configure({
+			locale: 'fr',
+			messages: { assistant_input_placeholder: () => 'Message personnalisé…' }
+		});
+		await vi.waitFor(() => expect(placeholder()).toBe('Message personnalisé…'));
+	});
 });
 
 describe('FacetAssistant.mount — inline panel', () => {

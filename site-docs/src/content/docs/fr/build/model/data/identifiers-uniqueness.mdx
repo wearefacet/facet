@@ -50,7 +50,7 @@ même numéro de série.
 </TabItem>
 <TabItem label="Fichiers">
 
-Le doctype item de Brightwater déclare l’identifiant et un numéro de série
+Le doctype `Item` de Brightwater déclare l’identifiant et un numéro de série
 unique :
 
 ```yaml
@@ -70,7 +70,7 @@ fields:
 
 ### Façonner le numéro avec un modèle
 
-| Jeton | Signification |
+| Token | Signification |
 | --- | --- |
 | `#` | Un chiffre du compteur, complété par des zéros. Quatre chiffres comptent à partir de `0001`. |
 | `{year}` | L’année en cours, par exemple `2026`. |
@@ -80,7 +80,7 @@ fields:
 
 Le modèle exige au moins un groupe de `#`, et un groupe compte au plus 18
 chiffres. Le compteur démarre à `1`. Quand l’année ou le mois du modèle
-change, le compteur repart de zéro et la numérotation recommence à `1`.
+change, le compteur est réinitialisé et la numérotation recommence à `1`.
 
 ### Déclarer le bloc identifiant
 
@@ -158,7 +158,7 @@ Le compteur a débordé, ou le document a été créé avant l’ajout du bloc
 identifiant. Les identifiants s’appliquent aux documents créés une fois le
 bloc en place.
 
-### Deux doctypes remettent leur compteur à zéro à des moments différents
+### Deux doctypes réinitialisent leur compteur à des moments différents
 
 Chaque modèle porte ses propres variables de temps. Un modèle avec
 `{month}` repart chaque mois ; un modèle avec seulement `{year}` repart

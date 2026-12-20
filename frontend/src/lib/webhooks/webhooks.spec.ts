@@ -125,11 +125,9 @@ describe('replayCall', () => {
 });
 
 describe('testWebhook', () => {
-	it('POSTs to the test endpoint and returns the receiver response as data', async () => {
+	it('POSTs to the test endpoint and returns the receiver status as data', async () => {
 		const body: WebhookTestResult = {
 			http_status: 401,
-			response_body: 'unauthorized',
-			response_headers: { 'content-type': 'text/plain' },
 			transport_error: null,
 			duration_ms: 88,
 			signed_body: '{"event":"test"}'

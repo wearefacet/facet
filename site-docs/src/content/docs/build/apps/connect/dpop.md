@@ -294,7 +294,7 @@ export async function readBookings(accessToken: string): Promise<Response> {
 
 The exchange answers `token_type: "DPoP"` when the server accepted the proof. The model for this module is the
 working reference client
-[e2e/fixtures/miniapp/index.html](https://github.com/wearefacet/facet/blob/main/e2e/fixtures/miniapp/index.html)
+[e2e/fixtures/miniapp/index.html](https://github.com/wearefacet/facet/blob/master/e2e/fixtures/miniapp/index.html)
 — PKCE plus DPoP in vanilla JavaScript, including the proof minting and the `DPoP` authorization scheme.
 
 ## Troubleshooting
@@ -319,4 +319,4 @@ scheme, or sign in again with a proof on the exchange.
 - [Sign users in](/build/apps/connect/user-login/) — the sign-in flow this page binds.
 - [The TypeScript SDK](/build/apps/data/sdk/) — the SDK client and its `oauthBrowser` sign-in.
 - [Live updates](/build/apps/data/realtime/) — a bound token cannot ride the handshake.
-- Internals on GitHub: [oauth.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oauth.md).
+- Internals on GitHub: [oauth.md](https://github.com/wearefacet/facet/blob/master/doc/backend/oauth.md).

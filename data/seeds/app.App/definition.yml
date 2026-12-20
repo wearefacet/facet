@@ -53,7 +53,7 @@ fields:
   allowed_origins:
     type: array
     title: "Allowed Origins"
-    description: "Origins permitted for CORS on the token endpoint and the API. Each entry is a bare origin (scheme + host + optional port), https on any host or http on a loopback host. The origin must belong to the app: its scheme + host must match the app's custom host, a registered redirect URI, an automatic origin from app_hosting.domains (unless no_asset), or be a loopback origin. The CORS handler echoes the origin without credentials. Validated by the create/update Lua hook; app-scoped callers cannot modify this field."
+    description: "Origins permitted for CORS on the token endpoint and the API. Each entry is a bare origin (scheme + host + optional port), https on any host or http on a loopback host. The origin must belong to the app: its scheme, host, and port must match the app's custom host, a registered redirect URI, or an automatic origin from app_hosting.domains (unless no_asset). A loopback origin is owned only when one of those rules is loopback. The CORS handler echoes the origin without credentials. Validated by the create/update Lua hook; app-scoped callers cannot modify this field."
     items:
       type: string
   service_role_id:

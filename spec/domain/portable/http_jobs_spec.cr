@@ -76,6 +76,7 @@ private def portable_job_import_payload(
   account_id : String = "iam.Account.owner",
   into : String? = nil,
   merge : Bool = false,
+  role_id : String = "iam.Roles.admin",
 ) : JSON::Any
   bundle = portable_job_bundle(db, source)
   path = File.tempname("spec-job-bundle", ".zip")
@@ -91,7 +92,7 @@ private def portable_job_import_payload(
     "into"               => JSON::Any.new(into),
     "merge"              => JSON::Any.new(merge),
     "account_id"         => JSON::Any.new(account_id),
-    "role_id"            => JSON::Any.new("iam.Roles.admin"),
+    "role_id"            => JSON::Any.new(role_id),
   } of String => JSON::Any
   JSON.parse(payload.to_json)
 end
@@ -151,6 +152,7 @@ describe Facet::Domain::Portable::ExportJob do
       artifact_id = payload["artifact_id"].as_s
       payload["doctype_count"].as_i.should eq(1)
       payload["format"].as_s.should eq("zip")
+      payload["authorization_fingerprint"].as_s.should_not be_empty
 
       artifact = Facet::Artifact::Store.find_artifact(db, artifact_id).not_nil!
       artifact.mime_type.should eq("application/zip")
@@ -415,6 +417,61 @@ describe Facet::Domain::Portable::ImportJob do
 
       exists = db.query_one?("SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = 'Domain' AND id = 'jobgatetgt'", as: Int32)
       exists.should be_nil
+    end
+  end
+
+  it "fails expected when the caller can create core.Domain but not the bundled doctype" do
+    with_db do |db|
+      portable_job_reseed_core(db)
+      portable_job_seed_domain(db, "jobauthsrc")
+
+      role_id = create_test_role(db, "jobauth_role", [
+        permission_json("create", "core.Domain"),
+      ])
+      account_id = "iam.Account.jobauth"
+      create_account_projection(db, account_id, [role_id])
+
+      job_id = portable_job_insert_import(db,
+        portable_job_import_payload(db, "jobauthsrc", account_id: account_id, into: "jobauthtgt", role_id: role_id))
+      result = portable_job_execute(db, job_id)
+
+      result.status.should eq(Facet::Jobs::Handler::Kind::Failed)
+      result.error.not_nil!.should contain("create on core.DocType")
+      result.result.not_nil!["expected"].as_bool.should be_true
+
+      Facet::Util::Projections.exists?(db, "core", "Domain", "jobauthtgt").should be_false
+      Facet::Util::Projections.exists?(db, "core", "DocType", "jobauthtgt.Widget").should be_false
+    end
+  end
+
+  it "fails expected when the caller can create the doctype but not the bundled view" do
+    with_db do |db|
+      portable_job_reseed_core(db)
+      portable_job_seed_domain(db, "jobauthviewsrc")
+      Facet::Mutation::Client.create(
+        db, "core", "DocumentView",
+        doc_id: "jobauthviewsrc.Widget.view",
+        content: %({"parent_doctype": "jobauthviewsrc.Widget", "kind": "view"}),
+        meta: %({"parent_id": "jobauthviewsrc.Widget"}),
+        actioner_id: "system:test",
+      )
+
+      role_id = create_test_role(db, "jobauth_view_role", [
+        permission_json("create", "core.Domain"),
+        permission_json("create", "core.DocType"),
+      ])
+      account_id = "iam.Account.jobauthview"
+      create_account_projection(db, account_id, [role_id])
+
+      job_id = portable_job_insert_import(db,
+        portable_job_import_payload(db, "jobauthviewsrc", account_id: account_id, into: "jobauthviewtgt", role_id: role_id))
+      result = portable_job_execute(db, job_id)
+
+      result.status.should eq(Facet::Jobs::Handler::Kind::Failed)
+      result.error.not_nil!.should contain("create on core.DocumentView")
+      result.result.not_nil!["expected"].as_bool.should be_true
+
+      Facet::Util::Projections.exists?(db, "core", "Domain", "jobauthviewtgt").should be_false
     end
   end
 end

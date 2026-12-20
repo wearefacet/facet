@@ -23,16 +23,33 @@ The tutorial has three parts:
 **Time:** about 30 minutes.
 **You need:**
 
-- [Tutorial 1](/build/first-hour/run-facet/) — a running instance, with the
-  Brightwater example loaded ([tutorial 2](/build/first-hour/first-domain/)
-  does it, or the example's `load.sh`).
+- [Tutorial 1](/build/first-hour/run-facet/) — a running instance. Load the
+  complete Brightwater example before you start, with the steps in
+  `site-docs/examples/brightwater/README.md`. [Tutorial
+  2](/build/first-hour/first-domain/) builds only the `equipment` domain. On a
+  fresh instance, the README imports three domain bundles before `load.sh`.
+  The loader then creates the roles, people, grants, and demo data.
 - Node.js 20+ with pnpm (`curl` and `jq` only for the scripted registration).
-- A project folder for the app, with `pnpm init` and
-  `pnpx @facetapp/cli init --app brw-checkout --build dist --server "$HOST"
-  ` already run — the `discover` command reads its app from
-  `facet.config.json`.
 - A coding-agent harness — Claude Code, Codex, or OpenCode. Any agent that
   reads files and runs commands works.
+
+**Project setup.** Run this once before you start:
+
+```sh
+mkdir brightwater-checkout && cd brightwater-checkout
+pnpm init
+pnpx @facetapp/cli init --app brw-checkout --build dist --server https://facet.localhost:3443
+```
+
+`init` writes `facet.config.json`, then looks the app up on the instance.
+With no CLI sign-in yet it stops after the config:
+
+```text
+Wrote facet.config.json for app "brw-checkout".
+No stored session for https://facet.localhost:3443. Run "pnpx @facetapp/cli login" to sign in.
+```
+
+You sign the CLI in when you deploy, in Part 3.
 
 :::note
 The coding agent here is yours — Claude Code, Codex, OpenCode, or a similar
@@ -110,12 +127,8 @@ secret: the sign-in uses Proof Key for Code Exchange (PKCE) instead.
 
 ### 2. Or script the registration
 
-Prefer the terminal? Create the project folder and save the app's
-description in it as `facet-app.json`:
-
-```sh
-mkdir brightwater-checkout && cd brightwater-checkout
-```
+Prefer the terminal? Save the app's description in the prepared project
+folder as `facet-app.json`:
 
 ```json title="facet-app.json"
 {
@@ -142,13 +155,12 @@ mkdir brightwater-checkout && cd brightwater-checkout
 Each address appears twice: once for the dev server on your machine, once
 for the hosted build at `checkout.apps.localhost`. The `host` is a bare
 hostname — no scheme, no port. `public` means the app runs in the browser
-and carries no secret. Then register and activate — the CLI supplies the
-instance address and the admin key it stored for Ravi when you ran
-`dev:install`:
+and carries no secret. Then register and activate. Replace the stack path
+with the folder where you ran `dev:install`:
 
 ```sh
-HOST=$(pnpx @facetapp/cli host)
-FACET_KEY=$(pnpx @facetapp/cli apikey)
+HOST=https://facet.localhost:3443
+FACET_KEY=$(cd /path/to/your/dev-stack/folder && pnpx @facetapp/cli apikey)
 
 # Register the app; keep its id.
 APP_ID=$(curl -sk -X POST "$HOST/Api/app/App" \
@@ -181,27 +193,12 @@ the same — see [Register an app](/build/apps/connect/register/).
 
 ### 3. Scaffold the project
 
-Create the project folder, install the SDK and the build tools, and write
-the deploy config:
+Install the SDK and the build tools in the prepared project folder:
 
 ```sh
-mkdir brightwater-checkout && cd brightwater-checkout
-pnpm init
 pnpm add @facetapp/sdk
 pnpm add -D typescript vite
-HOST=$(pnpx @facetapp/cli host)
-pnpx @facetapp/cli init --app brw-checkout --build dist --server "$HOST"
 ```
-
-`init` writes `facet.config.json`, then looks the app up on the instance.
-With no CLI sign-in yet it stops after the config:
-
-```text
-Wrote facet.config.json for app "brw-checkout".
-No stored session for https://facet.localhost:3443. Run "pnpx @facetapp/cli login" to sign in.
-```
-
-You sign the CLI in when you deploy, in Part 3.
 
 ### 4. Hand the build to your agent
 

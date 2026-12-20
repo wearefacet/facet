@@ -100,8 +100,8 @@ conversations move at their next turn.
 ### 4. Set the tool behaviour
 
 `assistant.auto_execute_tools` on the settings document controls tool
-resolution. The default `true` auto-resolves registered tool calls. Set it to
-`false` to turn automatic resolution off.
+execution. The default `true` automatically executes registered tool calls.
+Set it to `false` to turn automatic execution off.
 
 The model connection lives on the same document — see
 [Connect a language model](/admin/assistant/connect-a-model/) for the
@@ -118,9 +118,9 @@ Facet checks both on every message. A missing app row fails closed. The app
 can also carry `assistant_prompt` with app-specific instructions, which reach
 new conversations only.
 
-One app kind needs no note here: a confidential app may enable the
-assistant like any other app. The gate checks the flag and the caller's
-token; it never checks the app's client type.
+No app kind is excepted. A confidential app may enable the assistant like any
+other app. The gate checks the flag and the caller's token; it never checks
+the app's client type.
 
 ## How the gates decide
 
@@ -195,4 +195,4 @@ admin-only.
 - [Roles and permissions](/admin/people/roles-and-permissions/) — where `connectivity` lives.
 - [Control what apps can reach](/admin/apps-access/app-grants/) — the app-side switches.
 - [AI and permissions, in detail](/admin/under-the-hood/ai-and-permissions/) — one layer down: how the checks run.
-- Internals on GitHub: [assistant.md](https://github.com/wearefacet/facet/blob/main/doc/backend/assistant.md), [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+- Internals on GitHub: [assistant.md](https://github.com/wearefacet/facet/blob/master/doc/backend/assistant.md), [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).

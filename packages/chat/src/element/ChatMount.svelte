@@ -2,7 +2,8 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { createChatMessages, type ChatLocale, type ChatMessagesOverrides } from '../messages.js';
+	import { provideMessages } from '../message-context.js';
 	import ChatPanel from '../chat/ChatPanel.svelte';
 	import AssistantWindow from '../chat/AssistantWindow.svelte';
 	import AssistantLauncher from '../chat/AssistantLauncher.svelte';
@@ -47,6 +48,10 @@
 		fetch: fetchImpl = undefined,
 		/** BCP-47 language tag, baked into the backend's `## Language` block. */
 		language = undefined,
+		/** UI locale for the built-in catalogs. Defaults to English. */
+		locale = 'en',
+		/** UI copy overrides. Missing keys keep the selected catalog's text. */
+		messages: messageOverrides = undefined,
 		/** The configured assistant name — window header and turn header. */
 		name = undefined,
 		/** Transport override. Defaults to `HttpAssistantDriver(baseUrl, fetch)`. */
@@ -66,6 +71,8 @@
 		baseUrl?: string;
 		fetch?: typeof fetch;
 		language?: string;
+		locale?: ChatLocale;
+		messages?: ChatMessagesOverrides;
 		name?: string;
 		driver?: AssistantDriver;
 		floating?: boolean;
@@ -74,6 +81,9 @@
 		onclose?: () => void;
 		onopen?: () => void;
 	} = $props();
+
+	const m = $derived(createChatMessages(messageOverrides, locale));
+	provideMessages(() => m);
 
 	// A new driver only when the host injects none — rebuilt when the
 	// baseUrl/fetch pair changes (a rare, host-driven event).

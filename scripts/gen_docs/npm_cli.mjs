@@ -15,13 +15,16 @@
 // so `pnpm build` was run in packages/cli before generating (see report).
 //
 // Columns: Command, Options and Purpose are parsed from the captured help
-// output — those cells stay verbatim English in both locales. Nothing is
-// hand-written. The French page under fr/reference/ takes its prose from
+// output. English keeps them verbatim. French translates each Purpose through
+// a `purpose:<command>` overlay entry; names and options stay verbatim. The
+// captured help blocks are literal output and stay unchanged in both locales.
+// The French page under fr/reference/ takes its other prose from
 // scripts/gen_docs/fr_overlay/cli-npm.json.
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { loadOverlay } from './fr_overlay.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
 const PKG_DIR = path.join(REPO_ROOT, 'packages', 'cli');
@@ -31,8 +34,8 @@ const PAGE_PATHS = {
 };
 // The commit where the page content was last verified; both locales pin it.
 const VERIFIED_AT = '6da9242';
-// French prose for the fr page.
-const ov = JSON.parse(fs.readFileSync(new URL('./fr_overlay/cli-npm.json', import.meta.url), 'utf8'));
+// Required French prose for the fr page.
+const ov = loadOverlay('cli-npm', new URL('./fr_overlay/cli-npm.json', import.meta.url));
 
 function fail(message) {
   console.error(`gen_docs/npm_cli: ${message}`);
@@ -165,6 +168,23 @@ for (const cmd of commands) {
   }
 }
 
+ov.validate([
+  'description',
+  'generated_note',
+  'lead',
+  'intro',
+  'commands_heading',
+  'col_command',
+  'col_options',
+  'col_purpose',
+  'help_heading',
+  'help_intro',
+  'related_heading',
+  'related_quickstart',
+  'related_hosting',
+  ...commands.map((cmd) => `purpose:${cmd.name}`),
+]);
+
 // ── Emit ────────────────────────────────────────────────────────────────
 
 const esc = (s) => s.replace(/\|/g, '\\|');
@@ -196,11 +216,14 @@ parts.push(
 );
 parts.push('## Commands');
 const commandRows = [];
+const frCommandRows = [];
 for (const cmd of commands) {
   const args = cmd.args.replace(/\[options\]\s*/, '').trim();
   const name = args ? `\`${esc(cmd.name)} ${esc(args)}\`` : `\`${esc(cmd.name)}\``;
   const options = cmd.builtin || cmd.options.length === 0 ? '—' : cmd.options.map((o) => `\`${esc(o)}\``).join(', ');
   commandRows.push(`| ${name} | ${options} | ${esc(cmd.purpose)} |`);
+  const frPurpose = ov.get(`purpose:${cmd.name}`);
+  frCommandRows.push(`| ${name} | ${options} | ${esc(frPurpose)} |`);
 }
 parts.push(['| Command | Options | Purpose |', '| --- | --- | --- |', ...commandRows].join('\n'));
 parts.push('## Help output');
@@ -225,7 +248,7 @@ frParts.push(
   [
     '---',
     'title: CLI des apps Facet',
-    `description: ${ov.description}`,
+    `description: ${ov.get('description')}`,
     'audience: [developer]',
     'type: reference',
     'features: [APP-09]',
@@ -233,19 +256,20 @@ frParts.push(
     '---',
   ].join('\n')
 );
-frParts.push(ov.generated_note);
-frParts.push(ov.intro);
-frParts.push(ov.commands_heading);
-frParts.push([`| ${ov.col_command} | ${ov.col_options} | ${ov.col_purpose} |`, '| --- | --- | --- |', ...commandRows].join('\n'));
-frParts.push(ov.help_heading);
-frParts.push(ov.help_intro);
+frParts.push(ov.get('generated_note'));
+frParts.push(ov.get('lead'));
+frParts.push(ov.get('intro').replaceAll('{nodeMin}', nodeMin));
+frParts.push(ov.get('commands_heading'));
+frParts.push([`| ${ov.get('col_command')} | ${ov.get('col_options')} | ${ov.get('col_purpose')} |`, '| --- | --- | --- |', ...frCommandRows].join('\n'));
+frParts.push(ov.get('help_heading'));
+frParts.push(ov.get('help_intro'));
 frParts.push(['### `facet-cli`', '```text', topHelp.trimEnd(), '```'].join('\n'));
 for (const cmd of commands) {
   if (cmd.builtin) continue;
   frParts.push([`### \`facet-cli ${esc(cmd.name)}\``, '```text', cmd.help.trimEnd(), '```'].join('\n'));
 }
-frParts.push(`## ${ov.related_heading}`);
-frParts.push([ov.related_quickstart, ov.related_hosting].join('\n'));
+frParts.push(`## ${ov.get('related_heading')}`);
+frParts.push([ov.get('related_quickstart'), ov.get('related_hosting')].join('\n'));
 
 for (const [locale, text] of Object.entries({ en: parts.join('\n\n') + '\n', fr: frParts.join('\n\n') + '\n' })) {
   const target = PAGE_PATHS[locale];

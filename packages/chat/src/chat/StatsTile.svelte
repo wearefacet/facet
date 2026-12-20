@@ -12,8 +12,11 @@
 	StatsCard; the tile here is the package's data-only counterpart.
 -->
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { getMessagesContext } from '../message-context.js';
 	import type { Stats } from './tool-call-helpers.js';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	let { stats }: { stats: Stats } = $props();
 

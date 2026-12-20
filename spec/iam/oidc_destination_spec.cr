@@ -118,6 +118,38 @@ describe Facet::IAM::OIDC::Destination do
     ex.message.not_nil!.should contain("https")
   end
 
+  it "rejects an http discovered authorization endpoint" do
+    stub = OidcIdpStub.new(
+      oidc_destination_discovery_body(authorization: "http://idp.example.test/authorize"),
+      oidc_destination_jwks_body,
+    )
+    stub_oidc(stub)
+    ex = expect_raises(OIDC::Error) do
+      OIDC::Discovery.endpoints(OIDC_ISSUER)
+    end
+    ex.code.should eq("discovery_failed")
+    ex.message.not_nil!.should contain("authorization endpoint")
+    ex.message.not_nil!.should contain("https")
+  end
+
+  it "rejects a discovered authorization endpoint that resolves to a private address" do
+    stub = OidcIdpStub.new(
+      oidc_destination_discovery_body(authorization: "https://internal.example.test/authorize"),
+      oidc_destination_jwks_body,
+    )
+    with_oidc_destination_resolver({
+      "idp.example.test"      => ["93.184.216.34"],
+      "internal.example.test" => ["10.0.0.5"],
+    }) do
+      stub.install
+      ex = expect_raises(OIDC::Error) do
+        OIDC::Discovery.endpoints(OIDC_ISSUER)
+      end
+      ex.message.not_nil!.should contain("authorization endpoint")
+      ex.message.not_nil!.should contain("private")
+    end
+  end
+
   it "rejects an http discovered JWKS URI" do
     stub = OidcIdpStub.new(
       oidc_destination_discovery_body(jwks_uri: "http://idp.example.test/jwks"),

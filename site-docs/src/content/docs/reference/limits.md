@@ -60,8 +60,8 @@ Settings pin can change the key-driven ones.
 
 | Limit | Value | Config key / constant | Source |
 | --- | --- | --- | --- |
-| Delivery timeout | 10 s per attempt | `webhook.timeout_s` | `src/webhook/config.cr:42` |
-| Delivery attempts | 5, with backoff 10 / 60 / 300 / 1,800 / 7,200 s | `webhook.max_attempts`, `webhook.backoff_seconds` | `src/webhook/config.cr:43-48` |
+| Delivery timeout | 10 s connect + 10 s read per attempt | `webhook.timeout_s` | `src/webhook/config.cr:42`, `src/webhook/transport.cr:39,70,100-101,115-117` |
+| Delivery attempts | 5 total attempts by default; four intervening delays of 10 / 60 / 300 / 1,800 s; the default 7,200 s delay applies only when `max_attempts` > 5 | `webhook.max_attempts`, `webhook.backoff_seconds` | `src/webhook/config.cr:43-48`, `src/jobs/queries.cr:113-138` |
 | Allowed URL scheme | https only by default | `webhook.allow_insecure_urls` | `src/webhook/config.cr:42-48` |
 | Allowed hosts | unset (any public host) | `webhook.allowed_hosts` | `src/webhook/config.cr:42-48` |
 | Reconcile cron | `7 */1 * * *` | `webhook.reconcile_cron` | `src/webhook/config.cr:42-48` |
@@ -132,7 +132,7 @@ wiring lands. Logged as discrepancy #28.
 | Access token TTL | 900 s | `iam.access_token_ttl` | `src/iam/config.cr:66-69` |
 | Refresh token TTL | 1,209,600 s (14 days) | `iam.refresh_token_ttl` | `src/iam/config.cr:66-69` |
 | Refresh token grace | 10 s | `iam.refresh_grace_seconds` | `src/iam/config.cr:66-69` |
-| DPoP `iat` window | −10 s / +30 s | constants | `src/iam/config.cr:66-69` |
+| DPoP `iat` window | −30 s / +10 s | constants | `src/iam/config.cr:66-69` |
 | Credential link TTL | 86,400 s (24 h) | `iam.change_password_expiration` (runtime-pinnable) | `src/iam/config.cr:62` |
 | OAuth token rate limit | 30 requests per 300 s per (client, IP) | `DEFAULT_CAP` | `src/oauth/rate_limiter.cr:56-62` |
 | Secret master key | ≥ 32 decoded bytes | `secrets.master_key` | `src/secrets/config.cr:35` |

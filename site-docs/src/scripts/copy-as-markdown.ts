@@ -9,7 +9,15 @@
 // fails, the button copies the page URL instead.
 
 const BUTTON_ID = 'copy-as-markdown';
-const LABEL = 'Copy as markdown';
+
+// PageTitle supplies these labels for the current locale.
+function readLabels(button: HTMLElement) {
+	const reset = button.dataset.defaultLabel;
+	const copied = button.dataset.copiedLabel;
+	const failed = button.dataset.failedLabel;
+	if (!reset || !copied || !failed) return null;
+	return { reset, copied, failed };
+}
 
 // Maps the page URL to its raw markdown twin, following the emit-step rules:
 //   /build/designing-doctypes/   -> /build/designing-doctypes.md
@@ -64,13 +72,15 @@ function flash(button: HTMLElement, label: string): void {
 	button.textContent = label;
 	clearTimeout(flashTimer);
 	flashTimer = window.setTimeout(() => {
-		button.textContent = LABEL;
+		const reset = button.dataset.defaultLabel;
+		if (reset) button.textContent = reset;
 	}, 1500);
 }
 
 async function copyPage(): Promise<void> {
 	const button = document.getElementById(BUTTON_ID);
 	if (!button) return;
+	const labels = readLabels(button);
 	const url = markdownUrl();
 	let copied: boolean;
 	try {
@@ -81,7 +91,7 @@ async function copyPage(): Promise<void> {
 		// The .md twin is unreachable — hand over the page URL instead.
 		copied = await writeToClipboard(new URL(url, window.location.href).href);
 	}
-	flash(button, copied ? 'Copied' : 'Copy failed');
+	if (labels) flash(button, copied ? labels.copied : labels.failed);
 }
 
 // Clicks are delegated on document: view transitions swap the DOM (a fresh

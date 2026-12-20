@@ -40,10 +40,11 @@ To filter one known doctype, use the list filters instead — see
   `search` template shapes the matched text; a doctype with no template
   matches through its document label.
 
-The examples run against a dev instance at `https://facet.localhost:3443`
-with the Brightwater Rentals data loaded. Sign in first and issue an API
-key — see [Use the REST API](/build/apps/data/rest-api/) for both calls —
-and keep it in a variable:
+The examples use a dev instance at `https://facet.localhost:3443` with the
+Brightwater Rentals data loaded. The response below is a placeholder, not
+captured output. Create and store an API key — see
+[Use the REST API](/build/apps/data/rest-api/) for the sign-in and storage
+steps — and keep it in a variable:
 
 ## Steps
 
@@ -88,67 +89,30 @@ non-JSON `Content-Type` answers `415`.
 
 ### 3. Read the response
 
-The app-wide search for `Lumière` over the Brightwater data answers:
+The app-wide route returns per-doctype groups. This example shows the
+response shape with placeholder values, not captured hits. It contains one
+placeholder hit, so `meta.count` is 1:
 
 ```json
 {
   "data": [
     {
-      "domain": "clients",
-      "doctype": "Company",
+      "domain": "<domain>",
+      "doctype": "<doctype>",
       "hits": [
         {
-          "id": "06H1FM1B3MXBPS0JYVM3BDD154",
-          "display_name": "Maison Lumière",
-          "rank": 0.4444444477558136,
-          "root_doctype": "Company",
-          "root_id": "06H1FM1B3MXBPS0JYVM3BDD154",
-          "root_display_name": "Maison Lumière",
-          "child_label": null
-        }
-      ]
-    },
-    {
-      "domain": "clients",
-      "doctype": "Contact",
-      "hits": [
-        {
-          "id": "06H1FM1C1MN3MMVH7KH5H8THSA",
-          "display_name": "Marc Dubois",
-          "rank": 0.24242424964904785,
-          "root_doctype": "Company",
-          "root_id": "06H1FM1B3MXBPS0JYVM3BDD154",
-          "root_display_name": "Maison Lumière",
-          "child_label": "Marc Dubois"
-        },
-        {
-          "id": "06H1FM1BZW99TG47BEJ2H1D73T",
-          "display_name": "Claire Fontaine",
-          "rank": 0.24242424964904785,
-          "root_doctype": "Company",
-          "root_id": "06H1FM1B3MXBPS0JYVM3BDD154",
-          "root_display_name": "Maison Lumière",
-          "child_label": "Claire Fontaine"
-        }
-      ]
-    },
-    {
-      "domain": "rentals",
-      "doctype": "Booking",
-      "hits": [
-        {
-          "id": "BK-2026-0001",
-          "display_name": "Maison Lumière",
-          "rank": 0.190476194024086,
-          "root_doctype": "Booking",
-          "root_id": "BK-2026-0001",
-          "root_display_name": "Maison Lumière",
-          "child_label": null
+          "id": "<hit_id>",
+          "display_name": "<display_name>",
+          "rank": "<rank>",
+          "root_doctype": "<root_doctype>",
+          "root_id": "<root_id>",
+          "root_display_name": "<root_display_name>",
+          "child_label": "<child_label_or_null>"
         }
       ]
     }
   ],
-  "meta": { "q": "Maison", "count": 5, "domain": null }
+  "meta": { "q": "Lumière", "count": 1, "scope": "app" }
 }
 ```
 
@@ -164,9 +128,8 @@ The app-wide search for `Lumière` over the Brightwater data answers:
 
 Every hit anchors to a root document. A hit on a root doctype anchors to
 itself. A hit on a composition child anchors to the aggregate root, so the
-app can always open the page behind the hit. The two Contact hits above both
-anchor to Maison Lumière — collapse them in the client, with the top-ranked
-child as the subtitle.
+app can open the page behind the hit. When several hits share a root,
+collapse them in the client and use the top-ranked child as the subtitle.
 
 Only doctypes with a read grant contribute. A child hit drops when its root
 is unreadable, deleted, or the chain breaks. Nothing reaches the client that
@@ -185,11 +148,12 @@ Caps are server constants, not request parameters:
 ### 4. Fetch the documents
 
 Hits carry labels only, never content. Fetch the content with a document
-read on `root_id`, or on `id` when the hit is the root:
+read on `root_id`. For a root hit, `root_id` equals `id`. For a Company root
+hit, replace `<company_id>` with that value:
 
 ```sh
 curl -sk -H "Authorization: Bearer $NADIA_KEY" \
-  'https://facet.localhost:3443/Api/clients/Company/06H1FM1B3MXBPS0JYVM3BDD154'
+  'https://facet.localhost:3443/Api/clients/Company/<company_id>'
 ```
 
 See [Use the REST API](/build/apps/data/rest-api/) for the document envelope.
@@ -239,4 +203,4 @@ By design: labels only. Fetch each document by `root_id` or `id` (step 4).
 - [Use the REST API](/build/apps/data/rest-api/) — the list filters behind one doctype.
 - [What agents can do](/build/apps/agents/agent-tools/) — the `search_documents` tool for agents.
 - Internals on GitHub:
-  [search.md](https://github.com/wearefacet/facet/blob/main/doc/backend/search.md).
+  [search.md](https://github.com/wearefacet/facet/blob/master/doc/backend/search.md).

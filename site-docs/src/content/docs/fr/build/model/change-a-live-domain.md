@@ -12,7 +12,7 @@ verified_at: c34885a
 Chez Brightwater, le doctype `rentals.Booking` est réel : quinze
 réservations y sont rangées. Nadia a maintenant besoin d’un champ
 `cancellation_reason`, et elle veut le champ libre `notes` en deux
-champs structurés. Tout changement d’un doctype réel passe une seule
+champs structurés. Tout changement d’un doctype réel franchit une seule
 barrière : le changement modifie-t-il la forme des documents stockés ?
 Cette page montre quels changements passent, lesquels exigent une
 montée de version avec une migration, et comment les documents stockés
@@ -30,15 +30,17 @@ suivent.
 - **Des droits de mise à jour** sur la définition du doctype.
 - **Le `schema_version` actuel** du doctype.
 - **[Les domaines brouillon](/fr/build/model/in-app/how-drafts-work/)
-  sautent tout ceci :** modifiez librement, publiez, puis commencez ici.
+  ne sont pas concernés par ces règles :** modifiez librement, publiez,
+  puis commencez ici.
 
 ## Étapes
 
 ### 1. Décider du type de changement
 
-Une modification à version égale ne peut qu’ajouter de la surface
-nommée. Tout le reste change la forme des données et exige une montée
-de version avec une migration :
+Une modification à version égale peut ajouter des éléments nommés.
+Elle peut aussi changer les métadonnées sans modifier la forme des
+données stockées. Tout autre changement de forme exige une montée de
+version avec une migration :
 
 | Sûr à version égale | Exige une montée de version + une migration |
 | --- | --- |
@@ -47,7 +49,7 @@ de version avec une migration :
 | Ajouter une propriété imbriquée | Changer le type d’un champ |
 | Ajouter une entrée `children` | Resserrer une contrainte |
 | Changer le libellé, la recherche ou les modèles de vue | Changer la surface de référence, ou les liens `children` / `member_of` |
-| Changer les icônes, les couleurs, les valeurs par défaut, les étiquettes, les drapeaux lecture/écriture | Inverser une collection, ou éditer un sous-schéma imbriqué |
+| Changer les icônes, les couleurs, les valeurs par défaut, les étiquettes, les drapeaux lecture/écriture | Modifier le drapeau `collection`, ou éditer un sous-schéma imbriqué |
 
 La règle derrière le tableau : une modification additive ne peut pas
 casser un document stocké, parce que la validation ne s’applique qu’aux
@@ -56,7 +58,7 @@ comment chaque document stocké se met à niveau.
 
 ### 2. Monter la version et écrire la migration
 
-Montez `schema_version` d’exactement un. Ajoutez une entrée
+Augmentez `schema_version` d’une unité. Ajoutez une entrée
 `migrations` dont la clé est la version **de départ**, et écrivez cette
 fonction dans le script Lua du doctype :
 
@@ -67,14 +69,14 @@ fonction dans le script Lua du doctype :
 }
 ```
 
-Le corps de la fonction vit dans le script du doctype ; l’Exemple
+Le corps de la fonction se trouve dans le script du doctype ; l’exemple
 ci-dessous en montre une complète. Deux contrôles s’exécutent à
 l’enregistrement : chaque écart de version exige son entrée de
 migration, et chaque fonction nommée doit exister dans le script.
 
 :::caution
 Une migration réécrit des documents. Aucun retour arrière n’existe pour
-une migration qui a abandonné des données :
+une migration qui a supprimé des données :
 `ctx.root.full_name = nil` supprime la valeur. Testez d’abord la
 fonction sur un brouillon ou une copie.
 :::
@@ -92,9 +94,9 @@ se met à niveau lentement. Pour pousser chaque document vers la version
 courante d’un coup, ouvrez la page de maintenance du doctype
 (`/Configure/platform/maintenance`), ou appelez
 `POST /Api/core/DocType/:id/migrate_ahead`. Les deux sont optionnels.
-L’exécution persiste un changement `snapshot` par document migré — la
-même empreinte d’audit que le chemin paresseux paie document par
-document, payée d’avance.
+L’exécution enregistre un changement `snapshot` par document migré.
+Elle produit ainsi d’avance la même empreinte d’audit que le chemin
+paresseux.
 
 :::caution
 Une migration cassée arrête le rattrapage, pas le système. Les documents
@@ -113,9 +115,9 @@ facet doctype:reproject rentals.Booking
 ```
 
 Options utiles : `--limit 10` pour un test de fumée, `--workers 8` pour
-accélérer un grand doctype. La commande rapporte les compteurs traités,
-remplacés, ignorés et échoués. Elle reconstruit les trois colonnes
-dérivées seulement — libellé, texte de recherche et liens. Elle ne migre
+accélérer un grand doctype. La commande rapporte les nombres de
+documents traités, remplacés, ignorés et en échec. Elle reconstruit les
+trois colonnes dérivées seulement — libellé, texte de recherche et liens. Elle ne migre
 pas les versions.
 
 ### 5. Quand la mise à jour est refusée
@@ -124,25 +126,25 @@ La barrière répond `422` avec la raison. Les plus courantes :
 
 | Message | Signification | Sortie |
 | --- | --- | --- |
-| `schema_version must be exactly N+1` | La version a sauté, ou un changement de forme est arrivé sans montée | Montez d’un et enregistrez chaque étape dans l’ordre |
+| `schema_version must be exactly N+1` | La version a sauté, ou un changement de forme est arrivé sans montée | Augmentez la version d’une unité et enregistrez chaque étape dans l’ordre |
 | `Migration from vN to vN+1 is missing` | La table n’a pas d’entrée pour l’étape que vous quittez | Ajoutez la clé et la fonction |
 | `same-version edit cannot remove fields` | Un changement de forme à version égale | Montez avec une migration, ou passez `$force: true` |
 | `same-version edit must not include migrations` | Un enregistrement à version égale portait une table de migrations | Enregistrez la définition sans la table |
 | Valeurs dupliquées nommées | La mise à jour ajoute une contrainte `unique` et des lignes réelles entrent en collision | Corrigez d’abord les données ; le contrôle s’exécute avant toute écriture |
 
-`$force: true` est une échappatoire par enregistrement aux rejets de
-forme à version égale. Il n’est jamais stocké : la définition
+`$force: true` ne s’applique qu’à un seul enregistrement. Il ne lève que
+les rejets de forme à version égale et n’est jamais stocké : la définition
 enregistrée ne le porte pas, et l’enregistrement suivant repart de la
 forme stockée. Il ne détend jamais les règles de version. Une
-modification forcée peut abandonner la table de migrations stockée —
+modification forcée peut supprimer la table de migrations stockée —
 utilisez-la sur une instance de dev, où la publication suivante
 reconstruit tout.
 
 ### Publier le brouillon par-dessus le domaine réel
 
-Une publication par écrasement demande une confirmation explicite aux
-deux portes. Dans le Builder, Facet refuse la première publication sur
-un nom existant (`409`), et la boîte de dialogue propose ensuite
+Une publication par écrasement demande une confirmation explicite dans
+les deux cas. Dans le Builder, Facet refuse la première publication sur un
+nom existant (`409`), et la boîte de dialogue propose ensuite
 **Publier par-dessus {name}** — confirmez seulement si vous voulez
 remplacer la structure réelle. Par l’API, envoyez le drapeau vous-même :
 

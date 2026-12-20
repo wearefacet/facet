@@ -32,18 +32,18 @@ révocation de cette session coupe les deux.
 
 ### Où vivent les sessions
 
-Une session est un hash dans Redis sous `session:{id}`. Elle porte les ids
-de refresh courant et précédent, l’id du compte, le rôle élu, les
-horodatages, le User-Agent, l’adresse du client, et le mode de livraison du
-token. Les sessions s’inscrivent aussi dans un ensemble par compte et un
-ensemble par app. Une perte complète de Redis ne force qu’une reconnexion ;
+Une session est un hash dans Redis sous `session:{id}`. Elle porte l’id de
+renouvellement courant et l’id de renouvellement précédent, l’id du compte, le
+rôle élu, les horodatages, le User-Agent, l’adresse du client, et le mode de
+livraison du token. Les sessions s’inscrivent aussi dans un ensemble par compte
+et un ensemble par app. Une perte complète de Redis ne force qu’une reconnexion ;
 rien de durable n’en dépend.
 
 ### Le token d’accès
 
 Le token d’accès est un JSON Web Token (JWT) signé avec l’algorithme ES256.
 L’algorithme de signature est épinglé ; l’en-tête du token ne le choisit
-jamais, ce qui ferme les attaques connues de confusion d’algorithme. La
+jamais, ce qui bloque les attaques connues par confusion d’algorithme. La
 durée de vie par défaut est de 900 secondes, fixée par
 `iam.jwt.access_token_ttl`.
 
@@ -74,8 +74,8 @@ les tokens des autres. Générez une clé avec
 Le refresh token est une paire opaque `session_id.refresh_id`. Chaque usage
 le fait tourner :
 
-1. L’id de refresh présenté passe en `previous`.
-2. Un nouvel id de refresh le remplace.
+1. L’id de renouvellement présenté passe en `previous`.
+2. Un nouvel id de renouvellement le remplace.
 3. Pendant une fenêtre de grâce de 10 secondes
    (`iam.jwt.refresh_grace_window`), les deux ids sont acceptés, si bien
    que deux requêtes parallèles ne tuent pas la session.
@@ -86,7 +86,7 @@ token. Facet supprime la session aussitôt et écrit un événement
 reste valable jusqu’à son TTL, la même règle qu’une révocation explicite.
 
 La durée de vie de la session est de 14 jours, fixée par
-`iam.jwt.refresh_token_ttl`. Chaque refresh réussi relance le compte à
+`iam.jwt.refresh_token_ttl`. Chaque renouvellement réussi relance le compte à
 rebours.
 
 Les trois durées viennent des fichiers de configuration livrés. Depuis
@@ -103,7 +103,7 @@ iam:
 ### Les modes de livraison
 
 La connexion livre les tokens en cookies HttpOnly ou dans le corps JSON. La
-session retient le mode. Un refresh avec l’autre mode répond `422` avant
+session retient le mode. Un renouvellement avec l’autre mode répond `422` avant
 tout changement d’état : rien ne tourne, la session reste.
 
 ### La gestion des sessions
@@ -122,7 +122,7 @@ Sur l’instance en marche, la route de liste répond :
 ```
 
 Après une révocation, le token d’accès vivant fonctionne jusqu’à
-l’expiration de son TTL ; le refresh suivant échoue parce que la ligne de
+l’expiration de son TTL ; le renouvellement suivant échoue parce que la ligne de
 session a disparu. Les titulaires de comptes gèrent leurs propres sessions
 dans l’espace de travail — voir
 [Paramètres, sessions et clés API](/fr/use/account/).
@@ -141,8 +141,8 @@ toujours.
 | Tentatives de mot de passe par compte | 10 mots de passe faux | La prochaine tentative pose l’indicateur de verrouillage ; la connexion répond `429`. |
 | Tentatives de mot de passe par adresse client | 20 mots de passe faux depuis une adresse | La connexion répond `429` tant que le compteur est à sa limite. Pas d’indicateur de verrouillage. |
 | Réponses au défi MFA | 5 réponses fausses | Le défi est supprimé et l’indicateur de verrouillage est posé. |
-| Vérification MFA à l’enrôlement | 5 codes faux | Le point d’entrée répond `429`. Pas d’indicateur de verrouillage. |
-| Vérification MFA après connexion | 5 codes faux | Le point d’entrée répond `429` tant que le compteur est à sa limite. Pas d’indicateur de verrouillage. |
+| Vérification MFA à l’enrôlement | 5 codes faux | L’endpoint répond `429`. Pas d’indicateur de verrouillage. |
+| Vérification MFA après connexion | 5 codes faux | L’endpoint répond `429` tant que le compteur est à sa limite. Pas d’indicateur de verrouillage. |
 
 Chaque compteur expire 300 secondes après son premier incrément, et un
 incrément ultérieur ne le prolonge pas. Un succès remet à zéro les
@@ -194,7 +194,7 @@ client. Pour nettoyer chaque compteur par adresse, scannez-les :
 redis-cli --scan --pattern 'pwd_attempts:ip:*' | xargs redis-cli DEL
 ```
 
-Un nettoyage limité au mot de passe garde le limiteur MFA intact et
+Un nettoyage limité au mot de passe conserve la limitation MFA et
 supprime trois familles :
 
 ```sh
@@ -213,13 +213,13 @@ réseau est en cause.
 
 ### Vérifier le résultat
 
-Connectez-vous comme le compte, ou demandez au titulaire de le faire. La
+Connectez-vous avec ce compte, ou demandez au titulaire de le faire. La
 connexion réussit et les compteurs repartent de zéro.
 
 ## Exemple
 
-Révoquez chaque session d’un compte depuis l’API, comme titulaire du compte
-ou avec son identifiant :
+Révoquez toutes les autres sessions d’un compte depuis l’API, comme titulaire
+du compte ou avec ses identifiants de connexion :
 
 ```sh
 curl -k -X DELETE -H "Authorization: Bearer $(facet-cli apikey)" \
@@ -227,7 +227,7 @@ curl -k -X DELETE -H "Authorization: Bearer $(facet-cli apikey)" \
   "$(facet-cli host)/Api/iam/sessions"
 ```
 
-La réponse donne le nombre : `{"ok": true, "revoked": 3}`. Chaque session
+La réponse indique le nombre : `{"ok": true, "revoked": 3}`. Chaque session
 révoquée écrit un événement `session_revoked`. La session courante survit à
 l’appel — sur l’instance en marche, un appel avec une seule session vivante
 a répondu `{"ok": true, "revoked": 0}`.
@@ -241,8 +241,9 @@ nettoyez les clés comme montré ci-dessus.
 
 ### Un appareil se déconnecte tout seul
 
-Un autre refresh de la même session a réutilisé un id de refresh périmé. La
-session a été supprimée et un événement `refresh_reuse` a été écrit.
+Un autre renouvellement de la même session a réutilisé un id de
+renouvellement périmé. La session a été supprimée et un événement
+`refresh_reuse` a été écrit.
 Vérifiez le journal des connexions et demandez au titulaire de se
 reconnecter.
 
@@ -265,9 +266,9 @@ du backend sous `facet.iam.login` pour la trace par tentative.
   sessions en libre-service.
 - [Auditer l’activité](/fr/admin/history/audit/) — le journal des
   connexions.
-- [Imposer le MFA](/fr/admin/people/mfa/) — les limites de débit du MFA.
+- [Imposer le MFA](/fr/admin/people/mfa/) — les rate limits du MFA.
 - [Gérer les comptes](/fr/admin/people/accounts/) — les statuts que la
   connexion vérifie.
 - Internes sur GitHub :
-  [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md).
+  [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md).
 - [Sécurité et gouvernance](/fr/discover/security/)

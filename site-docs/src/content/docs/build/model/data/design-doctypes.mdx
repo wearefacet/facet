@@ -132,7 +132,7 @@ file sits.
 | `label` | The name the interface shows, for example `Item`. Falls back to the doctype name. |
 | `icon` | A Lucide icon name in kebab-case, for example `package`. An unknown name falls back to a plain mark. |
 | `display_name` | A Jinja2 template that names each document, for example `{{ name }}`. |
-| `search` | A Jinja2 template for the search text. A root doctype must declare `display_name` or `search`; `search` defaults to the display name, so the label alone is enough. |
+| `search` | A Jinja2 template for the search text. A root doctype must declare `display_name` or `search`. Without `search`, the corpus uses the document's stored `display_name` value, so a `display_name` template alone is enough. |
 | `fields` | The data. See [Choose field types](/build/model/data/field-types/). |
 | `identifier` | Readable reference numbers. See [Reference numbers and uniqueness](/build/model/data/identifiers-uniqueness/). |
 | `children` | Owned parts. See [Parent and child documents](/build/model/relations/parent-child/). |

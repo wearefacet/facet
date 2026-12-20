@@ -37,9 +37,9 @@ Utilisez les routes d’import/export quand :
 
 - Les exports exigent le droit `read` sur le doctype. Un import exige les
   droits `create` et `update`, car un upsert peut faire l’un ou l’autre.
-- Les routes refusent les doctypes enfants (`member_of`) et les
-  [doctypes sidecar](/fr/build/model/relations/comments-attachments/) dans les
-  deux sens.
+- Les routes refusent les doctypes enfants (`member_of`) et les doctypes
+  sidecar de [commentaires et pièces jointes](/fr/build/model/relations/comments-attachments/)
+  dans les deux sens.
 - Les sessions par cookie doivent envoyer `X-Requested-With: XMLHttpRequest`
   sur les POST. Un identifiant bearer sans cookie en est exempté.
 
@@ -61,11 +61,15 @@ chargées.
 
 ### 1. Exporter un doctype
 
-Chaque appel API présente son propre identifiant. Émettez une clé épinglée au
-rôle `manager` de Nadia et gardez-la dans une variable :
+Chaque appel API présente son propre identifiant. Connectez-vous comme Nadia
+et élisez `manager` sur l’écran de consentement. La session `connect`, limitée
+à l’app, ne peut pas émettre de clé. Dans **Mes paramètres → Clés API**, créez
+une clé personnelle épinglée à `iam.Roles.manager`, puis stockez-la et lisez-la :
 
 ```sh
-NADIA_KEY=$(pnpx @facetapp/cli connect --role manager >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+NADIA_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
 Un appel avec `wait=true` bloque jusqu’à la fin du job et renvoie le fichier
@@ -127,7 +131,7 @@ curl -sk -X POST \
   elles restent en UTC.
 
 :::note[Ce fichier est une vue, pas une source d’import]
-Un export de vue rend les timestamps dans la zone demandée. Un ré-import de
+Un export de vue rend les horodatages dans la zone demandée. Un ré-import de
 ce fichier échoue sur les cellules sans zone.
 :::
 
@@ -141,6 +145,7 @@ JSON. Cette session a importé une ligne au format Brightwater :
 cat > probe.json <<'EOF'
 [{"content":{"name":"Import Probe Co","city":"Bastia"}}]
 EOF
+```
 
 ```sh
 curl -sk -X POST \
@@ -192,7 +197,7 @@ interrogez le job :
 BASE=https://facet.localhost:3443
 AUTH="Authorization: Bearer $NADIA_KEY"
 
-# 1. Exportez et attendez : l’appel renvoie le fichier CSV directement.
+# 1. Exportez et attendez : l’appel renvoie le fichier CSV directement.
 curl -sk -H "$AUTH" \
   -X POST "$BASE/Api/clients/Company/export?format=csv&wait=true" -o companies.csv
 
@@ -200,9 +205,9 @@ curl -sk -H "$AUTH" \
 curl -sk -H "$AUTH" -H 'Content-Type: text/csv' \
   -X POST "$BASE/Api/clients/Company/import" --data-binary @companies.csv
 
-# 3. Interrogez le statut du job (le job_id de la réponse d’import).
+# 3. Remplacez <job_id> par le job_id de la réponse d’import, puis interrogez le statut.
 curl -sk -H "$AUTH" \
-  "$BASE/Api/clients/Company/import_export/01JBK2M4N6P8R0T2V4X6Z8B2D4"
+  "$BASE/Api/clients/Company/import_export/<job_id>"
 ```
 
 ## Le contrat d’import
@@ -280,4 +285,4 @@ Le fichier résultat a été purgé après la fenêtre de rétention — voir
 - [Rétention](/fr/admin/history/retention/) — la fenêtre qui borne un lien de
   téléchargement.
 - Internes sur GitHub :
-  [import-export.md](https://github.com/wearefacet/facet/blob/main/doc/backend/import-export.md).
+  [import-export.md](https://github.com/wearefacet/facet/blob/master/doc/backend/import-export.md).

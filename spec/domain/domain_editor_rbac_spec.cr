@@ -83,6 +83,40 @@ private def create_view(db, qualified_doctype : String, kind = "view")
   )
 end
 
+private def publish_editor_ctx(
+  db,
+  role_id : String,
+  permissions : Array(JSON::Any),
+  account_id : String = "acc_member",
+) : Facet::RBAC::AuthContext
+  create_role_projection(db, "iam.Roles.#{role_id}", permissions)
+  role = Facet::RBAC::ActiveRole.from_projection_content(
+    Facet::Mutation::Client.fetch_content(db, "iam", "Role", "iam.Roles.#{role_id}")
+  )
+  Facet::RBAC::AuthContext.authenticated(account_id, role)
+end
+
+private def draft_doctype_row(db, draft_id : String, doctype : String = "Widget") : Nil
+  Facet::Mutation::Client.create(
+    db, "core", "DocType",
+    doc_id: "#{draft_id}.#{doctype}",
+    content: %({"doctype": "#{doctype}", "domain": "#{draft_id}", "schema_version": 1, "search": "{{ name }}", "fields": {"name": {"type": "string"}}}),
+    meta: %({"parent_id": "#{draft_id}"}),
+    actioner_id: "system:test",
+  )
+  Facet::Doctype::DefinitionStore.invalidate("#{draft_id}.#{doctype}")
+end
+
+private def draft_view_row(db, draft_id : String, doctype : String = "Widget", kind : String = "view") : Nil
+  Facet::Mutation::Client.create(
+    db, "core", "DocumentView",
+    doc_id: "#{draft_id}.#{doctype}.#{kind}",
+    content: %({"parent_doctype": "#{draft_id}.#{doctype}", "kind": "#{kind}"}),
+    meta: %({"parent_id": "#{draft_id}.#{doctype}"}),
+    actioner_id: "system:test",
+  )
+end
+
 describe "domain-editor RBAC enforcement matrix" do
   before_each do
     with_db do |db|
@@ -408,6 +442,7 @@ describe "domain-editor RBAC enforcement matrix" do
         create_domain_editor_row(db, "acc_member", "crm")
         create_role_projection(db, "iam.Roles.draft_editor", [
           permission_json("update", "core.Domain", "$domain_editor"),
+          permission_json("update", "core.DocType", "$domain_editor"),
         ])
         role = Facet::RBAC::ActiveRole.from_projection_content(
           Facet::Mutation::Client.fetch_content(db, "iam", "Role", "iam.Roles.draft_editor")
@@ -422,6 +457,164 @@ describe "domain-editor RBAC enforcement matrix" do
           actioner_id: "acc_member", overwrite: true, auth_context: editor,
         )
         result.should be_a(Facet::Domain::Publish::Result)
+      end
+    end
+
+    it "denies overwrite publish when the caller lacks update on core.DocType" do
+      with_db do |db|
+        seed_live_domain(db, "crm")
+        create_domain_editor_row(db, "acc_member", "crm")
+        editor = publish_editor_ctx(db, "publish_no_doctype_update", [
+          permission_json("update", "core.Domain", "$domain_editor"),
+        ])
+
+        draft = Facet::Domain::Draft.create_from(db, "crm", "acc_member")
+        draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
+
+        denied = Facet::Domain::Publish.call(
+          db, draft_id, "crm",
+          actioner_id: "acc_member", overwrite: true, auth_context: editor,
+        )
+        denied.should be_a(Facet::ServiceError)
+        error = denied.as(Facet::ServiceError)
+        error.status.should eq(403)
+        error.message.should contain("update on core.DocType")
+
+        Facet::Util::Projections.exists?(db, "core", "Domain", draft_id).should be_true
+        Facet::Util::Projections.exists?(db, "core", "DocType", "crm.Widget").should be_true
+      end
+    end
+
+    it "denies fresh publish when the caller lacks create on core.DocType" do
+      with_db do |db|
+        editor = publish_editor_ctx(db, "publish_no_doctype_create", [
+          permission_json("create", "core.Domain"),
+        ])
+
+        draft = Facet::Domain::Draft.create(db, "{}", "acc_member")
+        draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
+        draft_doctype_row(db, draft_id)
+
+        denied = Facet::Domain::Publish.call(
+          db, draft_id, "fresh-doctype-deny",
+          actioner_id: "acc_member", auth_context: editor,
+        )
+        denied.should be_a(Facet::ServiceError)
+        error = denied.as(Facet::ServiceError)
+        error.status.should eq(403)
+        error.message.should contain("create on core.DocType")
+
+        Facet::Util::Projections.exists?(db, "core", "Domain", "fresh-doctype-deny").should be_false
+        Facet::Util::Projections.exists?(db, "core", "Domain", draft_id).should be_true
+      end
+    end
+
+    it "denies fresh publish when the caller lacks create on core.DocumentView" do
+      with_db do |db|
+        editor = publish_editor_ctx(db, "publish_no_view_create", [
+          permission_json("create", "core.Domain"),
+          permission_json("create", "core.DocType"),
+        ])
+
+        draft = Facet::Domain::Draft.create(db, "{}", "acc_member")
+        draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
+        draft_doctype_row(db, draft_id)
+        draft_view_row(db, draft_id)
+
+        denied = Facet::Domain::Publish.call(
+          db, draft_id, "fresh-view-deny",
+          actioner_id: "acc_member", auth_context: editor,
+        )
+        denied.should be_a(Facet::ServiceError)
+        error = denied.as(Facet::ServiceError)
+        error.status.should eq(403)
+        error.message.should contain("create on core.DocumentView")
+
+        Facet::Util::Projections.exists?(db, "core", "Domain", "fresh-view-deny").should be_false
+      end
+    end
+
+    it "denies overwrite publish when the caller lacks update on core.DocumentView" do
+      with_db do |db|
+        seed_live_domain(db, "crm")
+        create_domain_editor_row(db, "acc_member", "crm")
+        create_view(db, "crm.Widget")
+        editor = publish_editor_ctx(db, "publish_no_view_update", [
+          permission_json("update", "core.Domain", "$domain_editor"),
+          permission_json("update", "core.DocType", "$domain_editor"),
+        ])
+
+        draft = Facet::Domain::Draft.create_from(db, "crm", "acc_member")
+        draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
+
+        denied = Facet::Domain::Publish.call(
+          db, draft_id, "crm",
+          actioner_id: "acc_member", overwrite: true, auth_context: editor,
+        )
+        denied.should be_a(Facet::ServiceError)
+        error = denied.as(Facet::ServiceError)
+        error.status.should eq(403)
+        error.message.should contain("update on core.DocumentView")
+
+        Facet::Util::Projections.exists?(db, "core", "Domain", draft_id).should be_true
+      end
+    end
+
+    it "denies overwrite publish when the caller lacks delete on a removed core.DocumentView" do
+      with_db do |db|
+        seed_live_domain(db, "crm")
+        create_domain_editor_row(db, "acc_member", "crm")
+        editor = publish_editor_ctx(db, "publish_no_view_delete", [
+          permission_json("update", "core.Domain", "$domain_editor"),
+          permission_json("update", "core.DocType", "$domain_editor"),
+        ])
+
+        draft = Facet::Domain::Draft.create_from(db, "crm", "acc_member")
+        draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
+        create_view(db, "crm.Widget")
+
+        denied = Facet::Domain::Publish.call(
+          db, draft_id, "crm",
+          actioner_id: "acc_member", overwrite: true, auth_context: editor,
+        )
+        denied.should be_a(Facet::ServiceError)
+        error = denied.as(Facet::ServiceError)
+        error.status.should eq(403)
+        error.message.should contain("delete on core.DocumentView")
+
+        Facet::Util::Projections.exists?(db, "core", "Domain", draft_id).should be_true
+      end
+    end
+
+    it "denies publish with carried documents when the caller lacks create on the target doctype" do
+      with_db do |db|
+        editor = publish_editor_ctx(db, "publish_no_document_create", [
+          permission_json("create", "core.Domain"),
+          permission_json("create", "core.DocType"),
+        ])
+
+        draft = Facet::Domain::Draft.create(db, "{}", "acc_member")
+        draft_id = draft.as(Facet::Domain::Draft::Result).projection.id
+        draft_doctype_row(db, draft_id)
+        Facet::Mutation::Client.create(
+          db, draft_id, "Widget",
+          doc_id: "#{draft_id}.Widget.1",
+          content: %({"name": "one"}),
+          actioner_id: "system:test",
+        )
+
+        denied = Facet::Domain::Publish.call(
+          db, draft_id, "freshdoc",
+          actioner_id: "acc_member", auth_context: editor,
+          documents: Facet::Domain::PublishDocuments::Selection.new,
+        )
+        denied.should be_a(Facet::ServiceError)
+        error = denied.as(Facet::ServiceError)
+        error.status.should eq(403)
+        error.message.should contain("create on freshdoc.Widget")
+
+        Facet::Util::Projections.exists?(db, "core", "Domain", "freshdoc").should be_false
+        Facet::Util::Projections.exists?(db, "core", "Domain", draft_id).should be_true
       end
     end
 

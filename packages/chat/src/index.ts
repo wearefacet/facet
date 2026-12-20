@@ -38,6 +38,14 @@ export type {
 // ── Facade ─────────────────────────────────────────────────────────────────
 
 export { FacetAssistant, type FacetAssistantConfig } from './facade.js';
+export {
+	createChatMessages,
+	englishMessages,
+	type ChatLocale,
+	type ChatMessages,
+	type ChatMessagesOverrides
+} from './messages.js';
+export { frenchMessages } from './messages.fr.js';
 
 // ── Real driver ──────────────────────────────────────────────────────────
 

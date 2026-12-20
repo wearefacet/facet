@@ -16,7 +16,7 @@ commencez par l’introduction de dix lignes dans
 
 Un champ calculé maintient une valeur à jour sans qu’un utilisateur la
 saisisse. Une réservation Brightwater montre le principe : le `total` de la
-réservation est la somme de ses lignes, et personne ne le tape. Vous déclarez
+réservation est la somme de ses lignes, et personne ne le saisit. Vous déclarez
 le champ, nommez une fonction et listez les entrées qui déclenchent un
 recalcul. Facet exécute la fonction à la création, puis à chaque changement
 d’une entrée listée, et enregistre le résultat sur le document.
@@ -150,9 +150,9 @@ mais par des modèles Jinja2, pas par Lua. Voir
 
 ### Le champ reste vide
 
-La fonction a renvoyé `nil`, ou un déclencheur n’a jamais tiré. Vérifiez que
-chaque entrée de `compute_when` est un nom de champ ou une relation enfant du
-même doctype. Facet refuse sinon la définition.
+La fonction a renvoyé `nil`, ou un déclencheur ne s’est jamais activé.
+Vérifiez que chaque entrée de `compute_when` est un nom de champ ou une
+relation enfant du même doctype. Facet refuse sinon la définition.
 
 ### La valeur reste périmée après un changement d’enfant
 

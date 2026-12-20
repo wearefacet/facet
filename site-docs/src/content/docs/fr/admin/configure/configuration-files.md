@@ -14,8 +14,8 @@ manquant. Un seul fichier YAML configure tout le backend : `config.{env}.yml`.
 Le fichier est la source unique de vérité du démarrage. Les adresses de la
 base de données et de Redis n’existent que dans lui, donc le fichier doit se
 charger avant la connexion à la base. Certaines clés sont chaudes : un
-document de paramètres d’exécution peut les surpasser sans redémarrage, et le
-fichier reste le repli.
+document de paramètres d’exécution peut les remplacer sans redémarrage, et le
+fichier sert de repli.
 
 ## Quand l’utiliser
 
@@ -41,21 +41,21 @@ Utilisez cette page quand :
 
 ### 1. Placez le fichier là où le backend le cherche
 
-Le backend résout un seul fichier, dans cet ordre :
+Le backend sélectionne un seul fichier, dans cet ordre :
 
 1. `FACET_CONFIG_FILE` — un chemin explicite. Un chemin défini mais absent
    fait échouer le démarrage. Aucun repli vers un autre fichier.
 2. `config.{APP_ENV}.yml` à côté du binaire — le cas par défaut.
 
-Si aucun fichier ne se résout, le démarrage échoue bruyamment. Le serveur ne
-s’exécute jamais avec les réglages d’un autre environnement — des clés de
-dev, des cookies non sécurisés ou du courriel sur stdout ne doivent jamais
-s’introduire dans un démarrage de production.
+Si aucun fichier n’est trouvé, le démarrage échoue avec une erreur explicite.
+Le serveur ne s’exécute jamais avec les réglages d’un autre environnement. Des
+clés de dev, des cookies non sécurisés ou du courriel sur stdout ne doivent
+jamais se retrouver dans un démarrage de production.
 
 ### 2. Injectez les secrets avec `!env`
 
-Balisez n’importe quel scalaire avec `!env` pour développer une variable
-d’environnement au chargement :
+Balisez n’importe quel scalaire avec `!env` pour insérer la valeur d’une
+variable d’environnement au chargement :
 
 ```yaml
 artifact_grant_secret: !env ARTIFACT_GRANT_SECRET
@@ -72,15 +72,15 @@ Règles :
 - La balise est refusée dans les paquets de domaines et les définitions de
   doctypes. Le contenu d’auteur importé ne peut pas lire votre environnement.
 
-Une seconde balise, `!env?`, constitue l’étage facultatif : une variable non
-définie réduit la clé à null, et la section consommatrice applique sa propre
-valeur par défaut. L’exemple de configuration livré l’utilise pour la
+Une seconde balise, `!env?`, gère le cas facultatif : une variable non définie
+donne la valeur `null` à la clé. La section consommatrice applique alors sa
+propre valeur par défaut. L’exemple de configuration livré l’utilise pour la
 connexion de l’assistant ; une installation sans clé de modèle démarre quand
 même — l’assistant est livré désactivé.
 
 ### 3. Connaissez les sections
 
-Chaque section et chaque clé que les chargeurs lisent figure dans
+Toutes les sections et toutes les clés que les chargeurs lisent figurent dans
 [Clés du fichier de configuration](/fr/reference/config-keys/). Voici les
 sections et leur rôle :
 
@@ -93,7 +93,7 @@ sections et leur rôle :
 | `assistant` | Connexion LLM et réglages des tours | [Connecter un modèle de langage](/fr/admin/assistant/connect-a-model/) |
 | `database` | Délai d’expiration des instructions et table de routage du cluster | [Configuration requise](/fr/admin/install/requirements/) |
 | `mutations` | Rétention de l’historique des modifications et fusion à l’écriture | [Rétention](/fr/admin/history/retention/) |
-| `tombstone` | Rétention des contenus supprimés | [Rétention](/fr/admin/history/retention/) |
+| `tombstone` | Rétention des payloads des contenus supprimés | [Rétention](/fr/admin/history/retention/) |
 | `secrets` | Clé maître et réglages du magasin de secrets | — |
 | `jobs` | Réglages de la file des tâches en arrière-plan | Pris en compte au démarrage. |
 | `hooks` | Ordonnanceur des hooks d’événements et de planification | Pris en compte au démarrage. |
@@ -148,7 +148,7 @@ chaque lecture et écriture le partage. Une installation plus vaste répartit
 la charge avec la table de routage facultative `database.cluster`. Chaque
 entrée nomme une base physique et les ressources qu’elle sert : un
 identifiant de domaine, une étiquette de sous-système préfixée par `$`, ou
-`*`. Une seule entrée porte `*` — elle sert le plan de contrôle et tout ce
+`*`. Exactement une entrée porte `*` — elle sert le plan de contrôle et tout ce
 qui n’est pas routé — et une entrée peut aussi nommer un pool `replica` en
 lecture seule. Des entrées qui partagent une même URL gardent des pools
 distincts, donc deux entrées sur une même base donnent l’isolation par pool
@@ -187,14 +187,14 @@ mail:
 ```
 
 Cette configuration correspond au fichier `docker/config.production.example.yml`
-livré — le fichier que l’entrypoint du conteneur produit quand vous ne
+livré — le fichier que le point d’entrée du conteneur produit quand vous ne
 montez rien.
 
 ## Dépannage
 
 **Le démarrage échoue et nomme le chemin du fichier de configuration.**
 
-Aucun fichier ne s’est résolu. Vérifiez `APP_ENV` et le nom du fichier, ou
+Aucun fichier n’a été trouvé. Vérifiez `APP_ENV` et le nom du fichier, ou
 définissez `FACET_CONFIG_FILE`.
 
 **Le démarrage échoue avec une erreur `IncludeError` qui nomme une variable.**
@@ -230,4 +230,4 @@ Une valeur épinglée à l’exécution l’emporte sur le fichier. Vérifiez le
   détail.
 - [Stockage des fichiers](/fr/admin/configure/file-storage/) — la section
   `artifact:` en détail.
-- Internes sur GitHub : [config.md](https://github.com/wearefacet/facet/blob/main/doc/backend/config.md), [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+- Internes sur GitHub : [config.md](https://github.com/wearefacet/facet/blob/master/doc/backend/config.md), [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).

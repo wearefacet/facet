@@ -68,7 +68,7 @@ d’attente, pas de récupération. Une publication ou une distribution en
 échec est abandonnée avec une seule ligne de log. PostgreSQL porte l’état
 durable ; Redis est un bus de réactions, pas un registre.
 
-Ce contrat a sa logique. PostgreSQL détient la vérité : `projections` et
+Ce contrat a sa logique. PostgreSQL fait foi : `projections` et
 `mutations` portent chaque fait. Un événement perdu est une réaction
 perdue, et presque chaque réaction a un chemin de réparation. La mutation
 suivante rejoue la même logique, ou un cron prend le relais. En échange,
@@ -113,18 +113,32 @@ systèmes externes.
 
 ### Le contrôle du retard
 
-Les flux d’événements ont une taille plafonnée (`maxlen`, un plafond
-approximatif). Redis ne supprime jamais une entrée après livraison, donc
-en régime stable un flux sature à son plafond. Un groupe perd des entrées
-par troncature seulement quand il prend plus d’un plafond de retard sur un
-shard. Les causes habituelles sont une fiber de consommateur morte ou une
-instance arrêtée.
+Les flux d’événements sont bornés par le temps, pas par leur nombre
+d’entrées. `Cron::EventTrim` tourne chaque minute par défaut. La fenêtre
+est `event.retention_seconds`, 600 secondes par défaut ; `0` désactive la
+troncature. `maxlen` reste le plafond approximatif pour les rafales. La
+troncature protège les entrées non lues : un groupe lent peut donc retenir
+le flux au-delà de la fenêtre.
 
-`Cron::EventLagCheck` tourne toutes les dix minutes par défaut. Il lit le
-retard de chaque groupe et avertit quand l’un approche le point de
-troncature. L’avertissement dit que la perte approche, pas qu’elle a eu
-lieu. Le retard maximal du passage apparaît comme une jauge sur
+Un groupe à `0-0` avec un retard positif ou inconnu bloque la troncature à
+`0-0`. `XTRIM MINID 0-0` ne supprime aucune entrée. Un groupe `0-0` vide et
+à jour ne bloque pas la troncature. Les autres groupes à jour gardent leur
+comportement sur un flux calme et ne déclenchent aucun avertissement.
+Pour un groupe `0-0`, la troncature lit la plus ancienne entrée avec
+`XRANGE COUNT 1`. Elle avertit seulement après le dépassement de la fenêtre
+de rétention. Elle ne considère jamais `0-0` comme l’époque Unix.
+
+`Cron::EventLagCheck` tourne toutes les dix minutes par défaut. Il avertit
+quand le retard d’un groupe dépasse `event.lag_warn_entries`, ou quand l’âge
+dépasse 80 % de `event.retention_seconds`. Pour un groupe `0-0` avec des
+entrées non lues, il utilise l’âge de la plus ancienne entrée.
+L’avertissement dit que la perte approche, pas qu’elle a eu lieu. Le retard
+maximal du passage apparaît comme la jauge `event_lag.max_lag` sur
 `/Healthcheck`, à côté de `event_loss`.
+
+`Cron::EventGroupReconcile` conserve les groupes sans consommateur. Un
+opérateur supprime un tel groupe manuellement, seulement après confirmation
+de son propriétaire.
 
 ### Une boucle, un bail
 
@@ -137,9 +151,9 @@ l’ordonnanceur continue de tourner.
 
 ### Ce que coûte la livraison au plus une fois
 
-La livraison au plus une fois achète la simplicité et le débit. Elle
-renonce à la livraison garantie. Un consommateur doit tolérer la perte, ou
-porter un chemin de réparation comme le réconciliateur. La réplication
+La livraison au plus une fois privilégie la simplicité et le débit.
+Elle renonce à la livraison garantie. Un consommateur doit tolérer la
+perte, ou porter un chemin de réparation comme le réconciliateur. La réplication
 tolère la perte : ses handlers recalculent à partir de l’état durable, et
 un rejeu converge. Les hooks tolèrent la perte : la mutation suivante qui
 correspond les redéclenche. Si vous écrivez un consommateur qui ne tolère
@@ -156,5 +170,5 @@ sur le bus.
   cette page nomme.
 - [Santé, métriques et logs](/fr/admin/keep-running/monitoring/) — les
   compteurs décrits ici, en fonctionnement.
-- Internes sur GitHub : [event.md](https://github.com/wearefacet/facet/blob/main/doc/backend/event.md),
-  [cron.md](https://github.com/wearefacet/facet/blob/main/doc/backend/cron.md).
+- Internes sur GitHub : [event.md](https://github.com/wearefacet/facet/blob/master/doc/backend/event.md),
+  [cron.md](https://github.com/wearefacet/facet/blob/master/doc/backend/cron.md).

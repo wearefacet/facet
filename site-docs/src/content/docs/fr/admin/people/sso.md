@@ -11,7 +11,7 @@ sidebar:
 
 Chez Brightwater, les gens ont déjà des comptes professionnels dans le
 fournisseur d’identité de l’entreprise. Ravi ne veut pas d’un second mot de
-passe à fuiter ou à oublier ; il connecte donc le fournisseur une seule
+passe à divulguer ou à oublier ; il connecte donc le fournisseur une seule
 fois. Dès lors, la connexion à Facet commence là — et quand il est prêt, le
 formulaire de mot de passe peut disparaître complètement.
 
@@ -23,7 +23,7 @@ changement est audité et réversible.
 
 ## Quand l’utiliser
 
-- Votre organisation fait tourner un fournisseur d’identité, et les membres
+- Votre organisation utilise un fournisseur d’identité, et les membres
   doivent se connecter avec leurs comptes professionnels.
 - Vous devez décider si des membres inconnus reçoivent un compte
   automatiquement.
@@ -36,7 +36,7 @@ changement est audité et réversible.
   `iam.OIDCProvider`. Le rôle `admin` créé par l’initialisation les porte ;
   le rôle `editor` a le doctype retranché de ses grants.
 - **Les détails du fournisseur.** Rassemblez auprès de votre fournisseur :
-  l’URL de l’issuer, le client id, et le client secret.
+  l’URL de l’issuer, l’ID client et le secret client.
 - **L’adresse de retour.** Positionnez-la chez votre fournisseur sur
   `https://<your-host>/auth/oidc/<name>/callback`.
 
@@ -53,8 +53,8 @@ sélectionnez **Ajouter un fournisseur**. Renseignez les champs :
 | --- | --- | --- |
 | `name` | Le segment d’URL dans `/auth/oidc/{name}` | Lettres minuscules, chiffres, tirets. Immuable après création. |
 | `label` | Le texte du bouton de connexion | Par défaut, le nom. |
-| `issuer` | L’URL issuer du fournisseur | Doit être une URL `https` absolue. Le `http` simple n’est accepté que sur un hôte loopback, pour un faux fournisseur de développement. |
-| `client_id` | Le client id OIDC chez le fournisseur | Venant de l’enregistrement client de votre fournisseur. |
+| `issuer` | L’URL issuer du fournisseur | Doit être une URL `https` absolue. Le `http` simple n’est accepté que sur un hôte loopback, pour simuler un fournisseur en développement. |
+| `client_id` | L’ID client OIDC chez le fournisseur | Venant de l’enregistrement client de votre fournisseur. |
 | `client_secret` | Le secret du client confidentiel | Stocké dans le magasin de secrets. Le formulaire le dépose hors bande ; les documents ne portent qu’un marqueur. Plus jamais affiché. |
 | `domains` | Liste d’autorisation de domaines de courriel | Entrées en minuscules, par exemple `example.tld`. Vide signifie connexion par lien seulement. |
 | `auto_provision` | Créer des comptes pour les personnes inconnues | Quand `true`, `default_role` est obligatoire. |
@@ -79,8 +79,8 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
   "https://facet.localhost:3443/Api/iam/OIDCProvider"
 ```
 
-Le hook de création valide les champs et répond `422` sur une valeur
-fausse. Le client secret voyage par un appel de dépôt séparé, jamais dans
+Le hook de création valide les champs et répond `422` si une valeur est
+invalide. Le secret client transite par un appel de dépôt séparé, jamais dans
 le corps du document.
 
 ### 2. Vérifier la page de connexion
@@ -101,7 +101,7 @@ réponse se lit :
 ```
 
 La réponse ne porte que le mode d’authentification et les noms d’affichage.
-L’issuer, le client id, et le secret ne quittent jamais le serveur.
+L’issuer, l’ID client et le secret ne quittent jamais le serveur.
 
 ### 3. Décider qui reçoit un compte
 
@@ -115,7 +115,7 @@ Deux chemins font entrer une personne inconnue :
   fournisseur ne peut donc pas s’emparer du compte.
 - **Le provisionnement à la volée (JIT).** L’identité est inconnue, le
   courriel est vérifié et dans la liste d’autorisation, et
-  `auto_provision` est allumé. Facet crée le compte avec le `default_role`
+  `auto_provision` est activé. Facet crée le compte avec le `default_role`
   du fournisseur et connecte la personne. Le lien est stocké dans le
   tableau `federated_identities` du compte.
 
@@ -128,7 +128,7 @@ pour le chemin par mot de passe.
 
 ### 4. Lire la piste d’audit
 
-Trois événements atterrissent dans le journal des connexions :
+Trois événements sont écrits dans le journal des connexions :
 
 | Événement | Écrit quand |
 | --- | --- |
@@ -174,8 +174,8 @@ de secours, ou prévoyez la commande de récupération ci-dessous.
 
 ### 6. Se remettre d’un verrouillage
 
-Quand le seul fournisseur activé est mort et qu’aucune session ne survit,
-lancez sur l’hôte du serveur :
+Quand le seul fournisseur activé ne répond plus et qu’aucune session ne
+subsiste, lancez sur l’hôte du serveur :
 
 ```sh
 facet auth:mode hybrid
@@ -190,8 +190,8 @@ aussitôt, sans redémarrage.
 
 ### La connexion revient à la page de connexion avec une erreur générique
 
-Le journal d’audit garde la raison sous `oidc_denied`. Causes courantes :
-un client secret faux, un issuer faux, une adresse de retour qui ne
+Le journal d’audit conserve la raison sous `oidc_denied`. Causes courantes :
+un secret client incorrect, un issuer incorrect, une adresse de retour qui ne
 correspond pas, ou un fournisseur désactivé.
 
 ### Une personne ne peut pas se connecter et aucune erreur ne s’affiche
@@ -206,7 +206,7 @@ Le JIT demande les quatre conditions :
 1. Une identité inconnue.
 2. Un courriel vérifié.
 3. Un domaine dans la liste d’autorisation.
-4. `auto_provision` allumé.
+4. `auto_provision` activé.
 
 Vérifiez le document du fournisseur.
 
@@ -233,5 +233,5 @@ la liste publique des fournisseurs. Vérifiez
 - [Auditer l’activité](/fr/admin/history/audit/) — le journal des
   connexions.
 - Internes sur GitHub :
-  [oidc.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oidc.md).
+  [oidc.md](https://github.com/wearefacet/facet/blob/master/doc/backend/oidc.md).
 - [Sécurité et gouvernance](/fr/discover/security/)

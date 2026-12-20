@@ -253,4 +253,4 @@ rows](/admin/people/row-scopes/).
 - [Design document pages](/build/model/views/document-pages/) — the surfaces users open from a list row.
 - [Display names and search text](/build/model/views/names-and-search/) — the label every row shows.
 - [Show each role only its rows](/admin/people/row-scopes/) — limit which rows each role sees in the views.
-- Internals on GitHub: [collection-view.md](https://github.com/wearefacet/facet/blob/main/doc/backend/collection-view.md).
+- Internals on GitHub: [collection-view.md](https://github.com/wearefacet/facet/blob/master/doc/backend/collection-view.md).

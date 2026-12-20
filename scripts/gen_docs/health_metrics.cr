@@ -9,9 +9,8 @@
 # Writes the English page and its French twin under
 # site-docs/src/content/docs/fr/reference/. The French prose lives in
 # scripts/gen_docs/fr_overlay/health-metrics-names.json (see
-# doc/site-docs-fr-style.md). Table cells (field paths, metric names,
-# meanings) stay verbatim English; only the page prose, headings, and column
-# headers translate.
+# doc/site-docs-fr-style.md). Field paths, metric names, metric types, and
+# literal values stay verbatim; page prose and meaning cells translate.
 #
 # Mechanism: strict anchored extraction. The module cannot compile
 # standalone (the healthcheck route drags in the database layer and its
@@ -263,6 +262,16 @@ private def generate : Nil
   catalog = extract_catalog
   check_metric_emissions(catalog)
 
+  ov = "health-metrics-names"
+  overlay_keys = [
+    "description", "generated_note", "intro", "endpoints_intro", "ep_readiness",
+    "ep_liveness", "ep_metrics", "auth_note", "probe_heading", "probe_intro",
+    "metrics_heading", "metrics_intro", "col_field", "col_name", "col_type",
+    "col_meaning", "related_heading", "related_ops_page",
+  ] + HEALTH_ROWS.map { |row| "probe_#{row.path}" } +
+                 catalog.map { |metric| "metric_#{metric.name}" }
+  GenDocs::FrOverlay.validate(ov, overlay_keys)
+
   live_rows = HEALTH_ROWS.select(&.path.starts_with?("live."))
   main_rows = (HEALTH_ROWS - live_rows).sort_by(&.path)
   probe_rows = (main_rows + live_rows).map do |row|
@@ -270,6 +279,14 @@ private def generate : Nil
   end
   metric_rows = catalog.sort_by(&.name).map do |metric|
     "| `#{esc(metric.name)}` | #{metric.kind} | #{esc(metric.meaning)} |"
+  end
+  fr_probe_rows = (main_rows + live_rows).map do |row|
+    meaning = GenDocs::FrOverlay.fetch(ov, "probe_#{row.path}")
+    "| `#{esc(row.path)}` | #{esc(meaning)} |"
+  end
+  fr_metric_rows = catalog.sort_by(&.name).map do |metric|
+    meaning = GenDocs::FrOverlay.fetch(ov, "metric_#{metric.name}")
+    "| `#{esc(metric.name)}` | #{metric.kind} | #{esc(meaning)} |"
   end
 
   # Front-matter and body reproduce the committed English page byte for byte:
@@ -325,11 +342,10 @@ private def generate : Nil
   - [/admin/keep-running/monitoring/](/admin/keep-running/monitoring/)
   MARKDOWN
 
-  ov = "health-metrics-names"
   fr_body = <<-MARKDOWN
   ---
-  title: Sondes et métriques
-  description: #{GenDocs::FrOverlay.fetch(ov, "description", "")}
+  title: Noms des sondes et métriques
+  description: #{GenDocs::FrOverlay.fetch(ov, "description")}
   audience: [operator]
   features: [PLT-06, PLT-07]
   type: reference
@@ -338,36 +354,36 @@ private def generate : Nil
   verified_at: 86d0f869
   ---
 
-  #{GenDocs::FrOverlay.fetch(ov, "generated_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "generated_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "endpoints_intro", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "ep_readiness", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "ep_liveness", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "ep_metrics", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "endpoints_intro")}
+  #{GenDocs::FrOverlay.fetch(ov, "ep_readiness")}
+  #{GenDocs::FrOverlay.fetch(ov, "ep_liveness")}
+  #{GenDocs::FrOverlay.fetch(ov, "ep_metrics")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "auth_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "auth_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "probe_heading", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "probe_heading")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "probe_intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "probe_intro")}
 
-  | #{GenDocs::FrOverlay.fetch(ov, "col_field", "Field")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning", "Meaning")} |
+  | #{GenDocs::FrOverlay.fetch(ov, "col_field")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning")} |
   |---|---|
-  #{probe_rows.join("\n")}
+  #{fr_probe_rows.join("\n")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "metrics_heading", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "metrics_heading")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "metrics_intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "metrics_intro")}
 
-  | #{GenDocs::FrOverlay.fetch(ov, "col_name", "Name")} | #{GenDocs::FrOverlay.fetch(ov, "col_type", "Type")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning", "Meaning")} |
+  | #{GenDocs::FrOverlay.fetch(ov, "col_name")} | #{GenDocs::FrOverlay.fetch(ov, "col_type")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning")} |
   |---|---|---|
-  #{metric_rows.join("\n")}
+  #{fr_metric_rows.join("\n")}
 
-  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}
+  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "related_ops_page", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_ops_page")}
   MARKDOWN
 
   {"en" => en_body, "fr" => fr_body}.each do |locale, text|

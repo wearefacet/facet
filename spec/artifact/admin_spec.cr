@@ -242,12 +242,60 @@ describe Facet::Artifact::Admin do
     end
   end
 
-  it "allows a scoped wildcard-read caller (Scoped passes like the global audit)" do
+  it "allows an explicit $all wildcard-read caller" do
     with_db do |db|
-      adm_insert_artifact(db, "adminspec-scoped.png")
+      adm_insert_artifact(db, "adminspec-all.png")
       auth = adm_auth(db, "adm_acc_scoped", "adm_role_scoped", [permission_json("read", "*.*", ["$all"])])
       result = Facet::Artifact::Admin.list(db, auth_context: auth)
       result.should be_a(Facet::Artifact::Admin::Result)
+    end
+  end
+
+  it "denies a scoped wildcard-read caller" do
+    with_db do |db|
+      adm_insert_artifact(db, "adminspec-scoped.png")
+      auth = adm_auth(db, "adm_acc_scoped_named", "adm_role_scoped_named", [permission_json("read", "*.*", ["$mine"])])
+      result = Facet::Artifact::Admin.list(db, auth_context: auth)
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(403)
+    end
+  end
+
+  it "denies an app-scoped caller carrying a wildcard read" do
+    with_db do |db|
+      adm_insert_artifact(db, "adminspec-app.png")
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "adm_role_app",
+        visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+        permissions: [Facet::RBAC::Permission.new(action: "read", domain: "*", path: ["*"])],
+      )
+      grant = Facet::RBAC::EffectiveScope.new([] of Facet::RBAC::EffectiveScope::Entry)
+      auth = Facet::RBAC::AuthContext.app_scoped("adm_acc_app", role, grant, "app_adm")
+
+      result = Facet::Artifact::Admin.list(db, auth_context: auth)
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(403)
+
+      art = db.query_one("SELECT id FROM artifacts WHERE filename = 'adminspec-app.png'", as: String)
+      Facet::Artifact::Admin.grants(db, auth, art).as(Facet::ServiceError).status.should eq(403)
+      Facet::Artifact::Admin.references(db, auth, art).as(Facet::ServiceError).status.should eq(403)
+    end
+  end
+
+  it "answers 422 when the filter map exceeds MAX_FILTERS" do
+    with_db do |db|
+      filters = {} of String => JSON::Any
+      (Facet::Util::FilterSet::MAX_FILTERS + 1).times do |i|
+        filters["field_#{i}__match"] = JSON::Any.new("x")
+      end
+
+      result = Facet::Artifact::Admin.list(db, filters: filters, auth_context: Facet::RBAC::AuthContext.system)
+      error = result.as(Facet::ServiceError)
+      error.status.should eq(422)
+      error.message.should contain("Too many filters: 101")
+      detail = error.details.try(&.first?)
+      detail.try(&.field).should eq("filters")
+      detail.try(&.code).should eq("too_many_filters")
     end
   end
 
@@ -461,6 +509,33 @@ describe "revoke *.* operator branch of Grants.revoke" do
 
       count = db.query_one("SELECT COUNT(*) FROM artifact_grants WHERE id = $1", gid, as: Int64)
       count.should eq(0)
+    end
+  end
+
+  it "denies scoped wildcard and app-scoped revoke callers" do
+    with_db do |db|
+      art = adm_insert_artifact(db, "adminspec-revoke-scoped.png")
+      owner = adm_insert_owner(db, art)
+      gid = adm_insert_grant(db, art, owner, "permanent")
+
+      scoped = adm_auth(db, "adm_acc_revoke_scoped", "adm_role_revoke_scoped",
+        [permission_json("revoke", "*.*", ["$mine"])])
+      res = Facet::Artifact::Grants.revoke(db, scoped, gid)
+      res.should be_a(Facet::Artifact::Grants::Error)
+      res.as(Facet::Artifact::Grants::Error).status.should eq(403)
+
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "adm_role_revoke_app",
+        visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+        permissions: [Facet::RBAC::Permission.new(action: "revoke", domain: "*", path: ["*"])],
+      )
+      grant = Facet::RBAC::EffectiveScope.new([] of Facet::RBAC::EffectiveScope::Entry)
+      app_auth = Facet::RBAC::AuthContext.app_scoped("adm_acc_revoke_app", role, grant, "app_adm")
+      res = Facet::Artifact::Grants.revoke(db, app_auth, gid)
+      res.should be_a(Facet::Artifact::Grants::Error)
+      res.as(Facet::Artifact::Grants::Error).status.should eq(403)
+
+      db.query_one("SELECT COUNT(*) FROM artifact_grants WHERE id = $1", gid, as: Int64).should eq(1)
     end
   end
 

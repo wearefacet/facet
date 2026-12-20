@@ -14,10 +14,9 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 Un ticket de maintenance Brightwater nomme l’article concerné ; une
 ligne de réservation nomme la pièce d’équipement louée. Les documents
 pointent vers d’autres documents. Un champ `reference` porte un lien typé,
-une référence collection en porte plusieurs, et un champ texte long peut
-porter des liens dans du markdown. Facet indexe chaque lien : chaque
-page document peut donc aussi montrer l’inverse, les documents qui pointent
-vers elle.
+une référence de collection en porte plusieurs, et un champ texte long peut
+porter des liens dans du markdown. Facet indexe chaque lien : chaque page
+détail peut donc aussi lister les documents qui référencent le document.
 
 ## Quand l’utiliser
 
@@ -51,7 +50,7 @@ composition (voir
    travaillez dans un brouillon — vous verrez peut-être l’identifiant du
    brouillon comme préfixe. À la publication, Facet relie de nouveau chaque
    cible du même domaine au nom du domaine publié : la forme stockée est
-   donc toujours celle du domaine en direct.
+   donc toujours celle du domaine réel.
 3. Définissez si vous le souhaitez un **Filter** pour restreindre le
    sélecteur.
 
@@ -80,14 +79,14 @@ refusé.
 ### Ce que l’écriture accepte
 
 Les utilisateurs et les appelants API peuvent envoyer un identifiant seul, un
-identifiant qualifié ou un jeton `urn:facet:`. Facet stocke la forme
+identifiant qualifié ou un token `urn:facet:`. Facet stocke la forme
 qualifiée dans tous les cas :
 
 | Vous envoyez | Facet stocke |
 | --- | --- |
 | `EQ-2026-0001` | `equipment.Item.EQ-2026-0001` |
 | `equipment.Item.EQ-2026-0001` | `equipment.Item.EQ-2026-0001` |
-| `urn:facet:equipment:Item:EQ-2026-0001` | `equipment.Item.EQ-2026-0001` |
+| `urn:facet:equipment.Item.EQ-2026-0001` | `equipment.Item.EQ-2026-0001` |
 
 ### Restreindre le sélecteur avec un filtre
 
@@ -125,18 +124,18 @@ même cible :
 ### Lier dans du texte long
 
 Un champ `longtext` accepte des liens markdown vers des documents. Les deux
-formes ci-dessous produisent un lien sur la page et comptent comme un lien
-dans l’index :
+formes de lien ci-dessous affichent une capsule de document et comptent dans
+l’index des liens :
 
 ```markdown
-Checked with [Nadia](urn:facet:iam:Account:nadia@brightwater.example).
+Checked with [Nadia](urn:facet:iam.Account.nadia@brightwater.example).
 
 Follow-up for [Main tent 10x15](equipment.Item.EQ-2026-0001).
 ```
 
-Les deux formes comptent : un jeton `urn:facet:` n’importe où dans le
-texte, et un lien markdown dont l’adresse est un document. Une adresse à
-points tapée dans le texte brut, sans lien, ne compte pas.
+L’indexation accepte aussi un token `urn:facet:...` canonique seul, n’importe
+où dans le texte. Une adresse contenant des points, saisie dans le texte brut
+sans lien markdown, ne compte pas.
 
 ## Exemple
 
@@ -153,11 +152,18 @@ différent :
 }
 ```
 
-Sur chaque page document, la section **Référencé par** liste les documents
-qui pointent vers elle. Avant une suppression, Facet avertit :
-`N document(s) reference it — deleting it leaves those links dangling`. La
-suppression n’est jamais bloquée ; l’avertissement sert à éclairer le
-choix.
+Sur chaque page détail, **Référencé par** liste les documents actifs et
+lisibles dont les liens contiennent l’URN active du document courant. La
+section exclut les enregistrements sidecar et les enfants possédés, qui ont
+leurs propres panneaux. Un lien figé avec `?state=...` ne correspond pas au
+document actif.
+
+Avant une suppression, Facet lance la requête de liens entrants sans l’exclusion
+des sidecars et des enfants du panneau. Un nombre non nul affiche cet
+avertissement :
+`{count} document(s) y font référence — ces liens seront orphelins. Déplacé vers Corbeille — vous pouvez le restaurer jusqu'à ce que la rétention le purge.`
+La suppression n’est jamais bloquée. Elle marque le document comme supprimé ;
+vous pouvez le restaurer jusqu’à ce que la rétention le purge.
 
 ## Dépannage
 
@@ -179,7 +185,7 @@ Facet garde la valeur stockée mais ne résout rien pour vous.
 
 ## Voir aussi
 
-- [Liens et références inverses (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/main/doc/backend/links.md) — comment fonctionne l’index des liens.
+- [Liens et références inverses (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/master/doc/backend/links.md) — comment fonctionne l’index des liens.
 - [Documents parents et enfants](/fr/build/model/relations/parent-child/) — modélisez des enfants possédés plutôt que des références libres.
 - [Partager des données entre domaines](/fr/build/model/relations/across-domains/) — le contrat de grant derrière les références inter-domaines.
 - [Documents, doctypes et projections](/fr/build/deeper/documents-and-projections/) — où se trouve l’index des liens.

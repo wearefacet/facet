@@ -110,8 +110,6 @@
 	const noopReplay = async () => ({ call_id: '01CALL1', job_id: '01JOBNEW' });
 	const noopTest = async () => ({
 		http_status: 401,
-		response_body: 'unauthorized',
-		response_headers: null,
 		transport_error: null,
 		duration_ms: 88,
 		signed_body: '{"event":"test"}'

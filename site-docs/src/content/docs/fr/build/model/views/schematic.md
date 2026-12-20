@@ -86,4 +86,4 @@ Rechargez l’onglet. L’image lit les définitions enregistrées, donc vos mod
 
 - [Concevoir un doctype](/fr/build/model/data/design-doctypes/) — ajoutez le doctype qui manque à l’image.
 - [L’isolation entre domaines](/fr/build/deeper/domain-isolation/) — ce qu’un domaine regroupe et possède.
-- Fonctionnement interne sur GitHub : [schematic.md](https://github.com/wearefacet/facet/blob/main/doc/frontend/schematic.md).
+- Fonctionnement interne sur GitHub : [schematic.md](https://github.com/wearefacet/facet/blob/master/doc/frontend/schematic.md).

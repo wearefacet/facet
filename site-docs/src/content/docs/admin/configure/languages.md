@@ -112,7 +112,7 @@ localization:
   default_language: en
 ```
 
-Or pin the same values at runtime without a restart:
+Or pin these two keys at runtime without a restart. This example uses French:
 
 ```sh
 curl -k -X PATCH -H "Authorization: Bearer $(facet-cli apikey)" \
@@ -151,4 +151,4 @@ fills an empty row.
 - [Your settings and API keys](/use/account/) — the account-level preferences users change.
 - [System settings](/admin/configure/system-settings/) — the runtime tier and how pins work.
 - [Configuration files](/admin/configure/configuration-files/) — the file the defaults live in.
-- Internals on GitHub: [settings.md](https://github.com/wearefacet/facet/blob/main/doc/frontend/settings.md), [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+- Internals on GitHub: [settings.md](https://github.com/wearefacet/facet/blob/master/doc/frontend/settings.md), [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).

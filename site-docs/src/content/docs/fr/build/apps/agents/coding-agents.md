@@ -1,10 +1,10 @@
 ---
 title: Bâtir des apps avec un agent de code
-description: Pointez un agent de code vers les pages jumelles .md et l’index llms.txt pour bâtir une app Facet.
+description: Pointez un agent de code vers le site de documentation, les jumeaux .md et l’index llms.txt pour bâtir une app Facet.
 type: how-to
 audience: [developer]
 features: [AI-06]
-verified_at: eee55a2
+verified_at: e300e96
 sidebar:
   order: 0
 ---
@@ -50,10 +50,14 @@ markdown brut. Le jeu lisible par une machine :
 Le jumeau `.md` est identique octet pour octet : le front-matter (`audience`,
 `features`, `verified_at`) reste en place, et un diagramme reste un commentaire
 HTML qui porte sa source D2, à côté de l’image rendue. Le bouton
-**Copy as markdown** de chaque page récupère le même jumeau. Les exemples
-ci-dessous utilisent `https://docs.facet.example`, le placeholder de la
+**« Copier en markdown »** de chaque page récupère le même jumeau. Les exemples
+ci-dessous utilisent `https://docs.facet.example`, la valeur d’exemple de la
 configuration du dépôt ; utilisez l’adresse de la documentation de votre
 déploiement.
+
+Les routes françaises de repli font exception. Elles servent le contenu
+anglais avec un avertissement et n’ont pas de jumeau `.md` français.
+Récupérez la page anglaise à la place.
 
 ## Étapes
 
@@ -73,7 +77,28 @@ Pour une tâche unique, récupérez le jumeau de la page qui l’enseigne, et
 placez son texte dans le contexte de l’agent. La section Exemple porte les
 commandes.
 
-### 4. Demander la modification
+### 4. Donner le schéma de l’app à l’agent
+
+Avant de demander le code de l’app, laissez l’agent lire ce que l’app sert.
+La commande `discover` récupère les permissions de l’identifiant, les grants
+déclarés par l’app et le schéma de chaque doctype que cet identifiant peut
+atteindre :
+
+Exécutez-la dans le dossier du projet de l’app : la commande lit l’adresse et
+le slug de l’app dans le fichier `facet.config.json` que
+`pnpx @facetapp/cli init` écrit :
+
+```sh
+pnpx @facetapp/cli discover --out facet.schema.json
+```
+
+Le fichier porte les vrais noms de champs, les types et les actions — aucun
+endpoint ni paramètre inventé. Relancez-la avant chaque étape de build ; la
+réponse revient `unchanged` sauf si le schéma a changé. La commande enveloppe
+l’endpoint de découverte — pour l’appel HTTP brut et la forme du payload, voir
+[Lire le schéma de l’app](/fr/build/apps/data/schema/).
+
+### 5. Demander la modification
 
 Demandez à l’agent de copier les blocs de code complets que les pages
 portent, au lieu d’inventer des appels. Quand un appel échoue, renvoyez
@@ -152,7 +177,9 @@ const page = await loadFacetPage('/build/apps/data/rest-api.md');
 **L’agent invente un endpoint.**
 
 La page manque dans son contexte. Récupérez le jumeau dans son contexte,
-puis répétez la demande.
+puis répétez la demande. Exécutez aussi `facet-cli discover` : il nomme les
+doctypes, les champs et les actions que l’identifiant de l’app peut réellement
+atteindre.
 
 **L’agent écrit du code élidé.**
 
@@ -172,7 +199,7 @@ Récupérez de nouveau les pages qui enseignent ce doctype.
 ## Voir aussi
 
 - [Construire des domaines avec un agent de code](/fr/build/model/in-files/with-a-coding-agent/) — la moitié domaine : fichiers, watcher, boucle de vérification.
-- [Lire le schéma de l’app](/build/apps/data/schema/) — le point de terminaison de découverte que la commande `discover` enveloppe.
+- [Lire le schéma de l’app](/fr/build/apps/data/schema/) — l’endpoint de découverte que la commande `discover` enveloppe.
 - [Utiliser l’API REST](/fr/build/apps/data/rest-api/) — la page que les agents récupèrent le plus.
 - [Le SDK TypeScript (`@facetapp/sdk`)](/fr/build/apps/data/sdk/) — des appels typés que l’agent peut copier.
 - [Ce que les agents peuvent faire](/fr/build/apps/agents/agent-tools/) — le catalogue pour les agents à l’exécution.

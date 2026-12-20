@@ -26,8 +26,8 @@
 # - Filter operators: code-derived from FilterCompiler.allowed_operators.
 #
 # The French page under fr/reference/ takes its prose from
-# scripts/gen_docs/fr_overlay/field-types.json; the Validation and
-# Normalization cells stay verbatim English in both locales.
+# scripts/gen_docs/fr_overlay/field-types.json, including the Validation and
+# Normalization cells. Type names and filter operators stay verbatim.
 require "json"
 require "db"
 require "./fr_overlay"
@@ -174,10 +174,23 @@ disk_types.keys.sort!.each do |name|
 end
 
 ov = "field-types"
+overlay_keys = [
+  "description", "generated_note", "intro", "body", "bullet_normalization",
+  "bullet_operators", "col_type", "col_validation", "col_normalization", "col_operators",
+  "related_heading", "related_guide", "related_designing", "related_operators",
+] + disk_types.keys.flat_map { |name| ["validation_#{name}", "normalization_#{name}"] }
+GenDocs::FrOverlay.validate(ov, overlay_keys)
 
 rows = disk_types.keys.sort!.map do |name|
   ops = operators[name].map { |op| "`#{op}`" }.join(", ")
   "| `#{name}` | #{VALIDATION[name]} | #{NORMALIZATION[name]} | #{ops} |"
+end
+
+fr_rows = disk_types.keys.sort!.map do |name|
+  ops = operators[name].map { |op| "`#{op}`" }.join(", ")
+  validation = GenDocs::FrOverlay.fetch(ov, "validation_#{name}")
+  normalization = GenDocs::FrOverlay.fetch(ov, "normalization_#{name}")
+  "| `#{name}` | #{validation} | #{normalization} | #{ops} |"
 end
 
 en_page = <<-MARKDOWN
@@ -219,7 +232,7 @@ en_page = <<-MARKDOWN
 fr_page = <<-MARKDOWN
   ---
   title: Types de champs
-  description: #{GenDocs::FrOverlay.fetch(ov, "description", "")}
+  description: #{GenDocs::FrOverlay.fetch(ov, "description")}
   audience: [author, developer]
   features: [DOM-04, DOC-13]
   type: reference
@@ -228,24 +241,24 @@ fr_page = <<-MARKDOWN
   verified_at: #{VERIFIED_AT}
   ---
 
-  #{GenDocs::FrOverlay.fetch(ov, "generated_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "generated_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "body", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "body")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "bullet_normalization", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "bullet_operators", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "bullet_normalization")}
+  #{GenDocs::FrOverlay.fetch(ov, "bullet_operators")}
 
-  | #{GenDocs::FrOverlay.fetch(ov, "col_type", "Type")} | #{GenDocs::FrOverlay.fetch(ov, "col_validation", "Validation")} | #{GenDocs::FrOverlay.fetch(ov, "col_normalization", "Normalization")} | #{GenDocs::FrOverlay.fetch(ov, "col_operators", "Filter operators")} |
+  | #{GenDocs::FrOverlay.fetch(ov, "col_type")} | #{GenDocs::FrOverlay.fetch(ov, "col_validation")} | #{GenDocs::FrOverlay.fetch(ov, "col_normalization")} | #{GenDocs::FrOverlay.fetch(ov, "col_operators")} |
   |---|---|---|---|
-  #{rows.join("\n")}
+  #{fr_rows.join("\n")}
 
-  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}
+  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "related_guide", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "related_designing", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "related_operators", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_guide")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_designing")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_operators")}
   MARKDOWN
 
 {"en" => en_page, "fr" => fr_page}.each do |locale, text|

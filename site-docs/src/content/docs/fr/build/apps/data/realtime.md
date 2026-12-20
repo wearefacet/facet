@@ -1,10 +1,10 @@
 ---
 title: Mises à jour en direct
-description: Suivez en direct les changements de documents et de collections sur un seul WebSocket.
+description: Suivez en direct les changements de documents et de collections sur un seul WebSocket à `/Ws`.
 type: how-to
 audience: [developer]
 features: [DOC-12, DOC-15]
-verified_at: eee55a2
+verified_at: f1881aa
 sidebar:
   order: 3
 ---
@@ -58,7 +58,7 @@ chargées.
 
 ### 1. Ouvrez le socket avec l’identifiant
 
-Le endpoint est `wss://<host>/Ws`. Un navigateur ne peut pas poser un
+L’endpoint est `wss://<host>/Ws`. Un navigateur ne peut pas poser un
 en-tête `Authorization` sur une upgrade, donc le token voyage dans la liste
 de sous-protocoles :
 
@@ -68,13 +68,13 @@ const ws = new WebSocket("wss://facet.localhost:3443/Ws", ["facet-ws-v1", access
 
 Facet répond `101` et renvoie `facet-ws-v1`. Le serveur accepte un App JWT
 ou une clé statique `fct_` dans la liste de sous-protocoles. Trois
-transports existent :
+transports existent :
 
 | Transport | Identifiant | Remarques |
 | --- | --- | --- |
 | Liste de sous-protocoles | App JWT (`typ: "app"`) ou clé statique `fct_` | La voie navigateur. Le serveur accepte les deux types d’identifiant et renvoie `facet-ws-v1`. |
 | En-tête `Authorization` | Bearer ou schéma DPoP | Pour les clients capables de poser des en-têtes. Le SDK prend un constructeur WebSocket injecté pour cela. |
-| Cookie de session | Session navigateur | Le frontend de Facet lui-même. Le cookie ne voyage pas cross-site. |
+| Cookie de session | Session navigateur | Le frontend de Facet lui-même. Le cookie ne voyage pas intersite. |
 
 Un token lié par DPoP ne peut pas présenter sa preuve sur le transport par
 sous-protocole ; cette poignée de main échoue et l’accès est refusé avec
@@ -196,7 +196,7 @@ collection, et recharge à chaque trame :
 
 ```js
 // À exécuter sur une origine enregistrée. accessToken vient de votre
-// connexion OAuth — voir /build/apps/connect/user-login/.
+// connexion OAuth — voir /fr/build/apps/connect/user-login/.
 const HOST = "facet.localhost:3443";
 const DOC_ID = "BK-2026-0001";
 
@@ -218,9 +218,9 @@ ws.addEventListener("open", () => {
 
 ws.addEventListener("message", (event) => {
   const frame = JSON.parse(event.data);
-  // Rapprochez par préfixe de canal : le nom de l’événement est ajouté au canal.
+  // Rapprochez par préfixe de canal : le nom de l’événement est ajouté au canal.
   if (frame.channel.startsWith(`fanout:rentals.Booking:${DOC_ID}:`)) {
-    // child_changed voyage sur le canal du parent ; payload.id nomme le parent.
+    // child_changed voyage sur le canal du parent ; payload.id nomme le parent.
     refetch(`/rentals/Booking/${frame.payload.id}`);
   } else if (frame.channel.startsWith("fanout:rentals.Booking:")) {
     refetch("/rentals/Booking");
@@ -247,6 +247,9 @@ ws.addEventListener("close", (event) => {
   de grant s’applique à la reconnexion, pas en cours de socket.
 - **`/notifications` est le propre flux du compte.** Le serveur le refuse
   aux principaux limités à une app par une trame d’erreur.
+- **Signal d’activité.** Envoyez `{"action": "ping"}` quand le socket est
+  inactif. Les proxys et les onglets d’arrière-plan ferment les connexions
+  sans trafic. Le serveur accepte la trame et ne renvoie aucune réponse.
 - **Plafonds.** Une connexion se ferme quand sa boîte de réception de
   64 messages déborde — un client trop lent à vider ses trames. Une
   collection accepte 32 abonnés par doctype par défaut
@@ -302,4 +305,4 @@ Le chemin ne porte qu’un segment. Un abonnement exige au moins
 - [Liaison DPoP des tokens](/fr/build/apps/connect/dpop/) — pourquoi un token lié a
   besoin du transport par en-tête.
 - Internes sur GitHub :
-  [websocket.md](https://github.com/wearefacet/facet/blob/main/doc/backend/websocket.md).
+  [websocket.md](https://github.com/wearefacet/facet/blob/master/doc/backend/websocket.md).

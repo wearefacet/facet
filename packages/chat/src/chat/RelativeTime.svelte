@@ -11,6 +11,10 @@
 -->
 <script lang="ts">
 	import { formatFullDate, relativeTime } from './relativeTime.js';
+	import { getMessagesContext } from '../message-context.js';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	let {
 		date,
@@ -21,7 +25,7 @@
 		class?: string;
 	} = $props();
 
-	const formatted = $derived(relativeTime(date));
+	const formatted = $derived(relativeTime(date, m));
 	const full = $derived(formatFullDate(date));
 	const blank = $derived(formatted === '—');
 	const iso = $derived(typeof date === 'string' ? date : date.toISOString());

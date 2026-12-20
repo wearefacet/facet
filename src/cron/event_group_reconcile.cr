@@ -48,7 +48,8 @@ module Facet
     # loop, so its consumer's `idle` stays low, while a real orphan's keeps
     # growing. A stale registry on one instance therefore cannot kill a group
     # another instance is still reading. A group with no consumers yet is
-    # kept (when in doubt, keep).
+    # kept. Remove it manually only after its owner confirms that the group
+    # is orphaned; this pass never destroys a group with no consumers.
     #
     # A subsystem whose manager is not installed (CLI context, tests) is
     # "unknown" — the pass keeps that subsystem's groups instead of guessing.

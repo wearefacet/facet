@@ -2,11 +2,14 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { getMessagesContext } from '../message-context.js';
 	import { untrack } from 'svelte';
 	import Icon from './Icon.svelte';
 	import Markdown from '../markdown/Markdown.svelte';
 	import CopyButton from './CopyButton.svelte';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	/**
 	 * ThoughtBlock — a collapsible reasoning block in an agent turn.

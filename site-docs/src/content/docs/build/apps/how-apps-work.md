@@ -68,9 +68,10 @@ any other document write.
 
 ### Two client types
 
-A `public` app is browser-only. Proof Key for Code Exchange (PKCE) protects
-the code exchange. Demonstrating Proof of Possession (DPoP) binds the token
-to a key. The consent screen is always shown, and no secret exists.
+A `public` app can run in a browser or as a native client. It signs in through
+the consent screen with Proof Key for Code Exchange (PKCE) and holds no secret.
+Demonstrating Proof of Possession (DPoP) binds the token to a key. The consent
+screen is always shown.
 
 A `confidential` app signs in through the same consent screen and adds a
 backend. The backend authenticates as the app with an app-owned API key
@@ -158,7 +159,7 @@ channels end in the same bounds: grant ∩ role, re-resolved per request.
 
 `GET /Api/iam/apps` lists the active apps a member can open. Each card
 carries a `usable` flag: the member's role covers every required grant
-action, or the card renders muted. `no_launcher: true` removes a headless
+action, or the card renders muted. `no_launcher: true` removes that
 registration from the list.
 
 ### An app cannot widen itself
@@ -207,4 +208,4 @@ session.
   behind the two bounds.
 - [Control what apps can reach](/admin/apps-access/app-grants/) — the admin view.
 - Internals on GitHub:
-  [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+  [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).

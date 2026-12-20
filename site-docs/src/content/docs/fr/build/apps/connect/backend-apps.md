@@ -23,14 +23,14 @@ requête.
 > `GET /Api/{domain}/{doctype}` avec `Authorization: Bearer fct_…` ; sans
 > en-tête CSRF ni cookie. Pour renouveler, ré-émettez ; révoquez avec
 > `DELETE /Api/app/{id}/api-key`. Tout échec de clé répond un simple `401` ;
-> le log du serveur nomme les actions de grant manquantes.
+> le journal du serveur nomme les actions de grant manquantes.
 
 ## Quand l’utiliser
 
 Utilisez un compte de service et sa clé quand :
 
 - une intégration serveur à serveur lit ou écrit des données Facet,
-- un job d’intégration continue (CI) ou un job planifié a besoin d’un accès,
+- une tâche d’intégration continue (CI) ou une tâche planifiée a besoin d’un accès,
 - une app `confidential` possède un composant backend qui agit en son
   propre nom.
 
@@ -52,19 +52,23 @@ clé quand personne n’est au clavier.
 
 ### 1. Épinglez le rôle de service
 
-Choisissez l’unique rôle à l’étape Autorisations de l’assistant, ou dans
-l’onglet Paramètres de l’app. Le rôle décide de ce qui existe à accorder ;
-les grants de l’app décident de ce qui peut être tenté. À chaque
+Choisissez l’unique rôle à l’étape **Autorisations** de l’assistant, ou dans
+l’onglet **Paramètres** de l’app. Le rôle définit les droits disponibles ;
+les grants de l’app définissent les actions que l’app peut tenter. À chaque
 requête, Facet ne garde que les actions que le rôle accorde aussi. Les
 périmètres de lignes du rôle s’appliquent toujours.
 
 Le backend de synchronisation de stock de Brightwater reçoit son propre
 rôle aux privilèges minimaux — une ligne de permission concrète, le canal
-`api`, rien d’autre. Chaque appel d’API porte son propre identifiant ;
-connectez-vous une fois et stockez une clé depuis la CLI :
+`api`, rien d’autre. Chaque appel d’API porte son propre identifiant.
+Connectez-vous comme Ravi et élisez `admin` sur l’écran de consentement. La
+session `connect`, limitée à l’app, ne peut pas émettre de clé. Dans **Mes
+paramètres → Clés API**, créez une clé personnelle épinglée à
+`iam.Roles.admin`, puis stockez-la et lisez-la :
 
 ```sh
-pnpx @facetapp/cli connect   # connexion, élection du rôle admin, stockage de la clé
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
 RAVI_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
@@ -120,8 +124,8 @@ hook. Activez-la comme toute autre app — `PATCH /Api/app/App/{id}` avec
 
 Appelez la route d’émission avec une clé opérateur. La route provisionne
 le compte de service, ré-épingle son rôle et révoque d’abord toute clé
-active. Une seule clé active par app existe, donc ré-émettre, c’est faire
-une rotation :
+active. Une app ne possède qu’une seule clé active. Toute nouvelle émission
+effectue donc une rotation :
 
 ```sh
 curl -sk -X POST \
@@ -238,7 +242,7 @@ ses canaux :
 ### 5. Renouvelez et révoquez
 
 Émettez une nouvelle clé pour renouveler : la route révoque l’ancienne
-clé dans la même transaction. Révoquez avec la route delete quand la clé
+clé dans la même transaction. Révoquez avec la route `DELETE` quand la clé
 n’est plus nécessaire :
 
 ```sh
@@ -281,7 +285,7 @@ se remplace en émettant une nouvelle clé, ce qui révoque l’ancienne.
 
 ## Dépannage
 
-**L’émission répond `422` : « The app's grants do not intersect the service role's permissions ».**
+**L’émission répond `422` lorsque les grants et les permissions du rôle de service ne se croisent pas.**
 
 ```json
 {"error": "The app's grants do not intersect the service role iam.Roles.stock_sync's permissions — the key would be refused at every request. Add a role permission line whose reach covers each grant target (for each grant: {\"on\": \"fin\", \"action\": \"*\"} or {\"on\": \"fin.Invoice\", \"action\": \"*\"}) or widen the role."}
@@ -298,7 +302,7 @@ la ligne que le message suggère et émettez de nouveau.
 
 Le rôle épinglé ne couvre plus chaque action de grant requise. Un
 grant `write` exige des lignes de rôle `create` et `update`. Le
-corps reste silencieux par conception ; le log du serveur porte une ligne
+corps reste silencieux par conception ; le journal du serveur porte une ligne
 WARN qui nomme les actions manquantes, par exemple
 `update on fin.Invoice`. Élargissez le rôle ou restreignez les grants.
 
@@ -310,12 +314,12 @@ révoquer elle-même. Utilisez une session opérateur.
 **L’émission répond `422` avec « App is not a backend app ».**
 
 Le `client_type` de l’app vaut `public`. Passez-le à `confidential` dans
-l’onglet Paramètres de l’app, puis émettez.
+l’onglet **Paramètres** de l’app, puis émettez.
 
 **La clé a été émise alors que l’app était encore en `draft`.**
 
 Elle ne s’authentifie qu’une fois l’app passée à `active`. D’ici là,
-chaque requête répond `401`, et le log du serveur porte la raison.
+chaque requête répond `401`, et le journal du serveur porte la raison.
 
 ## Voir aussi
 
@@ -330,4 +334,4 @@ chaque requête répond `401`, et le log du serveur porte la raison.
 - [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) —
   le plafond de grants.
 - Internes sur GitHub :
-  [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+  [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).

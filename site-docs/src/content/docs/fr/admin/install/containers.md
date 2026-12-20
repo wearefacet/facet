@@ -9,7 +9,7 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Vous déployez Facet avec Docker ou Compose. Vous devez savoir ce que porte chaque image, comment la configuration atteint le backend, et qui termine le TLS. Facet publie deux images de version sur GHCR : une pour le backend, une pour le frontend. Vous les tirez — vous ne les construisez pas et vous ne clonez pas le dépôt. La pile de version y ajoute PostgreSQL, Redis, et un frontal Caddy qui termine le TLS et aiguille vers les hôtes d’app. Le pas-à-pas complet reste dans [Passer en production](/fr/admin/install/production/).
+Vous déployez Facet avec Docker ou Compose. Vous devez savoir ce que porte chaque image, comment la configuration atteint le backend, et qui termine le TLS. Facet publie deux images de version sur GHCR : une pour le backend, une pour le frontend. Vous les tirez — vous ne les construisez pas et vous ne clonez pas le dépôt. La pile de version ajoute PostgreSQL, Redis et un frontal Caddy qui termine le TLS et aiguille vers les hôtes d’app. Le pas-à-pas complet reste dans [Passer en production](/fr/admin/install/production/).
 
 ## Quand l’utiliser
 
@@ -63,7 +63,7 @@ curl -fsSL  https://github.com/wearefacet/facet/releases/latest/download/.env.ex
 cp .env.example .env
 ```
 
-Dans un checkout, les mêmes fichiers sont dans `docker/` sous les noms `compose.ghcr.yml`, `Caddyfile.prod` et `.env.ghcr.example` ; copiez-les dans un dossier propre pour suivre la voie images seules.
+Dans un checkout, les mêmes fichiers sont dans `docker/` sous les noms `compose.ghcr.yml`, `Caddyfile.prod` et `.env.ghcr.example` ; copiez-les dans un dossier propre pour suivre la procédure avec les seules images.
 
 ### 3. Fournir la configuration
 
@@ -94,7 +94,7 @@ Chaque `!env NAME` de la configuration doit exister dans l’environnement. Une 
 | `FACET_MAIL_FROM_ADDRESS` / `FACET_MAIL_FROM_NAME` | Identité du courrier sortant. |
 | `FACET_SMTP_HOST` / `FACET_SMTP_USERNAME` / `FACET_SMTP_PASSWORD` | Le relais SMTP. |
 | `FACET_SECRETS_MASTER_KEY` | Protège chaque secret stocké. En dessous de 32 octets, le magasin refuse de démarrer. |
-| `JWT_SIGNING_KEY` | La clé de signature des jetons d’accès, une clé privée P-256 au format PEM. Ce n’est pas une clé de configuration — le backend la lit directement dans l’environnement. Sans elle, chaque démarrage frappe une clé temporaire, et chaque redémarrage déconnecte les clients API à bearer token. |
+| `JWT_SIGNING_KEY` | La clé de signature des tokens d’accès, une clé privée P-256 au format PEM. Ce n’est pas une clé de configuration — le backend la lit directement dans l’environnement. Sans elle, chaque démarrage génère une clé temporaire, et chaque redémarrage déconnecte les clients API qui utilisent un bearer token. |
 
 `DATABASE_URL` et `APP_ENV` restent propres à l’environnement. Le backend les lit en dehors du YAML.
 
@@ -126,10 +126,10 @@ Le nom d’hôte principal reçoit un certificat de la CA interne pour un nom lo
 
 Deux garde-fous du frontal méritent d’être connus :
 
-- Une requête vers le jumeau en minuscules d’un namespace backend — `/api/Deal` par exemple — reçoit un JSON 404 qui nomme la règle de casse. La correspondance des chemins de Caddy est insensible à la casse, et les jumeaux en minuscules sont des identifiants de domaine légaux, donc le frontal les aiguille par la casse, pas par le nom.
-- Les noms de sonde sont réservés. `GET /healthcheck` (en minuscules) répond 404 pour chaque méthode, donc une supervision qui tape le nom de travers échoue de façon visible au lieu de lire la page de connexion comme état de santé. `/metrics` n’est pas acheminé par le frontal du tout — scrapez l’origine du backend.
+- Une requête vers la variante en minuscules d’un espace de noms backend — `/api/Deal` par exemple — reçoit une réponse JSON 404 qui nomme la règle de casse si sa méthode n’est ni `GET`, ni `HEAD`, ni `OPTIONS`. La correspondance des chemins de Caddy est insensible à la casse, et les variantes en minuscules sont des identifiants de domaine légaux, donc le frontal les achemine selon la casse, et non selon le nom.
+- Les noms de sonde sont réservés. `/healthcheck` (en minuscules) répond 404 pour chaque méthode, donc une supervision qui saisit un nom erroné échoue explicitement au lieu de prendre la page de connexion pour un état de santé. `/metrics` n’est pas acheminé par le frontal du tout — scrapez l’origine du backend.
 
-Le frontal envoie `Strict-Transport-Security` (max-age 3600) et `X-Content-Type-Options: nosniff` sur chaque réponse du nom principal. La surface frontend porte aussi une Content-Security-Policy et `X-Frame-Options: SAMEORIGIN`.
+Le frontal envoie `Strict-Transport-Security` (max-age 3600) et `X-Content-Type-Options: nosniff` sur chaque réponse du nom principal. Le frontend envoie aussi les en-têtes `Content-Security-Policy` et `X-Frame-Options: SAMEORIGIN`.
 
 Le bloc catch-all sert les hôtes d’app enregistrés — voir [Contrôler ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/) et [Déployer votre app sur Facet](/fr/build/apps/host/deploy/). Avant d’émettre un certificat, Caddy interroge le backend sur `/Edge/HostAsk`. Le backend répond `200` pour un hôte d’app enregistré et actif, et `404` pour tout le reste. Un hôte qui n’est pas un hôte d’app enregistré ne reçoit aucun certificat.
 
@@ -191,5 +191,5 @@ Cherchez dans les logs du backend une migration en échec. L’entrypoint réess
 - [Fichiers de configuration](/fr/admin/configure/configuration-files/) — les clés du fichier monté.
 - [Migrations de la base de données](/fr/admin/keep-running/migrations/) — ce que l’entrypoint exécute au démarrage.
 - [Déployer votre app sur Facet](/fr/build/apps/host/deploy/) — la surface des apps hébergées.
-- Internes sur GitHub : [container-images.md](https://github.com/wearefacet/facet/blob/main/doc/ops/container-images.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/main/doc/ops/first-deployment.md).
+- Internes sur GitHub : [container-images.md](https://github.com/wearefacet/facet/blob/master/doc/ops/container-images.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/master/doc/ops/first-deployment.md).
 - [Apps : construites vite, remplacées librement](/fr/discover/how-it-works/apps/)

@@ -21,8 +21,9 @@ module Facet
     # `HTTP::DomainGate` passes the path through unchanged.
     #
     # Registered by `HTTP::Server.routes` next to the doctype routes.
-    # Authorization mirrors the global audit log: the caller must hold
-    # wildcard `read` permission (`*.*`) — the operator gate. The list is
+    # Authorization mirrors the global audit log: the caller must hold an
+    # unrestricted wildcard `read` permission (`*.*`) with no app-grant
+    # ceiling — the operator gate. The list is
     # read-only; DDL stays with `Index::Manager`. The one mutation the
     # surface serves is `POST /Api/Indexes/:id/retry`, which enqueues an
     # asynchronous rebuild of one row through the same gated DDL path the
@@ -121,9 +122,10 @@ module Facet
 
       # `POST /Api/Indexes/:id/retry` — enqueue an asynchronous rebuild of
       # one tracking row (the platform indexes page's Retry action). The
-      # authorization mirrors the list route — wildcard `read` on `*.*`,
-      # the operator gate that already owns this surface; the action
-      # mutates platform DDL, never document data.
+      # authorization mirrors the list route — an unrestricted wildcard
+      # `read` on `*.*` with no app-grant ceiling, the operator gate that
+      # already owns this surface; the action mutates platform DDL, never
+      # document data.
       #
       # The synchronous part is cheap: the row read, the retryable-status
       # gate, the definition re-check, and the atomic claim (a racing
@@ -135,8 +137,7 @@ module Facet
       private def self.handle_retry(env)
         return unless HTTP::Helpers.require_csrf(env)
 
-        can = HTTP::Helpers.auth_context(env).can?("read", "*.*")
-        if can.is_a?(RBAC::CanResult::Denied)
+        unless HTTP::Helpers.auth_context(env).operator_authorized?("read")
           HTTP::Helpers.error_response(env, 403, "Forbidden")
           return
         end

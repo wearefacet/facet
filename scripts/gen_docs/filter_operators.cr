@@ -21,8 +21,8 @@
 # generation.
 #
 # The French page under fr/reference/ takes its prose from
-# scripts/gen_docs/fr_overlay/filter-operators.json; the Meaning and Value
-# shape cells stay verbatim English in both locales.
+# scripts/gen_docs/fr_overlay/filter-operators.json, including the Meaning
+# cells. Operators and value shapes stay verbatim.
 require "json"
 require "db"
 require "./fr_overlay"
@@ -309,9 +309,19 @@ def meaning_for!(used : Array(String), key : String, op : String) : String
 end
 
 ov = "filter-operators"
+overlay_keys = [
+  "description", "generated_note", "intro", "params_intro", "errors_intro",
+  "err_unsupported", "err_malformed", "errors_both", "id_heading", "id_intro",
+  "timestamp_heading", "timestamp_serves", "timestamp_deleted_note", "actor_heading",
+  "actor_serves", "actor_note", "search_heading", "search_intro", "col_operator",
+  "col_value_shape", "col_meaning", "col_key", "related_heading", "related_named_scopes",
+  "related_lists", "related_rest",
+] + FAMILIES.flat_map { |family| ["#{family.key}_heading", "#{family.key}_serves", "#{family.key}_note"] } +
+               MEANINGS.keys.map { |key| "meaning_#{key}" }
+GenDocs::FrOverlay.validate(ov, overlay_keys)
 
-# Table rows are identical in both locales: the operator, value shape, and
-# meaning cells stay verbatim English. Only the header line translates.
+# English rows use the curated meanings directly. French rows take their
+# meanings from the overlay; operators and value shapes stay verbatim.
 family_rows = {} of String => String
 FAMILIES.each do |family|
   lines = [] of String
@@ -341,6 +351,34 @@ actor_sets.first.each do |op|
 end
 
 search_row = "| `search` | scalar | #{meaning_for!(used, "search", "bare")} |"
+
+def french_meaning(key : String, op : String) : String
+  GenDocs::FrOverlay.fetch("filter-operators", "meaning_#{key}:#{op}")
+end
+
+fr_family_rows = {} of String => String
+FAMILIES.each do |family|
+  lines = [] of String
+  family_ops[family.key].each do |op|
+    meaning = french_meaning(family.key, op)
+    lines << "| `#{op}` | #{shapes[family.key][op]} | #{meaning} |"
+  end
+  fr_family_rows[family.key] = lines.join("\n")
+end
+
+fr_id_lines = id_ops.to_a.sort.map do |op|
+  "| `#{op}` | #{id_shapes[op]} | #{french_meaning("id", op)} |"
+end
+
+fr_timestamp_lines = timestamp_sets.first.map do |op|
+  "| `#{op}` | #{timestamp_shapes[TIMESTAMPS.first][op]} | #{french_meaning("timestamps", op)} |"
+end
+
+fr_actor_lines = actor_sets.first.map do |op|
+  "| `#{op}` | #{actor_shapes[ACTORS.first][op]} | #{french_meaning("actors", op)} |"
+end
+
+fr_search_row = "| `search` | scalar | #{french_meaning("search", "bare")} |"
 
 en_page = String.build do |io|
   io << "---\n"
@@ -430,7 +468,7 @@ end
 fr_page = String.build do |io|
   io << "---\n"
   io << "title: Opérateurs de filtre\n"
-  io << "description: #{GenDocs::FrOverlay.fetch(ov, "description", "")}\n"
+  io << "description: #{GenDocs::FrOverlay.fetch(ov, "description")}\n"
   io << "audience: [author, developer]\n"
   io << "features: [DOC-02]\n"
   io << "type: reference\n"
@@ -439,58 +477,58 @@ fr_page = String.build do |io|
   io << "verified_at: #{VERIFIED_AT}\n"
   io << "---\n"
   io << "\n"
-  io << GenDocs::FrOverlay.fetch(ov, "generated_note", "") << "\n\n"
-  io << GenDocs::FrOverlay.fetch(ov, "intro", "") << "\n\n"
-  io << GenDocs::FrOverlay.fetch(ov, "params_intro", "") << "\n\n"
-  io << GenDocs::FrOverlay.fetch(ov, "errors_intro", "") << "\n\n"
-  io << GenDocs::FrOverlay.fetch(ov, "err_unsupported", "") << "\n"
-  io << GenDocs::FrOverlay.fetch(ov, "err_malformed", "") << "\n\n"
-  io << GenDocs::FrOverlay.fetch(ov, "errors_both", "") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "generated_note") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "intro") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "params_intro") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "errors_intro") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "err_unsupported") << "\n"
+  io << GenDocs::FrOverlay.fetch(ov, "err_malformed") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "errors_both") << "\n\n"
 
   FAMILIES.each do |family|
-    io << GenDocs::FrOverlay.fetch(ov, "#{family.key}_heading", "## #{family.name}") << "\n\n"
-    io << GenDocs::FrOverlay.fetch(ov, "#{family.key}_serves", "") << "\n"
-    io << GenDocs::FrOverlay.fetch(ov, "#{family.key}_note", "") << "\n\n"
-    io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator", "Operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape", "Value shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning", "Meaning")} |\n"
+    io << GenDocs::FrOverlay.fetch(ov, "#{family.key}_heading") << "\n\n"
+    io << GenDocs::FrOverlay.fetch(ov, "#{family.key}_serves") << "\n"
+    io << GenDocs::FrOverlay.fetch(ov, "#{family.key}_note") << "\n\n"
+    io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning")} |\n"
     io << "|---|---|---|\n"
-    io << family_rows[family.key] << "\n"
+    io << fr_family_rows[family.key] << "\n"
     io << "\n"
   end
 
-  io << GenDocs::FrOverlay.fetch(ov, "id_heading", "") << "\n\n"
-  io << GenDocs::FrOverlay.fetch(ov, "id_intro", "") << "\n\n"
-  io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator", "Operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape", "Value shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning", "Meaning")} |\n"
+  io << GenDocs::FrOverlay.fetch(ov, "id_heading") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "id_intro") << "\n\n"
+  io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning")} |\n"
   io << "|---|---|---|\n"
-  io << id_lines.join("\n") << "\n"
+  io << fr_id_lines.join("\n") << "\n"
   io << "\n"
 
-  io << GenDocs::FrOverlay.fetch(ov, "timestamp_heading", "") << "\n\n"
-  io << GenDocs::FrOverlay.fetch(ov, "timestamp_serves", "") << "\n"
-  io << GenDocs::FrOverlay.fetch(ov, "timestamp_deleted_note", "") << "\n\n"
-  io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator", "Operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape", "Value shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning", "Meaning")} |\n"
+  io << GenDocs::FrOverlay.fetch(ov, "timestamp_heading") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "timestamp_serves") << "\n"
+  io << GenDocs::FrOverlay.fetch(ov, "timestamp_deleted_note") << "\n\n"
+  io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning")} |\n"
   io << "|---|---|---|\n"
-  io << timestamp_lines.join("\n") << "\n"
+  io << fr_timestamp_lines.join("\n") << "\n"
   io << "\n"
 
-  io << "## #{GenDocs::FrOverlay.fetch(ov, "actor_heading", "Actor system columns")}\n\n"
-  io << GenDocs::FrOverlay.fetch(ov, "actor_serves", "Serves: #{ACTORS.join(", ")}.") << "\n"
-  io << GenDocs::FrOverlay.fetch(ov, "actor_note", "") << "\n\n"
-  io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator", "Operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape", "Value shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning", "Meaning")} |\n"
+  io << GenDocs::FrOverlay.fetch(ov, "actor_heading") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "actor_serves") << "\n"
+  io << GenDocs::FrOverlay.fetch(ov, "actor_note") << "\n\n"
+  io << "| #{GenDocs::FrOverlay.fetch(ov, "col_operator")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning")} |\n"
   io << "|---|---|---|\n"
-  io << actor_lines.join("\n") << "\n"
+  io << fr_actor_lines.join("\n") << "\n"
   io << "\n"
 
-  io << GenDocs::FrOverlay.fetch(ov, "search_heading", "") << "\n\n"
-  io << GenDocs::FrOverlay.fetch(ov, "search_intro", "") << "\n\n"
-  io << "| #{GenDocs::FrOverlay.fetch(ov, "col_key", "Key")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape", "Value shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning", "Meaning")} |\n"
+  io << GenDocs::FrOverlay.fetch(ov, "search_heading") << "\n\n"
+  io << GenDocs::FrOverlay.fetch(ov, "search_intro") << "\n\n"
+  io << "| #{GenDocs::FrOverlay.fetch(ov, "col_key")} | #{GenDocs::FrOverlay.fetch(ov, "col_value_shape")} | #{GenDocs::FrOverlay.fetch(ov, "col_meaning")} |\n"
   io << "|---|---|---|\n"
-  io << search_row << "\n"
+  io << fr_search_row << "\n"
   io << "\n"
-  io << "## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}\n"
+  io << "## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}\n"
   io << "\n"
-  io << GenDocs::FrOverlay.fetch(ov, "related_named_scopes", "") << "\n"
-  io << GenDocs::FrOverlay.fetch(ov, "related_lists", "") << "\n"
-  io << GenDocs::FrOverlay.fetch(ov, "related_rest", "") << "\n"
+  io << GenDocs::FrOverlay.fetch(ov, "related_named_scopes") << "\n"
+  io << GenDocs::FrOverlay.fetch(ov, "related_lists") << "\n"
+  io << GenDocs::FrOverlay.fetch(ov, "related_rest") << "\n"
 end
 
 # Every curated meaning must have been emitted — no dead rows.

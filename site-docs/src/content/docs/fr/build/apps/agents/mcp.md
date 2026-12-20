@@ -39,7 +39,7 @@ Connectez un agent externe par MCP quand :
   `mcp`.
 - MCP n’est pas une app : pas de document d’enregistrement, pas de plafond
   de grants. Le rôle est la seule limite.
-- Il vous faut l’URL du endpoint. `GET /Api/_mcp/endpoints` (session
+- Il vous faut l’URL de l’endpoint. `GET /Api/_mcp/endpoints` (session
   navigateur, token d’app ou clé API) répond avec une URL par rôle détenu :
 
 ```json
@@ -55,10 +55,11 @@ Connectez un agent externe par MCP quand :
 
 La session ci-dessous tourne contre une instance de dev à
 `https://facet.localhost:3443` avec les données Brightwater Rentals
-chargées. Le compte admin de Ravi la pilote : chaque appel API présente son
-propre identifiant, donc la transcription émet une clé API pour le rôle
-admin et la porte dans `Authorization: Bearer`. Un vrai client ouvre les
-mêmes URL de consentement dans un navigateur.
+chargées. Le compte admin de Ravi la pilote. La transcription porte une clé
+admin personnelle dans `Authorization: Bearer`. Créez cette clé dans **Mes
+paramètres → Clés API**. La session `connect`, limitée à l’app, ne peut pas
+l’émettre. Un vrai client ouvre les mêmes URL de consentement dans un
+navigateur.
 
 ## Étapes
 
@@ -126,7 +127,7 @@ Les métadonnées du serveur d’autorisation portent la carte des endpoints
 
 `POST /OAuth/register` implémente l’enregistrement dynamique de client de
 la RFC 7591. Il est sans état : Facet fabrique un id de client public
-opaque et ne garde aucune trace. L’écran de consentement et PKCE portent
+opaque et ne garde aucune trace. L’écran de consentement et PKCE assurent
 la sécurité. `redirect_uris` est requis ; seule
 `token_endpoint_auth_method: "none"` est prise en charge :
 
@@ -151,7 +152,7 @@ curl -sk -X POST https://facet.localhost:3443/OAuth/register \
 ### 3. Autoriser avec le paramètre resource
 
 L’agent envoie le navigateur du compte vers l’écran de consentement.
-Emportez les paramètres Proof Key for Code Exchange (PKCE) de
+Reprenez les paramètres Proof Key for Code Exchange (PKCE) de
 [Connexion utilisateur](/fr/build/apps/connect/user-login/), plus :
 
 | Paramètre | Valeur |
@@ -246,8 +247,8 @@ ou un `redirect_uri` qui ne correspond pas répondent `400` :
 
 ### 5. Appeler la surface de tools
 
-JSON-RPC 2.0 passe par `POST /Api/_mcp/<role_slug>`. Une requête porte un
-seul appel ; la réponse est une seule réponse. Commencez par `initialize` ;
+JSON-RPC 2.0 passe par `POST /Api/_mcp/<role_slug>`. Chaque requête contient un
+seul appel et reçoit une seule réponse. Commencez par `initialize` ;
 le serveur répond avec sa version de protocole et le rôle épinglé :
 
 ```sh
@@ -374,8 +375,11 @@ script pilote le consentement avec une clé API admin à la place :
 BASE=https://facet.localhost:3443
 MCPURL=$BASE/Api/_mcp/iam.Roles.admin
 
-# 0. Une clé API pour les étapes de consentement — épinglée au rôle admin.
-RAVI_KEY=$(pnpx @facetapp/cli connect >/dev/null && pnpx @facetapp/cli apikey)
+# 0. Connectez-vous, puis créez une clé admin dans Mes paramètres → Clés API.
+pnpx @facetapp/cli connect
+# Collez la clé dans la commande de stockage affichée par connect.
+pnpx @facetapp/cli apikey --set -
+RAVI_KEY=$(pnpx @facetapp/cli apikey)
 
 # 1. Découverte.
 curl -sk -D - -o /dev/null -X POST $MCPURL \
@@ -456,8 +460,8 @@ une clé API.
 
 **Une réponse porte l’en-tête `MCP-Tools-Changed`.**
 
-Les permissions du rôle ont changé. Rappellez `tools/list` avant l’appel
-suivant.
+Les permissions du rôle ont changé. Appelez de nouveau `tools/list` avant
+l’appel suivant.
 
 ## Voir aussi
 
@@ -466,4 +470,4 @@ suivant.
 - [Gouverner l’assistant](/fr/admin/assistant/govern/) — il monte le même catalogue.
 - [L’IA sous les droits de l’appelant](/fr/discover/how-it-works/assistant/) — le modèle de droits.
 - Internes sur GitHub :
-  [mcp.md](https://github.com/wearefacet/facet/blob/main/doc/backend/mcp.md).
+  [mcp.md](https://github.com/wearefacet/facet/blob/master/doc/backend/mcp.md).

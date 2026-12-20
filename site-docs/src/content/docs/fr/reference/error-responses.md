@@ -11,13 +11,13 @@ verified_at: eee55a2
 
 Votre client appelle l’API et reçoit une erreur. Cette page présente la forme
 du corps, chaque statut que l’API peut renvoyer, et les codes de validation
-sur lesquels brancher. Vous y apprenez aussi ce que chaque refus permet de
-conclure — et ce qu’il ne dit jamais.
+qui déterminent le traitement. Vous y apprenez aussi ce que chaque refus
+permet de conclure — et ce qu’il ne dit jamais.
 
 ## Forme du corps
 
-Chaque erreur est un unique objet JSON avec une clé `error`. Toutes les
-réponses d’erreur sont en `application/json` et portent
+Chaque erreur est renvoyée dans un seul objet JSON avec une clé `error`.
+Toutes les réponses d’erreur utilisent `application/json` et portent
 `Cache-Control: no-store`. Les navigateurs peuvent mettre en cache les
 réponses `404` et `410` par défaut, et une pierre tombale en cache
 continuerait à déclarer un document supprimé après sa restauration.
@@ -37,7 +37,7 @@ continuerait à déclarer un document supprimé après sa restauration.
 | Statut | Renvoyé quand | Notes sur le corps |
 | --- | --- | --- |
 | `400` | Un corps JSON mal formé sur une route de création, ou une requête QUERY dont le corps ne déclare pas de `Content-Type`. | Nomme l’erreur d’analyse. |
-| `401` | L’identifiant présenté est invalide ou inexploitable. | `{"error": "Authentication required"}`. |
+| `401` | L’identifiant présenté est invalide ou impossible à analyser. | `{"error": "Authentication required"}`. |
 | `403` | L’appelant n’a aucune permission pour l’opération, échoue au contrôle de requête intersites, ou écrit dans un champ invisible. | `{"error": "Forbidden"}` pour les refus de permission ; les refus d’écriture portent leurs propres messages — voir le tableau ci-dessous. |
 | `404` | Le document est absent, ou l’appelant détient un grant mais ne peut pas voir la ligne. Aussi pour une route inconnue, un doctype inconnu ou un domaine désactivé. | Sans divulgation — voir plus bas. |
 | `405` | Le chemin répond à d’autres méthodes. | Porte l’en-tête `Allow` ; le message nomme le même ensemble. |
@@ -46,7 +46,7 @@ continuerait à déclarer un document supprimé après sa restauration.
 | `413` | Un téléversement — artefact de fichier, import de document ou import de domaine — dépasse la limite de taille. | `{"error": "Upload exceeds the maximum allowed size (N bytes)"}` avec la valeur de la limite. |
 | `415` | La requête déclare un type de média non JSON là où la route attend du JSON : corps QUERY, écriture de document imbriqué, ou corps `export_view`. | Le message nomme la route qui a refusé. |
 | `422` | La validation a échoué, le corps a une forme incorrecte, ou un paramètre de requête est inconnu. | Porte `details` quand la validation de champs a échoué. |
-| `429` | Un rate limit ou un budget est atteint : le plancher de refresh OAuth (`slow_down`), une limite IAM (verrouillage de connexion, vérification MFA, changement de mot de passe), ou le budget de tokens de l’assistant. | Le message indique quel mécanisme a déclenché. L’endpoint de token OAuth définit aussi `Retry-After`. |
+| `429` | Un rate limit ou un budget est atteint : le délai minimal entre deux utilisations du refresh token pour la même session (`slow_down`), une limite IAM (verrouillage de connexion, vérification MFA, changement de mot de passe, renvoi d’invitation pendant le délai `iam.invite_cooldown_seconds`), ou le budget de tokens de l’assistant. | Le message indique quel mécanisme a déclenché. L’endpoint de token OAuth définit aussi `Retry-After`. |
 | `500` | Une défaillance inattendue. | Toujours `{"error": "Internal server error"}` — jamais le texte d’une exception. Les détails vont dans le journal du serveur. |
 | `502` | La route de test de messagerie a atteint un transport qui a refusé ou fait échouer la requête. | Le message contient l’erreur renvoyée par l’adaptateur. |
 | `503` | Soit une liste ou un export a dépassé le timeout d’instruction, soit un service sous-jacent (Redis, PostgreSQL) était injoignable. | Deux formes — voir plus bas. |
@@ -76,7 +76,7 @@ Chaque entrée de `details` décrit une valeur rejetée :
 | --- | --- | --- |
 | `field` | quand l’erreur nomme un champ | Chemin séparé par des points. Les indices de tableau sont des segments numériques nus : `items.3.name`. |
 | `message` | toujours | Le texte de repli en anglais. |
-| `code` | quand le producteur en appose un | Une étiquette machine stable sur laquelle brancher. |
+| `code` | quand le producteur en appose un | Un identifiant machine stable à utiliser pour choisir le traitement. |
 | `params` | quand le code est un gabarit | Un objet `{name: value}` à plat avec les interpolations. |
 
 Les codes stables :
@@ -111,14 +111,14 @@ Les codes stables :
 | `compute_runtime` | Une fonction de calcul a levé une exception inattendue. |
 | `script` | Un hook de cycle de vie ou une action a appelé `ctx.error(msg)`. |
 | `rbac` | Une définition de permission RBAC a échoué à la validation au moment de son écriture. |
-| `context_set` | Une définition d’ensemble de contexte de domaine est mal formée. |
+| `context_set` | La définition d’un ensemble de contexte de domaine est mal formée. |
 | `named_scope` | Un périmètre nommé référence un ensemble de contexte non déclaré. |
 | `schema` | Un contrôle au niveau de la définition de doctype a échoué. |
 | `template` | Un modèle de vue a échoué à la validation structurelle. |
 | `argument` | Un argument d’action nommée est absent ou invalide. |
 | `forbidden` | Le refus d’écriture `Write refused: invisible field` — les détails portent les chemins invisibles. |
 
-Branchez sur `code`, jamais sur le texte de `message`.
+Utilisez `code`, jamais le texte de `message`.
 
 ### Exemple
 
@@ -171,14 +171,14 @@ désigne aucun document lisible. Il ne peut rien conclure sur :
 
 - l’existence du document,
 - les personnes autorisées à le voir,
-- la raison pour laquelle le périmètre n’a pas correspondu.
+- la raison pour laquelle la ligne échappe au périmètre.
 
 Ce contrat protège les documents dont les ids sont énumérables. Préservez-le
 dans votre propre gestion d’erreurs :
 
 - Renvoyez le même corps pour les deux causes.
-- Ne sondez pas les ids pour cartographier la portée d’un rôle — chaque refus
-  est journalisé côté serveur.
+- Ne testez pas les ids pour déterminer l’étendue des droits d’un rôle — chaque
+  refus est journalisé côté serveur.
 
 Les listes se comportent autrement, par conception : une liste à périmètre se
 réduit en silence et répond `200` avec les lignes visibles, éventuellement un
@@ -188,8 +188,8 @@ ensemble vide.
 
 | Situation | Réponse |
 | --- | --- |
-| Aucun identifiant | La requête tourne sous le rôle `anonymous` pré-créé. Ses droits de lecture forment la surface publique ; tout ce qui les dépasse répond `403`. |
-| Un identifiant est présenté mais invalide — expiré, signature erronée, en-tête `Authorization` inexploitable, schéma inconnu | `401` `{"error": "Authentication required"}`. Un identifiant cassé ne bascule jamais vers l’accès anonyme. |
+| Aucun identifiant | La requête tourne sous le rôle `anonymous` pré-créé. Ses grants de lecture constituent la surface publique ; tout ce qui les dépasse répond `403`. |
+| Un identifiant est présenté mais invalide — expiré, signature erronée, en-tête `Authorization` impossible à analyser, schéma inconnu | `401` `{"error": "Authentication required"}`. Un identifiant cassé ne bascule jamais vers l’accès anonyme. |
 | Un refus de permission sur une route de document ou de fonctionnalité | `403` `{"error": "Forbidden"}`. |
 | Une requête qui modifie l’état, émise depuis une session cookie sans l’en-tête `X-Requested-With` | `403` `{"error": "CSRF: Missing X-Requested-With header"}`. |
 

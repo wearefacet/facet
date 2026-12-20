@@ -11,9 +11,9 @@ verified_at: a49bd82
 
 Use this page to read a webhook body and to verify its signature on your receiver.
 
-A webhook delivery is one HTTP POST. The body is a fixed-shape JSON
-envelope, and every delivery carries a signature header computed from
-the webhook's own secret.
+A webhook delivery can make several HTTP POST attempts. The body is a
+fixed-shape JSON envelope, and every attempt carries the same delivery id
+and a signature header computed from the webhook's own secret.
 
 This page gives the body fields, the headers, and the verification math.
 
@@ -29,6 +29,7 @@ This page gives the body fields, the headers, and the verification math.
 | `X-Facet-Webhook-Id` | The webhook id, same as the body's `webhook_id`. |
 | `X-Facet-Mutation-Id` | The mutation id, when the event carries one. |
 | `X-Facet-Origin` | `webhooks:<webhook_id>`. |
+| `X-Facet-LSN` | The source commit's WAL position, when the event carries one. |
 
 Custom headers from the webhook document merge in after the defaults.
 Header keys that start with `X-Facet-` are rejected at authoring time,
@@ -42,7 +43,7 @@ the signature covers these exact bytes:
 | Field | Type | Content |
 | --- | --- | --- |
 | `webhook_id` | string | The qualified id of the `core.Webhook` document. |
-| `delivery_id` | string | A fresh id for this delivery attempt. |
+| `delivery_id` | string | A fresh id for the delivery, reused across HTTP retries. |
 | `event` | string | The event name. See the table below. |
 | `domain` | string | The source document's domain. |
 | `doc_type` | string | The source document's doctype name. |
@@ -135,9 +136,9 @@ EXPECTED="sha256=$(printf '%s' "$RAW_BODY" | openssl dgst -sha256 -hmac "$WEBHOO
 
 | Aspect | Behaviour |
 | --- | --- |
-| Transport timeout | 10 seconds per attempt, connect and read combined. |
+| Transport timeout | 10 seconds for connect and 10 seconds for read, per attempt. |
 | Success | Any `2xx` status. Every other status, including `3xx`, and every transport error count as a failure. |
-| Retries | Up to 5 attempts per delivery, with delays of 10, 60, 300, 1800, and 7200 seconds. These are the defaults; the `webhook` config section overrides them. |
+| Retries | By default, up to 5 total attempts per delivery, with four intervening delays of 10, 60, 300, and 1800 seconds. With the default backoff list, the 7200-second delay applies only when `max_attempts` is greater than 5. The `webhook` config section overrides these defaults. |
 | Redirects | Not followed. |
 | Duplicate deliveries | Possible. The enqueue path is repaired by a reconciler that can race the live path. |
 | Order | Not guaranteed. Use `emitted_at` and `mutation_id` to detect and reorder. |

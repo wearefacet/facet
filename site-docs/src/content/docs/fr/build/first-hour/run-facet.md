@@ -25,15 +25,15 @@ Node 20+ et un navigateur. Vérifiez les deux avec `docker compose version` et
 ## 1. Démarrez la pile
 
 Lancez la commande de la CLI dans un dossier vide. Elle écrit les fichiers de
-la pile, démarre les conteneurs, crée l’administrateur et récupère une clé
-API :
+la pile, démarre les conteneurs et crée l’administrateur. Elle peut aussi
+récupérer une clé API :
 
 ```sh
 pnpx @facetapp/cli dev:install
 ```
 
-Trois questions, chacune avec une valeur par défaut — appuyez trois fois sur
-Entrée :
+Les trois premières questions ont chacune une valeur par défaut — appuyez
+trois fois sur Entrée :
 
 ```text
 Public hostname for this instance [facet.localhost]:
@@ -52,6 +52,10 @@ déclare sain.
 restent hors du contrôle de version. Pour générer les fichiers sans démarrer
 la pile, ajoutez `--no-start` ; pour accepter toutes les valeurs par défaut
 sans question, ajoutez `--yes`.
+
+La commande demande ensuite `Fetch an API key now? (y/N)`. Répondez `y` pour
+récupérer et stocker la clé pour les tutoriels suivants. Si vous refusez,
+exécutez plus tard `pnpx @facetapp/cli dev:key`.
 
 ## 2. Connectez-vous
 
@@ -72,10 +76,10 @@ de mot de passe, et la plateforme refuse de le créer sur une instance de
 production.
 
 :::note
-La commande `dev:install` récupère une clé API via l’écran de consentement OAuth
-dans votre navigateur. Si cette demande apparaît, choisissez le rôle admin et
-cliquez sur « Autoriser ». La clé atterrit dans `.facet.local.json` pour les
-appels `facet-cli` ; vous n’en avez pas besoin pour ce tutoriel.
+L’étape de création de la clé exécute `keys:create` dans le conteneur backend.
+Aucun écran de consentement OAuth ne s’ouvre. La clé est enregistrée dans
+`.facet.local.json` pour les appels `facet-cli`. Vous n’en avez pas besoin pour
+ce tutoriel, mais les tutoriels suivants l’utilisent.
 :::
 
 Vous arrivez sur le tableau de bord, connecté comme administrateur.
@@ -88,7 +92,7 @@ rôles, le journal d’audit, les intégrations — et se terminent sur « Vot
 premier domaine », avec trois boutons : « Créer un domaine », « Importer un
 bundle » et « Terminé ».
 
-![The welcome tour opens on the dashboard at its first step, A governance layer.](/screens/build/run-facet-2.png)
+![La visite de bienvenue s’ouvre sur le tableau de bord, à sa première étape, « Une couche de gouvernance ».](/screens/build/run-facet-2.png)
 
 Cliquez sur « Suivant » à travers les sept étapes, ou cochez « Ne plus
 afficher » pour qu’elle ne s’ouvre plus à votre prochaine connexion. La visite
@@ -115,7 +119,7 @@ Deux vérifications arrêtent la commande avant qu’elle n’écrive un fichier
 
 ### La pile ne va pas, ou vous voulez repartir de zéro
 
-Relancez `pnpx @facetapp/cli dev:install`. Relancer est sans risque : la commande garde les secrets du `.env`, remet les conteneurs en état, et ne rejoue l’initialisation qu’une fois au plus — vos données restent. Avec `--force`, elle récupère les images et recrée les conteneurs ; données et secrets restent. Avec `--reset`, elle repart de zéro : elle supprime les conteneurs et les volumes, reconstruit, puis rejoue l’initialisation. Elle demande une confirmation d’abord, et ne touche jamais à votre dossier de doctypes.
+Relancez `pnpx @facetapp/cli dev:install`. Vous pouvez la relancer sans risque : la commande garde les secrets du `.env`, remet les conteneurs en état, et n’effectue l’initialisation qu’une seule fois — vos données restent. Avec `--force`, elle récupère les images et recrée les conteneurs ; données et secrets restent. Avec `--reset`, elle repart de zéro : elle supprime les conteneurs et les volumes, reconstruit, puis rejoue l’initialisation. Elle demande une confirmation d’abord, et ne touche jamais à votre dossier de doctypes.
 
 ### Le backend ne démarre pas
 

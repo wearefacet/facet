@@ -37,16 +37,16 @@ gone for good.
 
 Two of these deserve a closer look.
 
-**The secret-store master key unlocks the backup, not just the boot.**
+**The secret-store master key encrypts sealed secrets. You also need it at boot.**
 Password hashes, API credentials, TOTP seeds — every stored secret sits in
-the PostgreSQL secret store. The `sealed` ones are encrypted with AES-256-GCM
-under `secrets.master_key`. The shipped production config reads that key from
-the environment: `master_key: !env FACET_SECRETS_MASTER_KEY`. Restore a
-database without the key that sealed it, and every sealed slot stays
-unreadable — sign-ins fail, webhooks lose their credentials. Back the key up
-beside the dump, in a place with different failure modes than the database
-host. The same rule covers the other env secrets the deployment needs, such
-as `JWT_SIGNING_KEY`.
+the PostgreSQL secret store. The `sealed` payloads are encrypted with
+AES-256-GCM under `secrets.master_key`. The shipped production config reads
+that key from the environment: `master_key: !env FACET_SECRETS_MASTER_KEY`.
+Restore a database without the key that encrypts those payloads, and every
+sealed slot stays unreadable — sign-ins fail, webhooks lose their credentials.
+Back the key up beside the dump, in a place with different failure modes than
+the database host. The same rule covers the other env secrets the deployment
+needs, such as `JWT_SIGNING_KEY`.
 
 **Redis is a reaction bus, not a record.** Events, shard locks, and cron
 leases pass through it; PostgreSQL holds the durable state. A lost Redis
@@ -58,7 +58,7 @@ repaired. Do not spend backup effort on it; do spend it on PostgreSQL.
 The production compose stack defines four named volumes: `pg-data`,
 `redis-data`, `caddy-data`, and `artifact-store`. Volume contents survive
 container restarts, which is all a volume does — it is not a backup. The
-The backend config example wires the artifact store to the `artifact-store`
+backend config example wires the artifact store to the `artifact-store`
 volume at `/data/store`. Point `artifact.storage` at S3 if your backup
 tooling already covers object storage.
 

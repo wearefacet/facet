@@ -9,6 +9,7 @@ require "../mutation/client"
 require "../iam/credential_revocation"
 require "../iam/helpers"
 require "../iam/jwt"
+require "../iam/live_principal"
 require "../iam/redis_session"
 require "../iam/token_emitter"
 require "../rbac/active_role"
@@ -47,6 +48,10 @@ module Facet
     # - **App active.** The app document is re-read; non-`active` apps are
     #   rejected. Defense in depth — `Authorize` already gated on this, but
     #   an app could be disabled between authorize and token.
+    # - **Account live and role held.** The account must still exist and be
+    #   `active`, and it must still hold the elected role. An account
+    #   disabled or a role removed between authorize and token yields
+    #   `invalid_grant`.
     # - **Role usable.** Grant resolution re-runs at the token endpoint
     #   too, mirroring `AuthHandler` on `typ: "app"` access. A disabled
     #   grant or rotated role between authorize and token yields an empty
@@ -272,6 +277,9 @@ module Facet
       #   `Authorize.find_active_app`; a missing or non-`active` app is
       #   rejected. Defense in depth — the authorize leg already gated on
       #   this, but an app could be disabled between approval and token.
+      # - **Account live and role held.** The account must still exist and be
+      #   `active`, and it must still hold the elected role. A disabled or
+      #   deleted account, or a removed role, yields `invalid_grant`.
       # - **Role usable.** Grant resolution re-runs at the token endpoint,
       #   mirroring `AuthHandler` on `typ: "app"` access. A disabled grant
       #   or rotated role after the approval yields an empty effective
@@ -293,6 +301,23 @@ module Facet
       ) : Issued
         app = Authorize.find_active_app(db, client_id)
         raise Error.new("invalid_grant", "App authorization failed", 400) unless app
+
+        # Defense in depth: the account must still be live and hold the
+        # elected role. An admin can disable the account or remove the role
+        # between authorize and token.
+        account = IAM::Helpers.find_account_by_id(db, account_id)
+        raise Error.new("invalid_grant", "Account not found", 400) unless account
+        begin
+          IAM::LivePrincipal.ensure_account_active!(account)
+        rescue IAM::LivePrincipal::Invalid
+          raise Error.new("invalid_grant", "Account is not active", 400)
+        end
+        begin
+          IAM::LivePrincipal.ensure_role_assigned!(account, account_id, role_id)
+        rescue IAM::LivePrincipal::Invalid
+          raise Error.new("invalid_grant",
+            "Role '#{role_id}' is no longer assigned to the account", 400)
+        end
 
         role_content = IAM::Helpers.find_role_content(db, role_id)
         unless role_content
@@ -373,18 +398,29 @@ module Facet
         end
         role_id = record.mcp_role || record.role_id
 
-        # Defense in depth at the token endpoint: the account must still hold
-        # the role (it was validated at authorize). No grant revalidation —
-        # there are no grants.
+        # Defense in depth at the token endpoint: the account must still be
+        # active, still hold the role, and the role must still open the `mcp`
+        # channel. No grant revalidation — there are no grants.
         account = IAM::Helpers.find_account_by_id(db, record.account_id)
         raise Error.new("invalid_grant", "Account not found", 400) unless account
-        unless account[:roles].includes?(role_id)
+        begin
+          IAM::LivePrincipal.ensure_account_active!(account)
+        rescue IAM::LivePrincipal::Invalid
+          raise Error.new("invalid_grant", "Account is not active", 400)
+        end
+        begin
+          IAM::LivePrincipal.ensure_role_assigned!(account, record.account_id, role_id)
+        rescue IAM::LivePrincipal::Invalid
           raise Error.new("invalid_grant",
             "Role '#{role_id}' is no longer assigned to the account", 400)
         end
         role_content = IAM::Helpers.find_role_content(db, role_id)
         raise Error.new("invalid_grant",
           "Role '#{role_id}' no longer exists", 400) unless role_content
+        unless IAM::Helpers.mcp_channel?(role_content)
+          raise Error.new("invalid_grant",
+            "Role '#{role_id}' connectivity excludes the 'mcp' channel", 400)
+        end
 
         password_version = IAM::CredentialRevocation.password_version(db, record.account_id)
         session_id, refresh_id = IAM::RedisSession.create_mcp_session(

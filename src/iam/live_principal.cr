@@ -61,7 +61,7 @@ module Facet
 
       # Browser-session / access-token context, raising `Invalid` on any
       # failed check. Unlike `role_context!`, the seeded anonymous role is
-      # admitted as the roleless fallback (B-120).
+      # admitted as the fallback for a roleless account (B-120).
       def self.session_context!(
         db : DB::Connection,
         account_id : String,
@@ -177,7 +177,8 @@ module Facet
       end
 
       # Requires `role_id` to be assigned to the account. The seeded anonymous
-      # role is admitted only when `allow_anonymous_fallback` is true (B-120).
+      # role is admitted only when `allow_anonymous_fallback` is true and the
+      # account holds no roles (B-120).
       def self.ensure_role_assigned!(
         account : Helpers::AccountRow,
         account_id : String,
@@ -186,7 +187,9 @@ module Facet
         allow_anonymous_fallback : Bool = false,
       ) : Nil
         return if account[:roles].includes?(role_id)
-        return if allow_anonymous_fallback && role_id == ANONYMOUS_ROLE_ID
+        if allow_anonymous_fallback && role_id == ANONYMOUS_ROLE_ID && account[:roles].empty?
+          return
+        end
         raise Invalid.new("role #{role_id} is no longer assigned to account #{account_id}")
       end
 

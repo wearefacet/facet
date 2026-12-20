@@ -167,6 +167,57 @@ module Facet::RBAC
       end
     end
 
+    describe "wildcard exclusions" do
+      it "lets a plain unrestricted global wildcard supersede a carve-out" do
+        carved = parse_permission(
+          %({"action": "read", "on": "*.*", "except": ["audit.Secret"]}),
+        )
+        plain = parse_permission(%({"action": "read", "on": "*.*"}))
+        role = ActiveRole.new(
+          role_id: "plain_plus_carved",
+          visible_tags: ActiveRole::DEFAULT_VISIBLE_TAGS,
+          permissions: [carved, plain],
+        )
+        ctx = AuthContext.authenticated("acc_1", role)
+
+        ctx.can?("read", "audit.Secret").should be_a(CanResult::All)
+        ctx.wildcard_exclusions("read").should eq([] of {String, Array(String)})
+      end
+
+      it "keeps a carve-out shared by a wildcard line with except" do
+        first = parse_permission(
+          %({"action": "read", "on": "*.*", "except": ["audit.Shared"]}),
+        )
+        second = parse_permission(
+          %({"action": "read", "on": "*.*", "except": ["audit.Shared", "audit.Other"]}),
+        )
+        role = ActiveRole.new(
+          role_id: "two_carved",
+          visible_tags: ActiveRole::DEFAULT_VISIBLE_TAGS,
+          permissions: [first, second],
+        )
+        ctx = AuthContext.authenticated("acc_1", role)
+
+        exclusions = ctx.wildcard_exclusions("read").not_nil!
+        exclusions.should contain({"audit", ["Shared"]})
+        exclusions.should contain({"audit", ["Other"]})
+      end
+
+      it "keeps a carve-out when no unrestricted permission covers it" do
+        carved = parse_permission(
+          %({"action": "read", "on": "*.*", "except": ["audit.Secret"]}),
+        )
+        role = ActiveRole.new(
+          role_id: "carved_only",
+          visible_tags: ActiveRole::DEFAULT_VISIBLE_TAGS,
+          permissions: [carved],
+        )
+        ctx = AuthContext.authenticated("acc_1", role)
+
+        ctx.wildcard_exclusions("read").should eq([{"audit", ["Secret"]}])
+      end
+    end
+
     describe "authoring-time validation" do
       # The path grammar for `except` entries is enforced at parse time
       # (`Permission.from_json`); `validate_permissions` surfaces those
@@ -199,6 +250,29 @@ module Facet::RBAC
             [JSON.parse(%({"action": "update", "on": "*.*", "except": ["core.Domain", "core.DocType"]}))],
             db,
           )
+          errors.should be_empty
+        end
+      end
+
+      it "rejects a scoped wildcard target at authoring time" do
+        with_db do |db|
+          errors = Validator.validate_permissions_for(
+            [JSON.parse(%({"action": "read", "on": "*.*", "scope": ["$mine"]}))],
+            db,
+          )
+          errors.should_not be_empty
+          errors.first.message.should contain("wildcard target")
+          errors.first.message.should contain("cannot carry a scope")
+        end
+      end
+
+      it "keeps the seeded admin and editor wildcard lines valid" do
+        with_db do |db|
+          perms = [
+            JSON.parse(%({"action": "*", "on": "*.*"})),
+            JSON.parse(%({"action": "read", "on": "*.*", "except": ["core.SystemSettings", "iam.OIDCProvider"]})),
+          ]
+          errors = Validator.validate_permissions_for(perms, db)
           errors.should be_empty
         end
       end

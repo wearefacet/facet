@@ -131,7 +131,7 @@ answers `401 {"error": "Authentication required"}`.
 | --- | --- |
 | Not revoked | You revoked the key. |
 | Not expired | The `expires_at` time has passed. |
-| Account live and `active` | The account is deleted, `suspended`, or `disabled`. |
+| Account not deleted and `active` | The account is deleted, `suspended`, or `disabled`. |
 | Role still assigned | The role was removed from the account. |
 | Role projection present | The role document is gone. |
 | Role `connectivity` carries `api` | The channel was removed from the role. |
@@ -154,8 +154,8 @@ and `api_key_revoked`. See [See who did what](/admin/history/audit/).
 ### App-owned keys
 
 A key row can carry an `app_id`. Facet issues such keys for backend apps.
-Verification adds one gate — the app must be live and active — and the request
-runs with the app's grant and the pinned role at the same time, so the
+Verification adds one gate — the app must be active and not deleted — and
+the request runs with the app's grant and the pinned role at the same time, so the
 effective reach is the overlap. See [Control what apps can reach](/admin/apps-access/app-grants/)
 for the grant model.
 
@@ -230,5 +230,5 @@ The timestamp updates at most once per minute. Wait and re-check.
 - [Control what apps can reach](/admin/apps-access/app-grants/) — the grant side of app-owned keys.
 - [See who did what](/admin/history/audit/) — key attribution in the logs.
 - [One role at a time](/admin/under-the-hood/one-role-at-a-time/) — how a key resolves to one role.
-- Internals on GitHub: [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md).
+- Internals on GitHub: [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md).
 - [Security and governance](/discover/security/)

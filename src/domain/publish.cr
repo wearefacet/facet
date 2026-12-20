@@ -196,11 +196,18 @@ module Facet
             return Telemetry.record_error(span, documents_error)
           end
 
-          # 3. Target-side authorisation: overwrite replaces a live target's
-          #    definition (update on the target row); fresh publish creates
-          #    the target `core.Domain` document (create on core.Domain). The
-          #    route already gated the draft row.
-          if auth_error = target_authorization_error(db, target_exists, target_name, auth_context)
+          # 3. Target-side authorisation and surface preflight: overwrite
+          #    replaces a live target's definition (update on the target
+          #    row); fresh publish creates the target `core.Domain` document
+          #    (create on core.Domain). The route already gated the draft
+          #    row. Every definition, view, and carried document row the
+          #    publish writes on the target must also pass the caller's write
+          #    permissions before anything is written — the copy paths below
+          #    write through raw mutation clients with a system actor, so this
+          #    is the only caller gate on those rows.
+          if auth_error = publish_authorization_error(
+               db, draft_domain_id, draft_definitions, target_name, target_exists, documents, auth_context
+             )
             return Telemetry.record_error(span, auth_error)
           end
 
@@ -293,6 +300,26 @@ module Facet
         end
       end
 
+      # Runs the target-side authorization and the surface preflight before
+      # any write: first the target `core.Domain` gate, then the doctype,
+      # view, and carried-document surface checks.
+      private def self.publish_authorization_error(
+        db : DB::Connection,
+        draft_domain_id : String,
+        draft_definitions : Array(Doctype::DoctypeDefinition),
+        target_name : String,
+        target_exists : Bool,
+        documents : PublishDocuments::Selection?,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        if auth_error = target_authorization_error(db, target_exists, target_name, auth_context)
+          return auth_error
+        end
+        surface_authorization_error(
+          db, draft_domain_id, draft_definitions, target_name, target_exists, documents, auth_context
+        )
+      end
+
       # Authorises the target side of a publish. Overwrite replaces a live
       # target's definition, so the caller must edit the target's `core.Domain`
       # row. A fresh target is a new `core.Domain` document created through
@@ -310,6 +337,172 @@ module Facet
                        RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth_context)
                      end
         authorized ? nil : Facet::ServiceError.new(403, "Forbidden")
+      end
+
+      # Preflights every surface a publish writes on the target: the doctype
+      # definitions, the view rows, and the target doctypes that receive
+      # carried documents. Existing surfaces need `update`, new surfaces need
+      # `create`, and removed document views need `delete`. Returns the first
+      # refusal or `nil`.
+      private def self.surface_authorization_error(
+        db : DB::Connection,
+        draft_domain_id : String,
+        draft_definitions : Array(Doctype::DoctypeDefinition),
+        target_name : String,
+        target_exists : Bool,
+        documents : PublishDocuments::Selection?,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        draft_definitions.each do |definition|
+          target_id = "#{target_name}.#{definition.doctype}"
+          if target_exists && Util::Projections.exists?(db, "core", "DocType", target_id)
+            unless RBAC::WriteEnforcer.authorize_update(db, "core", "DocType", target_id, auth_context)
+              return Facet::ServiceError.new(403, "Forbidden — missing update on core.DocType")
+            end
+          else
+            unless RBAC::WriteEnforcer.authorize_create(db, "core", "DocType", auth_context)
+              return Facet::ServiceError.new(403, "Forbidden — missing create on core.DocType")
+            end
+          end
+
+          if target_exists
+            if err = overwrite_document_views_authorization_error(
+                 db, draft_domain_id, target_name, definition.doctype, auth_context
+               )
+              return err
+            end
+            if err = overwrite_collection_views_authorization_error(
+                 db, definition, target_name, auth_context
+               )
+              return err
+            end
+          elsif err = fresh_children_authorization_error(
+                  db, draft_domain_id, definition.doctype, auth_context
+                )
+            return err
+          end
+        end
+
+        if documents
+          PublishDocuments.resolve_selection(draft_definitions, documents).each do |definition|
+            unless RBAC::WriteEnforcer.authorize_create(db, target_name, definition.doctype, auth_context)
+              return Facet::ServiceError.new(403, "Forbidden — missing create on #{target_name}.#{definition.doctype}")
+            end
+          end
+        end
+        nil
+      end
+
+      # Fresh publish copies the draft doctype's child rows through
+      # `Document::Copy.copy_children_of`: a draft DocumentView or
+      # CollectionView child requires create permission on its target doctype.
+      private def self.fresh_children_authorization_error(
+        db : DB::Connection,
+        draft_domain_id : String,
+        doctype : String,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        parent_id = "#{draft_domain_id}.#{doctype}"
+        if draft_child_exists?(db, "DocumentView", parent_id)
+          unless RBAC::WriteEnforcer.authorize_create(db, "core", "DocumentView", auth_context)
+            return Facet::ServiceError.new(403, "Forbidden — missing create on core.DocumentView")
+          end
+        end
+        if draft_child_exists?(db, "CollectionView", parent_id)
+          unless RBAC::WriteEnforcer.authorize_create(db, "core", "CollectionView", auth_context)
+            return Facet::ServiceError.new(403, "Forbidden — missing create on core.CollectionView")
+          end
+        end
+        nil
+      end
+
+      private def self.draft_child_exists?(db : DB::Connection, doc_type : String, parent_id : String) : Bool
+        !db.query_one?(
+          "SELECT 1 FROM projections WHERE domain = 'core' AND doc_type = $1 " \
+          "AND meta->>'parent_id' = $2 AND deleted_at IS NULL LIMIT 1",
+          doc_type, parent_id, as: Int32
+        ).nil?
+      end
+
+      # Overwrite publish converges the live document views to the draft
+      # views: matching kinds update, new kinds create, and live kinds the
+      # draft does not carry delete.
+      private def self.overwrite_document_views_authorization_error(
+        db : DB::Connection,
+        draft_domain_id : String,
+        target_name : String,
+        doctype : String,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        draft_views = fetch_document_views(db, "#{draft_domain_id}.#{doctype}")
+        live_views = fetch_document_views(db, "#{target_name}.#{doctype}")
+
+        desired_kinds = draft_views.compact_map { |view| view["kind"]?.try(&.as_s?) }
+        live_by_kind = {} of String? => String
+        live_views.each do |view|
+          id = view["id"]?.try(&.as_s?) || next
+          live_by_kind[view["kind"]?.try(&.as_s?)] = id
+        end
+
+        desired_kinds.each do |kind|
+          if live_id = live_by_kind.delete(kind)
+            unless RBAC::WriteEnforcer.authorize_update(db, "core", "DocumentView", live_id, auth_context)
+              return Facet::ServiceError.new(403, "Forbidden — missing update on core.DocumentView")
+            end
+          else
+            unless RBAC::WriteEnforcer.authorize_create(db, "core", "DocumentView", auth_context)
+              return Facet::ServiceError.new(403, "Forbidden — missing create on core.DocumentView")
+            end
+          end
+        end
+
+        live_by_kind.each_value do |live_id|
+          unless RBAC::WriteEnforcer.authorize_delete(db, "core", "DocumentView", live_id, auth_context)
+            return Facet::ServiceError.new(403, "Forbidden — missing delete on core.DocumentView")
+          end
+        end
+        nil
+      end
+
+      # Overwrite publish prunes each live general CollectionView whose
+      # config names columns or sort entries the new definition removed.
+      private def self.overwrite_collection_views_authorization_error(
+        db : DB::Connection,
+        definition : Doctype::DoctypeDefinition,
+        target_name : String,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        qualified = "#{target_name}.#{definition.doctype}"
+        rows = db.query_all(
+          <<-SQL,
+            SELECT id, content FROM projections
+            WHERE domain = 'core' AND doc_type = 'CollectionView'
+              AND meta->>'parent_id' = $1
+              AND deleted_at IS NULL
+              AND (content->>'owner_id' IS NULL
+                   OR content->>'owner_id' = ''
+                   OR content->>'owner_id' = 'null')
+            ORDER BY id ASC
+          SQL
+          qualified,
+        ) do |rs|
+          {rs.read(String), rs.read(JSON::Any)}
+        end
+
+        rows.each do |(doc_id, content)|
+          surface = content["surface"]?.try(&.as_s?)
+          config = content["config"]?
+          next unless config
+          pruned = Document::CollectionViewGate.prune(config, surface, definition)
+          next unless pruned
+          next_content = content.as_h.dup
+          next_content["config"] = pruned
+          next if Mutation::JsonDiff.diff(content, JSON::Any.new(next_content)).empty?
+          unless RBAC::WriteEnforcer.authorize_update(db, "core", "CollectionView", doc_id, auth_context)
+            return Facet::ServiceError.new(403, "Forbidden — missing update on core.CollectionView")
+          end
+        end
+        nil
       end
 
       # The 409 a fresh publish answers when the target name is taken. A

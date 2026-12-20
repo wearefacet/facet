@@ -13,8 +13,8 @@
 	 * dialog opens and renders the receiver's response as data. The backend
 	 * answers 200 regardless of the receiver's status — a receiver 401 is a
 	 * result, not an error — so the outcome block always shows what came
-	 * back: HTTP status (or the transport error), duration, and the response
-	 * body snippet. Only a Facet-side rejection (422: disabled, missing
+	 * back: HTTP status (or the transport error), duration, and the signed
+	 * request body. Only a Facet-side rejection (422: disabled, missing
 	 * transport, insecure URL) surfaces as a dialog error.
 	 *
 	 * The fetch surface is injectable so stories drive the outcome.
@@ -101,12 +101,7 @@
 						<pre class="response">{result.transport_error}</pre>
 					</div>
 				{/if}
-				{#if result.response_body}
-					<div class="block">
-						<span class="block-label">{m.webhooks_test_response_label()}</span>
-						<pre class="response">{result.response_body}</pre>
-					</div>
-				{/if}
+
 				<div class="block">
 					<span class="block-label">{m.webhooks_test_signed_label()}</span>
 					<pre class="response signed">{result.signed_body}</pre>

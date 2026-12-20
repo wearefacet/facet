@@ -1,6 +1,6 @@
 ---
 title: Schéma de définition de doctype
-description: "Chaque clé acceptée par la définition d’un doctype, avec son type, son statut obligatoire et son rôle."
+description: "Le schéma JSON d’une définition de doctype : champs, actions, périmètres et composition."
 audience: [author, developer]
 features: [DOM-03]
 type: reference
@@ -11,42 +11,42 @@ verified_at: 008dd880
 
 > Généré depuis `src/doctype` par `make gen-docs-doctype-schema`. Ne modifiez pas ce fichier à la main.
 
-Cette page sert à vérifier les clés qu’accepte une définition de doctype.
+Vous modifiez une définition de doctype — dans le Builder, dans un bundle ou via l’API — et vous devez connaître les clés exactes acceptées par le parseur. Cette page présente le schéma JSON d’une définition, les tables de clés et les règles que le schéma ne peut pas exprimer. Le guide [Concevoir des doctypes](/fr/build/model/data/design-doctypes/) explique comment modéliser un domaine ; cette page en donne la grammaire exhaustive.
 
-Une définition de doctype est le document JSON qui enregistre un type de document. Le parseur sous `src/doctype/` accepte exactement les clés ci-dessous et refuse toute autre clé avec un 422. Les définitions peuvent aussi s’écrire en YAML ; le chargeur le convertit dans la même grammaire JSON.
+Une définition de doctype est le document JSON qui décrit un doctype. Le parseur sous `src/doctype/` accepte exactement les clés ci-dessous et refuse toute autre clé avec une erreur 422. Les définitions peuvent aussi être écrites en YAML ; le chargeur les convertit dans la même grammaire JSON.
 
 ## Clés de premier niveau
 
-| Clé | Type | Obligatoire | Rôle |
+| Clé | Type | Obligatoire | Objectif |
 | --- | --- | --- | --- |
-| `doctype` | string | yes | CamelCase type name, e.g. WorkOrder. |
-| `domain` | string | yes | Owning domain. Lowercase with dashes; a draft domain may carry the `_` prefix. |
-| `schema_version` | integer | no | Breaking-change version, minimum 1. Drives lazy migration on read. Defaults to 1. |
-| `aggregate_root` | boolean | no | True for an aggregate root. Defaults to false. |
-| `member_of` | string | no | CamelCase parent doctype when this type is an owned child. |
-| `description` | string | no | What the doctype represents. |
-| `label` | string | no | Display label the interface shows. Falls back to the doctype name. |
-| `icon` | string | no | Lucide icon identifier. Falls back to the default diamond mark. |
-| `color` | string | no | CSS hex accent color, e.g. #1565C0. |
-| `plural_label` | string | no | Human plural label for consent previews and client snippets. |
-| `sensitive` | boolean | no | Highlights grants on this doctype in the permissions editor and consent preview. |
-| `nav_visible` | boolean | no | Shows an owned child in the sidebar as a top-level entry. |
-| `fields` | object | no | Field definitions keyed by field name. |
-| `actions` | object | no | Named actions keyed by action name. Each maps to a Lua export function. |
-| `children` | object | no | Composition children keyed by relationship name. Stored as separate projection rows. |
-| `sidecar` | boolean | no | True for a system-managed attachment doctype in the core domain. |
-| `sidecars` | object | no | Sidecar attachments on a host doctype, keyed by route segment. |
-| `surface` | string | no | Custom-surface id on a sidecar doctype. The frontend resolves it through its surface registry. |
-| `search` | string | no | Jinja2 template rendered into the trigram-search corpus at mutation time. |
-| `display_name` | string | no | Jinja2 template rendered into the projection display label at mutation time. |
-| `migrations` | object | no | Source schema version mapped to a Lua migration function name. |
-| `script` | string | no | Lua script source with the lifecycle hooks, actions, and migrations. |
-| `scopes` | object | no | Named predicates over the doctype's own fields. Permissions reference them as $name. |
-| `identifier` | object | no | Sequential identifier configuration. When absent, document ids are ULIDs. |
+| `doctype` | string | oui | Nom de type en CamelCase, par exemple WorkOrder. |
+| `domain` | string | oui | Domaine de rattachement. Minuscules avec des tirets ; un domaine brouillon peut porter le préfixe `_`. |
+| `schema_version` | integer | non | Version des changements incompatibles, minimum 1. Elle déclenche la migration paresseuse à la lecture. Valeur par défaut : 1. |
+| `aggregate_root` | boolean | non | Vrai pour une racine d’agrégat. Valeur par défaut : false. |
+| `member_of` | string | non | Doctype parent en CamelCase lorsque ce type est un enfant de composition. |
+| `description` | string | non | Ce que le doctype représente. |
+| `label` | string | non | Libellé affiché par l’interface. À défaut, le nom du doctype. |
+| `icon` | string | non | Identifiant d’icône Lucide. À défaut, le losange par défaut. |
+| `color` | string | non | Couleur d’accentuation CSS en hexadécimal, par exemple #1565C0. |
+| `plural_label` | string | non | Libellé pluriel pour les aperçus de consentement et les extraits de code client. |
+| `sensitive` | boolean | non | Met en évidence les grants de ce doctype dans l’éditeur de permissions et l’aperçu de consentement. |
+| `nav_visible` | boolean | non | Affiche un enfant de composition dans la barre latérale comme entrée de premier niveau. |
+| `fields` | object | non | Définitions des champs, avec le nom du champ comme clé. |
+| `actions` | object | non | Actions nommées, avec le nom de l’action comme clé. Chaque action correspond à une fonction Lua exportée. |
+| `children` | object | non | Enfants de composition indexés par nom de relation. Chaque enfant est stocké dans une ligne de projection distincte. |
+| `sidecar` | boolean | non | Vrai pour un doctype de pièce jointe géré par le système dans le domaine core. |
+| `sidecars` | object | non | Pièces jointes sidecar d’un doctype hôte, avec le segment de route comme clé. |
+| `surface` | string | non | Identifiant de surface personnalisée sur un doctype sidecar. Le frontend le résout avec son registre de surfaces. |
+| `search` | string | non | Modèle Jinja2 qui alimente le corpus de recherche par trigrammes lors d’une mutation. |
+| `display_name` | string | non | Modèle Jinja2 qui définit le libellé d’affichage de la projection lors d’une mutation. |
+| `migrations` | object | non | Version du schéma source associée au nom d’une fonction de migration Lua. |
+| `script` | string | non | Source du script Lua avec les hooks de cycle de vie, les actions et les migrations. |
+| `scopes` | object | non | Prédicats nommés sur les champs du doctype lui-même. Les permissions les référencent sous la forme $name. |
+| `identifier` | object | non | Configuration de l’identifiant séquentiel. En son absence, les ID de document sont des ULIDs. |
 
 ## Schéma JSON
 
-Le schéma exprime les ensembles de clés, les clés obligatoires, les motifs et les énumérations que le code applique. Les règles que le schéma ne peut pas exprimer suivent.
+Le schéma exprime les ensembles de clés, les clés obligatoires, les motifs et les énumérations que le code applique. Les règles qu’il ne peut pas exprimer sont listées ensuite.
 
 ```json
 {
@@ -551,33 +551,33 @@ Le schéma exprime les ensembles de clés, les clés obligatoires, les motifs et
 
 ## Règles que le schéma ne peut pas exprimer
 
-| Règle | Ce qu’elle implique | Sources |
+| Règle | Ce que le validateur applique | Code |
 | --- | --- | --- |
-| Reserved action names | An action cannot use one of the reserved names: create, delete, history, migrate, rollback, snapshot, update, validate. | `doctype_definition.cr, validation.cr` |
-| Action and child name collision | An action name cannot equal a child relationship name, in either direction. | `validation.cr (validate_actions)` |
-| Actions and migrations need a script | Declared actions or migrations without a script are rejected. | `validation.cr (validate_script)` |
-| Aggregation pair | aggregate_root: true contradicts member_of. A doctype is a root or a member, not both. | `validation.cr (validate_aggregation)` |
-| compute keys only on data | compute and compute_when are rejected on every field type except data (secret fields get their own message). | `validation.cr (validate_compute_field_type)` |
-| compute_when triggers | Each trigger must name a field of the doctype or a child relationship. | `validation.cr (validate_compute_when)` |
-| Replicated field consistency | on_source_delete applies only to a field that carries replicate; its value must be keep or unset; a replica cannot be computed, required, or unique; the via field must exist and must be a reference field. | `validation.cr (validate_replicate_schema)` |
-| Secret placement | A secret leaf is allowed at top level and inside object properties only, never inside arrays or dictionaries. A secret root must not appear in the search or display_name templates. Secret cannot be an action argument type. | `validation.cr (validate_secret_fields)` |
-| Template roots | Every search and display_name root variable must be a declared field or a reserved variable: content always, display_name in search templates only. A display_name template must not reference the display_name column. | `validation.cr (validate_template)` |
-| Reserved field names | A field cannot use one of the reserved names: created_at, created_by, deleted_at, display_name, id, last_updated_by, links, parent_id, search, state, updated_at, version. | `validation.cr (RESERVED_FIELD_NAMES)` |
-| Field name shape | A field name is lower_case_with_underscores or camelCase. | `validation.cr (validate_field_names)` |
-| read_only and write_only | The two flags are mutually exclusive on one field. | `validation.cr (validate_field_names)` |
-| Filter capability matrix | A declared filter capability must be valid for the field type: equality, comparison, text_search, interval, membership, and currency each cover their own type set. | `validation.cr (validate_field_filters), filter_capability.cr` |
-| Sidecar shape | A sidecar doctype lives in the core domain and carries a target reference field that is required, read_only, and has no default. surface is only meaningful with sidecar: true and must be a lowercase identifier. | `validation.cr (validate_sidecar, validate_sidecar_surface)` |
-| Sidecar segments | A sidecars segment is a lowercase identifier, does not collide with a children key, and names a non-empty column. | `validation.cr (validate_sidecars_keys)` |
-| Children targets | A children doctype is a bare CamelCase name in the same domain. A domain prefix is rejected. | `validation.cr (validate_children)` |
-| Draft versus live domains | The `_`-prefixed domain form is valid only in draft domains. A live domain cannot start with a digit or carry `_`. | `validation.cr (validate_domain_name, validate_domain_name_draft)` |
-| Migration gaps | On update, every version below schema_version needs a migrations entry whose function name is non-empty; version keys are integers below schema_version. | `validation.cr (validate_migrations)` |
-| identifier template | identifier.template must compile through the sequence generator: valid variables, at least one # group, group width within limits. | `validation.cr (validate_identifier)` |
-| Empty text is absent | An optional text key parses an empty string as absent. No consumer handles "" beside nil. | `doctype_definition.cr (optional_string)` |
-| Closed key sets | Every object level rejects unknown keys with 422. The sets are the KNOWN_KEYS constants this page is generated from. | `doctype_definition.cr, field_definition.cr, action_definition.cr, children_definition.cr, sidecar_ref.cr, named_scope.cr, replicate_config.cr` |
-| Derived operators member | operators on a field is accepted on read and re-derived from filters. It is never stored. | `field_definition.cr` |
+| Noms d’action réservés | Une action ne peut pas utiliser l’un des noms réservés : create, delete, history, migrate, rollback, snapshot, update, validate. | `doctype_definition.cr, validation.cr` |
+| Collision entre les noms d’action et les relations enfants | Un nom d’action ne peut pas être identique à un nom de relation enfant. | `validation.cr (validate_actions)` |
+| Actions et migrations : script obligatoire | Les actions ou migrations déclarées sans script sont refusées. | `validation.cr (validate_script)` |
+| Paire d’agrégation | `aggregate_root: true` contredit `member_of`. Un doctype est soit une racine, soit un membre. | `validation.cr (validate_aggregation)` |
+| Clés `compute` réservées au type `data` | `compute` et `compute_when` sont refusés pour tous les types de champs sauf `data` (les champs `secret` reçoivent un message spécifique). | `validation.cr (validate_compute_field_type)` |
+| Déclencheurs `compute_when` | Chaque déclencheur doit nommer un champ du doctype ou une relation enfant. | `validation.cr (validate_compute_when)` |
+| Cohérence des champs répliqués | `on_source_delete` s’applique uniquement à un champ qui porte `replicate` ; sa valeur doit être keep ou unset ; une réplique ne peut pas être calculée, obligatoire ou unique ; le champ `via` doit exister et être un champ de référence. | `validation.cr (validate_replicate_schema)` |
+| Placement des secrets | Une feuille de type `secret` est autorisée uniquement au premier niveau et dans les propriétés d’objet, jamais dans les tableaux ou les dictionnaires. Une racine de type `secret` ne doit pas apparaître dans les modèles `search` ou `display_name`. `secret` ne peut pas servir de type d’argument d’action. | `validation.cr (validate_secret_fields)` |
+| Racines des modèles | Chaque variable racine de `search` et `display_name` doit être un champ déclaré ou une variable réservée : `content` toujours, `display_name` uniquement dans les modèles `search`. Un modèle `display_name` ne doit pas référencer la colonne `display_name`. | `validation.cr (validate_template)` |
+| Noms de champ réservés | Un champ ne peut pas utiliser l’un des noms réservés : created_at, created_by, deleted_at, display_name, id, last_updated_by, links, parent_id, search, state, updated_at, version. | `validation.cr (RESERVED_FIELD_NAMES)` |
+| Forme des noms de champ | Un nom de champ utilise `lower_case_with_underscores` ou `camelCase`. | `validation.cr (validate_field_names)` |
+| `read_only` et `write_only` | Les deux indicateurs ne peuvent pas être actifs ensemble sur un champ. | `validation.cr (validate_field_names)` |
+| Matrice des capacités de filtre | Une capacité de filtre déclarée doit être valide pour le type de champ : `equality`, `comparison`, `text_search`, `interval`, `membership` et `currency` couvrent chacune son propre ensemble de types. | `validation.cr (validate_field_filters), filter_capability.cr` |
+| Forme d’un sidecar | Un doctype sidecar se trouve dans le domaine `core` et porte un champ de référence vers la cible, obligatoire, en `read_only` et sans valeur par défaut. `surface` n’a de sens qu’avec `sidecar: true` et doit être un identifiant en minuscules. | `validation.cr (validate_sidecar, validate_sidecar_surface)` |
+| Segments `sidecars` | Un segment `sidecars` est un identifiant en minuscules. Il ne doit entrer en collision avec aucune clé `children` et doit nommer une colonne non vide. | `validation.cr (validate_sidecars_keys)` |
+| Cibles `children` | Un doctype `children` est un nom CamelCase simple dans le même domaine. Un préfixe de domaine est refusé. | `validation.cr (validate_children)` |
+| Domaines brouillons et domaines réels | La forme de domaine préfixée par `_` est valide uniquement dans les domaines brouillons. Un domaine réel ne peut pas commencer par un chiffre ni contenir `_`. | `validation.cr (validate_domain_name, validate_domain_name_draft)` |
+| Lacunes de migration | Lors d’une mise à jour, chaque version inférieure à `schema_version` nécessite une entrée `migrations` dont le nom de fonction n’est pas vide ; les clés de version sont des entiers inférieurs à `schema_version`. | `validation.cr (validate_migrations)` |
+| Modèle `identifier` | Le générateur de séquences doit accepter `identifier.template` : variables valides, au moins un groupe `#`, et une largeur de groupe dans les limites. | `validation.cr (validate_identifier)` |
+| Texte vide absent | Une clé de texte facultative interprète une chaîne vide comme absente. Aucun consommateur ne prend en charge `""` séparément de `nil`. | `doctype_definition.cr (optional_string)` |
+| Ensembles de clés fermés | Chaque niveau d’objet refuse les clés inconnues avec une erreur 422. Les ensembles sont les constantes `KNOWN_KEYS` à partir desquelles cette page est générée. | `doctype_definition.cr, field_definition.cr, action_definition.cr, children_definition.cr, sidecar_ref.cr, named_scope.cr, replicate_config.cr` |
+| Membre `operators` dérivé | `operators` sur un champ est accepté en lecture et recalculé à partir de `filters`. Il n’est jamais stocké. | `field_definition.cr` |
 
 ## Voir aussi
 
 - [Concevoir des doctypes](/fr/build/model/data/design-doctypes/) — comment modéliser un domaine avec ces clés.
-- [Faire évoluer un schéma](/fr/build/model/change-a-live-domain/) — versions de schéma et migrations.
-- [Composition parent et enfant](/fr/build/model/relations/parent-child/) — la paire children et member_of.
+- [Faire évoluer un schéma](/fr/build/model/change-a-live-domain/) — versions du schéma et migrations.
+- [Composition parent-enfant](/fr/build/model/relations/parent-child/) — la paire `children` et `member_of`.

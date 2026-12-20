@@ -270,11 +270,12 @@ describe Facet::Document::ExportJob do
 
     it "notifies the requesting account with the doctype document as doc_ref" do
       with_temp_doctype("expjobnotif") do |db, domain, dt|
-        ensure_iam_account(db, "exp_job_owner")
+        create_role_for(db, "exp_job_notify_role", [permission_json("read", "#{domain}.#{dt}")])
+        create_account_projection(db, "exp_job_owner", ["iam.Roles.exp_job_notify_role"])
         create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
         create_job_doc(db, domain, dt, %({"label": "x"}))
 
-        job_id = enqueue_export_job(db, domain, dt, "json", "exp_job_owner", nil)
+        job_id = enqueue_export_job(db, domain, dt, "json", "exp_job_owner", "iam.Roles.exp_job_notify_role")
         run_export_job(db, job_id)
 
         outcome_of(db, job_id).status.should eq("succeeded")
@@ -325,11 +326,12 @@ describe Facet::Document::ExportJob do
 
     it "notifies with the view title and the view filename" do
       with_temp_doctype("expjobvnot") do |db, domain, dt|
-        ensure_iam_account(db, "exp_job_view_owner")
         create_job_doctype(db, domain, dt, %({"label": {"type": "string"}}))
         create_job_doc(db, domain, dt, %({"label": "x"}))
+        create_role_for(db, "exp_job_view_role", [permission_json("read", "#{domain}.#{dt}")])
+        create_account_projection(db, "exp_job_view_owner", ["iam.Roles.exp_job_view_role"])
 
-        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_view_owner", nil,
+        job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_view_owner", "iam.Roles.exp_job_view_role",
           columns: ["label"])
         run_export_job(db, job_id)
 
@@ -490,16 +492,18 @@ describe Facet::Document::ExportJob do
       end
     end
 
-    it "does not emit a notification for a ghost account, and the job still fails correctly" do
+    it "fails closed with a JobError for a role-less ghost account and emits no notification" do
       with_temp_doctype("expjobghost") do |db, domain, dt|
         create_job_doctype(db, domain, dt, %({"label": {"type": "string"}, "price": {"type": "money", "filters": ["comparison"]}}))
 
         job_id = enqueue_export_job(db, domain, dt, "csv", "exp_job_ghost", nil,
           filters: {"price__gte" => JSON::Any.new("XXX 1")})
 
-        run_export_job(db, job_id)
-        outcome_of(db, job_id).status.should eq("failed")
+        expect_raises(Facet::Jobs::JobError, /carries no role id/) do
+          run_export_job(db, job_id)
+        end
         notification_rows(db, "exp_job_ghost", "export_failed").size.should eq(0)
+        notification_rows(db, "exp_job_ghost", "export_completed").size.should eq(0)
       end
     end
 

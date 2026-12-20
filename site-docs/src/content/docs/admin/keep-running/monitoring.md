@@ -15,7 +15,7 @@ different question. `/Healthcheck` answers "can I serve traffic now?".
 `/metrics` answers "what is the load and what is failing?". Traces answer
 "which step was slow?". Logs answer "what exactly happened?". The probes, the
 metrics, and the logs work with no setup. Tracing sends nothing until you set
-one environment variable.
+`OTEL_EXPORTER_OTLP_ENDPOINT`.
 
 ## When to use this
 
@@ -260,4 +260,4 @@ file and restart.
 - [Background jobs and cron](/admin/keep-running/jobs-cron/) — the job kinds behind the job metrics.
 - [Run with containers](/admin/install/containers/) — the image healthcheck that curls `/Healthcheck`.
 - [Database migrations](/admin/keep-running/migrations/) — the boot chain the readiness probe guards.
-- Internals on GitHub: [metrics.md](https://github.com/wearefacet/facet/blob/main/doc/backend/metrics.md), [telemetry.md](https://github.com/wearefacet/facet/blob/main/doc/backend/telemetry.md), [logging.md](https://github.com/wearefacet/facet/blob/main/doc/backend/logging.md), [event.md](https://github.com/wearefacet/facet/blob/main/doc/backend/event.md).
+- Internals on GitHub: [metrics.md](https://github.com/wearefacet/facet/blob/master/doc/backend/metrics.md), [telemetry.md](https://github.com/wearefacet/facet/blob/master/doc/backend/telemetry.md), [logging.md](https://github.com/wearefacet/facet/blob/master/doc/backend/logging.md), [event.md](https://github.com/wearefacet/facet/blob/master/doc/backend/event.md).

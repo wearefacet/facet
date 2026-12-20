@@ -15,8 +15,9 @@ to its first successful API call. You register the app, activate it, sign a
 user in, and read real data — every response below comes from a live
  Brightwater instance.
 
-> **For agents:** the whole path is four calls: `POST /Api/app/App` (an API key
-> in `Authorization: Bearer` — `facet-cli apikey` prints the stored one — or a
+> **For agents:** the whole path is six HTTP requests:
+> `POST /Api/app/App` (an API key in `Authorization: Bearer` — `facet-cli apikey`
+> prints the stored one — or a
 > session cookie plus `X-Requested-With: XMLHttpRequest`) → `PATCH …/App/{id}` with
 > `{"status": "active"}` → `GET /OAuth/authorize` + `POST /OAuth/authorize`
 > with `role`, then `POST /OAuth/token` with the PKCE `code_verifier` →
@@ -44,28 +45,42 @@ AI agent at [Connect agents over MCP](/build/apps/agents/mcp/).
 
 ### 1. Register the app
 
-Every API call presents its own credential, and the CLI issues one pinned to a
-role you hold. From your project folder, sign in once through the browser
-(elect the admin role on the consent screen):
+Every API call presents its own credential. From your project folder, sign in
+as Ravi and elect `admin` on the consent screen:
 
 ```sh
 pnpx @facetapp/cli connect
 ```
 
-The command signs you in (the same OAuth flow as `login`), asks whether to
-store an API key, and writes the key to `.facet.local.json`. It needs a
-`facet.config.json` for the target — `init` writes one, or `connect` asks for
-the URL once. Keep the key and the URL in variables:
+`connect` stores an app-scoped session. It cannot issue an API key. It prints
+the key page and the storage command:
 
-> Working where no browser lives — a container, an SSH session, an agent
-> sandbox? Use `connect --device --no-wait --json`, approve on any device,
-> then `connect --device --resume --yes`. The recipes are in the
-> [CLI reference](/reference/cli-npm/).
+```text
+Signed in to https://facet.localhost:3443 as account <account_id> (role iam.Roles.admin).
+The CLI sign-in is app-scoped and cannot issue API keys.
+Create a user-owned API key in the web UI:
+  https://facet.localhost:3443/Settings/api-keys
+Then store the key in this folder with:
+  facet-cli apikey --set -
+```
+
+The command needs `facet.config.json` for the target. `init` writes one, or
+`connect` asks for the URL once. On **My settings → API keys**, create a
+user-owned key pinned to `iam.Roles.admin`. Paste it into the storage command,
+then keep the key and URL in variables:
 
 ```sh
+pnpx @facetapp/cli apikey --set -
 RAVI_KEY=$(pnpx @facetapp/cli apikey)
 HOST=$(pnpx @facetapp/cli host)
 ```
+
+The storage command answers `Stored API key <prefix> (role iam.Roles.admin).`
+
+> Working where no browser lives — a container, an SSH session, an agent
+> sandbox? Use `connect --device --no-wait --json`, approve on any device,
+> then `connect --device --resume`. Create and store the key as above. The
+> recipes are in the [CLI reference](/reference/cli-npm/).
 
 Then create the app document. The grants name concrete doctypes — a
 wildcard target is refused:
@@ -255,8 +270,8 @@ export TOKEN=$(curl -sk -X POST "$HOST/OAuth/token" \
 ```
 
 Keep the refresh token too: the access token dies after `expires_in`
-seconds, and the refresh grant mints a new one — see
-[Sign users in](/build/apps/connect/user-login/).
+seconds. The app must call the refresh grant to mint a new one; renewal is not
+automatic — see [Sign users in](/build/apps/connect/user-login/).
 
 The full round trip, including the callback handling and the refresh floor,
 is [Sign users in](/build/apps/connect/user-login/).

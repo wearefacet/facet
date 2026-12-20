@@ -14,8 +14,11 @@
 	resolving tool-call trace when the turn replays with the parse fallback.
 -->
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { getMessagesContext } from '../message-context.js';
 	import type { ListRows } from './tool-call-helpers.js';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	let { rows }: { rows: ListRows } = $props();
 </script>

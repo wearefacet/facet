@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Amplitude Solutions Ltd
 
 import type { AssistantDriver } from './driver/AssistantDriver.js';
+import type { ChatLocale, ChatMessagesOverrides } from './messages.js';
 import { clearAssistantStorage } from './chat/assistantWindowState.js';
 import { FacetAssistantElement } from './element/facet-assistant.svelte.js';
 import { FacetAssistantWindowElement } from './element/facet-assistant-window.svelte.js';
@@ -39,6 +40,11 @@ export interface FacetAssistantConfig {
 	appId?: string;
 	/** BCP-47 language tag, baked into the backend's `## Language` block. */
 	language?: string;
+	/** UI locale for the built-in catalogs. Defaults to `en`. */
+	locale?: ChatLocale;
+	/** UI copy overrides for the mount. Missing keys keep the selected catalog's text.
+	 * Neither UI option changes the backend prompt `language`. */
+	messages?: ChatMessagesOverrides;
 	/** Display name — window header and turn headers. */
 	name?: string;
 	/** Transport override — swaps the default HTTP driver. */
@@ -88,6 +94,8 @@ function applyConfig(el: WindowElement | InlineElement, c: FacetAssistantConfig)
 	if (c.baseUrl !== undefined) el.baseUrl = c.baseUrl;
 	if (c.appId !== undefined) el.appId = c.appId;
 	if (c.language !== undefined) el.language = c.language;
+	if (c.locale !== undefined) el.locale = c.locale;
+	if (c.messages !== undefined) el.messages = c.messages;
 	if (c.name !== undefined) el.name = c.name;
 	if (c.fetch !== undefined) el.fetch = c.fetch;
 	if (c.driver !== undefined) el.driver = c.driver;

@@ -20,6 +20,11 @@ module Facet
     module CallerContext
       Log = ::Log.for("facet.import_export.caller_context")
 
+      # The only account id allowed to rebuild into the system bypass
+      # without a role assignment. The default system principal carries
+      # this id; every real account carries a qualified account id.
+      SYSTEM_ACCOUNT_ID = "system"
+
       # The plain identity fields both job payloads carry.
       record Caller,
         account_id : String,
@@ -27,8 +32,15 @@ module Facet
         app_id : String?,
         api_key_id : String?
 
+      # Rebuilds the stored identity into a live authorization context. An
+      # identity without a role, app, or API key is refused unless its
+      # account id is the system account. The check fails closed: a stored
+      # payload cannot turn an arbitrary account into the system bypass.
       def self.rebuild(db : DB::Connection, caller : Caller) : RBAC::AuthContext
         if caller.app_id.nil? && caller.api_key_id.nil? && caller.role_id.nil?
+          unless caller.account_id == SYSTEM_ACCOUNT_ID
+            raise Jobs::JobError.new("Import/export job carries no role id for account #{caller.account_id}")
+          end
           return RBAC::AuthContext.system(caller.account_id)
         end
 

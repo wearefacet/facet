@@ -698,16 +698,18 @@ module Facet
       end
 
       # Builds a preview-mode capability AuthContext (preview-session token,
-      # `typ: "preview"`). Loads the named `preview_domain` from the token,
-      # verifies the `core.Domain` projection row exists and still has
-      # `draft = true` (defense-in-depth — a published-then-dropped draft's
-      # token must stop working immediately), and constructs
-      # `AuthContext.preview`. Fail-closed on missing draft, draft flag
+      # `typ: "preview"`). Checks the live account (exists, `active`) and the
+      # payload `role` claim (the account still holds it), loads the named
+      # `preview_domain` from the token, verifies the `core.Domain` projection
+      # row exists and still has `draft = true` (defense-in-depth — a
+      # published-then-dropped draft's token must stop working immediately),
+      # and constructs `AuthContext.preview`. Fail-closed on missing or
+      # inactive account, role no longer held, missing draft, draft flag
       # false, or a deleted projection.
       #
-      # `role_name` is retained on the payload purely for OpenTelemetry
-      # attribution; the preview principal does not consult the role's
-      # permissions (the capability was issued after the caller's real
+      # `role_name` is retained on the payload for OpenTelemetry attribution
+      # and live role validation; the preview principal does not consult the
+      # role's permissions (the capability was issued after the caller's real
       # identity proved `read`/`create core.DocType` on the draft).
       private def self.build_preview_auth_context(
         account_id : String,
@@ -715,17 +717,26 @@ module Facet
       ) : RBAC::AuthContext?
         preview_domain = payload["preview_domain"]?.try(&.as_s)
         return nil unless preview_domain
+        role_name = payload["role"]?.try(&.as_s)
+        return nil if role_name.nil? || role_name.empty?
 
         # Attach the preview session id to the current span so an admin can
         # answer "who previewed this draft, under which role" from traces
         # alone. Mirrors the app-token attribution pattern.
         if span = OpenTelemetry.current_span
           span["preview"] = preview_domain
-          payload["role"]?.try { |r| span["role"] = r.as_s }
+          span["role"] = role_name
           payload["sid"]?.try { |sid| span["sid"] = sid.as_s }
         end
 
         Database.with_db(:read_only) do |db|
+          account = begin
+            IAM::LivePrincipal.live_account!(db, account_id)
+          rescue IAM::LivePrincipal::Invalid
+            return nil
+          end
+          return nil unless preview_role_held?(account, role_name)
+
           row = db.query_one?(
             "SELECT content FROM projections " \
             "WHERE domain = 'core' AND doc_type = 'Domain' AND id = $1 " \
@@ -742,6 +753,14 @@ module Facet
 
           RBAC::AuthContext.preview(account_id, preview_domain)
         end
+      end
+
+      # True when the account still holds the preview payload's role. The
+      # payload carries the bare role id (`ActiveRole#role_id`), while the
+      # account stores qualified ids; accept both forms.
+      private def self.preview_role_held?(account : IAM::Helpers::AccountRow, role_name : String) : Bool
+        roles = account[:roles]
+        roles.includes?(role_name) || roles.includes?("iam.Roles.#{role_name}")
       end
 
       private def unauthorized(env) : Nil

@@ -27,7 +27,7 @@ Le rôle a bien activé l’assistant, mais chaque tour se termine en erreur : 
 
 ### 1. Régler la connexion
 
-Ouvrez **Configurer → Plateforme → Paramètres système** et cherchez le groupe Assistant. Les champs de connexion sont :
+Ouvrez **Configurer → Plateforme → Paramètres** et cherchez le groupe Assistant. Les champs de connexion sont :
 
 | Champ | Défaut | Signification |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ Perdu dans la multitude de modèles ? Nous recommandons [OpenRouter](https://op
 
 Recopiez dans `assistant.model` l’identifiant exact du modèle, tel qu’il figure sur la page du modèle chez le fournisseur.
 
-La même page porte la persona maison — voir [Gouverner l’assistant](/fr/admin/assistant/govern/) pour `assistant.name`, `assistant.system_prompt` et les curseurs de comportement.
+La même page porte la persona de votre organisation — voir [Gouverner l’assistant](/fr/admin/assistant/govern/) pour `assistant.name`, `assistant.system_prompt` et les paramètres de comportement.
 
 ### 2. Tester la connexion
 
@@ -68,27 +68,27 @@ Facet lit la connexion à chaque début de tour, dans un ordre fixe :
 
    ```yaml
    assistant:
-     api_endpoint: !env? FACET_AI_API_ENDPOINT
-     api_key: !env? FACET_AI_API_KEY
-     model: !env? FACET_AI_MODEL
+     api_endpoint: !env? FACET_AI_API_ENDPOINT
+     api_key: !env? FACET_AI_API_KEY
+     model: !env? FACET_AI_MODEL
    ```
 
-   `!env?` est le niveau facultatif : une variable absente réduit la clé à null, et l’assistant reste désactivé — aucun plantage au démarrage.
+   `!env?` est la forme facultative : une variable absente donne `null` pour la clé, et l’assistant reste désactivé — aucun plantage au démarrage.
 3. **La valeur intégrée par défaut.** Endpoint `https://api.openai.com/v1`, modèle `gpt-4o`, nom `Assistant`.
 
 Une clé résolue par le niveau 1 ou 2, voilà ce que « configuré » signifie partout. Le payload de connexion l’expose comme `assistant.configured`. Quand il vaut `false`, le dock reste visible mais la création de conversation est désactivée. Le message nomme les paramètres système comme correctif.
 
 ### 4. Savoir quand un changement atteint les conversations
 
-L’endpoint, la clé, le modèle et les curseurs d’échantillonnage se résolvent à chaque début de tour. Un changement atteint les conversations existantes à leur tour suivant. Le prompt système est différent : chaque conversation fige son prompt à la création, donc un changement de prompt n’atteint que les conversations créées ensuite.
+L’endpoint, la clé, le modèle et les paramètres d’échantillonnage se résolvent à chaque début de tour. Un changement atteint les conversations existantes à leur tour suivant. Le prompt système est différent : chaque conversation fige son prompt à la création, donc un changement de prompt n’atteint que les conversations créées ensuite.
 
 :::caution
 Changer de modèle chez un même fournisseur est le chemin pris en charge. Un changement de fournisseur rejoue l’historique stocké vers le nouveau fournisseur, et aucune spécification ne couvre ce rejeu. Vérifiez le comportement sur une conversation neuve avant de changer de fournisseur en production.
 :::
 
-### 5. Régler les curseurs réservés au fichier
+### 5. Régler les paramètres réservés au fichier
 
-Ces clés se lient au démarrage et restent réservées au fichier — la page des paramètres ne les porte pas :
+Ces clés sont lues au démarrage et restent réservées au fichier — la page des paramètres ne les expose pas :
 
 ```yaml
 assistant:
@@ -102,16 +102,16 @@ assistant:
 | Clé | Défaut | Signification |
 | --- | --- | --- |
 | `cancel_ttl_seconds` | `15` | Durée de vie d’un signal d’annulation dans Redis. |
-| `turn_timeout_seconds` | `900` | Durée pendant laquelle un tour `running` peut rester sans basculer avant que le balayage ne le ferme. |
+| `turn_timeout_seconds` | `900` | Durée pendant laquelle un tour `running` peut rester sans changer d’état avant que le balayage ne le ferme. |
 | `turn_sweep_cron` | `*/5 * * * *` | La planification du balayage des tours périmés. |
 | `usage_retention_days` | `0` | Rétention du registre, en jours. `0` conserve chaque ligne. |
 | `usage_prune_cron` | `30 4 * * *` | La planification de la purge du registre. |
 
 ### 6. Borner le registre de consommation
 
-Chaque tour qui a produit une sortie écrit une ligne de registre : le modèle, les jetons d’entrée et de sortie, et si le décompte est une estimation. Les budgets de rôles se comparent à une fenêtre glissante de 30 jours sur ce registre.
+Chaque tour qui a produit une sortie écrit une ligne de registre : le modèle, les tokens d’entrée et de sortie, et si le décompte est une estimation. Les budgets de rôles sont comparés au total de ce registre sur une fenêtre glissante de 30 jours.
 
-Si vous définissez `usage_retention_days`, gardez-le à 31 ou plus. Une fenêtre de 1 à 30 sous-compte tous les budgets en cours, et la purge quotidienne journalise un avertissement. La valeur par défaut `0` conserve chaque ligne pour toujours.
+Si vous définissez `usage_retention_days`, gardez-le à 31 ou plus. Une valeur de 1 à 30 sous-estime la consommation comptée pour chaque budget actif, et la purge quotidienne journalise un avertissement. La valeur par défaut `0` conserve chaque ligne pour toujours.
 
 :::tip
 Chaque appelant peut lire son propre compteur sur `GET /Api/assistant/usage`. Depuis l’instance en cours :
@@ -133,7 +133,7 @@ Un processus qui meurt en plein tour laisse sa ligne de tour à l’état `runni
 
 ## Exemple
 
-Une section `assistant:` complète pour une passerelle auto-hébergée compatible OpenAI, avec les curseurs réservés au fichier :
+Une section `assistant:` complète pour une passerelle auto-hébergée compatible OpenAI, avec les paramètres réservés au fichier :
 
 ```yaml
 assistant:
@@ -159,29 +159,29 @@ assistant:
 
 **Chaque tour répond `429`.**
 
-Le compte a dépassé son budget de rôle glissant. Élargissez le budget sur le rôle — voir [Gouverner l’assistant](/fr/admin/assistant/govern/).
+Le compte a dépassé son budget de rôle sur la fenêtre glissante. Augmentez le budget sur le rôle — voir [Gouverner l’assistant](/fr/admin/assistant/govern/).
 
 **Les nouvelles instructions ne s’appliquent pas.**
 
-La conversation précède le changement. Démarrez-en une nouvelle.
+La conversation a été créée avant le changement. Démarrez-en une nouvelle.
 
 **Une conversation reste bloquée sur `running`.**
 
 Le processus est mort en plein tour. Le balayage ferme le tour après `turn_timeout_seconds` — statut `error`, message `interrupted` — soit 15 minutes par défaut.
 
-**Le contrôle de budget sous-compte.**
+**Le contrôle de budget sous-estime la consommation.**
 
 `usage_retention_days` est réglé sous 31 : la purge efface des lignes que la fenêtre de budget de 30 jours lit encore. Montez-le à 31 ou plus, ou réglez `0`.
 
 **L’assistant reçoit `401` ou `403` du fournisseur.**
 
-L’endpoint ou la clé est erroné. Vérifiez `assistant.api_endpoint` et ressaisissez `assistant.api_key` sur la page des paramètres.
+L’endpoint ou la clé est erroné. Vérifiez `assistant.api_endpoint` et saisissez de nouveau `assistant.api_key` sur la page des paramètres.
 
 ## Voir aussi
 
-- [Gouverner l’assistant](/fr/admin/assistant/govern/) — qui peut l’ouvrir et les budgets de jetons.
+- [Gouverner l’assistant](/fr/admin/assistant/govern/) — qui peut l’ouvrir et les budgets de tokens.
 - [Demander à l’assistant](/fr/use/assistant/) — la surface de l’espace de travail.
-- [Paramètres système](/fr/admin/configure/system-settings/) — les clés à chaud et la mécanique d’épinglage.
+- [Paramètres système](/fr/admin/configure/system-settings/) — les paramètres appliqués à chaud et les niveaux de priorité.
 - [L’assistant : l’IA avec vos droits](/fr/discover/how-it-works/assistant/) — pourquoi l’assistant ne détient aucun droit propre.
-- Internes sur GitHub : [assistant.md](https://github.com/wearefacet/facet/blob/main/doc/backend/assistant.md), [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+- Internes sur GitHub : [assistant.md](https://github.com/wearefacet/facet/blob/master/doc/backend/assistant.md), [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).
 - [L’IA et les permissions en détail](/fr/admin/under-the-hood/ai-and-permissions/)

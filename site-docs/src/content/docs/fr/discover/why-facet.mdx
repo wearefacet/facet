@@ -1,7 +1,7 @@
 ---
 type: explanation
 title: Pourquoi Facet
-description: "Voyez les problèmes que Facet résout et l’idée unique qui le sous-tend : les apps sont jetables, vos données non."
+description: "Découvrez les problèmes que Facet résout et son principe fondamental : les apps sont jetables, pas vos données."
 audience: [evaluator]
 features: []
 verified_at: eee55a2
@@ -17,57 +17,57 @@ import Illustration from '../../../../components/Illustration.astro';
 
 ## Le problème quotidien
 
-Chez Brightwater, la liste du matériel se trouve dans un tableur, les réservations dans un agenda, les clients dans un CRM. Chaque outil a du sens isolément. Ensemble, ils coûtent à l’entreprise de cinq manières :
+Chez Brightwater, la liste du matériel se trouve dans un tableur, les réservations dans un agenda et les clients dans un CRM. Chaque outil est utile séparément. Ensemble, ils entraînent cinq types de coûts pour l’entreprise :
 
-- **Les données sont dispersées.** Un client existe trois fois sous trois orthographes. Personne ne sait quelle copie est la bonne.
-- **Personne ne peut dire qui voit quoi.** Le tableur ne porte aucune règle indiquant qu’un commercial ne peut voir que ses propres clients. La confiance comble le manque, jusqu’à ce qu’elle n’en soit plus capable.
-- **Les passerelles se rompent.** L’agenda des réservations envoie chaque matin une liste par courriel à l’entrepôt. Quand quelqu’un renomme une feuille, le courriel est faux et personne ne le remarque.
-- **L’informatique dit non, pour de bonnes raisons.** Un outil fabriqué sur mesure exige hébergement, comptes, sauvegardes et piste d’audit. C’est un mois de travail avant le premier écran utile ; la file d’attente s’allonge donc.
-- **Les prix montent sans issue.** Les outils vous relouent vos propres données, par siège, par mois, indéfiniment.
+- **Les données sont dispersées.** Un même client apparaît trois fois, avec trois orthographes différentes. Personne ne sait quelle copie est la bonne.
+- **Personne ne sait qui peut voir quoi.** Le tableur ne permet pas de limiter un commercial à ses propres clients. Il faut donc faire confiance à chacun, jusqu’au jour où cela ne suffit plus.
+- **Les échanges entre outils se rompent.** L’agenda des réservations envoie chaque matin une liste à l’entrepôt par courriel. Quand quelqu’un renomme une feuille, le message contient des données erronées et personne ne le remarque.
+- **Le service informatique refuse, pour de bonnes raisons.** Un outil interne exige un hébergement, des comptes, des sauvegardes et une piste d’audit. Il faut un mois de travail avant d’obtenir le premier écran utile. La file d’attente s’allonge.
+- **Les prix augmentent sans porte de sortie.** Vous payez un abonnement par utilisateur et par mois pour accéder à vos propres données, indéfiniment.
 
 ## L’idée
 
-Facet est un foyer unique et encadré pour vos données métier, avec les apps qui fonctionnent dessus. Le foyer conserve les enregistrements, les règles sur qui peut les voir et les modifier, et la mémoire de chaque changement. Une app n’est qu’un visage par-dessus — un écran, un outil mobile, une fenêtre de chat.
+Facet centralise vos données métier sous des règles communes, avec les apps qui les exploitent. Cet espace conserve les enregistrements, les règles qui définissent qui peut les voir et les modifier, et la mémoire de chaque changement. Une app n’en est que l’interface : un écran, un outil mobile ou une fenêtre de chat.
 
-Une app ne touche jamais la base de données et ne s’exécute jamais dans Facet. Elle se connecte comme le fait une personne et ne reçoit pas plus de droits qu’on ne lui en a donnés. Supprimez l’app et rien de ce qui vous appartient ne se perd : les enregistrements, les règles et l’historique restent. **Les apps sont jetables ; vos données ne le sont pas.**
+Une app ne touche jamais la base de données et ne s’exécute jamais dans Facet. Elle se connecte comme une personne et ne reçoit que les droits qui lui sont accordés. Si vous supprimez l’app, vous ne perdez rien : les enregistrements, les règles et l’historique restent. **Les apps sont jetables ; vos données ne le sont pas.**
 
-Voilà tout le pari. Les outils s’usent ; vos clients, votre stock et vos réservations ne s’usent pas.
+C’est le principe fondamental. Les outils changent ; vos clients, votre stock et vos réservations demeurent.
 
-## Ce que chaque app obtient gratuitement
+## Ce que Facet fournit à chaque app
 
-Le foyer porte les parties difficiles, si bien que chaque app reste petite :
+Facet prend en charge les parties complexes. Chaque app reste donc petite :
 
 | Ce que vous obtenez | Ce que cela signifie |
 |---|---|
-| Comptes | Connexion, mots de passe, MFA, SSO, gérés en un seul endroit |
+| Comptes | Connexion, mots de passe, MFA et SSO centralisés |
 | Droits | Règles sur les lignes et les champs, vérifiées à chaque lecture et à chaque écriture |
-| Mémoire | Chaque modification consignée : qui, quand, et par quoi ; annulation comprise |
-| Hébergement | Facet sert les écrans de l’app et connecte ses utilisateurs |
+| Mémoire | Chaque modification est consignée : qui, quand et par quel moyen. Vous pouvez annuler. |
+| Hébergement | Facet fournit les écrans de l’app et gère la connexion de ses utilisateurs |
 
-## Trois manières de créer
+## Trois façons de construire une app
 
-- **Décrivez-le.** Dites à un agent de codage ce dont l’équipe a besoin. Il écrit l’app et se connecte à la porte d’entrée de Facet. La plateforme vérifie chaque appel, exactement comme elle vérifie une personne.
-- **Demandez à l’assistant.** Dans l’espace de travail, l’assistant rédige des types d’enregistrements et des écrans à partir d’une phrase, et vous ajustez.
-- **Écrivez-le à la main.** Un SDK typé et une CLI couvrent les appels ; Facet héberge le résultat.
+- **Décrivez votre besoin.** Dites à un agent IA de programmation ce dont l’équipe a besoin. Il écrit l’app et la connecte à Facet. La plateforme contrôle chaque appel comme elle contrôle ceux d’une personne.
+- **Demandez à l’assistant.** Dans l’espace de travail, l’assistant crée des brouillons de types d’enregistrements et d’écrans à partir d’une phrase. Vous les ajustez.
+- **Écrivez-la à la main.** Un SDK typé et une CLI prennent en charge les appels. Facet héberge le résultat.
 
 ## Ce que Facet n’est pas
 
-- **Pas une plateforme d’apps publique.** Les comptes proviennent d’invitations ; il n’existe pas d’inscription en libre-service pour vos clients.
-- **Pas un outil d’analytique.** Les listes et les filtres servent le travail quotidien, et non des statistiques à l’échelle de l’entreprise.
-- **Pas fait pour les charges de données lourdes.** Chaque écriture est vérifiée et consignée, ce qui coûte un peu par ligne.
-- **Pas pour plusieurs entreprises à la fois.** Une installation dessert une seule organisation.
-- **Pas un service hébergé.** Vous l’exécutez sur vos serveurs, et les données restent dans votre PostgreSQL.
+- **Ce n’est pas une plateforme d’apps publique.** Les comptes proviennent d’invitations. Vos clients ne peuvent pas créer un compte en libre-service.
+- **Ce n’est pas un outil d’analytique.** Les listes et les filtres servent le travail quotidien, pas les statistiques à l’échelle de l’entreprise.
+- **Ce n’est pas conçu pour les charges de données lourdes.** Chaque écriture est vérifiée et enregistrée, avec un faible coût par ligne.
+- **Ce n’est pas fait pour plusieurs entreprises à la fois.** Une installation dessert une seule organisation.
+- **Ce n’est pas un service hébergé.** Vous l’exécutez sur vos serveurs et les données restent dans votre PostgreSQL.
 
-La page des limites donne des chiffres et des solutions de contournement pour chaque ligne : [Facet est-il fait pour vous ?](/fr/discover/is-it-right-for-you/).
+La page sur les limites donne des chiffres et des solutions de contournement pour chaque cas : [Facet est-il fait pour vous ?](/fr/discover/is-it-right-for-you/).
 
 ## Pour les détails techniques
 
-- [Comment l’accès est contrôlé](/fr/admin/under-the-hood/how-access-is-enforced/) — les vérifications exactes derrière « qui peut voir et modifier quoi ».
+- [Comment l’accès est contrôlé](/fr/admin/under-the-hood/how-access-is-enforced/) — les vérifications exactes derrière « qui peut voir et modifier quoi ».
 - [Le journal des mutations en détail](/fr/admin/under-the-hood/change-log/) — comment la mémoire est stockée et pendant combien de temps.
 - [Comment les domaines restent isolés](/fr/build/deeper/domain-isolation/) — la limite, ligne par ligne.
 
 ## Voir aussi
 
 - [Vue d’ensemble](/fr/discover/how-it-works/) — un schéma et les cinq idées qui le sous-tendent.
-- [Sécurité et gouvernance](/fr/discover/security/) — le même récit, raconté pour un audit.
-- [Comparaison](/fr/discover/compare/) — Facet à côté des outils que vous connaissez.
+- [Sécurité et gouvernance](/fr/discover/security/) — le même récit, présenté pour un audit.
+- [Comparer](/fr/discover/compare/) — Facet à côté des outils que vous connaissez.

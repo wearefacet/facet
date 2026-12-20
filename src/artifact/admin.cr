@@ -5,6 +5,8 @@ require "json"
 require "pg"
 require "../rbac"
 require "../error"
+require "../util/filter_clauses"
+require "../util/filter_set"
 require "../util/pagination"
 require "./store"
 
@@ -18,10 +20,11 @@ module Facet
     # Artifacts are transversal: an `artifacts` row belongs to no domain, so
     # this surface spans every domain in the system. Authorization mirrors
     # the managed-index status surface (`Index::List`) and the global audit
-    # log: the caller must hold a non-denied permission for the operator
-    # action — `read` on `*.*`. Scoped results pass (deny-only-`Denied`):
-    # scopes resolve against doctype definitions, and artifacts are not
-    # RBAC doctype targets. `Denied` answers `403`.
+    # log: the caller must hold an unrestricted wildcard permission for the
+    # operator action — `read` on `*.*` (`CanResult::All`) — with no
+    # app-grant ceiling. A scoped wildcard line has no target doctype to
+    # resolve against, an app-scoped identity is ceiling-limited to one
+    # domain, and a denied caller answers `403`.
     #
     # This is a **read-only** service. Revocation is a write and stays in
     # `Grants.revoke` (system, `publish_artifact` on the owner document, or
@@ -103,10 +106,14 @@ module Facet
         items_per_page : Int32 = 100,
         auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
       ) : Result | Facet::ServiceError
-        result = auth_context.can?("read", "*.*")
-        return error(403, "Forbidden") if result.is_a?(RBAC::CanResult::Denied)
+        return error(403, "Forbidden") unless auth_context.operator_authorized?("read")
 
-        where_sql, params = build_where(filters)
+        where_result = begin
+          build_where(filters)
+        rescue ex : Util::FilterClauses::FilterGrammarError
+          return filter_grammar_error(ex.filter_key, ex.reason, ex.message.to_s)
+        end
+        where_sql, params = where_result
         order_sql = build_order_sql(sort)
         offset = Facet::Util::Pagination.offset(page, items_per_page)
         return Facet::Util::Pagination.error if offset.nil?
@@ -142,8 +149,7 @@ module Facet
         auth_context : RBAC::AuthContext,
         artifact_id : String,
       ) : GrantsResult | Facet::ServiceError
-        result = auth_context.can?("read", "*.*")
-        return error(403, "Forbidden") if result.is_a?(RBAC::CanResult::Denied)
+        return error(403, "Forbidden") unless auth_context.operator_authorized?("read")
         return error(404, "Artifact not found") unless artifact_exists?(db, artifact_id)
 
         total = db.query_one(
@@ -190,8 +196,7 @@ module Facet
         auth_context : RBAC::AuthContext,
         artifact_id : String,
       ) : ReferencesResult | Facet::ServiceError
-        result = auth_context.can?("read", "*.*")
-        return error(403, "Forbidden") if result.is_a?(RBAC::CanResult::Denied)
+        return error(403, "Forbidden") unless auth_context.operator_authorized?("read")
         return error(404, "Artifact not found") unless artifact_exists?(db, artifact_id)
 
         total = db.query_one(
@@ -241,6 +246,14 @@ module Facet
         Facet::ServiceError.new(status, message)
       end
 
+      # Builds the 422 in the audit and index list shape: the message carries
+      # the human text; the structured detail carries the filter key and
+      # the reason code.
+      private def self.filter_grammar_error(key : String, reason : String, message : String) : Facet::ServiceError
+        Facet::ServiceError.new(422, message,
+          details: [Facet::ValidationError.new(field: key, code: reason, message: message)])
+      end
+
       private def self.artifact_exists?(db : DB::Connection, id : String) : Bool
         !db.query_one?("SELECT 1 FROM artifacts WHERE id = $1", id, as: Int32).nil?
       end
@@ -251,6 +264,11 @@ module Facet
       # is live-only; an applicable `deleted__eq` clause REPLACES it —
       # ANDing both would contradict every request away.
       private def self.build_where(filters : Hash(String, JSON::Any)) : {String, Array(::DB::Any)}
+        if filters.size > Util::FilterSet::MAX_FILTERS
+          raise Util::FilterClauses::FilterGrammarError.new("filters", "too_many_filters",
+            "Too many filters: #{filters.size} (maximum #{Util::FilterSet::MAX_FILTERS})")
+        end
+
         clauses = [] of String
         params = [] of ::DB::Any
         deleted_clause : String? = nil
@@ -265,6 +283,11 @@ module Facet
             clauses << clause
             params << param if param
           end
+        end
+
+        if params.size > Util::FilterSet::MAX_FILTER_BINDS
+          raise Util::FilterClauses::FilterGrammarError.new("filters", "too_many_filter_binds",
+            "Filters emit too many bound values: #{params.size} (maximum #{Util::FilterSet::MAX_FILTER_BINDS})")
         end
 
         clauses.unshift(deleted_clause || "deleted_at IS NULL")

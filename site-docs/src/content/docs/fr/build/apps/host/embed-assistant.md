@@ -10,10 +10,10 @@ sidebar:
 ---
 
 `@facetapp/chat` monte l’assistant Facet dans votre app, attaché à l’assistant
-propre à votre app. Le backend possède le modèle, le prompt et les outils. Le
-package possède l’interface : deux custom elements, une façade à un seul
-appel, et un driver HTTP. Votre app fournit ses identifiants au travers
-d’une seule fonction, et le package ne les voit jamais.
+propre à votre app. Le backend gère le modèle, le prompt et les outils. Le
+package prend en charge l’interface : deux custom elements, une façade à un seul
+appel, et un driver HTTP. Votre app fournit ses identifiants par une seule
+fonction, et le package ne les voit jamais.
 
 > **Pour les agents :** contrôle d’accès : `const gate = await facet.assistant()`
 > — `{access, configured, token_budget, name}` ; masquez le lanceur quand
@@ -21,7 +21,7 @@ d’une seule fonction, et le package ne les voit jamais.
 > passez un `fetch` qui ajoute `Authorization: DPoP <token>` (une preuve
 > `DPoP` fraîche par requête quand le token est lié) et
 > `X-Requested-With: XMLHttpRequest` — POST/PATCH sans lui répond `403`.
-> Montage : `FacetAssistant.open({ baseUrl, fetch: hostFetch, appId })` ou
+> Montage : `FacetAssistant.open({ baseUrl, fetch: hostFetch, appId, locale: 'fr' })` ou
 > `FacetAssistant.mount('#chat-root', config)` ; `close()` masque,
 > `destroy()` retire. Route : `POST /Api/assistant/app/conversations`, puis
 > flux (SSE).
@@ -38,7 +38,8 @@ Intégrez l’assistant quand :
 
 ## Avant de commencer
 
-Trois contrôles doivent passer avant l’ouverture d’une conversation :
+Trois conditions doivent être remplies avant l’ouverture d’une
+conversation :
 
 - L’appelant est attaché à une app : un token d’app OAuth. Voir
   [Connexion utilisateur : OAuth 2.1 + PKCE](/fr/build/apps/connect/user-login/)
@@ -49,9 +50,9 @@ Trois contrôles doivent passer avant l’ouverture d’une conversation :
   au prompt des instructions propres à l’app.
 - La connectivité du rôle de l’appelant liste le canal `assistant`.
 
-Une session sur l’instance de dev Brightwater obtient ce contrôle ainsi
-(l’app de check-out a son assistant éteint, donc `access` vaut `false` pour
-elle) :
+Sur l’instance de dev Brightwater, une session obtient cette réponse du
+contrôle (l’app de check-out a son assistant éteint, donc `access` vaut `false`
+pour elle) :
 
 ```json
 {
@@ -91,11 +92,11 @@ pnpm add @facetapp/chat
 ```
 
 L’import enregistre deux custom elements et exporte la façade
-`FacetAssistant`. Le bundle est prêt pour le navigateur : `dist/index.js`
+`FacetAssistant`. Le bundle est prêt pour le navigateur : `dist/index.js`
 embarque toutes ses dépendances d’exécution, Svelte compris. Votre projet
 n’a besoin d’aucun plugin Svelte ni d’aucune configuration de bundler.
 Chargez-le avec n’importe quel bundler (`vite build`, `esbuild`, `rollup`) ou
-importez-le directement depuis une page statique :
+importez-le directement depuis une page statique :
 
 ```html
 <script type="module">
@@ -103,9 +104,9 @@ importez-le directement depuis une page statique :
 </script>
 ```
 
-Une dépendance reste externe : `mermaid`. C’est un import dynamique paresseux,
+Une dépendance reste externe : `mermaid`. C’est un import dynamique paresseux,
 donc un projet qui n’installe pas `mermaid` charge quand même le chat et rend
-les blocs `mermaid` en code brut (voir « Éléments et thème »).
+les blocs `mermaid` en code brut (voir « Éléments et thème »).
 
 ### 2. Passer un fetch authentifié
 
@@ -146,13 +147,16 @@ FacetAssistant.open({
 	baseUrl: 'https://facet.localhost:3443',
 	fetch: hostFetch,
 	appId: '06H1FQF7NGDJJKSNHXPYT6627M', // l’id du document d’app brw-checkout
+	locale: 'fr',
 	bubble: true
 });
 ```
 
 Le premier appel enregistre la configuration et affiche la fenêtre, ancrée en
 bas à droite. `bubble: true` affiche un bouton lanceur rond tant que la
-fenêtre est fermée. `FacetAssistant.close()` la masque ;
+fenêtre est fermée. Cet exemple sélectionne l’interface française avec
+`locale: 'fr'`. Cette option ne change pas le `language` du prompt.
+`FacetAssistant.close()` la masque ;
 `FacetAssistant.destroy()` retire chaque montage et efface l’état enregistré.
 
 ### 4. Ou monter dans la page
@@ -161,16 +165,17 @@ fenêtre est fermée. `FacetAssistant.close()` la masque ;
 FacetAssistant.mount('#chat-root', {
 	baseUrl: 'https://facet.localhost:3443',
 	fetch: hostFetch,
-	appId: '06H1FQF7NGDJJKSNHXPYT6627M'
+	appId: '06H1FQF7NGDJJKSNHXPYT6627M',
+	locale: 'fr'
 });
 ```
 
-Le panneau remplit `#chat-root` ; votre CSS possède la mise en page. Rien ne
+Le panneau remplit `#chat-root` ; votre CSS contrôle la mise en page. Rien ne
 persiste : `close()` masque le panneau pour la session seulement.
 
 Un seul chat tourne à la fois. `open()` active la fenêtre ; `mount()` active
 le panneau dans la page. Activer l’un retire l’autre, si bien qu’il n’y a
-jamais un second flux d’événements.
+jamais de second flux d’événements.
 
 ### 5. Configurer le montage
 
@@ -183,6 +188,8 @@ propriétés des éléments portent les mêmes champs :
 | `fetch` | `typeof fetch` | global `fetch` | Votre fetch authentifié — étape 2. |
 | `appId` | `string` | — | L’id `app.App` auquel cet assistant est attaché. Pilote le filtre du rail. |
 | `language` | `string` | — | Tag BCP-47. Incorporé au prompt du backend. |
+| `locale` | `'en' \| 'fr'` | `'en'` | Langue de l’interface pour les catalogues intégrés. |
+| `messages` | `ChatMessagesOverrides` | catalogue sélectionné | Remplacements de textes. Les clés absentes utilisent la langue sélectionnée. |
 | `name` | `string` | `'Assistant'` | Nom affiché dans l’en-tête de la fenêtre et les en-têtes des tours. |
 | `driver` | `AssistantDriver` | `HttpAssistantDriver` | Remplacement du transport — voir l’exemple ci-dessous. |
 | `tokens` | `Record<string, string>` | — | Remplacements des tokens `--facet-*`, posés sur les éléments montés. |
@@ -195,23 +202,28 @@ propriétés des éléments portent les mêmes champs :
 Le chat se limite à une app. Le rail des conversations liste avec les filtres
 `context.kind__eq=app` et `context.app_id__eq`. Les nouvelles conversations
 passent par `POST /Api/assistant/app/conversations`. Le backend construit le
-contexte de la conversation à partir de l’appelant authentifié ; le corps ne
+contexte de la conversation à partir de l’appelant authentifié ; le corps ne
 porte que la langue.
 
 L’option `language` n’est lue qu’une fois, à la création de la conversation,
-et incorporée au prompt système. Un tour ultérieur ne peut pas la changer : la
+et incorporée au prompt système. Un tour ultérieur ne peut pas la changer : la
 route de stream ignore un champ `language` par tour. Pour changer de langue,
 ouvrez une nouvelle conversation avec la nouvelle `language`.
 
+Utilisez `locale: 'fr'` pour afficher l’interface française intégrée. La valeur
+par défaut est `locale: 'en'`. L’option `messages` remplace des textes dans le
+catalogue sélectionné. Ni `locale` ni `messages` ne modifie le `language` du backend.
+
 Le streaming passe par des server-sent events (SSE) : une trame `meta`, puis
 des trames `chunk`, puis `done`, `error` ou `cancelled`. Chaque appel d’outil
-se rend, y compris les appels que le backend a refusés avant exécution. Un
-appel refusé se résout en barre d’erreur, si bien qu’aucun appel n’est
+est affiché, y compris les appels que le backend a refusés avant exécution. Un
+appel refusé affiche une barre d’erreur, si bien qu’aucun appel n’est
 invisible.
 
 Les états de refus et de budget sont intégrés. Un `403` à la création de
-conversation affiche le panneau « Assistant unavailable » et masque la zone
-de saisie. Un `429` sur le flux affiche l’avis de budget sur le tour.
+conversation masque la zone de saisie. Avec `locale: 'fr'`, le panneau affiche
+« Assistant indisponible ». Le catalogue anglais affiche « Assistant unavailable ».
+Un `429` sur le flux affiche l’avis de budget sur le tour.
 
 ### Éléments et thème
 
@@ -247,10 +259,10 @@ for await (const event of driver.streamAsk(conversation.id, { content: 'List act
 }
 
 // Remettez le mock à la façade pour styliser et tester l’interface sans backend.
-FacetAssistant.open({ baseUrl: 'https://facet.localhost:3443', driver, appId: '06H1FQF7NGDJJKSNHXPYT6627M' });
+FacetAssistant.open({ baseUrl: 'https://facet.localhost:3443', driver, appId: '06H1FQF7NGDJJKSNHXPYT6627M', locale: 'fr' });
 ```
 
-Contre un vrai backend, construisez le driver HTTP avec votre fetch
+Avec un vrai backend, construisez le driver HTTP avec votre fetch
 authentifié et passez-le de la même façon :
 
 ```ts
@@ -261,7 +273,7 @@ const driver = new HttpAssistantDriver('https://facet.localhost:3443', hostFetch
 
 ## Dépannage
 
-**Le chat affiche le panneau « Assistant unavailable ».**
+**Le chat affiche le panneau « Assistant indisponible ».**
 
 Le drapeau de l’app est éteint, le rôle manque du canal `assistant`, ou
 l’appelant n’est pas attaché à une app. Vérifiez `await facet.assistant()` —
@@ -297,5 +309,5 @@ de `null` signifie illimité.
 - [Gouverner l’assistant](/fr/admin/assistant/govern/) — budgets, noms et
   instructions dans l’app principale.
 - Internes sur GitHub :
-  [packages/chat/README.md](https://github.com/wearefacet/facet/blob/main/packages/chat/README.md).
+  [packages/chat/README.md](https://github.com/wearefacet/facet/blob/master/packages/chat/README.md).
 - [L’assistant : l’IA avec vos droits](/fr/discover/how-it-works/assistant/)

@@ -41,6 +41,9 @@ describe "MCP::Dispatch" do
   before_each do
     with_db do |db|
       seed_iam_doctypes(db)
+      # The seeded test editor omits the `mcp` channel; this role models a
+      # production role that opens it.
+      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
     end
   end
 
@@ -150,6 +153,59 @@ describe "MCP::Dispatch" do
       token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
 
       expect_raises(Facet::MCP::Dispatch::Unauthorized, /Role not found/) do
+        Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
+      end
+    end
+  end
+
+  it "rejects when the account no longer holds the role" do
+    with_db do |db|
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+      token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+
+      expect_raises(Facet::MCP::Dispatch::Unauthorized, /no longer assigned/) do
+        Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
+      end
+    end
+  end
+
+  it "rejects when the role connectivity excludes the mcp channel" do
+    with_db do |db|
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{connectivity}', '[]'::jsonb) " \
+              "WHERE domain = 'iam' AND doc_type = 'Roles' AND id = 'iam.Roles.editor' AND deleted_at IS NULL")
+      token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+
+      expect_raises(Facet::MCP::Dispatch::Unauthorized, /connectivity/) do
+        Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
+      end
+    end
+  end
+
+  it "rejects when the account status is missing (fail closed)" do
+    with_db do |db|
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      db.exec("UPDATE projections SET content = content - 'status' " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+      token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+
+      expect_raises(Facet::MCP::Dispatch::Unauthorized, /not active/) do
+        Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
+      end
+    end
+  end
+
+  it "rejects an account row outside iam.Account scope" do
+    with_db do |db|
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      db.exec("DELETE FROM secrets WHERE domain = 'iam' AND doc_type = 'Account' AND doc_id = $1", account_id)
+      db.exec("UPDATE projections SET domain = 'crm', doc_type = 'Contact' " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+      token = sign_mcp_token(account_id, "iam.Roles.editor", Facet::MCP.resource_identifier("iam.Roles.editor"))
+
+      expect_raises(Facet::MCP::Dispatch::Unauthorized, /not found/i) do
         Facet::MCP::Dispatch.verify(token, "iam.Roles.editor")
       end
     end

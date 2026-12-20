@@ -10,13 +10,13 @@ sidebar:
 ---
 
 Les pages d’administration disent quoi cliquer. Celles-ci disent ce que
-Facet fait réellement quand vous cliquez. Chacune démonte un mécanisme :
+Facet fait réellement quand vous cliquez. Chacune démonte un mécanisme :
 le journal des mutations, le contexte d’authentification, les
 vérifications d’accès, le bus d’événements, et les règles de l’assistant.
 
-Lisez-en une quand une page pas-à-pas y renvoie. Ou quand vous devez
-répondre à une question « pourquoi » avec précision : un audit, une revue
-de sécurité, une discussion de conception.
+Lisez-en une lorsqu’un guide pas à pas renvoie à cette page. Ou quand
+vous devez répondre à une question « pourquoi » avec précision : un audit,
+une revue de sécurité, une discussion de conception.
 
 ## Les cinq pages
 

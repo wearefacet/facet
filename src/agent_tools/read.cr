@@ -60,7 +60,7 @@ module Facet
         [
           Registry::Entry.new(
             name: "list_documents",
-            description: "List documents of one doctype. Filters use the REST grammar: keys like 'salary__gte' or plain 'status' (equality). Per-field operator sets: typed scalars and text take eq, ne, match, starts_with, gt, gte, lt, lte, between, in (an array of values, max 100); system id takes eq, ne, match, gt, gte, lt, lte, between, in; created_at/updated_at take eq, ne, gt, gte, lt, lte, between; period/dateperiod take eq, contains, overlaps, within; money takes eq, gt, gte, lt, lte, between, currency; arrays take eq, contains, overlaps; references take eq, ne. An unsupported operator raises an error — it never silently matches nothing. Special keys: 'search' (substring match over the accent-folded search corpus — the doctype's search template; a doctype that declares no template matches nothing; bare key only — a suffixed form raises), 'id', 'created_at', 'updated_at'. Sort with fields like '-created_at'. Pass parent_id to list only the children of one parent document (child doctypes only; a missing or invisible parent raises NotFound, no read grant on its doctype raises RbacDenied). Each row is {data, meta} and meta.display_name carries the row's computed human label — null when the doctype declares no display_name template (then fall back to the first non-empty of the name/title/label content fields). Returns {data, meta} where meta carries total (on a truncated page: the rows returned — truncated=true + next_cursor means fetch the next page with page=next_cursor; on the final page: the exact count of matching rows from this page onward, i.e. the full match count when page=1), page, and the truncation info. aggregate_documents with aggregate='count' returns the capped overall match count.",
+            description: "List documents of one doctype. Filters use the REST grammar: keys like 'salary__gte' or plain 'status' (equality). Per-field operator sets: typed scalars and text take eq, ne, match, starts_with, gt, gte, lt, lte, between, in (an array of values, max 100); system id takes eq, ne, match, gt, gte, lt, lte, between, in; created_at/updated_at take eq, ne, gt, gte, lt, lte, between; period/dateperiod take eq, contains, overlaps, within; money takes eq, gt, gte, lt, lte, between, currency; arrays take eq, contains, overlaps; references take eq, ne. An unsupported operator raises an error — it never silently matches nothing. Special keys: 'search' (substring match over the accent-folded search corpus from the doctype's search template or, when absent, the folded display_name; without a search template the filter also probes display_name and id, so with neither template only id matches; bare key only — a suffixed form raises), 'id', 'created_at', 'updated_at'. Sort with fields like '-created_at'. Pass parent_id to list only the children of one parent document (child doctypes only; a missing or invisible parent raises NotFound, no read grant on its doctype raises RbacDenied). Each row is {data, meta} and meta.display_name carries the row's computed human label — null when the doctype declares no display_name template (then fall back to the first non-empty of the name/title/label content fields). Returns {data, meta} where meta carries total (on a truncated page: the rows returned — truncated=true + next_cursor means fetch the next page with page=next_cursor; on the final page: the exact count of matching rows from this page onward, i.e. the full match count when page=1), page, and the truncation info. aggregate_documents with aggregate='count' returns the capped overall match count.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {
@@ -132,7 +132,7 @@ module Facet
           ),
           Registry::Entry.new(
             name: "search_documents",
-            description: "Search every readable doctype at once — use it when you do not know where a document lives. Pass 'query' (substring over the accent-folded search corpus — doctypes that declare no search template match nothing); optional 'domain' narrows to one domain, optional 'items' caps the per-doctype matches (max 5). Returns {data, meta}: one stub row per match ({domain, doc_type, id, display_name}, grouped per doctype), capped by max_result_rows. Follow up with list_documents/get_document on the doctype you found.",
+            description: "Search every readable doctype at once — use it when you do not know where a document lives. Pass 'query' (substring over the search corpus; without a search template, the list fallback probes the folded corpus, stored display_name, and id, so with neither template only id matches); optional 'domain' narrows to one domain, optional 'items' caps the per-doctype matches (max 5). Returns {data, meta}: one stub row per match ({domain, doc_type, id, display_name}, grouped per doctype), capped by max_result_rows. Follow up with list_documents/get_document on the doctype you found.",
             input_schema: JSON.parse(%({
               "type": "object",
               "properties": {
@@ -314,9 +314,12 @@ module Facet
       # `Document::List.call` with `filters: {search: query}`; the RBAC
       # scope clauses inside the service make denied doctypes contribute
       # nothing, but unreadable doctypes are skipped outright to save the
-      # round trips. Stub rows (`{domain, doc_type, id, display_name}`)
-      # group per doctype; the total is bounded by `max_result_rows` and
-      # the serialized payload by `max_response_bytes`.
+      # round trips. Without a `search` template, `Document::List` probes the
+      # staged folded `display_name`, the stored `display_name`, and the id.
+      # With neither template, only the id can match; UI content-label
+      # fallbacks are not queried. Stub rows (`{domain, doc_type, id,
+      # display_name}`) group per doctype; the total is bounded by
+      # `max_result_rows` and the serialized payload by `max_response_bytes`.
       private def self.search_documents(ctx : Registry::Context, args : JSON::Any) : JSON::Any
         query = Discover.string_arg(args, "query")
         domain_filter = optional_string_arg(args, "domain")

@@ -6,11 +6,11 @@ audience: [author, admin]
 features: [DOM-25, DOM-14]
 sidebar:
   order: 3
-verified_at: "951e629"
+verified_at: "f1881aa"
 ---
 
 Un doctype consommateur peut copier un champ depuis un doctype source qui
-vit dans un autre domaine. La copie est un champ local du document
+se trouve dans un autre domaine. La copie est un champ local du document
 consommateur, rempli à partir du document source désigné par sa référence.
 Facet garde la copie à jour par le bus d’événements. Un grant de
 domaine contrôle ce qui peut franchir la frontière. La version en langage
@@ -20,8 +20,8 @@ données](/fr/discover/how-it-works/domains/).
 ## Un exemple complet
 
 Deux doctypes montrent toutes les parties d’une définition de réplication.
-Le doctype source `Individual` vit dans le domaine `identity` et porte les
-champs du nom :
+Le doctype source `Individual` se trouve dans le domaine `identity` et porte
+les champs du nom :
 
 ```json
 {
@@ -35,8 +35,9 @@ champs du nom :
 }
 ```
 
-Le doctype consommateur `Employee` vit dans le domaine `hr`. Il référence un
-`Individual`, et deux champs répliques copient `first_name` et `last_name` :
+Le doctype consommateur `Employee` se trouve dans le domaine `hr`. Il
+référence un `Individual`, et deux champs répliques copient `first_name` et
+`last_name` :
 
 ```json
 {
@@ -66,7 +67,7 @@ Chaque champ réplique nomme deux choses. La clé `via` nomme le champ
 référence du même doctype. La clé `field` nomme le champ source à copier.
 Quand quelqu’un corrige un nom sur le doctype `Individual`, Facet pousse la
 nouvelle valeur vers chaque `Employee` qui référence cette personne. La
-connexion traverse les domaines : le domaine `identity` a besoin d’un
+connexion traverse les domaines : le domaine `identity` a besoin d’un
 grant actif qui nomme `hr` — voir [Les grants contrôlent la
 frontière](#les-grants-contrôlent-la-frontière).
 
@@ -100,21 +101,21 @@ reentrant -> skip
 
 Le champ réplique du doctype consommateur porte une configuration
 `replicate`. Elle nomme un champ référence local (le `via`) et le champ
-source à copier. Une connexion de réplication tient donc dans une seule
-entrée :
+source à copier. Une connexion de réplication correspond donc à un seul
+enregistrement :
 
-| Partie de l’entrée | Ce qu’elle nomme |
+| Partie de l’enregistrement | Ce qu’il nomme |
 | --- | --- |
 | Côté consommateur | Le domaine consommateur, son doctype, le champ référence `via`, le champ réplique |
 | Côté source | Le doctype source qualifié, le champ source |
 | Politique de suppression | `on_source_delete` — `keep` ou `unset` |
 
-Le moteur construit cette entrée à l’enregistrement de la définition du
-doctype, et le registre la garde dans une carte partagée par le processus,
+Le moteur construit cet enregistrement à la sauvegarde de la définition du
+doctype, et le registre le conserve dans une carte partagée par le processus,
 indexée par doctype source. À la création, ou quand le champ référence
-change, le chemin d’écriture tire la valeur initiale depuis le document
-source. Le tirage s’exécute avant les champs calculés, donc un champ
-calculé qui lit la réplique voit la valeur tirée, pas une valeur vide.
+change, le chemin d’écriture récupère la valeur initiale depuis le document
+source. La récupération s’exécute avant les champs calculés, donc un champ
+calculé qui lit la réplique voit la valeur récupérée, pas une valeur vide.
 Ensuite, chaque changement source se propage par le handler.
 
 Le handler lit toujours la valeur courante de la source dans PostgreSQL —
@@ -128,7 +129,7 @@ visible dans le journal d’audit.
 | Événement source | Ce que fait le handler |
 | --- | --- |
 | `deleted` | Applique la politique de suppression : `keep` laisse les copies, `unset` vide le champ réplique sur chaque consommateur référençant |
-| `created`, `snapshot`, `migrated`, `rolled_back` | Synchronisation complète : retire la valeur pour chaque consommateur référençant |
+| `created`, `snapshot`, `migrated`, `rolled_back` | Synchronisation complète : récupère à nouveau la valeur pour chaque consommateur référençant |
 | `updated`, action | Synchronisation par diff : n’écrit que là où la copie stockée diffère de la source |
 
 **Les champs réplique sont en lecture seule.** Vous ne pouvez pas écrire
@@ -138,7 +139,9 @@ la clé, et le champ ne peut pas être `required` ni `unique`.
 **La copie accuse un retard sur la source.** La livraison passe par le bus
 d’événements, donc la copie suit la source avec un décalage : la cohérence
 arrive à terme. La livraison est au plus une fois, par conception. Une
-mise à jour perdue attend le prochain changement du document source.
+mise à jour perdue laisse la copie obsolète jusqu’à ce qu’une passe de
+réparation recharge la valeur — voir [Comment la copie se
+répare](#comment-la-copie-se-répare).
 
 **La suppression suit une politique.** Quand un document source est
 supprimé, la réplique suit la politique `on_source_delete` du champ.
@@ -154,6 +157,33 @@ comme propriétaire de l’artefact. Le fichier se lit alors à travers le
 document consommateur. Un champ longtext répliqué porte ses liens de
 fichiers dans le markdown ; la même règle de propriété s’applique par le
 chemin d’écriture normal.
+
+### Comment la copie se répare
+
+La livraison des événements est au plus une fois : une défaillance rare
+perd une mise à jour, et la copie reste obsolète. Deux chemins de
+réparation rechargent la valeur source courante dans chaque document
+consommateur actif d’un doctype :
+
+- **À l’activation d’un grant.** L’activation d’un grant de domaine — ou
+  la publication d’un changement qui enregistre le grant comme actif — met
+  en file une tâche de rattrapage par doctype consommateur qui réplique
+  depuis le producteur. L’écriture dans la file partage la transaction du
+  grant ; si cette transaction est annulée, aucune tâche n’est créée. La
+  clé `jobs.auto_backfill_on_grant` vaut `true` par défaut ; la définir à
+  `false` désactive cette mise en file automatique.
+- **À la demande, depuis la page de maintenance.** Ouvrez
+  **Configurer → Maintenance**, choisissez le doctype, puis sélectionnez
+  **Recopier les champs répliqués**. Le bouton est grisé quand le doctype
+  ne déclare aucun champ réplique. La tâche s’exécute en arrière-plan ;
+  la même page liste sa progression.
+
+La réparation ne crée aucun document consommateur : elle actualise les
+lignes existantes. Un doctype avec un rattrapage en cours attend — deux
+analyses de la même table doubleraient seulement la charge de lecture. Le
+type de tâche se limite donc à une exécution concurrente. Chaque ligne
+réparée emprunte le chemin d’écriture normal, donc l’historique d’audit
+montre la correction.
 
 ### Un seul saut
 
@@ -198,7 +228,7 @@ granularité de l’étiquette. Facet revérifie la couverture à deux moments 
 | Vérification | Moment de la vérification | Sans couverture de grant |
 | --- | --- | --- |
 | Construction du registre | au démarrage du serveur, et après tout changement de doctype ou de grant | la liaison est abandonnée, donc les mises à jour s’arrêtent |
-| Tirage à l’écriture | à la création du consommateur, ou quand le champ référence change | la réplique reste vide |
+| Récupération à l’écriture | à la création du consommateur, ou quand le champ référence change | la réplique reste `null` |
 
 Les connexions intra-domaine n’ont besoin d’aucun grant. Un domaine
 qui se lit lui-même ne prend aucune décision de partage.
@@ -206,9 +236,10 @@ qui se lit lui-même ne prend aucune décision de partage.
 **Révoquer un grant arrête les mises à jour.** Quand le grant
 est révoqué, le registre abandonne la liaison à sa prochaine
 reconstruction. Les mises à jour s’arrêtent. Les valeurs déjà copiées
-restent en place — aucun nettoyage ne les efface. La réactivation ne
-rattrape pas le passé. Le prochain changement d’un document source
-référencé pousse sa valeur courante dans la copie. Un domaine consommateur
+restent en place — aucun nettoyage ne les efface. La réactivation met en
+file une tâche de rattrapage par doctype consommateur qui réplique depuis
+le producteur. Les copies restées vides ou obsolètes sont donc réparées
+sans attendre une modification de la source. Un domaine consommateur
 qui gagne sa première liaison tardivement rejoue le flux conservé. Son
 groupe de consommateurs démarre à la position `0`, donc l’historique
 remplit les répliques — dans la limite de la rétention du flux.
@@ -244,5 +275,5 @@ dernière valeur copiée en place : le consommateur sert des données figées.
 - [Partager des données entre domaines](/fr/build/model/relations/across-domains/) —
   déclarer la configuration `replicate` sur un champ et accorder l’accès
   inter-domaines.
-- Internes sur GitHub : [replication.md](https://github.com/wearefacet/facet/blob/main/doc/backend/replication.md),
-  [domain-grants.md](https://github.com/wearefacet/facet/blob/main/doc/backend/domain-grants.md).
+- Internes sur GitHub : [replication.md](https://github.com/wearefacet/facet/blob/master/doc/backend/replication.md),
+  [domain-grants.md](https://github.com/wearefacet/facet/blob/master/doc/backend/domain-grants.md).

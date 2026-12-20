@@ -25,13 +25,13 @@ welcome tour has introduced the product.
 ## 1. Start the stack
 
 Run the CLI command in an empty folder. It writes the stack files, starts the
-containers, seeds the admin, and fetches an API key:
+containers, and seeds the admin. It can also fetch an API key:
 
 ```sh
 pnpx @facetapp/cli dev:install
 ```
 
-Three questions, each with a default — press Enter three times:
+The first three questions each have a default — press Enter three times:
 
 ```text
 Public hostname for this instance [facet.localhost]:
@@ -47,6 +47,10 @@ few minutes. `--wait` returns when every service reports healthy.
 `dev:install` also writes `.gitignore` and runs `git init`, so the secrets stay
 out of version control. To scaffold without starting, pass `--no-start`; to
 take every default without a question, pass `--yes`.
+
+The command then asks `Fetch an API key now? (y/N)`. Answer `y` to fetch and
+store the key for later tutorials. If you skip it, run
+`pnpx @facetapp/cli dev:key` later.
 
 ## 2. Sign in
 
@@ -66,10 +70,9 @@ is a dev default: it skips the password-change step and the platform refuses
 to seed it on a production instance.
 
 :::note
-The `dev:install` command fetches an API key through the OAuth consent screen
-in your browser. If that prompt appears, choose the admin role and click
-**Allow**. The key lands in `.facet.local.json` for `facet-cli` calls; you do
-not need it for this tutorial.
+The key step runs `keys:create` through the backend container. No browser
+consent screen opens. The key lands in `.facet.local.json` for `facet-cli`
+calls. You do not need it for this tutorial, but later tutorials use it.
 :::
 
 You land on the dashboard, signed in as the admin.

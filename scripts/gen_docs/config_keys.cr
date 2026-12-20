@@ -20,9 +20,8 @@
 # Writes the English page and its French twin under
 # site-docs/src/content/docs/fr/reference/. The French prose lives in
 # scripts/gen_docs/fr_overlay/config-keys.json (see
-# doc/site-docs-fr-style.md). Table cells (sections, keys, types, defaults,
-# purposes) stay verbatim English; only the page prose, headings, and column
-# headers translate.
+# doc/site-docs-fr-style.md). Sections, keys, types, and defaults stay
+# verbatim; purposes and the other French prose come from the overlay.
 
 require "yaml"
 require "./fr_overlay"
@@ -345,10 +344,25 @@ private def generate : Nil
   MARKDOWN
 
   ov = "config-keys"
+  overlay_keys = [
+    "description", "generated_note", "intro", "file_intro", "loaders_intro",
+    "rule_absent", "rule_required", "env_intro", "env_database_url", "env_grant_secret",
+    "env_s3", "validation_intro", "validation_logs", "validation_iam",
+    "validation_webhook", "validation_master_key", "col_section", "col_key", "col_type",
+    "col_default", "col_purpose", "related_heading", "related_config_files",
+  ] + ROWS.map { |row| "purpose_#{row_path(row).gsub(".", "_")}" }
+  GenDocs::FrOverlay.validate(ov, overlay_keys)
+
+  fr_rows = ROWS.sort_by { |row| {row.section, row.key} }.map do |row|
+    path = row_path(row)
+    fr_purpose = GenDocs::FrOverlay.fetch(ov, "purpose_#{path.gsub(".", "_")}")
+    "| #{row.section.empty? ? "(root)" : esc(row.section)} | `#{esc(row.key)}` | #{row.type} | #{esc(row.default)} | #{esc(fr_purpose)} |"
+  end
+
   fr_body = <<-MARKDOWN
   ---
   title: Clés du fichier de configuration
-  description: #{GenDocs::FrOverlay.fetch(ov, "description", "")}
+  description: #{GenDocs::FrOverlay.fetch(ov, "description")}
   audience: [operator]
   features: [PLT-01]
   type: reference
@@ -357,36 +371,36 @@ private def generate : Nil
   verified_at: 4c53b76d
   ---
 
-  #{GenDocs::FrOverlay.fetch(ov, "generated_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "generated_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "file_intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "file_intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "loaders_intro", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "rule_absent", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "rule_required", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "loaders_intro")}
+  #{GenDocs::FrOverlay.fetch(ov, "rule_absent")}
+  #{GenDocs::FrOverlay.fetch(ov, "rule_required")}
 
-  | #{GenDocs::FrOverlay.fetch(ov, "col_section", "Section")} | #{GenDocs::FrOverlay.fetch(ov, "col_key", "Key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type", "Type")} | #{GenDocs::FrOverlay.fetch(ov, "col_default", "Default")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose", "Purpose")} |
+  | #{GenDocs::FrOverlay.fetch(ov, "col_section")} | #{GenDocs::FrOverlay.fetch(ov, "col_key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type")} | #{GenDocs::FrOverlay.fetch(ov, "col_default")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose")} |
   |---|---|---|---|---|
-  #{rows.join("\n")}
+  #{fr_rows.join("\n")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "env_intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "env_intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "env_database_url", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "env_grant_secret", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "env_s3", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "env_database_url")}
+  #{GenDocs::FrOverlay.fetch(ov, "env_grant_secret")}
+  #{GenDocs::FrOverlay.fetch(ov, "env_s3")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "validation_intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "validation_intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "validation_logs", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "validation_iam", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "validation_webhook", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "validation_master_key", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "validation_logs")}
+  #{GenDocs::FrOverlay.fetch(ov, "validation_iam")}
+  #{GenDocs::FrOverlay.fetch(ov, "validation_webhook")}
+  #{GenDocs::FrOverlay.fetch(ov, "validation_master_key")}
 
-  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}
+  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "related_config_files", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_config_files")}
   MARKDOWN
 
   {"en" => en_body, "fr" => fr_body}.each do |locale, text|

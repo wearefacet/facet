@@ -132,4 +132,4 @@ the app's grants, even when the user's own role could.
 - [How access is enforced](/admin/under-the-hood/how-access-is-enforced/) — the enforcers every call re-runs.
 - [Why you act as one role at a time](/admin/under-the-hood/one-role-at-a-time/) — the auth context the turn carries.
 - [Agent tools](/reference/agent-tools/) — the registry this page dispatches through.
-- Internals on GitHub: [assistant.md](https://github.com/wearefacet/facet/blob/main/doc/backend/assistant.md), [agent-tools.md](https://github.com/wearefacet/facet/blob/main/doc/backend/agent-tools.md).
+- Internals on GitHub: [assistant.md](https://github.com/wearefacet/facet/blob/master/doc/backend/assistant.md), [agent-tools.md](https://github.com/wearefacet/facet/blob/master/doc/backend/agent-tools.md).

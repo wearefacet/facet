@@ -9,10 +9,10 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Un domaine en fichiers tient dans un arbre de répertoires. Le watcher le
-lit, une exportation de bundle l’écrit, et un import de bundle le consomme
-— un format, trois usages. Cette page liste chaque fichier que porte le
-format, avec l’exemple complet de Brightwater Rentals.
+Un domaine en mode fichiers est représenté par un arbre de répertoires.
+Le watcher le lit, une exportation de bundle l’écrit, et un import de bundle
+l’utilise — un format, trois usages. Cette page liste chaque fichier que
+porte le format, avec l’exemple complet de Brightwater Rentals.
 
 ## L’arbre
 
@@ -66,7 +66,7 @@ facet_version: 0.2.2
 
 Le document du domaine : un bloc `content` et un bloc `meta`. Le libellé,
 la description et la couleur sont ce que l’interface affiche. Les hooks du
-domaine voyagent ici aussi, leur Lua externalisé dans `hooks/`.
+domaine sont aussi inclus ici, leur Lua externalisé dans `hooks/`.
 
 ```yml
 content:
@@ -126,8 +126,8 @@ balise `!read_file` :
       args: {}
 ```
 
-Le lecteur développe `!read_file` en le contenu du fichier à l’import : le
-aller-retour est sans perte.
+Le lecteur remplace `!read_file` par le contenu du fichier à l’import :
+l’aller-retour est sans perte.
 
 ### `views/{domain}.{Doctype}/document_views/{kind}.yml`
 
@@ -139,8 +139,9 @@ modèles relie les nœuds d’entrée aux noms de champs.
 ### `views/{domain}.{Doctype}/collection_views/{slug}.yml`
 
 Un fichier par vue de liste partagée : une configuration de table, de
-kanban ou de calendrier. Le nom du fichier est opaque pour l’import — une
-exportation écrit un slug généré, et un nom écrit à la main fait pareil.
+kanban, de calendrier ou de grille. Le nom du fichier est opaque pour
+l’import — une exportation écrit un slug généré, et un nom écrit à la main
+fait pareil.
 
 ### `documents/{domain}.{Doctype}/{doc_id}.yml`
 
@@ -150,24 +151,24 @@ de façon idempotente : une ligne qui existe déjà est ignorée. Le watcher
 les rejoue à neuf à chaque enregistrement en mode `discard`, et ne remplit
 que les lignes manquantes en mode `preserve`.
 
-## Ce qui ne voyage pas ici
+## Ce qui n’est pas inclus ici
 
 Un bundle porte des définitions, pas l’instance autour :
 
-- **Les rôles et les comptes.** Ils appartiennent au domaine `iam` et ne
-  voyagent pas dans les fichiers de domaines. Créez-les sur l’instance
+- **Les rôles et les comptes.** Ils appartiennent au domaine `iam` et ne sont
+  pas inclus dans les fichiers de domaines. Créez-les sur l’instance
   cible via l’API ou la CLI — voir
   [Du dev à la production](/fr/build/model/dev-to-production/).
-- **Les grants.** Les grants inter-domaines sont des documents
-  de consentement sous le domaine producteur. Un import dépose des
-  *tickets* pour les liens qu’il trouve ; le producteur les accepte
-  là-bas.
+- **Les grants.** Les grants inter-domaines sont des documents de
+  consentement sous le domaine producteur. Un import dépose des *tickets de
+  grant* inactifs pour les liens qu’il trouve ; un administrateur du
+  producteur les active là-bas.
 - **Les vues de liste personnelles.** Une vue de liste que vous avez
   enregistrée pour vous est une donnée d’utilisateur.
 - **L’historique.** Le journal des changements d’un domaine reste sur son
   instance.
 
-## Partir d’une exportation, pas de tête
+## Utiliser une exportation comme point de départ
 
 Le plus rapide pour démarrer un domaine en mode fichiers est de construire
 le premier doctype dans l’app et de l’exporter :
@@ -184,5 +185,5 @@ balises `!read_file`, les formes de vues — est déjà correct.
 
 - [Le watcher de domaines](/fr/build/model/in-files/domain-watcher/) — appliquez ce dossier à un serveur de dev.
 - [Déplacer des domaines avec des bundles](/fr/build/model/bundles/) — les commandes d’exportation et d’import.
-- [Du dev à la production](/fr/build/model/dev-to-production/) — ce qui voyage et ce qui ne voyage pas.
-- Doc interne sur GitHub : [portable-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/portable-domains.md).
+- [Du dev à la production](/fr/build/model/dev-to-production/) — ce qui est inclus et ce qui ne l’est pas.
+- Doc interne sur GitHub : [portable-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/portable-domains.md).

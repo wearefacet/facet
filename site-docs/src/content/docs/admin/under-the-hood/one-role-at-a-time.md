@@ -97,5 +97,5 @@ audit log records the role that acted — that is the point.
 - [What an app is allowed to do](/build/apps/connect/what-an-app-can-do/) — the grant ceiling in detail.
 - [Security & governance overview](/discover/security/) — the permission model summarized for auditors.
 - [Reference](/reference/) — endpoint shapes, the identity endpoint included.
-- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md), [oauth.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oauth.md), [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md).
+- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md), [oauth.md](https://github.com/wearefacet/facet/blob/master/doc/backend/oauth.md), [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md).
 - [Show only what the user can do](/build/apps/connect/permission-manifest/)

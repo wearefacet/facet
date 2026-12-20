@@ -20,9 +20,8 @@
 # Writes the English page and its French twin under
 # site-docs/src/content/docs/fr/reference/. The French prose lives in
 # scripts/gen_docs/fr_overlay/system-settings-keys.json (see
-# doc/site-docs-fr-style.md). Table cells (key paths, types, defaults,
-# purposes) stay verbatim English; only the page prose, headings, and column
-# headers translate.
+# doc/site-docs-fr-style.md). Key paths, types, and defaults stay verbatim;
+# purposes and the other French prose come from the overlay.
 
 require "yaml"
 require "../../src/config"
@@ -181,10 +180,25 @@ private def generate : Nil
   MARKDOWN
 
   ov = "system-settings-keys"
+  overlay_keys = [
+    "description", "generated_note", "intro", "doc_intro", "rule_pin", "rule_null",
+    "registry_note", "computed_note", "secrets_note", "col_key", "col_type",
+    "col_default", "col_purpose", "related_heading", "related_system_settings",
+  ] + spec_paths.map { |path| "purpose_#{path.gsub(".", "_")}" }
+  GenDocs::FrOverlay.validate(ov, overlay_keys)
+
+  fr_rows = spec_paths.sort.map do |path|
+    entry = Facet::SystemSettings::SPEC[path]
+    default = entry.fallback.call(config)
+    default_cell = default ? default.to_json : "—"
+    fr_purpose = GenDocs::FrOverlay.fetch(ov, "purpose_#{path.gsub(".", "_")}")
+    "| `#{esc(path)}` | #{entry.kind.to_s.downcase} | #{esc(default_cell)} | #{esc(fr_purpose)} |"
+  end
+
   fr_body = <<-MARKDOWN
   ---
-  title: Clés de réglage système
-  description: #{GenDocs::FrOverlay.fetch(ov, "description", "")}
+  title: Clés des paramètres système
+  description: #{GenDocs::FrOverlay.fetch(ov, "description")}
   audience: [operator, admin]
   features: [PLT-02]
   type: reference
@@ -193,28 +207,28 @@ private def generate : Nil
   verified_at: 008dd880
   ---
 
-  #{GenDocs::FrOverlay.fetch(ov, "generated_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "generated_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "doc_intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "doc_intro")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "rule_pin", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "rule_null", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "rule_pin")}
+  #{GenDocs::FrOverlay.fetch(ov, "rule_null")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "registry_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "registry_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "computed_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "computed_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "secrets_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "secrets_note")}
 
-  | #{GenDocs::FrOverlay.fetch(ov, "col_key", "Key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type", "Type")} | #{GenDocs::FrOverlay.fetch(ov, "col_default", "Default")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose", "Purpose")} |
+  | #{GenDocs::FrOverlay.fetch(ov, "col_key")} | #{GenDocs::FrOverlay.fetch(ov, "col_type")} | #{GenDocs::FrOverlay.fetch(ov, "col_default")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose")} |
   |---|---|---|---|
-  #{rows.join("\n")}
+  #{fr_rows.join("\n")}
 
-  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}
+  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "related_system_settings", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_system_settings")}
   MARKDOWN
 
   {"en" => en_body, "fr" => fr_body}.each do |locale, text|

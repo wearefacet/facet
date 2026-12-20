@@ -90,8 +90,8 @@ s’ouvrira pas.
 
 ### Les écritures sont auditées comme travail de l’assistant
 
-Quand un appel d’outil écrit, la mutation enregistre deux choses à la
-fois :
+Quand un appel d’outil effectue une écriture, la mutation enregistre deux
+choses à la fois :
 
 - **L’acteur est l’appelant.** L’auteur de la mutation est le compte qui a
   demandé, sous son rôle élu.
@@ -99,7 +99,7 @@ fois :
   racine de type `assistant`, ainsi les surfaces d’audit peuvent montrer
   ce que l’assistant a piloté, séparé des clics propres au compte.
 
-Une ligne réelle de l’instance en fonctionnement montre la forme :
+Une ligne réelle de l’instance en fonctionnement montre la forme :
 
 ```text
 cause_kind:  assistant
@@ -114,17 +114,17 @@ Trouvez ces lignes avec les filtres d’audit — voyez
 ### Trois surfaces, une seule différence
 
 Trois surfaces d’assistant partagent le mécanisme ci-dessus, avec une
-différence :
+différence :
 
 | Surface | Contexte d’authentification des appels d’outil |
 | --- | --- |
 | Assistant de l’espace de travail | Le contexte d’authentification propre à l’appelant, comme ci-dessus. |
-| Assistant d’app | Le token de l’app appelante — le garde-fou refuse un token qui ne nomme aucune app ou une autre app, et chaque appel d’outil hérite du plafond de grants de l’app par-dessus le rôle de l’appelant. |
+| Assistant d’app | Le token de l’app appelante — le contrôle d’accès refuse un token qui ne nomme aucune app ou une autre app, et chaque appel d’outil hérite du plafond de grants de l’app par-dessus le rôle de l’appelant. |
 | Assistant du constructeur de domaine | Un principal de niveau système avec les outils des domaines brouillons ; les écritures sont attribuées au propriétaire de la conversation, ainsi l’audit nomme toujours l’humain. |
 
 Le plafond de l’app est le plus strict des trois. Une conversation d’app
-ne peut pas dépasser les grants de l’app, même quand le rôle propre
-de l’utilisateur le pourrait.
+ne peut pas dépasser les grants de l’app, même lorsque le rôle du compte
+le permettrait.
 
 ## Ce que cela change pour vous
 
@@ -133,8 +133,8 @@ de l’utilisateur le pourrait.
 - **Auditez les changements de l’assistant comme tout changement.** Ils
   atterrissent dans le même journal, avec l’appelant comme acteur et
   `assistant` comme cause.
-- **Une conversation d’app est plafonnée deux fois** — par le rôle de
-  l’utilisateur et par les grants de l’app. Ni l’un ni l’autre seul
+- **Une conversation d’app est plafonnée deux fois** — par le rôle du
+  compte et par les grants de l’app. Ni l’un ni l’autre seul
   n’est la limite ; l’intersection l’est.
 
 ## Voir aussi
@@ -149,5 +149,5 @@ de l’utilisateur le pourrait.
   le contexte d’authentification que porte le tour.
 - [Outils d’agent](/fr/reference/agent-tools/) — le registre par lequel
   cette page passe.
-- Internes sur GitHub : [assistant.md](https://github.com/wearefacet/facet/blob/main/doc/backend/assistant.md),
-  [agent-tools.md](https://github.com/wearefacet/facet/blob/main/doc/backend/agent-tools.md).
+- Internes sur GitHub : [assistant.md](https://github.com/wearefacet/facet/blob/master/doc/backend/assistant.md),
+  [agent-tools.md](https://github.com/wearefacet/facet/blob/master/doc/backend/agent-tools.md).

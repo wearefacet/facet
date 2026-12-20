@@ -1,6 +1,6 @@
 ---
 title: Composer ses rôles avec des modèles
-description: Regroupez des droits réutilisables dans des modèles de rôles, composez des rôles à partir d'eux, et mettez à jour chaque rôle composé en un seul enregistrement.
+description: Regroupez des droits réutilisables dans des modèles de rôles, composez des rôles à partir d’eux, et mettez à jour chaque rôle composé en un seul enregistrement.
 type: how-to
 audience: [admin, author]
 features: [RBC-13]
@@ -16,7 +16,7 @@ porte ce bloc partagé une seule fois. Chaque rôle suit le modèle, et un seul
 enregistrement met à jour chaque rôle qui le suit.
 
 Un **modèle de rôle** est un ensemble nommé de lignes de permission et
-d'étiquettes de champs. Un rôle qui suit des modèles est **composé** : ses
+d’étiquettes de champs. Un rôle qui suit des modèles est **composé** : ses
 droits sont la fusion, par le serveur, des droits de ses modèles. Un rôle
 aux droits écrits à la main est **personnalisé**. Modifier un modèle
 refusionne chaque rôle composé qui le suit, en une seule transaction, et les
@@ -28,34 +28,34 @@ sessions actives reçoivent le changement comme pour toute édition de rôle.
   le taper rôle par rôle.
 - Un droit partagé doit changer à un seul endroit, pas dans chaque rôle qui
   le porte.
-- Les nouveaux rôles doivent partir d'ensembles de droits relus plutôt que
+- Les nouveaux rôles doivent partir d’ensembles de droits relus plutôt que
   de lignes vides.
 - Un paquet du marketplace livre des ensembles de droits sous forme de
   modèles — voir [Installer des paquets](/fr/admin/apps-access/packages/).
 
 ## Avant de commencer
 
-- **La bonne page.** Ouvrez **Configure → Accès → Modèles de rôles**.
+- **La bonne page.** Ouvrez **Configurer → Accès → Modèles de rôles**.
   Lire la page demande la permission de lecture sur `iam.RoleTemplate` ;
   sans elle, la page indique ce qui manque.
-- **Le garde-fou.** Le garde d'autorité des rôles s'applique — la même règle
+- **Le garde-fou.** Le garde-fou d’autorité des rôles s’applique — la même règle
   qui régit les écritures de rôles. Voir
   [Qui peut changer les rôles](/fr/admin/people/who-can-change-roles/).
 - **Les étiquettes de champs.** Un modèle porte `visible_tags` dans la même
-  carte par doctype qu'un rôle. Voir
+  carte par doctype qu’un rôle. Voir
   [Visibilité des champs par étiquettes](/fr/admin/people/hidden-fields/).
 
 ## Étapes
 
 ### 1. Créer un modèle
 
-Sur **Configure → Accès → Modèles de rôles**, créez un modèle. Il porte :
+Sur **Configurer → Accès → Modèles de rôles**, créez un modèle. Il porte :
 
 | Champ | Contenu |
 | --- | --- |
 | `name` | Le nom unique, en minuscules et tirets bas, par exemple `client_reader`. Immuable — l’id est `iam.RoleTemplate.<name>`. |
 | `label` | Le nom affiché dans le sélecteur de modèles. |
-| `description` | Le souci que le modèle accorde et sa justification. |
+| `description` | Le besoin d’accès que le modèle couvre et sa justification. |
 | `permissions` | Les lignes de permission, de la même forme que celles d’un rôle. |
 | `visible_tags` | La carte d’étiquettes de champs par doctype, de la même forme que celle d’un rôle. |
 
@@ -77,7 +77,7 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
 ```
 
 Un modèle ne porte ni `level`, ni `connectivity`, ni budget d’assistant —
-ceux-là restent des pouvoirs de rôle. Un modèle n’est jamais attribué à un
+ceux-là restent des pouvoirs de rôle. Un modèle n’est jamais associé à un
 compte, et il ne référence aucun autre modèle.
 
 ### 2. Composer un rôle à partir de modèles
@@ -177,7 +177,7 @@ manifeste de permissions montrent toujours les droits réellement appliqués.
 
 ## Le plafond d’autorité
 
-Le garde d’autorité des rôles couvre les écritures de modèles. Une écriture
+Le garde-fou d’autorité des rôles couvre les écritures de modèles. Une écriture
 de modèle n’est permise que si vous auriez pu écrire chaque ligne à la main :
 chaque ligne doit être impliquée par les lignes de votre propre rôle, et
 chaque étiquette doit tenir dans les vôtres.
@@ -222,9 +222,9 @@ leur bande d’origine tant que la permission n’est pas accordée.
 ## Voir aussi
 
 - [Rôles et lignes de permission](/fr/admin/people/roles-and-permissions/) — le document rôle et ses champs.
-- [Attribuer des rôles](/fr/admin/people/assign-roles/) — poser les rôles sur les comptes.
+- [Affecter les rôles et l’élection](/fr/admin/people/assign-roles/) — poser les rôles sur les comptes.
 - [Visibilité des champs par étiquettes](/fr/admin/people/hidden-fields/) — la carte `visible_tags` qu’un modèle porte.
-- [Qui peut changer les rôles](/fr/admin/people/who-can-change-roles/) — le garde d’autorité en détail.
+- [Qui peut changer les rôles](/fr/admin/people/who-can-change-roles/) — le garde-fou d’autorité en détail.
 - [Installer des paquets](/fr/admin/apps-access/packages/) — les paquets livrent des modèles et composent des rôles à partir d’eux.
-- Les internes sur GitHub : [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md).
+- Les internes sur GitHub : [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md).
 - [Les rôles : qui voit et fait quoi](/fr/discover/how-it-works/roles/)

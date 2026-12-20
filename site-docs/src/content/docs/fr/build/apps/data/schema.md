@@ -112,7 +112,7 @@ curl -sk -H "Authorization: Bearer fct_…" \
 ```
 
 `200` renvoie le payload à jour ; `304` signifie que rien n’a changé. Une
-app qui appelle la découverte à chaque démarrage ne paie qu’un seul GET
+app qui appelle la découverte à chaque démarrage n’effectue qu’un seul GET
 conditionnel.
 
 ### Utiliser le SDK ou la CLI
@@ -129,7 +129,7 @@ Un appel refusé lève `NotFoundError`.
 
 La CLI développeur écrit le payload dans un fichier et le revalide à chaque
 exécution suivante — le fichier reste intact tant que la réponse vaut
-`unchanged` :
+`unchanged` :
 
 :::note
 Lancez la commande dans le dossier du projet de l’app, après que

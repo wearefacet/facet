@@ -14,7 +14,7 @@ journée — il lui faut les noms, les catégories, les numéros de série. Ce
 qu’il ne lui faut pas, c’est ce que chaque article a coûté. Le champ
 `purchase_price` porte l’étiquette `finance`, son rôle *Warehouse* ne la
 détient pas, et le champ est absent de tout ce qu’elle voit. Pas grisé, pas
-à zéro — absent, dans l’application comme dans l’API.
+à zéro — absent, dans l’app comme dans l’API.
 
 Une **étiquette de champ** est une étiquette de sensibilité sur un champ. Un
 rôle déclare quelles étiquettes il peut voir dans sa carte `visible_tags`.
@@ -104,9 +104,9 @@ est un objet indexé par chemin de doctype :
 La clé `*.*` couvre chaque doctype ; `domain.*` couvre un domaine ;
 `domain.Doctype` couvre un doctype. Facet réunit les étiquettes de chaque
 entrée qui correspond à la lecture, donc une entrée précise élargit
-l’octroi de `*.*` — elle ne le remplace jamais. L’étiquette `*` voit tous
-les champs. Un doctype qu’aucune entrée ne couvre cache tous les champs :
-la règle est en refus par défaut.
+le grant de `*.*` — elle ne le remplace jamais. L’étiquette `*` donne accès
+à tous les champs. Un doctype qu’aucune entrée ne couvre cache tous les
+champs : le refus s’applique par défaut.
 
 ### Le masquage en lecture
 
@@ -123,11 +123,11 @@ ne connaît pas sont omises aussi, pour chaque principal réel.
   format. Un appelant qui ne peut pas voir un champ n’apprend jamais son
   contrat de type par un `422`.
 - Un garde-fou de transition compare l’état avant et après l’écriture. Il
-  ramène les membres dans les valeurs d’objet, les clés de dictionnaire, et
-  les marqueurs secrets au champ qui les possède. Un changement qui
-  atterrit dans un champ invisible est refusé.
-- Le travail de cycle de vie, lui, remplit toujours les champs invisibles :
-  défauts, champs calculés, hooks.
+  rattache les éléments des objets, les clés des dictionnaires et les
+  marqueurs secrets au champ qui les contient. Un changement qui atterrit
+  dans un champ invisible est refusé.
+- Le travail de cycle de vie de confiance remplit toujours les champs
+  invisibles : défauts, champs calculés, hooks.
 
 ### Le caviardage dans l’audit
 
@@ -139,7 +139,7 @@ forme que les chemins de diff.
 
 | Forme de la ligne                                                        | Ce que voit l’appelant                                                       |
 | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| Ligne de contenu complète (create, instantané, tombstone de suppression) | valeurs invisibles retirées à chaque niveau ; un parent visible garde sa partie visible |
+| Ligne de contenu complète (`create`, instantané, tombstone de suppression) | valeurs invisibles retirées à chaque niveau ; un parent visible garde sa partie visible |
 | Diff de mise à jour                                                      | une entrée `set` sur un chemin invisible garde son chemin mais perd sa valeur |
 | Définition manquante                                                     | toutes les valeurs retirées — le refus par défaut                              |
 
@@ -198,6 +198,6 @@ l’appelant et les transitions pilotées par l’appelant sont gardées.
 - [Champs secrets et en écriture seule](/fr/build/model/data/secret-fields/) —
   caché à tout le monde, pas par rôle.
 - Internes sur GitHub :
-  [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md),
-  [audit.md](https://github.com/wearefacet/facet/blob/main/doc/backend/audit.md).
+  [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md),
+  [audit.md](https://github.com/wearefacet/facet/blob/master/doc/backend/audit.md).
 - [Les rôles : qui voit et fait quoi](/fr/discover/how-it-works/roles/)

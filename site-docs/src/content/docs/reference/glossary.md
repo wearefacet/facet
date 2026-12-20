@@ -56,7 +56,7 @@ view is personal or shared.
 → [Lists, boards and calendars](/build/model/views/lists-boards-calendars/)
 
 **Document** — One record: a JSON body with a unique id, a current
-version, and a full history of changes.
+version, and the retained history of changes.
 → [How documents work](/discover/how-it-works/documents/)
 
 **Doctype** — A typed record type inside a domain, such as `hr.Employee`.
@@ -83,8 +83,8 @@ hold the tag to read or write the field.
 do; a domain grant lets one domain read named resources of another.
 → [App grants](/admin/apps-access/app-grants/), [Across domains](/build/model/relations/across-domains/)
 
-**History** — The full list of changes of a document: who changed what,
-when, and why. You can undo to any point.
+**History** — The retained list of changes of a document: who changed what,
+when, and why. You can roll back to any point still covered by retention.
 → [History and undo](/use/documents/history-undo/)
 
 **Hook** — A Lua script Facet runs at a lifecycle point, such as before a
@@ -113,8 +113,8 @@ After the publish, users see the new doctypes.
 tombstones, and job rows before it cleans them.
 → [Retention](/admin/history/retention/)
 
-**Rollback** — The restore of a document to an earlier point of its
-history. The workspace shows it as undo.
+**Rollback** — The restore of a document to an earlier point still covered
+by retention. The workspace shows it as undo.
 → [History and undo](/use/documents/history-undo/)
 
 **Role** — The unit of rights a person or app holds. A role carries
@@ -172,9 +172,10 @@ row carries its direct cause; following the links shows the whole trail.
 *Used in the technical pages.*
 → [Audit](/admin/history/audit/)
 
-**Coalescing** — The fold of same-actor, same-channel document updates
-inside a short window into one change-log row. *Used in the technical
-pages.*
+**Coalescing** — Only updates from plain root requests fold into one
+change-log row. They must target the same document, come from the same actor
+and channel, and occur inside a short window. Driven writes never fold, in
+either direction. *Used in the technical pages.*
 → [The change log](/admin/under-the-hood/change-log/)
 
 **Compaction** — The job that replaces change-log rows older than the
@@ -186,9 +187,10 @@ group reads at its own speed and keeps its own place. *Used in the
 technical pages.*
 → [Events and delivery](/admin/under-the-hood/events-and-delivery/)
 
-**DPoP** — Token binding that proves each request carries the app's
-private key. A stolen token alone cannot call the API. *Used in the
-technical pages.*
+**DPoP** — Token binding. Each request with a bound token carries a fresh
+signed proof of possession of the app's private key. The private key is never
+sent; only the public key travels in the proof. A stolen bound token alone
+cannot call the API. *Used in the technical pages.*
 → [DPoP token binding](/build/apps/connect/dpop/)
 
 **Elected role** — The one role a caller acts under for a request. Roles
@@ -239,9 +241,10 @@ how, when, and why. Create, update, delete, and snapshot are mutations.
 *Used in the technical pages.*
 → [The change log](/admin/under-the-hood/change-log/)
 
-**Mutation log** — The append-only record of every change, in order.
-History reads it; the current document state lives outside it. Also
-called: history (UI). *Used in the technical pages.*
+**Mutation log** — The append-only record of retained changes, in order.
+Retention compaction and write-time coalescing limit its rows. History reads
+it; the current document state lives outside it. Also called: history (UI).
+*Used in the technical pages.*
 → [The change log](/admin/under-the-hood/change-log/)
 
 **PKCE** — The code-exchange protection in the OAuth 2.1 sign-in flow.

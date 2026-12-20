@@ -179,6 +179,8 @@ module Facet
       # `tempfile`, enforcing the per-part cap and the whole-request cap
       # while streaming. Returns the part filename, or a `ServiceError` for
       # a malformed body, a missing `file` part, or an oversized upload.
+      # Only the first `file` part is spooled; later parts are drained by
+      # the parser (bounded by the whole-request cap).
       private def self.spool_account_file(
         env,
         content_type : String,
@@ -202,6 +204,7 @@ module Facet
         begin
           ::HTTP::FormData.parse(request_io, boundary) do |part|
             next unless part.name == "file"
+            next unless filename.nil?
             filename = part.filename || "upload"
             begin
               ::Facet::HTTP::BodyLimit.copy(part.body, tempfile, max_bytes)
@@ -209,12 +212,11 @@ module Facet
               request_io.abort!(ex.limit)
               raise ex
             end
-            break
           end
         rescue ex : ::Facet::HTTP::BodyLimit::LimitExceeded
           request_io.abort!(ex.limit)
           return UploadLimits.payload_too_large(max_bytes)
-        rescue ex : ::HTTP::FormData::Error
+        rescue ex : ::HTTP::FormData::Error | ::MIME::Multipart::Error
           request_io.abort!
           return Facet::ServiceError.new(422, "Invalid multipart body: #{ex.message}")
         end
@@ -724,12 +726,12 @@ module Facet
             # the store to `download *.*` holders; this lets the same role
             # view or download the bytes behind the listing (provenance
             # cannot cover account-scoped standalone uploads or artifacts
-            # whose provenance documents are gone). deny-only-`Denied`:
-            # `mint_ephemeral_for_operator` re-checks the action, so a
-            # scoped-but-not-denied result falls through to the mint and
-            # cannot escalate beyond the listing's own gate.
+            # whose provenance documents are gone). The operator action must
+            # be an unrestricted wildcard result on a non-app-scoped caller:
+            # a scoped permission cannot be resolved for a non-doctype target,
+            # and an app-scoped caller must still obey its app-grant ceiling.
             result = auth.can?(Facet::Artifact::Grants::DOWNLOAD_ACTION, "*.*")
-            if result.is_a?(::Facet::RBAC::CanResult::Denied)
+            unless auth.app_grant.nil? && result.is_a?(::Facet::RBAC::CanResult::All)
               Facet::HTTP::Helpers.error_response(env, 403, "Forbidden")
               next
             end

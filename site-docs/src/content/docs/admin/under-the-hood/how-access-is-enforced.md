@@ -85,10 +85,12 @@ possibly none — row scoping never turns into `403`. On a nested child route,
 the parent's read gate runs first. A class denial on the parent answers
 `403`; a parent the caller cannot see answers `404`.
 
-A composition child adds one rule: every level of the path needs its own
-line. A line on the parent does not cover the child. A child doctype with no
-line of its own answers `403`; a child whose ancestors sit outside their
-scopes answers `404`.
+A document child (`member_of`) adds one rule: every level of the path needs a
+line on the bare doctype at that level. A line on the parent does not cover
+the child, and a line on the full path does not replace it. A line on a whole
+domain or `*.*` covers every level. Sidecars and doctypes governed by the
+metadata gate follow their own rules. If a level has no applicable line, the
+answer is `403`. If an ancestor is outside its scope, the answer is `404`.
 
 ## The metadata gate
 
@@ -125,4 +127,4 @@ role without grants sees no schema for the hidden doctypes.
 - [Hide a field from some roles](/admin/people/hidden-fields/) — the field tags in the admin's hands.
 - [One role at a time](/admin/under-the-hood/one-role-at-a-time/) — how identity and role reach the enforcers.
 - [Who can change roles](/admin/people/who-can-change-roles/) — who may write roles and accounts.
-- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md), [http-layer.md](https://github.com/wearefacet/facet/blob/main/doc/backend/http-layer.md).
+- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md), [http-layer.md](https://github.com/wearefacet/facet/blob/master/doc/backend/http-layer.md).

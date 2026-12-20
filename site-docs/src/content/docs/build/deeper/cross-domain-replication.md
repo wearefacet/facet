@@ -156,8 +156,9 @@ live consumer document of one doctype:
 - **On grant activation.** Activating a domain grant — or publishing a change
   that files the grant active — queues one backfill job per consumer doctype
   that replicates from the producer. The queue write shares the grant's
-  transaction, so a rolled-back activation queues nothing. The
-  `jobs.auto_backfill_on_grant` key (default `true`) turns the queue-off.
+  transaction, so a rolled-back activation queues nothing. Set
+  `jobs.auto_backfill_on_grant` to `false` to disable automatic enqueueing.
+  The default is `true`.
 - **On demand, from the maintenance page.** Open **Configure → Maintenance**,
   pick the doctype, and select **Backfill replicas**. The button is dimmed
   when the doctype declares no replicate field. The job runs in the
@@ -244,4 +245,4 @@ copied value in place, so the consumer serves frozen data.
 - [Domains: where your data lives](/discover/how-it-works/domains/) — the same story, no engine words.
 - [Events and delivery guarantees](/admin/under-the-hood/events-and-delivery/) — the bus that carries replication updates.
 - [Sharing data across domains](/build/model/relations/across-domains/) — declare the `replicate` config on a field and grant cross-domain access.
-- Internals on GitHub: [replication.md](https://github.com/wearefacet/facet/blob/main/doc/backend/replication.md), [domain-grants.md](https://github.com/wearefacet/facet/blob/main/doc/backend/domain-grants.md).
+- Internals on GitHub: [replication.md](https://github.com/wearefacet/facet/blob/master/doc/backend/replication.md), [domain-grants.md](https://github.com/wearefacet/facet/blob/master/doc/backend/domain-grants.md).

@@ -189,4 +189,4 @@ for the tag layer.
 - [Files in doctypes](/build/model/data/files/) — the author-side view of file fields.
 - [Files in apps](/build/apps/data/files/) — file uploads from the app surface.
 - [Retention](/admin/history/retention/) — the prune window among the other windows.
-- Internals on GitHub: [artifact.md](https://github.com/wearefacet/facet/blob/main/doc/backend/artifact.md), [config.md](https://github.com/wearefacet/facet/blob/main/doc/backend/config.md).
+- Internals on GitHub: [artifact.md](https://github.com/wearefacet/facet/blob/master/doc/backend/artifact.md), [config.md](https://github.com/wearefacet/facet/blob/master/doc/backend/config.md).

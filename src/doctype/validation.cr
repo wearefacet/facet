@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "../error"
 require "../templating"
+require "../rbac/visible_tags"
 require "./script_validator"
 require "../util/sequence"
 
@@ -585,6 +586,79 @@ module Facet
           end
         end
         references.uniq!
+      end
+
+      # Returns true when `template` references a tagged field whose tags are
+      # not all covered by `visible_tags`. `visible_tags` is the caller's
+      # effective tag set for the doctype; `nil` means a bypass principal
+      # (System or Preview) that sees every field. A template that cannot be
+      # inspected fails closed (returns true).
+      #
+      # Shared `display_name` and `search` columns are served to every reader
+      # of the doctype, so a value derived from a hidden field leaks it
+      # whatever the caller's field visibility (`RBAC::FieldVisibility`).
+      # Read paths use this predicate for definitions stored before the
+      # authoring gate.
+      def self.template_leaks_hidden_fields?(
+        definition : DoctypeDefinition,
+        template : String,
+        visible_tags : Set(String)?,
+      ) : Bool
+        return false if template.empty?
+        return false if visible_tags.nil?
+        return false if visible_tags.includes?(RBAC::VisibleTags::WILDCARD_TAG)
+
+        references = begin
+          tagged_template_references(definition, template)
+        rescue Templating::Error
+          return true
+        end
+
+        references.any? do |(_, tags)|
+          tags.any? { |tag| !visible_tags.includes?(tag) }
+        end
+      end
+
+      # Returns whether the doctype's shared derived columns expose hidden
+      # fields to a caller with `visible_tags`:
+      #
+      # - `display_name` — the label template references a hidden field.
+      # - `search` — the search template references a hidden field, or the
+      #   corpus falls back to `display_name` and the label leaks, or the
+      #   search template references the reserved `display_name` value and
+      #   the label leaks.
+      #
+      # `nil` means a bypass principal that sees every field. A template
+      # that cannot be inspected fails closed.
+      def self.shared_column_leaks(
+        definition : DoctypeDefinition,
+        visible_tags : Set(String)?,
+      ) : NamedTuple(display_name: Bool, search: Bool)
+        return {display_name: false, search: false} if visible_tags.nil?
+        return {display_name: false, search: false} if visible_tags.includes?(RBAC::VisibleTags::WILDCARD_TAG)
+
+        display_template = definition.display_name
+        display_leaks = if display_template && !display_template.empty?
+                          template_leaks_hidden_fields?(definition, display_template, visible_tags)
+                        else
+                          false
+                        end
+        search_template = definition.search
+        search_leaks = if search_template.nil? || search_template.empty?
+                         display_leaks
+                       else
+                         template_leaks_hidden_fields?(definition, search_template, visible_tags) ||
+                           (display_leaks && template_references_display_name?(search_template))
+                       end
+        {display_name: display_leaks, search: search_leaks}
+      end
+
+      # True when a `search` template reads the reserved `display_name`
+      # value. An uninspectable template fails closed.
+      private def self.template_references_display_name?(template : String) : Bool
+        Templating::Engine.roots(template).includes?(Templating::Context::DISPLAY_NAME_VARIABLE)
+      rescue Templating::Error
+        true
       end
 
       # Validates the `search` template on the doctype definition. The

@@ -9,23 +9,23 @@ sidebar:
 verified_at: f3decbf
 ---
 
-L’entrepôt de Brightwater suit quarante objets en location, et l’équipe de maintenance traite les tickets en cartes, pas en lignes. La page de liste d’un doctype affiche un onglet par vue enregistrée, et chaque vue porte un nom et une surface : un tableau avec des colonnes choisies, un tableau kanban avec ses colonnes, un calendrier posé sur des dates, ou une grille qui s’édite comme un tableur. Les vues sont des documents du doctype, donc vous décidez quels onglets chaque utilisateur voit.
+L’entrepôt de Brightwater suit quarante objets en location, et l’équipe de maintenance traite les tickets en cartes, pas en lignes. La page de liste d’un doctype affiche un onglet par vue enregistrée, et chaque vue porte un nom et une surface : un tableau avec des colonnes choisies, un tableau kanban avec ses colonnes, un calendrier posé sur des dates, ou une grille modifiable comme un tableur. Les vues sont des documents du doctype, donc vous décidez quels onglets chaque utilisateur voit.
 
 ## Quand l’utiliser
 
 - Le jeu de colonnes par défaut ne convient pas au travail d’une équipe.
-- Une équipe travaille sur les documents en cartes, déplacées selon un statut ou une valeur.
+- Une équipe déplace des cartes de documents selon un statut ou une valeur.
 - Un planning compte plus que l’ordre des lignes, par exemple des visites planifiées.
 - Une équipe saisit ou nettoie des données le plus vite dans une grille façon tableur.
 
 ## Avant de commencer
 
-- **Droit de création.** Vous avez besoin du droit de créer des vues sur le doctype. Sans lui, le bouton plus de la barre d’onglets reste masqué et l’écran d’accueil affiche une note au lieu de cartes.
+- **Droit de création.** Vous avez besoin du droit de créer des vues sur le doctype. Sans lui, le bouton d’ajout de la barre d’onglets reste masqué et l’écran d’accueil affiche une note au lieu de cartes.
 - **De bons candidats.** Sachez quels champs font de bonnes colonnes de tableau, de bons regroupements de kanban ou de bonnes dates de calendrier.
 
 ## Créer une vue
 
-Ouvrez la page de liste du doctype. La barre d’onglets au-dessus du tableau liste les vues enregistrées. Sélectionnez le bouton plus, au bout de la barre (**Créer une nouvelle vue**), pour ouvrir l’éditeur de vues. Un doctype sans vue affiche à la place l’écran d’accueil : une carte par surface — tableau, kanban, calendrier, grille. Choisissez une carte et l’éditeur s’ouvre avec cette surface présélectionnée.
+Ouvrez la page de liste du doctype. La barre d’onglets au-dessus du tableau liste les vues enregistrées. Sélectionnez le bouton d’ajout, au bout de la barre (**Créer une nouvelle vue**), pour ouvrir l’éditeur de vues. Un doctype sans vue affiche à la place l’écran d’accueil : une carte par surface — tableau, kanban, calendrier, grille. Choisissez une carte et l’éditeur s’ouvre avec cette surface présélectionnée.
 
 ### Choisir la surface
 
@@ -34,9 +34,9 @@ Ouvrez la page de liste du doctype. La barre d’onglets au-dessus du tableau li
 | `table` | Une liste de colonnes ordonnée. Chaque colonne porte une `key`, un `label` facultatif et une `width` facultative. |
 | `kanban` | Un champ `group_by` avec `mode: values`, ou des colonnes fixes avec un filtre chacune (`mode: custom`). |
 | `calendar` | Un champ date `discriminator`, un `end_field` facultatif, un champ `color_by`, un `week_start` et un `title_template` pour les pastilles. |
-| `grid` | La liste de colonnes du tableau, plus `summary` et `editable` par colonne, et un objet `grid` : `frozen` colonnes figées, un objet `filters`, une entrée `sort` et `allow_create`. |
+| `grid` | La liste de colonnes du tableau, plus `summary` et `editable` par colonne, et un objet `grid` : `frozen` colonnes initiales figées, un objet `filters`, une entrée `sort` et `allow_create`. |
 
-À l’enregistrement, Facet valide la configuration contre le doctype. Un champ de regroupement kanban doit être un champ enum ou booléen inscriptible qui sert les filtres d’égalité ; un discriminateur de calendrier doit être un champ period, ou un champ date ou datetime qui sert les filtres de comparaison. Une colonne de grille avec un `summary` autre que `count` demande un champ `integer`, `duration` ou `money` ; `editable` demande un champ que la grille sait écrire. Une clé de `grid.filters` doit servir son opérateur, une entrée de `grid.sort` doit nommer un champ triable, et `grid.frozen` est un entier de 0 au nombre de colonnes. Une configuration qui ne peut pas se rendre répond `422` avec le chemin du champ, au lieu de produire une surface vide. Le calendrier est proposé pour tout doctype : les timestamps système `created_at` et `updated_at` servent de discriminateur quand le doctype n’a aucun champ date propre.
+À l’enregistrement, Facet valide la configuration contre le doctype. Un champ de regroupement kanban doit être un champ enum ou booléen inscriptible qui prend en charge les filtres d’égalité ; un discriminateur de calendrier doit être un champ period, ou un champ date ou datetime qui prend en charge les filtres de comparaison. Une colonne de grille avec un `summary` autre que `count` demande un champ `integer`, `duration` ou `money` ; `editable` demande un champ que la grille sait écrire. Une clé de `grid.filters` doit prendre en charge son opérateur, une entrée de `grid.sort` doit nommer un champ triable, et `grid.frozen` est un entier de 0 au nombre de colonnes. Une configuration qui ne peut pas se rendre répond `422` avec le chemin du champ, au lieu de produire une surface vide. Le calendrier est proposé pour tout doctype : les timestamps système `created_at` et `updated_at` servent de discriminateur quand le doctype n’a aucun champ date propre.
 
 :::tip
 Le titre d’une pastille de calendrier peut porter des valeurs de champs. Écrivez un template Jinja2 dans `title_template`, par exemple `{{ name }}`. Seuls les champs du doctype, la variable réservée `content` et les timestamps système y sont admis.
@@ -44,7 +44,7 @@ Le titre d’une pastille de calendrier peut porter des valeurs de champs. Écri
 
 ### Définir les colonnes
 
-En mode valeurs, un kanban dérive une colonne par valeur du champ de regroupement, dans l’ordre déclaré du champ. L’éditeur de vues adapte cette présentation pour chaque vue : montez et descendez les colonnes, et masquez-en avec l’interrupteur de visibilité — au moins une colonne doit rester visible. Les colonnes masquées ne se rendent pas et ne chargent pas de données ; les autres suivent l’ordre enregistré. Activez **Autoriser le déplacement des cartes** pour activer le glisser-déposer entre les colonnes. Un déplacement passe par la mise à jour normale du document, donc l’historique le note et les droits de mise à jour habituels s’appliquent.
+En mode valeurs, un kanban dérive une colonne par valeur du champ de regroupement, dans l’ordre déclaré du champ. L’éditeur de vues adapte cette présentation pour chaque vue : montez et descendez les colonnes, et masquez-en avec l’interrupteur de visibilité — au moins une colonne doit rester visible. Les colonnes masquées ne s’affichent pas et ne chargent aucune donnée ; les autres suivent l’ordre enregistré. Activez **Autoriser le déplacement des cartes** pour activer le glisser-déposer entre les colonnes. Un déplacement passe par la mise à jour normale du document, donc l’historique le note et les droits de mise à jour habituels s’appliquent.
 
 ### Choisir qui voit la vue
 
@@ -104,7 +104,7 @@ meta:
   parent_id: equipment.Item
 ```
 
-Une colonne liée à un champ booléen peut porter `editable: true`. Les lecteurs qui détiennent le droit de mise à jour la basculent alors sur place ; le backend revérifie chaque bascule.
+Une colonne liée à un champ booléen peut porter `editable: true`. Les lecteurs qui détiennent le droit de mise à jour basculent alors la valeur sur place ; le backend revérifie chaque bascule.
 
 **Un tableau kanban.** Les tickets de maintenance se regroupent par leur enum de statut, une colonne par valeur :
 
@@ -121,7 +121,7 @@ meta:
   parent_id: equipment.MaintenanceTicket
 ```
 
-Chaque carte se rend par le modèle de vue `card` du doctype — voir [Concevoir les pages document](/fr/build/model/views/document-pages/). Avec `mode: custom`, vous écrivez vos propres colonnes, chacune avec un libellé, une couleur facultative et un filtre.
+Chaque carte s’affiche avec le modèle de vue `card` du doctype — voir [Concevoir les pages document](/fr/build/model/views/document-pages/). Avec `mode: custom`, vous écrivez vos propres colonnes, chacune avec un libellé, une couleur facultative et un filtre.
 
 **Un calendrier.** Les réservations se placent sur leur période de dates :
 
@@ -138,7 +138,7 @@ meta:
   parent_id: rentals.Booking
 ```
 
-**Une grille.** La liste des objets est aussi livrée avec une vue feuille. La colonne du nom reste figée à gauche pendant le défilement, et la colonne du prix affiche sa somme sous les lignes. Un champ calculé ou en lecture seule se rend en cellule non éditable :
+**Une grille.** La liste des objets est aussi livrée avec une vue en feuille de calcul. La colonne du nom reste figée à gauche pendant le défilement, et la colonne du prix affiche sa somme sous les lignes. Un champ calculé ou en lecture seule apparaît dans une cellule non éditable :
 
 ```yaml
 content:
@@ -163,7 +163,7 @@ meta:
 
 ## L’état vide
 
-Un doctype est livré **sans** vue. Facet n’en crée jamais de son propre chef — ni à la création du doctype, ni au démarrage. Tant que la première vue n’existe pas, la page de liste affiche l’écran d’accueil, et le rapport `/check` porte une remarque d’information qui en demande une. Cette remarque n’est pas une erreur : rien n’est cassé, le doctype n’a simplement pas encore de surface de liste.
+Un doctype est livré **sans** vue. Facet ne crée aucune vue automatiquement, ni à la création du doctype ni au démarrage. Tant que la première vue n’existe pas, la page de liste affiche l’écran d’accueil, et le rapport `/check` porte une remarque d’information qui en demande une. Cette remarque n’est pas une erreur : le doctype ne présente aucun dysfonctionnement. Il n’a pas encore de surface de liste.
 
 Vous pouvez modifier ou supprimer une vue comme n’importe quel document. Supprimer la dernière vue ramène l’écran d’accueil, et Facet ne recrée pas la vue. Une publication ne touche jamais les vues de collection enregistrées, et une fusion de bundle met à jour les vues générales par nom, mais ne supprime jamais une vue qui n’existe que sur la cible.
 
@@ -175,7 +175,7 @@ La clé de colonne ne correspond pas à un champ stocké. Vérifiez l’orthogra
 
 **Le calendrier n’affiche aucune entrée.**
 
-Le champ discriminateur ne sert pas le filtre de fenêtre, ou les valeurs stockées sont vides. Choisissez un champ date ou period, ou utilisez les timestamps système `created_at` et `updated_at`.
+Le champ discriminateur n’est pas compatible avec le filtre de fenêtre, ou les valeurs stockées sont vides. Choisissez un champ date ou period, ou utilisez les timestamps système `created_at` et `updated_at`.
 
 **Une colonne de kanban reste vide.**
 
@@ -190,4 +190,4 @@ Votre rôle ne peut créer que des vues personnelles. Un administrateur élargit
 - [Concevoir les pages document](/fr/build/model/views/document-pages/) — les surfaces qu’un utilisateur ouvre depuis une ligne de liste.
 - [Libellés et texte de recherche](/fr/build/model/views/names-and-search/) — le libellé que chaque ligne affiche.
 - [Les périmètres de lignes](/fr/admin/people/row-scopes/) — limitez les lignes que chaque rôle voit dans les vues.
-- Fonctionnement interne sur GitHub : [collection-view.md](https://github.com/wearefacet/facet/blob/main/doc/backend/collection-view.md).
+- Fonctionnement interne sur GitHub : [collection-view.md](https://github.com/wearefacet/facet/blob/master/doc/backend/collection-view.md).

@@ -66,8 +66,8 @@ nouveau token. Une clé d’API détenue par une app suit la même règle.
 **Le contrôle est identique partout.** Les contrôleurs de lecture et
 d’écriture font partie des services de documents, pas de la couche HTTP.
 Ils lisent le contexte d’authentification, quel que soit celui qui l’a
-construit. Un refus se ressemble sur tous les canaux — navigateur,
-application, agent ou clé. Voyez
+construit. Un refus présente la même forme sur tous les canaux —
+navigateur, app, agent ou clé. Voyez
 [Application des autorisations](/fr/admin/under-the-hood/how-access-is-enforced/)
 pour les réponses exactes.
 
@@ -111,7 +111,7 @@ le journal d’audit enregistre le rôle qui a agi — c’est là le but.
   permissions résumé pour les auditeurs.
 - [Référence](/fr/reference/) — la forme des endpoints, y compris
   l’endpoint d’identité.
-- Internes sur GitHub : [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md),
-  [oauth.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oauth.md),
-  [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md).
+- Internes sur GitHub : [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md),
+  [oauth.md](https://github.com/wearefacet/facet/blob/master/doc/backend/oauth.md),
+  [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md).
 - [Ne montrer que ce que l’utilisateur peut faire](/fr/build/apps/connect/permission-manifest/)

@@ -4,7 +4,7 @@ description: "Créez un compte, envoyez le premier mot de passe ou le lien d’i
 type: how-to
 audience: [admin]
 features: [IAM-06, IAM-07, FE-11]
-verified_at: eee55a2
+verified_at: f1881aa
 sidebar:
   order: 1
 ---
@@ -129,18 +129,26 @@ document. Deux routes d’opérateur existent. Toutes deux exigent la permission
   unique et l’envoie par courriel à l’adresse du compte.
 - Le lien reste valable pendant la fenêtre des liens d’identifiant. La valeur
   par défaut est de 24 heures (`iam.change_password_expiration`).
-- La personne ouvre le lien et définit un mot de passe. Facet la connecte.
+- Pour un compte sans mot de passe, la personne définit le premier mot de
+  passe par le lien. Facet passe le compte à `active`. Il ouvre une session,
+  sauf quand le MFA `always` retient un compte non enrôlé pour l’enrôlement.
+- Pour un compte qui a déjà un mot de passe, le lien le réinitialise. Facet
+  n’ouvre pas de session et ne change pas le statut du compte.
 - Une seconde invitation remplace le premier lien. L’ancien courriel cesse de
   fonctionner immédiatement.
+- Un renvoi pendant le délai entre deux invitations répond `429` et n’envoie
+  rien. La fenêtre est définie par `iam.invite_cooldown_seconds` (300 par
+  défaut, soit cinq minutes) ; `0` désactive le garde-fou. Le refus survient
+  avant la rotation du token : un double-clic ne peut donc ni envoyer deux
+  courriels ni invalider le lien que la personne détient déjà. Le panneau
+  désactive **Renvoyer l’invitation** et affiche un compte à rebours pendant
+  cette fenêtre.
 - La route refuse un compte de service avec `422`. Elle accepte tous les
-  autres statuts, `suspended` et `disabled` compris, pour qu’un opérateur
-  puisse redonner l’accès par l’invitation.
+  autres statuts, y compris `suspended` et `disabled`.
 - La différence entre les deux routes est voulue. Un mot de passe temporaire
-  est refusé pour un compte `suspended` ou `disabled`, car la personne ne
-  peut pas se connecter pour l’utiliser. Une invitation est permise, car la
-  personne peut d’abord accepter le lien et définir un mot de passe. Le
-  compte doit quand même être `active` pour que la connexion elle-même
-  fonctionne.
+  est refusé pour un compte `suspended` ou `disabled`, mais une invitation est
+  acceptée. Les règles d’acceptation ci-dessus décident si le compte devient
+  `active`.
 
 :::caution
 Le mot de passe temporaire et le lien d’invitation sont des identifiants.
@@ -166,6 +174,7 @@ Chaque entrée indique :
 | `mfa_enabled`    | Le MFA est actif.                                          |
 | `invite_pending` | Un lien d’invitation est en cours.                         |
 | `federated`      | Le compte porte un lien SSO.                               |
+| `resend_available_at` | La fin du délai calculée depuis l’emplacement `reset` actif ; la valeur peut être passée. Absent quand aucun emplacement `reset` actif n’existe. |
 
 Les libellés d’action suivent cet état : **Envoyer l’invitation** ou
 **Renvoyer l’invitation**, **Générer un mot de passe** ou **Régénérer le mot
@@ -252,6 +261,14 @@ administrateur, ou ajoutez la ligne
 2. Vérifiez les réglages de courrier de l’instance.
 3. Renvoyez l’invitation ; le nouveau lien remplace l’ancien.
 
+### L’invitation répond `429`
+
+Vous avez envoyé une invitation à ce compte il y a moins de
+`iam.invite_cooldown_seconds` secondes. Attendez la fin du compte à rebours du
+panneau des identifiants, puis renvoyez l’invitation. Pour désactiver le
+garde-fou, positionnez `iam.invite_cooldown_seconds` à `0` dans le fichier de
+configuration ; la valeur par défaut est 300.
+
 ### Une connexion par mot de passe répond `403 Account is suspended`
 
 Un administrateur a positionné le statut. Demandez-lui de le ramener à
@@ -277,6 +294,6 @@ tombstone.
 - [Se connecter, MFA, réinitialiser votre mot de passe](/fr/use/first-day/sign-in/) —
   le côté titulaire du compte pour ces flux.
 - Internes sur GitHub :
-  [iam.md](https://github.com/wearefacet/facet/blob/main/doc/backend/iam.md),
-  [access-accounts.md](https://github.com/wearefacet/facet/blob/main/doc/frontend/access-accounts.md).
+  [iam.md](https://github.com/wearefacet/facet/blob/master/doc/backend/iam.md),
+  [access-accounts.md](https://github.com/wearefacet/facet/blob/master/doc/frontend/access-accounts.md).
 - [Personnes et accès](/fr/admin/people/)

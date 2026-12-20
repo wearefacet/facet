@@ -510,14 +510,17 @@ module Facet
       # Reads the account's `status` field directly from the projection. We do
       # this instead of trusting `find_account_by_id`'s implicit "deleted →
       # nil" semantic because an admin may disable (not delete) an account
-      # mid-session by setting `status` to e.g. `"disabled"`.
+      # mid-session by setting `status` to e.g. `"disabled"`. The lookup is
+      # scoped to `iam.Account` and fails closed: a missing row or a missing
+      # status is not active.
       private def self.account_status_active?(db : DB::Connection, account_id : String) : Bool
         row = db.query_one?(
-          "SELECT content->>'status' FROM projections WHERE id = $1 AND deleted_at IS NULL",
+          "SELECT content->>'status' FROM projections " \
+          "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1 AND deleted_at IS NULL",
           account_id,
           as: String?,
         )
-        row.nil? || row == "active"
+        row == "active"
       end
     end
   end

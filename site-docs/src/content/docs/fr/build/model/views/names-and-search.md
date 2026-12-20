@@ -9,7 +9,7 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Chaque objet de Brightwater apparaît à trois endroits : une ligne de liste, le sélecteur quand quelqu’un lie un objet à un ticket, et la palette de recherche. Les trois affichent un seul libellé court pour le document. Facet construit ce libellé à partir d’un template `display_name` porté par le doctype, et les mots que la recherche compare à partir d’un template `search`. Tous deux sont des templates Jinja2. Cette page ne demande aucun code — seulement des expressions comme `{{ name }}`. Facet rend les deux à chaque écriture d’un document.
+Chaque objet de Brightwater apparaît à trois endroits : une ligne de liste, le sélecteur quand quelqu’un lie un objet à un ticket, et la palette de recherche. Les trois affichent un seul libellé court pour le document. Facet construit ce libellé à partir d’un template `display_name` porté par le doctype, et le texte de recherche à partir d’un template `search`. Tous deux sont des templates Jinja2. Cette page ne demande aucun code — seulement des expressions comme `{{ name }}`. Facet calcule les deux à chaque écriture d’un document.
 
 ## Quand l’utiliser
 
@@ -32,7 +32,7 @@ display_name: "{{ name }}"
 search: "{{ name }} {{ serial_number }}"
 ```
 
-- `display_name` construit le libellé. Restez court : Facet coupe le résultat à 255 caractères.
+- `display_name` construit le libellé. Faites-le court : Facet coupe le résultat à 255 caractères.
 - `search` construit le texte de recherche. Facet regroupe les suites d’espaces en une seule et coupe le résultat à 256 caractères. Le template de recherche peut aussi afficher `{{ display_name }}` — le libellé du même document. Un template `display_name` ne peut pas l’afficher : il lirait la valeur que la même écriture est en train de calculer.
 
 Dans le Builder, vous modifiez les deux clés sur l’onglet **Général** du doctype, sous les templates de document. En fichiers, elles se trouvent dans le fichier YAML du doctype, à côté des champs.
@@ -55,7 +55,7 @@ Le moteur est Jinja2. Les filtres courants fonctionnent ; celui dont vous avez 
 | Champ facultatif absent | Texte vide. Le rendu n’échoue jamais sur des données manquantes. |
 | Champ tableau | Style Python : `['a', 'b']`. Passez par un filtre pour une sortie lisible. |
 
-Deux limites mordent en pratique :
+Deux limites à connaître :
 
 - **L’`id` du document n’est pas une variable.** `{{ id }}` fait échouer l’enregistrement. Brightwater contourne cela avec un champ déclaré : le code lisible de l’objet, `EQ-2026-0001`, est son `id` généré, et le numéro de série que l’équipe recherche se trouve dans `serial_number`. Déclarez un champ chaîne pour un code et affichez ce champ.
 - **Une chaîne vide compte comme remplie.** `{% if nick %}` s’exécute pour `nick = ""`. Comparez avec `{{ nick == '' }}` quand la valeur vide doit compter comme vide.
@@ -90,7 +90,7 @@ Si le template affichait `{{ tags }}` sur un doctype avec un champ tableau, le m
 
 ## Enregistrer, puis reprojeter les anciennes lignes
 
-Enregistrez la définition. Les nouveaux documents rendent les templates aussitôt. Les documents écrits avant le changement gardent leur ancien libellé jusqu’à ce que Facet les reprojette. Lancez la commande de reprojection pour reconstruire le libellé et le texte de recherche de chaque document du domaine réel :
+Enregistrez la définition. Facet applique les templates aux nouveaux documents aussitôt. Les documents écrits avant le changement gardent leur ancien libellé jusqu’à ce que Facet les reprojette. Lancez la commande de reprojection pour reconstruire le libellé et le texte de recherche de chaque document non supprimé :
 
 ```sh
 facet doctype:reproject equipment.Item
@@ -100,11 +100,11 @@ Voir [Faire évoluer un schéma](/fr/build/model/change-a-live-domain/) pour sav
 
 ## Sans template
 
-Un doctype peut ne déclarer aucune des deux clés. L’outil de vérification rapporte alors ce que fait l’interface :
+Un doctype peut ne déclarer aucune des deux clés. L’outil de vérification rapporte alors le comportement effectif :
 
-- **Sans `display_name`.** Les libellés retombent sur le premier champ non vide parmi `name`, `title` ou `label`, puis sur l’id brut du document.
-- **Sans template `search`.** Le texte de recherche est le libellé regroupé. Le filtre `search` simple sur la route de liste le trouve encore, mais la recherche inter-doctypes ignore le doctype.
-- **Aucune clé.** Une racine d’agrégat dans cet état est invisible de toute surface de recherche. La vérification émet une erreur, et Facet refuse de créer ou de publier le doctype. Un enfant possédé est exempté — on l’atteint par son parent, et la vérification rapporte une remarque d’information.
+- **Sans `display_name`.** La colonne `display_name` stockée reste NULL. Les libellés de l’interface retombent sur le premier champ non vide parmi `name`, `title` ou `label`, puis sur l’id brut du document. Ce repli d’interface n’alimente pas le corpus de recherche.
+- **Sans template `search`.** L’écriture utilise la valeur `display_name` stockée comme corpus de recherche normalisé. Quand un modèle `display_name` existe, le filtre `search` simple de la liste et la recherche inter-doctypes trouvent tous deux ce corpus. Le filtre simple de la liste compare aussi la colonne `display_name` stockée et l’identifiant du document.
+- **Aucune clé.** Les deux colonnes stockées sont NULL. Le filtre `search` simple de la liste ne trouve que l’identifiant du document ; la recherche inter-doctypes ne retourne aucune ligne. L’interface peut encore afficher un libellé de repli tiré du contenu, mais ce libellé n’est pas recherché. Pour une racine d’agrégat, la vérification émet une erreur et Facet refuse de créer ou de publier le doctype. Un enfant possédé est exempté : il est atteint par son parent et la vérification rapporte une remarque d’information.
 
 ## Dépannage
 

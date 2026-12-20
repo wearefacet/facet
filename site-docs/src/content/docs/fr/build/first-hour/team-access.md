@@ -16,7 +16,7 @@ travaille déjà dans Facet : il ne voit que les clients qu’il gère, jamais 
 autres. Ce tutoriel invite Pat, lui confie le rôle `warehouse`, et se termine
 par un regard sur les données avec les yeux de l’équipe.
 
-Deux règles font le travail, toutes deux réglées une fois et appliquées
+Trois règles font le travail, chacune réglée une fois et appliquée
 partout — listes, espace de travail, API, assistant :
 
 - Un **rôle** rassemble des permissions : les doctypes qu’une personne peut
@@ -36,11 +36,14 @@ périmètre de lignes.
 
 - [Le tutoriel 1](/fr/build/first-hour/run-facet/) — une instance en marche
   avec un compte administrateur (`admin@example.tld` / `admin` sur une
-  instance `dev:install`). L’exemple Brightwater est chargé
-  ([le tutoriel 2](/fr/build/first-hour/first-domain/) le fait ; le `load.sh`
-  de l’exemple le fait aussi).
-- `curl` et `pnpx @facetapp/cli` pour l’étape API, qui lie deux clés API à
-  deux rôles.
+  instance `dev:install`). Chargez l’exemple Brightwater complet avant de
+  commencer, avec les étapes de `site-docs/examples/brightwater/README.md`.
+  [Le tutoriel 2](/fr/build/first-hour/first-domain/) construit seulement le
+  domaine `equipment`. Sur une instance neuve, le README importe trois bundles
+  de domaines avant `load.sh`. Ce script crée ensuite trois rôles, quatre
+  personnes, deux grants de domaine et les données de démonstration.
+- `curl` et `pnpx @facetapp/cli` pour l’étape API, qui utilise deux clés
+  personnelles épinglées à deux rôles.
 
 ## 1. Créez le compte de Pat
 
@@ -51,7 +54,7 @@ Comptes ». Cliquez sur « Nouveau compte » et remplissez le formulaire —
 - **E-mail** : `pat@brightwater.example`
 - **Nom d’affichage** : `Pat Mardell`
 
-![The New Account form with the email and display name filled in. Status starts at Active and the organizational unit at /.](/screens/build/team-access-3.png)
+![Le formulaire « Nouveau compte » avec l’e-mail et le nom d’affichage remplis. Le statut initial est actif et l’unité organisationnelle est /.](/screens/build/team-access-3.png)
 
 Cliquez sur « Créer ». La page du compte s’ouvre avec le statut *En attente* —
 le compte existe, mais ne porte pas encore d’identifiant.
@@ -59,7 +62,7 @@ le compte existe, mais ne porte pas encore d’identifiant.
 Trouvez le panneau « Identifiants » et cliquez sur « Générer un mot de
 passe ». Facet montre le mot de passe temporaire une seule fois :
 
-![The Temporary password generated dialog: a one-time password with a Copy button, and a note that it is shown only now.](/screens/build/team-access-4.png)
+![La boîte de dialogue « Mot de passe temporaire généré » : un mot de passe à usage unique avec un bouton « Copier », et une note indiquant qu’il ne s’affiche qu’à cet instant.](/screens/build/team-access-4.png)
 
 :::caution
 Transmettez le mot de passe à Pat par un canal sûr — un gestionnaire de mots
@@ -69,23 +72,23 @@ un SMTP fonctionnel, « Envoyer l’invitation » est l’alternative : Pat 
 alors un lien à usage unique.
 :::
 
-Pat change le mot de passe à sa première connexion — le même écran « Définir
-un nouveau mot de passe » que vous avez vu au tutoriel 1.
+Pat change le mot de passe à sa première connexion sur l’écran « Définir un
+nouveau mot de passe ». Le tutoriel 1 ne montre pas cet écran : l’identifiant
+admin de dev saute le changement de mot de passe.
 
 ## 2. Attribuez le rôle warehouse
 
 Ouvrez « Configurer → Accès → Affectations » et passez en « Par compte ».
-Choisissez Pat dans « Sélectionnez un compte… » — le panneau *Roles assigned
-to account* démarre vide. Ouvrez le sélecteur « Ajouter un rôle à ce
+Choisissez Pat dans « Sélectionnez un compte… » — le panneau *Rôles assignés
+au compte* démarre vide. Ouvrez le sélecteur « Ajouter un rôle à ce
 compte… », choisissez « Warehouse », puis cliquez sur « Affecter un rôle » :
 
-![The Assignments page in By account mode: the Warehouse role assigned to Pat Mardell, with the default badge.](/screens/build/team-access-5.png)
+![La page « Affectations » en mode « Par compte » : le rôle Warehouse est assigné à Pat Mardell, avec le badge « par défaut ».](/screens/build/team-access-5.png)
 
-La ligne porte un badge *default* — le premier rôle d’un compte devient son
+La ligne porte un badge *par défaut* — le premier rôle d’un compte devient son
 rôle par défaut. Pat se connecte comme `warehouse` sans rien choisir.
 
-Le rôle existe déjà dans l’exemple Brightwater (le tutoriel 2 ou `load.sh` l’a
-créé). Ses permissions :
+L’exemple Brightwater complet contient déjà le rôle. Ses permissions :
 
 | Sur | Actions |
 |---|---|
@@ -102,28 +105,28 @@ Et une absence qui porte le tutoriel : la carte `visible_tags` du rôle accorde
 Pat ouvre un article — par exemple « Main tent 10x15 » — et la page montre
 Name, Status, Category, Serial number :
 
-![An item page as the warehouse user: name, status, category and serial number, with no purchase price.](/screens/build/team-access-2.png)
+![Une page d’article pour le rôle warehouse : name, status, category et serial number, sans purchase price.](/screens/build/team-access-2.png)
 
 Aucun prix d’achat sur la page. Le champ n’existe pas pour ce rôle — il n’est
 pas masqué par un vide, il est absent.
 
 La même requête depuis l’API montre le même filtre. Chaque appel API présente
-son propre identifiant, et la CLI en délivre un lié à un rôle que vous
-portez. Gardez la clé admin de `dev:install` sous un nom qui lui est propre,
-puis liez une clé `warehouse` pour Pat — la CLI ne demande rien à Nadia, car
-l’identifiant est lié à un rôle, pas à une personne :
+son propre identifiant. Connectez-vous comme Pat et élisez `warehouse` sur
+l’écran de consentement. La session `connect`, limitée à l’app, ne peut pas
+émettre de clé. Dans **Mes paramètres → Clés API**, créez une clé personnelle
+épinglée à `iam.Roles.warehouse`, puis stockez-la et lisez-la. Une requête par
+bearer ne porte pas de cookie, donc elle n’a pas besoin d’en-tête
+`X-Requested-With` :
 
 ```sh
 cd /path/to/your/dev-stack/folder
-AP_ADMIN_KEY=$(pnpx @facetapp/cli apikey)
-PAT_KEY=$(pnpx @facetapp/cli connect --role warehouse >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+PAT_KEY=$(pnpx @facetapp/cli apikey)
 HOST=$(pnpx @facetapp/cli host)
 ```
 
-`connect` connecte l’administrateur dans votre navigateur — choisissez le rôle
-admin sur l’écran de consentement — et stocke une clé liée à
-`iam.Roles.warehouse`. Une requête par bearer ne porte pas de cookie, donc
-elle n’a pas besoin d’en-tête `X-Requested-With`. Comme Pat :
+Comme Pat :
 
 ```sh
 curl -skg -H "Authorization: Bearer $PAT_KEY" \
@@ -134,11 +137,13 @@ curl -skg -H "Authorization: Bearer $PAT_KEY" \
 {"data":{"name":"Main tent 10x15","status":"out","category":"equipment.Category.…","serial_number":"TN-10015-A"}}
 ```
 
-Comme Nadia (le rôle `manager`, qui porte l’étiquette `finance`) — liez une
-clé `manager` de la même façon :
+Comme Nadia (le rôle `manager`, qui porte l’étiquette `finance`), élisez
+`manager` et créez une clé `manager` de la même façon :
 
 ```sh
-NADIA_KEY=$(pnpx @facetapp/cli connect --role manager >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+NADIA_KEY=$(pnpx @facetapp/cli apikey)
 
 curl -skg -H "Authorization: Bearer $NADIA_KEY" \
   "$HOST/Api/equipment/Item/EQ-2026-0001"
@@ -156,11 +161,12 @@ n’a pas l’étiquette ne peut atteindre la valeur nulle part.
 
 Tom se connecte et ouvre « Clients → Company ». La liste montre cinq lignes :
 
-![Tom's clients list shows exactly five companies, the ones he manages.](/screens/build/team-access-1.png)
+![La liste des clients de Tom montre exactement cinq entreprises, celles qu’il gère.](/screens/build/team-access-1.png)
 
 Les dix entreprises de Brightwater sont dans la base ; Tom n’atteint que les
-cinq où il est responsable de compte. La règle vit sur son rôle `sales` : la
-permission de lecture sur `clients.Company` porte le périmètre `my_clients`,
+cinq où il est responsable de compte. La règle est portée par son rôle
+`sales` : la permission de lecture sur `clients.Company` porte le périmètre
+`my_clients`,
 que l’exemple définit sur le doctype Company comme « les entreprises dont le
 responsable de compte est moi » (`account_manager = $self`).
 
@@ -169,16 +175,16 @@ Facet ne confirme pas que la ligne existe.
 
 ## 5. Vérifiez la trace
 
-Ouvrez « Configurer → Journal d’audit » et cherchez les entrées du jour : le
-compte de Pat créé, le rôle Warehouse attribué, sa première connexion et son
-changement de mot de passe. Chaque décision d’accès de ce tutoriel a laissé
-une trace — voilà tout l’intérêt de faire le travail d’accès dans Facet
-plutôt que dans une feuille de calcul de qui-peut-quoi.
+Ouvrez « Configurer → Journal d’audit » et cherchez les changements du jour :
+le compte de Pat créé et le rôle Warehouse attribué. Sa première connexion et
+son changement de mot de passe figurent dans le journal des connexions. Ces
+journaux enregistrent les écritures et les changements de compte, pas chaque
+lecture ou décision d’accès.
 
 ## Ce que vous avez appris
 
-- Un rôle est un ensemble de permissions ; un compte en porte au moins un, et
-  le premier devient le défaut.
+- Un rôle est un ensemble de permissions. Un compte peut commencer sans rôle ;
+  le premier rôle attribué devient le rôle par défaut.
 - Une étiquette de champ cache un champ à tout rôle qui ne la porte pas —
   dans l’interface comme dans l’API.
 - Un périmètre de lignes limite les lignes qu’une permission atteint ; une

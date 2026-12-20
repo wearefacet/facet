@@ -50,6 +50,9 @@ source, next to the rendered image. The **Copy as markdown** button on each
 page fetches the same twin. The examples below use `https://docs.facet.example`,
 the placeholder in the repo config; use your deployment's docs address.
 
+French fallback routes are the exception. They serve English content with a
+notice and have no French `.md` twin. Fetch the English page instead.
+
 ## Steps
 
 ### 1. Point the agent at the index

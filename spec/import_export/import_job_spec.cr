@@ -135,14 +135,18 @@ describe Facet::Document::ImportJob do
     it "runs the file end to end: rows exist, report correct, event + notification land" do
       with_temp_doctype("jimpok") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
-        ensure_iam_account(db, "jimp_owner")
+        role_id = create_test_role(db, "jimp_owner_role", [
+          permission_json("create", "#{domain}.#{dt}"),
+          permission_json("update", "#{domain}.#{dt}"),
+        ], 20, ["api"])
+        create_account_projection(db, "jimp_owner", [role_id])
 
         file = %([
           {"id": null, "content": {"name": "a"}},
           {"id": null, "content": {"name": "b"}}
         ])
 
-        job_id = enqueue_import_job(db, domain, dt, "json", "jimp_owner", file)
+        job_id = enqueue_import_job(db, domain, dt, "json", "jimp_owner", file, role_id)
         run_import_job(db, job_id)
 
         outcome = jimp_outcome(db, job_id)
@@ -187,11 +191,15 @@ describe Facet::Document::ImportJob do
       with_temp_doctype("jimpcsv") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt,
           %({"label": {"type": "string"}, "price": {"type": "money"}}))
-        ensure_iam_account(db, "jimp_csv")
+        role_id = create_test_role(db, "jimp_csv_role", [
+          permission_json("create", "#{domain}.#{dt}"),
+          permission_json("update", "#{domain}.#{dt}"),
+        ], 20, ["api"])
+        create_account_projection(db, "jimp_csv", [role_id])
 
         file = "id,label,price\n,Fall item,EUR 12.50\n,Fall item 2,EUR 1.00\n"
 
-        job_id = enqueue_import_job(db, domain, dt, "csv", "jimp_csv", file)
+        job_id = enqueue_import_job(db, domain, dt, "csv", "jimp_csv", file, role_id)
         run_import_job(db, job_id)
 
         outcome = jimp_outcome(db, job_id)
@@ -208,13 +216,17 @@ describe Facet::Document::ImportJob do
     it "notifies with the recovery message on a failing row, and emits import_failed" do
       with_temp_doctype("jimpfail") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt, %({"name": {"type": "string", "required": true}}))
-        ensure_iam_account(db, "jimp_fail")
+        role_id = create_test_role(db, "jimp_fail_role", [
+          permission_json("create", "#{domain}.#{dt}"),
+          permission_json("update", "#{domain}.#{dt}"),
+        ], 20, ["api"])
+        create_account_projection(db, "jimp_fail", [role_id])
 
         file = %([
           {"id": null, "content": {"name": "good"}},
           {"id": null, "content": {}}
         ])
-        job_id = enqueue_import_job(db, domain, dt, "json", "jimp_fail", file)
+        job_id = enqueue_import_job(db, domain, dt, "json", "jimp_fail", file, role_id)
         run_import_job(db, job_id)
 
         outcome = jimp_outcome(db, job_id)
@@ -257,14 +269,18 @@ describe Facet::Document::ImportJob do
       begin
         with_temp_doctype("jimpcap") do |db, domain, dt|
           create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
-          ensure_iam_account(db, "jimp_cap")
+          role_id = create_test_role(db, "jimp_cap_role", [
+            permission_json("create", "#{domain}.#{dt}"),
+            permission_json("update", "#{domain}.#{dt}"),
+          ], 20, ["api"])
+          create_account_projection(db, "jimp_cap", [role_id])
 
           file = %([
             {"id": null, "content": {"name": "a"}},
             {"id": null, "content": {"name": "b"}},
             {"id": null, "content": {"name": "c"}}
           ])
-          job_id = enqueue_import_job(db, domain, dt, "json", "jimp_cap", file)
+          job_id = enqueue_import_job(db, domain, dt, "json", "jimp_cap", file, role_id)
           run_import_job(db, job_id)
 
           outcome = jimp_outcome(db, job_id)
@@ -311,13 +327,17 @@ describe Facet::Document::ImportJob do
       begin
         with_temp_doctype("jimpcapok") do |db, domain, dt|
           create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
-          ensure_iam_account(db, "jimp_cap_ok")
+          role_id = create_test_role(db, "jimp_cap_ok_role", [
+            permission_json("create", "#{domain}.#{dt}"),
+            permission_json("update", "#{domain}.#{dt}"),
+          ], 20, ["api"])
+          create_account_projection(db, "jimp_cap_ok", [role_id])
 
           file = %([
             {"id": null, "content": {"name": "a"}},
             {"id": null, "content": {"name": "b"}}
           ])
-          job_id = enqueue_import_job(db, domain, dt, "json", "jimp_cap_ok", file)
+          job_id = enqueue_import_job(db, domain, dt, "json", "jimp_cap_ok", file, role_id)
           run_import_job(db, job_id)
 
           jimp_outcome(db, job_id).status.should eq("succeeded")
@@ -332,11 +352,15 @@ describe Facet::Document::ImportJob do
     it "re-executes after a simulated crash with no duplicate rows or events" do
       with_temp_doctype("jimpre") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
-        ensure_iam_account(db, "jimp_re")
+        role_id = create_test_role(db, "jimp_re_role", [
+          permission_json("create", "#{domain}.#{dt}"),
+          permission_json("update", "#{domain}.#{dt}"),
+        ], 20, ["api"])
+        create_account_projection(db, "jimp_re", [role_id])
         a = Facet::Util::ScriptHelpers.ulid
         file = %([{"id": "#{a}", "content": {"name": "a"}}])
 
-        job_id = enqueue_import_job(db, domain, dt, "json", "jimp_re", file)
+        job_id = enqueue_import_job(db, domain, dt, "json", "jimp_re", file, role_id)
         run_import_job(db, job_id)
         jimp_outcome(db, job_id).status.should eq("succeeded")
 
@@ -417,9 +441,14 @@ describe Facet::Document::ImportJob do
     it "raises JobError for a vanished manifest artifact, terminal with no event" do
       with_temp_doctype("jimpghost") do |db, domain, dt|
         create_jimp_doctype(db, domain, dt, %({"name": {"type": "string"}}))
+        role_id = create_test_role(db, "jimp_parentless_role", [
+          permission_json("create", "#{domain}.#{dt}"),
+          permission_json("update", "#{domain}.#{dt}"),
+        ], 20, ["api"])
+        create_account_projection(db, "jimp_parentless", [role_id])
 
         file = %([{"id": null, "content": {"name": "a"}}])
-        job_id = enqueue_import_job(db, domain, dt, "json", "jimp_parentless", file)
+        job_id = enqueue_import_job(db, domain, dt, "json", "jimp_parentless", file, role_id)
 
         # Delete both artifact rows to simulate a pruned file + manifest.
         db.exec("DELETE FROM artifacts WHERE filename LIKE '%manifest%'")

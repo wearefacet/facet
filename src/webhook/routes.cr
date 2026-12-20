@@ -236,12 +236,10 @@ module Facet
         end
 
         HTTP::Helpers.write_json(env, 200, {
-          http_status:      result.http_status,
-          response_body:    result.response_body,
-          response_headers: result.response_headers,
-          transport_error:  result.transport_error,
-          duration_ms:      result.duration_ms,
-          signed_body:      result.signed_body,
+          http_status:     result.http_status,
+          transport_error: result.transport_error,
+          duration_ms:     result.duration_ms,
+          signed_body:     result.signed_body,
         })
       end
 

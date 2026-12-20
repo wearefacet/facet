@@ -41,7 +41,7 @@ projection -> links
 <img class="d2-diagram__img d2-diagram__dark" src="/diagrams/45bce05b-dark.svg" alt="Doctype: the schema" loading="lazy" />
 </div>
 
-**Le doctype est le schéma.** Un doctype est un type d’enregistrement typé
+**Le doctype est le schéma.** Un doctype définit un type d’enregistrement
 dans un domaine, comme `hr.Employee`. Sa définition déclare les champs et
 leurs types, les actions nommées, les périmètres de lignes et les
 relations enfants. La définition est elle-même un document —
@@ -51,7 +51,7 @@ pipeline que n’importe quel autre enregistrement.
 **Le document est la donnée.** Un document est une instance JSON de son
 doctype. PostgreSQL le stocke en JSONB. Les routes de documents couvrent
 le cycle complet : `POST` crée, `GET` lit, `PATCH` applique une fusion
-par patch, `DELETE` passe le document en soft delete, et une route de
+par patch, `DELETE` effectue une suppression douce, et une route de
 restauration ramène un document supprimé. Une mise à jour ne stocke que
 le diff calculé, jamais le corps complet.
 
@@ -75,8 +75,9 @@ dans l’en-tête de réponse `ETag` — un marqueur de version pour la
 réponse. Renvoyez-le avec `If-None-Match` : un document inchangé répond
 `304 Not Modified`. Un ETag différent à une lecture ultérieure signifie
 qu’une autre écriture est passée entre-temps. Les écritures concurrentes
-sur un même document sont sérialisées par des verrous de ligne ; s’il
-reste une course, elle répond `409`, et le client rejoue la même requête.
+sur un même document sont sérialisées par des verrous de ligne. Si une
+condition de concurrence subsiste, la requête échoue avec `409`. Le client
+envoie alors de nouveau la même requête.
 
 ## Colonnes dérivées
 
@@ -98,7 +99,7 @@ les connexions ; la page détail les liste comme liens entrants.
 **Comment le trigger obtient les valeurs.** Le chemin d’écriture rend les
 modèles et transmet les résultats au trigger par des réglages limités à
 la transaction. Le nom d’affichage, le corpus de recherche et les
-connexions voyagent avec la ligne de mutation ; le trigger n’écrit que ce
+connexions sont transmis avec la ligne de mutation ; le trigger n’écrit que ce
 qui a été préparé. Une ligne écrite sans rien de préparé stocke des
 colonnes dérivées vides — voilà pourquoi tout chemin d’écriture brut doit
 d’abord les préparer.
@@ -126,14 +127,15 @@ supprimée.
 
 Un job cron efface le payload conservé après une fenêtre configurée —
 `tombstone.content_retention_days`. Ce n’est qu’un nettoyage de stockage.
-L’historique en ajout seul sert de source au rejeu : un retour arrière
+L’historique append-only sert de source au rejeu : un retour arrière
 vers une mutation de suppression restaure donc le document, même après la
 disparition du payload.
 
 ## Les compromis
 
-**La projection copie le contenu pour la vitesse de lecture.** Un accès à
-une ligne indexée par document. Chaque écriture en paie le prix — l’ajout
+**La projection copie le contenu pour la vitesse de lecture.** Chaque lecture
+d’un document correspond à un accès à une ligne indexée. Chaque écriture en
+paie le prix — l’ajout
 au journal, la mise à jour de la projection et les colonnes dérivées.
 
 **Deux endroits pour une seule forme.** La logique dérivée se trouve dans
@@ -157,7 +159,7 @@ des changements](/fr/admin/under-the-hood/change-log/).
 - [Comment les anciens documents suivent un nouveau schéma](/fr/build/deeper/schema-evolution/) —
   ce que deviennent les documents stockés quand une définition change.
 - [Le journal des changements](/fr/admin/under-the-hood/change-log/) —
-  l’historique en ajout seul derrière chaque projection.
-- Internes sur GitHub : [document.md](https://github.com/wearefacet/facet/blob/main/doc/backend/document.md),
-  [doctype-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/doctype-system.md),
-  [templating.md](https://github.com/wearefacet/facet/blob/main/doc/backend/templating.md).
+  l’historique append-only derrière chaque projection.
+- Internes sur GitHub : [document.md](https://github.com/wearefacet/facet/blob/master/doc/backend/document.md),
+  [doctype-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/doctype-system.md),
+  [templating.md](https://github.com/wearefacet/facet/blob/master/doc/backend/templating.md).

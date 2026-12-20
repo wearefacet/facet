@@ -540,7 +540,10 @@ module Facet
           display = rs.read(String?)
           roles_raw = rs.read(JSON::Any?)
           default_role = rs.read(String?)
-          status = rs.read(String?) || "active"
+          # Fail closed: a missing status is not an active account. Valid
+          # accounts always carry a status from the doctype default or the
+          # create hook.
+          status = rs.read(String?) || ""
           service_account = rs.read(String?) == "true"
           must_change_pw = rs.read(Bool)
           mfa_enabled = rs.read(Bool)

@@ -30,8 +30,8 @@ script the setup. Either way, the app becomes usable when its status turns
 Use this page when:
 
 - You add a new app to Facet.
-- You must choose between a public, a confidential, or a headless
-  registration.
+- You must choose between the `public` and `confidential` client types, and
+  decide whether `no_launcher` hides the app from the dashboard.
 - You script app setup and need the API path.
 
 ## Before you start
@@ -45,18 +45,16 @@ Use this page when:
 
 ### 1. Choose the client type
 
-- **Public** — a browser-only single-page application (SPA). It signs in
-  through the consent screen with Proof Key for Code Exchange (PKCE) and
-  holds no secret.
+- **Public** — a browser or native client. It signs in through the consent
+  screen with Proof Key for Code Exchange (PKCE) and holds no secret.
 - **Confidential** — signs in through the same consent screen and adds a
   backend. The backend acts through a service account and an app-owned API
   key — see [Backend apps and service
   accounts](/build/apps/connect/backend-apps/).
-- **Headless** — sets `no_launcher: true`. It never appears in the
-  dashboard; people reach it through its client. A command-line tool that
-  never deploys builds also sets `no_asset: true`.
 
-  Both types appear in the dashboard launcher unless `no_launcher` is set. A
+  Both client types appear in the dashboard launcher by default. Set
+  `no_launcher: true` to hide either type; people reach it through its client.
+  A command-line tool that never deploys builds also sets `no_asset: true`. A
   `no_asset` app cannot carry a `host`.
 
 ### 2. Register in the dashboard
@@ -75,13 +73,15 @@ confidential app issues one API key; the raw key shows once.
 
 ### 3. Or register through the REST API
 
-Sign in as an operator and store an API key for your role — the full
-sequence appears under [Backend apps and service
-accounts](/build/apps/connect/backend-apps/). The CLI writes it, so keep it
-in a variable:
+Sign in as an operator and elect `admin` on the consent screen. The
+app-scoped `connect` session cannot issue a key. On **My settings → API keys**,
+create a user-owned key pinned to `iam.Roles.admin`, then store and read it.
+The full sequence appears under [Backend apps and service
+accounts](/build/apps/connect/backend-apps/):
 
 ```sh
 pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
 RAVI_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
@@ -201,7 +201,7 @@ presented URI exactly, except that a `*`-port entry matches any port.
 ## Example
 
 The seed runner ships one first-party registration: `facet-cli`, the dev
-CLI. It is a worked headless example:
+CLI. It is a worked example with `no_launcher: true`:
 
 ```json
 {
@@ -297,4 +297,4 @@ both forms iterate as empty.
   registration enables.
 - [Control what apps can reach](/admin/apps-access/app-grants/) — the grants editor.
 - Internals on GitHub:
-  [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+  [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).

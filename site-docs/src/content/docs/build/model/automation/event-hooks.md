@@ -137,7 +137,7 @@ An event hook receives the change in `ctx.event`. The members are:
 | --- | --- |
 | `ctx.event.domain`, `ctx.event.doc_type`, `ctx.event.doc_id` | Which document changed. |
 | `ctx.event.event` | The event name. |
-| `ctx.event.content` | The document's field values, as a Lua table. It is empty when the document was deleted. |
+| `ctx.event.content` | The document's field values, as a Lua table. If the document was deleted or is missing, the table contains only `{"id": "<doc_id>"}` instead of its fields. |
 | `ctx.error(msg)` | Collects an error for the log. |
 | `ctx.now` | The current UTC time, as ISO 8601 text. |
 

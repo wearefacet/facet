@@ -170,8 +170,9 @@ grant_type=authorization_code&code=AUTH_CODE&client_id=CLIENT_ID&redirect_uri=RE
 
 The response carries `access_token` (the app JWT, signed with ES256), `token_type` (`"DPoP"` when the
 exchange carried a DPoP proof, `"Bearer"` otherwise), `expires_in` (access-token lifetime in seconds —
-`iam.jwt.access_token_ttl`, default `900`), and `refresh_token`. The token is not renewed: when
-`expires_in` elapses, call the refresh grant in step 6 before the next API call. There is no `scope`
+`iam.jwt.access_token_ttl`, default `900`), and `refresh_token`. Facet does not
+renew the token automatically. When `expires_in` elapses, call the refresh
+grant in step 6 before the next API call. There is no `scope`
 member — Facet advertises no scope vocabulary. Add a `DPoP` header to
 the exchange to bind the token to a key — see
 [Bind tokens to your app (DPoP)](/build/apps/connect/dpop/). The `authorization_code`
@@ -319,7 +320,7 @@ export async function handleCallback(redirectUrl: string): Promise<TokenResponse
 
 On the callback page, run `handleCallback(location.href)` and store the returned tokens. The model
 for this module is the working reference client
-[e2e/fixtures/miniapp/index.html](https://github.com/wearefacet/facet/blob/main/e2e/fixtures/miniapp/index.html).
+[e2e/fixtures/miniapp/index.html](https://github.com/wearefacet/facet/blob/master/e2e/fixtures/miniapp/index.html).
 
 ## Troubleshooting
 
@@ -370,4 +371,4 @@ the previous one answers `slow_down` — wait, then retry.
 - [The TypeScript SDK](/build/apps/data/sdk/) — `oauthBrowser` runs this flow for you, including the refresh floor.
 - [Register an app](/build/apps/connect/register/) — client id, redirect addresses, origins.
 - [Apps, grants and roles](/build/apps/connect/what-an-app-can-do/) — the elected role and the grants bound every request.
-- Internals on GitHub: [oauth.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oauth.md).
+- Internals on GitHub: [oauth.md](https://github.com/wearefacet/facet/blob/master/doc/backend/oauth.md).

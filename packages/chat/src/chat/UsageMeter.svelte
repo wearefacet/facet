@@ -2,7 +2,10 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { getMessagesContext } from '../message-context.js';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	/**
 	 * Presentational usage meter for the assistant composer — a thin fill bar

@@ -15,11 +15,11 @@ Proof-of-Possession, RFC 9449) lie le token d’une app à une seule paire
 de clés. Les seuls octets d’un token volé ne peuvent pas appeler l’API :
 chaque appel porte une preuve fraîche et signée. La liaison est
 facultative à la connexion — un échange sans en-tête `DPoP` donne un
-bearer token ordinaire. À l’API, un token lié refuse tout par défaut :
-chaque présentation incorrecte répond `401`.
+bearer token ordinaire. À l’API, le refus par défaut s’applique à un token
+lié : chaque présentation incorrecte reçoit `401`.
 
 > **Pour les agents :** créez une paire de clés ECDSA P-256 avant la
-> redirection ; gardez la JWK privée pendant toute la session. Forgez un
+> redirection ; gardez la JWK privée pendant toute la session. Générez un
 > JWT de preuve — en-tête `typ: "dpop+jwt"`, `alg: "ES256"`, `jwk` avec
 > les seuls membres publics ; payload `jti` (neuf), `htm`, `htu`, `iat`,
 > sans `ath` — et envoyez-le dans l’en-tête `DPoP` sur
@@ -28,13 +28,13 @@ chaque présentation incorrecte répond `401`.
 > `Authorization: DPoP <access_token>` plus une preuve fraîche avec
 > `ath = base64url(SHA-256(access_token))`. Signez `htu` comme l’origine
 > configurée plus le chemin — jamais la barre d’adresse, jamais avec une
-> partie query. Le refresh exige une preuve fraîche avec la même clé.
+> chaîne de requête. Le renouvellement exige une preuve fraîche avec la même clé.
 
 ## Quand l’utiliser
 
 - **Le vol de token vous concerne.** Un access token volé est inutilisable
   sans la clé privée.
-- **Votre app sait garder une clé.** Elle génère une paire de clés et
+- **Votre app peut conserver une clé.** Elle génère une paire de clés et
   garde la clé privée pendant toute la session.
 - **Ni cookies ni WebSockets.** Un token lié ne voyage ni dans un cookie
   ni dans une négociation WebSocket — voir
@@ -50,7 +50,7 @@ chaque présentation incorrecte répond `401`.
 - Générez la paire de clés avant la redirection, et conservez le matériel
   privé pendant tout l’aller-retour. Le client de référence stocke les
   deux JWK dans `sessionStorage`.
-- Une clé perdue donne un `401` sans indice. Aucun recours n’existe :
+- Une clé perdue donne un `401` sans indice. Aucune récupération n’est possible :
   générez une nouvelle clé et recommencez une connexion.
 
 ## Étapes
@@ -62,7 +62,7 @@ privée dans le navigateur ; Facet ne la voit jamais. Chaque en-tête de
 preuve ne porte que les membres publics `kty`, `crv`, `x`, `y` — un
 membre privé comme `d` invalide la preuve.
 
-### 2. Forgez une preuve d’émission à l’échange de token
+### 2. Générez une preuve d’émission pour l’échange de token
 
 La preuve est un JWT ES256. L’en-tête JOSE porte `typ: "dpop+jwt"`,
 `alg: "ES256"` et le `jwk` public. Le payload porte `jti` (une valeur
@@ -73,7 +73,7 @@ une preuve qui en porte un est rejetée. Envoyez la preuve dans l’en-tête
 `token_type: "DPoP"`, et l’access token embarque `cnf.jkt` — l’empreinte
 de la clé de preuve.
 
-Cet échange a tourné contre l’instance Brightwater. La preuve, forgée
+Cet échange a été exécuté sur l’instance Brightwater. La preuve, générée
 pour le `htu` `https://facet.localhost:3443/OAuth/token` :
 
 ```sh
@@ -121,9 +121,9 @@ preuve en échec ne consomme pas le code — corrigez la preuve et échangez
 le même code une seconde fois.
 :::
 
-### 3. Rafraîchissez une session liée avec la même clé
+### 3. Renouvelez une session liée avec la même clé
 
-Chaque refresh d’une session liée exige une preuve fraîche avec la même
+Chaque renouvellement d’une session liée exige une preuve fraîche avec la même
 clé : `jti`, `htm: "POST"`, l’URL du token, `iat`, et pas de `ath`. Une
 preuve absente, une clé différente ou une preuve rejouée révoque la
 session et répond `invalid_grant`.
@@ -131,34 +131,34 @@ session et répond `invalid_grant`.
 ### 4. Prouvez la possession à chaque appel d’API
 
 Envoyez le token lié avec le schéma `DPoP`, plus une preuve fraîche à
-chaque requête. Le serveur compare `htu` et ignore les parties query et
-fragment, donc la chaîne de requête n’entre jamais dans la preuve :
+chaque requête. Le serveur compare `htu` et ignore la chaîne de requête et
+le fragment, donc la chaîne de requête n’entre jamais dans la preuve :
 
 ```http
 GET /Api/rentals/Booking?items=1
 → proof htu: https://facet.localhost:3443/Api/rentals/Booking
 ```
 
-Le contrat de la preuve, claim par claim :
+Le contrat de la preuve, pour chaque revendication :
 
-| Claim | Endpoint de token | Refresh | Appel d’API | Violation |
+| Revendication | Endpoint de token | Renouvellement | Appel d’API | Violation |
 | --- | --- | --- | --- | --- |
 | `jti` | requis, non vide | requis | requis, neuf à chaque requête | grant : `400` ; API : `401` |
 | `htm` | `POST` | `POST` | la méthode de la requête | divergence : erreur |
-| `htu` | l’URL du token | l’URL du token | chemin de la requête, sans query ni fragment | divergence : erreur, nomme les deux URLs |
+| `htu` | l’URL du token | l’URL du token | chemin de la requête, sans chaîne de requête ni fragment | divergence : erreur, nomme les deux URL |
 | `iat` | dans la fenêtre de décalage | dans la fenêtre de décalage | dans la fenêtre de décalage | hors fenêtre : erreur |
 | `ath` | doit être absent | doit être absent | requis : `base64url(SHA-256(access_token))` | faux ou inattendu : erreur |
 
 Les valeurs de `jti` servent une seule fois ; le serveur met en cache
 les valeurs acceptées, donc une preuve rejouée répond `401`. La fenêtre
 `iat` accepte 10 secondes dans le futur et 30 secondes dans le passé
-(valeurs par défaut). Aux grants de token et de refresh, un échec
+(valeurs par défaut). Aux grants de token et de renouvellement, un échec
 de preuve répond `400` — `invalid_dpop_proof` pour un défaut de
 structure ou de signature, `invalid_claim` pour un défaut de payload,
 `invalid_grant` pour un rejeu. À l’API, chaque échec donne le même
 `401`.
 
-Un appel lié, de bout en bout. Calculez d’abord `ath`, puis forgez la
+Un appel lié, de bout en bout. Calculez d’abord `ath`, puis générez la
 preuve, puis envoyez les deux en-têtes :
 
 ```sh
@@ -172,8 +172,8 @@ curl -sk 'https://facet.localhost:3443/Api/rentals/Booking?items=1' \
 ```
 
 La fabrication de la preuve elle-même est le module TS de la section
-Exemple ; l’appel répond `200` avec la première réservation. Rejouez les
-mêmes en-têtes et le `jti` de la preuve est dépensé :
+Exemple ; l’appel répond `200` avec la première réservation. Si vous rejouez
+les mêmes en-têtes, le `jti` de la preuve a déjà été utilisé :
 
 ```
 {"error": "Authentication required"}
@@ -190,30 +190,30 @@ Le serveur reconstruit `htu` à partir de la seule origine publique
 configurée. Il ne lit jamais les en-têtes `X-Forwarded-*`. Une preuve
 dont le `htu` diffère par le schéma, l’hôte ou le port répond `400` à
 l’endpoint de token et `401` à l’API, avec un message qui nomme les deux
-URLs : `DPoP htu mismatch: expected https://facet.localhost:3443/OAuth/token, got http://facet.localhost:3443:8080/OAuth/token`.
+URL : `DPoP htu mismatch: expected https://facet.localhost:3443/OAuth/token, got http://facet.localhost:3443:8080/OAuth/token`.
 
 :::caution
-Un proxy qui termine TLS doit transmettre l’origine publique, ou
-l’opérateur doit régler `host` (ou `FACET_HOST` dans la pile de release)
+Un proxy de terminaison TLS doit transmettre l’origine publique, ou
+l’opérateur doit régler `host` (ou `FACET_HOST` dans la pile de publication)
 sur l’origine que le navigateur utilise. Un proxy qui transmet des
 origines internes casse chaque client DPoP.
 :::
 
-### 6. Sachez ce qui refuse par défaut
+### 6. Sachez quels cas entraînent un refus par défaut
 
-Trois présentations échouent par conception, et chaque autre échec DPoP
-répond le même corps :
+Trois présentations échouent par conception. Tout autre échec DPoP produit
+le même corps de réponse :
 
 | Présentation | Réponse |
 | --- | --- |
 | Schéma `Bearer` avec un token lié | `401` — la voie de rétrogradation est fermée |
 | Schéma `DPoP` avec un token non lié | `401` avec `WWW-Authenticate: Bearer` — le seul échec qui nomme la correction |
 | Un token lié dans le cookie `auth_token` ou dans un sous-protocole WebSocket | `401` — ces transports ne peuvent pas porter une preuve |
-| Tout autre échec DPoP — preuve absente, clé fausse, `ath`/`htm`/`htu` faux, décalage expiré, `jti` rejoué | `401 {"error": "Authentication required"}` — aucun détail sur la vérification en échec |
+| Tout autre échec DPoP — preuve absente, clé fausse, `ath`/`htm`/`htu` faux, fenêtre `iat` dépassée, `jti` rejoué | `401 {"error": "Authentication required"}` — aucun détail sur la vérification en échec |
 
 ## Exemple
 
-Ce module garde la clé, forge les preuves, échange le code et effectue
+Ce module conserve la clé, génère les preuves, échange le code et effectue
 un appel d’API lié. Générez et enregistrez la clé avant le
 `location.assign(...)` de votre connexion :
 
@@ -318,28 +318,28 @@ export async function readBookings(accessToken: string): Promise<Response> {
 
 L’échange répond `token_type: "DPoP"` quand le serveur a accepté la
 preuve. Le modèle de ce module est le client de référence fonctionnel
-[e2e/fixtures/miniapp/index.html](https://github.com/wearefacet/facet/blob/main/e2e/fixtures/miniapp/index.html)
+[e2e/fixtures/miniapp/index.html](https://github.com/wearefacet/facet/blob/master/e2e/fixtures/miniapp/index.html)
 — PKCE plus DPoP en JavaScript vanilla, avec la fabrication des preuves
 et le schéma d’autorisation `DPoP`.
 
 ## Dépannage
 
 **`400` avec `DPoP htu mismatch`.** La preuve a signé la mauvaise
-origine. Le message nomme les deux URLs. Signez l’origine configurée
-plus le chemin, sans query ni fragment.
+origine. Le message nomme les deux URL. Signez l’origine configurée
+plus le chemin, sans chaîne de requête ni fragment.
 
 **`401` juste après la redirection, sans indice.** La clé a été perdue —
-le `sessionStorage` a été vidé, ou le callback a tourné dans un autre
+le `sessionStorage` a été vidé, ou le callback s’est exécuté dans un autre
 onglet. Générez une nouvelle clé et recommencez la connexion.
 
 **`401` sur un appel qui marchait avant.** Un `jti` rejoué — le même
-objet de preuve a servi deux fois. Forgez une preuve fraîche par
+objet de preuve a servi deux fois. Générez une preuve fraîche par
 requête ; ne réutilisez jamais une chaîne de preuve.
 
 **`401` avec un token lié valide.** Une vérification a échoué : `ath`
-absent, `htm` ou `htu` faux, décalage expiré, ou schéma `Bearer`. Le
-corps ne dit pas laquelle — revérifiez les claims de la preuve contre le
-tableau ci-dessus.
+absent, `htm` ou `htu` faux, fenêtre `iat` dépassée, ou schéma `Bearer`. Le
+corps ne dit pas laquelle — revérifiez les revendications de la preuve contre
+le tableau ci-dessus.
 
 **`401` avec un défi `WWW-Authenticate: Bearer`.** Le token n’est pas
 lié. Abandonnez le schéma `DPoP`, ou reconnectez-vous avec une preuve à
@@ -354,4 +354,4 @@ l’échange.
 - [Mises à jour en direct](/fr/build/apps/data/realtime/) — un token lié
   ne voyage pas dans la négociation.
 - Internes sur GitHub :
-  [oauth.md](https://github.com/wearefacet/facet/blob/main/doc/backend/oauth.md).
+  [oauth.md](https://github.com/wearefacet/facet/blob/master/doc/backend/oauth.md).

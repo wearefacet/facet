@@ -497,7 +497,8 @@ module Facet
       # is indistinguishable from a missing one. `skip_authorization`
       # bypasses the enforcer for callers that already enforced a stronger
       # gate. `authorize_path` overrides the gate path — the composition
-      # path on nested child routes, the bare path on flat routes.
+      # path on nested child routes, the bare path on flat routes. An
+      # app-scoped caller is also bound to its own `app.App` row.
       private def self.authorize_update(
         db : DB::Connection,
         domain : String,
@@ -507,6 +508,14 @@ module Facet
         skip_authorization : Bool,
         authorize_path : Array(String)? = nil,
       ) : Facet::ServiceError?
+        # App-scoped callers update only their own app row. Compare the
+        # `app.App` projection id with the caller's `app_id`.
+        if {domain, doc_type} == {"app", "App"}
+          if owner_error = App::FieldGuard.validate_ownership(doc_id, auth_context)
+            return owner_error
+          end
+        end
+
         return nil if skip_authorization
 
         # Class-level denial first — no row state is read for a caller the

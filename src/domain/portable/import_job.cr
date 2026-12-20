@@ -185,6 +185,10 @@ module Facet
           gate_message = denied_write_message(db, auth_context, target, target_exists && payload.merge?)
           return ExpectedFailure.new(gate_message) if gate_message
 
+          if preflight = Import.authorization_error(db, bundle, target, target_exists && payload.merge?, auth_context)
+            return ExpectedFailure.new(preflight.message, preflight.details)
+          end
+
           result = Import.call(db, bundle, merge: payload.merge?, into: payload.into)
           case result
           in Facet::ServiceError

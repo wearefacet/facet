@@ -19,7 +19,7 @@ package never sees them.
 > name}`; hide the launcher when `gate.access` is false. Install: `pnpm add @facetapp/chat`. Auth:
 > pass a `fetch` that adds `Authorization: DPoP <token>` (fresh `DPoP` proof per request when the
 > token is bound) and `X-Requested-With: XMLHttpRequest` — POST/PATCH without it answers `403`.
-> Mount: `FacetAssistant.open({ baseUrl, fetch: hostFetch, appId })` or
+> Mount: `FacetAssistant.open({ baseUrl, fetch: hostFetch, appId, locale: 'en' })` or
 > `FacetAssistant.mount('#chat-root', config)`; `close()` hides, `destroy()` removes. Route:
 > `POST /Api/assistant/app/conversations`, then stream (SSE).
 
@@ -140,6 +140,7 @@ FacetAssistant.open({
 	baseUrl: 'https://facet.localhost:3443',
 	fetch: hostFetch,
 	appId: '06H1FQF7NGDJJKSNHXPYT6627M', // the brw-checkout app record id
+	locale: 'en',
 	bubble: true
 });
 ```
@@ -155,7 +156,8 @@ mount and clears the stored state.
 FacetAssistant.mount('#chat-root', {
 	baseUrl: 'https://facet.localhost:3443',
 	fetch: hostFetch,
-	appId: '06H1FQF7NGDJJKSNHXPYT6627M'
+	appId: '06H1FQF7NGDJJKSNHXPYT6627M',
+	locale: 'en'
 });
 ```
 
@@ -177,6 +179,8 @@ properties carry the same fields:
 | `fetch` | `typeof fetch` | global `fetch` | Your authed fetch — step 2. |
 | `appId` | `string` | — | The `app.App` id this assistant is scoped to. Drives the rail filter. |
 | `language` | `string` | — | BCP-47 tag. Baked into the backend prompt. |
+| `locale` | `'en' \| 'fr'` | `'en'` | UI locale for the built-in catalogs. |
+| `messages` | `ChatMessagesOverrides` | selected catalog | UI copy overrides. Missing keys use the selected locale. |
 | `name` | `string` | `'Assistant'` | Display name in the window header and the turn headers. |
 | `driver` | `AssistantDriver` | `HttpAssistantDriver` | Transport override — see the example below. |
 | `tokens` | `Record<string, string>` | — | `--facet-*` token overrides, set on the mounted elements. |
@@ -197,14 +201,19 @@ baked into the system prompt. A later turn cannot change it: the stream
 route ignores a per-turn `language` field. To switch language, start a new
 conversation with the new `language`.
 
+Set `locale: 'fr'` to render the built-in French UI. The default is `locale: 'en'`.
+Use `messages` to override copy in the selected catalog. Neither UI option changes
+the backend `language`.
+
 Streaming rides server-sent events: a `meta` frame, then `chunk` frames,
 then `done`, `error`, or `cancelled`. Every tool call renders, including
 calls the backend rejected before execution. A rejected call resolves as an
 error bar, so no call is invisible.
 
 Denial and budget states are built in. A `403` on the conversation create
-renders the "Assistant unavailable" panel and hides the composer. A `429`
-on the stream renders the budget notice on the turn.
+hides the composer. The default English catalog renders "Assistant unavailable".
+The French catalog renders "Assistant indisponible". A `429` on the stream
+renders the budget notice on the turn.
 
 ### Elements and theming
 
@@ -239,7 +248,7 @@ for await (const event of driver.streamAsk(conversation.id, { content: 'List act
 }
 
 // Hand the mock to the facade to style and test the UI without a backend.
-FacetAssistant.open({ baseUrl: 'https://facet.localhost:3443', driver, appId: '06H1FQF7NGDJJKSNHXPYT6627M' });
+FacetAssistant.open({ baseUrl: 'https://facet.localhost:3443', driver, appId: '06H1FQF7NGDJJKSNHXPYT6627M', locale: 'en' });
 ```
 
 Against a real backend, construct the HTTP driver with your authed fetch and
@@ -283,5 +292,5 @@ window_start, window_days}` — a `budget` of `null` means unlimited.
 - [How apps work on Facet](/build/apps/how-apps-work/) — app scoping and the grant ceiling on tool calls.
 - [Governing the assistant](/admin/assistant/govern/) — budgets, names, and instructions in the main app.
 - Internals on GitHub:
-  [packages/chat/README.md](https://github.com/wearefacet/facet/blob/main/packages/chat/README.md).
+  [packages/chat/README.md](https://github.com/wearefacet/facet/blob/master/packages/chat/README.md).
 - [The assistant: AI with your rights](/discover/how-it-works/assistant/)

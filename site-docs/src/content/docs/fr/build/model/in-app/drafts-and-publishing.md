@@ -77,7 +77,7 @@ juger.
 
 Un administrateur ouvre l’onglet **Éditeurs** du domaine et y liste les
 comptes qui éditent le brouillon avec vous. Un éditeur ne peut pas changer
-cette liste — la règle garde la chaîne de grants du côté des
+cette liste — la règle réserve la chaîne de grants aux
 administrateurs. Les co-éditeurs du brouillon gardent leurs droits sur le
 domaine publié.
 
@@ -86,7 +86,7 @@ domaine publié.
 ### 4. Tester en aperçu
 
 Ouvrez l’onglet **Aperçu**. Facet montre alors le brouillon dans
-l’application réelle : vous ouvrez des pages, lancez des actions, et créez
+l’app réelle : vous ouvrez des pages, lancez des actions, et créez
 des documents, le tout dans le brouillon. Les références inter-domaines
 vers des domaines réels n’affichent aucune donnée pendant l’aperçu, et une
 modification de schéma vous ramène au Builder.
@@ -120,9 +120,9 @@ les documents de certains doctypes de test vers le domaine publié. Laissez
 l’option désactivée, sauf si vous savez que vous voulez ces données de
 test.
 
-Facet copie les co-éditeurs vers le domaine publié, dépose les demandes
-d’accès inter-domaines, et supprime le brouillon. Le rapport nomme chaque
-demande et indique si les données peuvent déjà circuler.
+Facet copie les co-éditeurs vers le domaine publié, dépose les tickets de
+grant inter-domaines, et supprime le brouillon. Le rapport nomme chaque
+ticket et indique si les données peuvent déjà circuler.
 
 <!-- d2
 open: "Open a draft" {class: external}
@@ -155,7 +155,7 @@ curl -k -X POST "$(facet-cli host)/Api/core/Domain/_3fjqk2m8p1xz/publish" \
   -d '{"target_name": "orders", "overwrite": false}'
 ```
 
-La réponse nomme le domaine publié et rapporte les demandes d’accès et les
+La réponse nomme le domaine publié et rapporte les tickets de grant et les
 avertissements. `-k` saute la vérification du certificat de l’adresse
 locale de développement.
 

@@ -282,4 +282,4 @@ The path carries one segment. A subscription needs at least
 - [CORS and allowed origins](/build/apps/connect/cors/) — the origin allowlist the handshake checks.
 - [DPoP token binding](/build/apps/connect/dpop/) — why a bound token needs the header transport.
 - Internals on GitHub:
-  [websocket.md](https://github.com/wearefacet/facet/blob/main/doc/backend/websocket.md).
+  [websocket.md](https://github.com/wearefacet/facet/blob/master/doc/backend/websocket.md).

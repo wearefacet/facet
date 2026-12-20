@@ -211,4 +211,4 @@ A pinned runtime value wins over the file. Check the pins — see
 - [System requirements](/admin/install/requirements/) — the addresses the file must carry.
 - [Email](/admin/configure/email/) — the `mail:` section in full.
 - [File storage](/admin/configure/file-storage/) — the `artifact:` section in full.
-- Internals on GitHub: [config.md](https://github.com/wearefacet/facet/blob/main/doc/backend/config.md), [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+- Internals on GitHub: [config.md](https://github.com/wearefacet/facet/blob/master/doc/backend/config.md), [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).

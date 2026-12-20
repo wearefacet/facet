@@ -119,8 +119,8 @@ checks each value:
   or `always`; `iam.auth.mode` is `hybrid` or `oidc_only`. `oidc_only` is
   refused while no enabled OIDC provider document exists — it would lock
   every login path out at once.
-- Every `iam.oidc.provision_roles` entry must name a live role document,
-  and the list must not repeat a role.
+- Every `iam.oidc.provision_roles` entry must name a role document that is
+  not deleted, and the list must not repeat a role.
 - Any value on `artifact.storage.type` is refused. The storage adapter
   wires once per process from the file. A runtime switch would strand the
   existing bytes in the old backend.
@@ -200,4 +200,4 @@ the window stay untouched.
 - [Govern the assistant](/admin/assistant/govern/) — the role budgets the assistant settings feed.
 - [Require MFA](/admin/people/mfa/) — what `iam.mfa.*` drives.
 - [Single sign-on (OIDC)](/admin/people/sso/) — what `iam.auth.mode` drives.
-- Internals on GitHub: [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md), [config.md](https://github.com/wearefacet/facet/blob/main/doc/backend/config.md).
+- Internals on GitHub: [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md), [config.md](https://github.com/wearefacet/facet/blob/master/doc/backend/config.md).

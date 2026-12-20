@@ -20,9 +20,9 @@
 # Writes the English page and its French twin under
 # site-docs/src/content/docs/fr/reference/. The French prose lives in
 # scripts/gen_docs/fr_overlay/agent-tools.json (see
-# doc/site-docs-fr-style.md). Table cells (tool names, access tags, purposes,
-# parameters) stay verbatim English; only the page prose, headings, and
-# column headers translate.
+# doc/site-docs-fr-style.md). Tool names, access tags, parameter names, and
+# types stay verbatim. Purpose cells and parameter-state prose use the French
+# overlay; a missing translation stops the generation.
 
 require "../../src/agent_tools/registry"
 require "./fr_overlay"
@@ -76,20 +76,25 @@ private def first_sentence(description : String) : String
   text
 end
 
-# Renders one parameter as `name (type, required|optional)`.
-private def render_parameter(name : String, property : JSON::Any, required : Set(String)) : String
+# Renders one parameter as `name (type, state)`.
+private def render_parameter(
+  name : String,
+  property : JSON::Any,
+  required : Set(String),
+  states : Tuple(String, String),
+) : String
   type = property.as_h?.try(&.["type"]?).try(&.as_s?) || "any"
-  state = required.includes?(name) ? "required" : "optional"
+  state = required.includes?(name) ? states[0] : states[1]
   "#{name} (#{type}, #{state})"
 end
 
-private def render_parameters(schema : JSON::Any) : String
+private def render_parameters(schema : JSON::Any, states : Tuple(String, String) = {"required", "optional"}) : String
   properties = schema.as_h?.try(&.["properties"]?).try(&.as_h?)
   return "—" if properties.nil? || properties.empty?
   required = schema.as_h?.try(&.["required"]?).try(&.as_a?) || [] of JSON::Any
   required_names = required.compact_map(&.as_s?).to_set
   properties.keys.sort!.map do |name|
-    render_parameter(name, properties[name], required_names)
+    render_parameter(name, properties[name], required_names, states)
   end.join("<br>")
 end
 
@@ -110,10 +115,34 @@ private def generate : Nil
     raise "Uninterpolated description on tool '#{entry.name}'"
   end
 
+  ov = "agent-tools"
+  overlay_keys = [
+    "description", "generated_note", "intro", "catalogue_intro", "access_intro",
+    "access_read", "access_write", "access_action", "access_none", "skills_note",
+    "col_tool", "col_access", "col_purpose", "col_params", "param_required",
+    "param_optional", "related_heading", "related_agent_tools", "related_mcp_agents",
+  ] + entries.map { |entry| "purpose_#{entry.name}" }
+  GenDocs::FrOverlay.validate(ov, overlay_keys)
+
   rows = entries.sort_by(&.name).map do |entry|
     purpose = first_sentence(entry.description)
     raise "Tool '#{entry.name}' has an empty purpose" if purpose.empty?
     "| `#{esc(entry.name)}` | #{entry.requires} | #{esc(purpose)} | #{esc(render_parameters(entry.input_schema))} |"
+  end
+
+  fr_states = {
+    GenDocs::FrOverlay.fetch(ov, "param_required"),
+    GenDocs::FrOverlay.fetch(ov, "param_optional"),
+  }
+  if fr_states[0].empty? || fr_states[1].empty?
+    raise "agent-tools.json: missing French parameter-state labels"
+  end
+
+  fr_rows = entries.sort_by(&.name).map do |entry|
+    purpose = GenDocs::FrOverlay.fetch(ov, "purpose_#{entry.name}")
+    raise "agent-tools.json: missing French purpose for tool '#{entry.name}'" if purpose.empty?
+    parameters = render_parameters(entry.input_schema, fr_states)
+    "| `#{esc(entry.name)}` | #{entry.requires} | #{esc(purpose)} | #{esc(parameters)} |"
   end
 
   # Front-matter and body reproduce the committed English page byte for byte:
@@ -163,8 +192,7 @@ private def generate : Nil
   - [/build/apps/agents/mcp/](/build/apps/agents/mcp/)
   MARKDOWN
 
-  ov = "agent-tools"
-  catalogue_intro = GenDocs::FrOverlay.fetch(ov, "catalogue_intro", "")
+  catalogue_intro = GenDocs::FrOverlay.fetch(ov, "catalogue_intro")
   # The overlay quotes the tool count as prose; fail loud when the registry
   # has moved and the French sentence was not updated with it.
   unless catalogue_intro.includes?("#{entries.size} outils")
@@ -174,7 +202,7 @@ private def generate : Nil
   fr_body = <<-MARKDOWN
   ---
   title: Outils d’agent
-  description: #{GenDocs::FrOverlay.fetch(ov, "description", "")}
+  description: #{GenDocs::FrOverlay.fetch(ov, "description")}
   audience: [developer, operator]
   features: [AI-04]
   type: reference
@@ -183,28 +211,28 @@ private def generate : Nil
   verified_at: 008dd880
   ---
 
-  #{GenDocs::FrOverlay.fetch(ov, "generated_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "generated_note")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "intro", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "intro")}
 
   #{catalogue_intro}
 
-  #{GenDocs::FrOverlay.fetch(ov, "access_intro", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "access_read", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "access_write", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "access_action", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "access_none", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "access_intro")}
+  #{GenDocs::FrOverlay.fetch(ov, "access_read")}
+  #{GenDocs::FrOverlay.fetch(ov, "access_write")}
+  #{GenDocs::FrOverlay.fetch(ov, "access_action")}
+  #{GenDocs::FrOverlay.fetch(ov, "access_none")}
 
-  | #{GenDocs::FrOverlay.fetch(ov, "col_tool", "Tool")} | #{GenDocs::FrOverlay.fetch(ov, "col_access", "Access")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose", "Purpose")} | #{GenDocs::FrOverlay.fetch(ov, "col_params", "Parameters")} |
+  | #{GenDocs::FrOverlay.fetch(ov, "col_tool")} | #{GenDocs::FrOverlay.fetch(ov, "col_access")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose")} | #{GenDocs::FrOverlay.fetch(ov, "col_params")} |
   |---|---|---|---|
-  #{rows.join("\n")}
+  #{fr_rows.join("\n")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "skills_note", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "skills_note")}
 
-  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}
+  ## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}
 
-  #{GenDocs::FrOverlay.fetch(ov, "related_agent_tools", "")}
-  #{GenDocs::FrOverlay.fetch(ov, "related_mcp_agents", "")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_agent_tools")}
+  #{GenDocs::FrOverlay.fetch(ov, "related_mcp_agents")}
   MARKDOWN
 
   {"en" => en_body, "fr" => fr_body}.each do |locale, text|

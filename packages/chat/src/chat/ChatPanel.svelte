@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026 Amplitude Solutions Ltd -->
 
 <script lang="ts">
-	import * as m from '../messages.js';
+	import { getMessagesContext } from '../message-context.js';
 	import ChatScroll from './ChatScroll.svelte';
 	import ChatThread from './ChatThread.svelte';
 	import ChatBubble from './ChatBubble.svelte';
@@ -18,6 +18,9 @@
 	import type { AssistantDriver } from '../driver/AssistantDriver.js';
 	import type { AssistantUsage, Conversation, Turn as TurnRow } from '../driver/types.js';
 	import { RAIL_WIDTH_DEFAULT, RAIL_WIDTH_MAX, RAIL_WIDTH_MIN } from './assistantWindowState.js';
+
+	const messageContext = getMessagesContext();
+	const m = $derived(messageContext.current);
 
 	/**
 	 * Reusable chat core — the full body of the assistant surface:

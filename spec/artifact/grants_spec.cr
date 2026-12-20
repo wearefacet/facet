@@ -560,4 +560,59 @@ describe Facet::Artifact::Grants do
       end
     end
   end
+
+  # ── 6. operator download gate ───────────────────────────────────────────
+
+  describe ".mint_ephemeral_for_operator" do
+    it "mints for an unrestricted download *.* holder" do
+      with_db do |db|
+        doctype, doc_id = setup_grants_doctype(db, "Asset")
+        art_id, _path, _owner_id = upload_grant_fixture(db, doctype, doc_id)
+        create_role_projection(db, "op_download", [permission_json("download", "*.*")])
+        create_account_projection(db, "op_download_acc", ["op_download"])
+        role = Facet::RBAC::ActiveRole.from_projection_content(
+          Facet::Mutation::Client.fetch_content(db, "iam", "Role", "op_download"),
+        )
+        auth = Facet::RBAC::AuthContext.authenticated("op_download_acc", role)
+
+        res = Facet::Artifact::Grants.mint_ephemeral_for_operator(db, auth, art_id)
+        res.should be_a(Facet::Artifact::Grants::SignedURL)
+      end
+    end
+
+    it "denies a scoped wildcard download holder" do
+      with_db do |db|
+        doctype, doc_id = setup_grants_doctype(db, "Asset")
+        art_id, _path, _owner_id = upload_grant_fixture(db, doctype, doc_id)
+        create_role_projection(db, "op_download_scoped", [permission_json("download", "*.*", ["$mine"])])
+        create_account_projection(db, "op_download_scoped_acc", ["op_download_scoped"])
+        role = Facet::RBAC::ActiveRole.from_projection_content(
+          Facet::Mutation::Client.fetch_content(db, "iam", "Role", "op_download_scoped"),
+        )
+        auth = Facet::RBAC::AuthContext.authenticated("op_download_scoped_acc", role)
+
+        res = Facet::Artifact::Grants.mint_ephemeral_for_operator(db, auth, art_id)
+        res.should be_a(Facet::Artifact::Grants::Error)
+        res.as(Facet::Artifact::Grants::Error).status.should eq(403)
+      end
+    end
+
+    it "denies an app-scoped caller carrying a wildcard download" do
+      with_db do |db|
+        doctype, doc_id = setup_grants_doctype(db, "Asset")
+        art_id, _path, _owner_id = upload_grant_fixture(db, doctype, doc_id)
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "op_download_app",
+          visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+          permissions: [Facet::RBAC::Permission.new(action: "download", domain: "*", path: ["*"])],
+        )
+        grant = Facet::RBAC::EffectiveScope.new([] of Facet::RBAC::EffectiveScope::Entry)
+        auth = Facet::RBAC::AuthContext.app_scoped("op_download_app_acc", role, grant, "app_download")
+
+        res = Facet::Artifact::Grants.mint_ephemeral_for_operator(db, auth, art_id)
+        res.should be_a(Facet::Artifact::Grants::Error)
+        res.as(Facet::Artifact::Grants::Error).status.should eq(403)
+      end
+    end
+  end
 end

@@ -139,4 +139,4 @@ detail: [The change log](/admin/under-the-hood/change-log/).
 - [Documents: records with a memory](/discover/how-it-works/documents/) — the same story, no engine words.
 - [How old documents follow a new schema](/build/deeper/schema-evolution/) — what happens to stored documents when a definition changes.
 - [The change log](/admin/under-the-hood/change-log/) — the append-only history behind every projection.
-- Internals on GitHub: [document.md](https://github.com/wearefacet/facet/blob/main/doc/backend/document.md), [doctype-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/doctype-system.md), [templating.md](https://github.com/wearefacet/facet/blob/main/doc/backend/templating.md).
+- Internals on GitHub: [document.md](https://github.com/wearefacet/facet/blob/master/doc/backend/document.md), [doctype-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/doctype-system.md), [templating.md](https://github.com/wearefacet/facet/blob/master/doc/backend/templating.md).

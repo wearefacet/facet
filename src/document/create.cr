@@ -31,6 +31,7 @@ require "./view_template_gate"
 require "./collection_view_gate"
 require "../grants/validator"
 require "../app/grants_validator"
+require "../app/field_guard"
 require "../rbac"
 require "../event"
 require "../error"
@@ -252,7 +253,7 @@ module Facet
 
         # Shared flat-create refusals (see `flat_create_guards`).
         parent_id = meta_overrides.try(&.["parent_id"]?).try(&.as_s?)
-        if guard = flat_create_guards(domain, doc_type, document, defn, parent_id)
+        if guard = flat_create_guards(domain, doc_type, document, defn, parent_id, auth_context)
           return guard
         end
 
@@ -309,6 +310,18 @@ module Facet
         result
       end
 
+      # App-scoped protected-field guard for an `app.App` create. Runs on
+      # the raw caller body before defaults so an explicit null is seen.
+      private def self.app_scoped_create_guard(
+        domain : String,
+        doc_type : String,
+        document : JSON::Any,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        return nil unless {domain, doc_type} == {"app", "App"}
+        App::FieldGuard.validate(document, auth_context)
+      end
+
       # Shared flat-create refusals for every caller that reaches the create
       # pipeline — service callers, Lua `document.create`, compound creates.
       # The REST flat route pre-checks the first refusal the same way
@@ -337,7 +350,16 @@ module Facet
         document : JSON::Any,
         definition : Doctype::DoctypeDefinition,
         parent_id : String?,
+        auth_context : RBAC::AuthContext,
       ) : Facet::ServiceError?
+        # App-scoped guard on the raw create body for `app.App`. Reject
+        # protected fields before defaults and format validation, including
+        # an explicit JSON null. Operators and system writes keep full
+        # rights. The Lua create hook repeats the check as script defence.
+        if app_field_error = app_scoped_create_guard(domain, doc_type, document, auth_context)
+          return app_field_error
+        end
+
         if definition.member_of && parent_id.nil? && {domain, doc_type} != {"core", "DocType"}
           return Facet::ServiceError.new(422, "Document '#{doc_type}' belongs to '#{definition.member_of}'; create it through the parent's nested route")
         end

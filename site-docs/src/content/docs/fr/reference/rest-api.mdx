@@ -9,8 +9,8 @@ sidebar:
 verified_at: eee55a2
 ---
 
-Un développeur client y cherche une route — ses méthodes, ses paramètres, ses
-codes de statut — ou vérifie une forme d’erreur contre le code. La référence
+Un développeur client recherche une route — ses méthodes, ses paramètres et
+ses codes de statut — ou compare une forme d’erreur avec le code. La référence
 intégrée ci-dessous couvre les routes des documents, de l’audit, de l’IAM, de
 la plateforme, de l’import/export et des secrets.
 
@@ -27,7 +27,7 @@ exemples détaillés.
 :::note
 Le fichier OpenAPI couvre un sous-ensemble de la surface REST (la
 fonctionnalité `PLT-12`) ; cette référence est donc partielle.
-Le fichier dessert ces groupes de routes :
+Il couvre ces groupes de routes :
 
 - CRUD des documents : lister, créer, lire, mettre à jour et supprimer les
   documents d’un doctype
@@ -35,12 +35,19 @@ Le fichier dessert ces groupes de routes :
   documents enfants
 - liens entrants : les documents qui référencent un document
 - le journal d’audit global et sa route de retour arrière
-- les routes de comptes IAM : profil du compte courant, états des
-  identifiants, mot de passe temporaire et invitation
+- les routes IAM et apps : profil du compte courant, états des identifiants,
+  mot de passe temporaire, invitation, impact d’un modèle de rôle, liste et
+  découverte des apps, suppression des sessions d’app
+- la préparation d’une valeur de secret
+- l’import/export de documents, le statut des jobs et le téléchargement d’un
+  export
+- les index et l’administration des artefacts : liste, suppression, grants et
+  références
+- les paramètres système et le test du connecteur de messagerie
 
-Tous les autres groupes de routes — webhooks, fichiers, secrets, recherche,
-WebSocket et authentification —
-sont documentés dans les pages rédigées à la main sous `/build/apps/`.
+Tous les autres groupes de routes — webhooks, téléversement de fichiers,
+recherche, WebSocket et authentification — sont documentés dans les pages
+rédigées à la main sous `/build/apps/`.
 :::
 
 <script id="api-reference" data-url="/api/openapi.json" is:inline></script>

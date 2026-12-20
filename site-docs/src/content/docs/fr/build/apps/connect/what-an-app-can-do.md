@@ -1,11 +1,12 @@
 ---
+type: explanation
 title: "Apps : grants ∩ rôles"
-description: Comment une app agit avec l’intersection de son grant et du rôle élu de l’utilisateur.
+description: Découvrez comment une app agit avec l’intersection de son grant et du rôle élu de l’utilisateur.
 audience: [developer, admin]
 features: [RBC-08]
 sidebar:
-  order: 8
-verified_at: 7a6cb462
+  order: 6
+verified_at: f1881aa
 ---
 
 Une app qui connecte un utilisateur n’agit jamais avec tous les droits de cet
@@ -39,38 +40,42 @@ chaque utilisateur.
 
 | Élément d’une entrée de grant | Contenu |
 | --- | --- |
-| `target` | un chemin de doctype concret, comme `crm.Contact` ; les cibles joker sont refusées |
+| `target` | un chemin de doctype concret, comme `crm.Contact` ; les cibles génériques sont refusées |
 | action `name` | `read`, `write`, `delete`, ou une action nommée ; `write` se décompose en `create` et `update` |
-| action `required` | à `true`, un rôle qui n’a pas l’action ne peut pas utiliser l’app |
+| action `required` | si `required` vaut `true`, un rôle qui n’a pas l’action ne peut pas utiliser l’app |
 
 À la connexion, l’utilisateur élit un rôle sur l’écran de consentement. Cet
 écran s’affiche toujours, même si l’utilisateur s’est déjà connecté. Facet
 calcule ensuite le périmètre effectif. L’app ne peut tenter que ce qui se
 trouve dans les deux ensembles.
 
-**Le grant plafonne même les utilisateurs puissants.** Un rôle admin
+**Le grant limite même les utilisateurs puissants.** Un rôle admin
 atteint tous les doctypes. Par l’app, ce même admin n’atteint que ce que
 le grant nomme. Le grant est un plafond ; il n’élargit jamais un rôle.
 
 **Un changement de grant s’applique à l’appel suivant.** Facet relit le
-grant à chaque requête, depuis le document d’app réel. Un changement
+grant à chaque requête, depuis le document d’app courant. Un changement
 s’applique donc à la requête suivante, sans nouveau token. Aucun token ne met
 le grant en cache.
 
-**Les périmètres de lignes se transmettent.** Si le rôle élu limite les
+**Les périmètres de lignes sont conservés.** Si le rôle élu limite les
 lectures à `$mine`, l’app garde cette limite. Le grant restreint les
 doctypes et les actions qu’une requête peut tenter. Il n’assouplit jamais un
 filtre de lignes.
 
 **Apps backend.** Une app backend n’a pas de connexion utilisateur. Elle
-détient une clé d’API (interface de programmation) et un compte de service
-avec un seul rôle épinglé. Sa portée est la même intersection : le grant
-et le rôle épinglé.
+détient une clé d’API et un compte de service avec un seul rôle épinglé. Son périmètre est la même intersection :
+le grant et le rôle épinglé.
 
 **Une app ne peut pas élargir son propre grant.** Le hook de mise à jour
 sur `app.App` refuse un patch venant d’un appelant limité à l’app. Le patch ne
 peut pas changer `grants`, le rôle de service ni le compte de service. Les
 opérateurs gardent tous les droits d’édition.
+
+**Les notifications conservent leur origine.** Chaque notification produite
+par une app enregistre l’app. Le destinataire voit le nom de l’app dans la
+ligne, et l’app liste ses propres notifications avec
+`GET /Api/notifications?app=<id>`.
 
 :::tip
 Quand toutes les routes répondent `401` avec une clé valide, lisez le journal
@@ -93,4 +98,5 @@ rôle élu.
 - [Rôles, niveaux et garde-fou d’autorité](/fr/admin/people/who-can-change-roles/) —
   le modèle de rôles d’où vient le rôle élu.
 - [Gouverner l’accès](/fr/admin/) — modifier les rôles qu’une app peut élire.
-- Internes sur GitHub : [app-system.md](https://github.com/wearefacet/facet/blob/main/doc/backend/app-system.md).
+- Internes sur GitHub : [app-system.md](https://github.com/wearefacet/facet/blob/master/doc/backend/app-system.md).
+- [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/)

@@ -22,7 +22,7 @@ The `@facetapp/cli` npm package deploys a static build folder as a new revision 
 | `dev:key` | `--dir <path>`, `--force`, `--role <name>` | Mint the dev API key for a local stack through the backend (no browser). |
 | `dev:status` | `--dir <path>` | Show whether the local dev stack is present and healthy. |
 | `dev:stop` | `--dir <path>`, `--remove` | Stop the local dev stack. Data is kept. |
-| `connect` | `--target <name>`, `--role <name>`, `--yes`, `--no-key`, `--name <name>`, `--url <url>`, `--json`, `--device`, `--no-wait`, `--resume`, `--timeout <seconds>` | Sign in to a Facet instance and optionally store a project API key. |
+| `connect` | `--target <name>`, `--url <url>`, `--json`, `--device`, `--no-wait`, `--resume`, `--timeout <seconds>` | Sign in to a Facet instance and show how to store a project API key. |
 | `apikey` | `--target <name>`, `--set <key>` | Print the stored API key for this project (for Authorization: Bearer). |
 | `host` | `--target <name>` | Print the instance URL for this project (for building request URLs). |
 | `login` | `--target <name>`, `--device`, `--no-wait`, `--resume`, `--timeout <seconds>` | Sign in to a Facet instance and store the session. |
@@ -58,7 +58,7 @@ Commands:
   dev:status [options]           Show whether the local dev stack is present and
                                  healthy.
   dev:stop [options]             Stop the local dev stack. Data is kept.
-  connect [options]              Sign in to a Facet instance and optionally
+  connect [options]              Sign in to a Facet instance and show how to
                                  store a project API key.
   apikey [options]               Print the stored API key for this project (for
                                  Authorization: Bearer).
@@ -155,15 +155,10 @@ Options:
 ```text
 Usage: facet-cli connect [options]
 
-Sign in to a Facet instance and optionally store a project API key.
+Sign in to a Facet instance and show how to store a project API key.
 
 Options:
   --target <name>      Named target from facet.config.json to connect to.
-  --role <name>        Role to pin the key to (id or name; default: your active
-                       role).
-  --yes                Store the API key without asking.
-  --no-key             Sign in only; never ask about a key.
-  --name <name>        API key name (default: facet-cli).
   --url <url>          Instance URL when this folder has no facet.config.json.
   --json               Print one JSON result object instead of text lines.
   --device             Sign in with the device code flow (for agents and remote

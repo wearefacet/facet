@@ -239,6 +239,21 @@ describe Facet::IAM::Invite do
       end
     end
 
+    it "rejects disabled accounts without writing a link or event" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "disabled-invite@example.com", status: "disabled")
+
+        result = Facet::IAM::Invite.send_invite(db, account_id)
+        result.should be_a(Facet::ServiceError)
+        err = result.as(Facet::ServiceError)
+        err.status.should eq(422)
+        err.message.should eq("Account is disabled")
+
+        reset_slot_exists?(db, account_id).should be_false
+        login_events(db).should_not contain("invite_sent")
+      end
+    end
+
     it "writes an invite_sent LoginEvent" do
       with_db do |db|
         account_id = create_test_account(db, email: "invite@example.com")

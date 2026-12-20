@@ -1515,6 +1515,25 @@ module Facet
           end
         end
 
+        it "answers 403 when the caller lacks update on the packaged doctype surfaces" do
+          install_package_enqueue_only_manager
+          with_db do |db|
+            pkg_http_reseed(db)
+            pkg_http_install_v1(db)
+
+            perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
+            auth = Facet::RBAC::AuthContext.authenticated("iam.Account.pkgdoctype",
+              rbac_role(perms, "pkg_doctype_writer"))
+
+            response = call_api_as(
+              pkg_signed_request("POST", "/Api/core/Package/spec-pkg/upgrade", pkg_http_body(version: "2.0.0")),
+              auth)
+            response.status_code.should eq(403)
+            body_json(response)["error"].as_s.should contain("update on core.DocType")
+            with_db { |conn| conn.query_one("SELECT COUNT(*) FROM background_jobs WHERE kind = 'package_upgrade'", as: Int64).should eq(0) }
+          end
+        end
+
         it "allows an upgrade by a caller holding update on the existing surfaces" do
           install_package_enqueue_only_manager
           with_db do |db|
@@ -1527,12 +1546,19 @@ module Facet
               "description": "package upgrade role",
               "permissions": [
                 {"action": "update", "on": "core.Domain"},
-                {"action": "update", "on": "iam.RoleTemplate"}
+                {"action": "update", "on": "iam.RoleTemplate"},
+                {"action": "update", "on": "core.DocType"},
+                {"action": "update", "on": "core.DocumentView"}
               ]
             }), Facet::RBAC::AuthContext.system).should be_a(Facet::Document::Create::Result)
             create_account_projection(db, "iam.Account.pkgupgrader", ["iam.Roles.pkg_upgrader"])
 
-            perms = [rbac_perm("update", "core.Domain"), rbac_perm("update", "iam.RoleTemplate")]
+            perms = [
+              rbac_perm("update", "core.Domain"),
+              rbac_perm("update", "iam.RoleTemplate"),
+              rbac_perm("update", "core.DocType"),
+              rbac_perm("update", "core.DocumentView"),
+            ]
             role = Facet::RBAC::ActiveRole.new(
               role_id: "pkg_upgrader",
               visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,

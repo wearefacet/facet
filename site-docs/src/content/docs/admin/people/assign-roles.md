@@ -193,5 +193,5 @@ every write — see [See who did what](/admin/history/audit/).
 - [One role at a time](/admin/under-the-hood/one-role-at-a-time/) — the one-role-per-request model.
 - [See who did what](/admin/history/audit/) — the `acting_role` on every write.
 - [Sign in, MFA, reset your password](/use/first-day/sign-in/) — the member's sign-in steps.
-- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md), [access-assignments.md](https://github.com/wearefacet/facet/blob/main/doc/frontend/access-assignments.md).
+- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md), [access-assignments.md](https://github.com/wearefacet/facet/blob/master/doc/frontend/access-assignments.md).
 - [Roles: who sees and does what](/discover/how-it-works/roles/)

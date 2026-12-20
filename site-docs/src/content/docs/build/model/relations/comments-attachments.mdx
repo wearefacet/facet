@@ -92,10 +92,14 @@ size, uploader, and time.
 A mention is a link to an account. Both forms work in a comment body:
 
 ```markdown
-Ping [Tom](urn:facet:iam:Account:tom@brightwater.example) about the pole set.
+Ping [Tom](urn:facet:iam.Account.tom@brightwater.example) about the pole set.
+
+Ping urn:facet:iam.Account.tom@brightwater.example about the pole set.
 ```
 
-The same mention works in every longtext field of any doctype — the notify
+The picker inserts the link form. The bare URN also notifies through API and
+script writes, but the editor renders it as plain text. The same mention
+works in every longtext field of any doctype — the notify
 path rides the write pipeline, not a comment script. A doctype needs no
 declaration for it.
 
@@ -140,7 +144,7 @@ comments do not come back with the host.
 
 ## Related
 
-- [Sidecar doctypes (engineering doc)](https://github.com/wearefacet/facet/blob/main/doc/backend/sidecar.md) — the full sidecar contract.
+- [Sidecar doctypes (engineering doc)](https://github.com/wearefacet/facet/blob/master/doc/backend/sidecar.md) — the full sidecar contract.
 - [Files in fields](/build/model/data/files/) — store files in fields, not only in the panel.
 - [Notifications and mentions](/build/model/automation/notifications/) — what a mention triggers.
 - [Authorization enforcement](/admin/under-the-hood/how-access-is-enforced/) — the two gates behind every panel action.

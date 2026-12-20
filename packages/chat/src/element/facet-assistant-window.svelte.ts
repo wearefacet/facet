@@ -6,6 +6,7 @@ import ChatMount from './ChatMount.svelte';
 import { injectShadowStyles } from './shadow-styles.js';
 import { readAssistantOpen, writeAssistantOpen } from '../chat/assistantWindowState.js';
 import type { AssistantDriver } from '../driver/AssistantDriver.js';
+import type { ChatLocale, ChatMessagesOverrides } from '../messages.js';
 
 /**
  * `<facet-assistant-window>` — the floating mount.
@@ -31,13 +32,19 @@ import type { AssistantDriver } from '../driver/AssistantDriver.js';
  * in the bottom-right corner while the window is closed; one click opens
  * the window again.
  *
- * The public surface is data + callbacks only. `fetch` and `driver` are
- * property-only; `baseUrl`, `app-id`, `language` and `name` are also
- * readable as attributes at connect time.
+ * The public surface is data + callbacks only. `fetch`, `driver` and
+ * `messages` are property-only; `baseUrl`, `app-id`, `language`, `locale`
+ * and `name` are also readable as attributes at connect time.
  */
 export class FacetAssistantWindowElement extends HTMLElement {
 	/** Scalar config — reactive through the $state proxy. */
-	#meta = $state<{ baseUrl: string; appId: string; language?: string; name?: string }>({
+	#meta = $state<{
+		baseUrl: string;
+		appId: string;
+		language?: string;
+		locale?: ChatLocale;
+		name?: string;
+	}>({
 		baseUrl: '',
 		appId: ''
 	});
@@ -45,6 +52,7 @@ export class FacetAssistantWindowElement extends HTMLElement {
 	 * reactive proxy (a proxy would break the driver's private fields). */
 	#driver = $state.raw<AssistantDriver | undefined>(undefined);
 	#fetchImpl = $state.raw<typeof fetch | undefined>(undefined);
+	#messages = $state.raw<ChatMessagesOverrides | undefined>(undefined);
 
 	/** Bubble mode — render the round launcher while the window is closed. */
 	#bubble = $state.raw<boolean>(false);
@@ -56,7 +64,7 @@ export class FacetAssistantWindowElement extends HTMLElement {
 	#app: ReturnType<typeof mount> | null = null;
 
 	static get observedAttributes(): string[] {
-		return ['base-url', 'app-id', 'language', 'name', 'bubble'];
+		return ['base-url', 'app-id', 'language', 'locale', 'name', 'bubble'];
 	}
 
 	connectedCallback(): void {
@@ -66,6 +74,8 @@ export class FacetAssistantWindowElement extends HTMLElement {
 			'baseUrl',
 			'appId',
 			'language',
+			'locale',
+			'messages',
 			'name',
 			'bubble',
 			'fetch',
@@ -81,6 +91,10 @@ export class FacetAssistantWindowElement extends HTMLElement {
 		if (!this.#meta.baseUrl) this.#meta.baseUrl = attr('base-url') ?? '';
 		if (!this.#meta.appId) this.#meta.appId = attr('app-id') ?? '';
 		if (this.#meta.language === undefined) this.#meta.language = attr('language');
+		const locale = attr('locale');
+		if (this.#meta.locale === undefined && (locale === 'en' || locale === 'fr')) {
+			this.#meta.locale = locale;
+		}
 		if (this.#meta.name === undefined) this.#meta.name = attr('name');
 		if (!this.#bubble) this.#bubble = this.hasAttribute('bubble');
 
@@ -103,6 +117,12 @@ export class FacetAssistantWindowElement extends HTMLElement {
 				},
 				get language() {
 					return host.#meta.language;
+				},
+				get locale() {
+					return host.#meta.locale;
+				},
+				get messages() {
+					return host.#messages;
 				},
 				get name() {
 					return host.#meta.name;
@@ -145,6 +165,7 @@ export class FacetAssistantWindowElement extends HTMLElement {
 		if (name === 'base-url') this.#meta.baseUrl = value;
 		else if (name === 'app-id') this.#meta.appId = value;
 		else if (name === 'language') this.#meta.language = value;
+		else if (name === 'locale' && (value === 'en' || value === 'fr')) this.#meta.locale = value;
 		else if (name === 'name') this.#meta.name = value;
 	}
 
@@ -170,6 +191,22 @@ export class FacetAssistantWindowElement extends HTMLElement {
 	}
 	set language(value: string | undefined) {
 		this.#meta.language = value;
+	}
+
+	/** UI locale for the built-in catalogs. Defaults to English. */
+	get locale(): ChatLocale {
+		return this.#meta.locale ?? 'en';
+	}
+	set locale(value: ChatLocale) {
+		this.#meta.locale = value;
+	}
+
+	/** UI copy overrides. Missing keys keep the selected catalog's text. */
+	get messages(): ChatMessagesOverrides | undefined {
+		return this.#messages;
+	}
+	set messages(value: ChatMessagesOverrides | undefined) {
+		this.#messages = value;
 	}
 
 	/** The configured assistant name. */

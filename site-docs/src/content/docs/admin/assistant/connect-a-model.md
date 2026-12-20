@@ -235,5 +235,5 @@ re-stage `assistant.api_key` on the settings page.
 - [Using the assistant](/use/assistant/) — the workspace surface.
 - [System settings](/admin/configure/system-settings/) — the hot keys and the pin mechanics.
 - [The assistant: AI with your rights](/discover/how-it-works/assistant/) — why the assistant holds no rights of its own.
-- Internals on GitHub: [assistant.md](https://github.com/wearefacet/facet/blob/main/doc/backend/assistant.md), [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+- Internals on GitHub: [assistant.md](https://github.com/wearefacet/facet/blob/master/doc/backend/assistant.md), [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).
 - [AI and permissions, in detail](/admin/under-the-hood/ai-and-permissions/)

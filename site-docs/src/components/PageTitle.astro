@@ -1,15 +1,28 @@
 ---
+import en from '../../../frontend/messages/en.json';
+import fr from '../../../frontend/messages/fr.json';
 // Starlight component override for PageTitle: renders the page title plus the
 // "Copy as markdown" button. The button behaviour lives in
 // src/scripts/copy-as-markdown.ts, which astro.config.mjs injects on every
 // page. The `_top` id mirrors PAGE_TITLE_ID in @astrojs/starlight — it is the
 // anchor target Starlight deep-links to.
 const title = Astro.locals.starlightRoute.entry.data.title;
+const catalog = Astro.locals.starlightRoute.locale === 'fr' ? fr : en;
+const copyAsMarkdown = catalog.common_copy_as_markdown;
 ---
 
 <div class="page-title">
 	<h1 id="_top">{title}</h1>
-	<button id="copy-as-markdown" type="button" aria-live="polite">Copy as markdown</button>
+	<button
+		id="copy-as-markdown"
+		type="button"
+		aria-live="polite"
+		data-default-label={catalog.common_copy_as_markdown}
+		data-copied-label={catalog.common_copied}
+		data-failed-label={catalog.common_copy_failed}
+	>
+		{copyAsMarkdown}
+	</button>
 </div>
 
 <style>

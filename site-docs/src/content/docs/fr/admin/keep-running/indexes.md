@@ -14,7 +14,7 @@ vous devez savoir pourquoi. Facet gère ses propres index PostgreSQL.
 Quand un auteur déclare un champ filtrable ou triable, Facet calcule
 les index qui servent la déclaration. Il les construit en ligne et les
 détruit quand le champ change. Votre travail d’opérateur est de
-surveiller la surface d’état et de relancer la rare défaillance.
+surveiller l’état des index et de relancer les rares constructions en échec.
 
 ## Quand l’utiliser
 
@@ -30,7 +30,7 @@ surveiller la surface d’état et de relancer la rare défaillance.
 
 ## Deux niveaux d’index
 
-Facet porte deux familles d’index, et la surface d’état en couvre une.
+Facet utilise deux familles d’index, et la page d’état n’en couvre qu’une.
 
 **Les index gérés des doctypes** sont ceux que cette page surveille.
 Chacun sert un champ d’un doctype, suivi dans la table
@@ -44,18 +44,19 @@ par doctype. Deux d’entre eux façonnent le comportement quotidien :
 - La colonne de liens porte un index GIN, partiel de la même façon,
   pour les requêtes « quels documents pointent vers celui-ci ? ».
 
-Le prédicat partiel compte au-delà de la vitesse : un document supprimé
-est une pierre tombale qui garde son contenu jusqu’à ce que la purge de
-rétention l’efface. La clause `deleted_at IS NULL` tient ces lignes hors
-des index, si bien que leurs charges conservées ne remontent jamais dans
-la recherche ni dans les requêtes de liens.
+Le prédicat partiel ne sert pas seulement à accélérer les requêtes : un
+document supprimé est une trace que Facet conserve pour l’historique.
+Son contenu reste présent jusqu’à ce que la purge de rétention l’efface.
+La clause `deleted_at IS NULL` exclut ces lignes des index, si bien que
+leurs payloads conservés n’apparaissent jamais dans la recherche ni dans
+les requêtes de liens.
 
 ## Étapes
 
 ### 1. Lire l’état des index
 
-Ouvrez la page d’état des index sous **Configurer → Plateforme**, ou
-appelez la route :
+Ouvrez la page **Index** sous **Configurer → PLATEFORME**, ou appelez
+la route :
 
 ```sh
 curl -s -g -H "Authorization: Bearer $(facet-cli apikey)" \
@@ -88,7 +89,7 @@ error -> dropped
 - `pending` — la construction est en file ou en cours.
 - `active` — l’index est construit et sert les requêtes.
 - `error` — la construction a échoué. `error_message` porte la raison.
-- `dropped` — le champ ne veut plus l’index.
+- `dropped` — le champ n’a plus besoin de l’index.
 
 Champs filtrables : `domain`, `doc_type`, `status`, `field_name`.
 Triables : le même ensemble plus `index_type`, `created_at` et
@@ -112,16 +113,16 @@ facet index:retry --domain hr             # exécute les relances
 La commande relance deux sortes de lignes :
 
 - les lignes en état `error`, et
-- les lignes `pending` périmées depuis plus de 10 minutes — la forme
-  qu’un processus de construction mort laisse derrière lui.
+- les lignes `pending` périmées depuis plus de 10 minutes — l’état laissé
+  par l’arrêt anormal d’un processus de construction.
 
-Une ligne `pending` fraîche appartient à une construction vivante dans
-le serveur en marche, donc la commande ne la touche jamais. Chaque
-ligne est revérifiée contre la définition actuelle du doctype : un
-index encore voulu est reconstruit ; un champ qui n’existe plus détruit
-la ligne. Les lignes sont indépendantes — une défaillance n’arrête pas
-les autres. La commande sort avec `0` quand chaque tentative a réussi
-et `1` quand au moins une a échoué.
+Une ligne `pending` récente correspond à une construction en cours sur
+le serveur, donc la commande ne la touche jamais. Chaque ligne est
+revérifiée par rapport à la définition actuelle du doctype : si l’index
+est toujours nécessaire, il est reconstruit ; si le champ n’existe plus,
+la ligne est supprimée. Les lignes sont indépendantes — une défaillance
+n’arrête pas les autres. La commande se termine avec le code `0` quand
+chaque tentative a réussi et avec le code `1` quand au moins une a échoué.
 
 ## Comment Facet décide des index
 
@@ -137,14 +138,14 @@ Le planificateur lit les capacités `filters` déclarées de chaque champ —
 | `membership` sur un champ `array` | Un GIN JSONB |
 | `interval` sur `period` / `dateperiod` | Un index d’intervalle GiST |
 
-Trois règles s’ajoutent autour de la table :
+Trois règles complémentaires s’appliquent :
 
 - Un champ avec `unique: true` obtient un B-tree unique, sans capacité
   requise.
-- Un champ `reference` obtient toujours un B-tree, quoi que ses
-  capacités déclarent.
-- Les champs calculés, en écriture seule, en lecture seule et objet
-  libre ne prennent aucun index.
+- Un champ `reference` obtient toujours un B-tree, quelles que soient
+  ses capacités déclarées.
+- Les champs calculés, les champs en écriture seule ou en lecture seule
+  et les champs de type objet libre ne prennent aucun index.
 
 Chaque index géré est partiel. La clause `WHERE` en limite le périmètre
 à un domaine, un doctype et les lignes vivantes, si bien que chaque
@@ -160,13 +161,14 @@ Les constructions s’exécutent en `CREATE INDEX CONCURRENTLY` dans des
 fibres en arrière-plan, si bien que l’enregistrement du doctype réussit
 toujours. Un verrou consultatif global sérialise tout le DDL géré entre
 fibres et processus, ce qui empêche l’interblocage que deux
-constructions concurrentes rencontreraient sinon. Les interblocages qui
-surviennent quand même réessaient avec recul : 3 tentatives à
-l’exécution, 5 dans `index:retry`.
+constructions concurrentes rencontreraient sinon. Les constructions qui
+rencontrent encore un interblocage réessaient avec une temporisation :
+3 tentatives à l’exécution, 5 dans `index:retry`.
 
 ## Exemple
 
-Après un import de domaine important, un index a échoué. Le récupérer :
+Après un import de domaine important, la construction d’un index a échoué.
+Relancez-la :
 
 ```sh
 # Qu’est-ce qui a échoué ?
@@ -187,15 +189,15 @@ doctype utilisent l’index à nouveau.
 
 **Une ligne reste `pending` longtemps.**
 
-Une grande table met du temps ; `CONCURRENTLY` parcourt toute la table.
-Passé 10 minutes de péremption, `index:retry` traite la ligne comme
-morte et la reconstruit.
+La construction d’une grande table prend du temps ; `CONCURRENTLY` parcourt
+toute la table. Lorsque la ligne est périmée depuis plus de 10 minutes,
+`index:retry` la traite comme morte et la reconstruit.
 
 **Une ligne `error` nomme un interblocage.**
 
 La construction a réessayé puis a renoncé. Lancez `facet index:retry`
-pour le domaine. Il détruit d’abord tout reste à demi construit, puis
-reconstruit.
+pour le domaine. La commande supprime d’abord tout reste de construction
+partielle, puis la relance.
 
 **Un champ déclare `filters` mais n’a aucune ligne d’index.**
 
@@ -204,7 +206,7 @@ Le type du champ ne prend aucun index pour cette capacité — par exemple
 aucun index. Consultez [Types de champs](/fr/build/model/data/field-types/)
 pour les règles de capacités.
 
-**Un enregistrement de doctype a réussi mais un nouvel index manque.**
+**L’enregistrement d’un doctype a réussi, mais un nouvel index manque.**
 
 La construction tourne en arrière-plan après l’enregistrement.
 Revérifiez la route d’état avant d’investiguer.
@@ -221,4 +223,4 @@ nouvelle construction démarre.
 - [Identifiants et contraintes d’unicité](/fr/build/model/data/identifiers-uniqueness/) — le chemin du B-tree unique.
 - [Modifier un domaine en direct sans risque](/fr/build/model/change-a-live-domain/) — les changements de schéma qui déclenchent des constructions.
 - [Premier démarrage et initialisation](/fr/admin/install/bootstrap/) — la surface CLI autour de `index:retry`.
-- Documentation interne sur GitHub : [index-management.md](https://github.com/wearefacet/facet/blob/main/doc/backend/index-management.md), [cli.md](https://github.com/wearefacet/facet/blob/main/doc/backend/cli.md).
+- Documentation interne sur GitHub : [index-management.md](https://github.com/wearefacet/facet/blob/master/doc/backend/index-management.md), [cli.md](https://github.com/wearefacet/facet/blob/master/doc/backend/cli.md).

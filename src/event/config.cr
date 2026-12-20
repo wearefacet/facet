@@ -20,10 +20,11 @@ module Facet
       getter maxlen : Int64
 
       # Time-based eviction window, in seconds. `Cron::EventTrim` runs
-      # `XTRIM <key> MINID ~ <now - retention>` on every stream key, so a
-      # stream holds `rate * retention` entries in steady state instead of
-      # sitting at its `maxlen` cap. Defaults to 600 (10 minutes). `0`
-      # disables the trim — `maxlen` is then the only bound.
+      # `XTRIM <key> MINID <now - retention>` (the exact form, no `~`) on
+      # every stream key, so a stream holds `rate * retention` entries in
+      # steady state instead of sitting at its `maxlen` cap. Defaults to 600
+      # (10 minutes). `0` disables the trim before any Redis call — `maxlen`
+      # is then the only bound.
       getter retention_seconds : Int64
 
       # Cron expression that schedules `Cron::EventLagCheck` (the

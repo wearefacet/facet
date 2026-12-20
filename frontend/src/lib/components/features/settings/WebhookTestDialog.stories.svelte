@@ -21,8 +21,6 @@
 	function result(overrides: Partial<WebhookTestResult>): WebhookTestResult {
 		return {
 			http_status: 200,
-			response_body: '{"ok":true}',
-			response_headers: null,
 			transport_error: null,
 			duration_ms: 120,
 			signed_body: '{"event":"test"}',
@@ -62,9 +60,8 @@
 		const body = within(document.body);
 		await waitFor(() => expect(body.getByText('Test webhook')).toBeVisible());
 		await waitFor(() => expect(body.getByText('200')).toBeVisible());
-		expect(body.getByText('{"ok":true}')).toBeInTheDocument();
-		expect(body.getByText('Receiver response')).toBeInTheDocument();
 		expect(body.getByText('Signed body')).toBeInTheDocument();
+		expect(body.queryByText('Receiver response')).toBeNull();
 		await closeDialog();
 	}}
 >
@@ -80,13 +77,14 @@
 	args={{
 		open: true,
 		webhookId: 'core.Webhook.01WH1',
-		testFn: async () => result({ http_status: 401, response_body: 'unauthorized', duration_ms: 64 })
+		testFn: async () => result({ http_status: 401, duration_ms: 64 })
 	}}
 	play={async () => {
 		const body = within(document.body);
-		// A receiver 401 is a result, not a dialog error.
+		// A receiver 401 is a result, not a dialog error; receiver body data
+		// is not part of the test response.
 		await waitFor(() => expect(body.getByText('401')).toBeVisible());
-		expect(body.getByText('unauthorized')).toBeInTheDocument();
+		expect(body.queryByText('Receiver response')).toBeNull();
 		await closeDialog();
 	}}
 >
@@ -105,7 +103,6 @@
 		testFn: async () =>
 			result({
 				http_status: null,
-				response_body: null,
 				transport_error: 'Connection refused',
 				duration_ms: 12
 			})

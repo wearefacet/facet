@@ -55,11 +55,15 @@ The live calls on this page ran against a dev instance at
 
 ### 1. Export a doctype
 
-Every API call presents its own credential. Issue a key pinned to Nadia's
-`manager` role and keep it in a variable:
+Every API call presents its own credential. Sign in as Nadia and elect
+`manager` on the consent screen. The app-scoped `connect` session cannot issue
+a key. On **My settings → API keys**, create a user-owned key pinned to
+`iam.Roles.manager`, then store and read it:
 
 ```sh
-NADIA_KEY=$(pnpx @facetapp/cli connect --role manager >/dev/null && pnpx @facetapp/cli apikey)
+pnpx @facetapp/cli connect
+pnpx @facetapp/cli apikey --set -
+NADIA_KEY=$(pnpx @facetapp/cli apikey)
 ```
 
 A `wait=true` call blocks until the job ends and returns the file itself.
@@ -134,6 +138,7 @@ session imported one Brightwater-shaped row:
 cat > probe.json <<'EOF'
 [{"content":{"name":"Import Probe Co","city":"Bastia"}}]
 EOF
+```
 
 ```sh
 curl -sk -X POST \
@@ -192,9 +197,9 @@ curl -sk -H "$AUTH" \
 curl -sk -H "$AUTH" -H 'Content-Type: text/csv' \
   -X POST "$BASE/Api/clients/Company/import" --data-binary @companies.csv
 
-# 3. Poll the job status (the job_id from the import answer).
+# 3. Replace <job_id> with the job_id from the import answer, then poll.
 curl -sk -H "$AUTH" \
-  "$BASE/Api/clients/Company/import_export/01JBK2M4N6P8R0T2V4X6Z8B2D4"
+  "$BASE/Api/clients/Company/import_export/<job_id>"
 ```
 
 ## The import contract
@@ -265,4 +270,4 @@ The result file was pruned after the retention window — see
 - [Upload and serve files](/build/apps/data/files/) — how the result file is stored and read back.
 - [Retention](/admin/history/retention/) — the window that bounds a download link.
 - Internals on GitHub:
-  [import-export.md](https://github.com/wearefacet/facet/blob/main/doc/backend/import-export.md).
+  [import-export.md](https://github.com/wearefacet/facet/blob/master/doc/backend/import-export.md).

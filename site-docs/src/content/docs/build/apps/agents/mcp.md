@@ -52,10 +52,10 @@ Connect an external agent over MCP when:
 
 The session below ran against a dev instance at
 `https://facet.localhost:3443` with the Brightwater Rentals data loaded.
-Ravi's admin account drove it: every API call presents its own credential,
-so the transcript issues an API key for the admin role and carries it in
-`Authorization: Bearer`. A real client opens the same consent URLs in a
-browser.
+Ravi's admin account drove it. The transcript carries a user-owned admin key
+in `Authorization: Bearer`. Create that key on **My settings → API keys**.
+The app-scoped `connect` session cannot issue it. A real client opens the
+same consent URLs in a browser.
 
 ## Steps
 
@@ -362,8 +362,11 @@ an admin API key instead:
 BASE=https://facet.localhost:3443
 MCPURL=$BASE/Api/_mcp/iam.Roles.admin
 
-# 0. An API key for the consent steps — pinned to the admin role.
-RAVI_KEY=$(pnpx @facetapp/cli connect >/dev/null && pnpx @facetapp/cli apikey)
+# 0. Sign in, then create an admin key on My settings → API keys.
+pnpx @facetapp/cli connect
+# Paste the key into the storage command printed by connect.
+pnpx @facetapp/cli apikey --set -
+RAVI_KEY=$(pnpx @facetapp/cli apikey)
 
 # 1. Discover.
 curl -sk -D - -o /dev/null -X POST $MCPURL \
@@ -451,4 +454,4 @@ call.
 - [Governing the assistant](/admin/assistant/govern/) — mounts the same catalogue.
 - [AI under the caller's rights](/discover/how-it-works/assistant/) — the rights model.
 - Internals on GitHub:
-  [mcp.md](https://github.com/wearefacet/facet/blob/main/doc/backend/mcp.md).
+  [mcp.md](https://github.com/wearefacet/facet/blob/master/doc/backend/mcp.md).

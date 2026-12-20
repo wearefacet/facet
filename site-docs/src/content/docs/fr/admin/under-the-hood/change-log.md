@@ -74,7 +74,7 @@ résoudre pour le reste de la fenêtre ; un fetch répond `404`. La
 projection stocke l’id neuf, donc son ETag correspond au contenu servi.
 Une fenêtre à zéro désactive la fusion.
 
-Trois règles bornent ce qui peut fusionner :
+Trois règles bornent ce qui peut fusionner :
 
 - Seules les requêtes racines ordinaires fusionnent. Une écriture pilotée
   — la mise à jour propre d’une action, une écriture `document.*`
@@ -82,20 +82,23 @@ Trois règles bornent ce qui peut fusionner :
   ne fusionne jamais, et ne fusionne jamais dans une autre.
 - La fusion compose les deux diffs en un seul, insère la ligne fusionnée,
   puis supprime la ligne précédente. La ligne fusionnée prend le prochain
-  `idx` libre, ainsi la position précédente reste vacante — le trou trahit
-  les lignes fusionnées.
+  `idx` libre, ainsi la position précédente reste vacante — ce trou indique
+  que des lignes ont été fusionnées.
 - Une écriture dont le diff est vide devant le contenu réel n’écrit aucune
   ligne et n’émet aucun événement ; la réponse porte l’ETag courant.
 
 ### Le compactage de rétention
 
-Un job quotidien remplace chaque ligne plus vieille que la fenêtre de
-rétention (`mutations.retention_days`, 180 jours par défaut) par une
-seule ligne `snapshot` synthétique, marquée `cause_kind: compaction`.
-L’instantané garde l’horodatage d’origine, ainsi la chronologie d’audit
-reste fidèle, et l’ordre des lignes reste contigu. Le rejeu reste possible
-à partir de cette limite. La profondeur du retour arrière égale la
-fenêtre : une cible plus vieille que la fenêtre répond `404`. Un document
+Pour chaque document, un job quotidien remplace les lignes plus vieilles
+que la fenêtre de rétention (`mutations.retention_days`, 180 jours par
+défaut) par une seule ligne `snapshot` synthétique, marquée
+`cause_kind: compaction`. La fenêtre effective peut varier par doctype
+avec `mutations.retention_overrides`. Si `mutations.retention_days` vaut
+`0`, le compactage est désactivé et tout l’historique est conservé.
+L’instantané conserve la valeur `emitted_at` de la ligne de coupure, ainsi la
+chronologie d’audit reste fidèle, et l’ordre des lignes reste contigu.
+Le rejeu reste possible à partir de cette limite. La profondeur du retour
+arrière égale la fenêtre : une cible plus vieille que la fenêtre répond `404`. Un document
 supprimé garde son `delete` final et la ligne qui le précède, ainsi la
 restauration reste possible dans la fenêtre.
 
@@ -120,7 +123,7 @@ réplication et mises à jour en direct y consomment. La livraison sur ce
 bus est au plus une fois, par conception. PostgreSQL reste le référentiel
 des données.
 
-**Les compromis sont assumés.** La fusion masque les états intermédiaires :
+**Les compromis sont assumés.** La fusion masque les états intermédiaires :
 deux sauvegardes rapides ne laissent qu’une seule ligne. Le compactage
 borne la profondeur de l’annulation. En échange, le journal reste borné,
 et le stockage reste prévisible.
@@ -139,5 +142,5 @@ et le stockage reste prévisible.
   fenêtres qui bornent la table.
 - [Glossaire](/fr/reference/glossary/) — le terme mutation, défini en une
   ligne.
-- Internes sur GitHub : [mutation.md](https://github.com/wearefacet/facet/blob/main/doc/backend/mutation.md),
-  [audit.md](https://github.com/wearefacet/facet/blob/main/doc/backend/audit.md).
+- Internes sur GitHub : [mutation.md](https://github.com/wearefacet/facet/blob/master/doc/backend/mutation.md),
+  [audit.md](https://github.com/wearefacet/facet/blob/master/doc/backend/audit.md).

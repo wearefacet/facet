@@ -82,14 +82,16 @@ Three rules bound what may fold:
 
 ### Retention compaction
 
-A daily job replaces every row older than the retention window
-(`mutations.retention_days`, 180 days by default) with one synthetic
-`snapshot` row stamped `cause_kind: compaction`. The snapshot keeps the
-original timestamp, so the audit timeline stays truthful, and the row order
-stays contiguous. Replay stays possible from that boundary. Rollback depth
-equals the window: a target older than the window answers `404`. A deleted
-document keeps its trailing delete and the row before it, so restore stays
-reachable inside the window.
+For each document, a daily job replaces rows older than the retention window
+with one synthetic `snapshot` row. The window is `mutations.retention_days`,
+180 days by default. The row is marked `cause_kind: compaction`. Set
+`mutations.retention_overrides` to use a different window for one doctype. If
+`mutations.retention_days` is `0`, compaction is disabled and Facet keeps the
+full history. The snapshot keeps the cut row's `emitted_at`, so the audit
+timeline stays truthful, and the row order stays contiguous. Replay stays
+possible from that boundary. Rollback depth equals the window: a target older
+than the window answers `404`. A deleted document keeps its trailing delete
+and the row before it, so restore stays reachable inside the window.
 
 :::caution
 Do not treat a mutation id as a permanent reference. A coalesced fold makes
@@ -121,4 +123,4 @@ In exchange, the log stays bounded, and storage stays predictable.
 - [See who did what](/admin/history/audit/) — reading the log as an administrator.
 - [Retention: what is kept](/admin/history/retention/) — the windows that bound the table.
 - [Glossary](/reference/glossary/) — the mutation term, defined in one line.
-- Internals on GitHub: [mutation.md](https://github.com/wearefacet/facet/blob/main/doc/backend/mutation.md), [audit.md](https://github.com/wearefacet/facet/blob/main/doc/backend/audit.md).
+- Internals on GitHub: [mutation.md](https://github.com/wearefacet/facet/blob/master/doc/backend/mutation.md), [audit.md](https://github.com/wearefacet/facet/blob/master/doc/backend/audit.md).

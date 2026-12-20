@@ -6,6 +6,8 @@ require "../config"
 require "../database"
 require "../iam/jwt"
 require "../iam/token_emitter"
+require "../iam/helpers"
+require "../iam/live_principal"
 require "../rbac/auth_context"
 require "../util/crypto"
 require "../agent_tools"
@@ -24,8 +26,8 @@ module Facet
     #    (`https://<origin>/Api/_mcp/<role_slug>`). No prefix match, no
     #    Host-header derivation.
     # 3. URL `:role_slug` equals the token's elected `role` claim.
-    # 4. Account is `active` and not soft-deleted.
-    # 5. Role still exists (defense in depth — authorize already gated it).
+    # 4. Account is `active` and not soft-deleted, and still holds the role.
+    # 5. Role still exists and its connectivity includes `mcp`.
     # 6. `AuthContext.authenticated` built; `system?` asserted false.
     module Dispatch
       class Unauthorized < Exception
@@ -74,18 +76,27 @@ module Facet
       # the block's return type is explicit for the compiler.
       private def self.load_verified_principal(account_id : String, role_id : String, sid : String) : Verified
         Database.with_db do |db|
-          # Account must be active and not soft-deleted, mirroring the
-          # browser-session check.
-          row = db.query_one?(
-            "SELECT content->>'status' FROM projections WHERE id = $1 AND deleted_at IS NULL",
-            account_id,
-            as: String?,
-          )
-          raise Unauthorized.new("Account not found") unless row
-          raise Unauthorized.new("Account is not active") unless row == "active"
+          # Account must be active, not soft-deleted, and still hold the role,
+          # mirroring the browser-session check. The finder is scoped to
+          # `iam.Account` and fails closed on a missing row or status.
+          account = IAM::Helpers.find_account_by_id(db, account_id)
+          raise Unauthorized.new("Account not found") unless account
+          begin
+            IAM::LivePrincipal.ensure_account_active!(account)
+          rescue IAM::LivePrincipal::Invalid
+            raise Unauthorized.new("Account is not active")
+          end
+          begin
+            IAM::LivePrincipal.ensure_role_assigned!(account, account_id, role_id)
+          rescue IAM::LivePrincipal::Invalid
+            raise Unauthorized.new("Role is no longer assigned to the account")
+          end
 
           role_content = IAM::Helpers.find_role_content(db, role_id)
           raise Unauthorized.new("Role not found") unless role_content
+          unless IAM::Helpers.mcp_channel?(role_content)
+            raise Unauthorized.new("Role's connectivity excludes the 'mcp' channel")
+          end
 
           active_role = RBAC::ActiveRole.from_projection_content(role_content)
           # The MCP surface builds an MCP-principal context: the URL-pinned

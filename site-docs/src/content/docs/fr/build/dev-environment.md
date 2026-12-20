@@ -16,7 +16,7 @@ Trois types de travail exigent Facet lancé depuis les sources :
   parcours [Le même domaine en fichiers](/fr/build/first-hour/first-domain-in-files/)
   le montre.
 - **Les apps.** Une app hébergée est une base de code que vous développez à
-  côté d’un backend réel — [Livrez votre première app](/fr/build/first-hour/first-app/)
+  côté d’un backend en marche — [Livrez votre première app](/fr/build/first-hour/first-app/)
   finit dans cette configuration.
 - **Le produit lui-même.** Les specs backend, les composants frontend et la
   CLI tournent tous contre une pile locale.
@@ -42,7 +42,7 @@ Installez d’abord ces outils. Le tableau dit à quoi chacun sert :
 | -------------------------- | ---------------------------------------------------------------------------------- |
 | Crystal 1.21 ou plus récent | La chaîne d’outils en service est la 1.22. Le shard `agent-cr` demande 1.19 ou plus récent. |
 | PostgreSQL 14 ou plus récent | Une instance pour l’app. La fonction `ulid()` demande PostgreSQL 14.               |
-| Redis                      | Requis. Le bus d’événements, les sessions, les codes OAuth et les limites de débit l’utilisent. |
+| Redis                      | Requis. Le bus d’événements, les sessions, les codes OAuth et les rate limits l’utilisent. |
 | Node.js 20+ et pnpm       | Frontend, paquet CLI, lanceur E2E. pnpm uniquement — les lockfiles sont des `pnpm-lock.yaml`. |
 | Caddy                      | Le proxy de dev. `scripts/dev` l’attend dans le PATH.                                   |
 | En-têtes Lua 5.4 ou 5.5     | Le shard `lua` lie la bibliothèque système (`liblua5.4-dev` sur Debian/Ubuntu).       |
@@ -141,7 +141,7 @@ Backend (à la racine du dépôt) :
 
 | Commande                            | But                                                            |
 | ----------------------------------- | -------------------------------------------------------------- |
-| `make check`                        | Le passage de compilation, sans binaire. Le signal le plus rapide sur les erreurs de types. |
+| `make check`                        | Le contrôle de compilation, sans binaire. Le signal le plus rapide sur les erreurs de types. |
 | `make build` / `make build_release` | Le binaire serveur dans `build/`.                                       |
 | `make run`                          | Backend seulement.                                                      |
 | `make test`                         | La suite de specs complète. Démarre d’abord un PostgreSQL jetable sur le port 5433. |

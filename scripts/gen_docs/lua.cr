@@ -40,7 +40,8 @@
 #
 # The page tables carry Function | Signature | Purpose. The util, date, and
 # math rows are sorted by function name; the document and notification rows
-# keep their code-table order.
+# keep their code-table order. French purpose cells come from the lua-api
+# overlay; a missing translation stops the generation.
 
 require "json"
 require "./fr_overlay"
@@ -374,9 +375,16 @@ util_rows = util_rows.sort_by(&.function)
 date_rows = date_rows.sort_by(&.function)
 math_rows = math_rows.sort_by(&.function)
 
-def md_table(rows : Array(OutRow), header : Array(String) = ["| Function | Signature | Purpose |", "| --- | --- | --- |"]) : String
+def md_table(rows : Array(OutRow), header : Array(String) = ["| Function | Signature | Purpose |", "| --- | --- | --- |"], ov : String? = nil) : String
   table = header.dup
-  rows.each { |r| table << "| `#{r.function}` | `#{esc(r.signature)}` | #{esc(r.purpose)} |" }
+  rows.each do |r|
+    purpose = r.purpose
+    if ov
+      purpose = GenDocs::FrOverlay.fetch(ov, "purpose_#{r.function}")
+      fail!("lua-api.json: missing French purpose for #{r.function}") if purpose.empty?
+    end
+    table << "| `#{r.function}` | `#{esc(r.signature)}` | #{esc(purpose)} |"
+  end
   table.join("\n")
 end
 
@@ -418,37 +426,46 @@ parts << [
 # ── French page ──────────────────────────────────────────────────────────
 
 ov = "lua-api"
-fr_header = ["| #{GenDocs::FrOverlay.fetch(ov, "col_function", "Function")} | #{GenDocs::FrOverlay.fetch(ov, "col_signature", "Signature")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose", "Purpose")} |", "| --- | --- | --- |"]
+overlay_keys = [
+  "description", "generated_note", "intro", "doc_heading", "doc_intro",
+  "note_fence_open", "note_text", "note_fence_close", "notification_heading",
+  "util_heading", "date_heading", "math_heading", "col_function", "col_signature",
+  "col_purpose", "related_heading", "related_lifecycle", "related_event_hooks",
+  "related_sidecars",
+] + (document_out + notification_out + util_rows + date_rows + math_rows).map { |row| "purpose_#{row.function}" }
+GenDocs::FrOverlay.validate(ov, overlay_keys)
+
+fr_header = ["| #{GenDocs::FrOverlay.fetch(ov, "col_function")} | #{GenDocs::FrOverlay.fetch(ov, "col_signature")} | #{GenDocs::FrOverlay.fetch(ov, "col_purpose")} |", "| --- | --- | --- |"]
 fr_parts = [] of String
 fr_parts << <<-FRONTMATTER
   ---
   title: API Lua
-  description: "#{GenDocs::FrOverlay.fetch(ov, "description", "")}"
+  description: "#{GenDocs::FrOverlay.fetch(ov, "description")}"
   audience: [developer]
   type: reference
   features: [AUT-08, DOM-08]
   verified_at: f1409cdc
   ---
   FRONTMATTER
-fr_parts << GenDocs::FrOverlay.fetch(ov, "generated_note", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "intro", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "doc_heading", "")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "doc_intro", "")
-fr_parts << md_table(document_out, fr_header)
-fr_parts << [GenDocs::FrOverlay.fetch(ov, "note_fence_open", ":::note"), GenDocs::FrOverlay.fetch(ov, "note_text", ""), GenDocs::FrOverlay.fetch(ov, "note_fence_close", ":::")].join("\n")
-fr_parts << GenDocs::FrOverlay.fetch(ov, "notification_heading", "")
-fr_parts << md_table(notification_out, fr_header)
-fr_parts << GenDocs::FrOverlay.fetch(ov, "util_heading", "")
-fr_parts << md_table(util_rows, fr_header)
-fr_parts << GenDocs::FrOverlay.fetch(ov, "date_heading", "")
-fr_parts << md_table(date_rows, fr_header)
-fr_parts << GenDocs::FrOverlay.fetch(ov, "math_heading", "")
-fr_parts << md_table(math_rows, fr_header)
-fr_parts << "## #{GenDocs::FrOverlay.fetch(ov, "related_heading", "Related")}"
+fr_parts << GenDocs::FrOverlay.fetch(ov, "generated_note")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "intro")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "doc_heading")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "doc_intro")
+fr_parts << md_table(document_out, fr_header, ov)
+fr_parts << [GenDocs::FrOverlay.fetch(ov, "note_fence_open"), GenDocs::FrOverlay.fetch(ov, "note_text"), GenDocs::FrOverlay.fetch(ov, "note_fence_close")].join("\n")
+fr_parts << GenDocs::FrOverlay.fetch(ov, "notification_heading")
+fr_parts << md_table(notification_out, fr_header, ov)
+fr_parts << GenDocs::FrOverlay.fetch(ov, "util_heading")
+fr_parts << md_table(util_rows, fr_header, ov)
+fr_parts << GenDocs::FrOverlay.fetch(ov, "date_heading")
+fr_parts << md_table(date_rows, fr_header, ov)
+fr_parts << GenDocs::FrOverlay.fetch(ov, "math_heading")
+fr_parts << md_table(math_rows, fr_header, ov)
+fr_parts << "## #{GenDocs::FrOverlay.fetch(ov, "related_heading")}"
 fr_parts << [
-  GenDocs::FrOverlay.fetch(ov, "related_lifecycle", ""),
-  GenDocs::FrOverlay.fetch(ov, "related_event_hooks", ""),
-  GenDocs::FrOverlay.fetch(ov, "related_sidecars", ""),
+  GenDocs::FrOverlay.fetch(ov, "related_lifecycle"),
+  GenDocs::FrOverlay.fetch(ov, "related_event_hooks"),
+  GenDocs::FrOverlay.fetch(ov, "related_sidecars"),
 ].join("\n")
 
 Dir.mkdir_p(File.dirname(TARGET))

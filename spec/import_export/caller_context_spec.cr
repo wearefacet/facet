@@ -121,6 +121,51 @@ describe Facet::ImportExport::CallerContext do
       .should be_nil
   end
 
+  describe "role-less payload" do
+    it "rebuilds into the system context for the system account" do
+      with_db do |db|
+        caller = Facet::ImportExport::CallerContext::Caller.new(
+          account_id: "system",
+          role_id: nil,
+          app_id: nil,
+          api_key_id: nil,
+        )
+        rebuilt = Facet::ImportExport::CallerContext.rebuild(db, caller)
+        rebuilt.system?.should be_true
+        rebuilt.account_id.should eq("system")
+      end
+    end
+
+    it "fails closed for a real account with no role, app, or API key" do
+      with_db do |db|
+        caller = Facet::ImportExport::CallerContext::Caller.new(
+          account_id: "impex_non_system",
+          role_id: nil,
+          app_id: nil,
+          api_key_id: nil,
+        )
+        expect_raises(Facet::Jobs::JobError, /carries no role id/) do
+          Facet::ImportExport::CallerContext.rebuild(db, caller)
+        end
+        Facet::ImportExport::CallerContext.rebuild_or_nil(db, caller).should be_nil
+      end
+    end
+
+    it "fails closed for a system-prefixed account that is not the system principal" do
+      with_db do |db|
+        caller = Facet::ImportExport::CallerContext::Caller.new(
+          account_id: "system:assistant",
+          role_id: nil,
+          app_id: nil,
+          api_key_id: nil,
+        )
+        expect_raises(Facet::Jobs::JobError, /carries no role id/) do
+          Facet::ImportExport::CallerContext.rebuild(db, caller)
+        end
+      end
+    end
+  end
+
   describe "live revalidation" do
     it "rebuilds live role, API-key, and app-scoped contexts" do
       with_db do |db|

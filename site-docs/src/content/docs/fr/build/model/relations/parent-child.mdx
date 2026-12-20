@@ -6,7 +6,7 @@ audience: [author]
 features: [DOM-05, DOC-07]
 sidebar:
   order: 1
-verified_at: eee55a2
+verified_at: c5e1886
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -97,7 +97,7 @@ curl -k -X POST "https://facet.localhost:3443/Api/rentals/Booking" \
 
 `-k` ignore la vérification du certificat de l’adresse de développement
 locale. La réponse porte le parent et les enfants créés ; la ligne prend
-ses valeurs de champ par défaut. Dans l’application, la page document du
+ses valeurs de champ par défaut. Dans l’app, la page détail du
 parent crée les enfants et les liste sur des onglets dédiés.
 
 ## Les règles que la composition vous donne
@@ -107,7 +107,7 @@ parent crée les enfants et les liste sur des onglets dédiés.
 | Suppression en cascade | Supprimer le parent supprime ses enfants. |
 | Couplage des verrous | Une écriture sur un enfant verrouille le parent, l’agrégat reste donc cohérent. |
 | Création directe refusée | Un enfant créé hors de son parent répond `422`. Utilisez la route imbriquée. |
-| Accès hérité | Une permission sur le parent couvre l’enfant, car le chemin de l’enfant prolonge le chemin du parent. |
+| Accès par niveau | L’enfant exige sa propre ligne de permission, en plus de celle du parent. Facet vérifie chaque niveau du chemin — une ligne de rôle sur `Booking` seul ne donne pas accès à `BookingLine`. |
 | Diffusion d’événements | Un changement d’enfant notifie le parent, les champs calculés du parent se mettent donc à jour. |
 
 {/* d2
@@ -141,6 +141,12 @@ l’entrée `children` sur le parent, puis publiez à nouveau.
 Les enfants se créent via le parent. Utilisez la route imbriquée du document
 parent, ou le corps composé montré plus haut.
 
+### Un membre ne peut pas voir les enregistrements enfants
+
+Le rôle ne contient aucune ligne pour le doctype enfant. Accordez l’accès au
+doctype enfant en plus du parent — voir
+[Rôles et permissions](/fr/admin/people/roles-and-permissions/).
+
 ### L’enfant apparaît sous un autre parent après une copie
 
 C’est impossible. Une copie rattache l’enfant au parent copié, jamais au
@@ -156,6 +162,6 @@ d’agrégat avec un champ de référence. Voir
 ## Voir aussi
 
 - [Schéma de doctype (référence)](/fr/reference/doctype-schema/) — les clés `children` et `member_of` en détail.
-- [Champs calculés](/fr/build/model/data/computed-fields/) — sommer sur les enfants, le schéma du total de réservation.
+- [Champs calculés](/fr/build/model/data/computed-fields/) — calculer une somme sur les enfants, le modèle du total de réservation.
 - [Commentaires et pièces jointes](/fr/build/model/relations/comments-attachments/) — attacher un panneau de discussion au parent.
 - [Documents, doctypes et projections](/fr/build/deeper/documents-and-projections/) — comment le lien vers le parent est stocké.

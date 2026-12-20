@@ -1,7 +1,7 @@
 ---
 type: how-to
 title: Link documents together
-description: Connect documents with reference fields, restrain pickers with filters, and show users who points at a document.
+description: Connect documents with reference fields, restrain pickers with filters, and show incoming links.
 audience: [author]
 features: [DOC-05, DOC-10]
 sidebar:
@@ -81,7 +81,7 @@ token. Facet stores the qualified form in every case:
 | --- | --- |
 | `EQ-2026-0001` | `equipment.Item.EQ-2026-0001` |
 | `equipment.Item.EQ-2026-0001` | `equipment.Item.EQ-2026-0001` |
-| `urn:facet:equipment:Item:EQ-2026-0001` | `equipment.Item.EQ-2026-0001` |
+| `urn:facet:equipment.Item.EQ-2026-0001` | `equipment.Item.EQ-2026-0001` |
 
 ### Restrain the picker with a filter
 
@@ -117,18 +117,18 @@ element in turn, and rejects a list that names the same target twice:
 
 ### Link inside long text
 
-A `longtext` field accepts markdown links to documents. Both forms below
-produce a link on the page and count as a link in the index:
+A `longtext` field accepts markdown links to documents. Both link forms below
+render a document capsule and count in the link index:
 
 ```markdown
-Checked with [Nadia](urn:facet:iam:Account:nadia@brightwater.example).
+Checked with [Nadia](urn:facet:iam.Account.nadia@brightwater.example).
 
 Follow-up for [Main tent 10x15](equipment.Item.EQ-2026-0001).
 ```
 
-Both forms count: a `urn:facet:` token anywhere in the text, and a markdown
-link whose address is a document. A dotted address typed in plain prose,
-without a link, does not count.
+Link indexing also accepts a bare canonical `urn:facet:...` token anywhere in
+the text. A dotted address typed in plain prose, without a markdown link,
+does not count.
 
 ## Example
 
@@ -144,10 +144,16 @@ Three Brightwater references, each pointing at a different kind of target:
 }
 ```
 
-On each document page, the **Referenced by** section lists the documents that
-point here. Before a delete, Facet warns:
-`N document(s) reference it — deleting it leaves those links dangling`. The
-delete is never blocked; the warning is there to inform the choice.
+On each document page, **Referenced by** lists readable, live documents whose
+links contain the current document's live URN. It omits sidecar records and
+owned children, which have their own panels. A link pinned with `?state=...`
+does not match the live document.
+
+Before a delete, Facet runs the backlink query without the panel's
+sidecar-and-child exclusion. A nonzero count shows this warning:
+`{count} document(s) reference it — deleting it leaves those links dangling. Moved to Deleted — you can restore it until retention prunes it.`
+The delete is never blocked. It soft-deletes the document, and you can restore
+it until retention prunes it.
 
 ## Troubleshooting
 
@@ -168,7 +174,7 @@ keeps the stored value but resolves nothing for you.
 
 ## Related
 
-- [Links and back-references (engineering doc)](https://github.com/wearefacet/facet/blob/main/doc/backend/links.md) — how the link index works.
+- [Links and back-references (engineering doc)](https://github.com/wearefacet/facet/blob/master/doc/backend/links.md) — how the link index works.
 - [Parent and child documents](/build/model/relations/parent-child/) — model owned children instead of loose references.
 - [Share data across domains](/build/model/relations/across-domains/) — the grant contract behind cross-domain references.
 - [Documents, doctypes and projections](/build/deeper/documents-and-projections/) — where the link index lives.

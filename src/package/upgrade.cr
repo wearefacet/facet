@@ -275,7 +275,9 @@ module Facet
       # every surface. System and preview contexts pass the enforcers
       # unchanged. A release that ships apps is refused for an app-scoped
       # caller: the packaged app writes run under the system actor and
-      # replace operator-only fields (`App::FieldGuard`).
+      # replace operator-only fields (`App::FieldGuard`). The domain
+      # surfaces and the seed documents run the same preflight as the
+      # portable import, including the role-template authority ceiling.
       def self.authorization_error(
         db : DB::Connection,
         envelope : Archive::Envelope,
@@ -285,11 +287,38 @@ module Facet
         if label = missing_surface_permission(db, envelope, installed, auth_context)
           return Facet::ServiceError.new(403, "Forbidden — missing #{label}")
         end
+        if err = domain_surface_authorization_error(db, envelope, installed, auth_context)
+          return err
+        end
         if auth_context.app_id && !envelope.apps.empty?
           return Facet::ServiceError.new(403,
             "Forbidden — app-scoped callers cannot apply packaged app changes")
         end
         nil
+      end
+
+      # Preflights the surfaces each domain bundle writes on its target
+      # (doctypes, document views, collection views, bundled role templates,
+      # bundled documents) and the envelope's seed documents. Existing rows
+      # need update, new rows need create, and removed views need delete.
+      private def self.domain_surface_authorization_error(
+        db : DB::Connection,
+        envelope : Archive::Envelope,
+        installed : Records::Installed,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        map = {} of String => String
+        envelope.domains.sort_by(&.name).each do |entry|
+          target = installed.domain_map[entry.name]? || entry.name
+          map[entry.name] = target
+          target_exists = Util::Projections.exists?(db, "core", "Domain", target)
+          if err = Domain::Portable::Import.authorization_error(
+               db, entry.bundle, target, target_exists, auth_context
+             )
+            return err
+          end
+        end
+        Domain::Portable::Import.documents_authorization_error(db, envelope.seed, map, auth_context)
       end
 
       private def self.missing_surface_permission(

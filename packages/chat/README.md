@@ -96,10 +96,22 @@ The facade config, the `open()` / `mount()` argument, and the element properties
 | `fetch`    | `typeof fetch`           | global `fetch`        | The host's authed fetch. See "Host auth".                                    |
 | `appId`    | `string`                 | —                     | The `app.App` id this assistant is scoped to. Drives the rail filter.        |
 | `language` | `string`                 | —                     | BCP-47 tag. Baked into the backend's `## Language` prompt block.             |
+| `locale`   | `'en' \| 'fr'`           | `'en'`                | UI locale for the built-in catalogs.                                         |
+| `messages` | `ChatMessagesOverrides`  | selected catalog      | UI copy overrides. Missing keys use the selected locale.                     |
 | `name`     | `string`                 | `'Assistant'`         | Display name in the window header and the turn headers.                      |
 | `driver`   | `AssistantDriver`        | `HttpAssistantDriver` | Transport override.                                                          |
 | `tokens`   | `Record<string, string>` | —                     | `--facet-*` design-token overrides, set on the mounted elements.             |
 | `bubble`   | `boolean`                | `false`               | Floating mount only: show the launcher while the window is closed.           |
+
+### UI messages
+
+Set `locale: 'fr'` to use the complete built-in French catalog. The default is `locale: 'en'`. Both catalogs cover the window controls, conversation rail, thread, composer, tool calls, usage meter, errors, empty states, data cards, Mermaid states, copy actions, and relative time.
+
+Pass `messages` to override copy in the selected catalog. Missing keys use that catalog. `createChatMessages(overrides, locale)` applies the same precedence. The package also exports `englishMessages` and `frenchMessages`.
+
+The facade applies locale and message changes to a live mount through `configure()`. Each custom element keeps its own catalog. `locale` works as a property or attribute. `messages` is property-only.
+
+The `language` option still controls only the backend's `## Language` prompt block. `locale` and `messages` change UI copy only. They never change the conversation-create payload.
 
 ## Host auth
 
@@ -129,6 +141,8 @@ FacetAssistant.open({
 `X-Requested-With` must ride every state-changing call — Facet rejects POST/PATCH without it (`403`). The driver sends POST for create / stream / cancel / record and PATCH for archive; the DPoP proof must cover the request method and URL. Read Facet's OAuth documentation for the token and proof details.
 
 ## Error and empty states
+
+These examples use the default English catalog:
 
 | State                        | What the user sees                                                                                                                           |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |

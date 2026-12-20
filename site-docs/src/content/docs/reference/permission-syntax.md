@@ -51,12 +51,20 @@ forms:
 | `crm.Project` | `crm.Project`, plus its sidecar doctypes by prefix. A composition child (`member_of`) is not covered — it needs its own line. |
 | `*.*` | Every doctype in every domain. The only wildcard form. |
 
-Enforcement checks a composition child level by level. A child doctype
-(`member_of`) is reachable only when the role holds a line on the child
-itself and every ancestor level keeps its own line: `read on crm.Order` and
-`read on crm.Line` together. A parent line alone answers `403`, and a
+A `read on core.Comment` line serves the flat `/Api/core/Comment` route,
+but not a nested route under a host. The nested route uses the host path
+and the sidecar name.
+
+Enforcement checks a composition child (`member_of`) level by level,
+except for the metadata exceptions below. The child and every ancestor
+need a line for that level. The role needs `read on crm.Order` and
+`read on crm.Line` together. A parent line alone answers `403`. A
 full-path line (`crm.Order.Line`) does not substitute for the per-level
-lines.
+lines. A `read on hr` or `*.*` line covers every level.
+
+The `core.CollectionView` and `core.DocumentView` children of
+`core.DocType`, and `core.DocType` and `core.Domain`, follow the metadata
+gate: they require no ancestor line or parent-chain scope.
 
 Rules the validator enforces:
 
@@ -170,7 +178,7 @@ A holder of this role can:
 - Delete tickets — no `delete` line reaches `helpdesk.Ticket`, and a
   delete never rides the `update` line.
 - Read or write replies without the `helpdesk.TicketReply` line: the nested
-  route answers `403`, and the flat reply list comes back empty.
+  route and the flat reply list answer `403`.
 - Delete another agent's reply — the `mine` scope misses, so the
   answer is `404`.
 - Update a closed ticket — the `unresolved` scope misses.

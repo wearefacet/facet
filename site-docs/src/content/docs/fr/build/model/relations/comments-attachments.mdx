@@ -6,7 +6,7 @@ audience: [author]
 features: [DOM-06]
 sidebar:
   order: 3
-verified_at: eee55a2
+verified_at: f1881aa
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -17,8 +17,8 @@ discute de la réparation et garde les photos des dégâts. Facet place les deux
 **attachments**. Les enregistrements se trouvent dans leurs propres doctypes,
 dans le domaine `core` — le moteur nomme cette forme un **sidecar**, et c’est
 la dernière fois que cette page emploie le mot. Le doctype hôte déclare les
-panneaux qu’il porte ; une déclaration sert tous les doctypes qui
-veulent le panneau, vous ne copiez donc jamais la logique des commentaires
+panneaux qu’il porte ; une déclaration sert à tous les doctypes qui
+veulent le panneau ; vous ne copiez donc jamais la logique des commentaires
 dans votre domaine.
 
 ## Quand l’utiliser
@@ -78,7 +78,7 @@ l’hôte. `target` est la valeur par défaut et presque toujours le bon choix.
 
 ### Vérifier les droits
 
-Une permission de panneau imbriqué suit le chemin de l’hôte. En pratique :
+Un grant de panneau imbriqué suit le chemin de l’hôte. En pratique :
 
 | Droit de l’appelant | Ce qu’il permet |
 | --- | --- |
@@ -93,7 +93,7 @@ explicite pour l’action.
 ### Voir le panneau
 
 Ouvrez un document. Le panneau se tient à côté de la page et affiche un
-onglet par panneau déclaré, avec un compte par onglet. Les commentaires
+onglet par panneau déclaré, avec un compteur par onglet. Les commentaires
 acceptent le markdown, gèrent les réponses et notifient une personne quand
 vous la mentionnez. Les pièces jointes affichent le type, la taille,
 l’auteur du téléversement et l’heure.
@@ -102,8 +102,16 @@ Une mention est un lien vers un compte. Les deux formes fonctionnent dans un
 corps de commentaire :
 
 ```markdown
-Ping [Tom](urn:facet:iam:Account:tom@brightwater.example) about the pole set.
+Ping [Tom](urn:facet:iam.Account.tom@brightwater.example) about the pole set.
+
+Ping urn:facet:iam.Account.tom@brightwater.example about the pole set.
 ```
+
+Le sélecteur insère la forme lien. La forme URN sans lien envoie aussi une
+notification lors des écritures API et des scripts, mais l’éditeur l’affiche
+comme texte brut. La même mention fonctionne dans chaque champ `longtext` de n’importe
+quel doctype — le chemin de notification emprunte le pipeline d’écriture, pas
+un script de commentaire. Un doctype n’a besoin d’aucune déclaration pour cela.
 
 ## Exemple
 
@@ -117,8 +125,8 @@ curl -k -X POST "https://facet.localhost:3443/Api/equipment/MaintenanceTicket/MT
 ```
 
 `-k` ignore la vérification du certificat de l’adresse de développement
-locale. Facet déduit le `target` du chemin et l’`author` de l’appelant. Une
-clé `target` dans le corps répond `400` — la route est propriétaire de ce
+locale. Facet renseigne le `target` à partir du chemin et l’`author` de
+l’appelant. Une clé `target` dans le corps répond `400` — la route gère ce
 champ.
 
 ## Dépannage
@@ -148,7 +156,7 @@ reviennent pas avec l’hôte.
 
 ## Voir aussi
 
-- [Doctypes sidecar (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/main/doc/backend/sidecar.md) — le contrat sidecar complet.
+- [Doctypes sidecar (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/master/doc/backend/sidecar.md) — le contrat sidecar complet.
 - [Fichiers dans les champs](/fr/build/model/data/files/) — stockez des fichiers dans des champs, pas seulement dans le panneau.
 - [Notifications et mentions](/fr/build/model/automation/notifications/) — ce que déclenche une mention.
 - [Application de l’autorisation](/fr/admin/under-the-hood/how-access-is-enforced/) — les deux gardes-fous derrière chaque action de panneau.

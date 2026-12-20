@@ -53,7 +53,7 @@ clone the repository; you download three files and run Compose.
    The backend entrypoint applies migrations and seeds the core schema on
    every boot. No manual schema step.
 
-3. Create the first administrator:
+4. Create the first administrator:
 
    ```sh
    docker compose run --rm backend seed:admin ops@your-company.tld
@@ -62,7 +62,7 @@ clone the repository; you download three files and run Compose.
    The command prints a one-time password. It is shown once — record it in
    a password manager.
 
-4. Open `https://<your-hostname>` (default:
+5. Open `https://<your-hostname>` (default:
    `https://facet.localhost:3443`), sign in with the one-time password, and
    set a real password when prompted.
 
@@ -71,7 +71,7 @@ clone the repository; you download three files and run Compose.
    network, and the edge proxies to it. Port `3000` is not published on the
    host.
 
-5. Check the stack is healthy:
+6. Check the stack is healthy:
 
    ```sh
    curl -fsS https://<your-hostname>/Healthcheck
@@ -99,10 +99,10 @@ clone the repository; you download three files and run Compose.
 - **One password source.** Compose interpolates both sides of
   `DATABASE_URL` from the same `POSTGRES_*` keys, so the Postgres password
   exists in exactly one place — `.env`.
-- **The master key protects the stored secrets.** `FACET_SECRETS_MASTER_KEY`
-  encrypts password hashes, API credentials, and TOTP seeds at rest. The
-  store refuses to boot with a key shorter than 32 bytes. Losing it makes
-  the stored secrets unreadable — keep it with the rest of your secrets.
+- **The master key encrypts sealed secrets.** `FACET_SECRETS_MASTER_KEY`
+  encrypts `sealed` payloads at rest. The store refuses to boot with a key
+  shorter than 32 bytes. Losing it makes the sealed secrets unreadable — keep
+  it with the rest of your secrets.
 
 ## Before you go live
 
@@ -131,9 +131,9 @@ first real user signs in.
 ## Related
 
 - [Run with containers](/admin/install/containers/) — images, tags, config mounting, and the TLS edge.
-- [First start and bootstrap](/admin/install/bootstrap/) — the commands behind step 3.
+- [First start and bootstrap](/admin/install/bootstrap/) — the commands behind step 4.
 - [Configuration files](/admin/configure/configuration-files/) — every key the config file takes.
 - [Database migrations](/admin/keep-running/migrations/) — what the entrypoint runs at boot.
-- Internals on GitHub: [first-deployment.md](https://github.com/wearefacet/facet/blob/main/doc/ops/first-deployment.md), [container-images.md](https://github.com/wearefacet/facet/blob/main/doc/ops/container-images.md).
+- Internals on GitHub: [first-deployment.md](https://github.com/wearefacet/facet/blob/master/doc/ops/first-deployment.md), [container-images.md](https://github.com/wearefacet/facet/blob/master/doc/ops/container-images.md).
 - [Security and governance](/discover/security/)
 - [System requirements](/admin/install/requirements/)

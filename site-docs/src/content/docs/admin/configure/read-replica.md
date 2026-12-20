@@ -220,8 +220,10 @@ The watermark poll fails, or the breaker is open: the replica is
 unreachable, the credentials are wrong, or the lag sits above
 `replica_recover_lag_bytes`. The gauge `facet_db_replica_healthy{database="main"}` reads
 `0` while the poll fails, and the log carries a `WARN` from source
-`facet.db.replica` at most every ten seconds. Fix the connection and the
-reads return to the replica on the next successful poll.
+`facet.db.replica` at most every ten seconds. Fix the connection. While the
+breaker is open, reads return to the replica after `replica_recover_after`
+consecutive successful polls, each with lag at or under
+`replica_recover_lag_ms`.
 
 **`facet_db_ro_fallback` reads `1` for a long time.**
 
@@ -290,5 +292,5 @@ an `X-Facet-LSN` header.
 - [Health and metrics names](/reference/health-metrics-names/) — every
   metric name, generated from the source.
 - Internals on GitHub:
-  [read-replica.md](https://github.com/wearefacet/facet/blob/main/doc/backend/read-replica.md) —
+  [read-replica.md](https://github.com/wearefacet/facet/blob/master/doc/backend/read-replica.md) —
   the routing table and the watermark in full.

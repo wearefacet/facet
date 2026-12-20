@@ -10,6 +10,7 @@ Plans are temporary. A plan retires into the docs it produced.
 | [`domain-restore.md`](domain-restore.md)                            | Restore a dropped domain — `Domain::Restore` feasibility study (draft — seven open decisions in §8) |
 | [`longtext-mermaid.md`](longtext-mermaid.md)                                | Mermaid diagrams in longtext markdown (planned — the skill corpus already documents the behaviour) |
 | [`marketplace-v1.md`](marketplace-v1.md)                            | Marketplace v1 — installable packages (shipped in `0.2.7` — see the status line) |
+| [`memory-bloat-review-2026-12-20/`](memory-bloat-review-2026-12-20/README.md) | Memory bounds audit — 58 draft issue plans (static review 2026-12-20) |
 | [`passkey-mfa-channel.md`](passkey-mfa-channel.md)                          | Passkey (WebAuthn) as an MFA channel — feasibility study, five open decisions in §8 |
 | [`portable-domains.md`](portable-domains.md)                        | Bulk documents in portable-domain import/export (implemented in `0.2.7`) |
 | [`unified-predicate-compiler.md`](unified-predicate-compiler.md)    | One predicate compiler — collection filters, RBAC scopes, and context sets (implemented in `0.2.7` — retired into [`backend/filter-set.md`](../backend/filter-set.md) and [`backend/rbac.md`](../backend/rbac.md)) |

@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "../error"
 require "../rbac"
+require "../util/filter_clauses"
 require "../util/filter_set"
 require "../util/pagination"
 
@@ -18,8 +19,9 @@ module Facet
     # spawns fibers. All mutations to the table belong to `Index::Manager`.
     #
     # Authorization mirrors the global audit log (`Audit::List`): the
-    # caller must hold wildcard `read` permission (`*.*`). Scoped or `All`
-    # both pass; `Denied` answers `403`.
+    # caller must hold an unrestricted wildcard `read` permission (`*.*`)
+    # with no app-grant ceiling. A scoped wildcard line, an app-scoped
+    # identity, or a denied caller answers `403`.
     module List
       # One row of `doctype_indexes`.
       record Row,
@@ -73,9 +75,8 @@ module Facet
         items_per_page : Int32 = 100,
         auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
       ) : Result | Facet::ServiceError
-        # Authorize: wildcard read only — the operator surface.
-        result = auth_context.can?("read", "*.*")
-        return error(403, "Forbidden") if result.is_a?(RBAC::CanResult::Denied)
+        # Authorize: unrestricted wildcard read only — the operator surface.
+        return error(403, "Forbidden") unless auth_context.operator_authorized?("read")
 
         # Validate the filter map before any SQL builds: a wrong key or an
         # unsupported operator answers 422, never a silent unfiltered
@@ -83,7 +84,12 @@ module Facet
         filter_error = validate_filters(filters)
         return filter_error if filter_error
 
-        where_sql, params = build_where(filters)
+        where_result = begin
+          build_where(filters)
+        rescue ex : Util::FilterClauses::FilterGrammarError
+          return filter_grammar_error(ex.filter_key, ex.reason, ex.message.to_s)
+        end
+        where_sql, params = where_result
         order_sql = build_order_sql(sort)
         offset = Facet::Util::Pagination.offset(page, items_per_page)
         return Facet::Util::Pagination.error if offset.nil?
@@ -123,6 +129,11 @@ module Facet
       # the allowed set. A known key with a malformed value stays lenient,
       # like the document list's scalar filters.
       private def self.validate_filters(filters : Hash(String, JSON::Any)) : Facet::ServiceError?
+        if filters.size > Util::FilterSet::MAX_FILTERS
+          return filter_grammar_error("filters", "too_many_filters",
+            "Too many filters: #{filters.size} (maximum #{Util::FilterSet::MAX_FILTERS})")
+        end
+
         filters.each do |key, _value|
           field, _op = Util::FilterSet.parse_filter_key(key)
 
@@ -166,6 +177,11 @@ module Facet
             clauses << clause
             params << param
           end
+        end
+
+        if params.size > Util::FilterSet::MAX_FILTER_BINDS
+          raise Util::FilterClauses::FilterGrammarError.new("filters", "too_many_filter_binds",
+            "Filters emit too many bound values: #{params.size} (maximum #{Util::FilterSet::MAX_FILTER_BINDS})")
         end
 
         {clauses.empty? ? "TRUE" : clauses.join(" AND "), params}

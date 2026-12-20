@@ -6,6 +6,7 @@ require "redis"
 require "../database"
 require "../error"
 require "../secrets/store"
+require "./auth_state"
 require "./policy"
 
 module Facet
@@ -99,7 +100,9 @@ module Facet
 
       # True when `code` matches the active TOTP enrollment or consumes one
       # of the account's single-use backup codes. A non-enrolled account has
-      # no active MFA factor to confirm against.
+      # no active MFA factor to confirm against. A TOTP code consumes its
+      # accepted time step atomically, so the same code cannot confirm a
+      # second request.
       private def self.confirm_active_mfa?(
         db : DB::Connection,
         account_id : String,
@@ -111,7 +114,9 @@ module Facet
 
         if secret = Secrets.reveal(db, doc_ref, MFA_SLOT)
           step = TOTP.validate(secret, code, window: Config.mfa.totp.window)
-          return true unless step.nil?
+          if step
+            return AuthState.try_advance_totp_step(db, doc_ref, step)
+          end
         end
 
         BackupCodes.consume(db, account_id, code)

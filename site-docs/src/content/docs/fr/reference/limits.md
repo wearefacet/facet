@@ -13,7 +13,7 @@ Un opérateur planifie la capacité ou examine un refus, et a besoin du plafond
 exact et de son origine. Cette page liste chaque limite stricte que le moteur
 applique, avec sa valeur, la clé de configuration ou la constante qui la
 porte, et le chemin et la ligne du code source. Les valeurs affichées sont les
-valeurs par défaut ; un fichier de configuration ou une épingle dans les
+valeurs par défaut ; un fichier de configuration ou une clé épinglée dans les
 Paramètres système peut changer celles qui dépendent d’une clé.
 
 ## Téléversements, imports et fichiers
@@ -33,16 +33,16 @@ Paramètres système peut changer celles qui dépendent d’une clé.
 
 | Limite | Valeur | Clé de configuration / constante | Source |
 | --- | --- | --- | --- |
-| Taille de page des listes | 100 par défaut, 1,000 au maximum | `MAX_ITEMS` | `src/http/list_request.cr:28-29,95` |
+| Taille de page des listes | 100 par défaut, 1,000 maximum | `MAX_ITEMS` | `src/http/list_request.cr:28-29,95` |
 | Paramètre de liste inconnu | réponse `422` | — (admission stricte) | `src/http/list_request.cr:476` |
-| Valeurs d’un filtre `__in` | 100 au maximum | `MAX_IN_VALUES` | `src/util/filter_set.cr:19`, `src/util/predicate_compiler.cr:619` |
+| Valeurs d’un filtre `__in` | 100 maximum | `MAX_IN_VALUES` | `src/util/filter_set.cr:19`, `src/util/predicate_compiler.cr:619` |
 | Plafond des agrégats comptés | 1,000 | `COUNT_CAP` | `src/http/responders.cr:604` |
 | Plafond des sous-listes d’artefacts (grants, références) | 500 | `Artifact::Admin::SUB_LIST_CAP` | `src/artifact/admin.cr:84` |
 | Résultats de recherche par doctype | 5 | `MAX_PER_DOCTYPE` | `src/search/query.cr:20` |
 | Résultats de recherche au total | 25 | `MAX_TOTAL` | `src/search/query.cr:23` |
 | Profondeur de composition de la recherche | 8 | `MAX_DEPTH` | `src/search/query.cr:27` |
-| Longueur de `display_name` | 255 caractères | plafond de colonne | `src/document/display_name.cr:32` |
-| Longueur du corpus `search` | 256 caractères | plafond de colonne | `src/document/search.cr:33` |
+| Longueur de `display_name` | 255 caractères | limite de colonne | `src/document/display_name.cr:32` |
+| Longueur du corpus `search` | 256 caractères | limite de colonne | `src/document/search.cr:33` |
 
 ## Rétention et journal des mutations
 
@@ -52,8 +52,8 @@ Paramètres système peut changer celles qui dépendent d’une clé.
 | Surcharge de rétention par doctype | non définie (fichier uniquement) | `mutations.retention_overrides` | `src/mutation/config.cr:55` |
 | Cron de compactage | `45 3 * * *` | `mutations.compaction_cron` | `src/mutation/config.cr:61` |
 | Fenêtre de fusion à l’écriture des mises à jour | 3 minutes ; `0` désactive | `mutations.coalesce_window_minutes` | `src/mutation/config.cr:84` |
-| Rétention du contenu des tombstones | 30 jours ; `0` conserve pour toujours | `tombstone.content_retention_days` (épinglable à l’exécution) | `src/config.cr:258-260` |
-| Cron de purge des tombstones | `15 4 * * *` | `tombstone.prune_cron` | `src/config.cr:258-260` |
+| Rétention du contenu des documents supprimés | 30 jours ; `0` conserve pour toujours | `tombstone.content_retention_days` (épinglable à l’exécution) | `src/config.cr:258-260` |
+| Cron de purge des documents supprimés | `15 4 * * *` | `tombstone.prune_cron` | `src/config.cr:258-260` |
 | Intervalle des instantanés périodiques | toutes les 10 mutations | `snapshot_every` | `src/config.cr:36` |
 | Plafond de retour arrière d’un cluster d’audit | 1,000 mutations | constante | `src/audit/rollback.cr:103` |
 
@@ -61,23 +61,23 @@ Paramètres système peut changer celles qui dépendent d’une clé.
 
 | Limite | Valeur | Clé de configuration / constante | Source |
 | --- | --- | --- | --- |
-| Timeout de livraison | 10 s par tentative | `webhook.timeout_s` | `src/webhook/config.cr:42` |
-| Tentatives de livraison | 5, avec backoff 10 / 60 / 300 / 1,800 / 7,200 s | `webhook.max_attempts`, `webhook.backoff_seconds` | `src/webhook/config.cr:43-48` |
+| Timeout de livraison | 10 s pour la connexion + 10 s pour la lecture, par tentative | `webhook.timeout_s` | `src/webhook/config.cr:42`, `src/webhook/transport.cr:39,70,100-101,115-117` |
+| Tentatives de livraison | 5 tentatives au total par défaut ; quatre attentes de 10 / 60 / 300 / 1,800 s ; la temporisation par défaut de 7,200 s ne s’applique que si `max_attempts` > 5 | `webhook.max_attempts`, `webhook.backoff_seconds` | `src/webhook/config.cr:43-48`, `src/jobs/queries.cr:113-138` |
 | Schéma d’URL autorisé | https uniquement par défaut | `webhook.allow_insecure_urls` | `src/webhook/config.cr:42-48` |
 | Hôtes autorisés | non défini (tout hôte public) | `webhook.allowed_hosts` | `src/webhook/config.cr:42-48` |
 | Cron de réconciliation | `7 */1 * * *` | `webhook.reconcile_cron` | `src/webhook/config.cr:42-48` |
 | Fenêtre de réconciliation | 24 heures — doit rester sous `jobs.retention_days`, validé au démarrage | `webhook.reconcile_window_hours` | `src/webhook/config.cr:42-48`, `src/config.cr:470-478` |
 
-## Jobs, événements et cron
+## Tâches, événements et cron
 
 | Limite | Valeur | Clé de configuration / constante | Source |
 | --- | --- | --- | --- |
-| Rétention des lignes de jobs | 30 jours | `jobs.retention_days` | `src/jobs/config.cr:31-37` |
-| TTL du bail d’un job | 60 s | `jobs.lease_ttl_s` | `src/jobs/config.cr:31-37` |
-| TTL du bail long d’un job | 3,600 s | `jobs.long_lease_ttl_s` | `src/jobs/config.cr:31-37` |
-| Taille de lot des jobs | 32 | `jobs.batch` | `src/jobs/config.cr:31-37` |
+| Rétention des lignes de tâches | 30 jours | `jobs.retention_days` | `src/jobs/config.cr:31-37` |
+| TTL du bail d’une tâche | 60 s | `jobs.lease_ttl_s` | `src/jobs/config.cr:31-37` |
+| TTL du bail long d’une tâche | 3,600 s | `jobs.long_lease_ttl_s` | `src/jobs/config.cr:31-37` |
+| Taille de lot des tâches | 32 | `jobs.batch` | `src/jobs/config.cr:31-37` |
 | maxlen du flux d’événements | 1,000,000 entrées | `event.stream.maxlen` | `src/event/config.cr:35-38` |
-| Partitions d’événements | 16, 32 au maximum | `event.stream.partitions` | `src/event/config.cr:35-38` |
+| Partitions d’événements | 16, maximum 32 | `event.stream.partitions` | `src/event/config.cr:35-38` |
 | Seuil d’alerte de retard des événements | 100,000 entrées | `event.stream.lag_warn_entries` | `src/event/config.cr:35-38` |
 
 ## Base de données et MCP
@@ -99,9 +99,9 @@ Paramètres système peut changer celles qui dépendent d’une clé.
 
 | Limite | Valeur | Clé de configuration / constante | Source |
 | --- | --- | --- | --- |
-| Budget d’instructions | 1,000,000 | défaut du moteur | `src/lua/engine.cr:82-84` |
-| Budget mémoire | 32 MB | défaut du moteur | `src/lua/engine.cr:82-84` |
-| Budget de temps | 0.5 s | défaut du moteur | `src/lua/engine.cr:82-84` |
+| Budget d’instructions | 1,000,000 | valeur par défaut du moteur | `src/lua/engine.cr:82-84` |
+| Budget mémoire | 32 MB | valeur par défaut du moteur | `src/lua/engine.cr:82-84` |
+| Budget de temps | 0.5 s | valeur par défaut du moteur | `src/lua/engine.cr:82-84` |
 
 La section de configuration `lua:` se charge
 (`src/config.cr:168-171,603-612`), mais le bac à sable ne la lit pas —
@@ -114,8 +114,8 @@ pas fait. Enregistré sous l’écart #28.
 | Limite | Valeur | Clé de configuration / constante | Source |
 | --- | --- | --- | --- |
 | Fenêtre du budget de tokens | 30 jours glissants | `WINDOW_DAYS` | `src/assistant/limits.cr:27` |
-| Budget de tokens | le maximum parmi les rôles qui l’autorisent ; non défini = illimité | rôle `assistant_token_budget` | `src/assistant/access.cr:81-100` |
-| Rétention du registre d’usage | 0 (jamais) par défaut ; 31 jours ou plus sans risque | `assistant.usage_retention_days` (épinglable à l’exécution) | `src/assistant/config.cr:63-71,89` |
+| Budget de tokens | maximum parmi les rôles qui l’autorisent ; non défini = illimité | rôle `assistant_token_budget` | `src/assistant/access.cr:81-100` |
+| Rétention du registre d’usage | 0 (jamais) par défaut ; 31+ jours sans risque | `assistant.usage_retention_days` (épinglable à l’exécution) | `src/assistant/config.cr:63-71,89` |
 | Timeout d’un tour | 900 s | `assistant.turn_timeout_seconds` | `src/assistant/config.cr:86-87` |
 | TTL du signal d’annulation | 15 s | `assistant.cancel_ttl_seconds` | `src/assistant/config.cr:86-87` |
 | Plafond du titre d’une conversation | 120 caractères | constante | `src/assistant/routes.cr:65` |
@@ -134,9 +134,9 @@ pas fait. Enregistré sous l’écart #28.
 | TTL du token d’accès | 900 s | `iam.access_token_ttl` | `src/iam/config.cr:66-69` |
 | TTL du refresh token | 1,209,600 s (14 jours) | `iam.refresh_token_ttl` | `src/iam/config.cr:66-69` |
 | Période de grâce du refresh token | 10 s | `iam.refresh_grace_seconds` | `src/iam/config.cr:66-69` |
-| Fenêtre `iat` du DPoP | −10 s / +30 s | constantes | `src/iam/config.cr:66-69` |
+| Fenêtre `iat` du DPoP | −30 s / +10 s | constantes | `src/iam/config.cr:66-69` |
 | TTL du lien d’informations d’identification | 86,400 s (24 h) | `iam.change_password_expiration` (épinglable à l’exécution) | `src/iam/config.cr:62` |
-| Limite de débit des tokens OAuth | 30 requêtes par 300 s par (client, IP) | `DEFAULT_CAP` | `src/oauth/rate_limiter.cr:56-62` |
+| rate limit des tokens OAuth | 30 requêtes par période de 300 s et par couple (client, IP) | `DEFAULT_CAP` | `src/oauth/rate_limiter.cr:56-62` |
 | Clé maîtresse des secrets | ≥ 32 octets décodés | `secrets.master_key` | `src/secrets/config.cr:35` |
 | Coût bcrypt | 12 | `secrets.bcrypt_cost` | `src/secrets/config.cr:44-48` |
 | TTL des secrets en préparation | 900 s | `secrets.staging_ttl` | `src/secrets/config.cr:44-48` |
@@ -147,12 +147,13 @@ pas fait. Enregistré sous l’écart #28.
 | --- | --- | --- | --- |
 | Longueur de l’identifiant d’un index | 63 caractères | constante | `src/index/naming.cr:15` |
 | Tentatives de DDL d’index | 3 | constante | `src/index/manager.cr:47` |
-| Plancher de sondage du watcher de domaines en dev | 100 ms | `dev.domain_watch.poll_ms` | `src/dev/config.cr:66` |
+| Intervalle minimal de sondage de la surveillance des domaines en dev | 100 ms | `dev.domain_watch.poll_ms` | `src/dev/config.cr:66` |
 
 ## Clés épinglables à l’exécution
 
-Une partie de ces limites est aussi un chemin de `core.SystemSettings` : un
-opérateur l’épingle depuis la page des paramètres, sans redéploiement. En font
+Certaines de ces limites correspondent aussi à un chemin de
+`core.SystemSettings` : un opérateur l’épingle depuis la page des paramètres,
+sans redéploiement. En font
 partie `mutations.retention_days`, `tombstone.content_retention_days`,
 `artifact.grant_prune_days`, `artifact.grant_ttl_seconds`,
 `artifact.grant_ttl_media_seconds`, `artifact.prune_after_days`, les réglages

@@ -10,15 +10,15 @@ verified_at: eee55a2
 ---
 
 Chez Brightwater, chaque commercial ne doit voir que les clients qu’il gère.
-Tom traite cinq des dix sociétés ; son collègue s’occupe des autres. Tous
-deux portent le même rôle *Sales*, le rôle ne peut donc pas citer des
+Tom vend à cinq des dix sociétés ; son collègue vend aux autres. Tous
+deux portent le même rôle *Sales*, le rôle ne peut donc pas nommer des
 sociétés : la règle doit dire « vos propres clients ». En tant qu’auteur du
 domaine, vous écrivez cette règle une seule fois sur le doctype Company sous
 la forme d’un **périmètre nommé** : un filtre enregistré sur les propres
 champs du doctype. Un administrateur l’attache ensuite au rôle, et toutes
 les surfaces suivent — listes, recherche, API, apps.
 
-:::note[Cette page est une moitié d’une paire]
+:::note[Cette page forme une paire avec la page admin]
 Cette page couvre le côté **auteur** : déclarer le périmètre et l’ensemble
 de contexte qu’il lit. Le côté **admin** — attacher l’alias à un rôle et
 voir comment Facet l’applique — se trouve dans
@@ -68,14 +68,14 @@ Les valeurs de `where` suivent une seule grammaire :
 | `"$my_teams"` | Les valeurs d’un ensemble de contexte que le domaine déclare, résolues à chaque requête. Un ensemble vide ou non résoluble ne retient aucune ligne. |
 | `"$organizational_unit"` | Le chemin d’unité organisationnelle du compte appelant. |
 
-Un nom de champ peut porter un opérateur, comme les filtres de liste :
-`priority__gte`, `title__match`, `price__lte`. Un nom nu signifie
-égalité. L’ensemble des opérateurs d’un champ vient de ses capacités
-`filters` déclarées. `in` et `ne` accompagnent `eq`, et le type du champ
-plafonne cet ensemble. Un champ sans capacité `filters` déclarée n’accepte
+Un nom de champ peut porter un opérateur, comme les filtres de liste :
+`priority__gte`, `title__match`, `price__lte`. Sans opérateur, le nom
+implique l’égalité. L’ensemble des opérateurs d’un champ vient de ses
+capacités `filters` déclarées. `in` et `ne` accompagnent `eq`, et le type du champ
+limite cet ensemble. Un champ sans capacité `filters` déclarée n’accepte
 que l’égalité. L’opérateur `in` prend un tableau de chaînes littérales —
 100 au plus — et retient les lignes dont la valeur stockée en fait partie.
-Deux clés réservées lisent les colonnes système : `$parent_id` (le lien
+Deux clés réservées lisent les colonnes système : `$parent_id` (le lien
 parent) et `$doc_id` (l’id de la ligne), toutes deux en égalité ou
 non-égalité seulement.
 
@@ -117,14 +117,14 @@ scopes:
       team: "$my_teams"
 ```
 
-`$my_teams` n’est pas un jeton intégré — tout `$name` qui n’est pas l’une
+`$my_teams` n’est pas un token prédéfini — tout `$name` qui n’est pas l’une
 des trois valeurs réservées se résout comme un ensemble de contexte. Le
 même nom relie les deux déclarations.
 
 ## Attacher les périmètres à un rôle
 
 Un administrateur ouvre le rôle, trouve le doctype et règle le périmètre
-d’une action. La liste déroulante propose **Tout** plus chaque périmètre
+d’une action. La liste déroulante propose **Tous** plus chaque périmètre
 déclaré sur le doctype. Plusieurs périmètres sur une même ligne se
 combinent en OU : la permission atteint les lignes qui répondent à l’un
 d’eux. La ligne de permission stockée ressemble à ceci :
@@ -167,7 +167,7 @@ Le parcours Brightwater complet, en direct sur l’instance d’exemple :
 
 ## Dépannage
 
-**Le sélecteur de périmètre du rôle ne propose que Tout.**
+**Le sélecteur de périmètre du rôle ne propose que Tous.**
 
 Le doctype ne déclare pas encore de périmètres, ou l’enregistrement de la
 définition a échoué. Ajoutez la table `scopes` et revérifiez le doctype.
@@ -176,7 +176,8 @@ définition a échoué. Ajoutez la table `scopes` et revérifiez le doctype.
 
 Le filtre ne retient aucune ligne. Vérifiez la forme de la valeur
 stockée : un littéral doit égaler exactement la valeur stockée, tandis que
-`"$self"` reconnaît aussi bien la forme référence qualifiée que l’id nu.
+`"$self"` reconnaît aussi bien la forme qualifiée d’une référence que
+l’identifiant seul.
 Pour une valeur d’ensemble de contexte, vérifiez que l’ensemble se résout
 pour ce compte : un ensemble vide ne retient aucune ligne de la liste non
 plus.
@@ -281,5 +282,5 @@ pas complet se trouve sur la page admin.
 
 - [Les périmètres de lignes](/fr/admin/people/row-scopes/) — attachez un périmètre à un rôle et voyez comment Facet l’applique.
 - [Syntaxe des lignes de permission](/fr/reference/permission-syntax/) — la grammaire complète des permissions.
-- [Rôles, niveaux et garde-fou](/fr/admin/people/who-can-change-roles/) — comment rôles et permissions se relient.
-- [Scripts de cycle de vie et garde-fous](/fr/build/model/behaviour/scripts-and-guards/) — surveillez les écritures comme vous filtrez les lectures.
+- [Rôles, niveaux et autorité](/fr/admin/people/who-can-change-roles/) — comment rôles et permissions se relient.
+- [Scripts de cycle de vie et garde-fous](/fr/build/model/behaviour/scripts-and-guards/) — protégez les écritures comme vous filtrez les lectures.

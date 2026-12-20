@@ -35,9 +35,9 @@ actuelle du paquet.
 Choisissez le SDK quand :
 
 - Vous construisez un frontend TypeScript ou un service Node qui parle à Facet.
-- Vous voulez des handles typés, la pagination et des erreurs typées au lieu
+- Vous voulez des références typées, la pagination et des erreurs typées au lieu
   du HTTP brut.
-- Vous avez besoin de frames temps réel, d’envois de fichiers ou du manifeste
+- Vous avez besoin de trames temps réel, d’envois de fichiers ou du manifeste
   de permissions dans le code de l’app.
 
 Pour un contrôle HTTP brut, ou pour un autre langage, utilisez
@@ -48,8 +48,8 @@ Pour un contrôle HTTP brut, ou pour un autre langage, utilisez
 - Node 20 ou plus récent, ou tout navigateur moderne.
 - Une app backend a besoin d’une clé d’API possédée par l’app — voir
   [Comptes de service pour les apps backend](/fr/build/apps/connect/backend-apps/).
-- Une app navigateur a besoin d’une connexion OAuth et d’une origine en liste
-  blanche — voir [Connexion utilisateur : OAuth 2.1 + PKCE](/fr/build/apps/connect/user-login/).
+- Une app navigateur a besoin d’une connexion OAuth et d’une origine autorisée
+  — voir [Connexion utilisateur : OAuth 2.1 + PKCE](/fr/build/apps/connect/user-login/).
 - Le modèle de portée : [Apps : grants ∩ rôles](/fr/build/apps/connect/what-an-app-can-do/).
 
 ## Installer et se connecter
@@ -106,10 +106,10 @@ ci-dessous réutilisent ce client `facet`.
 
 ## Documents et requêtes
 
-Chaque appel part d’un arbre de handles : `facet.domain('clients')` renvoie
-un handle de domaine, `.doctype('Company')` un handle de collection,
+Chaque appel part d’un arbre de références : `facet.domain('clients')` renvoie
+une référence de domaine, `.doctype('Company')` une référence de collection,
 `.doc(id)` une référence de document. Aucun appel réseau ne s’exécute tant
-que vous n’appelez pas une méthode sur un handle.
+que vous n’appelez pas une méthode sur une référence.
 
 ```ts
 import { createFacetClient, staticKey } from '@facetapp/sdk';
@@ -172,7 +172,7 @@ await doc.action('confirm', { note: 'deposit paid' }); // une action nommée
 await doc.history();        // le journal des mutations, du plus récent au plus ancien
 await doc.rollback(mutationId); // l’état à cette mutation
 await doc.restore();        // annule la suppression d’une pierre tombale
-await doc.backrefs();       // les documents réels qui référencent celui-ci
+await doc.backrefs();       // les documents non supprimés qui référencent celui-ci
 await doc.children('contacts').list();  // une collection enfant
 await doc.sidecars('comments').list();  // un segment sidecar
 ```
@@ -238,7 +238,7 @@ const bookings = facet.domain('rentals').doctype('Booking');
 const count = await bookings.list({ aggregate: 'count' });
 console.log(count.meta.count);
 
-// Une réponse d’agrégation porte le sac dans `data.value`, pas le tableau de lignes.
+// Une réponse d’agrégation porte l’objet dans `data.value`, pas le tableau de lignes.
 const stock = facet.domain('equipment').doctype('Item');
 const agg = await stock.list({ aggregate: 'sum', field: 'purchase_price' });
 const bag = agg.data as unknown as { value: Record<string, string> };
@@ -304,9 +304,9 @@ for (const [path, schema] of Object.entries(discovery.doctypes)) {
 }
 ```
 
-Le client met la réponse en cache en mémoire par `(slug, rôle)` et la
+Le client met la réponse en cache en mémoire par `(slug, role)` et la
 revalide avec `If-None-Match` à chaque appel — un `304` sert le corps
-stocké, si bien qu’un appel au démarrage ne paie qu’un GET conditionnel.
+stocké, si bien qu’un appel au démarrage n’effectue qu’un GET conditionnel.
 Passez `{ role: 'iam.Roles.sales' }` pour construire la section pour un
 rôle que le compte détient sans l’exercer ; un identifiant d’app épingle
 son propre rôle et ne doit pas en envoyer. Un appel refusé lève
@@ -350,10 +350,10 @@ const bytes = await facet.artifacts.download(uploaded.id);
 console.log(bytes.byteLength);
 ```
 
-Un grant signé est éphémère ; le serveur déduit sa durée de vie du
+Un grant est éphémère ; le serveur déduit sa durée de vie du
 type de média — environ une heure pour les documents et les images, six
 pour l’audio et la vidéo. `downloadUrl` construit l’URL sans appel réseau.
-L’attachement à l’écriture prend un sac d’options sur `create` et
+L’attachement à l’écriture prend un objet d’options sur `create` et
 `update` :
 
 ```ts
@@ -367,8 +367,8 @@ modèle.
 ## Temps réel
 
 Un seul socket paresseux vers `/Ws` multiplexe tous les abonnements.
-`facet.realtime()` l’ouvre au premier abonnement. Les frames sont des
-indices, jamais l’état d’un document. Le serveur n’envoie aucune relecture :
+`facet.realtime()` l’ouvre au premier abonnement. Les trames sont des
+indices, jamais l’état d’un document. Le serveur n’envoie aucun rejeu :
 re-téléchargez ce à quoi vous vous abonnez.
 
 ```ts
@@ -395,23 +395,23 @@ setTimeout(() => stop(), 60_000);
 facet.realtime().close();
 ```
 
-La promesse de `subscribe` se résout au premier message du serveur que le
-handle relie au chemin. Une frame d’erreur in-band — un refus de droits ou
-un abonnement au-delà du plafond du serveur — la rejette. Une frame de
+La promesse de `subscribe` se résout au premier message du serveur que la
+référence associe au chemin. Une trame d’erreur dans le flux — un refus de droits ou
+un abonnement au-delà du plafond du serveur — la rejette. Une trame de
 données correspondante la résout. Sur un canal silencieux, elle reste en
-attente ; n’attendez pas son résultat quand cela compte ; le handler reçoit
-les frames quoi qu’il arrive. Les codes de fermeture sont des signaux :
+attente ; n’attendez pas son résultat quand cela compte ; le gestionnaire reçoit
+les trames quoi qu’il arrive. Les codes de fermeture sont des signaux :
 
 | Code de fermeture | Comportement |
 | --- | --- |
-| `4401` | Le handle rafraîchit l’identifiant une fois et se reconnecte. Un refresh en échec lève `AuthError`. |
-| `4403` | L’origine n’est pas en liste blanche. Le handle lève `AuthError` sans nouvelle tentative. |
+| `4401` | La référence rafraîchit l’identifiant une fois et se reconnecte. Un refresh en échec lève `AuthError`. |
+| `4403` | L’origine n’est pas autorisée. La référence lève `AuthError` sans nouvelle tentative. |
 
 Les navigateurs proposent `["facet-ws-v1", accessToken]` dans la liste des
-sous-protocoles ; le serveur y accepte un App JWT ou une clé statique `fct_`.
-Node 20 n’a pas de WebSocket global ; là, passez un constructeur capable de
+sous-protocoles ; le serveur y accepte un App JWT ou une clé statique `fct_`.
+Node 20 n’a pas de WebSocket global ; là, passez un constructeur capable de
 poser des en-têtes. L’identifiant part alors dans l’en-tête `Authorization`
-de la requête d’upgrade, où une clé statique `fct_` est acceptée aussi :
+de la requête d’upgrade, où une clé statique `fct_` est acceptée aussi :
 
 ```ts
 import { WebSocket } from 'ws'; // npm i -D @types/ws
@@ -421,7 +421,7 @@ const rt = facet.realtime({ WebSocket: WebSocket as unknown as RealtimeWebSocket
 ```
 
 Voir [Temps réel avec WebSockets](/fr/build/apps/data/realtime/) pour la
-grammaire des frames et les chemins de canaux.
+grammaire des trames et les chemins de canaux.
 
 ## Erreurs
 
@@ -435,7 +435,7 @@ sur la classe ; `UsageError` n’est pas une `ApiError`.
 | `NotFoundError` | `404` — le backend refuse avec `404`, il ne divulgue donc jamais l’existence | — |
 | `DeletedError` | pierre tombale `410` | `displayName`, `deletedAt` |
 | `NetworkError` | `fetch` a levé ; la requête n’a jamais atteint le serveur | — |
-| `UsageError` | le SDK a refusé l’appel localement — paramètres faux, handle fermé. Ce n’est pas une `ApiError` ; aucun échange n’a eu lieu | — |
+| `UsageError` | le SDK a refusé l’appel localement — paramètres faux, référence fermée. Ce n’est pas une `ApiError` ; aucun échange n’a eu lieu | — |
 
 `details` porte les éléments de validation structurés : `field`, `message`,
 `code` et `params`.
@@ -465,7 +465,7 @@ réseau. Retirez les paramètres de pagination.
 
 **Le socket se ferme avec `4403`.**
 
-L’origine n’est pas dans la liste blanche. Enregistrez-la — voir
+L’origine n’est pas autorisée. Enregistrez-la — voir
 [CORS et origines autorisées](/fr/build/apps/connect/cors/).
 
 **Un appel répond `NotFoundError` pour un document qui existe.**
@@ -479,8 +479,8 @@ la ligne ; un `404` ne divulgue jamais l’existence. Vérifiez
 
 - [Utiliser l’API REST](/fr/build/apps/data/rest-api/) — la surface HTTP que le SDK enveloppe.
 - [Connexion utilisateur : OAuth 2.1 + PKCE](/fr/build/apps/connect/user-login/) — le flux de connexion navigateur en détail.
-- [Temps réel avec WebSockets](/fr/build/apps/data/realtime/) — la grammaire des frames derrière `realtime()`.
-- [Téléverser et servir des fichiers](/fr/build/apps/data/files/) — le modèle d’artefact, les grants signés et la publication.
+- [Temps réel avec WebSockets](/fr/build/apps/data/realtime/) — la grammaire des trames derrière `realtime()`.
+- [Téléverser et servir des fichiers](/fr/build/apps/data/files/) — le modèle d’artefact, les grants et la publication.
 - [Dimensionner l’UI avec le manifeste](/fr/build/apps/connect/permission-manifest/) — le manifeste derrière `whoami`.
 - [Lire le schéma de l’app](/fr/build/apps/data/schema/) — le contenu derrière `facet.discovery()`.
-- Internes sur GitHub : [packages/sdk/README.md](https://github.com/wearefacet/facet/blob/main/packages/sdk/README.md).
+- Internes sur GitHub : [packages/sdk/README.md](https://github.com/wearefacet/facet/blob/master/packages/sdk/README.md).

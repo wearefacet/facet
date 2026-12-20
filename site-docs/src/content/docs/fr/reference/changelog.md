@@ -69,8 +69,8 @@ La version d’un paquet est indépendante de la version du projet. Une version
 du projet (par exemple `v0.2.3`) ne dit rien de `@facetapp/cli` : lisez le
 `package.json` du paquet et le registre npm, pas le titre de `CHANGELOG.md`.
 Un tag git ne prouve pas non plus une release — un tag dont la publication en
-attente n’a jamais été approuvée laisse la version hors de npm. Pour
-confirmer ce qui est réellement publié :
+attente n’a jamais été approuvée laisse la version hors de npm. La commande
+suivante confirme ce qui est réellement publié.
 
 ```bash
 npm view @facetapp/cli version dist-tags
@@ -91,6 +91,6 @@ Chaque tag de release ouvre aussi une GitHub Release. Ses notes sont générées
 - Déployez les images de release : [Exploitation](/fr/admin/)
 - Le pipeline de construction et de publication des conteneurs (doc du
   dépôt) :
-  [doc/ops/container-images.md](https://github.com/wearefacet/facet/blob/main/doc/ops/container-images.md)
+  [doc/ops/container-images.md](https://github.com/wearefacet/facet/blob/master/doc/ops/container-images.md)
 - Le flux de release des paquets npm (doc du dépôt) :
-  [doc/packages/release.md](https://github.com/wearefacet/facet/blob/main/doc/packages/release.md)
+  [doc/packages/release.md](https://github.com/wearefacet/facet/blob/master/doc/packages/release.md)

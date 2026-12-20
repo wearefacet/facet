@@ -185,6 +185,6 @@ re-check the state; the database write itself succeeded.
 - [Indexes](/admin/keep-running/indexes/) — the `index:retry` command in full.
 - [File storage](/admin/configure/file-storage/) — the artifact commands in full.
 - [Manage accounts](/admin/people/accounts/) — the account states the CLI creates.
-- Internals on GitHub: [cli.md](https://github.com/wearefacet/facet/blob/main/doc/backend/cli.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/main/doc/ops/first-deployment.md).
+- Internals on GitHub: [cli.md](https://github.com/wearefacet/facet/blob/master/doc/backend/cli.md), [first-deployment.md](https://github.com/wearefacet/facet/blob/master/doc/ops/first-deployment.md).
 - [Security and governance](/discover/security/)
 - [facet CLI](/reference/cli-facet/)

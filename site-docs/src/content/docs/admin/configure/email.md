@@ -184,4 +184,4 @@ default. Request a fresh link.
 - [In-app notifications](/use/notifications/) — the separate notification system.
 - [Sessions and lockouts](/admin/people/sessions-lockouts/) — the link TTLs and the lockout rules.
 - [First start and bootstrap](/admin/install/bootstrap/) — `seed:admin`, which prints its password instead of emailing it.
-- Internals on GitHub: [config.md](https://github.com/wearefacet/facet/blob/main/doc/backend/config.md), [system-settings.md](https://github.com/wearefacet/facet/blob/main/doc/backend/system-settings.md).
+- Internals on GitHub: [config.md](https://github.com/wearefacet/facet/blob/master/doc/backend/config.md), [system-settings.md](https://github.com/wearefacet/facet/blob/master/doc/backend/system-settings.md).

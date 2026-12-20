@@ -185,5 +185,5 @@ migration names itself in the backend logs.
 - [Go to production](/admin/install/production/) — the full deployment walkthrough.
 - [Health, metrics and logs](/admin/keep-running/monitoring/) — the probes this runbook checks.
 - [Releases](/reference/changelog/) — the changelog this page reads its notes from.
-- Internals on GitHub: [shutdown.md](https://github.com/wearefacet/facet/blob/main/doc/backend/shutdown.md), [migrations.md](https://github.com/wearefacet/facet/blob/main/doc/backend/migrations.md).
+- Internals on GitHub: [shutdown.md](https://github.com/wearefacet/facet/blob/master/doc/backend/shutdown.md), [migrations.md](https://github.com/wearefacet/facet/blob/master/doc/backend/migrations.md).
 - [facet CLI](/reference/cli-facet/)

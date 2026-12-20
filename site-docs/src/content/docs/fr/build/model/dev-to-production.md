@@ -1,7 +1,7 @@
 ---
 type: how-to
 title: De la dev à la production
-description: Construisez un domaine dans des fichiers sur la dev, transportez-le en bundle et laissez les auteurs l’ajuster sur la cible.
+description: Construisez un domaine dans des fichiers sur la dev, transportez-le en bundle et laissez les auteurs l’ajuster sur la préproduction et en production.
 audience: [author, developer]
 features: [DOM-15, DOM-02, DOM-19]
 sidebar:
@@ -122,7 +122,7 @@ facet domain:import bundles/equipment.facet-domain.tar.gz,bundles/clients.facet-
 ```
 
 `--merge` met à jour un domaine qui existe et en crée un qui n’existe
-pas. Sans elle, une cible existante répond `409`. L’import complet
+pas. Sans cette option, une cible existante répond `409`. L’import complet
 s’exécute en une seule transaction : un bundle rejeté laisse la cible
 exactement en l’état. Pour installer un domaine sous un autre nom,
 passez `--into newname`.
@@ -166,10 +166,10 @@ La section suivante rend cette règle précise.
 | Vues de liste personnelles | Jamais — elles appartiennent à leurs propriétaires |
 | Rôles, comptes | Jamais — créez-les sur la cible |
 | Consentements inter-domaines (grants) | Comme tickets inactifs à accepter par le producteur |
-| Valeurs secrètes | Seulement avec l’export ; `--omit-secrets` les vide |
+| Valeurs secrètes | Jamais — seuls les marqueurs des documents exportés sont inclus ; `--omit-secrets` les vide |
 
-Le `bundle.yml` du bundle nomme la release Facet de l’instance source,
-pour que vous vérifiiez que la cible exécute la même.
+Le `bundle.yml` du bundle nomme la version Facet de l’instance source,
+pour que vous vérifiiez que la cible exécute la même version.
 
 ## Un domaine, deux endroits
 
@@ -180,23 +180,23 @@ différemment :
 - **Sur la dev, le watcher l’emporte.** Sa prochaine synchronisation
   réapplique le dossier au serveur en cours d’exécution, donc un
   changement fait dans un brouillon là-bas disparaît au prochain
-  enregistrement. Avec `documents: discard`, même les données reviennent
-  aux bundles.
+  enregistrement. Avec `documents: discard`, même les données sont
+  réinitialisées à partir des bundles.
 - **Sur la préproduction ou la production, aucun watcher ne tourne.**
   Une publication de brouillon change le domaine, et vos fichiers ne
   l’apprennent jamais.
 
-La règle de travail qui garde les deux côtés honnêtes : **les fichiers
-sont la source de vérité.** Après tout changement fait dans un brouillon
-sur une cible, exportez ce domaine de nouveau et commitez les fichiers.
-Avant d’exporter, vérifiez `git status` — un dossier non commité plus un
-export en vol, voilà comment commence la dérive.
+La règle de travail évite les divergences entre les deux côtés : **les
+fichiers sont la source de vérité.** Après tout changement fait dans un
+brouillon sur une cible, exportez ce domaine de nouveau et commitez les
+fichiers. Avant d’exporter, vérifiez `git status` — un dossier non validé
+et un export simultané suffisent à créer une dérive.
 
 ## Quand le schéma importé diffère des documents réels
 
 Une fusion peut changer un doctype qui porte déjà des documents sur la
 cible. Les définitions arrivent d’un coup ; les documents rattrapent à
-leur propre rythme : chacun migre à la prochaine lecture qui le touche.
+leur propre rythme : chacun migre lors de sa prochaine lecture.
 Les libellés et le texte de recherche exigent une passe de reprojection
 après un changement de modèle. Les deux sujets ont leurs pages :
 [Modifier un domaine réel sans risque](/fr/build/model/change-a-live-domain/)
@@ -213,9 +213,9 @@ facet domain:import bundles/equipment.facet-domain.tar.gz,bundles/clients.facet-
 ./load.sh   # rôles, personnes, grants et données de démonstration déterministes
 ```
 
-L’import affiche une ligne de résumé par domaine, avec les compteurs
-créés, mis à jour et inchangés. `load.sh` supporte d’être relancé :
-chaque étape cherche d’abord sa cible. Les rôles et les personnes ne
+L’import affiche une ligne de résumé par domaine, avec les nombres
+d’éléments créés, mis à jour et inchangés. `load.sh` peut être relancé
+sans risque : chaque étape cherche d’abord sa cible. Les rôles et les personnes ne
 sont pas dupliqués, et le script d’initialisation ne crée aucune ligne
 dupliquée.
 
@@ -246,9 +246,10 @@ données avec un script, comme le fait le `load.sh` de Brightwater.
 
 **Les personnes ne voient rien après l’import.**
 
-Les rôles et les grants ne voyagent jamais. Créez les rôles, et activez
-les tickets de grant déposés par l’import — un ticket inactif bloque
-chaque flux inter-domaine qu’il couvre.
+Les rôles ne voyagent jamais. L’import n’active aucun grant : il crée ou
+fusionne des tickets de grant inactifs. Créez les rôles, et demandez à un
+administrateur du producteur d’activer ces tickets — un ticket inactif bloque chaque flux
+inter-domaine qu’il couvre.
 
 ## Voir aussi
 
@@ -256,5 +257,5 @@ chaque flux inter-domaine qu’il couvre.
 - [L’organisation des fichiers du domaine](/fr/build/model/in-files/domain-files/) — les fichiers d’où part l’aller-retour.
 - [Brouillons, éditeurs et publication](/fr/build/model/in-app/drafts-and-publishing/) — ce que les auteurs font du domaine après son arrivée.
 - [Modifier un domaine réel sans risque](/fr/build/model/change-a-live-domain/) — ce qu’un changement de schéma coûte sur des données réelles.
-- Documentation interne sur GitHub : [portable-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/portable-domains.md).
+- Documentation interne sur GitHub : [portable-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/portable-domains.md).
 - [Choisir sa façon de construire](/fr/build/model/)

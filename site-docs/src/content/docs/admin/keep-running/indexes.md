@@ -211,4 +211,4 @@ re-imported. The planner wants the index again, so a new build starts.
 - [Identifiers and unique constraints](/build/model/data/identifiers-uniqueness/) — the unique B-tree path.
 - [Change a live domain safely](/build/model/change-a-live-domain/) — the schema changes that trigger builds.
 - [First start and bootstrap](/admin/install/bootstrap/) — the CLI surface around `index:retry`.
-- Internals on GitHub: [index-management.md](https://github.com/wearefacet/facet/blob/main/doc/backend/index-management.md), [cli.md](https://github.com/wearefacet/facet/blob/main/doc/backend/cli.md).
+- Internals on GitHub: [index-management.md](https://github.com/wearefacet/facet/blob/master/doc/backend/index-management.md), [cli.md](https://github.com/wearefacet/facet/blob/master/doc/backend/cli.md).

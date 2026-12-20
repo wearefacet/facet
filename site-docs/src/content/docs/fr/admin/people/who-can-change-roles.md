@@ -89,9 +89,9 @@ pouvoir de rôle inconnu est refusée.
 
 ## Où le garde-fou refuse
 
-Les refus ci-dessous ont tourné sur l’instance Brightwater avec un rôle de
-test de niveau 60 qui portait la ligne d’écriture des comptes — le même
-niveau que le *Manager* de Nadia.
+Les refus ci-dessous ont été constatés sur l’instance Brightwater avec un
+rôle de test de niveau 60 qui portait la ligne d’écriture des comptes — le
+même niveau que le *Manager* de Nadia.
 
 **Le compte de Ravi est hors de portée, même pour l’abaisser.** Une
 écriture sur tout compte dont le plus haut rôle attribué siège au-dessus de
@@ -103,11 +103,11 @@ l’appelant est refusée :
 
 :::caution
 Un changement qui ne fait que restreindre reste une écriture. Un appelant
-de niveau 60 ne peut pas retirer des rôles du compte de Ravi, pas même par
-gentillesse. Seul Ravi, ou un autre administrateur, modifie ce compte.
+de niveau 60 ne peut pas retirer des rôles du compte de Ravi, même dans un but
+bienveillant. Seul Ravi, ou un autre administrateur, modifie ce compte.
 :::
 
-**Le rôle Administrator ne peut pas être distribué.** Ajouter
+**Le rôle Administrator ne peut pas être affecté.** Ajouter
 `iam.Roles.admin` au tableau `roles` de n’importe qui échoue à la
 vérification d’affectation :
 
@@ -116,18 +116,19 @@ vérification d’affectation :
 ```
 
 **Le document du rôle Administrator est lui aussi hors de portée.** Un
-patch sur le document du rôle lui-même heurte la protection de la cible
+patch sur le document du rôle lui-même déclenche la protection de la cible
 avant toute vérification de contenu :
 
 ```json
 {"error": "Role authority refused this write", "details": [{"message": "existing role level (100) is above the caller level (60)", "code": "forbidden"}]}
 ```
 
-**Le même niveau suffit pour affecter.** Un appelant peut affecter un rôle
-existant à son propre niveau, même quand ce rôle porte des permissions qui
-lui manquent. Nadia peut poser *Manager* sur un compte ; un responsable de
-niveau 40 peut y poser *Warehouse*. La délégation demande cela — un
-responsable d’équipe dote son équipe sans porter chaque pouvoir d’équipe.
+**Le même niveau suffit pour une affectation.** Un appelant peut affecter un
+rôle existant à son propre niveau, même quand ce rôle porte des permissions
+qui lui manquent. Nadia pourrait affecter *Manager* à un compte ; un responsable
+de niveau 40 pourrait y affecter *Warehouse*. La délégation exige cela — un
+responsable d’équipe constitue son équipe sans détenir tous les pouvoirs de
+l’équipe.
 Créer un rôle au-dessus du niveau de l’appelant reste refusé. Élargir un
 rôle au-delà de ce que le rôle précédent ou le rôle de l’appelant implique
 est refusé avec une ligne nommée :
@@ -138,9 +139,9 @@ est refusé avec une ligne nommée :
 
 ## Ce que le garde-fou coûte
 
-**La réparation demande un administrateur plus haut placé.** Un compte dont
+**La réparation exige un administrateur de niveau supérieur.** Un compte dont
 le plafond siège au-dessus d’un appelant est en lecture seule pour lui ;
-une erreur dessus attend un administrateur. C’est le prix de la fermeture
+une erreur sur ce compte nécessite un administrateur. C’est le prix du blocage
 de l’attaque « abaisser puis élargir » : personne en dessous d’une cible ne
 peut la toucher, pas même pour la réduire.
 
@@ -170,4 +171,4 @@ pour savoir où s’exécute chaque vérification.
 - [Application des autorisations](/fr/admin/under-the-hood/how-access-is-enforced/) —
   les vérifications à côté desquelles siège le garde-fou.
 - Internes sur GitHub :
-  [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md).
+  [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md).

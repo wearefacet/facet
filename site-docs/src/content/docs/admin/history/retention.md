@@ -13,7 +13,7 @@ Before Brightwater's data-protection review, Ravi must answer one question in
 plain words: what does Facet keep, and for how long? The short answer: the
 full history of every document is kept for 180 days by default. Older changes
 fold into one snapshot per document, so you can roll back at most 180 days.
-Every other class of data has its own, shorter window. The sections below
+Every other class of data has its own retention rules. The sections below
 list each class, then show where you set the windows.
 
 ## When to use this
@@ -33,7 +33,7 @@ below names its window and where the window is set.
 | History | The full change log of every document. | `mutations.retention_days`, default 180. `0` keeps everything. Older rows fold into one snapshot row per document. |
 | Coalesced updates | Same-actor, same-channel updates inside `mutations.coalesce_window_minutes`, default 3, fold into one row. | The folded row replaces the old one. The old id answers `404` inside the window. |
 | Tombstones | A deleted document keeps its content, links, and search text. The label and metadata stay. | The prune clears the payload after `tombstone.content_retention_days`, default 30. `0` keeps it forever. |
-| Events | Each Redis stream keeps recent events for reactions. | Trimmed at `event.maxlen`, default 1,000,000 entries per shard. Delivery is at-most-once; PostgreSQL holds the durable state. |
+| Events | Each Redis stream keeps recent events for reactions. | Time trim at `event.retention_seconds`, default 600 seconds, keeps unread entries; `0` disables it. `event.maxlen`, default 1,000,000 entries per shard, remains the burst cap. Delivery is at-most-once; PostgreSQL holds the durable state. |
 | Jobs and webhook calls | Finished background-job rows and webhook call rows. | `jobs.retention_days`, default 30. |
 | Sessions and tokens | Refresh sessions, access tokens, MFA challenges, credential links. | Refresh session 14 days. Access token 15 minutes. MFA challenge 5 minutes. Credential links 24 hours. Sign-out clears the session. |
 | Files | Uploaded bytes and their metadata. | Kept while a live document owns them. Ownerless files prune after `artifact.prune_after_days`, default 30, when no recent reference names them. `0` keeps everything. |
@@ -62,10 +62,16 @@ name a deleted document.
 
 **Events.** Facet treats event delivery as at-most-once by decision. A lost
 event is a lost reaction, and nearly every reaction has a repair path. The
-lag check warns before a slow consumer reaches the trim point. The webhook
-reconciler re-runs missed webhook enqueues from the history inside
-`webhook.reconcile_window_hours`, default 24. That window must stay below
-`jobs.retention_days`.
+time trim keeps unread entries. A `0-0` group with positive or unknown lag
+pins the stream at `0-0`, and `XTRIM MINID 0-0` removes no entry. The trim
+uses the oldest entry age for its warn and stays silent inside the retention
+window. An empty caught-up `0-0` group does not pin. The lag check warns
+before a slow consumer reaches either bound while entries wait. The
+reconciler keeps groups with no consumers; an operator removes one manually
+only after the owner confirms that it is orphaned. The webhook reconciler
+re-runs missed webhook enqueues from the history inside
+`webhook.reconcile_window_hours`,
+default 24. That window must stay below `jobs.retention_days`.
 
 **Sessions.** The lifetimes come from the config keys
 `iam.jwt.refresh_token_ttl` (1,209,600 seconds) and `iam.jwt.access_token_ttl`
@@ -119,6 +125,7 @@ tombstone:
   prune_cron: "15 4 * * *"
 
 event:
+  retention_seconds: 600
   maxlen: 1000000
 
 jobs:
@@ -151,5 +158,5 @@ Coalescing folded same-actor saves. The newest row holds the composed change.
 - [The change log, in detail](/admin/under-the-hood/change-log/) and
   [Events and delivery guarantees](/admin/under-the-hood/events-and-delivery/) — the concepts.
 - [Go to production](/admin/install/production/) — where the config file lives.
-- Internals on GitHub: [mutation.md](https://github.com/wearefacet/facet/blob/main/doc/backend/mutation.md), [event.md](https://github.com/wearefacet/facet/blob/main/doc/backend/event.md).
+- Internals on GitHub: [mutation.md](https://github.com/wearefacet/facet/blob/master/doc/backend/mutation.md), [event.md](https://github.com/wearefacet/facet/blob/master/doc/backend/event.md).
 - [Security and governance](/discover/security/)

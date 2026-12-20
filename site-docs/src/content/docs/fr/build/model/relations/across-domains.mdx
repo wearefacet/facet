@@ -17,7 +17,7 @@ le domaine `clients`. Deux outils ouvrent une porte contrôlée entre les
 domaines. Un **grant de domaine** est un contrat de consentement : le
 domaine producteur nomme un consommateur et les ressources qu’il peut lire.
 Un **champ répliqué** copie une valeur d’un document source vers le document
-du consommateur, qui l’affiche sans interrogation.
+du consommateur, qui l’affiche sans recherche.
 
 ## Quand l’utiliser
 
@@ -43,23 +43,23 @@ du consommateur, qui l’affiche sans interrogation.
 
 Un grant est un document, pas une définition : les fichiers de domaine
 n’en contiennent aucun. Les étapes ci-dessous sont le même travail dans
-l’application et par l’API.
+l’app et par l’API.
 
 <Tabs syncKey="build-mode">
 <TabItem label="Builder">
 
-1. Ouvrez la page document du domaine producteur — le grant s’y trouve, comme
+1. Ouvrez la page détail du domaine producteur — le grant s’y trouve, comme
    enfant du domaine.
 2. Créez un grant par domaine consommateur. Nommez le consommateur et ajoutez
    une entrée de ressource par doctype, avec les étiquettes que le
    consommateur peut lire.
-3. Faites activer le grant par un détenteur du droit **Activate** côté
+3. Faites activer le grant par un détenteur du droit **Activer** côté
    producteur.
 
 </TabItem>
 <TabItem label="API">
 
-Le grant est un document sous le domaine producteur. Brightwater en dépose un
+Le grant est un document sous le domaine producteur. Brightwater en crée un
 pour que `rentals` puisse lire `clients` :
 
 ```sh
@@ -127,7 +127,7 @@ Règles du couple :
 
 Facet récupère la valeur initiale à la création d’un document consommateur ou
 au changement de sa référence. Les changements suivants de la source sont
-poussés vers chaque consommateur qui la référence. Chaque poussée est une
+transmis à chaque consommateur qui la référence. Chaque transmission est une
 vraie mise à jour, auditée, du document consommateur.
 
 :::caution
@@ -184,6 +184,14 @@ nomme la pièce manquante.
 La référence doit pointer vers le document source. Une référence vide ou
 orpheline n’a aucune source à récupérer.
 
+**La copie contient une ancienne valeur, et la source a changé il y a longtemps.**
+
+Un événement perdu, dans de rares cas, peut laisser une copie en retard. Ouvrez
+**Configurer → Maintenance**, choisissez le doctype, puis sélectionnez
+**Recopier les champs répliqués** — le passage récupère chaque champ répliqué
+depuis sa valeur source actuelle. Réactiver le grant de domaine remet la même
+opération en file d’attente.
+
 **Le grant a disparu de la vue du consommateur.**
 
 Un grant élargi repasse à inactif jusqu’à ce que le producteur l’accepte à
@@ -191,7 +199,7 @@ nouveau. La boîte de dialogue de publication le signale quand cela arrive.
 
 ## Voir aussi
 
-- [Grants de domaine (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/main/doc/backend/domain-grants.md) — le contrat de grant et ses garde-fous.
+- [Grants de domaine (doc d’ingénierie)](https://github.com/wearefacet/facet/blob/master/doc/backend/domain-grants.md) — le contrat de grant et ses garde-fous.
 - [La réplication inter-domaines](/fr/build/deeper/cross-domain-replication/) — comment les copies circulent entre domaines, une couche plus bas.
 - [Relier des documents entre eux](/fr/build/model/relations/references-links/) — le champ de référence qui porte la copie.
 - [Les domaines : où se trouvent vos données](/fr/discover/how-it-works/domains/)

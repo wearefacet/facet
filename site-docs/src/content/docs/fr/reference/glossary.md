@@ -51,13 +51,13 @@ pour les scripts) qui définit un domaine, prêt pour le contrôle de version.
 Déployez-le avec la CLI ou modifiez-le dans le watcher de domaine.
 → [Déplacer des domaines avec des bundles](/fr/build/model/bundles/)
 
-**Collection view** — Une façon enregistrée de lister les enregistrements
+**Collection view** — Une vue enregistrée qui liste les enregistrements
 d’un doctype : tableau, kanban, calendrier ou grille, avec ses filtres
 et ses colonnes. Une vue est personnelle ou partagée.
 → [Listes, kanban et calendriers](/fr/build/model/views/lists-boards-calendars/)
 
 **Document** — Un enregistrement : un corps JSON avec un id unique, une
-version courante, et l’historique complet des changements.
+version courante, et l’historique conservé des changements.
 → [Fonctionnement des documents](/fr/discover/how-it-works/documents/)
 
 **Doctype** — Un type d’enregistrement typé dans un domaine, comme
@@ -69,9 +69,9 @@ périmètres.
 ou `sales`. Il regroupe des doctypes et borne les droits et la portabilité.
 → [Domaines et isolement](/fr/discover/how-it-works/domains/)
 
-**Draft** (brouillon) — Un domaine de brouillon jetable, dont l’id commence
-par `_`, où vous itérez sur les doctypes avant de les publier dans le domaine
-réel.
+**Draft** (brouillon) — Un domaine de brouillon que vous pouvez effacer à
+tout moment, dont l’id commence par `_`, où vous itérez sur les doctypes avant
+de les publier dans le domaine réel.
 → [Brouillons, éditeurs et publication](/fr/build/model/in-app/drafts-and-publishing/)
 
 **Field** — Un emplacement typé dans un doctype, comme `email` avec le type
@@ -88,12 +88,13 @@ externe peut faire ; un grant de domaine laisse un domaine lire les
 ressources nommées d’un autre.
 → [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/), [Partager entre domaines](/fr/build/model/relations/across-domains/)
 
-**History** — La liste complète des changements d’un document : qui a changé
-quoi, quand, et pourquoi. Vous pouvez annuler jusqu’à n’importe quel point.
+**History** — La liste des changements conservés d’un document : qui a changé
+quoi, quand, et pourquoi. Vous pouvez effectuer un retour arrière jusqu’à
+tout point encore couvert par la rétention.
 → [Historique et retour arrière](/fr/use/documents/history-undo/)
 
 **Hook** — Un script Lua que Facet exécute à un point du cycle de vie, par
-exemple avant un enregistrement. Il peut vérifier, modifier ou refuser le
+exemple avant une sauvegarde. Il peut vérifier, modifier ou refuser le
 changement. Autre nom : event hook (quand il s’exécute sur le bus
 d’événements).
 → [Scripts et garde-fous](/fr/build/model/behaviour/scripts-and-guards/), [Hooks d’événement et planifiés](/fr/build/model/automation/event-hooks/)
@@ -125,8 +126,8 @@ nettoyer.
 → [Rétention : ce qui est gardé](/fr/admin/history/retention/)
 
 **Rollback** (retour arrière) — La restauration d’un document à un point
-antérieur de son historique. L’espace de travail la présente comme une
-annulation.
+antérieur encore couvert par la rétention. L’espace de travail la présente
+comme une annulation.
 → [Historique et retour arrière](/fr/use/documents/history-undo/)
 
 **Role** (rôle) — L’unité de droits qu’une personne ou une app détient. Un
@@ -136,8 +137,8 @@ niveau. Chacun agit sous un seul rôle à la fois.
 
 **Role template** (modèle de rôle) — Un ensemble nommé de lignes de
 permission et d’étiquettes de champs que les rôles composés suivent.
-Modifier le modèle refusionne chaque rôle qui le suit. Un rôle aux droits
-écrits à la main est personnalisé.
+Modifier le modèle lance une nouvelle fusion dans chaque rôle qui le suit. Un
+rôle aux droits écrits à la main est personnalisé.
 → [Composer ses rôles avec des modèles](/fr/admin/people/role-templates/)
 
 **Row scope** (périmètre de lignes) — Une règle enregistrée qui décide
@@ -150,9 +151,9 @@ d’API au lieu d’un mot de passe. Une app backend en utilise une pour agir
 avec un rôle fixé.
 → [Apps backend et comptes de service](/fr/build/apps/connect/backend-apps/)
 
-**Sidecar** — Un doctype qui s’attache à n’importe quel document par un champ
-référence, comme un commentaire ou une pièce jointe. Autre nom : commentaires
-et pièces jointes (interface).
+**Sidecar** — Un doctype qui s’attache à n’importe quel document au moyen d’un
+champ de référence, comme un commentaire ou une pièce jointe. Autre nom :
+commentaires et pièces jointes (interface).
 → [Commentaires et pièces jointes](/fr/build/model/relations/comments-attachments/)
 
 **View template** (modèle de vue) — Le modèle enregistré qui définit le rendu
@@ -160,12 +161,13 @@ de la page détail d’un document : l’en-tête, les onglets, les champs et l
 tables de relations.
 → [Concevoir les pages document](/fr/build/model/views/document-pages/)
 
-**Webhook** — Un enregistrement sortant qui livre un message d’événement
-signé à votre URL quand un doctype change.
+**Webhook** — Un webhook sortant qui envoie un message d’événement signé
+à votre URL lorsqu’un doctype change.
 → [Envoyer des webhooks](/fr/build/model/automation/webhooks/)
 
 **Workspace** (espace de travail) — L’application web où l’on travaille avec
-des documents : listes, tableaux, calendriers, formulaires, et l’assistant.
+des documents : listes, tableaux, calendriers, grilles, formulaires et
+l’assistant.
 → [L’espace de travail](/fr/use/)
 
 ## Termes du moteur
@@ -180,21 +182,22 @@ réconciliation des webhooks répare une perte dans sa fenêtre. *Utilisé dans
 les pages techniques.*
 → [Événements et garanties de livraison](/fr/admin/under-the-hood/events-and-delivery/)
 
-**Auth context** (contexte d’authentification) — L’ensemble identité et
-droits d’une requête : qui appelle, l’unique rôle élu, et les grants de
-l’app quand une app appelle. Autre nom : `AuthContext` (dans le code).
+**Auth context** (contexte d’authentification) — L’identité et les droits
+associés à une requête : qui appelle, l’unique rôle élu et les grants de l’app
+quand une app appelle. Autre nom : `AuthContext` (dans le code).
 *Utilisé dans les pages techniques.*
 → [Pourquoi un seul rôle à la fois](/fr/admin/under-the-hood/one-role-at-a-time/)
 
 **Cause chain** — La trace de la raison d’un changement. Chaque ligne du
-journal des mutations porte sa cause directe ; suivre les liens révèle toute
-la piste. *Utilisé dans les pages techniques.*
+journal des mutations porte sa cause directe ; suivre les liens révèle tout
+le parcours. *Utilisé dans les pages techniques.*
 → [Voir qui a fait quoi](/fr/admin/history/audit/)
 
-**Coalescing** (fusion à l’écriture) — La fusion des mises à jour d’un
-document faites par le même acteur sur le même canal, dans une courte
-fenêtre, en une seule ligne du journal des mutations. *Utilisé dans les
-pages techniques.*
+**Coalescing** (fusion à l’écriture) — Seules les mises à jour issues de
+requêtes racine simples fusionnent en une seule ligne du journal des
+mutations. Elles doivent viser le même document, venir du même acteur et du
+même canal, et survenir dans une courte fenêtre. Les écritures pilotées ne
+fusionnent jamais, dans aucun sens. *Utilisé dans les pages techniques.*
 → [Le journal des mutations](/fr/admin/under-the-hood/change-log/)
 
 **Compaction** (compactage) — Le job qui remplace les lignes du journal des
@@ -207,8 +210,10 @@ Chaque groupe lit à son rythme et garde sa propre place. *Utilisé dans les
 pages techniques.*
 → [Événements et garanties de livraison](/fr/admin/under-the-hood/events-and-delivery/)
 
-**DPoP** — Une liaison de token qui prouve que chaque requête porte la clé
-privée de l’app. Un token volé, à lui seul, ne peut pas appeler l’API.
+**DPoP** — Une liaison de token. Chaque requête avec un token lié présente
+une nouvelle preuve signée qui démontre la possession de la clé privée de
+l’app. La clé privée n’est jamais envoyée ; seule la clé publique figure dans
+la preuve. Un token lié volé ne suffit pas à appeler l’API.
 *Utilisé dans les pages techniques.*
 → [Lier les tokens à votre app (DPoP)](/fr/build/apps/connect/dpop/)
 
@@ -218,9 +223,9 @@ techniques.*
 → [Pourquoi un seul rôle à la fois](/fr/admin/under-the-hood/one-role-at-a-time/)
 
 **Effective scope** (périmètre effectif) — Les droits qu’un appelant possède
-réellement, résolus à chaque requête : les périmètres du rôle se déploient
-contre la définition réelle, et les grants de l’app plafonnent le
-résultat. *Utilisé dans les pages techniques.*
+réellement, résolus à chaque requête : les périmètres du rôle sont évalués
+avec la définition réelle, et les grants de l’app plafonnent le résultat.
+*Utilisé dans les pages techniques.*
 → [Ce que les apps peuvent atteindre](/fr/admin/apps-access/app-grants/)
 
 **Enforcer** (contrôleur) — Le code qui vérifie une règle à chaque requête :
@@ -228,9 +233,9 @@ il refuse la classe d’opération avec un `403`, ou restreint les lignes.
 *Utilisé dans les pages techniques.*
 → [Application des autorisations](/fr/admin/under-the-hood/how-access-is-enforced/)
 
-**ETag** — Le tampon de version d’un document ou d’une liste, envoyé dans les
-en-têtes de réponse. Un client le renvoie pour mettre à jour sans risque ou
-pour éviter un téléchargement. *Utilisé dans les pages techniques.*
+**ETag** — L’identifiant de version d’un document ou d’une liste, envoyé dans
+les en-têtes de réponse. Un client le renvoie pour mettre à jour sans risque
+ou pour éviter un téléchargement. *Utilisé dans les pages techniques.*
 → [API REST](/fr/reference/rest-api/)
 
 **Intersection (∩)** — La règle selon laquelle une app ne peut jamais faire
@@ -243,8 +248,8 @@ stocke chaque corps de document dans une colonne de ce type. *Utilisé dans
 les pages techniques.*
 → [Fonctionnement des documents](/fr/discover/how-it-works/documents/)
 
-**Lazy migration** — La mise à jour d’un document ancien vers la structure
-actuelle du doctype, la prochaine fois que quelqu’un le lit ou l’écrit.
+**Lazy migration** — La mise à jour d’un ancien document vers la structure
+actuelle du doctype, lors de sa prochaine lecture ou écriture.
 *Utilisé dans les pages techniques.*
 → [Modifier un domaine réel sans risque](/fr/build/model/change-a-live-domain/)
 
@@ -264,10 +269,11 @@ document, comment, quand, et pourquoi. Création, mise à jour, suppression et
 instantané sont des mutations. *Utilisé dans les pages techniques.*
 → [Le journal des mutations](/fr/admin/under-the-hood/change-log/)
 
-**Mutation log** (journal des mutations) — L’enregistrement append-only de
-chaque changement, dans l’ordre. L’historique le lit ; l’état courant du
-document vit en dehors. Autre nom : « Historique » (interface). *Utilisé dans
-les pages techniques.*
+**Mutation log** (journal des mutations) — L’enregistrement append-only des
+changements conservés, dans l’ordre. Le compactage et la fusion à l’écriture
+bornent cet historique. L’historique le lit ; l’état courant du document est
+stocké en dehors. Autre nom : « Historique » (interface).
+*Utilisé dans les pages techniques.*
 → [Le journal des mutations](/fr/admin/under-the-hood/change-log/)
 
 **PKCE** — La protection d’échange de code du flux de connexion OAuth 2.1.
@@ -290,8 +296,8 @@ après un changement de la définition de son doctype. *Utilisé dans les pages
 techniques.*
 → [Modifier un domaine réel sans risque](/fr/build/model/change-a-live-domain/)
 
-**Tombstone** (pierre tombale) — Un document supprimé que Facet garde encore
-en mémoire, pour l’historique et la restauration. Une pierre tombale est
+**Tombstone** (pierre tombale) — Un document supprimé dont Facet conserve
+encore la trace, pour l’historique et la restauration. Une pierre tombale est
 invisible dans les listes et la recherche. *Utilisé dans les pages
 techniques.*
 → [Rétention : ce qui est gardé](/fr/admin/history/retention/)

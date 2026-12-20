@@ -53,7 +53,7 @@ dans [Types de champs (référence)](/fr/reference/field-types/).
 | Une couleur | `color` | — |
 | Un lien vers un autre document | `reference` | Ticket `item` |
 | Un fichier | `file` | — |
-| Un secret | `secret` | — |
+| Une information d’authentification | `secret` | — |
 | Une valeur calculée par Facet | `data` | Booking `total` |
 | Des sous-valeurs nommées | `object` | — |
 | Une liste d’une seule forme | `array` | — |
@@ -62,7 +62,7 @@ dans [Types de champs (référence)](/fr/reference/field-types/).
 
 Deux types sont spéciaux et ont leur propre page : les champs `data` sont
 calculés (voir [Champs calculés](/fr/build/model/data/computed-fields/)) et
-les champs `secret` stockent des secrets (voir
+les champs `secret` stockent des informations d’authentification (voir
 [Champs secrets et en écriture seule](/fr/build/model/data/secret-fields/)).
 
 ## Étapes
@@ -77,7 +77,7 @@ les champs `secret` stockent des secrets (voir
    accepte.
 4. Cochez les **Filtres** que les pages de listes doivent proposer. Un champ
    sans filtre reste visible dans les formulaires et les tables ; il
-   n’apparaît simplement pas dans la barre de filtres.
+   reste absent de la barre de filtres.
 5. Enregistrez, puis lancez **Vérification**.
 
 </TabItem>
@@ -164,7 +164,7 @@ donne à chaque opérateur son sens exact.
 
 ## Exemple
 
-Le jeu de champs complet du doctype item de Brightwater, tel qu’il est
+Le jeu de champs complet du doctype `Item` de Brightwater, tel qu’il est
 livré :
 
 ```json
@@ -198,7 +198,7 @@ stocker, si bien qu’une même valeur se relit toujours identique :
 | `url` | `www.acme.tld` | `https://www.acme.tld` |
 | `color` | `#1565C0` | `#1565c0ff` |
 | `longtext` | `line one\r\nline two` | `line one\nline two` |
-| `reference` | un id nu, ou un jeton `urn:facet:` | la forme qualifiée `domain.Doctype.id` |
+| `reference` | un id nu, ou un token `urn:facet:` | la forme qualifiée `domain.Doctype.id` |
 
 ## Dépannage
 
@@ -216,9 +216,10 @@ refusées — envoyez un décalage ou la forme `Z`.
 
 ### Une URL affiche un schéma que vous n’avez pas saisi
 
-Facet complète une adresse à points nue comme `www.acme.tld` en
-`https://www.acme.tld`. Une valeur sans hôte à points, comme
-`localhost:3000`, reste refusée — elle doit porter son schéma.
+Facet complète une adresse comme `www.acme.tld` en `https://www.acme.tld`
+quand son hôte contient des points et que le schéma manque. Une valeur dont
+l’hôte ne contient pas de points, comme `localhost:3000`, reste refusée — elle
+doit porter son schéma.
 
 ### Une couleur change de forme
 

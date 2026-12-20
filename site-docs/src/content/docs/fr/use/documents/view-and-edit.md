@@ -1,224 +1,222 @@
 ---
 type: how-to
 title: Consulter et modifier un document
-description: Ouvrez un enregistrement depuis une liste ou la recherche, lisez sa page, modifiez ses champs, et supprimez-le au besoin.
+description: Ouvrez un enregistrement depuis une liste ou la recherche, lisez sa page, modifiez et enregistrez ses champs, puis supprimez-le si nécessaire.
 audience: [user]
 features: [FE-04, FE-05, FE-24, DOC-13]
 sidebar:
   order: 1
-verified_at: eee55a2
+verified_at: f1881aa
 ---
 
-Un **document** est un enregistrement, par exemple une réservation ou un
-article. Cette page couvre la page de l’enregistrement et le formulaire
-d’édition. Elle explique aussi ce qui se passe quand deux personnes
-modifient en même temps, et comment supprimer un enregistrement.
+Un **document** est un enregistrement, par exemple une réservation ou un article.
+Cette page présente la page détail et le formulaire de modification d’un
+enregistrement. Elle explique aussi les modifications simultanées et la
+suppression d’un enregistrement.
 
-![A booking document open on its page: the header with the action buttons, the fields below, and the comments panel on the right.](/screens/use/first-day-tour-4.png)
+![Document de réservation ouvert sur sa page : en-tête avec les boutons d’action, champs en dessous et panneau de commentaires à droite.](/screens/use/first-day-tour-4.png)
 
 ## Avant de commencer
 
-- **Les droits de lecture et de mise à jour.** Il vous faut l’accès en
-  lecture pour voir un document, et l’accès en mise à jour pour le modifier.
-  Un champ que votre rôle ne peut pas voir ne s’affiche pas du tout — pas
-  même sur une page ouverte. Voir
+- **Droits de lecture et de mise à jour.** Vous devez avoir accès en lecture pour
+  voir un document et accès en mise à jour pour le modifier. Un champ que votre
+  rôle ne peut pas voir n’apparaît nulle part, même sur une page ouverte. Voir
   [Rôles : qui voit et fait quoi](/fr/discover/how-it-works/roles/).
-- **Les sauvegardes passent en direct.** Vos changements sont visibles dès
-  que vous enregistrez. Les autres pages les affichent sans rechargement
-  manuel.
+- **Les changements sont visibles immédiatement.** Ils apparaissent dès que vous
+  enregistrez. Les autres pages les affichent sans rechargement manuel.
 
 ## Étapes
 
 ### 1. Ouvrez un document
 
-Trois chemins s’offrent à vous :
+Vous pouvez ouvrir le document de trois façons :
 
-- **Depuis une liste** — sélectionnez une ligne, une carte kanban ou une
-  puce de calendrier. Un aperçu s’ouvre à côté de la liste.
+- **Depuis une liste** — sélectionnez une ligne, une carte du kanban ou une puce
+  de calendrier. Un aperçu s’ouvre à côté de la liste.
 - **Depuis le tableau de bord du domaine** — sélectionnez une puce sous
-  « Consultés récemment ».
-- **Depuis la recherche** — appuyez sur `Ctrl+K`, tapez une partie du nom,
-  et sélectionnez l’enregistrement.
+  **Consultés récemment**.
+- **Depuis la recherche** — appuyez sur `Ctrl+K`, saisissez une partie du nom, puis
+  sélectionnez l’enregistrement.
 
-L’aperçu montre la vue rapide. Sélectionnez « Modifier » pour ouvrir le
-formulaire d’édition, ou la commande flèche (« Ouvrir en pleine page ») pour
-la pleine page. Vous pouvez aussi envoyer l’adresse de la page à un
-collègue ; elle ouvre le même document.
+L’aperçu offre une consultation rapide. Sélectionnez **Modifier** pour ouvrir le
+formulaire, ou le bouton **Ouvrir en pleine page** pour afficher la page détail.
+Vous pouvez aussi envoyer l’adresse de la page à un collègue : elle ouvre le même
+document.
 
-La pleine page montre :
+La page détail affiche :
 
-| Partie | Ce qu’elle montre |
+| Élément | Contenu |
 | --- | --- |
-| En-tête | Le nom de l’enregistrement, un repère de couleur, le type d’enregistrement, et la version, par exemple v42. |
-| Boutons | « Partager » (copie le lien), « Imprimer », « Historique », « Modifier » et « Actions ». |
-| Contenu | Les champs et les sections que le type d’enregistrement définit, disposés par son auteur. |
-| Panneau latéral | Commentaires et pièces jointes, quand le type d’enregistrement en porte. |
-| Référencé par | Les enregistrements qui pointent vers celui-ci. La section se cache quand rien ne pointe ici. |
+| En-tête | Le nom de l’enregistrement, un repère de couleur, le type d’enregistrement et la version, par exemple v42. |
+| Boutons | **Partager** (copie le lien), **Imprimer**, **Historique**, **Modifier** et **Actions**. |
+| Contenu | Les champs et sections définis par le type d’enregistrement et disposés par son auteur. |
+| Panneau latéral | Les commentaires et pièces jointes, si le type d’enregistrement les prévoit. |
+| **Référencé par** | Les enregistrements qui pointent vers celui-ci. La section est masquée lorsqu’aucun lien ne pointe ici. |
 
-Un type d’enregistrement sans disposition conçue montre à la place une
-simple liste de champs : un libellé et une valeur par ligne.
+Un type d’enregistrement sans mise en page conçue affiche une simple liste de
+champs : un libellé et une valeur par ligne.
 
 :::tip
-Appuyez sur `E` sur la page d’un enregistrement pour ouvrir l’éditeur.
-Enregistrez avec `Ctrl+S` ou `Ctrl+Entrée` (`⌘S` ou `⌘Entrée` sur un Mac).
-Les deux font la même chose que le bouton « Enregistrer ».
+Appuyez sur `E` sur la page d’un enregistrement pour ouvrir l’éditeur. Enregistrez
+avec `Ctrl+S` ou `Ctrl+Enter` (`⌘S` ou `⌘Enter` sur un Mac). Ces deux raccourcis
+font la même chose que le bouton **Enregistrer**.
 :::
 
 ### 2. Modifiez les champs
 
-Sélectionnez « Modifier ». Le formulaire s’ouvre avec les champs de
+Sélectionnez **Modifier**. Le formulaire s’ouvre avec les champs de
 l’enregistrement :
 
-![The booking edit form: the fields as inputs, with Save and Cancel at the bottom.](/screens/use/documents-1.png)
+![Formulaire de modification d’une réservation : les champs sont des zones de saisie, avec Enregistrer et Annuler en bas.](/screens/use/documents-1.png)
 
-- **Texte** — les champs texte prennent du texte. Un champ texte long prend
-  du markdown.
-- **Liste de choix** — le champ offre ses valeurs fixes dans un menu
-  déroulant.
-- **Date ou période** — le champ ouvre un sélecteur. Vous saisissez l’heure
-  civile dans votre propre fuseau horaire ; Facet stocke la valeur en
-  UTC (temps universel coordonné).
-- **Montant** — le champ prend un montant et une devise.
-- **Référence** — le champ ouvre une recherche sur le type d’enregistrement
-  lié.
-- **Vrai/faux** — le champ montre un interrupteur.
+- **Texte** — les champs de texte acceptent du texte. Un champ de texte long
+  accepte le markdown.
+- **Liste de choix** — le champ propose ses valeurs fixes dans une liste
+  déroulante.
+- **Date ou période** — le champ ouvre un sélecteur. Vous saisissez la date et
+  l’heure dans votre fuseau horaire ; Facet stocke la valeur en UTC (temps
+  universel coordonné).
+- **Montant** — le champ accepte un montant et une devise.
+- **Référence** — le champ ouvre une recherche dans le type d’enregistrement lié.
+- **Vrai/faux** — le champ affiche un interrupteur.
 
-Les champs que l’auteur a marqués en lecture seule apparaissent dans la page
-mais pas dans le formulaire. Un nouvel enregistrement démarre avec les
-valeurs par défaut que l’auteur a posées, par exemple un statut qui commence
-à *brouillon*.
+Les champs que l’auteur a marqués en lecture seule apparaissent sur la page, mais
+pas dans le formulaire. Un nouvel enregistrement reçoit les valeurs par défaut
+définies par l’auteur, par exemple un statut initial *draft*.
 
-### 3. Enregistrez, et lisez le résultat
+### 3. Enregistrez, puis lisez le résultat
 
-Sélectionnez « Enregistrer ». Le bouton affiche « Enregistrement… » pendant
-que la sauvegarde tourne. Une sauvegarde sans erreur vous ramène à la page
-de l’enregistrement, et le contenu montre les nouvelles valeurs.
+Sélectionnez **Enregistrer**. Le bouton affiche **Enregistrement…** pendant
+l’opération. Si la sauvegarde réussit, vous revenez à la page détail et le
+contenu affiche les nouvelles valeurs.
 
-Quand Facet refuse une valeur, le formulaire reste ouvert. Une bande rouge
-en haut nomme le problème, et chaque champ en faute affiche son propre
-message sous la saisie. Corrigez les champs marqués et enregistrez à
-nouveau.
+Lorsque Facet refuse une valeur, le formulaire reste ouvert. Une bannière rouge en
+haut indique le problème. Chaque champ invalide affiche son propre message sous la
+zone de saisie. Corrigez les champs signalés, puis enregistrez à nouveau.
 
 :::note[Une sauvegarde, une version]
-Chaque sauvegarde écrit une version dans l’historique du document, avec votre
-nom et l’heure. Une sauvegarde qui répète les mêmes valeurs à quelques
-minutes d’intervalle se fond en une seule entrée. Voir
+Chaque sauvegarde ajoute une version à l’historique du document, avec votre nom et
+l’heure. Si elle répète les mêmes valeurs dans les minutes qui suivent, Facet la
+fusionne en une seule entrée. Voir
 [Historique et retour arrière](/fr/use/documents/history-undo/).
 :::
 
-### 4. Travaillez sur un document que quelqu’un d’autre modifie
+### 4. Travaillez sur un document qu’une autre personne modifie
 
-Facet ne verrouille pas un document. Deux personnes peuvent ouvrir et
-modifier le même enregistrement. Chaque sauvegarde se fond dans le document
-stocké, champ par champ :
+Facet ne verrouille pas les documents. Deux personnes peuvent ouvrir et modifier
+le même enregistrement. À chaque sauvegarde, Facet fusionne les changements dans
+le document stocké, champ par champ :
 
-- **Des champs différents** — vous changez un champ et un collègue en change
-  un autre : les deux changements passent.
-- **Le même champ** — vous le changez tous les deux : la sauvegarde qui
-  arrive en dernier gagne. La page se rafraîchit d’elle-même et montre la
-  valeur la plus récente.
+- **Champs différents** — vous modifiez un champ et un collègue en modifie un
+  autre : les deux changements sont appliqués.
+- **Même champ** — vous le modifiez tous les deux : la dernière sauvegarde
+  l’emporte. La page s’actualise automatiquement et affiche la valeur la plus
+  récente.
 
-La page suit le document en direct. Quand une automatisation ou une autre
-personne le change, votre vue se met à jour sans rechargement. Le bouton
-« Historique » montre qui a changé quoi, et
-[Historique et retour arrière](/fr/use/documents/history-undo/) explique
-comment remettre une version antérieure.
+La page suit le document en direct. Lorsqu’une automatisation ou une autre
+personne le modifie, votre vue se met à jour sans rechargement. Le bouton
+**Historique** montre qui a changé quoi.
+[Historique et retour arrière](/fr/use/documents/history-undo/) explique comment
+rétablir une version antérieure.
 
 ### 5. Lancez une action ou supprimez le document
 
-Le bouton « Actions » liste les étapes en un clic que le type
-d’enregistrement définit, par exemple un changement d’étape.
-Sélectionnez-en une ; si elle demande des entrées, remplissez la boîte de
-dialogue et confirmez.
+Le bouton **Actions** liste les actions en un clic définies par le type
+d’enregistrement, par exemple un changement d’étape. Sélectionnez-en une. Si elle
+demande des valeurs, remplissez la boîte de dialogue et confirmez.
 
-Pour supprimer, ouvrez « Actions » et sélectionnez « Supprimer ». Facet
+Un type d’enregistrement peut aussi épingler une étape sous forme de bouton dédié
+sur la page. L’auteur la place avec un nœud `action` dans le modèle (voir
+[Concevoir les pages document](/fr/build/model/views/document-pages/)). Les mêmes
+règles s’appliquent : le bouton n’apparaît que si votre rôle autorise l’étape et si
+l’état de l’enregistrement le permet.
+
+Pour supprimer le document, ouvrez **Actions** et sélectionnez **Supprimer**. Facet
 demande d’abord :
 
-> Supprimer {name} ? Cette action est irréversible.
+> Supprimer {name} ?
+>
+> Déplacé vers Corbeille — vous pouvez le restaurer jusqu’à ce que la rétention le purge.
 
-Quand d’autres enregistrements référencent celui-ci, la boîte de dialogue
-nomme aussi le décompte. La suppression laisse ces liens pointer vers un
-enregistrement supprimé.
+Lorsque d’autres enregistrements référencent celui-ci, la boîte de dialogue
+indique leur nombre et annonce que ces liens seront orphelins.
 
-:::caution[La boîte de dialogue dit que c’est définitif]
-La boîte de dialogue de suppression prévient que la suppression est
-définitive. Facet garde l’enregistrement supprimé un certain temps. Deux
-endroits peuvent le ramener, si votre rôle le permet. L’un est le côté
-« Supprimé » de la liste. L’autre est la page d’historique du document. Les
-liens et les listes perdent l’enregistrement aussitôt, alors ne prenez pas
-la suppression pour une pause. Voir
+:::caution[La suppression retire le document immédiatement]
+Facet déplace l’enregistrement vers la Corbeille. Les liens et les listes le perdent
+immédiatement. Si votre rôle le permet, vous pouvez le restaurer jusqu’à ce que la
+rétention le purge : utilisez le filtre **Supprimé** de la liste ou la page
+d’historique du document. Voir
 [Historique et retour arrière](/fr/use/documents/history-undo/).
 :::
 
-Après la suppression, Facet vous ramène à la liste. Basculez la liste sur
-« Supprimé » pour voir les enregistrements retirés, chacun avec un bouton
-« Restaurer ».
+Après la suppression, Facet vous ramène à la liste. Basculez son filtre sur
+**Supprimé** pour voir les enregistrements supprimés. Chacun propose un bouton
+**Restaurer**.
 
 ## Exemple
 
-Une édition courte d’une réservation Brightwater :
+Voici une modification courte d’une réservation Brightwater :
 
 ```
-/rentals/Booking                  sélectionnez la ligne de BK-2026-0002
-                                  l’aperçu s’ouvre
-                                  sélectionnez Modifier       le formulaire s’ouvre
-                                  changez Notes, sélectionnez Enregistrer
-                                  retour à la page de l’enregistrement
+/rentals/Booking                  select the row for BK-2026-0002
+                                  the preview opens
+                                  select Edit       the form opens
+                                  change Notes, select Save
+                                  back on the record page
 ```
 
-L’adresse du formulaire d’édition est l’adresse de l’enregistrement plus
+L’adresse du formulaire de modification est l’adresse de l’enregistrement suivie de
 `/edit`.
 
 ## Dépannage
 
-### La page dit que le document a été supprimé
+### La page indique que le document est supprimé
 
-Quelqu’un l’a supprimé après votre ouverture. Le message indique à quel
-moment. Une personne avec le droit peut le restaurer. Voir
+Quelqu’un l’a supprimé après que vous l’avez ouvert. Le message indique quand. Une
+personne autorisée peut le restaurer. Voir
 [Historique et retour arrière](/fr/use/documents/history-undo/).
 
-### Le bouton Modifier manque
+### Le bouton **Modifier** est absent
 
-Votre rôle ne peut pas mettre à jour ce type d’enregistrement. Vous pouvez
-encore lire, commenter et suivre les liens. Demandez le droit de mise à
-jour à votre administrateur.
+Votre rôle ne peut pas mettre à jour ce type d’enregistrement. Vous pouvez toujours
+lire, commenter et suivre les liens. Demandez le droit de mise à jour à votre
+administrateur.
 
-### Une sauvegarde échoue avec un message de champ
+### La sauvegarde échoue avec un message de champ
 
 Lisez le message sous le champ. Cas courants :
 
-- un champ requis est vide
-- le texte est trop long — le message nomme la longueur maximale
-- un nombre ou une date a la mauvaise forme
-- il manque une devise sur un champ montant
+- un champ obligatoire est vide
+- le texte est trop long ; le message indique la longueur maximale
+- un nombre ou une date a un format incorrect
+- il manque une devise dans un champ de montant
 
-Corrigez les champs marqués et enregistrez à nouveau.
+Corrigez les champs signalés, puis enregistrez à nouveau.
 
 ### Votre changement a disparu
 
-Quelqu’un a enregistré le même champ après vous ; la sauvegarde la plus
-récente gagne. Ouvrez « Historique », trouvez votre changement, et ramenez
-le document à ce changement au besoin. Voir
+Une autre personne a enregistré le même champ après vous ; la dernière
+sauvegarde l’emporte. Ouvrez **Historique**, retrouvez votre changement et
+revenez à cette version si nécessaire. Voir
 [Historique et retour arrière](/fr/use/documents/history-undo/).
 
-### Un champ montre un code brut au lieu d’un nom
+### Un champ affiche un code au lieu d’un nom
 
-L’enregistrement lié est peut-être supprimé, ou votre rôle ne peut pas le
-lire. Demandez à l’auteur du type d’enregistrement, ou à votre
-administrateur.
+L’enregistrement lié est peut-être supprimé ou votre rôle ne peut pas le lire.
+Contactez l’auteur du type d’enregistrement ou votre administrateur.
 
 ## Voir aussi
 
-- [Listes, filtres et vues enregistrées](/fr/use/finding/lists-and-views/) —
-  les listes d’où vous ouvrez des enregistrements.
-- [Commentaires et pièces jointes](/fr/use/documents/comments-attachments/) —
-  le panneau latéral de la page d’un enregistrement.
-- [Historique et retour arrière](/fr/use/documents/history-undo/) — lisez
-  les versions et remettez-en une.
-- [Recherche et palette de commandes](/fr/use/finding/search/) —
-  le troisième chemin vers un enregistrement.
-- [Le journal des mutations](/fr/admin/under-the-hood/change-log/) — ce que
-  chaque sauvegarde écrit, une couche plus bas.
+- [Listes, filtres et vues enregistrées](/fr/use/finding/lists-and-views/) — les
+  listes depuis lesquelles vous ouvrez des enregistrements.
+- [Commentaires et pièces jointes](/fr/use/documents/comments-attachments/) — le
+  panneau latéral de la page d’un enregistrement.
+- [Historique et retour arrière](/fr/use/documents/history-undo/) — lisez les
+  versions et rétablissez-en une.
+- [Recherche et palette de commandes](/fr/use/finding/search/) — le troisième moyen
+  d’ouvrir un enregistrement.
+- [Le journal des mutations](/fr/admin/under-the-hood/change-log/) — ce que Facet
+  enregistre à chaque sauvegarde, pour approfondir d’un niveau.
 - [Documents, doctypes et projections](/fr/build/deeper/documents-and-projections/) —
-  l’image complète, pour les curieux.
+  la vue complète, pour les curieux.
 - [Types de champs](/fr/reference/field-types/)

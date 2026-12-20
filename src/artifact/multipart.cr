@@ -34,6 +34,16 @@ module Facet
     # shrine object is cleaned up best-effort by the uploader). The
     # tempfiles are the caller's responsibility to delete (`cleanup`).
     module Multipart
+      # Maximum number of file parts in one multipart request. Each file part
+      # holds an open tempfile until the parse finishes, so this cap bounds
+      # the file descriptors a request can hold at once.
+      MULTIPART_MAX_FILE_PARTS = 256
+
+      # The `413` response for a multipart request with too many file parts.
+      def self.too_many_file_parts(limit : Int32) : Facet::ServiceError
+        Facet::ServiceError.new(413, "Multipart request exceeds the maximum allowed file part count (#{limit})")
+      end
+
       # A file part spooled to a tempfile. `tempfile` is rewound and ready
       # to read; the caller must delete it via `cleanup`.
       record FilePart,
@@ -50,12 +60,14 @@ module Facet
       # Parses a multipart request body. Returns the `$content` JSON string
       # and the file parts (each spooled to a tempfile). Returns a
       # `ServiceError` when the body is malformed (422), lacks a `$content`
-      # part (422), or exceeds a byte cap (413).
+      # part (422), or exceeds a byte cap or file-part cap (413).
       #
       # The whole request is bounded during the first read: `max_part_bytes`
       # caps each file part, `max_content_bytes` caps the `$content` part,
-      # and the multipart framing headroom caps the total request. Any
-      # tempfile created before a failure is deleted before the error is
+      # and the multipart framing headroom caps the total request.
+      # `max_file_parts` caps the number of file parts before the parser opens
+      # another tempfile, so many tiny parts cannot exhaust file descriptors.
+      # Any tempfile created before a failure is deleted before the error is
       # returned, so a failed parse never leaks spooled files.
       #
       # The caller must call `cleanup` on the returned `ParsedMultipart` to
@@ -64,6 +76,7 @@ module Facet
         env,
         max_part_bytes : Int64 = UploadLimits.max_upload_bytes,
         max_content_bytes : Int64 = UploadLimits::CONTENT_JSON_BYTES,
+        max_file_parts : Int32 = MULTIPART_MAX_FILE_PARTS,
       ) : ParsedMultipart | Facet::ServiceError
         body_io = env.request.body
         if body_io.nil?
@@ -81,19 +94,27 @@ module Facet
         )
         content : String? = nil
         files = [] of FilePart
+        too_many_parts = false
 
         begin
           ::HTTP::FormData.parse(request_io, boundary) do |part|
             if part.name == "$content"
               content = read_content_part(part, request_io, max_content_bytes)
             else
+              if files.size >= max_file_parts
+                too_many_parts = true
+                request_io.abort!
+                next
+              end
               files << spool_file_part(part, request_io, max_part_bytes)
             end
           end
         rescue ex : ::Facet::HTTP::BodyLimit::LimitExceeded
+          request_io.abort!
           cleanup_files(files)
+          return too_many_file_parts(max_file_parts) if too_many_parts
           return UploadLimits.payload_too_large(ex.limit)
-        rescue ex : ::HTTP::FormData::Error
+        rescue ex : ::HTTP::FormData::Error | ::MIME::Multipart::Error
           request_io.abort!
           cleanup_files(files)
           return Facet::ServiceError.new(422, "Invalid multipart body: #{ex.message}")
@@ -101,6 +122,11 @@ module Facet
           request_io.abort!
           cleanup_files(files)
           raise ex
+        end
+
+        if too_many_parts
+          cleanup_files(files)
+          return too_many_file_parts(max_file_parts)
         end
 
         if content.nil?

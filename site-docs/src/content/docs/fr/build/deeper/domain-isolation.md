@@ -109,7 +109,7 @@ suivent le principe du refus par défaut :
 | Point de contrôle | Moment de la vérification | Sans couverture |
 | --- | --- | --- |
 | Construction du registre | Au démarrage du serveur, après un changement de grant ou de doctype | La liaison inter-domaines est abandonnée ; les mises à jour s’arrêtent |
-| Tirage à l’écriture | À la création du consommateur, ou quand le champ référence change | La réplique reste vide |
+| Récupération à l’écriture | À la création du consommateur, ou quand le champ référence change | La réplique reste `null` |
 | Livraison aux hooks | Avant qu’un événement étranger n’atteigne un hook | Le hook ne se déclenche jamais |
 | Lectures Lua | Sur `document.get` / `document.list` avec un doctype étranger | La lecture échoue — erreur interceptable avec `pcall` en Lua |
 
@@ -162,8 +162,8 @@ accepté, identique à la suppression de n’importe quel document référencé.
 données réelles, donc il dépend du contrat du producteur. Désactivez
 le grant, et les copies cessent de se mettre à jour. Réduisez les
 étiquettes, et les valeurs déjà copiées restent où elles sont — aucune
-tâche ne les balaie. Réactivez, et le prochain événement source repousse
-la valeur.
+tâche ne les balaie. Réactivez le grant, et une tâche de rattrapage
+répare les copies restées `null` ou obsolètes.
 
 **L’isolation stricte se paie en duplication.** Quand le couplage coûte
 plus que la copie, dupliquez le champ et gardez les domaines totalement
@@ -179,5 +179,5 @@ indépendants. Les deux approches sont pleinement prises en charge.
   les vérifications de rôle derrière l’API de documents.
 - [Brouillons, éditeurs et publication](/fr/build/model/in-app/drafts-and-publishing/) —
   le cycle de vie du brouillon que protège le bac à sable.
-- Internes sur GitHub : [domain-grants.md](https://github.com/wearefacet/facet/blob/main/doc/backend/domain-grants.md),
-  [draft-domains.md](https://github.com/wearefacet/facet/blob/main/doc/backend/draft-domains.md).
+- Internes sur GitHub : [domain-grants.md](https://github.com/wearefacet/facet/blob/master/doc/backend/domain-grants.md),
+  [draft-domains.md](https://github.com/wearefacet/facet/blob/master/doc/backend/draft-domains.md).

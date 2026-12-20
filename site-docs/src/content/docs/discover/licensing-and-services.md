@@ -77,7 +77,7 @@ codebase, so every release can convert to Apache 2.0 on schedule. You keep
 ownership of what you contribute; you grant a licence, not your copyright.
 Signing runs through the CLA Assistant app on your first pull request, and
 one signature covers your later contributions. See
-[CLA.md](https://github.com/wearefacet/facet/blob/main/CLA.md).
+[CLA.md](https://github.com/wearefacet/facet/blob/master/CLA.md).
 
 ## Trademarks
 
@@ -94,18 +94,18 @@ rights, so a separate page states what you may do:
 - **Three words stay with the publisher**: "official", "certified", and
   "Facet Cloud".
 
-See [TRADEMARKS.md](https://github.com/wearefacet/facet/blob/main/TRADEMARKS.md).
+See [TRADEMARKS.md](https://github.com/wearefacet/facet/blob/master/TRADEMARKS.md).
 
 ## Where to get help
 
 Facet's support surface is its repository:
 [github.com/wearefacet/facet](https://github.com/wearefacet/facet). Read the
 source, open an issue, and read the licence files —
-[LICENSE](https://github.com/wearefacet/facet/blob/main/LICENSE),
-[LICENSING.md](https://github.com/wearefacet/facet/blob/main/LICENSING.md),
-[TRADEMARKS.md](https://github.com/wearefacet/facet/blob/main/TRADEMARKS.md),
+[LICENSE](https://github.com/wearefacet/facet/blob/master/LICENSE),
+[LICENSING.md](https://github.com/wearefacet/facet/blob/master/LICENSING.md),
+[TRADEMARKS.md](https://github.com/wearefacet/facet/blob/master/TRADEMARKS.md),
 and
-[CLA.md](https://github.com/wearefacet/facet/blob/main/CLA.md). The
+[CLA.md](https://github.com/wearefacet/facet/blob/master/CLA.md). The
 documentation you are reading covers the product; the repository holds the
 engineering contracts behind it.
 

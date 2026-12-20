@@ -10,34 +10,34 @@ module Facet
   module Cron
     # Consumer-lag probe for the Redis event streams.
     #
-    # Event streams are capped by `XADD maxlen ~` (an approximate cap:
-    # entries are never deleted after delivery, so every stream sits at
-    # its cap in steady state — the cap is a Redis memory bound as much as
-    # a retention horizon). A consumer group loses entries to trim only
-    # when it falls more than `maxlen` entries behind on one shard; the
-    # realistic causes are a dead consumer fiber or a down instance —
-    # operating faults, not sizing faults. A client-side `XADD` cannot
-    # observe trims, so **lag is the observable precursor**: this task
-    # reads every group's `XINFO GROUPS` `lag` and warns before a slow
-    # group reaches the trim point.
+    # Event streams use time-based trimming (`Cron::EventTrim`) and an
+    # approximate `maxlen` burst cap. The trim protects unread entries at
+    # consumer-group positions. A client-side `XADD` cannot observe trims, so
+    # **lag is the observable precursor**: this task reads every group's
+    # `XINFO GROUPS` `lag` and warns before a slow group reaches either bound.
     #
     # Threshold semantics: a warn means "trim loss is approaching", not
-    # "loss happened". The pass is read-only (`KEYS`, `XINFO GROUPS`) and
-    # adds no write on the publish path.
+    # "loss happened". The pass is read-only (`KEYS`, `XINFO GROUPS`,
+    # `XRANGE`) and adds no write on the publish path.
     #
     # Two bounds drive the warn. A stream is capped by `maxlen` (a count)
     # and by `event.retention_seconds` (a time window, enforced by
     # `Cron::EventTrim`). A group can therefore approach trim loss by
     # falling too far behind in *entries* (`lag > lag_warn_entries`) or in
     # *time* (its `last-delivered-id` older than 80% of the retention
-    # window). The age check is the one that matches the time bound; the
-    # count check keeps the burst cap covered.
+    # window). For a `0-0` group with unread entries, the age comes from the
+    # oldest stream entry instead. The count check keeps the burst cap covered.
     #
-    # Both bounds need pending work. A caught-up group (`lag == 0`) has
-    # nothing at trim risk, so it never warns: its `last-delivered-id` sits
-    # at the newest entry, and on a stream quiet past the window the trim
-    # holds that entry forever — the computed age grows without bound while
-    # the risk stays nil.
+    # Redis returns a nil `lag` when its `entries-read` counter is not
+    # available (for example after `XDEL` above the group position). The pass
+    # then counts the entries above `last-delivered-id` with a bounded
+    # `XRANGE` reply, capped at `warn_entries + 1`, so unread work stays
+    # covered and a caught-up group with no unread entry stays silent.
+    #
+    # Both bounds need pending work. A caught-up group (`lag == 0`, or an
+    # unknown-lag group with no unread entry) has nothing at trim risk, so it
+    # never warns. This includes an empty `0-0` group and a nonzero group on
+    # a quiet stream.
     class EventLagCheck
       Log = ::Log.for("facet.cron.event_lag_check")
 
@@ -45,9 +45,13 @@ module Facet
       STREAM_KEY_PREFIX = "FACET:RESOURCE:"
 
       # One group over a warn threshold — the structured warn payload.
-      # `age_seconds` is nil when the group's `last-delivered-id` could not
-      # be read (or the stream is empty); `over_age` records whether the
-      # age check (not the count check) raised the warn.
+      # `lag` is the `XINFO GROUPS` lag, or — when Redis returns nil — the
+      # observed count of entries above `last-delivered-id`, capped at
+      # `warn_entries + 1`. `age_seconds` uses the group's
+      # `last-delivered-id`, or the oldest stream entry for a `0-0` group
+      # with unread entries. It is nil when no entry age is available.
+      # `over_age` records whether the age check (not the count check) raised
+      # the warn.
       record LagWarn,
         stream : String,
         group : String?,
@@ -62,6 +66,8 @@ module Facet
 
       # The maximum group lag observed by the last pass — the gauge exposed
       # on `GET /Healthcheck` next to `event_loss`. Zero until a pass ran.
+      # An unknown-lag group contributes its observed unread count (capped at
+      # `warn_entries + 1`), so unread work never reads as zero.
       def self.max_lag : Int64
         @@max_lag.get
       end
@@ -106,9 +112,8 @@ module Facet
       # One pass: discovers stream keys, reads each group's lag and age,
       # records the pass's max lag as the gauge, and returns every group
       # over a threshold. Public (and client-injectable) so specs drive the
-      # pass against stubbed `keys` / `xinfo_groups` replies. A
-      # `retention_seconds` of 0 disables the age check — every existing
-      # count-only caller keeps its behaviour.
+      # pass against real Redis replies. A `retention_seconds` of 0 disables
+      # the age check — every existing count-only caller keeps its behaviour.
       def self.scan(
         redis : ::Redis::Client,
         warn_entries : Int64,
@@ -119,6 +124,7 @@ module Facet
         max_lag = 0_i64
         age_threshold = retention_seconds > 0 ? (retention_seconds * 8) // 10 : 0_i64
         now_ms = Time.utc.to_unix_ms
+        unread_limit = {warn_entries + 1, 1_i64}.max
 
         keys_reply = redis.keys("#{STREAM_KEY_PREFIX}*")
         return warns unless keys_reply.is_a?(Array)
@@ -129,27 +135,12 @@ module Facet
           next unless groups_reply.is_a?(Array)
 
           groups_reply.each do |group|
-            name, lag, last_delivered = parse_group(group)
-            next if lag.nil?
-
-            max_lag = {max_lag, lag}.max
-            age = age_seconds(now_ms, last_delivered)
-            over_count = lag > warn_entries
-            # Both bounds need pending work: a caught-up group risks nothing
-            # at trim, however old its last-delivered-id reads.
-            over_age = retention_seconds > 0 && lag > 0 && !age.nil? && age > age_threshold
-            next unless over_count || over_age
-
-            warns << LagWarn.new(
-              stream: stream,
-              group: name,
-              lag: lag,
-              warn_entries: warn_entries,
-              maxlen: maxlen,
-              age_seconds: age,
-              retention_seconds: retention_seconds,
-              over_age: over_age && !over_count,
+            lag, warn = inspect_group(
+              redis, stream, group, now_ms, age_threshold,
+              warn_entries, maxlen, retention_seconds, unread_limit
             )
+            max_lag = {max_lag, lag}.max
+            warns << warn if warn
           end
         rescue e : ::Redis::Error
           # A key can vanish between KEYS and XINFO GROUPS (a stream is
@@ -162,22 +153,130 @@ module Facet
         warns
       end
 
-      # A group's age in seconds: now minus its `last-delivered-id`. nil
-      # when either side is unknown, or when the group has never delivered
-      # (`last-delivered-id` of `0-0`, the boot state of every group created
-      # with `$` on an empty stream). A never-delivered group has nothing
-      # pending, so its age is meaningless — treating `0-0` as epoch would
-      # fabricate a ~57-year age and warn on every healthy idle stack.
-      private def self.age_seconds(now_ms : Int64, last_delivered : String?) : Int64?
-        return nil if last_delivered.nil?
-        ms = id_ms(last_delivered)
-        return nil if ms.nil? || ms == 0
-        {((now_ms - ms) // 1000), 0_i64}.max
+      # Resolves one group's observed lag and builds its warn when it is
+      # over a threshold. Returns `{0, nil}` when the group cannot be read.
+      private def self.inspect_group(
+        redis : ::Redis::Client,
+        stream : String,
+        group,
+        now_ms : Int64,
+        age_threshold : Int64,
+        warn_entries : Int64,
+        maxlen : Int64,
+        retention_seconds : Int64,
+        unread_limit : Int64,
+      ) : {Int64, LagWarn?}
+        name, parsed_lag, last_delivered = parse_group(group)
+        lag = resolve_lag(redis, stream, parsed_lag, last_delivered, unread_limit)
+        return {0_i64, nil} if lag.nil?
+
+        age = group_age_seconds(redis, stream, now_ms, last_delivered, lag, retention_seconds)
+        over_count = lag > warn_entries
+        # Both bounds need pending work: a caught-up group risks nothing
+        # at trim, however old its last-delivered-id reads.
+        over_age = retention_seconds > 0 && lag > 0 && !age.nil? && age > age_threshold
+        return {lag, nil} unless over_count || over_age
+
+        warn = LagWarn.new(
+          stream: stream,
+          group: name,
+          lag: lag,
+          warn_entries: warn_entries,
+          maxlen: maxlen,
+          age_seconds: age,
+          retention_seconds: retention_seconds,
+          over_age: over_age && !over_count,
+        )
+        {lag, warn}
       end
 
-      # The millisecond component of a stream entry id (`<ms>-<seq>`).
+      # Redis cannot compute `lag` without its entries-read counter (for
+      # example after XDEL above the group position). Count the entries above
+      # last-delivered-id to keep unread work visible. A nil last-delivered-id
+      # cannot be inspected.
+      private def self.resolve_lag(
+        redis : ::Redis::Client,
+        stream : String,
+        parsed_lag : Int64?,
+        last_delivered : String?,
+        unread_limit : Int64,
+      ) : Int64?
+        return parsed_lag unless parsed_lag.nil?
+        return nil if last_delivered.nil?
+        unread_count(redis, stream, last_delivered, unread_limit)
+      end
+
+      private def self.group_age_seconds(
+        redis : ::Redis::Client,
+        stream : String,
+        now_ms : Int64,
+        last_delivered : String?,
+        lag : Int64,
+        retention_seconds : Int64,
+      ) : Int64?
+        return age_seconds(now_ms, last_delivered) if retention_seconds <= 0
+        if last_delivered == "0-0" && lag > 0
+          return age_from_ms(now_ms, oldest_entry_ms(redis, stream))
+        end
+        age_seconds(now_ms, last_delivered)
+      end
+
+      # A nonzero group's age in seconds: now minus its `last-delivered-id`.
+      # A `0-0` ID has no age of its own. The caller uses the oldest stream
+      # entry when that group has unread entries, and stays silent when the
+      # group is empty and caught up. This prevents an epoch-sized age.
+      private def self.age_seconds(now_ms : Int64, last_delivered : String?) : Int64?
+        return nil if last_delivered.nil? || last_delivered == "0-0"
+        age_from_ms(now_ms, id_ms(last_delivered))
+      end
+
+      # Age in seconds for a millisecond timestamp. Nil when the timestamp is
+      # nil or 0 — the `0-0` sentinel or an untimestamped id — so callers
+      # never compute an epoch-sized age. Public so `Cron::EventTrim` shares
+      # the same guard.
+      def self.age_from_ms(now_ms : Int64, entry_ms : Int64?) : Int64?
+        return nil if entry_ms.nil? || entry_ms == 0
+        {((now_ms - entry_ms) // 1000), 0_i64}.max
+      end
+
+      # Counts stream entries above a group's `last-delivered-id`, capped at
+      # `limit`. Used when Redis returns a nil `lag`. The exclusive range
+      # `(<id>` skips the last delivered entry. An empty reply means no unread
+      # entry; a reply at the cap means at least `limit` entries wait.
+      def self.unread_count(
+        redis : ::Redis::Client,
+        stream : String,
+        last_delivered : String,
+        limit : Int64,
+      ) : Int64
+        count = {limit, 1_i64}.max
+        reply = redis.run({
+          "XRANGE", stream, "(#{last_delivered}", "+", "COUNT", count.to_s,
+        })
+        reply.is_a?(Array) ? reply.size.to_i64 : 0_i64
+      end
+
+      # The millisecond timestamp of the oldest stream entry. One raw
+      # `XRANGE ... COUNT 1` read keeps this check bounded. Nil means that
+      # the stream is empty, the reply has no entry ID, or the entry has no
+      # usable timestamp (millisecond 0).
+      def self.oldest_entry_ms(redis : ::Redis::Client, stream : String) : Int64?
+        reply = redis.run({"XRANGE", stream, "-", "+", "COUNT", "1"})
+        return nil unless reply.is_a?(Array)
+        entry = reply[0]?
+        return nil unless entry.is_a?(Array)
+        entry_id = entry[0]?
+        return nil if entry_id.nil?
+        id_ms(entry_id.to_s)
+      end
+
+      # The millisecond timestamp of a stream entry id (`<ms>-<seq>`). Nil
+      # for an unparsable id or millisecond 0 (no usable timestamp), matching
+      # `age_from_ms` so callers never compute an epoch-sized age.
       def self.id_ms(id : String) : Int64?
-        id.partition('-')[0].to_i64?
+        ms = id.partition('-')[0].to_i64?
+        return nil if ms.nil? || ms == 0
+        ms
       end
 
       # Parses one `XINFO GROUPS` entry: a flat array of alternating field /

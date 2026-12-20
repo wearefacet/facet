@@ -496,9 +496,9 @@ describe "app.Deployment deploy route" do
       end
     end
 
-    it "deploys another app when the grant ceiling covers app.App" do
-      # The CLI contract: the key's grants are not row-scoped, so a
-      # deploy-capable key onboards and deploys any application.
+    it "refuses an app-owned key deploying another app" do
+      # An app-scoped caller is bound to its own app row, even when its
+      # grant ceiling covers app.App deploy.
       with_db do |db|
         seed_iam_doctypes(db)
         seed_test_roles(db)
@@ -506,6 +506,7 @@ describe "app.Deployment deploy route" do
 
       holder = with_db { |db| create_cli_app(db) }
       target = with_db { |db| create_deploy_app(db) }
+      before_deployments = with_db { |db| deployment_count(db) }
       issued = with_db { |db| Facet::App::ApiKeys.issue(db, holder.id).as(Facet::App::ApiKeys::Issued) }
 
       verified = with_db { |db| Facet::IAM::ApiKey.verify(db, issued.key).not_nil! }
@@ -519,7 +520,8 @@ describe "app.Deployment deploy route" do
       )
       req.headers["Authorization"] = "Bearer #{issued.key}"
       resp = call_api_as(req, ctx)
-      assert_http_status(resp, 201)
+      assert_http_status(resp, 403)
+      with_db { |db| deployment_count(db).should eq(before_deployments) }
     end
 
     it "refuses an app key whose grant ceiling lacks deploy" do
@@ -557,6 +559,24 @@ describe "app.Deployment deploy route" do
       )
       resp = call_api_as(req, update_only_operator_ctx)
       assert_http_status(resp, 403)
+    end
+  end
+
+  describe "operator cross-app deploy" do
+    it "lets an operator session deploy any app" do
+      first = with_db { |db| create_deploy_app(db) }
+      target = with_db { |db| create_deploy_app(db) }
+      req = deploy_request(
+        "/Api/app/#{target.id}/deploy",
+        deploy_content("operator cross app", ["index.html"]),
+        [{"files[0].file", INDEX_BYTES}],
+      )
+      resp = call_api_as(req, deploy_operator_ctx)
+      assert_http_status(resp, 201)
+      with_db do |db|
+        app_content(db, target.id)["active_deployment"]?.should be_nil
+        app_content(db, first.id)["active_deployment"]?.should be_nil
+      end
     end
   end
 

@@ -139,6 +139,23 @@ describe Facet::Audit do
       end
     end
 
+    it "answers 422 when the filter map exceeds MAX_FILTERS" do
+      with_db do |db|
+        filters = {} of String => JSON::Any
+        (Facet::Util::FilterSet::MAX_FILTERS + 1).times do |i|
+          filters["field_#{i}__eq"] = JSON::Any.new("x")
+        end
+
+        result = Facet::Audit::List.call(db, filters: filters, auth_context: Facet::RBAC::AuthContext.system)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.should contain("Too many filters: 101")
+        detail = error.details.try(&.first?)
+        detail.try(&.field).should eq("filters")
+        detail.try(&.code).should eq("too_many_filters")
+      end
+    end
+
     it "filters by action using filter syntax" do
       with_db do |db|
         create_test_doc(db, "LFilterAct")
@@ -309,6 +326,29 @@ describe Facet::Audit do
       end
     end
 
+    it "serves an excluded doctype when a plain unrestricted wildcard also grants it" do
+      with_db do |db|
+        create_test_doc(db, "LShadow")
+
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.plain_wildcard_cover",
+          visible_tags: Set.new(["default"]),
+          permissions: [
+            Facet::RBAC::Permission.new(
+              action: "read", domain: "*", path: ["*"], except: ["#{DOMAIN}.LShadow"],
+            ),
+            Facet::RBAC::Permission.new(action: "read", domain: "*", path: ["*"]),
+          ],
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("audit_plain_wildcard_cover", role)
+
+        result = Facet::Audit::List.call(db, auth_context: ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        items = result.as(Facet::Audit::List::Result).items
+        items.any? { |m| m.domain == DOMAIN && m.doc_type == "LShadow" }.should be_true
+      end
+    end
+
     it "restores an excluded doctype when an unrestricted permission grants it" do
       with_db do |db|
         create_test_doc(db, "LAuthRegrant")
@@ -397,6 +437,64 @@ describe Facet::Audit do
         child_items = result.as(Facet::Audit::List::Result).items
         child_items.any? { |m| m.doc_type == "LAuditChild" }.should be_false
         child_items.any? { |m| m.doc_type == "LAuditParent" }.should be_true
+      end
+    end
+
+    it "applies wildcard except carve-outs to aggregate child branches" do
+      with_db do |db|
+        ensure_domain(db, DOMAIN)
+        parent_body = %({
+          "doctype": "LHistOrder", "domain": "#{DOMAIN}", "schema_version": 1,
+          "aggregate_root": true, "search": "{{ title }}",
+          "fields": {"title": {"type": "string"}},
+          "scopes": {"mine": {"where": {"title": "root"}}},
+          "children": {"lines": {"doctype": "LHistLine", "collection": true}}
+        })
+        child_body = %({
+          "doctype": "LHistLine", "domain": "#{DOMAIN}", "schema_version": 1,
+          "aggregate_root": false, "member_of": "LHistOrder", "search": "{{ title }}",
+          "fields": {"title": {"type": "string"}}
+        })
+        [parent_body, child_body].each do |body|
+          Facet::Document::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
+            .should be_a(Facet::Document::Create::Result)
+        end
+
+        parent = Facet::Document::Create.call(db, DOMAIN, "LHistOrder", %({"title": "root"}), Facet::RBAC::AuthContext.system)
+          .should be_a(Facet::Document::Create::Result)
+        parent_id = parent.as(Facet::Document::Create::Result).projection.id
+        Facet::Document::Create.call(db, DOMAIN, "LHistLine", %({"title": "line"}), Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)})
+          .should be_a(Facet::Document::Create::Result)
+
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.agg_carve",
+          visible_tags: Set.new(["default"]),
+          permissions: [
+            Facet::RBAC::Permission.new(
+              action: "read", domain: "*", path: ["*"], except: ["#{DOMAIN}.LHistOrder"],
+            ),
+            Facet::RBAC::Permission.new(
+              action: "read", domain: DOMAIN, path: ["LHistOrder"], scope: "$mine",
+            ),
+          ],
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("audit_agg_carve", role)
+
+        aggregate = Facet::Audit::List.call(
+          db, domain: DOMAIN, doc_type: "LHistOrder", doc_id: parent_id,
+          auth_context: ctx, include_children: true,
+        )
+        aggregate.should be_a(Facet::Audit::List::Result)
+        agg_items = aggregate.as(Facet::Audit::List::Result).items
+        agg_items.any? { |m| m.doc_type == "LHistLine" }.should be_false
+        aggregate.as(Facet::Audit::List::Result).total.should eq(0)
+
+        plain = Facet::Audit::List.call(
+          db, domain: DOMAIN, doc_type: "LHistOrder", doc_id: parent_id,
+          auth_context: ctx,
+        ).as(Facet::Audit::List::Result)
+        plain.items.should be_empty
       end
     end
 

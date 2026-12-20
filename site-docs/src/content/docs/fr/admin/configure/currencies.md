@@ -62,10 +62,11 @@ fonctionner.
 
 ### 3. Comprenez la propagation du registre
 
-Chaque enregistrement de devise est diffusé et marque le registre en mémoire
-comme périmé sur chaque processus en cours. La prochaine écriture de chaque
-processus reconstruit le registre depuis les documents. Après un
-redémarrage, le registre démarre périmé et s’hydrate à la première écriture.
+Chaque enregistrement d’une devise déclenche une diffusion et marque le
+registre en mémoire comme périmé sur chaque processus en cours. La prochaine
+écriture de chaque processus reconstruit le registre depuis les documents.
+Après un redémarrage, le registre démarre périmé et s’hydrate à la première
+écriture.
 Si une diffusion est perdue, une limite de péremption de
 `cache.staleness_ttl_s`, 300 secondes par défaut, force une reconstruction à
 la prochaine lecture.
@@ -80,9 +81,9 @@ Un contrôle vérifie les valeurs monétaires sur chaque chemin d’écriture :
 | Mise à jour | Seuls les tickers modifiés sont vérifiés. Ré-enregistrer un chemin avec son ticker existant passe même si la ligne est passée inactive. Un changement vers un autre ticker exige une ligne active. |
 | Import en masse | La vérification est ignorée. Un ticker enregistré mais inactif s’importe. Un ticker supprimé échoue avec `UnknownCurrencyError`. |
 
-Une violation répond `422` avec le code `inactive_currency` sur le champ
-`<path>.currency`. Un ticker inconnu continue d’échouer comme erreur de
-schéma.
+Une violation provoque une réponse `422` avec le code `inactive_currency` sur
+le champ `<path>.currency`. Un ticker inconnu continue d’échouer comme une
+erreur de schéma.
 
 ### 5. Stockez et filtrez les valeurs monétaires
 
@@ -95,10 +96,10 @@ Une valeur monétaire est un objet JSON :
 `value` est une chaîne. Le backend l’analyse comme un décimal exact, jamais
 comme un flottant ; la précision survit.
 
-Un filtre monétaire accepte deux formes : `USD 1000` compare cette seule
-devise, et un `1000` nu compare toutes les devises. Un ticker non enregistré
-dans un filtre est une faute de frappe de l’appelant ; il répond donc `422`
-au lieu de ne rien trouver en silence.
+Un filtre monétaire accepte deux formes : `USD 1000` ne compare que cette
+devise, et un `1000` nu compare les montants quelle que soit leur devise. Un
+ticker non enregistré dans un filtre est une faute de frappe de l’appelant ;
+le filtre renvoie donc `422` au lieu de ne rien trouver silencieusement.
 
 ## Exemple
 
@@ -113,7 +114,8 @@ curl -k -X POST -H "Authorization: Bearer $(facet-cli apikey)" \
 ```
 
 Le champ `ticker` est unique sur tout le doctype ; un ticker déjà porté par
-une ligne réelle répond donc `422` avec une erreur de validation `unique`.
+une ligne non supprimée provoque donc une réponse `422` avec une erreur de
+validation `unique`.
 
 La déclaration du champ du doctype :
 
@@ -138,7 +140,7 @@ différemment. Les articles portent des prix d’achat en euros :
 
 ```text
 GET /Api/equipment/Item?filters[purchase_price__gte]=USD 5000
-→ {"data":[],"meta":{"count":0,"more":false}}     # aucun article n'existe en USD
+→ {"data":[],"meta":{"count":0,"more":false}}     # aucun article n’existe en USD
 
 GET /Api/equipment/Item?filters[purchase_price__gte]=1000
 → the tents at EUR 4800.00                        # un montant nu traverse les devises
@@ -146,7 +148,7 @@ GET /Api/equipment/Item?filters[purchase_price__gte]=1000
 
 ## Dépannage
 
-**Un enregistrement répond `422` avec `inactive_currency`.**
+**Un enregistrement échoue avec `422` et `inactive_currency`.**
 
 Le ticker est connu mais inactif. Activez la ligne de devise, ou laissez le
 document sur son ticker existant — un ré-enregistrement avec le même ticker
@@ -176,4 +178,4 @@ Les devises ne viennent pas de la configuration. Ce sont des documents
   chemin d’import qui ignore la vérification d’activité.
 - [Paramètres système](/fr/admin/configure/system-settings/) — l’étage
   d’exécution au-dessus du fichier de configuration.
-- Internes sur GitHub : [util-money.md](https://github.com/wearefacet/facet/blob/main/doc/backend/util-money.md).
+- Internes sur GitHub : [util-money.md](https://github.com/wearefacet/facet/blob/master/doc/backend/util-money.md).

@@ -96,6 +96,27 @@ describe "OAuth — register endpoint" do
     end
   end
 
+  it "caps the registry and evicts the oldest registration" do
+    with_db do |db|
+      max = Facet::OAuth::ClientStore::MAX_CLIENTS
+      db.exec(
+        "INSERT INTO oauth_clients (client_id, redirect_uris, client_name, issued_at) " \
+        "SELECT 'seed_' || g, '[\"http://localhost:1/cb\"]'::jsonb, NULL, " \
+        "now() - (g || ' seconds')::interval " \
+        "FROM generate_series(1, $1::int) g",
+        max,
+      )
+
+      metadata = Facet::OAuth::Register.call(db, JSON.parse(valid_register_body))
+
+      count = db.query_one("SELECT count(*) FROM oauth_clients", as: Int64)
+      count.should eq(max.to_i64)
+      Facet::OAuth::ClientStore.find(db, "seed_1").should_not be_nil
+      Facet::OAuth::ClientStore.find(db, "seed_#{max}").should be_nil
+      Facet::OAuth::ClientStore.find(db, metadata.client_id).should_not be_nil
+    end
+  end
+
   it "accepts an https redirect target and ignores unknown metadata members" do
     body = {
       redirect_uris: ["https://client.example.com/callback"],

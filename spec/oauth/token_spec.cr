@@ -285,6 +285,85 @@ describe "OAuth::Token" do
     end
   end
 
+  it "rejects a disabled account at token time" do
+    with_db do |db|
+      _, client_id = create_test_app(db, "test-app",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+
+      verifier = "verifier_account_disabled"
+      params = make_authorize_params(client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(verifier), state: nil)
+      issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
+
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+        account_id, "disabled")
+
+      ex = expect_raises(Facet::OAuth::Token::Error) do
+        Facet::OAuth::Token.call(db,
+          grant_type: "authorization_code", code: issued.code,
+          redirect_uri: "https://app.example.com/cb",
+          code_verifier: verifier, client_id: client_id)
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("Account is not active")
+    end
+  end
+
+  it "rejects a token when the account holds no status (fail closed)" do
+    with_db do |db|
+      _, client_id = create_test_app(db, "test-app",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+
+      verifier = "verifier_account_no_status"
+      params = make_authorize_params(client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(verifier), state: nil)
+      issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
+
+      db.exec("UPDATE projections SET content = content - 'status' " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+
+      ex = expect_raises(Facet::OAuth::Token::Error) do
+        Facet::OAuth::Token.call(db,
+          grant_type: "authorization_code", code: issued.code,
+          redirect_uri: "https://app.example.com/cb",
+          code_verifier: verifier, client_id: client_id)
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("Account is not active")
+    end
+  end
+
+  it "rejects a token when the account lost the elected role" do
+    with_db do |db|
+      _, client_id = create_test_app(db, "test-app",
+        grants: [oauth_grant("crm.Contact", [oauth_action("read", required: true)])])
+      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+
+      verifier = "verifier_account_role_removed"
+      params = make_authorize_params(client_id, "https://app.example.com/cb",
+        code_challenge: s256_challenge(verifier), state: nil)
+      issued = Facet::OAuth::Authorize.issue_code(db, account_id, params, "iam.Roles.reader")
+
+      db.exec("UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
+              "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1", account_id)
+
+      ex = expect_raises(Facet::OAuth::Token::Error) do
+        Facet::OAuth::Token.call(db,
+          grant_type: "authorization_code", code: issued.code,
+          redirect_uri: "https://app.example.com/cb",
+          code_verifier: verifier, client_id: client_id)
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("no longer assigned")
+    end
+  end
+
   it "rejects when the elected role is no longer usable after a grant change" do
     with_db do |db|
       app_id, client_id = create_test_app(db, "test-app",

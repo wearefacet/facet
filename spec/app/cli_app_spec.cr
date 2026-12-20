@@ -26,8 +26,9 @@ require "../support/result_helper"
 
 # An app-scoped principal carrying `update` on `app.App` in its grant
 # ceiling and role — the shape AuthHandler builds for an OAuth app token.
-def cli_app_scoped_ctx(account_id : String, app_id : String) : Facet::RBAC::AuthContext
-  permission = Facet::RBAC::Permission.new(action: "update", domain: "app", path: ["App"])
+# Pass `action: "create"` for create-guard specs.
+def cli_app_scoped_ctx(account_id : String, app_id : String, action : String = "update") : Facet::RBAC::AuthContext
+  permission = Facet::RBAC::Permission.new(action: action, domain: "app", path: ["App"])
   role = Facet::RBAC::ActiveRole.new(
     role_id: "deploy_role",
     visible_tags: Set{"default"},
@@ -228,6 +229,10 @@ describe "facet-cli seed" do
         "status"            => %("disabled"),
         "client_type"       => %("confidential"),
         "no_asset"          => "false",
+        "assistant_enabled" => "true",
+        "assistant_prompt"  => %("You are helpful."),
+        "owner_id"          => %("iam.Account.owner"),
+        "compatible_roles"  => %(["iam.Roles.admin"]),
       }
       with_db do |db|
         cases.each do |field, raw|
@@ -250,7 +255,9 @@ describe "facet-cli seed" do
       app = with_db { |db| seed_facet_cli_app(db) }
       app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", app.id)
       with_db do |db|
-        %w[redirect_uris allowed_origins host active_deployment].each do |field|
+        %w[grants service_role_id service_account_id redirect_uris allowed_origins host
+          active_deployment status client_type no_asset assistant_enabled
+          assistant_prompt owner_id compatible_roles].each do |field|
           result = Facet::Document::Update.call(
             db, "app", "App", app.id,
             %({"#{field}": null}),
@@ -356,6 +363,161 @@ describe "facet-cli seed" do
         result.should be_a(Facet::Document::Update::Result)
         content = Facet::Mutation::Client.fetch_content(db, "app", "App", app.id)
         content["allowed_origins"].as_a.map(&.as_s).should eq(["https://cli.example.com"])
+      end
+    end
+  end
+
+  describe "app-scoped guard (create hook and row binding)" do
+    it "rejects an app-scoped create carrying each protected field" do
+      holder = with_db { |db| seed_facet_cli_app(db) }
+      app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", holder.id, "create")
+      cases = {
+        "grants"             => "[]",
+        "service_role_id"    => %("iam.Roles.admin"),
+        "service_account_id" => %("iam.Account.svc"),
+        "redirect_uris"      => "[]",
+        "allowed_origins"    => "[]",
+        "host"               => %("tool.example.com"),
+        "active_deployment"  => %("app.Deployment.01FAKE00000000000000000000"),
+        "status"             => %("active"),
+        "client_type"        => %("confidential"),
+        "no_asset"           => "true",
+        "assistant_enabled"  => "true",
+        "assistant_prompt"   => %("You are helpful."),
+        "owner_id"           => %("iam.Account.owner"),
+        "compatible_roles"   => %(["iam.Roles.admin"]),
+      }
+      with_db do |db|
+        cases.each do |field, raw|
+          body = %({"slug": "scoped-create-#{unique_suffix}", "name": "Scoped Create", "#{field}": #{raw}})
+          result = Facet::Document::Create.call(db, "app", "App", body, app_scoped)
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(422)
+          err.details.not_nil!.any? do |e|
+            e.field == field && e.message.includes?("cannot be modified by an app-scoped caller")
+          end.should be_true
+        end
+      end
+    end
+
+    it "rejects an app-scoped create with an explicit null protected field" do
+      holder = with_db { |db| seed_facet_cli_app(db) }
+      app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", holder.id, "create")
+      with_db do |db|
+        %w[grants service_role_id service_account_id redirect_uris allowed_origins host
+          active_deployment status client_type no_asset assistant_enabled
+          assistant_prompt owner_id compatible_roles].each do |field|
+          body = %({"slug": "scoped-null-#{unique_suffix}", "name": "Scoped Null", "#{field}": null})
+          result = Facet::Document::Create.call(db, "app", "App", body, app_scoped)
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(422)
+          err.details.not_nil!.any?(&.message.includes?("cannot be modified by an app-scoped caller")).should be_true
+        end
+      end
+    end
+
+    it "lets an app-scoped caller create an app with unguarded fields" do
+      holder = with_db { |db| seed_facet_cli_app(db) }
+      app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", holder.id, "create")
+      with_db do |db|
+        body = %({"slug": "scoped-plain-#{unique_suffix}", "name": "Scoped Plain"})
+        result = Facet::Document::Create.call(db, "app", "App", body, app_scoped)
+        result.should be_a(Facet::Document::Create::Result)
+        content = result.as(Facet::Document::Create::Result).projection.content
+        content["status"].as_s.should eq("draft")
+        content["client_type"].as_s.should eq("public")
+      end
+    end
+
+    it "lets an operator create an app with protected fields" do
+      operator = Facet::RBAC::AuthContext.authenticated(
+        "operator-#{unique_suffix}",
+        Facet::RBAC::ActiveRole.new(
+          role_id: "app_creator",
+          visible_tags: Set{"default"},
+          permissions: [Facet::RBAC::Permission.new(action: "create", domain: "app", path: ["App"])],
+        ),
+      )
+      with_db do |db|
+        body = %({
+          "slug": "operator-create-#{unique_suffix}",
+          "name": "Operator Create",
+          "status": "active",
+          "assistant_enabled": true,
+          "assistant_prompt": "You are helpful.",
+          "compatible_roles": ["iam.Roles.admin"],
+          "grants": []
+        })
+        result = Facet::Document::Create.call(db, "app", "App", body, operator)
+        result.should be_a(Facet::Document::Create::Result)
+        content = result.as(Facet::Document::Create::Result).projection.content
+        content["status"].as_s.should eq("active")
+        content["assistant_enabled"].as_bool.should be_true
+        content["assistant_prompt"].as_s.should eq("You are helpful.")
+        content["compatible_roles"].as_a.map(&.as_s).should eq(["iam.Roles.admin"])
+      end
+    end
+
+    it "lets the system principal create an app with protected fields" do
+      with_db do |db|
+        body = %({
+          "slug": "system-create-#{unique_suffix}",
+          "name": "System Create",
+          "status": "active",
+          "assistant_enabled": true,
+          "assistant_prompt": "System prompt.",
+          "compatible_roles": ["iam.Roles.admin"],
+          "grants": []
+        })
+        result = Facet::Document::Create.call(db, "app", "App", body, Facet::RBAC::AuthContext.system)
+        result.should be_a(Facet::Document::Create::Result)
+        content = result.as(Facet::Document::Create::Result).projection.content
+        content["assistant_enabled"].as_bool.should be_true
+        content["assistant_prompt"].as_s.should eq("System prompt.")
+      end
+    end
+
+    it "rejects an app-scoped update of another app row" do
+      holder = with_db { |db| seed_facet_cli_app(db) }
+      target = with_db do |db|
+        result = Facet::Document::Create.call(
+          db, "app", "App",
+          %({"slug": "other-update-#{unique_suffix}", "name": "Other App"}),
+          Facet::RBAC::AuthContext.system,
+        )
+        result.as(Facet::Document::Create::Result).projection
+      end
+      app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", holder.id)
+      with_db do |db|
+        result = Facet::Document::Update.call(
+          db, "app", "App", target.id,
+          %({"name": "Hijacked App"}),
+          app_scoped,
+        )
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+        content = Facet::Mutation::Client.fetch_content(db, "app", "App", target.id)
+        content["name"].as_s.should eq("Other App")
+      end
+    end
+
+    it "rejects an app-scoped rollback of another app row" do
+      holder = with_db { |db| seed_facet_cli_app(db) }
+      target_create = with_db do |db|
+        result = Facet::Document::Create.call(
+          db, "app", "App",
+          %({"slug": "other-rollback-#{unique_suffix}", "name": "Other Rollback"}),
+          Facet::RBAC::AuthContext.system,
+        )
+        result.as(Facet::Document::Create::Result)
+      end
+      app_scoped = cli_app_scoped_ctx("svc-#{unique_suffix}", holder.id)
+      with_db do |db|
+        result = Facet::Audit::Rollback.call(db, target_create.mutation_id, app_scoped)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
       end
     end
   end

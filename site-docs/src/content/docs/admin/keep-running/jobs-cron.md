@@ -243,4 +243,4 @@ Schedules bind at boot. Restart the backend after you edit the file.
 - [Retention: what is kept](/admin/history/retention/) — the windows compaction and the prunes enforce.
 - [Webhooks](/build/model/automation/webhooks/) — the delivery job the queue carries.
 - [Events and delivery guarantees](/admin/under-the-hood/events-and-delivery/) — the bus the lag check guards.
-- Internals on GitHub: [jobs.md](https://github.com/wearefacet/facet/blob/main/doc/backend/jobs.md), [cron.md](https://github.com/wearefacet/facet/blob/main/doc/backend/cron.md).
+- Internals on GitHub: [jobs.md](https://github.com/wearefacet/facet/blob/master/doc/backend/jobs.md), [cron.md](https://github.com/wearefacet/facet/blob/master/doc/backend/cron.md).

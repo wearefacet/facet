@@ -109,4 +109,4 @@ changes stay invisible.
 
 - [Design a doctype](/build/model/data/design-doctypes/) — add the doctype the picture is missing.
 - [How domains isolate data](/build/deeper/domain-isolation/) — what a domain groups and owns.
-- Internals on GitHub: [schematic.md](https://github.com/wearefacet/facet/blob/main/doc/frontend/schematic.md).
+- Internals on GitHub: [schematic.md](https://github.com/wearefacet/facet/blob/master/doc/frontend/schematic.md).

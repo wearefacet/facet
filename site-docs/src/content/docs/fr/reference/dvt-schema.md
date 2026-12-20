@@ -1,6 +1,6 @@
 ---
 title: Schéma du modèle DVT
-description: "Le schéma JSON d’un modèle DocumentView : types de nœuds, clés du modèle et règles de validation."
+description: "Le schéma JSON d’un modèle DocumentView (DVT)."
 audience: [author, developer]
 features: [DOM-22]
 type: reference
@@ -11,83 +11,83 @@ verified_at: 008dd880
 
 > Généré depuis `src/doctype/view_template_validator.cr` par `make gen-docs-dvt-schema`. Ne modifiez pas ce fichier à la main.
 
-Cette page sert à vérifier les clés et les types de nœuds qu’accepte un modèle de vue.
+Vous modifiez la page détail d’un document — son en-tête, ses onglets, ses champs et ses tables de relations — sous la forme d’un arbre de modèle JSON. Cette page présente le schéma des types de nœuds parcouru par le validateur, avec les propriétés obligatoires de chaque nœud. Le guide [Modèles de vue](/fr/build/model/views/document-pages/) explique comment construire une page détail ; cette page en donne la grammaire exhaustive des nœuds.
 
-Un modèle DocumentView (DVT) est un arbre JSON stocké sur le champ `template` d’un document `core.DocumentView`. Le validateur sous `src/doctype/` parcourt l’arbre au moment de l’écriture. Il signale une propriété obligatoire manquante ou une forme incorrecte comme une erreur, et un nœud qui s’afficherait mais se dégraderait comme un avertissement.
+Un modèle DocumentView (DVT) est un arbre JSON stocké sur le champ `template` d’un document `core.DocumentView`. Le validateur sous `src/doctype/` parcourt l’arbre pendant la modification du modèle. Il signale une erreur lorsqu’une propriété obligatoire manque ou que la forme est incorrecte. Il émet un avertissement lorsqu’un nœud peut s’afficher, mais avec un rendu dégradé.
 
 ## Types de nœuds
 
-Chaque nœud est un objet avec un discriminant `type`. Un type de nœud que le validateur ne connaît pas produit un avertissement ; le frontend n’affiche rien pour lui.
+Chaque nœud est un objet avec un discriminant `type`. Un type de nœud que le validateur ne connaît pas provoque un avertissement ; le frontend n’affiche rien pour ce nœud.
 
 | Type de nœud | Famille | Propriétés obligatoires |
 | --- | --- | --- |
-| `action` | display | `action`, `label` |
-| `array` | container | `children`, `field` |
-| `capsule` | display | `value` |
-| `col` | container | `children` |
-| `dict` | container | `children`, `field` |
-| `email` | display | `href`, `label` |
-| `field` | display | `value` |
-| `grid` | container | `children`, `layout` |
-| `header` | display | — |
-| `hr` | display | — |
-| `if` | container | `children`, `field` |
-| `image` | display | `src` |
-| `image-artifact` | display | `field` |
-| `input` | input | `field` |
-| `input-color` | input | `field`, `label` |
-| `input-date` | input | `field`, `label` |
-| `input-dateperiod` | input | `field`, `label` |
-| `input-datetime` | input | `field`, `label` |
-| `input-file` | input | `field`, `label` |
-| `input-list` | input | `field`, `label` |
-| `input-longtext` | input | `field`, `label` |
-| `input-money` | input | `field`, `label` |
-| `input-period` | input | `field`, `label` |
-| `input-reference` | input | `field`, `label` |
-| `input-secret` | input | `field`, `label` |
-| `input-select` | input | `field`, `label`, `options` |
-| `input-text` | input | `field`, `label` |
-| `input-toggle` | input | `field`, `label` |
-| `label` | display | `value` |
-| `link` | display | `href`, `label` |
-| `markdown` | display | `field` |
-| `object` | container | `children`, `field` |
-| `record-meta` | display | — |
-| `relation` | display | `doctype`, `label`, `source` |
-| `row` | container | `children`, `layout` |
-| `section` | container | `children`, `label` |
-| `sidebar` | container | `children` |
-| `tabs` | container | `tabs` |
-| `title` | display | `value` |
+| `action` | affichage | `action`, `label` |
+| `array` | conteneur | `children`, `field` |
+| `capsule` | affichage | `value` |
+| `col` | conteneur | `children` |
+| `dict` | conteneur | `children`, `field` |
+| `email` | affichage | `href`, `label` |
+| `field` | affichage | `value` |
+| `grid` | conteneur | `children`, `layout` |
+| `header` | affichage | — |
+| `hr` | affichage | — |
+| `if` | conteneur | `children`, `field` |
+| `image` | affichage | `src` |
+| `image-artifact` | affichage | `field` |
+| `input` | entrée | `field` |
+| `input-color` | entrée | `field`, `label` |
+| `input-date` | entrée | `field`, `label` |
+| `input-dateperiod` | entrée | `field`, `label` |
+| `input-datetime` | entrée | `field`, `label` |
+| `input-file` | entrée | `field`, `label` |
+| `input-list` | entrée | `field`, `label` |
+| `input-longtext` | entrée | `field`, `label` |
+| `input-money` | entrée | `field`, `label` |
+| `input-period` | entrée | `field`, `label` |
+| `input-reference` | entrée | `field`, `label` |
+| `input-secret` | entrée | `field`, `label` |
+| `input-select` | entrée | `field`, `label`, `options` |
+| `input-text` | entrée | `field`, `label` |
+| `input-toggle` | entrée | `field`, `label` |
+| `label` | affichage | `value` |
+| `link` | affichage | `href`, `label` |
+| `markdown` | affichage | `field` |
+| `object` | conteneur | `children`, `field` |
+| `record-meta` | affichage | — |
+| `relation` | affichage | `doctype`, `label`, `source` |
+| `row` | conteneur | `children`, `layout` |
+| `section` | conteneur | `children`, `label` |
+| `sidebar` | conteneur | `children` |
+| `tabs` | conteneur | `tabs` |
+| `title` | affichage | `value` |
 
 ## Clés du modèle
 
-| Clé | Type | Obligatoire sur | Rôle |
+| Clé | Type | Obligatoire sur | Objectif |
 | --- | --- | --- | --- |
-| `type` | string | every node | Node discriminator. The frontend dispatches on it. |
-| `field` | string | object, if, array, dict, image-artifact, markdown, input, input-* | The bound field. Inputs write it; wrappers scope their children to it. |
-| `children` | array of nodes | containers | Child nodes. The validator recurses through it. |
-| `else` | array of nodes | — (optional on if) | The branch an if node renders when the condition is false. |
-| `tabs` | array of tab entries | tabs | Tab descriptors: objects with a label and children. |
-| `label` | string | input-* (not input), relation, section, action | Visible text of the control, relation, section, or button. |
-| `value` | string | label, field, title, capsule | The literal text or bound value the node renders. |
-| `layout` | string | grid, row | Layout instruction. On an array node the optional value is inline or stack. |
-| `src` | string | image | Image URL. Carries $field interpolation. |
-| `href` | string | link, email | Link target. Carries $field interpolation. |
-| `options` | array of {value, label} | input-select | The closed choice set of the select. |
-| `source` | object | relation | Query mode of the relation: kind children with rel, or kind filter with field. |
-| `doctype` | string | relation | Qualified target doctype of the relation. |
-| `view` | string | — (optional on relation) | Relation rendering: capsule, inline, table. The frontend falls back to capsule. |
-| `editable` | boolean | — (optional on relation and columns) | Inline editing toggle. Only a children source may carry it. |
-| `columns` | array of {key, editable?} | — (optional on relation) | Table columns for the relation. Each column needs a non-empty key. |
-| `action` | string | action | The named doctype action the button runs. |
-| `variant` | string | — (optional on action) | Button style: primary, secondary (default), or danger. An unknown value warns and falls back to secondary. |
-| `confirm` | string | — (optional on action) | Confirmation copy shown before the action runs. |
+| `type` | string | chaque nœud | Discriminant du nœud. Le frontend utilise ce discriminant pour choisir le rendu. |
+| `field` | string | object, if, array, dict, image-artifact, markdown, input, input-* | Champ lié. Les nœuds d’entrée y écrivent ; les enveloppes limitent la portée de leurs enfants à ce champ. |
+| `children` | array of nodes | conteneurs | Nœuds enfants. Le validateur les parcourt récursivement. |
+| `else` | array of nodes | — (facultatif sur if) | Branche qu’un nœud `if` affiche lorsque la condition est fausse. |
+| `tabs` | array of tab entries | tabs | Descripteurs d’onglet : objets avec un `label` et des `children`. |
+| `label` | string | input-* (sauf input), relation, section, action | Texte visible du contrôle, de la relation, de la section ou du bouton. |
+| `value` | string | label, field, title, capsule | Texte littéral ou valeur liée que le nœud affiche. |
+| `layout` | string | grid, row | Instruction de mise en page. Sur un nœud `array`, la valeur facultative est inline ou stack. |
+| `src` | string | image | URL de l’image. Elle prend en charge l’interpolation `$field`. |
+| `href` | string | link, email | Cible du lien. Elle prend en charge l’interpolation `$field`. |
+| `options` | array of {value, label} | input-select | Ensemble fermé des choix du sélecteur. |
+| `source` | object | relation | Mode de requête de la relation : `kind` vaut `children` avec `rel`, ou `kind` vaut `filter` avec `field`. |
+| `doctype` | string | relation | Doctype cible qualifié de la relation. |
+| `view` | string | — (facultatif sur relation) | Rendu de la relation : capsule, inline, table. Le frontend utilise `capsule` par défaut. |
+| `editable` | boolean | — (facultatif sur relation et columns) | Option de modification en ligne. Seule une source `children` peut la porter. |
+| `columns` | array of {key, editable?} | — (facultatif sur relation) | Colonnes de table pour la relation. Chaque colonne nécessite une clé `key` non vide. |
+| `action` | string | action | Action de doctype nommée que le bouton exécute. |
+| `variant` | string | — (facultatif sur action) | Style du bouton : `primary`, `secondary` (par défaut) ou `danger`. Une valeur inconnue déclenche un avertissement ; `secondary` est alors utilisé. |
+| `confirm` | string | — (facultatif sur action) | Texte de confirmation affiché avant l’exécution de l’action. |
 
 ## Schéma JSON
 
-Le schéma exprime le contrat structurel que le validateur applique : le discriminant, les propriétés obligatoires par type avec leurs formes, et les entrées de relation, d’onglet, d’option et de colonne. Le schéma reste aussi strict que le validateur — rien de plus, rien de moins.
+Le schéma exprime le contrat structurel que le validateur applique : le discriminant, les propriétés obligatoires par type avec leurs formes, et les entrées de relation, d’onglet, d’option et de colonne. Le schéma applique exactement les mêmes contraintes que le validateur — rien de plus, rien de moins.
 
 ```json
 {
@@ -1151,7 +1151,7 @@ Le schéma exprime le contrat structurel que le validateur applique : le discri
 
 ## Affinité entre nœuds d’entrée et types de champs
 
-Chaque nœud d’entrée spécialisé accepte un ensemble de types de champs. Une liaison hors de cet ensemble produit un avertissement : le contrôle s’affiche, mais la valeur peut échouer à la validation à l’enregistrement. Le nœud `input` automatique rend le contrôle préféré pour le type du champ lié.
+Chaque nœud d’entrée spécialisé accepte un ensemble de types de champs. Une liaison hors de cet ensemble produit un avertissement : le contrôle s’affiche, mais la valeur peut échouer à la validation lors de l’enregistrement. Le nœud `input` automatique affiche le contrôle préféré pour le type du champ lié.
 
 | Nœud d’entrée | Types de champs acceptés |
 | --- | --- |
@@ -1174,23 +1174,23 @@ Chaque nœud d’entrée spécialisé accepte un ensemble de types de champs. Un
 
 | Règle | Ce que le validateur applique |
 | --- | --- |
-| Missing type discriminator | A node without a non-empty type is an error. The message lists the keys the node carries. |
-| Unknown node type | A type outside the node table draws a warning; the frontend renders nothing for it. |
-| Required property shapes | children, tabs, and options must be arrays. source must be an object. Every other required property must be a non-empty string. |
-| Dotted input bindings | An input or input-* node bound to a dotted path is an error. Wrap the top-level field in an object node and bind the bare sub-field name. |
-| Unknown binding target | An input bound to a field that does not exist at the current scope is an error. |
-| Container and computed bindings | A scalar input cannot bind an array, object, dictionary, or data field, or a field with no type definition. input-list is the one array editor. |
-| read_only bindings | An input bound to a read_only field draws a warning: the value can never be saved. |
-| input-list item types | input-list warns when its items are not color, phone, string, url. A target that is not an array field warns too. |
-| File tokens in URLs | A link, email, or image node that interpolates a $token resolving to a file field draws a warning: show files with a field row and pictures with image-artifact. |
-| Wrapper targets | object and dict need an object or dictionary target; array needs an array target. A mismatching shape warns. An if node accepts any field type. |
-| Relation source kinds | source.kind must be children (with rel) or filter (with field). Anything else is an error. |
-| Relation editability | editable: true on a filter-bound relation is an error: the parent does not own those rows. |
-| Relation columns | A column must be an object with a non-empty key. editable on a dotted column key warns: the toggle writes the row document's own fields only. |
-| Select options | An empty options array warns. An option entry that is not an object, or misses a value or label string, is an error. |
-| Tab entries | A tabs entry must be an object with a label and children. |
-| Action target | An action node that names an action the owner doctype does not declare is an error: the button could never succeed. |
-| Container field types | The validator treats array, data, dictionary, object as container types for binding checks. |
+| Discriminant `type` manquant | Un nœud sans `type` non vide provoque une erreur. Le message liste les clés portées par le nœud. |
+| Type de nœud inconnu | Un type hors de la table des nœuds déclenche un avertissement ; le frontend n’affiche rien pour ce nœud. |
+| Formes des propriétés obligatoires | `children`, `tabs` et `options` doivent être des tableaux. `source` doit être un objet. Toute autre propriété obligatoire doit être une chaîne non vide. |
+| Liaisons d’entrée avec chemin pointé | Un nœud `input` ou `input-*` lié à un chemin pointé provoque une erreur. Encapsulez le champ de premier niveau dans un nœud `object` et liez le nom simple du sous-champ. |
+| Cible de liaison inconnue | Un nœud d’entrée lié à un champ qui n’existe pas dans le périmètre actuel provoque une erreur. |
+| Liaisons des conteneurs et des champs calculés | Une entrée scalaire ne peut pas être liée à un champ `array`, `object`, `dictionary` ou `data`, ni à un champ sans définition de type. `input-list` est le seul éditeur de tableaux. |
+| Liaisons `read_only` | Un nœud d’entrée lié à un champ `read_only` déclenche un avertissement : la valeur ne peut jamais être enregistrée. |
+| Types d’éléments de `input-list` | `input-list` émet un avertissement si le type de ses éléments ne correspond à aucune des valeurs : color, phone, string, url. Une cible qui n’est pas un champ `array` déclenche aussi un avertissement. |
+| Tokens de fichier dans les URL | Un nœud `link`, `email` ou `image` qui interpole un `$token` correspondant à un champ `file` déclenche un avertissement : affichez les fichiers avec une ligne `field` et les images avec `image-artifact`. |
+| Cibles des enveloppes | `object` et `dict` exigent une cible `object` ou `dictionary` ; `array` exige une cible `array`. Une forme différente déclenche un avertissement. Un nœud `if` accepte tout type de champ. |
+| Types de source de relation | `source.kind` doit être `children` (avec `rel`) ou `filter` (avec `field`). Toute autre valeur provoque une erreur. |
+| Modifiabilité des relations | `editable: true` sur une relation liée par `filter` provoque une erreur : les lignes n’appartiennent pas au parent. |
+| Colonnes de relation | Une colonne doit être un objet avec une clé `key` non vide. `editable` sur une clé de colonne pointée déclenche un avertissement : l’option ne permet de modifier que les champs propres au document de la ligne. |
+| Options de `input-select` | Un tableau `options` vide déclenche un avertissement. Une entrée d’option qui n’est pas un objet, ou à laquelle il manque une chaîne pour `value` ou `label`, provoque une erreur. |
+| Entrées `tabs` | Une entrée `tabs` doit être un objet avec `label` et `children`. |
+| Cible d’action | Un nœud `action` qui nomme une action non déclarée par le doctype propriétaire provoque une erreur : l’action ne pourrait jamais aboutir. |
+| Types de champ conteneurs | Le validateur traite array, data, dictionary, object comme des types de conteneur pour les vérifications de liaison. |
 
 ## Voir aussi
 

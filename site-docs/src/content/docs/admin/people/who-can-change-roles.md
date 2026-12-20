@@ -147,4 +147,4 @@ where each check runs.
 - [Require MFA](/admin/people/mfa/) — the next page in the people story.
 - [One role at a time](/admin/under-the-hood/one-role-at-a-time/) — why the elected role sets your authority.
 - [How access is enforced](/admin/under-the-hood/how-access-is-enforced/) — the checks the guard sits beside.
-- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/main/doc/backend/rbac.md).
+- Internals on GitHub: [rbac.md](https://github.com/wearefacet/facet/blob/master/doc/backend/rbac.md).

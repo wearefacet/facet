@@ -11,37 +11,37 @@ verified_at: 008dd880
 
 > Généré depuis `src/doctype/field_types/` par `make gen-docs-field-types`. Ne modifiez pas ce fichier à la main.
 
-Cette page sert à choisir un type de champ et à vérifier comment il valide, normalise et filtre.
+Vous déclarez un champ de doctype et choisissez son type. Le type détermine comment une valeur est stockée, vérifiée et affichée. Le tableau liste chaque type avec sa validation, sa normalisation et les opérateurs de filtre disponibles sur les routes de liste. La page [Types de champs](/fr/build/model/data/field-types/) explique le concept ; cette page est la référence exhaustive.
 
-Un champ de doctype déclare l'un des types ci-dessous. Le générateur lit le registre des types et le compileur de filtres ; la formulation de la validation et de la normalisation se maintient dans le générateur.
+Un champ de doctype déclare l’un des types ci-dessous. Le générateur lit le registre des types et le compilateur de filtres ; les textes de validation et de normalisation sont maintenus dans ses sources.
 
-- **Normalisation** s'exécute avant la validation à chaque create et update.
-- **Opérateurs de filtre** liste les suffixes que les routes de liste servent pour le type ; la page [opérateurs de filtre](/fr/reference/filter-operators/) donne à chacun sa signification.
+- **Normalisation** : elle s’exécute avant la validation à chaque création et mise à jour.
+- **Opérateurs de filtre** : cette colonne liste les suffixes pris en charge par les routes de liste pour le type. La page [Opérateurs de filtre](/fr/reference/filter-operators/) donne la signification de chacun.
 
 | Type | Validation | Normalisation | Opérateurs de filtre |
 |---|---|---|---|
-| `any` | Accepts any JSON value. | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `array` | JSON array. Every non-null item validates against the declared `items` type; the definition must declare `items`. | Applies the `items` type normalization to every non-null item. | `contains`, `eq`, `overlaps` |
-| `boolean` | JSON boolean (`true` or `false`). | None. | `eq`, `ne` |
-| `color` | String in an accepted color form: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `rgb()`/`rgba()`, or `hsl()`/`hsla()`. | Rewrites the value to its canonical `#RRGGBBAA` form; alpha defaults to `FF`. Unparseable values pass through unchanged so validation rejects them. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `data` | Client input is always rejected: the field is computed server-side (read-only). | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `date` | String in `YYYY-MM-DD` form that names a real calendar date. | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `dateperiod` | Object with `start` and `end`; both bounds are ISO dates (`YYYY-MM-DD`); start may equal end. | None. | `contains`, `eq`, `overlaps`, `within` |
-| `datetime` | String parseable as ISO 8601 datetime; the input carries an explicit offset (or `Z`). | Converts the value to UTC RFC 3339 form (`...Z`). | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `dictionary` | Object with string keys. Every non-null value validates against the declared `values` type; the definition must declare `values`. | Applies the `values` type normalization to every non-null value. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `duration` | Non-negative integer (seconds). | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `enum` | String equal to one of the declared `values` keys. | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `file` | String holding a 26-character ULID (Crockford Base32) — an artifact id. | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `integer` | 64-bit integer; honors the declared `min` and `max`. | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `longtext` | String; honors the declared `min` and `max` length bounds and `pattern` (same rules as `string`). | Rewrites `\r\n` and bare `\r` to `\n` before validation. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `money` | Object with a decimal-string `value` and a `currency` ticker registered in the currency registry. | Fills the `currency` member from the field's declared default currency when the payload omits it. | `between`, `currency`, `eq`, `gt`, `gte`, `lt`, `lte` |
-| `object` | Object. Validates against the declared `properties` sub-schema: unknown keys are rejected and required sub-fields are enforced. Free-form when the definition declares no `properties`. | Applies each declared `properties` type normalization to the matching sub-values. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `period` | Object with `start` and `end`; both bounds are ISO datetimes with a time component; start is strictly before end. | Converts both bounds to UTC RFC 3339 form. | `contains`, `eq`, `overlaps`, `within` |
-| `phone` | Non-empty string (deliberately loose: number formats vary by locale). | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `reference` | Qualified document id `{domain}.{Doctype}.{id}` whose prefix matches the declared target doctype, or the URN form `urn:facet:{domain}:{Doctype}:{id}`. `null` unsets. A collection field validates each element. | Converts the URN form to the dotted storage form; qualifies a bare id with the declared target doctype. Collection elements are qualified in turn. | `eq`, `in`, `ne` |
-| `secret` | A stage handle (`sh_` plus a 26-character ULID), a marker object `{mode, version, set_at}`, or `null`. Plaintext is never accepted in content. | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `string` | String; honors the declared `min` and `max` length bounds and `pattern`. | None. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
-| `url` | Absolute `http(s)` URL whose host is a DNS-style name or a bracketed IPv6 literal. | Completes a scheme-less dotted host (for example `www.acme.tld`) with `https://`. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `any` | Accepte toute valeur JSON. | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `array` | Tableau JSON. Chaque élément non nul est validé selon le type `items` déclaré ; la définition doit déclarer `items`. | Applique la normalisation du type `items` à chaque élément non nul. | `contains`, `eq`, `overlaps` |
+| `boolean` | Booléen JSON (`true` ou `false`). | Aucune. | `eq`, `ne` |
+| `color` | Chaîne dans l’un des formats de couleur acceptés : `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `rgb()`/`rgba()`, ou `hsl()`/`hsla()`. | Réécrit la valeur sous sa forme canonique `#RRGGBBAA` ; le canal alpha prend `FF` par défaut. Les valeurs non analysables restent inchangées afin que la validation les rejette. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `data` | La saisie client est toujours rejetée : le champ est calculé côté serveur (lecture seule). | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `date` | Chaîne au format `YYYY-MM-DD` représentant une date calendaire valide. | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `dateperiod` | Objet avec `start` et `end` ; les deux bornes sont des dates ISO (`YYYY-MM-DD`) et `start` peut être égal à `end`. | Aucune. | `contains`, `eq`, `overlaps`, `within` |
+| `datetime` | Chaîne représentant une date-heure ISO 8601 valide ; la saisie indique un décalage explicite (ou `Z`). | Convertit la valeur au format UTC RFC 3339 (`...Z`). | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `dictionary` | Objet dont les clés sont des chaînes. Chaque valeur non nulle est validée selon le type `values` déclaré ; la définition doit déclarer `values`. | Applique la normalisation du type `values` à chaque valeur non nulle. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `duration` | Entier positif ou nul (secondes). | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `enum` | Chaîne égale à l’une des clés `values` déclarées. | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `file` | Chaîne contenant un ULID de 26 caractères (Crockford Base32), identifiant d’un artefact. | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `integer` | Entier 64 bits respectant les bornes `min` et `max` déclarées. | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `longtext` | Chaîne respectant les bornes de longueur `min` et `max` déclarées ainsi que `pattern` (mêmes règles que `string`). | Remplace `\r\n` et les `\r` isolés par `\n` avant la validation. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `money` | Objet avec une chaîne décimale `value` et un code `currency` enregistré dans le registre des devises. | Renseigne le membre `currency` avec la devise par défaut déclarée pour le champ lorsque le payload omet ce membre. | `between`, `currency`, `eq`, `gt`, `gte`, `lt`, `lte` |
+| `object` | Objet. La validation utilise le sous-schéma `properties` déclaré : les clés inconnues sont rejetées et la présence des sous-champs requis est vérifiée. Si la définition ne déclare pas `properties`, l’objet accepte des clés quelconques. | Applique aux sous-valeurs correspondantes la normalisation de chaque type déclaré dans `properties`. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `period` | Objet avec `start` et `end` ; les deux bornes sont des date-heures ISO avec composante horaire et `start` est strictement antérieur à `end`. | Convertit les deux bornes au format UTC RFC 3339. | `contains`, `eq`, `overlaps`, `within` |
+| `phone` | Chaîne non vide (volontairement souple : les formats de numéro varient selon les paramètres régionaux). | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `reference` | Identifiant de document qualifié `{domain}.{Doctype}.{id}` dont le préfixe correspond au doctype cible déclaré, ou forme URN `urn:facet:{domain}:{Doctype}:{id}`. `null` efface la valeur. Un champ de collection valide chaque élément. | Convertit la forme URN en forme pointée utilisée pour le stockage ; ajoute le doctype cible déclaré à un identifiant non qualifié. Chaque élément d’une collection est ensuite qualifié. | `eq`, `in`, `ne` |
+| `secret` | Un jeton de préparation (`sh_` suivi d’un ULID de 26 caractères), un objet marqueur `{mode, version, set_at}` ou `null`. Le texte en clair n’est jamais accepté dans le contenu. | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `string` | Chaîne respectant les bornes de longueur `min` et `max` déclarées ainsi que `pattern`. | Aucune. | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
+| `url` | URL `http(s)` absolue avec un nom d’hôte de type DNS ou un littéral IPv6 entre crochets. | Ajoute `https://` à un nom d’hôte contenant des points mais sans schéma (par exemple `www.acme.tld`). | `between`, `eq`, `gt`, `gte`, `in`, `lt`, `lte`, `match`, `ne`, `starts_with` |
 
 ## Voir aussi
 

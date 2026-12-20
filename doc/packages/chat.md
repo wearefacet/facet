@@ -14,7 +14,9 @@ All paths are relative to `packages/chat/`:
 | ---- | ---- |
 | `src/index.ts` | Public surface — importing the package registers both custom elements and exports the facade, the element classes, the driver layer, and the mock. |
 | `src/facade.ts` | `FacetAssistant` — `configure` / `open` / `mount` / `close` / `toggle` / `destroy` over the two mounts. |
-| `src/messages.ts` | Plain-English UI copy. v1 ships English; the `language` option feeds the backend prompt, not this copy. |
+| `src/messages.ts` | English UI copy, `englishMessages`, the public catalog types, and `createChatMessages`. The `language` option feeds the backend prompt, not this copy. |
+| `src/messages.fr.ts` | The complete built-in `frenchMessages` catalog. |
+| `src/message-context.ts` | Per-mount Svelte context that shares one resolved message catalog with the chat components. |
 | `src/element/facet-assistant.svelte.ts` | `<facet-assistant>` — the inline mount. Property/attribute config, shadow root, no persistence. |
 | `src/element/facet-assistant-window.svelte.ts` | `<facet-assistant-window>` — the floating mount. Persists open state under `facet.assistant.app.open`; `bubble` mode renders the launcher while closed. |
 | `src/element/ChatMount.svelte` | Shared view for both elements — app scoping (rail filter, app create route, usage meter, denial state) around the chat core. |
@@ -49,7 +51,7 @@ The chat core and the driver were extracted from the main application's chat com
 ```ts
 import { FacetAssistant } from '@facetapp/chat';
 
-FacetAssistant.open({ baseUrl, fetch, appId, language?, name?, tokens?, bubble? });
+FacetAssistant.open({ baseUrl, fetch, appId, language?, locale?, messages?, name?, tokens?, bubble? });
 FacetAssistant.mount(target, config?); // → the <facet-assistant> element
 FacetAssistant.configure(config);
 FacetAssistant.close();
@@ -68,11 +70,19 @@ One config serves both mounts (`FacetAssistantConfig`); fields not set fall back
 | `toggle()` | Flips the visibility of the active mount. |
 | `destroy()` | Removes every mount, clears the config, clears `facet.assistant.app.*` session keys. |
 
+### UI messages
+
+Set `locale?: 'en' | 'fr'` to select a complete built-in catalog. The default is `en`. `ChatMessages` contains every message function in `src/messages.ts`. The package exports both `englishMessages` and `frenchMessages`.
+
+Pass `messages?: ChatMessagesOverrides` to override copy in the selected catalog. Missing keys use that catalog. `createChatMessages(overrides, locale)` applies the same precedence.
+
+The resolved catalog is reactive and isolated to one element through Svelte context. `configure()` updates a live mount. Both elements expose `locale` as a property and attribute. `messages` is property-only. Neither UI option enters the driver payloads. The existing `language` option still feeds only the backend's `## Language` prompt block.
+
 ### Elements
 
 | Element | Mount | Notes |
 | --- | --- | --- |
-| `<facet-assistant>` | Inline — the panel fills the host container | Properties: `baseUrl`, `appId`, `language`, `name`, `fetch`, `driver`. `base-url` / `app-id` / `language` / `name` also read as attributes at connect time. Nothing persists. |
+| `<facet-assistant>` | Inline — the panel fills the host container | Properties: `baseUrl`, `appId`, `language`, `locale`, `messages`, `name`, `fetch`, `driver`. `base-url` / `app-id` / `language` / `locale` / `name` also read as attributes at connect time. `messages` is property-only. Nothing persists. |
 | `<facet-assistant-window>` | Floating — docked bottom-right | Same properties plus `bubble`; `open()` / `close()` / `toggle()` / `isOpen` persist under the package-owned key `facet.assistant.app.open`. |
 
 Importing the package registers both elements. Theming crosses the shadow boundary as `--facet-*` custom properties; a dark theme is one attribute away (`data-theme='dark'`).
@@ -99,6 +109,8 @@ The `AssistantDriver` interface maps one method per backend route; hosts that ne
 
 Every tool call in the `chunk*` phase carries a `tool_call` chunk pair (`running` → `ok` / `error`) — including calls the backend rejected before execution (invalid JSON or schema-invalid arguments). A rejected call resolves as an `error` bar; no call is invisible.
 
+The UI `locale` and `messages` options never enter these calls. Only the existing `language` option adds the conversation-create `{language?}` field.
+
 State-changing calls require the `X-Requested-With` CSRF header — the host's injected `fetch` adds it (README → Host auth). The per-app gates live in `App::Gate` (`src/assistant/app/gate.cr`): the app must exist, `assistant_enabled` must be on, the caller must be app-scoped, and the active role's connectivity must list the `assistant` channel. See [`backend/assistant.md`](../backend/assistant.md) → the `app` kind.
 
 ## Testing
@@ -109,9 +121,10 @@ Vitest with happy-dom, `pnpm test` inside `packages/chat`. The suites mirror the
 | ---- | ---- |
 | `test/driver/*.test.ts` | SSE framing, cancel, catch-up, list query with the app filter, error mapping, injected-fetch contract, mock scripts |
 | `test/chat/*.test.ts` | Parts machinery, replay, UI-tool parsers |
+| `test/messages.test.ts` | English defaults, complete French catalog, override precedence, parameterized copy, localized relative time |
 | `test/markdown/*.test.ts` | Link and image URL scheme validation |
-| `test/elements/*.test.ts` | Both mounts as DOM tests against the mock — streaming turn, cancel, markdown, history replay, archive round-trip, denial state, persisted open state, mermaid fallback |
-| `test/facade.test.ts` | Idempotent open, mount + destroy cleanup, bubble mount, toggle targeting the active mount |
+| `test/elements/*.test.ts` | Both mounts as DOM tests against the mock — streaming turn, cancel, markdown, history replay, archive round-trip, denial state, persisted open state, mermaid fallback, per-mount UI messages, built-in French UI, window copy, backend `language` isolation |
+| `test/facade.test.ts` | Idempotent open, mount + destroy cleanup, bubble mount, toggle targeting the active mount, live locale and message updates |
 | `test/elements/dist-smoke.test.ts` | The built `dist/index.js` — element registration + a mounted panel (skipped until `pnpm build` ran) |
 
 The `app-head-to-toe` e2e scenario (`e2e/tests/app-head-to-toe.e2e.ts`) runs the package against the live stack: the runner image copies `dist/index.js` into the miniapp fixture (`e2e/scripts/bundle-assistant.mjs`), deploys it inside the hosted mini-app, and drives the floating window — the rail round trip over DPoP, the disabled-app denial, the enable through the settings tab, and the conversation create. It never streams a turn: the stack config points the assistant provider at a dead stub on purpose (harness decision D11).
