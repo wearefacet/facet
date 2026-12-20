@@ -208,13 +208,14 @@ module Facet
         body_locals : Set(String),
       ) : Nil
         else_branch = false
+        else_locals = outer_locals.dup
         block.children.each do |child|
           if child.is_a?(Crinja::AST::TagNode) && child.name == "else"
             parse_without_arguments(child)
             else_branch = true
             next
           end
-          collect(child, acc, else_branch ? outer_locals : body_locals)
+          collect(child, acc, else_branch ? else_locals : body_locals)
         end
       end
 
@@ -377,13 +378,14 @@ module Facet
         body_locals : Set(String),
       ) : Nil
         else_branch = false
+        else_locals = outer_locals.dup
         block.children.each do |child|
           if child.is_a?(Crinja::AST::TagNode) && child.name == "else"
             parse_without_arguments(child)
             else_branch = true
             next
           end
-          collect_paths(child, acc, else_branch ? outer_locals : body_locals)
+          collect_paths(child, acc, else_branch ? else_locals : body_locals)
         end
       end
 

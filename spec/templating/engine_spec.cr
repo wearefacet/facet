@@ -100,6 +100,11 @@ describe Facet::Templating::Engine do
         .should eq(["flag", "salary"])
     end
 
+    it "does not expose a for-else assignment outside the else branch" do
+      Facet::Templating::Engine.roots("{% for x in [1] %}{% else %}{% set salary = '' %}{% endfor %}{{ salary }}")
+        .should eq(["salary"])
+    end
+
     it "returns an empty list for a static template" do
       Facet::Templating::Engine.roots("plain text").should be_empty
     end
@@ -161,6 +166,11 @@ describe Facet::Templating::Engine do
         .should eq([["flag"], ["x"]])
       Facet::Templating::Engine.paths("{% if flag %}{% set x = 'a' %}{% else %}{% set x = 'b' %}{% endif %}{{ x }}")
         .should eq([["flag"]])
+    end
+
+    it "does not expose a for-else assignment outside the else branch" do
+      Facet::Templating::Engine.paths("{% for x in [1] %}{% else %}{% set salary = '' %}{% endfor %}{{ salary }}")
+        .should eq([["salary"]])
     end
 
     it "ignores block-set targets and raw bodies" do

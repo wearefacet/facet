@@ -76,6 +76,29 @@ module Facet
           entry_path.empty? || entry_path == "/" ? true : entry_path == presented_parsed.path
         end
       end
+
+      # Exact redirect matching for MCP clients: same scheme, host, port,
+      # and path as a registered entry. The only relaxing rule is the
+      # explicit `*` loopback port. An empty or root registered path keeps
+      # that exact path, so `https://client.example/` never accepts
+      # `https://client.example/other-callback`.
+      def self.match_exact?(registered : Array(String), presented : String) : Bool
+        return true if registered.includes?(presented)
+
+        presented_parsed = Util::RedirectUri.parse(presented) || return false
+        registered.any? do |entry|
+          entry_parsed = Util::RedirectUri.parse(entry) || next false
+          next false unless entry_parsed.scheme == presented_parsed.scheme
+          next false unless entry_parsed.host == presented_parsed.host
+          next false unless entry_parsed.path == presented_parsed.path
+
+          if entry_parsed.port == "*"
+            entry_parsed.scheme == "http" && Util::RedirectUri.loopback_host?(entry_parsed.host)
+          else
+            entry_parsed.port == presented_parsed.port
+          end
+        end
+      end
     end
   end
 end

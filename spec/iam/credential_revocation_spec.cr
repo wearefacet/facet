@@ -118,6 +118,95 @@ describe "IAM credential revocation on password write" do
     end
   end
 
+  it "captures the password version with the verified credential" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "verify-version@example.com", password: "old-password-1")
+      ref = "iam.Account.#{account_id}"
+      version = Facet::Secrets.version(db, ref, "password").not_nil!
+      Facet::Secrets.verify_version(db, ref, "password", "old-password-1").should eq(version)
+      Facet::Secrets.verify_version(db, ref, "password", "wrong-password").should be_nil
+    end
+  end
+
+  it "refuses session issuance when the verified password version is stale" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "stale-version@example.com", password: "old-password-1")
+      old_version = Facet::IAM::CredentialRevocation.password_version(db, account_id).not_nil!
+      Facet::Secrets.set(db, "iam.Account.#{account_id}", "password", "new-password-1",
+        mode: "hash", set_by: account_id)
+
+      result = Facet::IAM::SessionEmit.call(db, account_id, "iam.Roles.admin", false,
+        password_version: old_version)
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(401)
+      Facet::IAM::RedisSession.list_account_sessions(account_id).should be_empty
+    end
+  end
+
+  it "clears a pending MFA challenge on password reset and refuses its stale version" do
+    with_db do |db|
+      ctx = create_mfa_account(db)
+      account_id = ctx[:account_id]
+      old_version = Facet::IAM::CredentialRevocation.password_version(db, account_id).not_nil!
+      login = Facet::IAM::Login.call(db, email: "test@example.com", password: "test-password", cookie: false)
+      login.should be_a(Facet::IAM::Login::MFARequired)
+      challenge_id = login.as(Facet::IAM::Login::MFARequired).challenge_id
+      code = Facet::IAM::TOTP.generate(ctx[:secret])
+
+      token = mint_reset_token(db, account_id)
+      Facet::IAM::PasswordReset.confirm(db, token, "new-password-1")
+        .should be_a(Facet::IAM::PasswordReset::Confirmed)
+
+      r = Facet::IAM::RedisSession.redis
+      r.hgetall("challenge:#{challenge_id}").as?(Array).try(&.empty?).should be_true
+      r.get("challenge_active:#{account_id}").should be_nil
+
+      # Simulate a challenge that survived a Redis deletion failure: its
+      # stored version is stale and the code is refused.
+      r.hset("challenge:#{challenge_id}",
+        "account_id", account_id, "active_role", "iam.Roles.admin", "type", "totp",
+        "cookie_requested", "false", "attempts_remaining", "5",
+        "password_version", old_version.to_s)
+      r.expire("challenge:#{challenge_id}", 300)
+      result = Facet::IAM::Challenge.call(db, challenge_id, code)
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(401)
+    end
+  end
+
+  it "clears a pending enroll token on password reset and refuses its stale version" do
+    with_mfa_enforcement("always") do
+      with_db do |db|
+        account_id = create_test_account(db, email: "enroll-revoke@example.com",
+          password: "old-password-1", mfa_enabled: false)
+        old_version = Facet::IAM::CredentialRevocation.password_version(db, account_id).not_nil!
+        login = Facet::IAM::Login.call(db, email: "enroll-revoke@example.com",
+          password: "old-password-1", cookie: false)
+        login.should be_a(Facet::IAM::Login::EnrollmentRequired)
+        enroll = login.as(Facet::IAM::Login::EnrollmentRequired)
+        code = Facet::IAM::TOTP.generate(enroll.secret)
+
+        token = mint_reset_token(db, account_id)
+        Facet::IAM::PasswordReset.confirm(db, token, "new-password-1")
+          .should be_a(Facet::IAM::PasswordReset::Confirmed)
+
+        Facet::IAM::EnrollToken.load_enroll_token(enroll.enroll_token).should be_nil
+
+        # Simulate a token that survived a Redis deletion failure.
+        r = Facet::IAM::RedisSession.redis
+        r.hset("enroll:#{enroll.enroll_token}",
+          "account_id", account_id, "active_role", "iam.Roles.admin",
+          "cookie_requested", "false", "attempts_remaining", "5",
+          "password_version", old_version.to_s)
+        r.expire("enroll:#{enroll.enroll_token}", 300)
+        result = Facet::IAM::Enroll.verify(db, enroll.enroll_token, code)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(401)
+        Facet::IAM::RedisSession.redis.exists("enroll:#{enroll.enroll_token}").should eq(0)
+      end
+    end
+  end
+
   it "revokes sessions and API keys on password reset confirm" do
     with_db do |db|
       account_id = create_test_account(db, email: "reset-revoke@example.com", password: "old-password-1")

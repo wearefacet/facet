@@ -284,6 +284,56 @@ describe Facet::Audit do
       end
     end
 
+    it "applies wildcard except carve-outs to the global view" do
+      with_db do |db|
+        create_test_doc(db, "LAuthExcept")
+        create_test_doc(db, "LAuthVisible")
+
+        # A concrete `except` entry does not match the `*.*` query target,
+        # so `can?("read", "*.*")` reports `All`. The global query must
+        # still subtract the doctype the caller cannot read directly.
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.except_wildcard",
+          visible_tags: Set.new(["default"]),
+          permissions: [Facet::RBAC::Permission.new(
+            action: "read", domain: "*", path: ["*"], except: ["audit.LAuthExcept"],
+          )],
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("audit_except_wildcard", role)
+
+        result = Facet::Audit::List.call(db, auth_context: ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        items = result.as(Facet::Audit::List::Result).items
+        items.any? { |m| m.domain == "audit" && m.doc_type == "LAuthExcept" }.should be_false
+        items.any? { |m| m.domain == "audit" && m.doc_type == "LAuthVisible" }.should be_true
+      end
+    end
+
+    it "restores an excluded doctype when an unrestricted permission grants it" do
+      with_db do |db|
+        create_test_doc(db, "LAuthRegrant")
+
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.except_regrant",
+          visible_tags: Set.new(["default"]),
+          permissions: [
+            Facet::RBAC::Permission.new(
+              action: "read", domain: "*", path: ["*"], except: ["audit.LAuthRegrant"],
+            ),
+            Facet::RBAC::Permission.new(
+              action: "read", domain: "audit", path: ["LAuthRegrant"],
+            ),
+          ],
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("audit_except_regrant", role)
+
+        result = Facet::Audit::List.call(db, auth_context: ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        items = result.as(Facet::Audit::List::Result).items
+        items.any? { |m| m.domain == "audit" && m.doc_type == "LAuthRegrant" }.should be_true
+      end
+    end
+
     it "keeps the document-history gate non-disclosing (404 on a denied target)" do
       with_db do |db|
         doc = create_test_doc(db, "LAuthDoc")

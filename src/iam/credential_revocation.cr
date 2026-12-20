@@ -4,6 +4,8 @@
 require "../database"
 require "../secrets/store"
 require "./api_key"
+require "./enroll_token"
+require "./login_throttle"
 require "./redis_session"
 
 module Facet
@@ -35,11 +37,15 @@ module Facet
         ApiKey.revoke_all_for_account(db, account_id)
       end
 
-      # Deletes every Redis session for `account_id`. Call after the password
-      # transaction commits. A Redis failure is logged and does not undo or
-      # hide the durable API-key revocation.
+      # Deletes every Redis session and pending login token for `account_id`.
+      # Call after the password transaction commits. A Redis failure is
+      # logged and does not undo or hide the durable API-key revocation;
+      # pending tokens also carry the password version, so verification
+      # rejects them once Redis is reachable.
       def self.delete_sessions(account_id : String) : Nil
         RedisSession.delete_account_sessions(account_id)
+        LoginThrottle.clear_account_challenges(account_id)
+        EnrollToken.delete_account_tokens(account_id)
       rescue ex
         Log.warn(exception: ex) { "Could not delete Redis sessions for account #{account_id}" }
       end

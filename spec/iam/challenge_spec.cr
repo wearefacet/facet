@@ -28,6 +28,7 @@ describe Facet::IAM::Challenge do
         "active_role", "iam.Roles.admin",
         "type", "totp",
         "cookie_requested", "false",
+        "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
         "attempts_remaining", "5",
       )
       r.expire("challenge:#{challenge_id}", 300)
@@ -87,6 +88,7 @@ describe Facet::IAM::Challenge do
         "active_role", "iam.Roles.admin",
         "type", "totp",
         "cookie_requested", "false",
+        "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
         "attempts_remaining", "5",
       )
       r.expire("challenge:#{challenge_id}", 300)
@@ -111,6 +113,7 @@ describe Facet::IAM::Challenge do
         "active_role", "iam.Roles.admin",
         "type", "totp",
         "cookie_requested", "false",
+        "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
         "attempts_remaining", "2",
       )
       r.expire("challenge:#{challenge_id}", 300)
@@ -145,6 +148,7 @@ describe Facet::IAM::Challenge do
         "active_role", "iam.Roles.admin",
         "type", "totp",
         "cookie_requested", "false",
+        "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
         "attempts_remaining", "5",
       )
       r.expire("challenge:#{challenge_id}", 300)
@@ -178,6 +182,7 @@ describe Facet::IAM::Challenge do
         "active_role", "iam.Roles.admin",
         "type", "totp",
         "cookie_requested", "false",
+        "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
         "attempts_remaining", "5",
       )
       r.expire("challenge:#{challenge_id_1}", 300)
@@ -196,6 +201,7 @@ describe Facet::IAM::Challenge do
         "active_role", "iam.Roles.admin",
         "type", "totp",
         "cookie_requested", "false",
+        "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
         "attempts_remaining", "5",
       )
       r.expire("challenge:#{challenge_id_2}", 300)
@@ -224,6 +230,7 @@ describe Facet::IAM::Challenge do
         "active_role", "iam.Roles.admin",
         "type", "totp",
         "cookie_requested", "false",
+        "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
         "attempts_remaining", "5",
       )
       r.expire("challenge:#{challenge_id}", 300)
@@ -265,6 +272,7 @@ describe Facet::IAM::Challenge do
           "active_role", "iam.Roles.admin",
           "type", "totp",
           "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
           "attempts_remaining", "5",
         )
         r.expire("challenge:#{challenge_id}", 300)
@@ -296,6 +304,7 @@ describe Facet::IAM::Challenge do
           "active_role", "iam.Roles.admin",
           "type", "totp",
           "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
           "attempts_remaining", "5",
         )
         r.expire("challenge:#{challenge_id}", 300)
@@ -312,6 +321,7 @@ describe Facet::IAM::Challenge do
           "active_role", "iam.Roles.admin",
           "type", "totp",
           "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
           "attempts_remaining", "5",
         )
         r.expire("challenge:#{challenge_id_2}", 300)
@@ -337,6 +347,7 @@ describe Facet::IAM::Challenge do
           "active_role", "iam.Roles.admin",
           "type", "totp",
           "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
           "attempts_remaining", "5",
         )
         r.expire("challenge:#{challenge_id}", 300)
@@ -366,6 +377,7 @@ describe Facet::IAM::Challenge do
           "active_role", "iam.Roles.admin",
           "type", "totp",
           "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
           "attempts_remaining", "5",
         )
         r.expire("challenge:#{challenge_id}", 300)

@@ -656,8 +656,9 @@ module Facet
       # client registration. The `client_id` must name a registration created
       # through `OAuth::Register`; the presented `redirect_uri` must pass the
       # shared shape rule (`OAuth::RedirectUri.valid_shape?`) and match one of
-      # the registered `redirect_uris` (`OAuth::RedirectUri.match?` — exact
-      # match plus the documented loopback-port wildcard / no-path rules).
+      # the registered `redirect_uris` exactly
+      # (`OAuth::RedirectUri.match_exact?` — exact scheme, host, port, and
+      # path, with only the explicit `*` loopback-port exception).
       # Raises `InvalidRequest` (rendered as a JSON error, never a redirect) on
       # a violation (S7).
       private def self.validate_mcp_redirect_uri(
@@ -678,7 +679,7 @@ module Facet
             "No registered OAuth client matches this client_id; register through /OAuth/register", 400)
         end
 
-        unless RedirectUri.match?(client.redirect_uris, redirect_uri)
+        unless RedirectUri.match_exact?(client.redirect_uris, redirect_uri)
           raise InvalidRequest.new("invalid_request",
             "redirect_uri does not match any registered URI", 400)
         end

@@ -248,6 +248,16 @@ module Facet
         r.del("challenge:#{challenge_id}")
       end
 
+      # Deletes the account's live challenge and its tracking key. Called by
+      # credential revocation after a password write.
+      def self.clear_account_challenges(account_id : String) : Nil
+        r = RedisSession.redis
+        key = "#{CHALLENGE_ACTIVE_PREFIX}#{account_id}"
+        current = r.get(key)
+        r.del("challenge:#{current}") if current.is_a?(String) && !current.empty?
+        r.del(key)
+      end
+
       # Redis key prefix for the per-account password-reset request cooldown.
       PASSWORD_RESET_ACCOUNT_PREFIX = "pwd_reset:account:"
       # Redis key prefix for the per-IP password-reset request cooldown.

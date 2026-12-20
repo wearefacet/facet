@@ -7,6 +7,7 @@ require "json"
 require "../error"
 require "../secrets/store"
 require "./account_patch"
+require "./credential_revocation"
 require "./session_emit"
 
 module Facet
@@ -40,6 +41,14 @@ module Facet
           return Facet::ServiceError.new(401, "Enroll session not found or expired. Please re-login.")
         end
         account_id = token.account_id
+
+        # 1b. The login that minted this token verified a password version.
+        # A password write supersedes the token even when Redis deletion
+        # could not run.
+        if token.password_version != CredentialRevocation.password_version(db, account_id)
+          EnrollToken.delete_enroll_token(enroll_token)
+          return Facet::ServiceError.new(401, "Session revoked due to password change")
+        end
 
         # 2. The provisional secret stored by the login branch's `MFA.setup`.
         doc_ref = "iam.Account.#{account_id}"
@@ -82,7 +91,8 @@ module Facet
 
         # 8. Emit the session the login withheld.
         result = SessionEmit.call(db, account_id, token.active_role, token.cookie_requested,
-          user_agent: token.user_agent, ip: token.ip)
+          user_agent: token.user_agent, ip: token.ip,
+          password_version: token.password_version)
         return result if result.is_a?(Facet::ServiceError)
 
         # 9. Mint the single-use backup codes — the enrollment completed, so

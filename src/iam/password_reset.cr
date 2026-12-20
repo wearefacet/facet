@@ -148,12 +148,13 @@ module Facet
         doc_ref = "iam.Account.#{account_id}"
 
         first_invite = false
+        new_password_version = 0
         Database.with_transaction(db, ignore_if_set: true) do |txn|
           # Detect the first-credential state before the write — the slot
           # presence check must see the account as it was.
           first_invite = !Helpers.password_slot_exists?(txn, account_id)
 
-          Secrets.set(txn, doc_ref, "password", new_password,
+          new_password_version = Secrets.set(txn, doc_ref, "password", new_password,
             mode: "hash", set_by: account_id)
           # The clear is by design (B-195): the person at this form chose
           # the password, so the forced-change gate has nothing left to
@@ -196,7 +197,8 @@ module Facet
           # to the anonymous role when the account holds no usable role
           # (B-120), so a roleless invitee still gets a session.
           emitted = SessionEmit.call(db, account_id, nil, cookie,
-            user_agent: user_agent, ip: ip)
+            user_agent: user_agent, ip: ip,
+            password_version: new_password_version)
           return emitted if emitted.is_a?(Facet::ServiceError)
 
           Helpers.write_login_event(db, account_id, "invite_accepted")

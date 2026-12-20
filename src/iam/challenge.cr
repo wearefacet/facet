@@ -4,6 +4,7 @@
 require "redis"
 require "../error"
 require "../secrets/store"
+require "./credential_revocation"
 
 module Facet
   module IAM
@@ -43,6 +44,7 @@ module Facet
         cookie_requested = challenge[:cookie_requested]
         user_agent = challenge[:user_agent]
         ip = challenge[:ip]
+        password_version = challenge[:password_version]
 
         # 2. Lockout gate. A lockout raised by an exhausted challenge blocks
         # every live challenge the account still holds, so a stale parallel
@@ -51,9 +53,15 @@ module Facet
           return Facet::ServiceError.new(429, "Too many attempts. Account locked.")
         end
 
+        # 2b. A challenge minted under a superseded password is dead.
+        if password_version != CredentialRevocation.password_version(db, account_id)
+          LoginThrottle.clear_active_challenge(account_id, challenge_id)
+          return Facet::ServiceError.new(401, "Session revoked due to password change")
+        end
+
         if method == "backup_code"
           return verify_backup_code(db, r, challenge_key, account_id, active_role,
-            cookie_requested, user_agent, ip, code)
+            cookie_requested, user_agent, ip, password_version, code)
         end
 
         # 3. Fetch the account's MFA secret from the sealed `mfa` slot.
@@ -86,7 +94,7 @@ module Facet
 
         # 7. Emit tokens and write login event
         Helpers.write_login_event(db, account_id, "login", "MFA challenge passed, role: #{active_role}")
-        emit_tokens(db, account_id, active_role, cookie_requested, user_agent, ip)
+        emit_tokens(db, account_id, active_role, cookie_requested, user_agent, ip, password_version)
       end
 
       # ── Private ──────────────────────────────────────────────────────
@@ -104,6 +112,7 @@ module Facet
         cookie_requested : Bool,
         user_agent : String?,
         ip : String?,
+        password_version : Int32?,
         code : String,
       ) : TokensEmitted | Facet::ServiceError
         if BackupCodes.consume(db, account_id, code)
@@ -111,13 +120,13 @@ module Facet
           LoginThrottle.reset_challenge_issues(account_id)
           Helpers.write_login_event(db, account_id, "login",
             "MFA challenge passed via backup code, role: #{active_role}")
-          return emit_tokens(db, account_id, active_role, cookie_requested, user_agent, ip)
+          return emit_tokens(db, account_id, active_role, cookie_requested, user_agent, ip, password_version)
         end
         handle_invalid_code(r, challenge_key, db, account_id)
       end
 
       # Loads a challenge from Redis and returns it as a NamedTuple, or an Error.
-      private def self.load_challenge(r, challenge_key : String) : Facet::ServiceError | NamedTuple(account_id: String, active_role: String, cookie_requested: Bool, user_agent: String?, ip: String?)
+      private def self.load_challenge(r, challenge_key : String) : Facet::ServiceError | NamedTuple(account_id: String, active_role: String, cookie_requested: Bool, user_agent: String?, ip: String?, password_version: Int32?)
         raw = r.hgetall(challenge_key)
         raw_arr = raw.as?(Array)
         if raw_arr.nil? || raw_arr.empty?
@@ -130,13 +139,14 @@ module Facet
         cookie_requested = data["cookie_requested"]?.try(&.to_s) == "true"
         user_agent = data["user_agent"]?.try(&.to_s).try(&.presence)
         ip = data["ip"]?.try(&.to_s).try(&.presence)
+        password_version = data["password_version"]?.try(&.to_s).try(&.to_i?)
 
         if account_id.empty?
           return Facet::ServiceError.new(401, "Challenge data corrupted.")
         end
 
         {account_id: account_id, active_role: active_role, cookie_requested: cookie_requested,
-         user_agent: user_agent, ip: ip}
+         user_agent: user_agent, ip: ip, password_version: password_version}
       end
 
       # Handles an invalid TOTP code by decrementing attempts and possibly locking out.
@@ -165,9 +175,10 @@ module Facet
         cookie_requested : Bool,
         user_agent : String? = nil,
         ip : String? = nil,
+        password_version : Int32? = nil,
       ) : TokensEmitted | Facet::ServiceError
         result = SessionEmit.call(db, account_id, active_role, cookie_requested,
-          user_agent: user_agent, ip: ip)
+          user_agent: user_agent, ip: ip, password_version: password_version)
         return result if result.is_a?(Facet::ServiceError)
         TokensEmitted.new(result: result)
       end

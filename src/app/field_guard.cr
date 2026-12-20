@@ -41,8 +41,34 @@ module Facet
         hash = patch.as_h?
         return nil unless hash
 
+        validate_fields(hash.keys, auth_context)
+      end
+
+      # Refuses an app-scoped caller when any protected field differs
+      # between `current` and `restored`. Rollback and restore write a
+      # snapshot without going through `Document::Update`, so they run this
+      # comparison before persisting the transition.
+      def self.validate_change(
+        current : JSON::Any,
+        restored : JSON::Any,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        return nil if auth_context.app_id.nil?
+
+        current_hash = current.as_h? || {} of String => JSON::Any
+        restored_hash = restored.as_h? || {} of String => JSON::Any
+        changed = PROTECTED_FIELDS.select do |field|
+          current_hash[field]? != restored_hash[field]?
+        end
+        validate_fields(changed, auth_context)
+      end
+
+      private def self.validate_fields(
+        fields : Enumerable(String),
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
         errors = [] of ValidationError
-        hash.each_key do |field|
+        fields.each do |field|
           next unless PROTECTED_FIELDS.includes?(field)
           errors << ValidationError.new(
             field: field,

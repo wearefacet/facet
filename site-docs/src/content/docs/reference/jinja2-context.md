@@ -50,7 +50,8 @@ Rules the validator enforces at save time:
   `loop`), `{% set %}`, and `{% with %}` are not field references inside
   their scope, but the expressions that feed them are still validated. A
   `{% set %}` inside an `{% if %}` branch is local to that branch and
-  counts as local outside it only when every branch assigns it. A shared
+  counts as local outside it only when every branch assigns it. A `{% set %}`
+  inside a `{% for %}` `else` branch stays local to that branch. A shared
   template that uses a tag whose dependencies cannot be checked is rejected
   — the validator fails closed.
 

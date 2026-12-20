@@ -54,8 +54,9 @@ Règles que le validateur impose à l’enregistrement :
   références de champ dans leur portée, mais les expressions qui les
   alimentent restent validées. Un `{% set %}` dans une branche `{% if %}`
   reste local à cette branche et n’est considéré local à l’extérieur que si
-  toutes les branches l’assignent. Si le validateur ne peut pas vérifier
-  les dépendances d’une balise, il refuse le modèle partagé.
+  toutes les branches l’assignent. Un `{% set %}` dans une branche `else`
+  d’un `{% for %}` reste local à cette branche. Si le validateur ne peut pas
+  vérifier les dépendances d’une balise, il refuse le modèle partagé.
 
 ### Rendu des valeurs
 

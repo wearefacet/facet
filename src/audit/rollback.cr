@@ -10,6 +10,7 @@ require "../mutation/retention"
 require "../document/snapshot_persist"
 require "../event"
 require "../rbac"
+require "../app/field_guard"
 require "../error"
 require "./restore"
 require "./replay"
@@ -319,6 +320,13 @@ module Facet
         current = current_projection_content(db, domain, doc_type, doc_id)
         error = RBAC::RoleAuthority.authorize_transition(db, "update", domain, doc_type, current, state.content, auth_context)
         return error if error
+
+        # Rollback and restore persist a snapshot without running
+        # `Document::Update` (or its Lua hook), so the app-scoped protected
+        # field guard must run on the current-versus-restored transition here.
+        if {domain, doc_type} == {"app", "App"}
+          return App::FieldGuard.validate_change(current, state.content, auth_context)
+        end
 
         definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
         return nil if definition.nil?

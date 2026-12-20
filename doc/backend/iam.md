@@ -22,19 +22,19 @@ The IAM subsystem handles authentication (password + MFA), federated login throu
 | `src/iam/helpers.cr` | `Helpers` — account finders (`find_account_by_email`, `find_account_by_id`; one shared row reader behind both), role content, permission manifests (role manifest + effective manifest for app-scoped callers), link validity phrase (`link_validity_text`), JWT claim helpers, login-event writers. Every claim read verifies the ES256 signature (`verified_jwt_claim`); the unverified payload decode is gone (S1). The writer stamps the subject account as the mutation actioner; a synthetic principal keeps `system` (see the `iam.LoginEvent` seed row below) |
 | `src/iam/api_key.cr` | `ApiKey` — static bearer keys (`fct_…`): token generation, SHA-256-only storage, per-request verification with pair liveness checks (`verify` by token, `verify_id` by key id for execution-time revalidation without a `last_used_at` touch), list/revoke, and account-wide revocation (`revoke_all_for_account`). Rows with `app_id` set are app-owned keys (backend apps) — see [`app-system.md`](app-system.md#backend-apps-—-service-account-+-api-key) |
 | `src/iam/live_principal.cr` | `LivePrincipal` — shared live-principal validator: checks the live active account, role assignment, role, app grant, and API key, and rebuilds an `AuthContext` for a stored `{account, role, app?, api_key?}` identity. Used by execution-time job context rebuilds, upload-capability consumption, browser-session refresh, and access-token authentication |
-| `src/iam/credential_revocation.cr` | `CredentialRevocation` — revokes every credential derived from an old password: soft-revokes all API keys inside the password transaction, deletes all Redis sessions after commit, and checks the durable password version on refresh |
+| `src/iam/credential_revocation.cr` | `CredentialRevocation` — revokes every credential derived from an old password: soft-revokes all API keys inside the password transaction, deletes all Redis sessions, pending MFA challenges, and pending enroll tokens after commit, and checks the durable password version on refresh, challenge, enroll, and session emission |
 | `src/iam/jwt.cr` | `JWT` — ES256 JWT sign/verify with algorithm pinning |
 | `src/iam/redis_session.cr` | `RedisSession` — Redis session create/load/rotate/delete, app sessions, per-app listing and revocation, account-wide deletion (`delete_account_sessions`), and removal of processed session-set members without deleting concurrent additions |
 | `src/iam/login_throttle.cr` | `LoginThrottle` — login lockout flag and brute-force attempt counters (password, per-IP, MFA verify, change-password, MFA-challenge issue) and the one-live-challenge tracker |
 | `src/iam/pwd_change_token.cr` | `PwdChangeToken` — one-shot password-change bootstrap tokens (`pwd_change:{token}`) |
-| `src/iam/enroll_token.cr` | `EnrollToken` — one-shot enroll-at-login tokens (`enroll:{token}`) |
+| `src/iam/enroll_token.cr` | `EnrollToken` — one-shot enroll-at-login tokens (`enroll:{token}`) with an account index (`enroll_account:{account_id}`) and the verified `password_version` |
 | `src/iam/token_emitter.cr` | `TokenEmitter` — builds Result record, response bodies, HttpOnly cookies |
 | `src/iam/policy.cr` | `Policy` — the single read point over the effective security policy (`mfa_type`, `mfa_enforcement`, `auth_mode`, `oidc_only?`): the runtime settings (`iam.mfa.type`, `iam.mfa.enforcement`, `iam.auth.mode` on `core.SystemSettings`) with the config file as the fallback tier. The reads bypass the process settings cache (`SystemSettings.uncached_string_at`) — an auth decision never serves a stale value |
 | `src/iam/auth_mode_cli.cr` | `AuthModeCLI` — the `facet auth:mode {hybrid\|oidc_only}` recovery command; patches the SystemSettings document with the system principal (write gate included). `CLI.dispatch` publishes the command's buffered fanout after the run, so running servers drop their cached policy at once |
-| `src/iam/login.cr` | `Login` — login flow: auth-mode gate → lockout check → password verify → role resolve → password-change gate → MFA gate → emit tokens. Under `oidc_only` the route refuses with `403` + a `password_login_denied` LoginEvent before any credential work |
-| `src/iam/challenge.cr` | `Challenge` — MFA challenge verification, replay protection, attempt counting |
-| `src/iam/enroll.cr` | `Enroll` — enroll-at-login verify: first TOTP code → `mfa_enabled` flip → session emission |
-| `src/iam/session_emit.cr` | `SessionEmit` — shared token-emission step for every path that authenticates without a session (login, challenge, enroll, OIDC) |
+| `src/iam/login.cr` | `Login` — login flow: auth-mode gate → lockout check → password verify (`Secrets.verify_version` captures the slot version) → role resolve → password-change gate → MFA gate → emit tokens. Under `oidc_only` the route refuses with `403` + a `password_login_denied` LoginEvent before any credential work |
+| `src/iam/challenge.cr` | `Challenge` — MFA challenge verification, replay protection, attempt counting, stale password-version rejection |
+| `src/iam/enroll.cr` | `Enroll` — enroll-at-login verify: token load + password-version check → first TOTP code → `mfa_enabled` flip → session emission |
+| `src/iam/session_emit.cr` | `SessionEmit` — shared token-emission step for every path that authenticates without a session (login, challenge, enroll, OIDC); refuses issuance when the verified password version is stale |
 | `src/iam/invite.cr` | `Invite` — credential bootstrap: temporary password (revokes existing sessions and API keys), invite link, credential-states read |
 | `src/iam/refresh.cr` | `Refresh` — token rotation with reuse detection (stale/grace/valid); accepts only browser sessions (app, MCP, and unknown legacy kinds answer `403`); revalidates the live account status and role assignment through `LivePrincipal` |
 | `src/iam/logout.cr` | `Logout` — session deletion + logout event |
@@ -119,7 +119,7 @@ end
 1. Email normalization (strip + downcase)
 2. `IAM::Helpers.find_account_by_email` — query `projections` for `iam.Account`
 3. `pre_auth_checks` — lockout check (`LoginThrottle.locked_out?`), account status check, attempt thresholds
-4. Password verification via `Secrets.verify(db, "iam.Account.#{account_id}", "password", …)` — `nil` (missing slot) and `false` (mismatch) both take the invalid-credentials path; the nil path burns a dummy bcrypt comparison so an unknown account and a wrong password cost the same time
+4. Password verification via `Secrets.verify_version(db, "iam.Account.#{account_id}", "password", …)` — it returns the slot version on a match and `nil` on a missing slot or a mismatch; both `nil` cases take the invalid-credentials path, and the missing-slot path burns a dummy bcrypt comparison so an unknown account and a wrong password cost the same time. The captured version rides on the MFA challenge, the enroll token, and the session emission
 5. Role resolution: explicit → `default_role` → first assigned. Roles are referenced by their qualified id (`iam.Roles.{name}`) and resolved strictly by `projections.id` — no bare-name fallback. A role string that does not match an `iam.Roles` projection id fails with `403 "Role not found or disabled"`. A roleless account with no explicit election runs under the seeded `iam.Roles.anonymous` role (B-120) — it can authenticate, so it must be able to connect; the frontend renders the no-role screen from the emitted `available_roles` (empty) / `active_role` (anonymous) pair. An explicit election the account does not hold still fails with `403`.
 6. MFA gate — if the account document's `mfa_enabled` field is true and TOTP enabled in config, create Redis challenge
 7. Token emission — create session, build permission manifest, emit via `TokenEmitter`
@@ -161,6 +161,7 @@ The `method` parameter selects the factor: `"totp"` (default) validates against 
 - One live challenge per account — a new login replaces (and deletes) the previous challenge (`LoginThrottle.track_active_challenge`), so a stale challenge cannot be answered in parallel.
 - Challenge-creation cap — a per-account counter (`LoginThrottle.challenge_issue_attempts`) refuses the login with `429` after `MAX_CHALLENGE_ISSUES` = 5 challenges in the window and sets the lockout, so repeated logins cannot refill the guess budget.
 - Lockout blocks every live challenge — the lockout gate runs before verification, so a lockout raised by an exhausted challenge refuses every challenge the account still holds (S3).
+- Stale password version — after the lockout gate, the challenge compares its stored `password_version` with the live password slot; a mismatch deletes the challenge and answers `401 "Session revoked due to password change"`.
 - Replay protection (TOTP) — `AuthState.try_advance_totp_step`: an atomic conditional upsert on `auth_state.last_totp_step` (`… WHERE last_totp_step IS NULL OR last_totp_step < $step`); 0 rows affected = replay. This closes the TOCTOU race where two concurrent requests with the same TOTP code both passed the read-side check.
 - Replay protection (backup code) — the consume is its own guard: one atomic `UPDATE … WHERE used_at IS NULL`, so a code works exactly once no matter how many concurrent requests race with it.
 - Challenge expiry — Redis TTL (5 minutes)
@@ -194,7 +195,7 @@ The reuse kill revokes the session immediately; the access token already issued 
 The session stores how login delivered its tokens (`cookie` vs `body`). Refresh rejects a mismatch with `422` before any state changes: the refresh id does not rotate, the session stays, and the grace-window state is untouched. A body-mode session (login with `cookie: false`) refreshes only with `cookie: false` — the absent flag and `cookie: true` both answer `422`. A cookie-mode session answers `422` to `cookie: false`; the absent flag or `cookie: true` behave as before (cookies set, manifest body without tokens). The gate runs after reuse detection: a stale refresh id is theft whatever the delivery mode, so it answers the honest `401 "Session revoked due to token reuse"` (and deletes the session) instead of a misleading `422`. A non-stale mismatch still answers `422` and deletes nothing.
 
 **Password-change check:**
-Refresh compares the session's stored `password_version` with the live password slot before rotation. A session minted under an older password write deletes itself and answers `401 "Session revoked due to password change"`; a legacy session without the field compares its `created_at` with the password slot's `set_at`. This check reads the durable `secrets` row, so it also refuses a session that survived a Redis deletion failure. The `OAuth::Refresh` app and MCP paths run the same check.
+`SessionEmit` refuses to create a session when the verified `password_version` differs from the live password slot (`401 "Session revoked due to password change"`). Refresh compares the session's stored `password_version` with the live password slot before rotation. A session minted under an older password write deletes itself and answers `401 "Session revoked due to password change"`; a legacy session without the field compares its `created_at` with the password slot's `set_at`. This check reads the durable `secrets` row, so it also refuses a session that survived a Redis deletion failure. The `OAuth::Refresh` app and MCP paths run the same check.
 
 **Live-principal check:**
 Refresh revalidates the live principal through `IAM::LivePrincipal`. The account must exist and have `status == "active"`; a missing or inactive account deletes the session and answers `401 "Account is not active"` (missing keeps `401 "Account not found"`). The session's effective role must still be assigned to the account (`403 "Role not assigned"` otherwise), and the role projection must still exist (`403 "Role not found or disabled"` otherwise).
@@ -237,7 +238,7 @@ end
 - **Single-use consume**: `confirm` runs `Secrets.consume(db, "reset", token, domain: "iam")` — one atomic `DELETE … RETURNING` with the TTL check in the same statement. Zero rows means missing, expired, or already used — the caller fails closed. A short-password rejection does NOT consume the token (it is a client error checked before token consumption).
 - **First-credential bootstrap**: when the account held no `password` slot (an operator invite accepted), the confirm writes the `password` slot, flips `pending → active`, emits a session alongside the token response (cookie mode follows the `cookie` parameter), and writes `invite_accepted`. Under MFA enforcement `always` with an un-enrolled account the session is withheld: the confirm returns `EnrollmentHeld`, the route answers `{ok: true}`, the `invite_accepted` event still lands (its details mark the hold), and the sign-in that follows holds at the enrollment step (B-141). When a credential already existed, no session is issued — the account logs in with the new password — and the event is `password_reset_used`. The confirm also clears `must_change_pw`; on the invite path that clear is by design — the invitee sets their own password, so the forced-change gate has nothing left to force.
 - **Convergence**: the pending link is already gone when the password write happens — the consume above deleted the row.
-- **Credential revocation**: the password transaction calls `CredentialRevocation.revoke_api_keys` so the API keys are soft-revoked with the new password. After commit, `CredentialRevocation.delete_sessions` deletes every Redis session for the account; a Redis failure is logged and does not skip the durable API-key revocation. On the first-credential path both steps run before the new session is emitted, so the new session stays valid.
+- **Credential revocation**: the password transaction calls `CredentialRevocation.revoke_api_keys` so the API keys are soft-revoked with the new password. After commit, `CredentialRevocation.delete_sessions` deletes every Redis session for the account, clears the pending MFA challenge, and deletes the pending enroll tokens; a Redis failure is logged and does not skip the durable API-key revocation. On the first-credential path both steps run before the new session is emitted, so the new session stays valid. The session emission carries the new password version written by `Secrets.set`.
 - **Audit**: `request` writes `password_reset_requested`, `confirm` writes `invite_accepted` (first credential) or `password_reset_used`.
 
 ### `Facet::IAM::Invite`
@@ -324,7 +325,7 @@ in Facet::ServiceError        # 401 / 429 — see below
 end
 ```
 
-Pipeline: load the enroll token (missing or expired → the account must re-login) → reveal the provisional `mfa` slot → `TOTP.validate` → advance the replay guard (`AuthState.try_advance_totp_step`, same semantics as the challenge flow) → flip `mfa_enabled` via `AccountPatch` → delete the enroll token (the token is single-use) → write `mfa_enrolled` → flip a still-`pending` account to `active` → emit the session via `SessionEmit` → mint the backup-code set. `Enroll::TokensEmitted` carries `result` (the token emission) plus `backup_codes` — the raw codes ride on the HTTP response and are shown exactly once.
+Pipeline: load the enroll token (missing or expired → the account must re-login) → check its `password_version` against the live password slot (mismatch deletes the token and answers `401 "Session revoked due to password change"`) → reveal the provisional `mfa` slot → `TOTP.validate` → advance the replay guard (`AuthState.try_advance_totp_step`, same semantics as the challenge flow) → flip `mfa_enabled` via `AccountPatch` → delete the enroll token (the token is single-use) → write `mfa_enrolled` → flip a still-`pending` account to `active` → emit the session via `SessionEmit` → mint the backup-code set. `Enroll::TokensEmitted` carries `result` (the token emission) plus `backup_codes` — the raw codes ride on the HTTP response and are shown exactly once.
 
 An invalid code decrements the token's `attempts_remaining`. At zero the token dies, the account locks out, and the event is `lockout` — mirroring `Challenge.handle_invalid_code`.
 
@@ -407,7 +408,8 @@ challenge store, and the OIDC state store.
 - `session:{session_id}` — hash: `refresh_id`, `prev_refresh_id`, `account_id`, `active_role`, `created_at`, `password_version?`, `last_used_at`, `refresh_issued_at`, `user_agent`, `ip`, `app`, `kind`, `audience`, `role_pinned`, `client_id?`, `dpop_jkt?`, `token_delivery?` (written only for body mode — see `Refresh`). A legacy row missing `kind` is read as app when `app` is non-empty and unknown otherwise; unknown rows are rejected by every refresh path
 - `account_sessions:{account_id}` — set of session_id strings
 - `app_sessions:{app_id}` — set of session_id strings (app sessions only)
-- `challenge:{challenge_id}` — hash: `account_id`, `active_role`, `type`, `cookie_requested`, `attempts_remaining`
+- `challenge:{challenge_id}` — hash: `account_id`, `active_role`, `type`, `cookie_requested`, `attempts_remaining`, `password_version?`
+- `enroll:{token}` — hash: `account_id`, `active_role`, `cookie_requested`, `attempts_remaining`, `password_version?`; `enroll_account:{account_id}` — set of enroll token keys for the account
 - `oidc:state:{state}` — one-shot JSON string consumed with `GETDEL` (OIDC flow state — see [`oidc.md`](oidc.md))
 
 Reset and invite link tokens are not in Redis — they are `reset`-slot rows in the `secrets` store (see the Storage Split and [`secrets.md`](secrets.md)).
@@ -506,15 +508,19 @@ One-shot enroll-at-login tokens in Redis (`src/iam/enroll_token.cr`).
 The login branch creates a token when the MFA policy enforces
 enrollment; the enroll-verify route consumes it. Key: `enroll:{token}`
 — hash `{account_id, active_role, cookie_requested,
-attempts_remaining}` (5 attempts, TTL 300 s — matches the challenge
-window). The token is always single-use: the store deletes it on
-success, on a replayed code, and on exhausted attempts.
+attempts_remaining, password_version?}` (5 attempts, TTL 300 s — matches the challenge
+window). A set `enroll_account:{account_id}` indexes the account's live
+tokens with the same TTL, so `delete_account_tokens` clears every pending
+token on a password write. The token is always single-use: the store deletes it on
+success, on a replayed code, and on exhausted attempts. `Enroll.verify` and
+`Challenge.call` reject a token minted under an older password version.
 
 ```crystal
-EnrollToken.create_enroll_token(account_id, active_role, cookie_requested)  # => String
+EnrollToken.create_enroll_token(account_id, active_role, cookie_requested, password_version: version)  # => String
 EnrollToken.load_enroll_token(token)              # => EnrollToken?
 EnrollToken.decrement_enroll_attempts(token)      # => Int32 (0 or less = delete)
 EnrollToken.delete_enroll_token(token)            # => Nil
+EnrollToken.delete_account_tokens(account_id)     # => Nil
 ```
 
 ### `Facet::IAM::JWT`
@@ -636,7 +642,7 @@ Jobs convert `LivePrincipal::Invalid` to `Jobs::JobError` (a terminal failure). 
 
 ### `Facet::IAM::CredentialRevocation`
 
-`CredentialRevocation.revoke_api_keys(db, account_id)` soft-revokes every live API key (`ApiKey.revoke_all_for_account`) inside the password transaction, so durable revocation commits with the password write. `CredentialRevocation.delete_sessions(account_id)` deletes every Redis session (`RedisSession.delete_account_sessions`) after commit; a Redis failure is logged and does not undo or skip the API-key revocation. `CredentialRevocation.password_version(db, account_id)` returns the password slot's version for newly minted sessions, and `CredentialRevocation.password_changed?(db, session)` compares a session's stored version (or legacy creation time) against the password slot before refresh. Password-reset confirm, password change, and operator temporary-password issue call both revocation steps so credentials minted under the old password stop refreshing and authenticating.
+`CredentialRevocation.revoke_api_keys(db, account_id)` soft-revokes every live API key (`ApiKey.revoke_all_for_account`) inside the password transaction, so durable revocation commits with the password write. `CredentialRevocation.delete_sessions(account_id)` deletes every Redis session (`RedisSession.delete_account_sessions`), clears the pending MFA challenge (`LoginThrottle.clear_account_challenges`), and deletes the pending enroll tokens (`EnrollToken.delete_account_tokens`) after commit; a Redis failure is logged and does not undo or skip the API-key revocation, and the durable password-version check in `Challenge.call`, `Enroll.verify`, and `SessionEmit` still refuses stale credentials. `CredentialRevocation.password_version(db, account_id)` returns the password slot's version for newly minted sessions, and `CredentialRevocation.password_changed?(db, session)` compares a session's stored version (or legacy creation time) against the password slot before refresh. Password-reset confirm, password change, and operator temporary-password issue call both revocation steps so credentials minted under the old password stop refreshing and authenticating.
 
 ### `Facet::IAM::RoleStore`
 
