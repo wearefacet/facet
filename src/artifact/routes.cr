@@ -487,8 +487,8 @@ module Facet
           handle_admin_purge(env)
         end
 
-        # `GET /Api/Artifacts/:id/grants` — every grant minted against the
-        # artifact, newest first, capped at `Artifact::Admin::SUB_LIST_CAP`.
+        # `GET /Api/Artifacts/:id/grants` — one grant page, newest first.
+        # The optional `cursor` query parameter continues at the last row.
         get "/Api/Artifacts/:id/grants" do |env|
           handle_admin_grants(env)
         end
@@ -550,38 +550,46 @@ module Facet
         end
       end
 
-      # Handler for `GET /Api/Artifacts/:id/grants` — every grant minted
-      # against the artifact, newest first, capped at
-      # `Artifact::Admin::SUB_LIST_CAP`.
+      # Handler for `GET /Api/Artifacts/:id/grants` — one keyset page of
+      # grants against the artifact, newest first.
       private def self.handle_admin_grants(env) : Nil
         result = Database.with_db(:read_only) do |db|
-          Artifact::Admin.grants(db, HTTP::Helpers.auth_context(env), env.params.url["id"])
+          Artifact::Admin.grants(
+            db,
+            HTTP::Helpers.auth_context(env),
+            env.params.url["id"],
+            cursor: env.params.query["cursor"]?,
+          )
         end
         case result
         in Artifact::Admin::GrantsResult
           count, more = HTTP::Helpers.capped_count(result.total, 0, Artifact::Admin::SUB_LIST_CAP.to_i64)
           HTTP::Helpers.write_json(env, 200, {
             data: result.items.map { |row| admin_grant_hash(row) },
-            meta: {count: count, more: more},
+            meta: {count: count, more: more, next_cursor: result.next_cursor},
           })
         in Facet::ServiceError
           HTTP::Helpers.error_response(env, result.status, result.message)
         end
       end
 
-      # Handler for `GET /Api/Artifacts/:id/references` — the
-      # `artifact_references` rows joined with the referencing document's
-      # projection.
+      # Handler for `GET /Api/Artifacts/:id/references` — one keyset page of
+      # `artifact_references` rows joined with the referencing projection.
       private def self.handle_admin_references(env) : Nil
         result = Database.with_db(:read_only) do |db|
-          Artifact::Admin.references(db, HTTP::Helpers.auth_context(env), env.params.url["id"])
+          Artifact::Admin.references(
+            db,
+            HTTP::Helpers.auth_context(env),
+            env.params.url["id"],
+            cursor: env.params.query["cursor"]?,
+          )
         end
         case result
         in Artifact::Admin::ReferencesResult
           count, more = HTTP::Helpers.capped_count(result.total, 0, Artifact::Admin::SUB_LIST_CAP.to_i64)
           HTTP::Helpers.write_json(env, 200, {
             data: result.items.map { |row| admin_reference_hash(row) },
-            meta: {count: count, more: more},
+            meta: {count: count, more: more, next_cursor: result.next_cursor},
           })
         in Facet::ServiceError
           HTTP::Helpers.error_response(env, result.status, result.message)

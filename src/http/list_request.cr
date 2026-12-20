@@ -59,9 +59,10 @@ module Facet
       KNOWN_QUERY_KEYS = Set{"page", "items", "sort", "select", "aggregate", "field", "scope", "deleted"}
 
       # The grammar keys a strict route admits when it reads the whole
-      # list contract — the default of `admitted_keys`.
+      # list contract — the default of `admitted_keys`. Query `filters`
+      # names the bracket-filter family, not a bare top-level key.
       ALL_BODY_KEYS  = KNOWN_BODY_KEYS
-      ALL_QUERY_KEYS = KNOWN_QUERY_KEYS
+      ALL_QUERY_KEYS = KNOWN_QUERY_KEYS + Set{"filters"}
 
       # ── Accessors ──────────────────────────────────────────────────────
 
@@ -454,21 +455,27 @@ module Facet
 
       # The `422` for a query parameter outside the known set, or nil — the
       # strict admission scan (the B-169 remainder). The well-shaped
-      # `filters[field__op]=value` bracket form is part of the grammar, and
+      # `filters[field__op]=value` bracket form belongs to the `filters`
+      # family. The effective accepted set must include that family.
       # `extra_query_keys` names the handler-contract keys a strict route
-      # reads outside it (`include` on the document history, `status` on
-      # the webhook-calls list). `admitted_keys` narrows the grammar to the
-      # keys the route reads. A malformed bracket key is neither and
-      # answers like any unknown parameter.
+      # reads outside the grammar (`include` on the document history,
+      # `status` on the webhook-calls list). `admitted_keys` narrows the
+      # grammar to the keys the route reads. A bare `filters` key or a
+      # malformed bracket key answers like any unknown parameter.
       private def self.strict_query_error(
         params : URI::Params,
         extra_query_keys : Set(String),
         admitted_keys : Set(String),
       ) : Facet::ServiceError?
+        accepted = admitted_keys + extra_query_keys
         params.each do |key, _values|
-          next if key.starts_with?("filters[") && key.ends_with?("]")
-          next if extra_query_keys.includes?(key)
-          return unknown_key_error(key, admitted_keys + extra_query_keys) unless admitted_keys.includes?(key)
+          if key.starts_with?("filters[") && key.ends_with?("]")
+            next if accepted.includes?("filters")
+            return unknown_key_error(key, accepted)
+          end
+          return unknown_key_error(key, accepted - Set{"filters"}) if key == "filters"
+          next if accepted.includes?(key)
+          return unknown_key_error(key, accepted)
         end
         nil
       end

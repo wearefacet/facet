@@ -95,8 +95,9 @@ describe Facet::IAM::RedisSession do
       session_id, _ = Facet::IAM::RedisSession.create_app_session(
         account_id: "account_123", active_role: "iam.Roles.admin",
         app: "01FAKEAPP0000000000000", client_id: "cid_app_client")
-      r = Facet::IAM::RedisSession.redis
-      r.hdel("session:#{session_id}", "kind", "role_pinned")
+      Facet::Redis.with_client do |r|
+        r.hdel("session:#{session_id}", "kind", "role_pinned")
+      end
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       session.kind.should eq(Facet::IAM::RedisSession::KIND_APP)
       session.role_pinned.should be_true
@@ -105,8 +106,9 @@ describe Facet::IAM::RedisSession do
     it "keeps a legacy unbound row's kind unknown and pins its role" do
       session_id, _ = Facet::IAM::RedisSession.create(
         account_id: "account_123", active_role: "iam.Roles.admin")
-      r = Facet::IAM::RedisSession.redis
-      r.hdel("session:#{session_id}", "kind", "role_pinned")
+      Facet::Redis.with_client do |r|
+        r.hdel("session:#{session_id}", "kind", "role_pinned")
+      end
       session = Facet::IAM::RedisSession.load(session_id).not_nil!
       session.kind.should eq(Facet::IAM::RedisSession::KIND_UNKNOWN)
       session.role_pinned.should be_true

@@ -3,6 +3,7 @@
 
 require "yaml"
 require "log"
+require "./cron/parser"
 require "./util/money"
 require "./util/yaml_include"
 require "./database/cluster_config"
@@ -38,6 +39,9 @@ module Facet
 
     getter snapshot_every : Int32
     getter iam : IAMConfig
+    # Boot-only schedule read from `iam.redis_index_reconcile_cron`.
+    # This stays on `Config` because `IAMConfig` is concern-owned.
+    getter iam_redis_index_reconcile_cron : String
     getter event : Event::Config
     getter host : String
     getter base_url : String
@@ -60,6 +64,10 @@ module Facet
     getter websocket : WebsocketConfig
     getter secrets : Facet::Secrets::Config
     getter import_export : ImportExportConfig
+    getter portable_archive : PortableArchiveConfig
+    getter portable_export : PortableExportConfig
+    getter portable_bulk : PortableBulkConfig
+    getter metrics : MetricsConfig
     getter memory : MemoryConfig
     getter dev : DevConfig
     getter database : DatabaseConfig
@@ -261,9 +269,9 @@ module Facet
 
     # ── Import/export (document CSV + JSON portability) ──────────────
     #
-    # Tuning for the wait mode and the row-count guard of the
-    # import/export enqueue routes. The section is optional in
-    # `config.{env}.yml` — the defaults apply when it is absent.
+    # Tuning for the wait mode, the import row-count guard, and document
+    # export batches. The section is optional in `config.{env}.yml` — the
+    # defaults apply when it is absent.
     #
     # - `wait_poll_ms` — how often a `wait=true` request polls the job row.
     # - `wait_timeout_s` — how long a `wait=true` request waits before
@@ -273,10 +281,42 @@ module Facet
     #   file applies as one transaction, so the cap bounds the write
     #   volume one API call can pin; an import above the cap fails in the
     #   job with the limit named, before any row is written.
+    # - `export_batch_rows`, `export_batch_bytes`, and
+    #   `export_max_row_bytes` — the row, batch-byte, and single-row bounds
+    #   for `Document::Export`.
     record ImportExportConfig,
       wait_poll_ms : Int32 = 500,
       wait_timeout_s : Int32 = 30,
-      max_import_rows : Int32 = 100_000
+      max_import_rows : Int32 = 100_000,
+      export_batch_rows : Int32 = 500,
+      export_batch_bytes : Int64 = 8_388_608_i64,
+      export_max_row_bytes : Int64 = 8_388_608_i64
+
+    # Bounds for one portable archive read. CLI and server boot copy these
+    # values to `Domain::Portable::Archive` before they accept work.
+    record PortableArchiveConfig,
+      max_expanded_bytes : Int64 = 1_073_741_824_i64,
+      max_entries : Int32 = 100_000,
+      max_metadata_bytes : Int64 = 16_777_216_i64,
+      max_document_entry_bytes : Int64 = 8_388_608_i64
+
+    # Row and byte budgets for portable document export.
+    record PortableExportConfig,
+      batch_rows : Int32 = 1_000,
+      batch_bytes : Int64 = 8_388_608_i64,
+      max_row_bytes : Int64 = 8_388_608_i64
+
+    # Row and byte budgets for portable bulk import and its CLI flags.
+    record PortableBulkConfig,
+      chunk_rows : Int32 = 5_000,
+      chunk_bytes : Int64 = 16_777_216_i64,
+      max_row_bytes : Int64 = 8_388_608_i64,
+      cli_max_chunk_rows : Int32 = 50_000,
+      cli_max_chunk_bytes : Int64 = 67_108_864_i64
+
+    # Schedules for metrics maintenance tasks.
+    record MetricsConfig,
+      active_accounts_trim_cron : String = "*/5 * * * *"
 
     # ── Process memory (one pod per tenant) ──────────────────────────
     #
@@ -306,10 +346,10 @@ module Facet
     # - `max_concurrency_per_sid` — cap on in-flight MCP dispatches per
     #   session id. A request over the cap waits for a slot rather than
     #   failing, bounding pool pressure from parallel agent traffic.
-    # - `max_result_rows` / `max_response_bytes` — wired via
-    #   `Tools::Read.items_arg` / `Tools::History.items_arg` and
-    #   `Tools::Caps.apply_response_caps`. Query duration is bounded by the
-    #   shared pool's `database.statement_timeout_ms` — MCP has no
+    # - `max_result_rows` / `max_response_bytes` — bound row retention,
+    #   tool envelopes, and the final MCP JSON-RPC body through
+    #   `AgentTools::Read` and `AgentTools::Caps`. Query duration is bounded
+    #   by the shared pool's `database.statement_timeout_ms` — MCP has no
     #   dedicated DB pool.
     # - `max_batch_ops` — the op-count cap of the `batch` tool's `ops`
     #   array (default 25). Over the cap the tool raises `Capped` before
@@ -365,7 +405,7 @@ module Facet
       @mutations.retention_overrides["#{domain}.#{doc_type}"]? || @mutations.retention_days
     end
 
-    # ── Process-cache staleness bound ──────────────────────────────────
+    # ── Process-cache bounds and expiry ────────────────────────────────
     #
     # Safety net for the invalidate-only process caches (doctype
     # definitions, OAuth origins, app hosts, the replication / hooks /
@@ -381,8 +421,22 @@ module Facet
     # - Negative values fail loud at load (`load_cache`).
     #
     # Consumed through `Util::CacheFreshness`.
+    #
+    # The capacity keys bound the definition, role, OIDC discovery, and
+    # template compile caches. `expiry_sweep_cron` schedules the process-cache
+    # expiry task. Boot passes each value to its existing cache constructor or
+    # `configure` method.
     record CacheConfig,
-      staleness_ttl_s : Int32 = 300
+      staleness_ttl_s : Int32 = 300,
+      definition_hit_capacity : Int32 = 1_024,
+      definition_miss_capacity : Int32 = 256,
+      role_hit_capacity : Int32 = 256,
+      role_miss_capacity : Int32 = 64,
+      oidc_discovery_capacity : Int32 = 128,
+      oidc_discovery_ttl_s : Int32 = 300,
+      template_compile_capacity : Int32 = 512,
+      template_compile_source_bytes : Int64 = 1_048_576_i64,
+      expiry_sweep_cron : String = "* * * * *"
 
     # ── WebSocket (real-time bridge) ────────────────────────────────────
     #
@@ -404,6 +458,7 @@ module Facet
 
     def initialize(*, @snapshot_every : Int32 = 10,
                    @iam : IAMConfig = IAMConfig.new,
+                   @iam_redis_index_reconcile_cron : String = "0 * * * *",
                    @event : Event::Config = Event::Config.new,
                    @host : String = "localhost:3000",
                    @base_url : String = "localhost:3000",
@@ -426,6 +481,10 @@ module Facet
                    @webhook : WebhookConfig = WebhookConfig.new,
                    @secrets : Facet::Secrets::Config = Facet::Secrets::Config.new,
                    @import_export : ImportExportConfig = ImportExportConfig.new,
+                   @portable_archive : PortableArchiveConfig = PortableArchiveConfig.new,
+                   @portable_export : PortableExportConfig = PortableExportConfig.new,
+                   @portable_bulk : PortableBulkConfig = PortableBulkConfig.new,
+                   @metrics : MetricsConfig = MetricsConfig.new,
                    @memory : MemoryConfig = MemoryConfig.new,
                    @dev : DevConfig = DevConfig.new,
                    @database : DatabaseConfig = DatabaseConfig.new,
@@ -499,6 +558,7 @@ module Facet
     def self.from_yaml_node(raw : YAML::Any) : Config
       snapshot_every = raw["snapshot_every"]?.try(&.as_i) || 10
       iam_config = load_iam(raw)
+      iam_redis_index_reconcile_cron = load_iam_redis_index_reconcile_cron(raw)
       event_config = load_event(raw)
       host = raw["host"]?.try(&.as_s) || "localhost:3000"
       base_url = read_str(raw["base_url"]?) || host
@@ -529,6 +589,10 @@ module Facet
       webhook_config = load_webhook(raw)
       secrets_config = load_secrets(raw)
       import_export_config = load_import_export(raw)
+      portable_archive_config = load_portable_archive(raw)
+      portable_export_config = load_portable_export(raw)
+      portable_bulk_config = load_portable_bulk(raw)
+      metrics_config = load_metrics(raw)
       memory_config = load_memory(raw)
       dev_config = load_dev(raw)
       database_config = load_database(raw)
@@ -544,6 +608,7 @@ module Facet
       config = new(
         snapshot_every: snapshot_every,
         iam: iam_config,
+        iam_redis_index_reconcile_cron: iam_redis_index_reconcile_cron,
         event: event_config,
         host: host,
         base_url: base_url,
@@ -566,6 +631,10 @@ module Facet
         webhook: webhook_config,
         secrets: secrets_config,
         import_export: import_export_config,
+        portable_archive: portable_archive_config,
+        portable_export: portable_export_config,
+        portable_bulk: portable_bulk_config,
+        metrics: metrics_config,
         memory: memory_config,
         dev: dev_config,
         database: database_config,
@@ -635,6 +704,19 @@ module Facet
             "Add an 'event:' section with at least a 'url' key." if event_raw.nil? || event_raw.raw.nil?
 
       Event::Config.from_yaml(event_raw)
+    end
+
+    # Reads the IAM Redis reconciliation schedule from the existing `iam:`
+    # section. The schedule is a boot setting, not an IAM identity setting.
+    private def self.load_iam_redis_index_reconcile_cron(raw : YAML::Any) : String
+      iam_raw = raw["iam"]?
+      return "0 * * * *" if iam_raw.nil? || iam_raw.raw.nil?
+
+      read_cron(
+        iam_raw["redis_index_reconcile_cron"]?,
+        "0 * * * *",
+        "iam.redis_index_reconcile_cron",
+      )
     end
 
     # Parses the localization section. Both keys are validated at load —
@@ -807,7 +889,68 @@ module Facet
         )
       end
 
-      ImportExportConfig.new(wait_poll_ms: poll_ms, wait_timeout_s: timeout_s, max_import_rows: max_rows)
+      ImportExportConfig.new(
+        wait_poll_ms: poll_ms,
+        wait_timeout_s: timeout_s,
+        max_import_rows: max_rows,
+        export_batch_rows: read_positive_int(ie_raw["export_batch_rows"]?, 500, "import_export.export_batch_rows"),
+        export_batch_bytes: read_positive_int64(ie_raw["export_batch_bytes"]?, 8_388_608, "import_export.export_batch_bytes"),
+        export_max_row_bytes: read_positive_int64(ie_raw["export_max_row_bytes"]?, 8_388_608, "import_export.export_max_row_bytes"),
+      )
+    end
+
+    # Parses the portable archive limits. Every count and byte bound must be
+    # positive so a typo cannot disable a reader guard.
+    private def self.load_portable_archive(raw : YAML::Any) : PortableArchiveConfig
+      section = raw["portable_archive"]?
+      return PortableArchiveConfig.new if section.nil? || section.raw.nil?
+
+      PortableArchiveConfig.new(
+        max_expanded_bytes: read_positive_int64(section["max_expanded_bytes"]?, 1_073_741_824, "portable_archive.max_expanded_bytes"),
+        max_entries: read_positive_int(section["max_entries"]?, 100_000, "portable_archive.max_entries"),
+        max_metadata_bytes: read_positive_int64(section["max_metadata_bytes"]?, 16_777_216, "portable_archive.max_metadata_bytes"),
+        max_document_entry_bytes: read_positive_int64(section["max_document_entry_bytes"]?, 8_388_608, "portable_archive.max_document_entry_bytes"),
+      )
+    end
+
+    # Parses the portable export batch budget.
+    private def self.load_portable_export(raw : YAML::Any) : PortableExportConfig
+      section = raw["portable_export"]?
+      return PortableExportConfig.new if section.nil? || section.raw.nil?
+
+      PortableExportConfig.new(
+        batch_rows: read_positive_int(section["batch_rows"]?, 1_000, "portable_export.batch_rows"),
+        batch_bytes: read_positive_int64(section["batch_bytes"]?, 8_388_608, "portable_export.batch_bytes"),
+        max_row_bytes: read_positive_int64(section["max_row_bytes"]?, 8_388_608, "portable_export.max_row_bytes"),
+      )
+    end
+
+    # Parses the portable bulk-import and CLI chunk budgets.
+    private def self.load_portable_bulk(raw : YAML::Any) : PortableBulkConfig
+      section = raw["portable_bulk"]?
+      return PortableBulkConfig.new if section.nil? || section.raw.nil?
+
+      PortableBulkConfig.new(
+        chunk_rows: read_positive_int(section["chunk_rows"]?, 5_000, "portable_bulk.chunk_rows"),
+        chunk_bytes: read_positive_int64(section["chunk_bytes"]?, 16_777_216, "portable_bulk.chunk_bytes"),
+        max_row_bytes: read_positive_int64(section["max_row_bytes"]?, 8_388_608, "portable_bulk.max_row_bytes"),
+        cli_max_chunk_rows: read_positive_int(section["cli_max_chunk_rows"]?, 50_000, "portable_bulk.cli_max_chunk_rows"),
+        cli_max_chunk_bytes: read_positive_int64(section["cli_max_chunk_bytes"]?, 67_108_864, "portable_bulk.cli_max_chunk_bytes"),
+      )
+    end
+
+    # Parses the metrics maintenance schedule.
+    private def self.load_metrics(raw : YAML::Any) : MetricsConfig
+      section = raw["metrics"]?
+      return MetricsConfig.new if section.nil? || section.raw.nil?
+
+      MetricsConfig.new(
+        active_accounts_trim_cron: read_cron(
+          section["active_accounts_trim_cron"]?,
+          "*/5 * * * *",
+          "metrics.active_accounts_trim_cron",
+        ),
+      )
     end
 
     # Parses the process memory config from the YAML document. Returns the
@@ -1159,10 +1302,10 @@ module Facet
       )
     end
 
-    # Parses the process-cache staleness section of the config. The section
-    # is optional; the defaults apply when it is absent. A negative bound
-    # fails loud — a typo must stop the boot, not silently disable the
-    # safety net (the fanout would then be the only invalidation).
+    # Parses the process-cache bounds and expiry schedule. The section is
+    # optional; the defaults apply when it is absent. A negative staleness
+    # bound fails loud. Capacities, byte bounds, and the OIDC TTL must be
+    # positive. `staleness_ttl_s: 0` keeps its existing disable meaning.
     private def self.load_cache(raw : YAML::Any) : CacheConfig
       cache_raw = raw["cache"]?
       return CacheConfig.new if cache_raw.nil? || cache_raw.raw.nil?
@@ -1174,7 +1317,18 @@ module Facet
         )
       end
 
-      CacheConfig.new(staleness_ttl_s: ttl)
+      CacheConfig.new(
+        staleness_ttl_s: ttl,
+        definition_hit_capacity: read_positive_int(cache_raw["definition_hit_capacity"]?, 1_024, "cache.definition_hit_capacity"),
+        definition_miss_capacity: read_positive_int(cache_raw["definition_miss_capacity"]?, 256, "cache.definition_miss_capacity"),
+        role_hit_capacity: read_positive_int(cache_raw["role_hit_capacity"]?, 256, "cache.role_hit_capacity"),
+        role_miss_capacity: read_positive_int(cache_raw["role_miss_capacity"]?, 64, "cache.role_miss_capacity"),
+        oidc_discovery_capacity: read_positive_int(cache_raw["oidc_discovery_capacity"]?, 128, "cache.oidc_discovery_capacity"),
+        oidc_discovery_ttl_s: read_positive_int(cache_raw["oidc_discovery_ttl_s"]?, 300, "cache.oidc_discovery_ttl_s"),
+        template_compile_capacity: read_positive_int(cache_raw["template_compile_capacity"]?, 512, "cache.template_compile_capacity"),
+        template_compile_source_bytes: read_positive_int64(cache_raw["template_compile_source_bytes"]?, 1_048_576, "cache.template_compile_source_bytes"),
+        expiry_sweep_cron: read_cron(cache_raw["expiry_sweep_cron"]?, "* * * * *", "cache.expiry_sweep_cron"),
+      )
     end
 
     # Parses the WebSocket bridge config from the YAML document. Returns the
@@ -1270,6 +1424,41 @@ module Facet
     private def self.read_int(value : YAML::Any?, default : Int32) : Int32
       return default if value.nil? || value.raw.nil?
       value.as_i
+    end
+
+    # Reads an Int64 from a YAML::Any?, with a default for missing/null.
+    private def self.read_int64(value : YAML::Any?, default : Int) : Int64
+      return default.to_i64 if value.nil? || value.raw.nil?
+      value.as_i64
+    end
+
+    # Reads a positive Int32 and names the config key on failure.
+    private def self.read_positive_int(value : YAML::Any?, default : Int32, key : String) : Int32
+      number = read_int(value, default)
+      if number <= 0
+        raise ArgumentError.new("#{key} must be a positive number (got #{number})")
+      end
+      number
+    end
+
+    # Reads a positive Int64 and names the config key on failure.
+    private def self.read_positive_int64(value : YAML::Any?, default : Int, key : String) : Int64
+      number = read_int64(value, default)
+      if number <= 0
+        raise ArgumentError.new("#{key} must be a positive number of bytes (got #{number})")
+      end
+      number
+    end
+
+    # Reads and validates a cron expression before the scheduler starts.
+    private def self.read_cron(value : YAML::Any?, default : String, key : String) : String
+      expression = read_str(value) || default
+      begin
+        Facet::Cron::Parser.new(expression)
+      rescue ex : ArgumentError
+        raise ArgumentError.new("#{key} must be a valid cron expression (got '#{expression}'): #{ex.message}")
+      end
+      expression
     end
 
     # Reads a nullable Int32 from a YAML::Any?, treating both missing keys

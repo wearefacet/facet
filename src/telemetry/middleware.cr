@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "opentelemetry"
+require "./handoff"
 require "../config"
 require "../util/client_ip"
 
@@ -28,28 +29,56 @@ module Facet
       def initialize(@name : String); end
 
       def call(context : ::HTTP::Server::Context)
+        if websocket_upgrade?(context.request)
+          call_websocket(context)
+        else
+          call_http(context)
+        end
+      end
+
+      # Non-upgrade requests keep the original guarded trace and ensure path.
+      private def call_http(context : ::HTTP::Server::Context)
         Facet::Telemetry.trace(@name) do |span|
           span.kind = :server
-          begin
-            collect_request_attributes(span, context.request)
-          rescue ex
-            # Pre-dispatch only — the route has not run yet, so continuing is
-            # safe. Route exceptions raised by `call_next` below must keep
-            # propagating (the error handlers rely on them).
-            Log.warn(exception: ex) { "Telemetry attribute collection failed — continuing without request attributes" }
-          end
+          collect_request_attributes_guarded(span, context.request)
 
           begin
             call_next(context)
           ensure
-            begin
-              stamp_response_attributes(span, context)
-            rescue ex
-              # Must not mask a route exception that is mid-flight here.
-              Log.warn { "Telemetry status stamping failed: #{ex.class.name}: #{ex.message}" }
-            end
+            stamp_response_guarded(span, context)
           end
         end
+      end
+
+      # A WebSocket root has an explicit owner, so it can end at upgrade
+      # handoff instead of waiting for the socket loop to unwind.
+      private def call_websocket(context : ::HTTP::Server::Context)
+        handoff = TraceHandoff.new(@name, context)
+        handoff.run do |span|
+          collect_request_attributes_guarded(span, context.request)
+          context.set(WEBSOCKET_HANDOFF_KEY, "active")
+          Fiber.current.telemetry_handoff = handoff
+          call_next(context)
+        end
+      end
+
+      private def websocket_upgrade?(request : ::HTTP::Request) : Bool
+        request.headers["Upgrade"]?.try(&.downcase) == "websocket"
+      end
+
+      private def collect_request_attributes_guarded(span, request : ::HTTP::Request) : Nil
+        collect_request_attributes(span, request)
+      rescue ex
+        # Pre-dispatch only — the route has not run yet, so continuing is
+        # safe. Route exceptions raised by `call_next` must keep propagating.
+        Log.warn(exception: ex) { "Telemetry attribute collection failed — continuing without request attributes" }
+      end
+
+      private def stamp_response_guarded(span, context : ::HTTP::Server::Context) : Nil
+        stamp_response_attributes(span, context)
+      rescue ex
+        # Must not mask a route exception that is mid-flight here.
+        Log.warn { "Telemetry status stamping failed: #{ex.class.name}: #{ex.message}" }
       end
 
       # The attribute set of the upstream middleware, with `http.client_ip`

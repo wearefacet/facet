@@ -13,6 +13,7 @@ require "../iam/helpers"
 require "../doctype/definition_store"
 require "../currency"
 require "./import"
+require "./manifest"
 require "./artifacts"
 require "./caller_context"
 require "./job_outcome"
@@ -51,12 +52,10 @@ module Facet
         1
       end
 
-      # One import decodes a whole file and buffers one event per row, so
-      # concurrent imports are the dominant term of the process footprint:
-      # four default-size (100 k-row) files took an instance from 24 MB to
-      # 11 GB. Two imports at once keep the peak bounded while still using
-      # both sides of the write path. The cap rides the enqueue; a worker
-      # honours it from its next start.
+      # One import buffers one event per row, so concurrent imports can still
+      # dominate the process footprint. Two imports at once keep that peak
+      # bounded while still using both sides of the write path. The cap rides
+      # the enqueue; a worker honours it from its next start.
       def self.max_concurrent : Int32?
         2
       end
@@ -100,11 +99,7 @@ module Facet
             api_key_id: payload.api_key_id,
           ))
 
-          file_text = read_artifact_text(db, payload.file_artifact_id)
-          manifest = read_manifest(db, payload.manifest_artifact_id)
-
-          outcome = Document::Import.call(db, payload.domain, payload.doc_type, definition,
-            payload.format, file_text, manifest.ids, manifest.supplied, auth_context)
+          outcome = consume_artifacts(db, payload, definition, auth_context)
 
           result = case outcome
                    in Document::Import::Result
@@ -121,12 +116,10 @@ module Facet
                      )
                    end
 
-          # An import is the one job that can transiently allocate a whole
-          # file's worth of decoded rows and buffered events. The GC keeps the
-          # high-water mark (the process RSS never returns the freed pages on
-          # its own), so without a nudge every import job ratchets the resident
-          # set up and never lets it back down. One collect per job — not per
-          # row — settles the high-water mark once the working set is gone.
+          # An import can buffer one event per row. The GC keeps the high-water
+          # mark (the process RSS never returns the freed pages on its own), so
+          # one collect per job — not per row — settles the high-water mark
+          # once the working set is gone.
           GC.collect
 
           result
@@ -154,59 +147,38 @@ module Facet
 
       # ── Artifact reads ──────────────────────────────────────────────
 
-      # The positional row→id manifest with provenance, as read from the
-      # manifest artifact.
-      record Manifest, ids : Array(String), supplied : Array(Bool)
-
-      # The stored file bytes as text. Both import formats are text; a
-      # missing or pruned artifact is a crash-class defect (the grace
-      # window outlives the job's queue wait by far).
-      private def read_artifact_text(db : DB::Connection, artifact_id : String) : String
+      # Opens one stored input. A missing or pruned artifact is a crash-class
+      # defect; the grace window outlives the job's queue wait by far.
+      private def open_artifact(db : DB::Connection, artifact_id : String) : IO
         artifact = Artifact::Store.find_artifact(db, artifact_id)
         raise Jobs::JobError.new("Import file artifact #{artifact_id} is gone") if artifact.nil? || artifact.deleted_at
-
-        io = Artifact::Uploader.open(artifact.path)
-        begin
-          io.gets_to_end
-        ensure
-          io.close
-        end
+        Artifact::Uploader.open(artifact.path)
       end
 
-      # The manifest JSON: `{"ids": [...], "supplied": [...]}` — one document
-      # id per data row, positionally paired, with the provenance flag that
-      # says whether the file row carried the id itself or the id was
-      # generated at enqueue time. Each id must be a non-empty string; each
-      # flag must be a boolean.
-      private def read_manifest(db : DB::Connection, artifact_id : String) : Manifest
-        text = read_artifact_text(db, artifact_id)
-        parsed = JSON.parse(text)
-
-        ids_raw = parsed["ids"]?
-        unless arr = ids_raw.try(&.as_a?)
-          raise Jobs::JobError.new("Import manifest carries no ids array")
+      # Pulls the file and manifest without reading either artifact into a
+      # full string. New manifests stream one entry at a time; the reader also
+      # accepts the legacy JSON manifest of an already queued job.
+      private def consume_artifacts(
+        db : DB::Connection,
+        payload : Payload,
+        definition : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+      ) : Document::Import::Result | Document::Import::RowFailure
+        file_io = open_artifact(db, payload.file_artifact_id)
+        begin
+          manifest_io = open_artifact(db, payload.manifest_artifact_id)
+          begin
+            manifest = ImportExport::Manifest.open(manifest_io)
+            Document::Import.call(db, payload.domain, payload.doc_type, definition,
+              payload.format, file_io, manifest, auth_context)
+          ensure
+            manifest_io.close
+          end
+        ensure
+          file_io.close
         end
-        ids = arr.map do |v|
-          id = v.as_s?
-          raise Jobs::JobError.new("Import manifest carries a non-string id") if id.nil? || id.empty?
-          id
-        end
-
-        supplied_raw = parsed["supplied"]?
-        unless arr = supplied_raw.try(&.as_a?)
-          raise Jobs::JobError.new("Import manifest carries no supplied array")
-        end
-        supplied = arr.map do |v|
-          flag = v.as_bool?
-          raise Jobs::JobError.new("Import manifest carries a non-boolean supplied flag") if flag.nil?
-          flag
-        end
-
-        raise Jobs::JobError.new("Import manifest pairs #{ids.size} ids with #{supplied.size} supplied flags") unless ids.size == supplied.size
-
-        Manifest.new(ids, supplied)
-      rescue ex : JSON::ParseException
-        raise Jobs::JobError.new("Import manifest is not valid JSON: #{ex.message}")
+      rescue ex : ImportExport::Manifest::Error
+        raise Jobs::JobError.new(ex.message.to_s)
       end
 
       # ── Outcome assembly ─────────────────────────────────────────────

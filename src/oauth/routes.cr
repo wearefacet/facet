@@ -700,17 +700,10 @@ module Facet
       # The per-account fixed-window counter for failed device-code
       # resolutions.
       private def self.check_device_code_account_limit(account_id : String) : RateLimiter::Throttled?
-        r = Facet::Redis.client
-        key = "#{DEVICE_CODE_LIMIT_PREFIX}#{account_id}"
-        count = r.incr(key)
-        count_val = count.is_a?(Int64) ? count : 0_i64
-        r.expire(key, Device::CODE_RATE_LIMIT_WINDOW_S) if count_val == 1
-
-        return nil if count_val <= Device::CODE_RATE_LIMIT_CAP
-        RateLimiter::Throttled.new(
-          count: count_val.to_i32,
-          cap: Device::CODE_RATE_LIMIT_CAP,
-          window_s: Device::CODE_RATE_LIMIT_WINDOW_S,
+        RateLimiter.check_key(
+          "#{DEVICE_CODE_LIMIT_PREFIX}#{account_id}",
+          Device::CODE_RATE_LIMIT_CAP,
+          Device::CODE_RATE_LIMIT_WINDOW_S,
         )
       end
 

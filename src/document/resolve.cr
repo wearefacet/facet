@@ -32,6 +32,20 @@ module Facet
     # convenience, not the canonical read path — use `Document::Read` when
     # the migrated form matters).
     module Resolve
+      DEFAULT_BATCH_SIZE =  100
+      MAX_BATCH_SIZE     = 1000
+
+      # Raised when a caller-supplied expansion budget stops resolution.
+      # No partial result is returned to the caller.
+      class BudgetExceeded < Exception
+        getter budget : String
+        getter cap : Int32
+
+        def initialize(@budget : String, @cap : Int32)
+          super("Reference expansion #{@budget} cap of #{@cap} exceeded")
+        end
+      end
+
       # Parsed group of refs: the doctype coordinates plus the URNs and the
       # opaque ids to fetch.
       private record Group,
@@ -47,15 +61,45 @@ module Facet
         db : DB::Connection,
         refs : Array(String),
         auth_context : RBAC::AuthContext,
+        max_references : Int32? = nil,
+        max_bytes : Int32? = nil,
+        batch_size : Int32 = DEFAULT_BATCH_SIZE,
       ) : Hash(String, Mutation::Client::Projection)
+        validate_budget!(max_references, max_bytes, batch_size)
+        if max_references && refs.size > max_references
+          raise BudgetExceeded.new("reference_count", max_references)
+        end
+
         groups = group_refs(refs)
+        if max_references
+          reference_count = 0
+          groups.each_value { |group| reference_count += group.refs.size }
+          if reference_count > max_references
+            raise BudgetExceeded.new("reference_count", max_references)
+          end
+        end
         return {} of String => Mutation::Client::Projection if groups.empty?
 
         resolved = {} of String => Mutation::Client::Projection
+        used_bytes = 0_i64
         groups.each_value do |group|
-          resolve_group(db, group, auth_context, resolved)
+          used_bytes = resolve_group(
+            db, group, auth_context, resolved, max_bytes, batch_size, used_bytes
+          )
         end
         resolved
+      end
+
+      private def self.validate_budget!(
+        max_references : Int32?,
+        max_bytes : Int32?,
+        batch_size : Int32,
+      ) : Nil
+        raise ArgumentError.new("Reference limit must not be negative") if max_references && max_references < 0
+        raise ArgumentError.new("Byte limit must not be negative") if max_bytes && max_bytes < 0
+        unless batch_size >= 1 && batch_size <= MAX_BATCH_SIZE
+          raise ArgumentError.new("Resolve batch size must be between 1 and #{MAX_BATCH_SIZE}")
+        end
       end
 
       # ── Private ──────────────────────────────────────────────────────────
@@ -81,41 +125,78 @@ module Facet
         groups
       end
 
-      # Runs the batch SELECT for one group and merges the masked
-      # projections into `resolved`. The scope clauses start at placeholder
-      # 4 — after `domain`, `doc_type`, and the id set. The ids ride as one
-      # comma-joined string split server-side by `string_to_array` (same
-      # bind shape `ScopePredicateSql` uses for context sets) — opaque ids
-      # match `DocURI::OPAQUE_RE` and can never contain a comma.
+      # Runs bounded SELECTs for one group and merges the masked projections
+      # into `resolved`. The scope clauses start at placeholder 4 — after
+      # `domain`, `doc_type`, and the id set. The ids ride as one comma-joined
+      # string split server-side by `string_to_array` (same bind shape
+      # `ScopePredicateSql` uses for context sets) — opaque ids match
+      # `DocURI::OPAQUE_RE` and can never contain a comma.
       private def self.resolve_group(
         db : DB::Connection,
         group : Group,
         auth_context : RBAC::AuthContext,
         resolved : Hash(String, Mutation::Client::Projection),
-      ) : Nil
-        ids = group.refs.values.uniq!
-        id_list = ids.join(",")
-
-        base_params = [group.domain, group.doc_type, id_list] of ::DB::Any
-        scope_clauses, scope_params = RBAC::ReadEnforcer.list_where_clauses(
-          db, group.domain, group.doc_type, auth_context, start_idx: base_params.size + 1
-        )
-        where_sql = String.build do |sql|
-          sql << "domain = $1 AND doc_type = $2 AND deleted_at IS NULL AND id = ANY(string_to_array($3, ','))"
-          scope_clauses.each { |clause| sql << " AND " << clause }
-        end
-        params = base_params + scope_params
-
+        max_bytes : Int32?,
+        batch_size : Int32,
+        used_bytes : Int64,
+      ) : Int64
         definition = Doctype::DefinitionStore.fetch(db, "#{group.domain}.#{group.doc_type}")
-        return if definition.nil?
+        return used_bytes if definition.nil?
 
-        projections = fetch_projections(db, where_sql, params)
-        urn_by_id = group.refs.invert
-        projections.each do |proj|
-          masked = proj.with_content(RBAC::ReadEnforcer.mask_content(proj.content, auth_context, definition))
-          urn = urn_by_id[proj.id]?
-          resolved[urn] = masked if urn
+        scope_clauses, scope_params = RBAC::ReadEnforcer.list_where_clauses(
+          db, group.domain, group.doc_type, auth_context, start_idx: 4
+        )
+        group.refs.to_a.sort_by { |pair| pair[0] }.each_slice(batch_size) do |slice|
+          chunk_refs = slice.to_h
+          ids = chunk_refs.values.uniq!
+          base_params = [group.domain, group.doc_type, ids.join(",")] of ::DB::Any
+          where_sql = String.build do |sql|
+            sql << "domain = $1 AND doc_type = $2 AND deleted_at IS NULL AND id = ANY(string_to_array($3, ','))"
+            scope_clauses.each { |clause| sql << " AND " << clause }
+          end
+          params = base_params + scope_params
+
+          # Check encoded content sizes on the database side before reading
+          # full projections. Denied, tombstoned, and unknown rows never enter
+          # this probe because the same RBAC and liveness predicates apply.
+          if max_bytes
+            fetch_content_sizes(db, where_sql, params).each do |size|
+              used_bytes = consume_bytes(used_bytes, size, max_bytes)
+            end
+          end
+
+          projections = fetch_projections(db, where_sql, params)
+          urn_by_id = chunk_refs.invert
+          projections.each do |proj|
+            masked = proj.with_content(RBAC::ReadEnforcer.mask_content(proj.content, auth_context, definition))
+            urn = urn_by_id[proj.id]?
+            resolved[urn] = masked if urn
+          end
         end
+        used_bytes
+      end
+
+      # Returns the encoded JSON content size for each readable row in one
+      # bounded chunk. This keeps a large document out of the Crystal heap
+      # when the expansion byte budget cannot admit it.
+      private def self.fetch_content_sizes(
+        db : DB::Connection,
+        where_sql : String,
+        params : Array(::DB::Any),
+      ) : Array(Int32)
+        db.query_all(
+          "SELECT octet_length(content::text) FROM projections WHERE #{where_sql} ORDER BY id ASC",
+          args: params,
+          as: Int32,
+        )
+      end
+
+      private def self.consume_bytes(used_bytes : Int64, amount : Int32, max_bytes : Int32) : Int64
+        new_total = used_bytes + amount.to_i64
+        if new_total > max_bytes.to_i64
+          raise BudgetExceeded.new("resolved_bytes", max_bytes)
+        end
+        new_total
       end
 
       # Fetches the projection rows for the batch SELECT. Ordered by `id`

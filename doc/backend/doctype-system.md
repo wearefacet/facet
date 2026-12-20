@@ -194,6 +194,14 @@ flowchart LR
     R --> I
 ```
 
+## Definition store cache (`src/doctype/definition_store.cr`)
+
+`DefinitionStore.fetch` uses the fiber-local `RequestDefinitionCache` by default. The server installs `ProcessDefinitionCache` so fanout invalidation works across fibers.
+
+The process cache keeps hits and keyed misses in separate LRU caches. `cache.definition_hit_capacity` (default 1,024) and `cache.definition_miss_capacity` (default 256) set their bounds at server boot. Both entry types use the absolute `cache.staleness_ttl_s` bound. `0` disables time expiry, but the capacity bounds still apply.
+
+An expired read loads the current definition from PostgreSQL. `ProcessDefinitionCache#sweep_expired` and `DefinitionStore.sweep_expired` remove expired entries without a prior read. `clear` and `clear_key` still remove hits and misses immediately. `Cron::ProcessCacheExpirySweep.sweep` calls the store sweep for the installed process cache.
+
 ## FieldType (`field_type.cr` + `field_types/`)
 
 `FieldType` is an abstract base class with a registry. Each concrete subclass lives in its own file under `field_types/` and implements:

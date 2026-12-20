@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "./redis_session"
+require "./redis_script"
 
 module Facet
   module IAM
@@ -29,40 +30,41 @@ module Facet
     # - `pwd_reset:ip:{ip}` — password-reset request cooldown for one client
     #   IP.
     #
-    # Each counter sets its TTL on the first increment and expires after the
-    # window. `reset_pwd_attempts` deletes the password counters after a
+    # Each counter sets its TTL on the first increment and repairs a missing
+    # TTL on every later hit. A valid TTL is not extended. `reset_pwd_attempts` deletes the password counters after a
     # successful login. The password-reset cooldowns are atomic `SET … NX
     # EX` claims instead of counters: the first request in the window wins
     # the key, and every later request loses until the key expires.
     module LoginThrottle
       # Checks whether the account is locked out.
       def self.locked_out?(account_id : String) : Bool
-        r = RedisSession.redis
-        result = r.exists("login_lockout:#{account_id}")
-        result.is_a?(Int64) && result > 0
+        Facet::Redis.with_client do |redis|
+          result = redis.exists("login_lockout:#{account_id}")
+          result.is_a?(Int64) && result > 0
+        end
       end
 
       # Sets a login lockout for the account.
       def self.set_lockout(account_id : String, ttl : Int32 = 300) : Nil
-        r = RedisSession.redis
-        r.set("login_lockout:#{account_id}", "1", ex: ttl)
+        Facet::Redis.with_client do |redis|
+          redis.set("login_lockout:#{account_id}", "1", ex: ttl)
+        end
       end
 
-      # Increments a brute-force attempt counter. Sets the TTL on the first
-      # increment so the counter expires after the window. Returns the new
-      # count.
+      # Increments a brute-force attempt counter and repairs a missing TTL.
+      # A valid existing TTL is not extended. Returns the new count.
       private def self.bump_attempt(key : String, ttl : Int32 = 300) : Int32
-        r = RedisSession.redis
-        count = r.incr(key)
-        count_val = count.is_a?(Int64) ? count : 0_i64
-        r.expire(key, ttl) if count_val == 1
-        count_val.to_i
+        Facet::Redis.with_client do |redis|
+          Facet::Redis::Script.increment_with_ttl_repair(redis, key, ttl)
+        end
       end
 
       # Reads a brute-force attempt counter without incrementing it.
       private def self.attempt_count(key : String) : Int32
-        val = RedisSession.redis.get(key)
-        val.is_a?(String) ? val.to_i : 0
+        Facet::Redis.with_client do |redis|
+          val = redis.get(key)
+          val.is_a?(String) ? val.to_i : 0
+        end
       end
 
       # Increments and returns the password attempt counter for an account.
@@ -89,10 +91,11 @@ module Facet
 
       # Resets password attempt counters for an account and IP.
       def self.reset_pwd_attempts(account_id : String, ip : String? = nil) : Nil
-        r = RedisSession.redis
-        r.del("pwd_attempts:#{account_id}")
-        if ip
-          r.del("pwd_attempts:ip:#{ip}")
+        Facet::Redis.with_client do |redis|
+          redis.del("pwd_attempts:#{account_id}")
+          if ip
+            redis.del("pwd_attempts:ip:#{ip}")
+          end
         end
       end
 
@@ -102,8 +105,7 @@ module Facet
       MFA_VERIFY_TTL = 300
 
       # Increments and returns the MFA verify attempt count for an account.
-      # Sets a 5-minute TTL on the first increment so the counter expires
-      # after the window.
+      # Repairs a missing 5-minute TTL without extending a valid TTL.
       def self.increment_mfa_verify_attempts(account_id : String) : Int32
         bump_attempt("#{MFA_VERIFY_PREFIX}#{account_id}", MFA_VERIFY_TTL)
       end
@@ -115,7 +117,9 @@ module Facet
 
       # Resets the MFA verify attempt counter (called on success).
       def self.reset_mfa_verify_attempts(account_id : String) : Nil
-        RedisSession.redis.del("#{MFA_VERIFY_PREFIX}#{account_id}")
+        Facet::Redis.with_client do |redis|
+          redis.del("#{MFA_VERIFY_PREFIX}#{account_id}")
+        end
       end
 
       # Redis key prefix for the MFA management recent-confirmation limiter.
@@ -124,8 +128,7 @@ module Facet
       MFA_CONFIRM_TTL = 300
 
       # Increments and returns the recent-confirmation attempt count for an
-      # account. Sets a 5-minute TTL on the first increment so the counter
-      # expires after the window.
+      # account. Repairs a missing 5-minute TTL without extending a valid TTL.
       def self.increment_mfa_confirm_attempts(account_id : String) : Int32
         bump_attempt("#{MFA_CONFIRM_PREFIX}#{account_id}", MFA_CONFIRM_TTL)
       end
@@ -140,24 +143,33 @@ module Facet
         ttl : Int32 = MFA_CONFIRM_TTL,
       ) : Int32?
         key = "#{MFA_CONFIRM_PREFIX}#{account_id}"
-        result = RedisSession.redis.eval(
-          <<-LUA,
+        Facet::Redis.with_client do |redis|
+          result = redis.eval(
+            <<-LUA,
+            local ttl = tonumber(ARGV[2])
+            if ttl == nil then
+              return redis.error_reply("invalid TTL")
+            end
+            if redis.call("EXISTS", KEYS[1]) == 1 and redis.call("TTL", KEYS[1]) == -1 then
+              redis.call("EXPIRE", KEYS[1], ttl)
+            end
             local current = tonumber(redis.call("GET", KEYS[1]) or "0")
             local limit = tonumber(ARGV[1])
             if current >= limit then
               return -1
             end
             local count = redis.call("INCR", KEYS[1])
-            if count == 1 then
-              redis.call("EXPIRE", KEYS[1], ARGV[2])
+            if redis.call("TTL", KEYS[1]) == -1 then
+              redis.call("EXPIRE", KEYS[1], ttl)
             end
             return count
           LUA
-          keys: [key],
-          args: [limit.to_s, ttl.to_s],
-        )
-        count = result.is_a?(Int64) ? result.to_i : -1
-        count < 0 ? nil : count
+            keys: [key],
+            args: [limit.to_s, ttl.to_s],
+          )
+          count = result.is_a?(Int64) ? result.to_i : -1
+          count < 0 ? nil : count
+        end
       end
 
       # Returns the current recent-confirmation attempt count (without
@@ -168,7 +180,9 @@ module Facet
 
       # Resets the recent-confirmation attempt counter (called on success).
       def self.reset_mfa_confirm_attempts(account_id : String) : Nil
-        RedisSession.redis.del("#{MFA_CONFIRM_PREFIX}#{account_id}")
+        Facet::Redis.with_client do |redis|
+          redis.del("#{MFA_CONFIRM_PREFIX}#{account_id}")
+        end
       end
 
       # Redis key prefix for the change-password `old_password` limiter.
@@ -177,8 +191,7 @@ module Facet
       CHANGE_PASSWORD_TTL = 300
 
       # Increments and returns the change-password attempt count for an
-      # account. Sets a 5-minute TTL on the first increment so the counter
-      # expires after the window.
+      # account. Repairs a missing 5-minute TTL without extending a valid TTL.
       def self.increment_change_password_attempts(account_id : String) : Int32
         bump_attempt("#{CHANGE_PASSWORD_PREFIX}#{account_id}", CHANGE_PASSWORD_TTL)
       end
@@ -191,7 +204,9 @@ module Facet
 
       # Resets the change-password attempt counter (called on success).
       def self.reset_change_password_attempts(account_id : String) : Nil
-        RedisSession.redis.del("#{CHANGE_PASSWORD_PREFIX}#{account_id}")
+        Facet::Redis.with_client do |redis|
+          redis.del("#{CHANGE_PASSWORD_PREFIX}#{account_id}")
+        end
       end
 
       # Redis key prefix for the MFA-challenge creation limiter.
@@ -201,8 +216,7 @@ module Facet
       CHALLENGE_ISSUE_TTL = 300
 
       # Increments and returns the MFA-challenge creation count for an
-      # account. Sets a 5-minute TTL on the first increment so the counter
-      # expires after the window.
+      # account. Repairs a missing 5-minute TTL without extending a valid TTL.
       def self.increment_challenge_issues(account_id : String) : Int32
         bump_attempt("#{CHALLENGE_ISSUE_PREFIX}#{account_id}", CHALLENGE_ISSUE_TTL)
       end
@@ -216,7 +230,9 @@ module Facet
       # Resets the MFA-challenge creation counter (called after a passed
       # challenge).
       def self.reset_challenge_issues(account_id : String) : Nil
-        RedisSession.redis.del("#{CHALLENGE_ISSUE_PREFIX}#{account_id}")
+        Facet::Redis.with_client do |redis|
+          redis.del("#{CHALLENGE_ISSUE_PREFIX}#{account_id}")
+        end
       end
 
       # Redis key that names an account's current live MFA challenge, so a new
@@ -227,13 +243,14 @@ module Facet
       # previous one it replaced. Returns the replaced challenge id, or nil
       # when there was none.
       def self.track_active_challenge(account_id : String, challenge_id : String, ttl : Int32 = CHALLENGE_ISSUE_TTL) : String?
-        r = RedisSession.redis
-        key = "#{CHALLENGE_ACTIVE_PREFIX}#{account_id}"
-        previous = r.get(key)
-        r.set(key, challenge_id, ex: ttl)
-        if previous.is_a?(String) && !previous.empty? && previous != challenge_id
-          r.del("challenge:#{previous}")
-          previous
+        Facet::Redis.with_client do |redis|
+          key = "#{CHALLENGE_ACTIVE_PREFIX}#{account_id}"
+          previous = redis.get(key)
+          redis.set(key, challenge_id, ex: ttl)
+          if previous.is_a?(String) && !previous.empty? && previous != challenge_id
+            redis.del("challenge:#{previous}")
+            previous
+          end
         end
       end
 
@@ -241,21 +258,23 @@ module Facet
       # challenge) and clears the tracking key when it still names
       # `challenge_id`.
       def self.clear_active_challenge(account_id : String, challenge_id : String) : Nil
-        r = RedisSession.redis
-        key = "#{CHALLENGE_ACTIVE_PREFIX}#{account_id}"
-        current = r.get(key)
-        r.del(key) if current.is_a?(String) && current == challenge_id
-        r.del("challenge:#{challenge_id}")
+        Facet::Redis.with_client do |redis|
+          key = "#{CHALLENGE_ACTIVE_PREFIX}#{account_id}"
+          current = redis.get(key)
+          redis.del(key) if current.is_a?(String) && current == challenge_id
+          redis.del("challenge:#{challenge_id}")
+        end
       end
 
       # Deletes the account's live challenge and its tracking key. Called by
       # credential revocation after a password write.
       def self.clear_account_challenges(account_id : String) : Nil
-        r = RedisSession.redis
-        key = "#{CHALLENGE_ACTIVE_PREFIX}#{account_id}"
-        current = r.get(key)
-        r.del("challenge:#{current}") if current.is_a?(String) && !current.empty?
-        r.del(key)
+        Facet::Redis.with_client do |redis|
+          key = "#{CHALLENGE_ACTIVE_PREFIX}#{account_id}"
+          current = redis.get(key)
+          redis.del("challenge:#{current}") if current.is_a?(String) && !current.empty?
+          redis.del(key)
+        end
       end
 
       # Redis key prefix for the per-account password-reset request cooldown.
@@ -282,7 +301,9 @@ module Facet
       # One atomic cooldown claim. A non-positive window disables the guard.
       private def self.claim_cooldown(key : String, window_s : Int32) : Bool
         return true if window_s <= 0
-        RedisSession.redis.set(key, "1", ex: window_s, nx: true) == "OK"
+        Facet::Redis.with_client do |redis|
+          redis.set(key, "1", ex: window_s, nx: true) == "OK"
+        end
       end
     end
   end

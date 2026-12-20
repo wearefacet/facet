@@ -321,7 +321,10 @@ module Facet
           # here. `more` comes from the service and is true only when
           # counting was truncated (B-297).
           count, _ = HTTP::Helpers.capped_count(result.total, 0)
-          {data: HTTP::Helpers.projection_list(result.items, select_fields: list_req.select), meta: {count: count, more: result.more}}.to_json
+          {
+            data: HTTP::Helpers.projection_list(result.items, select_fields: list_req.select),
+            meta: {count: count, more: result.more, has_next_page: result.has_next_page},
+          }.to_json
         in Facet::Document::List::AggregateResult
           # Sum payload, not rows. `count` is the full contributing-row
           # count from the same statement and `more` is always false — the
@@ -329,7 +332,7 @@ module Facet
           env.response.status_code = 200
           env.response.content_type = "application/json"
           HTTP::Helpers.set_etag_header(env, collection_tag)
-          {data: {value: result.value}, meta: {count: result.count, more: false}}.to_json
+          {data: {value: result.value}, meta: {count: result.count, more: false, has_next_page: false}}.to_json
         in Facet::ServiceError
           HTTP::Helpers.error_response(env, result.status, result.message)
         end
@@ -493,21 +496,31 @@ module Facet
       # The one query key the backrefs route reads beyond the list-request
       # grammar: `references_only` drops sidecar and owned-child referrers
       # (see `Document::Backrefs.call`).
-      BACKREFS_EXTRA_QUERY_KEYS = Set{"references_only"}
+      BACKREFS_EXTRA_QUERY_KEYS = Set{"references_only", "cursor"}
 
       private def self.handle_backrefs(env)
         list_req = HTTP::Helpers.get_list_request(env) || return
         references_only = env.params.query["references_only"]? == "true"
-        render_backrefs(env, list_req, references_only)
+        cursor = env.params.query["cursor"]?
+        render_backrefs(env, list_req, references_only, cursor)
       end
 
       private def self.handle_query_backrefs(env)
         references_only = false
+        cursor_raw : JSON::Any? = nil
         list_req = HTTP::Helpers.query_list_request(env, extra_body_keys: BACKREFS_EXTRA_QUERY_KEYS) do |body|
           references_only = body.try(&.["references_only"]?.try(&.as_bool?)) == true
+          cursor_raw = body.try(&.["cursor"]?)
         end
         return if list_req.nil?
-        render_backrefs(env, list_req, references_only)
+        cursor = nil
+        if raw = cursor_raw
+          unless raw.raw.nil?
+            cursor = raw.as_s?
+            return HTTP::Helpers.error_response(env, 422, "Invalid cursor") unless cursor
+          end
+        end
+        render_backrefs(env, list_req, references_only, cursor)
       end
 
       # Only the `items` cap rides the list-request grammar (server max 1000,
@@ -519,7 +532,7 @@ module Facet
       # referrer rows stay inside each doctype's list visibility. No ETag: the
       # result changes when any referrer mutates, and a collection tag over
       # the fan-out would cost more than it saves.
-      private def self.render_backrefs(env, list_req, references_only : Bool)
+      private def self.render_backrefs(env, list_req, references_only : Bool, cursor : String?)
         HTTP::Helpers.accept_query(env)
         domain = env.params.url["domain"]
         doc_type = env.params.url["doctype"]
@@ -529,6 +542,7 @@ module Facet
             db, HTTP::Helpers.auth_context(env), domain, doc_type, doc_id,
             limit: list_req.items,
             references_only: references_only,
+            cursor: cursor,
           )
         end
         case result
@@ -537,7 +551,15 @@ module Facet
           data = result.items.map do |item|
             {"id" => item.id, "domain" => item.domain, "doc_type" => item.doc_type, "display_name" => item.display_name}
           end
-          {data: data, meta: {target: result.target_urn, total: result.items.size, capped: result.capped}}.to_json
+          {
+            data: data,
+            meta: {
+              target:      result.target_urn,
+              total:       result.items.size,
+              capped:      result.capped,
+              next_cursor: result.next_cursor,
+            },
+          }.to_json
         in Facet::ServiceError
           HTTP::Helpers.error_response(env, result.status, result.message, result.details, result.meta)
         end

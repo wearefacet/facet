@@ -504,7 +504,7 @@ describe "Facet::Assistant::Turn — status lifecycle" do
           usage_json: usage_json(0, 0), status: "done", finish_reason: "stop",
         )
 
-        ids = Facet::Assistant::Turn.running_conversation_ids(db)
+        ids = Facet::Assistant::Turn.running_conversation_ids(db, [busy.id, idle.id, settled.id])
         ids.should contain(busy.id)
         ids.should_not contain(idle.id)
         ids.should_not contain(settled.id)
@@ -513,7 +513,7 @@ describe "Facet::Assistant::Turn — status lifecycle" do
           db, turn_id: opened.id, response_messages_json: "[]",
           usage_json: usage_json(0, 0), status: "done", finish_reason: "stop",
         )
-        Facet::Assistant::Turn.running_conversation_ids(db).should_not contain(busy.id)
+        Facet::Assistant::Turn.running_conversation_ids(db, [busy.id]).should_not contain(busy.id)
       end
     end
   end

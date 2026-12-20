@@ -29,10 +29,20 @@ module Facet
     # - `max_bytes` — the upload cap of one package archive (the plan's
     #   own cap, not `artifact.max_upload_bytes`). The install, plan, and
     #   upgrade routes answer `413` past it.
+    # - `max_entries` — the maximum number of entries in one package zip.
+    # - `metadata_max_bytes` — the maximum size of one package metadata file.
+    # - `registry_index_max_bytes` — the maximum size of the registry index.
+    # - `registry_signature_max_bytes` — the maximum size of one detached signature.
+    # - `registry_readme_max_bytes` — the maximum size of one registry README.
     record PackagesConfig,
       registry_url : String = "",
       trusted_keys : Array(String) = [] of String,
-      max_bytes : Int64 = 262_144_000
+      max_bytes : Int64 = 262_144_000,
+      max_entries : Int32 = 10_000,
+      metadata_max_bytes : Int64 = 1_048_576,
+      registry_index_max_bytes : Int64 = 4_194_304,
+      registry_signature_max_bytes : Int64 = 65_536,
+      registry_readme_max_bytes : Int64 = 1_048_576
 
     # Parses the marketplace-package config from the YAML document. The
     # section is optional; every key keeps its default when absent.
@@ -47,12 +57,34 @@ module Facet
         )
       end
 
+      max_entries = read_int(packages_raw["max_entries"]?, 10_000)
+      metadata_max_bytes = read_int(packages_raw["metadata_max_bytes"]?, 1_048_576)
+      registry_index_max_bytes = read_int(packages_raw["registry_index_max_bytes"]?, 4_194_304)
+      registry_signature_max_bytes = read_int(packages_raw["registry_signature_max_bytes"]?, 65_536)
+      registry_readme_max_bytes = read_int(packages_raw["registry_readme_max_bytes"]?, 1_048_576)
+      {
+        "max_entries"                  => max_entries,
+        "metadata_max_bytes"           => metadata_max_bytes,
+        "registry_index_max_bytes"     => registry_index_max_bytes,
+        "registry_signature_max_bytes" => registry_signature_max_bytes,
+        "registry_readme_max_bytes"    => registry_readme_max_bytes,
+      }.each do |key, value|
+        if value < 1
+          raise ArgumentError.new("packages.#{key} must be a positive number (got #{value})")
+        end
+      end
+
       trusted_keys = packages_raw["trusted_keys"]?.try(&.as_a.map(&.as_s)) || [] of String
 
       PackagesConfig.new(
         registry_url: read_str(packages_raw["registry_url"]?) || "",
         trusted_keys: trusted_keys,
         max_bytes: max_bytes.to_i64,
+        max_entries: max_entries,
+        metadata_max_bytes: metadata_max_bytes.to_i64,
+        registry_index_max_bytes: registry_index_max_bytes.to_i64,
+        registry_signature_max_bytes: registry_signature_max_bytes.to_i64,
+        registry_readme_max_bytes: registry_readme_max_bytes.to_i64,
       )
     end
   end

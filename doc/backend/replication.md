@@ -364,12 +364,18 @@ registered subscriptions only, so a channel added without its registration
 would be read from the stream and silently dropped — the B-35 failure shape
 (source updates consumed but no replica write, no mutation row, event bus
 healthy). The pairing lives in the per-domain add callback; the sync fiber
-registers the initial channel set the same way.
+registers the initial channel set the same way. The event manager removes the
+matching dispatch record on a channel removal and restores one record if the
+channel returns.
 
-> **Note — same defect family elsewhere:** `Hooks::Manager` registers its
-> stream subscriptions with the identical boot-time pattern and shares the
-> channel-provider mechanism; the pairing fix above is applied to the
-> replication manager only.
+The sync pass also removes a domain subscriber and all of its dispatch records
+when `registry.consumer_domains` no longer contains that domain. `refresh`
+applies the same removal during an eager rebuild. Other domains keep their
+subscribers. A later binding creates one fresh subscriber through the normal
+`ensure_stream_subscriber` path.
+
+> `Hooks::Manager` uses the same provider, dispatch-removal, and stale-domain
+> reconciliation rules for its owning domains.
 
 ### `Event::Subscriber::DoctypeCache`
 

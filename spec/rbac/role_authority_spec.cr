@@ -237,7 +237,33 @@ describe "RBAC::RoleAuthority on CRUD" do
     end
   end
 
-  # ── iam.Roles power rules ───────────────────────────────────────────
+  it "checks assigned accounts beyond the first list page before deleting a role" do
+    with_db do |db|
+      authority_seed_roles(db)
+      Facet::Document::List::MAX_ITEMS.times do |i|
+        Facet::Mutation::Client.create(
+          db, "iam", "Account",
+          doc_id: "a-filler-#{i.to_s.rjust(4, '0')}",
+          content: %({"email":"filler-#{i}@example.test","roles":[]}),
+          actioner_id: "system",
+        )
+      end
+      Facet::Mutation::Client.create(
+        db, "iam", "Account",
+        doc_id: "zz-assigned",
+        content: %({"email":"assigned@example.test","roles":["iam.Roles.viewer"]}),
+        actioner_id: "system",
+      )
+
+      result = authority_delete(db, "iam", "Roles", "iam.Roles.viewer", Facet::RBAC::AuthContext.system)
+      result.should be_a(Facet::ServiceError)
+      error = result.as(Facet::ServiceError)
+      error.details.try(&.any?(&.message.includes?("role is still assigned"))).should be_true
+      db.query_one?("SELECT 1 FROM projections WHERE id = $1 AND deleted_at IS NULL", "iam.Roles.viewer", as: Int32).should_not be_nil
+    end
+  end
+
+  # ── iam.Roles power rules ──────────────────────────────────────────────
 
   it "allows a role update that only narrows existing power when the target is not above the caller" do
     with_db do |db|

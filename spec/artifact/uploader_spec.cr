@@ -399,6 +399,50 @@ describe Facet::Artifact::Uploader do
       end
     end
 
+    it "dedupes past a denied candidate to a readable candidate" do
+      with_db do |db|
+        denied_doctype, denied_doc = setup_upload_target(db, "Denied")
+        readable_doctype, readable_doc = setup_upload_target(db, "Readable")
+        first = Facet::Artifact::Uploader.upload(
+          db, io_of(png_bytes), "a.png",
+          Facet::RBAC::AuthContext.system,
+          DOMAIN_UP, denied_doctype, denied_doc, "file", nil,
+        ).as(Facet::Artifact::Uploader::Result)
+
+        second_id = Facet::Util::ScriptHelpers.ulid
+        second_path = "#{first.signature_sha256}/#{second_id}"
+        db.exec(
+          "INSERT INTO artifacts (id, filename, mime_type, size, signature_sha256, path) " \
+          "VALUES ($1, 'b.png', 'image/png', $2, $3, $4)",
+          second_id, first.size, first.signature_sha256, second_path,
+        )
+        Facet::Artifact::Store.insert_owner_row_idempotent(
+          db, second_id, DOMAIN_UP, readable_doctype, readable_doc, "file", nil, "system",
+        )
+        db.exec("UPDATE artifacts SET created_at = $1 WHERE id = $2", Time.utc - 1.minute, first.artifact_id)
+        db.exec("UPDATE artifacts SET created_at = $1 WHERE id = $2", Time.utc, second_id)
+        target_doc = Facet::Document::Create.call(
+          db, DOMAIN_UP, readable_doctype, %({}), Facet::RBAC::AuthContext.system,
+        ).as(Facet::Document::Create::Result).projection.id
+
+        role_id = "dedup_role"
+        create_role_projection(db, role_id, [permission_json("read", "#{DOMAIN_UP}.#{readable_doctype}")])
+        create_account_projection(db, "dedup_account", [role_id])
+        role = Facet::RBAC::ActiveRole.from_projection_content(
+          Facet::Mutation::Client.fetch_content(db, "iam", "Role", role_id),
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("dedup_account", role)
+        result = Facet::Artifact::Uploader.upload(
+          db, io_of(png_bytes), "c.png", ctx,
+          DOMAIN_UP, readable_doctype, target_doc, "file", nil,
+        ).as(Facet::Artifact::Uploader::Result)
+
+        result.object_uploaded.should be_false
+        result.artifact_id.should eq(second_id)
+        result.path.should eq(second_path)
+      end
+    end
+
     it "stores a second copy when an existing candidate is not readable" do
       with_db do |db|
         doctype, doc_id = setup_upload_target(db)

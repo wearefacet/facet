@@ -73,7 +73,7 @@ const POLL_INTERVAL_MS = 60_000;
 
 let items: NotificationItem[] = $state([]);
 let unreadCount: number = $state(0);
-let more: boolean = $state(false);
+let nextPage: boolean = $state(false);
 let page: number = $state(1);
 let loading: boolean = $state(false);
 let open: boolean = $state(false);
@@ -94,10 +94,9 @@ export function getUnreadCount(): number {
 	return unreadCount;
 }
 
-/** Whether a next page exists — a full page means more rows may follow.
- *  The API's `meta.more` reports a truncated count, not a next page. */
+/** Whether the API reports a next page through `meta.next_page`. */
 export function hasMoreNotifications(): boolean {
-	return more;
+	return nextPage;
 }
 
 /** Whether a list fetch is in flight. */
@@ -161,6 +160,7 @@ async function fetchPage(target: number): Promise<void> {
 		if (!res.ok) return;
 		const body = (await res.json()) as {
 			data?: NotificationItem[];
+			meta?: { next_page?: boolean };
 		};
 		const incoming = body.data ?? [];
 		if (target === 1) {
@@ -171,7 +171,7 @@ async function fetchPage(target: number): Promise<void> {
 			const seen = new Set(items.map((i) => i.id));
 			items = [...items, ...incoming.filter((i) => !seen.has(i.id))];
 		}
-		more = incoming.length === PER_PAGE;
+		nextPage = body.meta?.next_page ?? false;
 		page = target;
 	} finally {
 		loading = false;
@@ -343,7 +343,7 @@ export function resetNotifications(): void {
 	initialized = false;
 	items = [];
 	unreadCount = 0;
-	more = false;
+	nextPage = false;
 	page = 1;
 	loading = false;
 	open = false;
@@ -369,7 +369,7 @@ export function closeNotificationPanel(): void {
 
 /** Fetches the next page and appends it. */
 export async function loadMoreNotifications(): Promise<void> {
-	if (loading || !more) return;
+	if (loading || !nextPage) return;
 	await fetchPage(page + 1);
 }
 

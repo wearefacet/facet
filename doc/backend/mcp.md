@@ -106,12 +106,22 @@ Dispatch wraps execution in a per-`sid` semaphore
 (`mcp.max_concurrency_per_sid`) so parallel agent traffic cannot exhaust
 the shared DB pool. `tools/list` runs inside the same slot — a stale
 roles generation forces a registry rebuild from the DB, so the listing
-is not free.
+is not free. The session map evicts an entry only when no active calls
+or waiting calls remain. A later call for the same `sid` creates a fresh
+semaphore. The cap and slot release on success or error are unchanged.
 
 MCP queries run on the **shared** connection pool under
 `database.statement_timeout_ms` — no separate MCP pool exists. The row
-and byte caps (`mcp.max_result_rows`, `mcp.max_response_bytes`) bound
-response size; the shared statement timeout bounds query duration.
+cap (`mcp.max_result_rows`) bounds row retention. The byte cap
+(`mcp.max_response_bytes`) bounds each tool payload and the final encoded
+JSON-RPC body. The shared statement timeout bounds query duration.
+
+Every `tools/call` payload passes one central cap check before the routes
+copy it into `content` and `structuredContent`. This check covers registry
+tools and `read_skill`. The routes also encode the final JSON-RPC body
+through a bounded writer. An over-cap body becomes a `capped` JSON-RPC
+error. If even that error cannot fit, the routes return HTTP 413 with an
+empty body. No over-cap body is written.
 
 ## Token issuance (OAuth branch)
 
@@ -277,3 +287,8 @@ Query duration is not an `mcp:` knob: MCP rides the shared pool, whose
   (`iam.Roles.<name>`). Both spellings appear in audit output.
 - `_mcp` (leading underscore) prevents collisions with a `mcp` custom
   domain, mirroring other reserved `_`-prefixed names.
+- Document-list byte truncation uses an opaque offset cursor. Pass it as
+  `cursor` to `list_documents`. It resumes at the first omitted row. Normal
+  numeric page cursors and metadata keyset cursors keep their existing
+  formats. A tool without a safe continuation raises `Capped` instead of
+  returning a partial page with a misleading cursor.

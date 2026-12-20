@@ -190,17 +190,21 @@ module Facet
         envelope = read_envelope(package_path)
         return envelope if envelope.is_a?(ExpectedFailure)
 
-        if gate_message = denied_message(db, payload, auth_context, envelope)
-          return ExpectedFailure.new(gate_message)
-        end
+        begin
+          if gate_message = denied_message(db, payload, auth_context, envelope)
+            return ExpectedFailure.new(gate_message)
+          end
 
-        result = Install.call(db, envelope, into: payload.into, roles: payload.roles,
-          actor_id: payload.account_id, caller: auth_context)
-        case result
-        in Facet::ServiceError
-          ExpectedFailure.new(result.message, result.details)
-        in Install::Result
-          result
+          result = Install.call(db, envelope, into: payload.into, roles: payload.roles,
+            actor_id: payload.account_id, caller: auth_context)
+          case result
+          in Facet::ServiceError
+            ExpectedFailure.new(result.message, result.details)
+          in Install::Result
+            result
+          end
+        ensure
+          envelope.close
         end
       end
 

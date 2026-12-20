@@ -5,6 +5,16 @@ require "../spec_helper"
 require "../../src/websocket"
 require "../../src/event/subscriber/fanout"
 
+private class WsFrameCaptureExporter
+  include OpenTelemetry::Exporter
+
+  getter traces = [] of OpenTelemetry::Exporter::Trace
+
+  def trace(traces : Array(OpenTelemetry::Exporter::Trace)) : Nil
+    @traces.concat(traces)
+  end
+end
+
 # Minimal in-memory `Facet::Websocket::Socket` double that records
 # every frame sent to it. `run` blocks on a channel until `close` is called,
 # mirroring the real socket lifecycle without requiring a real TCP connection.
@@ -210,6 +220,39 @@ describe Facet::Websocket::Connection do
       eventually { fanout.commands.includes?({:unsubscribe, "fanout:hr.Employee:e1"}) }
       # Unsubscribe issued exactly once even after three close paths.
       fanout.commands.count({:unsubscribe, "fanout:hr.Employee:e1"}).should eq(1)
+    end
+  end
+
+  describe "frame tracing" do
+    it "exports short root traces without growing an ambient root trace" do
+      exporter = WsFrameCaptureExporter.new
+      original = OpenTelemetry::CONFIG.exporter
+      socket = FakeWebSocket.new
+      conn = Facet::Websocket::Connection.new(socket, Facet::RBAC::AuthContext.system)
+
+      begin
+        install_manager
+        OpenTelemetry.configure(&.exporter=(exporter))
+        spawn(name: "test-run") { conn.run }
+        eventually { socket.ready? }
+
+        OpenTelemetry.trace("spec.websocket.ambient") do
+          root_trace = OpenTelemetry.current_trace
+          5.times do
+            socket.receive_frame(%({"action":"ping","args":[]}))
+          end
+
+          root_trace.spans.size.should eq(1)
+          exporter.traces.size.should eq(5)
+          OpenTelemetry.current_span.try(&.name).should eq("spec.websocket.ambient")
+        end
+
+        exporter.traces.size.should eq(6)
+      ensure
+        conn.close
+        OpenTelemetry.configure(&.exporter=(original))
+        Facet::Telemetry.reset_trace!
+      end
     end
   end
 

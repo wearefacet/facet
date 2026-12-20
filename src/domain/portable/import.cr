@@ -171,7 +171,9 @@ module Facet
         #   documents stays on the per-row path under the merge cap.
         # - `resume`: continue a failed bulk import — the definitions
         #   already stand and Phase B skips the ids that committed.
-        # - `chunk_size`: rows per committed chunk of the bulk path.
+        # - `chunk_size`: row cap per committed chunk of the bulk path.
+        # - `chunk_bytes`: byte cap per committed chunk of the bulk path.
+        # - `max_row_bytes`: hard byte limit for one source or prepared row.
         # - `merge_document_cap`: overrides the merge branch's document
         #   cap (default `import_export.max_import_rows`) — a merge
         #   import above the cap refuses with a pointer to a fresh
@@ -193,7 +195,9 @@ module Facet
           package_mode : Bool = false,
           bulk_documents : Bool = false,
           resume : Bool = false,
-          chunk_size : Int32 = 5_000,
+          chunk_size : Int32? = nil,
+          chunk_bytes : Int64? = nil,
+          max_row_bytes : Int64? = nil,
           merge_document_cap : Int32? = nil,
           actioner_id : String = ACTIONER_ID,
         ) : Result | Facet::ServiceError
@@ -213,7 +217,10 @@ module Facet
           #     per-row path, capped — its write volume lives in one
           #     transaction, so it must stay bounded.
           bulk_taken = bulk_documents && has_documents
-          if outcome = bulk_route(db, bundle, target_domain, target_exists, resume, chunk_size, bulk_taken)
+          if outcome = bulk_route(
+               db, bundle, target_domain, target_exists, resume,
+               chunk_size, chunk_bytes, max_row_bytes, bulk_taken
+             )
             return outcome
           end
 
@@ -316,7 +323,7 @@ module Facet
           end
 
           if err = documents_authorization_error(
-               db, bundle.documents.to_hash, {bundle.source_domain => target_domain}, caller
+               db, bundle.documents, {bundle.source_domain => target_domain}, caller
              )
             return err
           end
@@ -335,15 +342,28 @@ module Facet
           rewrite_map : Hash(String, String),
           caller : RBAC::AuthContext,
         ) : Facet::ServiceError?
+          documents_authorization_error(
+            db, Archive::DocumentSource::Memory.new(documents), rewrite_map, caller
+          )
+        end
+
+        # Streaming form used by portable bundles. Only the set of doctypes
+        # already authorized stays in memory; document rows do not.
+        def self.documents_authorization_error(
+          db : DB::Connection,
+          documents : Archive::DocumentSource,
+          rewrite_map : Hash(String, String),
+          caller : RBAC::AuthContext,
+        ) : Facet::ServiceError?
           checked = Set(String).new
-          documents.each do |source_qualified, docs|
-            next if docs.empty?
+          documents.each_doctype do |source_qualified|
             target_qualified = Portable::Rewrite.leading_segment(source_qualified, rewrite_map)
+            next if checked.includes?(target_qualified)
             domain_segment, _, doctype_segment = target_qualified.partition('.')
-            docs.each do |doc|
+            documents.each_document(source_qualified) do |doc|
+              next if checked.includes?(target_qualified)
               target_id = Portable::Rewrite.leading_segment(doc.id, rewrite_map)
               next if document_exists?(db, target_qualified, target_id)
-              next if checked.includes?(target_qualified)
               unless RBAC::WriteEnforcer.authorize_create(db, domain_segment, doctype_segment, caller)
                 return Facet::ServiceError.new(403, "Forbidden — missing create on #{target_qualified}")
               end
@@ -491,16 +511,20 @@ module Facet
           target_domain : String,
           target_exists : Bool,
           resume : Bool,
-          chunk_size : Int32,
+          chunk_size : Int32?,
+          chunk_bytes : Int64?,
+          max_row_bytes : Int64?,
           bulk_taken : Bool,
         ) : Result | Facet::ServiceError?
           return nil unless bulk_taken
           if !target_exists
             return BulkDocuments.call(db, bundle, target_domain,
-              resume: resume, existing: false, chunk_size: chunk_size)
+              resume: resume, existing: false, chunk_size: chunk_size,
+              chunk_bytes: chunk_bytes, max_row_bytes: max_row_bytes)
           elsif resume
             return BulkDocuments.call(db, bundle, target_domain,
-              resume: true, existing: true, chunk_size: chunk_size)
+              resume: true, existing: true, chunk_size: chunk_size,
+              chunk_bytes: chunk_bytes, max_row_bytes: max_row_bytes)
           end
           nil
         end
@@ -592,7 +616,7 @@ module Facet
           target_domain : String,
           actioner_id : String = ACTIONER_ID,
         ) : Int32
-          import_documents(db, bundle.documents.to_hash, {bundle.source_domain => target_domain},
+          import_documents(db, bundle.documents, {bundle.source_domain => target_domain},
             actioner_id, source_section: "documents")
         end
 
@@ -613,12 +637,26 @@ module Facet
           *,
           source_section : String = "documents",
         ) : Int32
+          import_documents(
+            db, Archive::DocumentSource::Memory.new(documents), rewrite_map,
+            actioner_id, source_section: source_section)
+        end
+
+        # Streaming core for bundle and publish imports. The hash overload
+        # remains for package callers that already hold a bounded row set.
+        def self.import_documents(
+          db : DB::Connection,
+          documents : Archive::DocumentSource,
+          rewrite_map : Hash(String, String),
+          actioner_id : String = ACTIONER_ID,
+          *,
+          source_section : String = "documents",
+        ) : Int32
           created = 0
-          documents.each do |source_qualified, docs|
-            next if docs.empty?
+          documents.each_doctype do |source_qualified|
             target_qualified = Portable::Rewrite.leading_segment(source_qualified, rewrite_map)
 
-            docs.each do |doc|
+            documents.each_document(source_qualified) do |doc|
               target_id = Portable::Rewrite.leading_segment(doc.id, rewrite_map)
               next if document_exists?(db, target_qualified, target_id)
 
@@ -1372,8 +1410,8 @@ module Facet
         # starts with `{source}.`, and `meta.parent_id` (when it starts
         # with `{source}.`) are rewritten to the target identity.
         #
-        # The `core` domain is never encountered here — `fetch_documents`
-        # on the export side already excludes definition doctypes, and
+        # The `core` domain is never encountered here — the export document
+        # reader already excludes definition doctypes, and
         # `bundle.documents` only carries user-doctype rows.
         private def self.reconcile_documents(
           txn : DB::Connection,

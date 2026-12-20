@@ -1,7 +1,9 @@
 # MB-24 — Validate MCP limits at configuration load
 
 **Severity:** Low
-**Status:** Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status:** Held for user input; no implementation remains for this item. Any partial work was reverted.
+
+**Held decision:** Approve MCP operational maxima and validation policy.
 
 ## Evidence
 - `src/config.cr:740-749` builds `MCPConfig` directly from four `read_int` values. `src/config.cr:313-317` defines no positivity or upper-bound checks on the record.

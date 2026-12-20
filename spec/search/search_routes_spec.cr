@@ -101,6 +101,16 @@ private def assert_no_content_key(node : JSON::Any) : Nil
   end
 end
 
+private def search_page_hits(body : JSON::Any) : Array(JSON::Any)
+  groups = body["data"].as_a
+  groups.each do |group|
+    group["hits"].as_a.size.should be <= Facet::Search::PER_DOCTYPE_CAP
+  end
+  hits = groups.flat_map(&.["hits"].as_a)
+  hits.size.should be <= Facet::Search::OVERALL_CAP
+  hits
+end
+
 # ── Transport pair ────────────────────────────────────────────────────────
 
 describe "Search endpoint — transport pair" do
@@ -118,6 +128,7 @@ describe "Search endpoint — transport pair" do
     body["meta"]["q"].as_s.should eq("alpha")
     body["meta"]["scope"].as_s.should eq("domain")
     body["meta"]["count"].raw.should be_a(Int64 | Int32)
+    body["meta"]["next_cursor"].raw.should be_nil
     groups = body["data"].as_a
     groups.size.should eq(1)
     groups.first["domain"].as_s.should eq(domain)
@@ -201,6 +212,20 @@ describe "Search endpoint — transport pair" do
     resp = query_search("/Api/#{domain}/search", %({}))
     assert_http_status(resp, 200)
     parse_body(resp)["data"].as_a.size.should eq(0)
+  end
+
+  it "rejects an invalid cursor on GET and QUERY" do
+    domain = "d#{unique_suffix}"
+    doctype = "T#{unique_suffix}"
+    with_db { |db| ensure_domain(db, domain) }
+    create_doctype_expect_ok(build_doctype(domain, doctype))
+    create_search_doc(domain, doctype, "Alpha Widget")
+
+    get = get_search("/Api/#{domain}/search?q=alpha&cursor=bad")
+    assert_http_status(get, 422)
+
+    query = query_search("/Api/#{domain}/search", %({"q": "alpha", "cursor": 12}))
+    assert_http_status(query, 422)
   end
 
   it "404s an unknown domain without disclosing it" do
@@ -642,19 +667,232 @@ end
 
 # ── Caps and rank order ───────────────────────────────────────────────────
 
+describe "Search endpoint — doctype batch boundaries" do
+  after_each do
+    Facet::Search::Query.doctype_batch_size = Facet::RBAC::ReadEnforcer::DOCTYPE_BATCH_SIZE
+  end
+
+  it "keeps rank and the overall cap across one-doctype statements" do
+    domain = "d#{unique_suffix}"
+    term = "batch#{unique_suffix}"
+    with_db { |db| ensure_domain(db, domain) }
+    expected_ids = Array.new(30) do |i|
+      doctype = "B#{i}#{unique_suffix}"
+      create_doctype_expect_ok(build_doctype(domain, doctype))
+      create_search_doc(domain, doctype, "#{term} #{i}")
+    end
+
+    Facet::Search::Query.doctype_batch_size = 1
+    domain_response = get_search("/Api/#{domain}/search?q=#{term}")
+    assert_http_status(domain_response, 200)
+    domain_body = parse_body(domain_response)
+    domain_body["meta"]["count"].raw.should eq(Facet::Search::OVERALL_CAP)
+    domain_hits = domain_body["data"].as_a.flat_map(&.["hits"].as_a)
+    domain_hits.size.should eq(Facet::Search::OVERALL_CAP)
+    domain_ids = domain_hits.map(&.["id"].as_s)
+    domain_ids.uniq!.size.should eq(Facet::Search::OVERALL_CAP)
+    ranks = domain_hits.map(&.["rank"].as_f)
+    ranks.should eq(ranks.dup.sort! { |a, b| b <=> a })
+    domain_hits.each { |hit| expected_ids.should contain(hit["id"].as_s) }
+    domain_cursor = domain_body["meta"]["next_cursor"].as_s
+    domain_second = get_search("/Api/#{domain}/search?q=#{term}&cursor=#{domain_cursor}")
+    assert_http_status(domain_second, 200)
+    domain_second_body = parse_body(domain_second)
+    domain_second_ids = search_page_hits(domain_second_body).map(&.["id"].as_s)
+    domain_second_ids.size.should eq(5)
+    domain_second_body["meta"]["next_cursor"].raw.should be_nil
+    (domain_ids + domain_second_ids).uniq!.size.should eq(30)
+
+    app_response = get_search("/Api/search?q=#{term}")
+    assert_http_status(app_response, 200)
+    app_body = parse_body(app_response)
+    app_hits = search_page_hits(app_body)
+    app_ids = app_hits.map(&.["id"].as_s)
+    app_ids.sort!.should eq(domain_ids.sort!)
+    app_cursor = app_body["meta"]["next_cursor"].as_s
+    app_second = get_search("/Api/search?q=#{term}&cursor=#{app_cursor}")
+    assert_http_status(app_second, 200)
+    app_second_body = parse_body(app_second)
+    app_second_ids = search_page_hits(app_second_body).map(&.["id"].as_s)
+    app_second_ids.sort!.should eq(domain_second_ids.sort!)
+    app_second_body["meta"]["next_cursor"].raw.should be_nil
+    (app_ids + app_second_ids).uniq!.size.should eq(30)
+  end
+end
+
 describe "Search endpoint — caps and rank order" do
-  it "caps a single doctype at PER_DOCTYPE_CAP hits" do
+  it "pages six hits in one doctype five at a time" do
     domain = "d#{unique_suffix}"
     doctype = "T#{unique_suffix}"
     with_db { |db| ensure_domain(db, domain) }
     create_doctype_expect_ok(build_doctype(domain, doctype))
-    7.times { |i| create_search_doc(domain, doctype, "Overflow Item #{i}") }
+    expected_ids = Array.new(6) { create_search_doc(domain, doctype, "Overflow Item") }.sort
 
-    resp = get_search("/Api/#{domain}/search?q=overflow")
+    actual = [] of String
+    sizes = [] of Int32
+    cursor : String? = nil
+    pages = 0
+    loop do
+      path = "/Api/#{domain}/search?q=overflow"
+      path += "&cursor=#{cursor}" if cursor
+      resp = get_search(path)
+      assert_http_status(resp, 200)
+      body = parse_body(resp)
+      hits = search_page_hits(body)
+      sizes << hits.size
+      actual.concat(hits.map(&.["id"].as_s))
+      cursor = body["meta"]["next_cursor"].as_s?
+      pages += 1
+      break if cursor.nil?
+      raise "search cursor did not terminate" if pages > 3
+    end
+
+    sizes.should eq([5, 1])
+    actual.should eq(expected_ids)
+    actual.uniq!.size.should eq(6)
+  end
+
+  it "continues 26 overall hits through GET and QUERY without duplicates" do
+    domain = "d#{unique_suffix}"
+    suffix = unique_suffix
+    with_db { |db| ensure_domain(db, domain) }
+    expected_ids = [] of String
+    {5, 5, 5, 5, 5, 1}.each_with_index do |count, i|
+      doctype = "N#{i}#{suffix}"
+      create_doctype_expect_ok(build_doctype(domain, doctype))
+      count.times do
+        expected_ids << create_search_doc(domain, doctype, "Capped Sea")
+      end
+    end
+
+    first = get_search("/Api/#{domain}/search?q=capped%20sea")
+    assert_http_status(first, 200)
+    first_body = parse_body(first)
+    first_hits = search_page_hits(first_body)
+    first_hits.size.should eq(Facet::Search::OVERALL_CAP)
+    cursor = first_body["meta"]["next_cursor"].as_s
+
+    second = query_search("/Api/#{domain}/search", %({"q": "capped sea", "cursor": #{cursor.to_json}}))
+    assert_http_status(second, 200)
+    second_body = parse_body(second)
+    second_hits = search_page_hits(second_body)
+    second_hits.size.should eq(1)
+    second_body["meta"]["next_cursor"].raw.should be_nil
+
+    actual = first_hits + second_hits
+    actual.map(&.["id"].as_s).sort!.should eq(expected_ids.sort!)
+    actual.map(&.["id"].as_s).uniq!.size.should eq(26)
+  end
+
+  it "keeps equal-score rows skipped by per-doctype caps" do
+    domain = "d#{unique_suffix}"
+    suffix = unique_suffix
+    with_db { |db| ensure_domain(db, domain) }
+    expected_ids = [] of String
+    6.times do |i|
+      doctype = "T#{i}#{suffix}"
+      create_doctype_expect_ok(build_doctype(domain, doctype))
+      6.times do
+        expected_ids << create_search_doc(domain, doctype, "Equal Score")
+      end
+    end
+
+    actual = [] of String
+    sizes = [] of Int32
+    cursor : String? = nil
+    pages = 0
+    loop do
+      path = "/Api/#{domain}/search?q=equal%20score"
+      path += "&cursor=#{cursor}" if cursor
+      resp = get_search(path)
+      assert_http_status(resp, 200)
+      body = parse_body(resp)
+      hits = search_page_hits(body)
+      sizes << hits.size
+      actual.concat(hits.map(&.["id"].as_s))
+      cursor = body["meta"]["next_cursor"].as_s?
+      pages += 1
+      break if cursor.nil?
+      raise "equal-score cursor did not terminate" if pages > 4
+    end
+
+    sizes.should eq([25, 10, 1])
+    actual.size.should eq(36)
+    actual.uniq!.size.should eq(36)
+    actual.sort!.should eq(expected_ids.sort!)
+  end
+
+  it "emits no cursor at exact per-doctype and overall caps" do
+    domain = "d#{unique_suffix}"
+    suffix = unique_suffix
+    with_db { |db| ensure_domain(db, domain) }
+    5.times do |i|
+      doctype = "E#{i}#{suffix}"
+      create_doctype_expect_ok(build_doctype(domain, doctype))
+      5.times { create_search_doc(domain, doctype, "Exact Cap") }
+    end
+
+    resp = get_search("/Api/#{domain}/search?q=exact%20cap")
     assert_http_status(resp, 200)
-    groups = parse_body(resp)["data"].as_a
-    groups.size.should eq(1)
-    groups.first["hits"].as_a.size.should eq(Facet::Search::PER_DOCTYPE_CAP)
+    body = parse_body(resp)
+    search_page_hits(body).size.should eq(25)
+    body["data"].as_a.size.should eq(5)
+    body["meta"]["next_cursor"].raw.should be_nil
+  end
+
+  it "does not let denied roots consume page or cursor positions" do
+    domain = "d#{unique_suffix}"
+    suffix = unique_suffix
+    locked_root = "Lr#{suffix}"
+    open_root = "Or#{suffix}"
+    locked_child = "Lc#{suffix}"
+    open_child = "Oc#{suffix}"
+    with_db { |db| ensure_domain(db, domain) }
+    create_doctype_expect_ok(build_doctype(domain, locked_root, %(, "children": {"items": {"doctype": "#{locked_child}", "collection": true}})))
+    create_doctype_expect_ok(build_doctype(domain, open_root, %(, "children": {"items": {"doctype": "#{open_child}", "collection": true}})))
+    create_doctype_expect_ok(build_child_doctype(domain, locked_child, locked_root))
+    create_doctype_expect_ok(build_child_doctype(domain, open_child, open_root))
+
+    locked_root_id = create_search_doc(domain, locked_root, "Locked Anchor")
+    open_root_id = create_search_doc(domain, open_root, "Open Anchor")
+    locked_ids = Array.new(6) { |i| create_search_child(domain, locked_child, "Guarded Page #{i}", locked_root_id) }
+    open_ids = Array.new(6) { |i| create_search_child(domain, open_child, "Guarded Page #{i}", open_root_id) }
+    ctx = Facet::RBAC::AuthContext.authenticated(
+      "acc_#{unique_suffix}",
+      Facet::RBAC::ActiveRole.new(
+        role_id: "paged_roots",
+        visible_tags: Facet::RBAC::ActiveRole::DEFAULT_VISIBLE_TAGS,
+        permissions: [
+          Facet::RBAC::Permission.new(action: "read", domain: domain, path: [locked_child]),
+          Facet::RBAC::Permission.new(action: "read", domain: domain, path: [open_child]),
+          Facet::RBAC::Permission.new(action: "read", domain: domain, path: [open_root]),
+        ],
+      ),
+    )
+
+    actual = [] of JSON::Any
+    sizes = [] of Int32
+    cursor : String? = nil
+    pages = 0
+    loop do
+      path = "/Api/#{domain}/search?q=guarded%20page"
+      path += "&cursor=#{cursor}" if cursor
+      resp = call_api_as(get_search_request(path), ctx)
+      assert_http_status(resp, 200)
+      body = parse_body(resp)
+      hits = search_page_hits(body)
+      sizes << hits.size
+      actual.concat(hits)
+      cursor = body["meta"]["next_cursor"].as_s?
+      pages += 1
+      break if cursor.nil?
+      raise "root-filtered cursor did not terminate" if pages > 3
+    end
+
+    sizes.should eq([5, 1])
+    actual.map(&.["id"].as_s).sort!.should eq(open_ids.sort!)
+    actual.map(&.["root_id"].as_s).uniq!.should eq([open_root_id])
+    (actual.map(&.["id"].as_s) & locked_ids).should be_empty
   end
 
   it "ranks the exact label first" do
@@ -674,24 +912,5 @@ describe "Search endpoint — caps and rank order" do
     hits.first["id"].as_s.should eq(exact_id)
     ranks = hits.map(&.["rank"].as_f)
     ranks.should eq(ranks.sort { |a, b| b <=> a })
-  end
-
-  it "caps the whole response at OVERALL_CAP hits" do
-    domain = "d#{unique_suffix}"
-    with_db { |db| ensure_domain(db, domain) }
-    # Six doctypes with five matches each exceed the overall cap.
-    6.times do |i|
-      doctype = "N#{i}#{unique_suffix}"
-      create_doctype_expect_ok(build_doctype(domain, doctype))
-      5.times { |j| create_search_doc(domain, doctype, "Capped Sea #{j}") }
-    end
-
-    resp = get_search("/Api/#{domain}/search?q=capped%20sea")
-    assert_http_status(resp, 200)
-    body = parse_body(resp)
-    body["meta"]["count"].raw.should eq(Facet::Search::OVERALL_CAP)
-    groups = body["data"].as_a
-    groups.size.should eq(5)
-    groups.each { |g| g["hits"].as_a.size.should eq(Facet::Search::PER_DOCTYPE_CAP) }
   end
 end

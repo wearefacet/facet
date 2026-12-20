@@ -55,7 +55,14 @@ module Facet
         @redis : ::Redis::Client
         @channel_provider : Proc(Array(String))?
         @on_channels_added : Proc(Array(String), Nil)?
+        @on_channels_removed : Proc(Array(String), Nil)?
         @channel_mutex : Mutex
+        @run_fiber : Fiber? = nil
+        @liveness_fiber : Fiber? = nil
+        @run_drained : Channel(Nil)? = nil
+        @liveness_drained : Channel(Nil)? = nil
+        @lifecycle_mutex = Mutex.new
+        @redis_closed = false
         @group_start_id : String
         @consecutive_failures : Int32 = 0
         @nogroup_streak : Int32 = 0
@@ -124,51 +131,104 @@ module Facet
           @channel_mutex.synchronize { @on_channels_added = callback }
         end
 
+        # Sets a callable invoked with channels removed by the provider diff.
+        # The manager uses it to remove the matching dispatch registrations.
+        def on_channels_removed=(callback : Proc(Array(String), Nil)?) : Nil
+          @channel_mutex.synchronize { @on_channels_removed = callback }
+        end
+
         # ── Lifecycle ────────────────────────────────────────────────────
 
         def start : Nil
-          super
-          # A provider signals that channels may appear after start — start
-          # the loop even with an empty initial set so the first polling turn
-          # can pick them up. Without a provider an empty set means the
-          # subscriber has nothing to do forever, and the early return avoids
-          # an idle fiber + a phantom consumer-health entry.
-          has_provider = @channel_mutex.synchronize { !@channel_provider.nil? }
-          return if @channels.empty? && !has_provider
+          @lifecycle_mutex.synchronize do
+            return unless stopped?
+            raise "cannot restart a stopped stream subscriber" if @redis_closed
 
-          @stop_channel = Channel(Nil).new
+            super
+            # A provider signals that channels may appear after start — start
+            # the loop even with an empty initial set so the first polling turn
+            # can pick them up. Without a provider an empty set means the
+            # subscriber has nothing to do forever, and the early return avoids
+            # an idle fiber + a phantom consumer-health entry.
+            has_provider = @channel_mutex.synchronize { !@channel_provider.nil? }
+            return if @channels.empty? && !has_provider
 
-          Event::ConsumerHealth.register(@consumer_name)
-          @consecutive_failures = 0
-          @error_backoff.reset
+            @stop_channel = Channel(Nil).new
 
-          # Best-effort synchronous group creation: when Redis answers, the
-          # groups exist before `start` returns — a publisher that XADDs right
-          # after start cannot fall behind a group created at the tail (`$`).
-          # When Redis is unreachable, creation is deferred: the supervised
-          # run below retries it until it succeeds, and the subscriber comes
-          # up degraded instead of failing boot.
-          begin
-            init_groups(@redis, @channels.map(&.[0]))
-          rescue e : Exception
-            Log.warn { "Consumer-group creation deferred (Redis unreachable): #{e.class}: #{e.message}" }
+            Event::ConsumerHealth.register(@consumer_name)
+            @consecutive_failures = 0
+            @error_backoff.reset
+
+            # Best-effort synchronous group creation: when Redis answers, the
+            # groups exist before `start` returns — a publisher that XADDs right
+            # after start cannot fall behind a group created at the tail (`$`).
+            # When Redis is unreachable, creation is deferred: the supervised
+            # run below retries it until it succeeds, and the subscriber comes
+            # up degraded instead of failing boot.
+            begin
+              init_groups(@redis, @channels.map(&.[0]))
+            rescue e : Exception
+              Log.warn { "Consumer-group creation deferred (Redis unreachable): #{e.class}: #{e.message}" }
+            end
+
+            run_drained = Channel(Nil).new(1)
+            liveness_drained = Channel(Nil).new(1)
+            @run_drained = run_drained
+            @liveness_drained = liveness_drained
+            @run_fiber = Util::FiberSupervisor.supervise(
+              "Event Stream Subscriber (#{@consumer_name})",
+              on_restart: restart_callback,
+              on_stop: -> { run_drained.send(nil) }
+            ) { supervised_run }
+            @liveness_fiber = Util::FiberSupervisor.supervise(
+              "Event Stream Liveness (#{@consumer_name})",
+              on_restart: restart_callback,
+              on_stop: -> { liveness_drained.send(nil) }
+            ) { liveness_run }
           end
-
-          Util::FiberSupervisor.supervise(
-            "Event Stream Subscriber (#{@consumer_name})",
-            on_restart: restart_callback
-          ) { supervised_run }
-          Util::FiberSupervisor.supervise(
-            "Event Stream Liveness (#{@consumer_name})",
-            on_restart: restart_callback
-          ) { liveness_run }
         end
 
         def stop : Nil
-          super
-          @stop_channel.try(&.close)
-          Event::ConsumerHealth.unregister(@consumer_name)
-          release_shard_locks
+          if Fiber.current == @run_fiber || Fiber.current == @liveness_fiber
+            raise "cannot stop a stream subscriber from its own fiber"
+          end
+
+          @lifecycle_mutex.synchronize do
+            return if @redis_closed
+
+            super
+            @stop_channel.try(&.close)
+            @channel_mutex.synchronize do
+              @channel_provider = nil
+              @on_channels_added = nil
+              @on_channels_removed = nil
+            end
+
+            @run_drained.try(&.receive) if Fiber.current != @run_fiber
+            @liveness_drained.try(&.receive) if Fiber.current != @liveness_fiber
+            @run_fiber = nil
+            @liveness_fiber = nil
+            @run_drained = nil
+            @liveness_drained = nil
+
+            release_shard_locks
+            Event::ConsumerHealth.unregister(@consumer_name)
+            begin
+              @redis.close
+            rescue e : Exception
+              Log.warn { "Redis client close on stop failed: #{e.class}: #{e.message}" }
+            ensure
+              @redis_closed = true
+            end
+          end
+        end
+
+        # True after both supervised fibers were joined and the Redis pool closed.
+        def drained? : Bool
+          @lifecycle_mutex.synchronize do
+            @redis_closed && @run_fiber.nil? && @liveness_fiber.nil? &&
+              @run_drained.nil? && @liveness_drained.nil?
+          end
         end
 
         # Releases this subscriber's shard locks synchronously, so a graceful
@@ -432,9 +492,11 @@ module Facet
             process_message(channel, message)
             # Counted per message, after the handler ran without raising —
             # the rescue below is the drop path (`Event::Loss` owns that
-            # number). All managers' consumers report here under their own
-            # consumer group name.
-            Metrics.inc("facet_messages_processed_total", {"consumer" => @consumer_name})
+            # number). Consumers share a bounded set of roll-up labels.
+            Metrics.inc(
+              "facet_messages_processed_total",
+              {"consumer" => Event::ConsumerHealth.metric_label(@consumer_name)}
+            )
           rescue e : Exception
             Log.error { "Event processing error on #{channel}: #{e.message}" }
             Event::Loss.record_dropped_message
@@ -566,34 +628,41 @@ module Facet
         # subscribe to the additions (creating consumer groups) and drop the
         # removals. Driven by the long-polling turn — no fiber restart.
         private def refresh_channels_if_changed : Nil
+          return if @stopped
+
           provider = @channel_mutex.synchronize { @channel_provider }
           return if provider.nil?
 
           desired = provider.call.uniq!
-          current = @channels.map(&.[0])
+          return if @stopped
 
+          current = @channels.map(&.[0])
           return if desired == current
 
           additions = desired - current
           removals = current - desired
+          return if additions.empty? && removals.empty?
 
           @channel_mutex.synchronize do
             additions.each { |ch| @channels << {ch, false} }
             @channels.reject! { |(ch, _)| removals.includes?(ch) }
           end
+          return if @stopped
+
+          @on_channels_removed.try(&.call(removals)) unless removals.empty?
 
           unless additions.empty?
             # Same consumer-group routine `start` uses, applied to the new
             # channels only.
             init_groups(@redis, additions)
-            # A group created here starts at `group_start_id`: `$` (hooks,
-            # webhooks) reads new events only, so entries published before
-            # the group existed are skipped; `"0"` (replication) replays.
-            skipped = @group_start_id == "$" ? "; groups start at '$' — entries published before their creation are skipped" : ""
-            Log.debug do
-              "#{consumer_kind} subscriber #{@consumer_name}: added #{additions.size} channel(s), removed #{removals.size}#{skipped}"
-            end
+            return if @stopped
+
             @on_channels_added.try(&.call(additions))
+          end
+
+          skipped = @group_start_id == "$" ? "; groups start at '$' — entries published before their creation are skipped" : ""
+          Log.debug do
+            "#{consumer_kind} subscriber #{@consumer_name}: added #{additions.size} channel(s), removed #{removals.size}#{skipped}"
           end
         end
       end

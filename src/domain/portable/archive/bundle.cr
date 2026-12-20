@@ -128,6 +128,8 @@ module Facet
 
         # The bundle model.
         class Bundle
+          @closed : Bool = false
+
           getter source_domain : String
           getter exported_at : String
           getter facet_version : String
@@ -175,6 +177,8 @@ module Facet
           # that read a bundle from disk close it in an `ensure` (the CLI,
           # the import job, the HTTP route); in-memory sources are a no-op.
           def close : Nil
+            return if @closed
+            @closed = true
             @documents.close
           end
         end

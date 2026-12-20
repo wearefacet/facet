@@ -129,6 +129,10 @@ Close codes:
 
 RBAC denial on a `subscribe` frame is **not** a close — it sends a text error frame and the socket stays open.
 
+### Trace handoff
+
+The HTTP telemetry root trace ends before `Connection#run`. Each inbound frame then uses a short `websocket.frame` root trace. Frame handling and the writer loop suppress child spans, and the exit paths reset fiber trace state. This changes tracing only. Mailbox capacity, slow-client close behavior, and subscription admission stay unchanged.
+
 ### App tokens on the handshake
 
 A browser cannot set an `Authorization` header on a WebSocket upgrade, and

@@ -20,6 +20,7 @@ require "../../../src/mutation/client"
 describe Facet::Domain::Portable::BulkDocuments do
   it "commits nothing from a failed multi-row chunk and names the failing row" do
     path = File.join(Dir.tempdir, "facet-portable-bulk-spec-#{Random::Secure.hex(8)}")
+    bundle : Facet::Domain::Portable::Archive::Bundle? = nil
     Dir.mkdir_p(path)
     begin
       with_db do |db|
@@ -75,6 +76,7 @@ describe Facet::Domain::Portable::BulkDocuments do
           "midtgt", as: Int64).should eq(1)
       end
     ensure
+      bundle.try(&.close)
       FileUtils.rm_r(path) if Dir.exists?(path)
     end
   end

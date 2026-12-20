@@ -14,9 +14,9 @@ The storage principle is fixed: **only secret data lives outside the doctype sys
 |---|---|
 | `src/iam/oidc/providers.cr` | `OIDC::Providers` — provider registry backed by `iam.OIDCProvider` documents through the store |
 | `src/iam/oidc/provider_store.cr` | `OIDC::ProviderStore` — document-backed enabled-provider list cache (`PassThrough` / `ProcessCache`), the `IAM::RoleStore` shape |
-| `src/event/subscriber/oidc_provider_cache.cr` | fanout subscriber — clears the provider list on `fanout:iam.OIDCProvider:*` |
+| `src/event/subscriber/oidc_provider_cache.cr` | fanout subscriber — clears the provider list and discovery caches on `fanout:iam.OIDCProvider:*`; standard events clear every issuer, and explicit issuer data allows targeted invalidation |
 | `data/seeds/iam.OIDCProvider/` | the doctype seed bundle (definition + Lua hooks) |
-| `src/iam/oidc/discovery.cr` | `OIDC::Discovery` — discovery document + JWKS cache; `OIDC::Fetcher` — the single injectable HTTP entry point |
+| `src/iam/oidc/discovery.cr` | `OIDC::Discovery` — bounded discovery document + JWKS caches with TTL expiry and invalidation; `OIDC::Fetcher` — the single injectable HTTP entry point |
 | `src/iam/oidc/verify.cr` | `OIDC::Verify` — `id_token` verification (algorithm pinning, JWK→PEM, claim checks) |
 | `src/iam/oidc/identity.cr` | `OIDC::Identity` — identity resolution, linking, JIT provisioning, session emission |
 | `src/iam/oidc/routes.cr` | `OIDC::Routes` — the two browser redirects |
@@ -64,6 +64,14 @@ the `IAM::RoleStore` shape. The cache holds the whole enabled-provider
 list under one key; the `OidcProviderCache` Pub/Sub subscriber clears it
 on every `fanout:iam.OIDCProvider:*` fanout, and `cache.staleness_ttl_s`
 bounds the lost-fanout case. Tombstones are excluded from every read.
+
+### Discovery cache bounds
+
+`OIDC::Discovery` keeps endpoint and JWKS entries in separate issuer-keyed LRU caches. `cache.oidc_discovery_capacity` sets the issuer bound for each map (default 128). `cache.oidc_discovery_ttl_s` sets their absolute TTL (default 300 seconds). Both values must be positive. A read past the TTL fetches fresh data. `Discovery.sweep_expired` removes untouched expired entries from both maps.
+
+Boot calls `Discovery.configure(max_issuers, ttl)` with the two `cache.` values. `Discovery.invalidate(issuer)` removes one issuer from both maps. `Discovery.invalidate` removes every issuer. A generation check prevents an older in-flight fetch from inserting data after invalidation.
+
+The standard provider fanout carries only a document id. `OidcProviderCache` therefore clears all discovery issuers on normal create, update, and delete events. An explicit issuer field allows targeted invalidation. An update must carry both `issuer` and `previous_issuer`; otherwise the subscriber clears every issuer so the old endpoint cannot remain cached.
 
 There is no global kill switch: the per-provider `enabled` field is the
 only switch. An operator who wants SSO off disables every provider.
@@ -202,7 +210,7 @@ denies. The first resolved role doubles as the account's `default_role`.
 | One-shot state | Stored under `oidc:state:{state}` as a JSON string, consumed atomically with `GETDEL`, 300 s TTL. A crash after consume invalidates the flow; it never allows a replay. |
 | Browser-bound state | Start sets an HttpOnly `oidc_flow` cookie carrying the same `state` (`Path=/auth/oidc`, `Max-Age=300`, `SameSite=Lax`, `Secure` per `iam.secure_cookies`). The callback requires the query `state` to match the cookie in constant time before consuming the state row, so a captured callback URL replayed in another browser is denied. Every callback attempt expires the cookie. |
 | Nonce | Generated per start, stored in the state row, checked against the `id_token` with a constant-time compare. |
-| Discovery / JWKS cache | Fetched once per issuer, 300 s TTL. An unknown `kid` (key rotation) triggers exactly one forced JWKS refresh, then re-verification. |
+| Discovery / JWKS cache | Bounded per-issuer LRU maps with a 300 s TTL and expiry sweeps. An unknown `kid` (key rotation) triggers exactly one forced JWKS refresh, then re-verification. See Discovery cache bounds. |
 | Destination gate | Every server-side OIDC fetch (discovery, JWKS, token exchange) requires an absolute `https` URL and resolves the host through `Webhook::TargetCheck.public_dial_target` — the public-only check. Private, loopback, link-local, reserved, and unresolved hosts reject with `discovery_failed` before any request. The public-only check does not consult the operator `webhook.allowed_hosts` allowlist. The accepted resolved address is pinned for the dial while the original host stays in TLS SNI and `Host`, closing the DNS-rebinding window. The discovery document's `authorization_endpoint`, `token_endpoint`, and `jwks_uri` all pass the same gate before caching. |
 | Injectable fetcher | All IdP HTTP goes through one function (`OIDC::Fetcher.call`); production uses a 5 s-timeout pinned fetcher. The socket read and write timeouts are set before the TLS handshake, so a stalled handshake cannot hang the fetch. Specs replace the proc. The destination gate runs before the injected transport; network failures degrade to a non-200 result and deny. |
 | Anti-enumeration | One generic browser error (`/Login?error=oidc_denied`). The denial reason lands only in the audit log. |

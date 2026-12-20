@@ -22,6 +22,7 @@ require "./collection_version"
 require "./list/aggregate"
 require "../error"
 require "../validation_error"
+require "../http/list_request"
 require "opentelemetry"
 
 module Facet
@@ -37,14 +38,17 @@ module Facet
     module List
       # The count window is shared with every other `meta.count` surface.
       COUNT_CAP = HTTP::Responders::COUNT_CAP
+      MAX_ITEMS = HTTP::ListRequest::MAX_ITEMS
 
       # One list page. `total` is the number of matching rows from the page
       # offset, counted up to `COUNT_CAP`; `more` is true only when the
       # count hit that cap (so `total` is a floor, not the exact total).
+      # `has_next_page` comes from the independent one-row read probe.
       record Result,
         items : Array(Mutation::Client::Projection),
         total : Int64,
-        more : Bool
+        more : Bool,
+        has_next_page : Bool = false
 
       # Result of a field-aggregate request. The record lives in
       # `List::Aggregate`; this alias keeps the `List::AggregateResult`
@@ -147,7 +151,7 @@ module Facet
         authorize_root_id : String? = nil,
         skip_filter_capability_check : Bool = false,
       ) : Result | AggregateResult | Facet::ServiceError
-        err = unknown_aggregate_error(aggregate)
+        err = call_arg_error(aggregate, items_per_page)
         return err if err
 
         Facet::Telemetry.trace "document.list" do |span|
@@ -185,7 +189,7 @@ module Facet
             # used by the normal path, keeping the count semantics identical.
             total = run_count_only(db, where_sql, order_sql, all_params)
             span["total"] = total
-            return Result.new(items: [] of Mutation::Client::Projection, total: total, more: total > COUNT_CAP)
+            return Result.new(items: [] of Mutation::Client::Projection, total: total, more: total > COUNT_CAP, has_next_page: false)
           end
 
           if aggregate.in?(Aggregate::FIELD_AGGREGATES) && (field_param = field)
@@ -218,7 +222,7 @@ module Facet
       ) : Result | Facet::ServiceError
         offset = Util::Pagination.offset(page, items_per_page)
         return Util::Pagination.error if offset.nil?
-        items, total = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
+        items, total, has_next_page = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
 
         # 4. Lazy-migrate stale documents before applying read mask
         migrated_items = migrate_stale_items(db, items, defn)
@@ -228,7 +232,17 @@ module Facet
         # The count window reads up to `COUNT_CAP + 1` rows past the page
         # offset, so `total > COUNT_CAP` is the "counting was truncated"
         # signal.
-        Result.new(items: masked_items, total: total, more: total > COUNT_CAP)
+        Result.new(items: masked_items, total: total, more: total > COUNT_CAP, has_next_page: has_next_page)
+      end
+
+      # Validates the call-level page size and aggregate before any database
+      # work. Keeping both checks here leaves `call` inside its complexity
+      # budget and makes the service cap independent of the HTTP clamp.
+      private def self.call_arg_error(aggregate : String?, items_per_page : Int32) : Facet::ServiceError?
+        if aggregate.nil? && items_per_page > MAX_ITEMS
+          return Facet::ServiceError.new(422, "items_per_page must not exceed #{MAX_ITEMS}")
+        end
+        unknown_aggregate_error(aggregate)
       end
 
       # The 422 for an `aggregate` value outside the supported set, or nil
@@ -803,7 +817,7 @@ module Facet
         all_params : Array(::DB::Any),
         offset : Int32,
         items_per_page : Int32,
-      ) : {Array(Mutation::Client::Projection), Int64}
+      ) : {Array(Mutation::Client::Projection), Int64, Bool}
         # Capped count: read `COUNT_CAP + 1` rows past the offset so the
         # caller learns the real count up to the cap, not the page size.
         # The result is offset-relative by contract: `Document::List`
@@ -811,9 +825,11 @@ module Facet
         # through `HTTP::Responders.capped_count`.
         total = capped_count(db, where_sql, order_sql, all_params, COUNT_CAP + 1, offset)
 
-        items = read_projections(db, where_sql, order_sql, all_params, items_per_page, offset)
+        rows = read_projections(db, where_sql, order_sql, all_params, items_per_page + 1, offset)
+        has_next_page = rows.size > items_per_page
+        items = has_next_page ? rows.first(items_per_page) : rows
 
-        {items, total}
+        {items, total, has_next_page}
       end
 
       # Runs the capped COUNT subquery shared by `run_count_only` and

@@ -228,7 +228,7 @@ module Facet
         end
         case list_result
         in Facet::Document::List::Result
-          write_list_result(env, list_result, collection_tag, select_fields: child_req.select)
+          write_child_list_result(env, list_result, collection_tag, select_fields: child_req.select)
         in Facet::Document::List::AggregateResult
           # Aggregate payload over the parent's children — same contract as
           # the top-level list route (`more` is always false; `count` is the
@@ -236,7 +236,7 @@ module Facet
           env.response.status_code = 200
           env.response.content_type = "application/json"
           Helpers.set_etag_header(env, collection_tag)
-          {data: {value: list_result.value}, meta: {count: list_result.count, more: false}}.to_json
+          {data: {value: list_result.value}, meta: {count: list_result.count, more: false, has_next_page: false}}.to_json
         in Facet::ServiceError
           Helpers.write_json_error(env, list_result.status, list_result.message)
         end
@@ -321,11 +321,22 @@ module Facet
           return ""
         end
 
-        # ETag short-circuit — after the gates, before the items query. Every
-        # parameter of a sidecar list is fixed by the path (the `target`
-        # filter is the host URN), so the digest slot carries the constant
-        # `sidecar` marker and the version is scoped to the host's rows.
-        # Tombstones of the sidecar doctype enter the version WITHOUT the
+        sidecar_req = HTTP::ListRequest.from_query(
+          env.params.query,
+          strict: true,
+          admitted_keys: Set{"page", "items"},
+        )
+        if sidecar_req.is_a?(Facet::ServiceError)
+          Helpers.write_json_error(env, sidecar_req.status, sidecar_req.message)
+          return ""
+        end
+
+        # ETag short-circuit — after the gates and strict parse, before the
+        # items query. The path fixes the `target` filter to the host URN. The
+        # request digest carries the effective page and page size, and the
+        # `sidecar` marker keeps child and sidecar validators distinct. The
+        # version is scoped to the host's rows. Tombstones of the sidecar
+        # doctype enter the version WITHOUT the
         # target filter — delete clears `content`, so a tombstoned sidecar can
         # no longer be matched to its host (see
         # `Document::List.sidecar_collection_version`).
@@ -336,14 +347,18 @@ module Facet
           }
         end
         version_tag = version.try(&.to_rfc3339(fraction_digits: 6)) || "empty"
-        collection_tag = "#{Helpers.role_fingerprint(auth_ctx)}:#{scope_digest}:sidecar:#{version_tag}"
+        collection_tag = "#{Helpers.role_fingerprint(auth_ctx)}:#{scope_digest}:sidecar:#{Helpers.list_request_fingerprint(sidecar_req)}:#{version_tag}"
         if Helpers.not_modified?(env, collection_tag)
           Helpers.write_not_modified(env, collection_tag)
           return ""
         end
 
         sidecar_result = Database.with_db(:read_only) do |db|
-          Document::SidecarHandler.list(db, domain, root_doctype, root_id, segment, auth_ctx)
+          Document::SidecarHandler.list(
+            db, domain, root_doctype, root_id, segment, auth_ctx,
+            page: sidecar_req.page,
+            items_per_page: sidecar_req.items,
+          )
         end
         case sidecar_result
         in Facet::Document::List::Result
@@ -696,16 +711,25 @@ module Facet
         Helpers.write_result(env, result)
       end
 
-      # Writes the 200 list response tail shared by the child and sidecar
-      # list renders: ETag header, capped count with the Result's `more`
-      # flag, and the projection list. `Result.total` is already the real
-      # count from the page offset (the service re-caps it), so every
-      # caller passes offset 0 — the flat route's rule. Child lists are
-      # fully paginated (the flat route's contract scoped to one parent);
-      # sidecar lists stay unpaginated (page 1, 1000 items), so their
-      # count starts at offset 0. `select_fields` narrows each row's
-      # content — child lists forward the request's `select`; sidecar
-      # lists pass nothing.
+      # Writes one non-sidecar child list page. `has_next_page` comes from
+      # the document list service's independent one-row probe. `more` keeps
+      # its count-cap meaning.
+      private def self.write_child_list_result(env, result : Facet::Document::List::Result, etag : String, select_fields : Array(String)? = nil) : String
+        env.response.status_code = 200
+        env.response.content_type = "application/json"
+        Helpers.set_etag_header(env, etag)
+        count, _ = Helpers.capped_count(result.total, 0)
+        {
+          data: Helpers.projection_list(result.items, select_fields: select_fields),
+          meta: {count: count, more: result.more, has_next_page: result.has_next_page},
+        }.to_json
+      end
+
+      # Writes the 200 list response tail kept for the sidecar list render.
+      # Child lists use `write_child_list_result` for the probe metadata.
+      # This writer keeps the ETag header, capped count with the Result's
+      # `more` flag, and the projection list. `Result.total` is already
+      # counted from the page offset, so the caller passes offset 0.
       # Returns the response body string (the body is already on the
       # response, same convention as `Helpers.write_json`).
       private def self.write_list_result(env, result : Facet::Document::List::Result, etag : String, select_fields : Array(String)? = nil) : String

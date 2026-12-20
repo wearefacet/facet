@@ -4,6 +4,7 @@
 require "json"
 require "pg"
 require "../util/cache_freshness"
+require "../util/bounded_cache"
 require "./doctype_definition"
 require "../mutation/client"
 require "../error"
@@ -71,16 +72,9 @@ module Facet
 
     # Process-wide cache for doctype definitions.
     #
-    # Lives for the lifetime of the process (not the request). Backed by a
-    # mutex-guarded hash. Entries are evicted externally via `clear_key` —
-    # typically by the `DoctypeCache` Pub/Sub subscriber listening to
-    # `fanout:core.DocType:*` invalidation notices.
-    #
-    # A fanout can be lost (a mutation published while Redis was down), so
-    # every entry also carries the monotonic stamp of its load and reloads
-    # on reads past `cache.staleness_ttl_s` — see `Util::CacheFreshness`.
-    # The bound caps worst-case staleness instead of letting a lost
-    # eviction persist until restart.
+    # Hits and keyed misses have separate LRU bounds. Entries expire at
+    # `cache.staleness_ttl_s`; reads and `sweep_expired` remove them. Explicit
+    # `clear` and `clear_key` invalidation keep priority over the TTL.
     #
     # Used in production (see `main.cr`) so that doctype-definition evictions
     # issued from one request are visible to subsequent requests on other
@@ -89,47 +83,43 @@ module Facet
     class ProcessDefinitionCache
       include DefinitionCache
 
-      # One stored entry: the raw JSON plus the monotonic stamp of the
-      # load. The stamp drives the staleness bound; the raw JSON keeps the
-      # value that `parse_definition` re-parses on every hit.
-      private record Entry, raw : JSON::Any, built_at : Time::Instant
+      DEFAULT_HIT_CAPACITY  = 1024
+      DEFAULT_MISS_CAPACITY =  256
 
-      @store : Hash(String, Entry)
-      @nil_keys : Hash(String, Time::Instant)
+      @hits : Util::BoundedCache(String, JSON::Any)
+      @misses : Util::BoundedCache(String, Bool)
       @mutex : Mutex
 
-      def initialize
-        @store = {} of String => Entry
-        @nil_keys = {} of String => Time::Instant
+      def initialize(
+        hit_capacity : Int32 = DEFAULT_HIT_CAPACITY,
+        miss_capacity : Int32 = DEFAULT_MISS_CAPACITY,
+        clock : Proc(Time::Instant) = -> { Time.instant },
+      )
+        ttl = -> { Util::CacheFreshness.configured_ttl }
+        @hits = Util::BoundedCache(String, JSON::Any).new(
+          max_entries: hit_capacity, ttl: ttl, clock: clock
+        )
+        @misses = Util::BoundedCache(String, Bool).new(
+          max_entries: miss_capacity, ttl: ttl, clock: clock
+        )
         @mutex = Mutex.new
       end
 
       def fetch(doctype_id : String, & : -> DoctypeDefinition?) : DoctypeDefinition?
-        # Check (and load) under lock; only the loader within the lock
-        # populates the store, so concurrent fetches never load twice.
+        # The load stays under the mutex so concurrent misses load only once.
         @mutex.synchronize do
-          if entry = @store[doctype_id]?
-            if Util::CacheFreshness.expired?(entry.built_at)
-              # Past the staleness bound — reload as if evicted.
-              @store.delete(doctype_id)
-            else
-              next parse_definition(entry.raw)
-            end
+          if raw = @hits.get(doctype_id)
+            next parse_definition(raw)
           end
-
-          if stamped = @nil_keys[doctype_id]?
-            if Util::CacheFreshness.expired?(stamped)
-              @nil_keys.delete(doctype_id)
-            else
-              next nil
-            end
-          end
+          next nil if @misses.get(doctype_id)
 
           loaded = yield
           if loaded
-            @store[doctype_id] = Entry.new(JSON.parse(loaded.to_json), Time.instant)
+            @misses.delete(doctype_id)
+            @hits.put(doctype_id, JSON.parse(loaded.to_json))
           else
-            @nil_keys[doctype_id] = Time.instant
+            @hits.delete(doctype_id)
+            @misses.put(doctype_id, true)
           end
           loaded
         end
@@ -137,15 +127,21 @@ module Facet
 
       def clear : Nil
         @mutex.synchronize do
-          @store.clear
-          @nil_keys.clear
+          @hits.clear
+          @misses.clear
         end
       end
 
       def clear_key(doctype_id : String) : Nil
         @mutex.synchronize do
-          @store.delete(doctype_id)
-          @nil_keys.delete(doctype_id)
+          @hits.delete(doctype_id)
+          @misses.delete(doctype_id)
+        end
+      end
+
+      def sweep_expired : Int32
+        @mutex.synchronize do
+          @hits.sweep_expired + @misses.sweep_expired
         end
       end
 
@@ -297,6 +293,13 @@ module Facet
       # new definition.
       def self.invalidate(doctype_id : String) : Nil
         cache.clear_key(doctype_id)
+      end
+
+      # Removes expired entries when the server process cache is active.
+      # Request-local caches have no process-wide expiry work.
+      def self.sweep_expired : Int32
+        active = cache
+        active.is_a?(ProcessDefinitionCache) ? active.sweep_expired : 0
       end
 
       # ── Private ──────────────────────────────────────────────────────

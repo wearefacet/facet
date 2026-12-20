@@ -89,7 +89,7 @@ The response body reuses the inline check endpoint's envelope (`GET /Api/core/Do
 }
 ```
 
-Per-issue fields: `severity` (`warning` / `info`), `category`, `message`, and `field` (omitted when `null`) — identical to the inline check issues. `issue_count` counts the warning-severity issues (domain-level plus per-doctype), the same rule the inline route uses. The report is a snapshot of the watcher's last cycle: the `captured_at` field is the one marker the live inline check does not carry. The store is process-local RAM — it dies with the process, and the watcher populates it again on the next cycle.
+Per-issue fields: `severity` (`warning` / `info`), `category`, `message`, and `field` (omitted when `null`) — identical to the inline check issues. `issue_count` counts the warning-severity issues (domain-level plus per-doctype), the same rule the inline route uses. The report is a snapshot of the watcher's last cycle: the `captured_at` field is the one marker the live inline check does not carry. The store is process-local RAM — it dies with the process, and the watcher populates it again on the next cycle. It holds at most 32 domain entries and evicts the least recently used entry when full; recording or fetching an entry refreshes its recency. Removing a bundle deletes its report only when no other current child uses the same domain. A vanished watch root does not by itself remove a report.
 
 When a cycle fails at the import step (schema validation), the watcher logs the backend-formatted error — the summary line plus the `details` block naming the failing field, the same text the portable-domain CLI prints (`Portable::ServiceErrorFormat`) — and stores an import-failure marker in place of a report. The marker keeps the diagnostic visible for the bundle being edited, while the domain itself stays on the rolled-back (previous) state:
 
@@ -134,7 +134,7 @@ The watcher tears down the **managed domain only** — `iam` is never touched, s
 
 ## Change detection
 
-Each child has a fingerprint: the SHA-256 over the ordered `(relative_path, size, content)` tuple of every file under the child, recursed. The fingerprint is content-addressed, so a save that lands inside the same mtime tick as the previous poll (coarse filesystem clocks) still produces a new fingerprint — change detection never depends on clock granularity. A child cycles when:
+Each child has a fingerprint: the SHA-256 over the ordered `(relative_path, size, content)` tuple of every file under the child, recursed. File content is hashed through a fixed 64 KiB buffer; the relative path, size, content bytes, and trailing newline input are unchanged. The fingerprint is content-addressed, so a save that lands inside the same mtime tick as the previous poll (coarse filesystem clocks) still produces a new fingerprint — change detection never depends on clock granularity. A child cycles when:
 
 - its fingerprint differs from the last attempted one (success or failure), **and**
 - the same new fingerprint was observed on two consecutive polls (the debounce — editors write in bursts and save-often tooling emits several events per save).
@@ -151,7 +151,7 @@ A failed cycle still records the fingerprint: a validation error waits for the n
 ## Policy and caveats
 
 - **Dev only.** Never enable this in production; the boot code refuses the watcher there even when the section is present.
-- **Nothing here deletes a live domain.** A removed bundle directory warns and keeps the domain's last synced state. Only the `discard` documents mode or `db_reset` destroys data.
+- **Nothing here deletes a live domain.** A removed bundle directory warns and keeps the domain's last synced state. Its check report is removed when no other child uses that domain. Only the `discard` documents mode or `db_reset` destroys data.
 - **Fault isolation is per child.** A failed cycle keeps that domain's previous state and never blocks sibling domains. The teardown and the import share one transaction, so a failed import leaves the domain live and unchanged — the next good cycle applies the new bundle.
 - **Replace warning.** The first teardown of a domain this process did not create warns distinctly (restarts included). The tracking is in-memory, so a restart may re-fire the warning once. Accepted for dev mode.
 - **Kept documents can hold stale fields** until the re-project pass finishes; rows that fail re-projection keep their previous derived state.

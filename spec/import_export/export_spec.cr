@@ -44,6 +44,8 @@ private def run_export(
   filters : Hash(String, JSON::Any) = {} of String => JSON::Any,
   auth_context : Facet::RBAC::AuthContext = Facet::RBAC::AuthContext.system,
   batch_size : Int32? = nil,
+  batch_bytes : Int64? = nil,
+  max_row_bytes : Int64? = nil,
   columns : Array(String)? = nil,
   sort : Array(String)? = nil,
   timezone : String? = nil,
@@ -52,6 +54,8 @@ private def run_export(
     filters: filters,
     auth_context: auth_context,
     batch_size: batch_size || Facet::Document::Export::BATCH_SIZE,
+    batch_bytes: batch_bytes,
+    max_row_bytes: max_row_bytes,
     columns: columns,
     sort: sort,
     timezone: timezone,
@@ -473,6 +477,63 @@ describe Facet::Document::Export do
 
         db.query_one("SELECT COUNT(*) FROM mutations", as: Int64).should eq(before)
         mgr.events_for("FACET:RESOURCE:#{domain}:#{dt}").size.should eq(0)
+      end
+    end
+  end
+
+  describe "byte budgets" do
+    it "keeps id order without gaps when small batches reach the byte cap" do
+      with_temp_doctype("expbytes") do |db, domain, dt|
+        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        ids = Array.new(5) do |i|
+          create_export_doc(db, domain, dt, %({"label": "#{"x" * (20 + i * 10)}"}))
+        end
+
+        rows = CSV.parse(run_export(db, domain, dt, "csv",
+          batch_size: 5, batch_bytes: 220_i64, max_row_bytes: 220_i64))
+        rows[1..].map(&.first).should eq(ids)
+      end
+    end
+
+    it "keeps sorted OFFSET order when pages advance by their consumed bytes" do
+      with_temp_doctype("expbytesort") do |db, domain, dt|
+        create_export_doctype(db, domain, dt,
+          %({"label": {"type": "string"}, "amount": {"type": "integer"}}))
+        create_export_doc(db, domain, dt, %({"label": "a", "amount": 30}))
+        create_export_doc(db, domain, dt, %({"label": "b", "amount": 10}))
+        create_export_doc(db, domain, dt, %({"label": "c", "amount": 20}))
+        create_export_doc(db, domain, dt, %({"label": "d"}))
+        create_export_doc(db, domain, dt, %({"label": "e", "amount": 5}))
+
+        rows = CSV.parse(run_export(db, domain, dt, "csv",
+          columns: ["label"], sort: ["amount"],
+          batch_size: 5, batch_bytes: 180_i64, max_row_bytes: 180_i64))
+        rows[1..].map(&.first).should eq(["e", "b", "c", "a", "d"])
+      end
+    end
+
+    it "refuses one row over the hard byte limit with its id named" do
+      with_temp_doctype("exprowbytes") do |db, domain, dt|
+        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        doc_id = create_export_doc(db, domain, dt, %({"label": "#{"x" * 500}"}))
+
+        result = Export.call(db, domain, dt, "json",
+          batch_size: 2, batch_bytes: 128_i64, max_row_bytes: 128_i64)
+        result.should be_a(Facet::ServiceError)
+        error = result.as(Facet::ServiceError)
+        error.status.should eq(422)
+        error.message.to_s.should contain("per-row limit")
+        error.message.to_s.should contain(doc_id)
+      end
+    end
+
+    it "refuses a non-positive byte budget before reading rows" do
+      with_temp_doctype("expbadbytes") do |db, domain, dt|
+        create_export_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        result = Export.call(db, domain, dt, "csv", batch_bytes: 0_i64)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(422)
+        result.as(Facet::ServiceError).message.to_s.should contain("batch_bytes")
       end
     end
   end

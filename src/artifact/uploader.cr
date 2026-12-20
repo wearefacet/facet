@@ -731,13 +731,36 @@ module Facet
 
       # Walks the filesystem storage directory recursively, yielding each
       # file's shrine key (relative to the storage root) and modification
-      # time.
+      # time. Open directory handles form a depth-first stack, so memory is
+      # proportional to directory depth rather than the complete tree.
       private def self.each_fs_object(storage : Shrine::Storage::FileSystem, & : String, Time ->) : Nil
         root = storage.expanded_directory
         return unless Dir.exists?(root)
-        Dir.glob(File.join(root, "**", "*")).each do |full|
-          next unless File.file?(full)
-          yield full[root.size + 1..], File.info(full).modification_time
+
+        directories = [] of Dir
+        begin
+          directories << Dir.open(root)
+          until directories.empty?
+            directory = directories.last
+            name = directory.read
+            if name.nil?
+              directories.pop.close
+              next
+            end
+
+            # `Dir#read` includes dot entries. Never follow them outside
+            # the storage root or recurse through the same directory.
+            next if name == "." || name == ".."
+
+            full = File.join(directory.path, name)
+            if Dir.exists?(full) && !File.symlink?(full)
+              directories << Dir.open(full)
+            elsif File.file?(full)
+              yield full[root.size + 1..], File.info(full).modification_time
+            end
+          end
+        ensure
+          directories.each(&.close)
         end
       end
 
@@ -825,12 +848,11 @@ module Facet
 
           # 4. Look up candidate rows by sha256. The first row the caller
           #    can read is reused, skipping the shrine put entirely.
-          candidates = ::Facet::Artifact::Store.find_candidates_by_sha256(db, sha256)
-          reuse_id = candidates.find do |candidate|
+          reuse_candidate = ::Facet::Artifact::Store.find_candidate_by_sha256(db, sha256) do |candidate|
             ::Facet::Artifact::Access.can_read?(db, auth_context, candidate.id)
           end
 
-          if reuse = reuse_id
+          if reuse = reuse_candidate
             # Reuse path: no shrine put, no object of ours to clean up.
             # The owner-row insert happens inside the same transaction as
             # the dedup decision so a rollback undoes both.

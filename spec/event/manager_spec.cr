@@ -231,14 +231,62 @@ describe Facet::Event::Manager do
     end
   end
 
+  describe "generic stream retention" do
+    it "refuses to publish before explicit registration" do
+      manager = Facet::Event::Manager.new(
+        config: Facet::Event::Config.new(url: redis_url, partitions: 2),
+        service_id: service_id
+      )
+      channel = "facet:spec:unregistered"
+
+      expect_raises(ArgumentError, /not configured in event.generic_streams/) do
+        manager.publish(channel, ::JSON::Any.new({"n" => ::JSON::Any.new(1)}))
+      end
+
+      with_event_redis(redis_url) do |redis|
+        redis.run({"EXISTS", channel}).should eq(0_i64)
+      end
+    end
+
+    it "keeps MAXLEN as the burst cap on a configured stream" do
+      channel = "facet:spec:maxlen"
+      manager = Facet::Event::Manager.new(
+        config: Facet::Event::Config.new(
+          url: redis_url,
+          partitions: 2,
+          maxlen: 10_i64,
+          generic_streams: [Facet::Event::GenericStreamConfig.new(channel, 600_i64)],
+        ),
+        service_id: service_id
+      )
+
+      250.times do |n|
+        manager.publish(channel, ::JSON::Any.new({"n" => ::JSON::Any.new(n)}))
+      end
+
+      with_event_redis(redis_url) do |redis|
+        length = redis.xlen(channel).as(Int64)
+        # MAXLEN is approximate and trims whole stream nodes. It must still
+        # bound this burst instead of leaving all 250 entries in place.
+        length.should be > 0
+        length.should be <= 100
+      end
+    end
+  end
+
   describe "metrics counters" do
     before_each do
       Facet::Metrics.reset
     end
 
     it "counts published resource events and channel publishes" do
+      channel = "facet:spec:channel"
       manager = Facet::Event::Manager.new(
-        config: Facet::Event::Config.new(url: redis_url, partitions: 2),
+        config: Facet::Event::Config.new(
+          url: redis_url,
+          partitions: 2,
+          generic_streams: [Facet::Event::GenericStreamConfig.new(channel, 600_i64)],
+        ),
         service_id: service_id
       )
 
@@ -246,7 +294,7 @@ describe Facet::Event::Manager do
         domain: "test", resource_type: "Order", resource_id: "ord-1",
         event: "placed", payload: {"order_id" => ::JSON::Any.new("ord-1")}
       )
-      manager.publish("facet:spec:channel", ::JSON::Any.new({"n" => ::JSON::Any.new(1)}))
+      manager.publish(channel, ::JSON::Any.new({"n" => ::JSON::Any.new(1)}))
 
       Facet::Metrics.value("facet_events_published_total").should eq(2.0)
     end

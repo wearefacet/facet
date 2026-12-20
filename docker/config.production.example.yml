@@ -67,6 +67,7 @@ event:
 
 # ── Identity and sessions ─────────────────────────────────────────────────
 iam:
+  redis_index_reconcile_cron: "0 * * * *"
   jwt:
     access_token_ttl: 900
     # Preview capability tokens (`POST /Api/core/Domain/:id/preview-session`).
@@ -134,13 +135,15 @@ domains:
   included: []
   excluded: []
 
-# Process heap cap, in MiB. `0` (default) leaves the Crystal GC unbounded.
-# The entrypoint exports `GC_MAXIMUM_HEAP_SIZE` from this key before the
-# server starts (the GC reads it once at process start). Set it below the
-# pod's `resources.limits.memory` to leave GC headroom. See the k8s
-# example in `doc/ops/kubernetes.md`.
+# Process heap cap, in MiB. This production template caps the heap at 512 MiB.
+# The code default of `0` leaves the Crystal GC unbounded for other config files.
+# The entrypoint exports `GC_MAXIMUM_HEAP_SIZE` from this key before the server
+# starts (the GC reads it once at process start). Keep the pod memory limit above
+# the heap cap. The Kubernetes example uses a 768 MiB pod limit, which leaves
+# 256 MiB for the binary, Lua, sockets, thread stacks, and other non-heap memory.
+# See `doc/ops/kubernetes.md`.
 memory:
-  max_heap_mb: 0
+  max_heap_mb: 512
 
 # ── Lua sandbox limits (doctype scripts) ──────────────────────────────
 # A CPU-bound script stalls the single-threaded event loop for up to
@@ -173,6 +176,30 @@ jobs:
 import_export:
   wait_poll_ms: 500
   wait_timeout_s: 30
+  export_batch_rows: 500
+  export_batch_bytes: 8388608
+  export_max_row_bytes: 8388608
+
+# Portable archive reader limits.
+portable_archive:
+  max_expanded_bytes: 1073741824
+  max_entries: 100000
+  max_metadata_bytes: 16777216
+  max_document_entry_bytes: 8388608
+
+# Portable document export batches.
+portable_export:
+  batch_rows: 1000
+  batch_bytes: 8388608
+  max_row_bytes: 8388608
+
+# Portable bulk-import chunks and CLI maxima.
+portable_bulk:
+  chunk_rows: 5000
+  chunk_bytes: 16777216
+  max_row_bytes: 8388608
+  cli_max_chunk_rows: 50000
+  cli_max_chunk_bytes: 67108864
 
 # ── Marketplace packages (optional) ───────────────────────────────────────
 #
@@ -191,6 +218,13 @@ packages:
   # Upload cap of one package archive, in bytes. The install, plan, and
   # upgrade routes answer 413 past it. Default 262144000 (250 MB).
   max_bytes: 262144000
+  # Maximum zip entry count and size of one package metadata file.
+  max_entries: 10000
+  metadata_max_bytes: 1048576
+  # Separate caps for registry index, signature, and README responses.
+  registry_index_max_bytes: 4194304
+  registry_signature_max_bytes: 65536
+  registry_readme_max_bytes: 1048576
 
 # Sidecar subsystem (cross-doctype nested records). The cron is the
 # backstop for orphans the event-driven sweep missed. Optional; hourly.
@@ -244,6 +278,19 @@ websocket:
 # 0 disables the bound. Optional; default shown.
 cache:
   staleness_ttl_s: 300
+  definition_hit_capacity: 1024
+  definition_miss_capacity: 256
+  role_hit_capacity: 256
+  role_miss_capacity: 64
+  oidc_discovery_capacity: 128
+  oidc_discovery_ttl_s: 300
+  template_compile_capacity: 512
+  template_compile_source_bytes: 1048576
+  expiry_sweep_cron: "* * * * *"
+
+# Metrics maintenance schedules.
+metrics:
+  active_accounts_trim_cron: "*/5 * * * *"
 
 # ── AI Assistant (optional) ───────────────────────────────────────
 #

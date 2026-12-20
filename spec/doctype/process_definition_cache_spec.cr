@@ -164,4 +164,139 @@ describe Facet::Doctype::ProcessDefinitionCache do
     cache.fetch("spec.B") { loads += 1; nil }
     loads.should eq(4)
   end
+
+  it "enforces separate hit and miss capacities" do
+    cache = Facet::Doctype::ProcessDefinitionCache.new(hit_capacity: 2, miss_capacity: 1)
+    hit_loads = Hash(String, Int32).new(0)
+    miss_loads = Hash(String, Int32).new(0)
+
+    hit_loader = ->(key : String) do
+      hit_loads[key] = hit_loads.fetch(key, 0) + 1
+      make_definition(key.split('.').last)
+    end
+    miss_loader = ->(key : String) do
+      miss_loads[key] = miss_loads.fetch(key, 0) + 1
+      nil
+    end
+
+    cache.fetch("spec.A") { hit_loader.call("spec.A") }
+    cache.fetch("spec.B") { hit_loader.call("spec.B") }
+    cache.fetch("spec.C") { hit_loader.call("spec.C") }
+    cache.fetch("spec.A") { hit_loader.call("spec.A") }
+    cache.fetch("spec.C") { hit_loader.call("spec.C") }
+    hit_loads["spec.A"].should eq(2)
+    hit_loads["spec.C"].should eq(1)
+
+    cache.fetch("spec.X") { miss_loader.call("spec.X") }
+    cache.fetch("spec.Y") { miss_loader.call("spec.Y") }
+    cache.fetch("spec.Y") { miss_loader.call("spec.Y") }
+    cache.fetch("spec.X") { miss_loader.call("spec.X") }
+    miss_loads["spec.X"].should eq(2)
+    miss_loads["spec.Y"].should eq(1)
+  end
+
+  it "sweeps expired hits and misses without rereading them" do
+    with_cache_ttl(60) do
+      now = Time.instant
+      cache = Facet::Doctype::ProcessDefinitionCache.new(clock: -> { now })
+      cache.fetch("spec.A") { make_definition("A") }
+      cache.fetch("spec.Ghost") { nil }
+
+      now += 61.seconds
+      cache.sweep_expired.should eq(2)
+    end
+  end
+
+  it "clear_key drops a keyed miss" do
+    cache = Facet::Doctype::ProcessDefinitionCache.new
+    loads = 0
+    cache.fetch("spec.Ghost") { loads += 1; nil }
+
+    cache.clear_key("spec.Ghost")
+    cache.fetch("spec.Ghost") { loads += 1; nil }
+    loads.should eq(2)
+  end
+end
+
+describe Facet::Util::BoundedCache do
+  it "evicts the least recently used entry at the count bound" do
+    cache = Facet::Util::BoundedCache(String, Int32).new(max_entries: 2)
+    cache.put("a", 1)
+    cache.put("b", 2)
+    cache.get("a").should eq(1)
+    cache.put("c", 3)
+
+    cache.size.should eq(2)
+    cache.get("b").should be_nil
+    cache.get("a").should eq(1)
+    cache.get("c").should eq(3)
+  end
+
+  it "enforces the weight bound and rejects an overweight value" do
+    cache = Facet::Util::BoundedCache(String, Int32).new(max_entries: 10, max_weight: 10_i64)
+    cache.put("a", 1, 6_i64)
+    cache.put("b", 2, 6_i64)
+
+    cache.size.should eq(1)
+    cache.total_weight.should eq(6_i64)
+    cache.get("a").should be_nil
+    cache.get("b").should eq(2)
+    cache.put("large", 3, 11_i64).should be_false
+    cache.size.should eq(1)
+  end
+
+  it "sweeps every expired entry without a read" do
+    now = Time.instant
+    cache = Facet::Util::BoundedCache(String, Int32).new(
+      max_entries: 10,
+      ttl: -> { 5.seconds },
+      clock: -> { now },
+    )
+    cache.put("a", 1)
+    cache.put("b", 2)
+
+    now += 6.seconds
+    cache.sweep_expired.should eq(2)
+    cache.size.should eq(0)
+    cache.total_weight.should eq(0_i64)
+  end
+
+  it "rejects invalid bounds and negative weights" do
+    expect_raises(ArgumentError, "max_entries") do
+      Facet::Util::BoundedCache(String, Int32).new(max_entries: 0)
+    end
+    expect_raises(ArgumentError, "max_weight") do
+      Facet::Util::BoundedCache(String, Int32).new(max_entries: 1, max_weight: 0_i64)
+    end
+
+    cache = Facet::Util::BoundedCache(String, Int32).new(max_entries: 1)
+    expect_raises(ArgumentError, "weight") do
+      cache.put("a", 1, -1_i64)
+    end
+  end
+end
+
+describe Facet::Doctype::DefinitionStore do
+  after_each do
+    Facet::Doctype::DefinitionStore.cache = Facet::Doctype::RequestDefinitionCache.new
+    Facet::Doctype::DefinitionStore.cache.clear
+  end
+
+  it "loads current database state after expiry" do
+    with_cache_ttl(60) do
+      now = Time.instant
+      Facet::Doctype::DefinitionStore.cache =
+        Facet::Doctype::ProcessDefinitionCache.new(clock: -> { now })
+
+      with_db do |db|
+        restore_seeded_baseline(db)
+        Facet::Doctype::DefinitionStore.fetch(db, "core.Domain").should_not be_nil
+        db.exec(%(UPDATE projections SET content = jsonb_set(content, '{description}', '"fresh-after-expiry"'::jsonb) WHERE domain = 'core' AND doc_type = 'DocType' AND id = 'core.Domain'))
+
+        now += 61.seconds
+        fresh = Facet::Doctype::DefinitionStore.fetch(db, "core.Domain").not_nil!
+        fresh.description.should eq("fresh-after-expiry")
+      end
+    end
+  end
 end

@@ -26,6 +26,10 @@ require "../support/redis_helper"
 # - an empty keyspace is a no-op.
 TEST_TRIM_REDIS_URL = ENV.fetch("EVENT_REDIS_URL", "redis://localhost:6379/9")
 
+private def mb41_generic_streams(channel : String, retention_seconds : Int64 = 600_i64)
+  [Facet::Event::GenericStreamConfig.new(channel, retention_seconds)]
+end
+
 module Facet
   describe Cron::EventTrim do
     before_each do
@@ -349,6 +353,178 @@ module Facet
         redis.xrange(old_key, "-", "+").as(Array).should be_empty
         remaining = redis.xrange(recent_key, "-", "+").as(Array)
         remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([recent_id])
+      end
+    end
+
+    it "trims old entries on a registered generic stream with its own window" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "facet:spec:registered-retention"
+        generic_streams = mb41_generic_streams(key)
+        now = Time.utc
+        now_ms = now.to_unix_ms
+        old_id = "#{now_ms - 3_600_000}-0"
+        new_id = "#{now_ms - 60_000}-0"
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(key, new_id, {"msg" => "new"})
+
+        result = Cron::EventTrim.trim(
+          redis,
+          time_boundary: Cron::EventTrim.min_id_for(now, 60),
+          retention_seconds: 0_i64,
+          generic_streams: generic_streams,
+          now: now,
+        )
+
+        result.trimmed.should eq(1)
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([new_id])
+      end
+    end
+
+    it "uses YAML registrations from an independent restarted config" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "facet:spec:restarted-config"
+        unregistered = "facet:spec:restarted-unregistered"
+        raw = YAML.parse(<<-YAML
+          url: "#{TEST_TRIM_REDIS_URL}"
+          generic_streams:
+            - channel: "#{key}"
+              retention_seconds: 600
+          YAML
+        )
+        producer_config = Event::Config.from_yaml(raw)
+        restarted_config = Event::Config.from_yaml(raw)
+        manager = Event::Manager.new(config: producer_config, service_id: "mb41-restart")
+        now = Time.utc
+        old_id = "#{now.to_unix_ms - 3_600_000}-0"
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(unregistered, old_id, {"msg" => "old"})
+
+        manager.publish(key, ::JSON::Any.new({"msg" => ::JSON::Any.new("new")}))
+        result = Cron::EventTrim.trim(
+          redis,
+          time_boundary: Cron::EventTrim.min_id_for(now, 600),
+          retention_seconds: 0_i64,
+          generic_streams: restarted_config.generic_streams,
+          now: now,
+        )
+
+        result.trimmed.should eq(1)
+        remaining_ids = redis.xrange(key, "-", "+").as(Array).map do |entry|
+          entry.as(Array)[0].as(String)
+        end
+        remaining_ids.size.should eq(1)
+        remaining_ids.includes?(old_id).should be_false
+        unregistered_ids = redis.xrange(unregistered, "-", "+").as(Array).map do |entry|
+          entry.as(Array)[0].as(String)
+        end
+        unregistered_ids.should eq([old_id])
+      end
+    end
+
+    it "preserves unread entries and the group position on a registered generic stream" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "facet:spec:registered-unread"
+        generic_streams = mb41_generic_streams(key)
+        now = Time.utc
+        now_ms = now.to_unix_ms
+        delivered_id = "#{now_ms - 7_200_000}-0"
+        unread_old_id = "#{now_ms - 3_600_000}-0"
+        unread_new_id = "#{now_ms - 60_000}-0"
+        redis.xadd(key, delivered_id, {"msg" => "delivered"})
+        redis.xadd(key, unread_old_id, {"msg" => "unread-old"})
+        redis.xadd(key, unread_new_id, {"msg" => "unread-new"})
+        redis.xgroup_create(key, "cg:generic", id: delivered_id)
+
+        result = Cron::EventTrim.trim(
+          redis,
+          time_boundary: Cron::EventTrim.min_id_for(now, 600),
+          retention_seconds: 600_i64,
+          generic_streams: generic_streams,
+          now: now,
+        )
+
+        result.trimmed.should eq(0)
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq(
+          [delivered_id, unread_old_id, unread_new_id]
+        )
+        group = redis.xinfo_groups(key).as(Array).first
+        Cron::EventLagCheck.parse_group(group)[2].should eq(delivered_id)
+      end
+    end
+
+    it "keeps old entries readable when a zero group follows a stale read" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "facet:spec:atomic-trim-race"
+        generic_streams = mb41_generic_streams(key)
+        now = Time.utc
+        now_ms = now.to_unix_ms
+        old_id = "#{now_ms - 3_600_000}-0"
+        new_id = "#{now_ms - 60_000}-0"
+        redis.xadd(key, old_id, {"msg" => "old"})
+        redis.xadd(key, new_id, {"msg" => "new"})
+        stale_reads = 0
+        before_atomic_trim = ->(stream : String) do
+          stale_reads += 1
+          # Recreate the old interleaving: XINFO reads no groups, then another
+          # client creates a zero group before the trim can run.
+          redis.xinfo_groups(stream).as(Array).should be_empty
+          with_event_redis(TEST_TRIM_REDIS_URL) do |other_redis|
+            other_redis.xgroup_create(stream, "cg:race", id: "0")
+          end
+          nil
+        end
+
+        result = Cron::EventTrim.trim(
+          redis,
+          time_boundary: Cron::EventTrim.min_id_for(now, 600),
+          retention_seconds: 0_i64,
+          generic_streams: generic_streams,
+          now: now,
+          before_atomic_trim: before_atomic_trim,
+        )
+
+        # The atomic script reads the new 0-0 group in the same call as XTRIM.
+        # It cannot use the stale group-free read from the hook.
+        stale_reads.should eq(1)
+        result.trimmed.should eq(0)
+        result.held.size.should eq(1)
+        result.held.first.trimmed_to.should eq("0-0")
+        remaining_ids = redis.xrange(key, "-", "+").as(Array).map do |entry|
+          entry.as(Array)[0].as(String)
+        end
+        remaining_ids.should eq([old_id, new_id])
+
+        read = redis.xreadgroup(
+          "cg:race", "spec-consumer",
+          count: 10,
+          no_ack: true,
+          streams: {key => ">"}
+        )
+        messages = read.as(Array)[0].as(Array)[1].as(Array)
+        messages.map { |entry| entry.as(Array)[0].as(String) }.should eq([old_id, new_id])
+      end
+    end
+
+    it "does not trim an unregistered key outside the resource prefix" do
+      with_event_redis(TEST_TRIM_REDIS_URL) do |redis|
+        key = "facet:spec:unregistered-retention"
+        now = Time.utc
+        old_id = "#{now.to_unix_ms - 3_600_000}-0"
+        redis.xadd(key, old_id, {"msg" => "old"})
+
+        result = Cron::EventTrim.trim(
+          redis,
+          time_boundary: Cron::EventTrim.min_id_for(now, 600),
+          retention_seconds: 600_i64,
+          generic_streams: [] of Event::GenericStreamConfig,
+          now: now,
+        )
+
+        result.trimmed.should eq(0)
+        remaining = redis.xrange(key, "-", "+").as(Array)
+        remaining.map { |entry| entry.as(Array)[0].as(String) }.should eq([old_id])
       end
     end
 

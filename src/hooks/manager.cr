@@ -82,6 +82,7 @@ module Facet
       getter scheduler : Scheduler
 
       @sync_stop_channel : Channel(Nil)? = nil
+      @wired_domains : Set(String)
 
       def initialize(
         config : Facet::Config,
@@ -91,6 +92,7 @@ module Facet
         subscriber_sync_interval : Time::Span = SUBSCRIBER_SYNC_INTERVAL,
       )
         @mutex = Mutex.new
+        @wired_domains = Set(String).new
         hooks_cfg = config.hooks
         @registry = Registry.new(domain_enabled)
         # `event_manager` injection lets tests substitute a stub that does
@@ -129,7 +131,10 @@ module Facet
       # `mark_registry_stale` instead; this is not the event-driven
       # invalidation path.
       def build(db : DB::Connection) : Nil
-        @registry.build(db)
+        @mutex.synchronize do
+          @registry.build(db)
+          remove_stale_owning_domain_subscribers(owning_domains) if started?
+        end
       end
 
       # ── Subclass contract ──────────────────────────────────────────────
@@ -215,17 +220,31 @@ module Facet
       end
 
       private def sync_owning_domain_subscribers : Nil
-        return unless started?
-
-        owning_domains.each do |owning_domain|
-          # `stop` clears the subscriber map after this loop may have read
-          # it; the per-domain check keeps a tick that raced the stop
-          # sequence from creating a subscriber nobody will ever stop.
+        @mutex.synchronize do
           return unless started?
-          ensure_owning_domain_subscriber(owning_domain)
+
+          desired = owning_domains
+          remove_stale_owning_domain_subscribers(desired)
+          desired.each do |owning_domain|
+            # `stop` clears the subscriber map after this loop may have read
+            # it; the per-domain check keeps a tick that raced the stop
+            # sequence from creating a subscriber nobody will ever stop.
+            return unless started?
+            ensure_owning_domain_subscriber(owning_domain)
+          end
         end
       rescue e : Exception
         Log.warn { "Hooks subscriber sync failed: #{e.class}: #{e.message}" }
+      end
+
+      # Removes owners that left the desired domain set. The set of wired
+      # domains lets the same reconciliation work with real and spec managers.
+      private def remove_stale_owning_domain_subscribers(desired : Array(String)) : Nil
+        @wired_domains.to_a.each do |owning_domain|
+          next if desired.includes?(owning_domain)
+          @event_manager.remove_stream_subscriber(owning_domain)
+          @wired_domains.delete(owning_domain)
+        end
       end
 
       # Makes sure `owning_domain` owns a stream subscriber with its
@@ -291,6 +310,7 @@ module Facet
       # stream subscriber for `owning_domain` (a no-op when the domain has
       # no subscriber yet — the sync fiber creates it).
       private def install_domain_wiring(owning_domain : String) : Nil
+        @wired_domains << owning_domain
         @event_manager.set_channel_provider(owning_domain, channel_provider_for(owning_domain))
         @event_manager.set_channel_add_callback(owning_domain, channel_add_callback_for(owning_domain))
       end

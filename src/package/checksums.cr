@@ -5,6 +5,7 @@ require "digest"
 require "file"
 
 require "./manifest"
+require "./metadata"
 
 module Facet
   module Package
@@ -71,7 +72,7 @@ module Facet
         unless File.file?(path)
           raise Error.new("#{FILE_NAME} is missing — not a built package (run facet package:build)")
         end
-        parse(File.read(path))
+        parse(Metadata.read_file(path))
       end
 
       # Parses `CHECKSUMS` content. Raises `Error` naming the first bad

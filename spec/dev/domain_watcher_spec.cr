@@ -139,9 +139,13 @@ end
 def watcher_write_bundle(db, domain, root) : String
   result = Facet::Domain::Portable::Export.call(db, domain, with_documents: true)
   result = result.as(Facet::Domain::Portable::Export::Result)
-  path = File.join(root, domain)
-  Facet::Domain::Portable::Archive.write(result.bundle, path)
-  path
+  begin
+    path = File.join(root, domain)
+    Facet::Domain::Portable::Archive.write(result.bundle, path)
+    path
+  ensure
+    result.bundle.close
+  end
 end
 
 def watcher_build(root, documents : Facet::Config::DocumentsMode = Facet::Config::DocumentsMode::Preserve) : Facet::Dev::DomainWatcher
@@ -404,6 +408,32 @@ module Facet
             watcher_mutations(db, "core", "DocType", "aorders.Widget").should eq(before)
 
             watcher.sync_now
+            watcher_mutations(db, "core", "DocType", "aorders.Widget").should eq(before + 1)
+          end
+        end
+      end
+
+      it "detects same-mtime content changes in a file larger than the hash buffer" do
+        with_watch_root do |root|
+          Facet::Database.with_db do |db|
+            watcher_reseed_core(db)
+            watcher_seed_domain(db, "aorders")
+            a_path = watcher_write_bundle(db, "aorders", root)
+            Facet::Domain::Scratch.dispose!(db, "aorders")
+            domain_file = File.join(a_path, "domain.yml")
+            original = File.read(domain_file)
+            large = original + "\n# " + ("x" * (128 * 1024)) + "chunk-marker-a\n"
+            File.write(domain_file, large)
+            mtime = File.info(domain_file).modification_time
+            watcher = watcher_build(root)
+            watcher_polls(watcher)
+            before = watcher_mutations(db, "core", "DocType", "aorders.Widget")
+
+            changed = large.sub("chunk-marker-a", "chunk-marker-b")
+            File.write(domain_file, changed)
+            File.utime(mtime, mtime, domain_file)
+            watcher_polls(watcher)
+
             watcher_mutations(db, "core", "DocType", "aorders.Widget").should eq(before + 1)
           end
         end

@@ -104,6 +104,13 @@ describe "Artifact::UploadGrants" do
 
       uri = URI.parse(minted.url)
       uid = uri.path.sub("/A/upload/", "")
+      with_redis do |redis|
+        ttl = redis.ttl("#{Facet::Artifact::UploadGrants::KEY_PREFIX}#{uid}")
+        ttl.should be_a(Int64)
+        ttl.as(Int64).should be > 0
+        ttl.as(Int64).should be <= Facet::Config.instance.artifact.upload_grant_ttl_seconds +
+                                   Facet::Artifact::UploadGrants::KEY_GRACE_S
+      end
       consumed = Facet::Artifact::UploadGrants.consume(uid, uri.query_params["exp"]?, uri.query_params["sig"]?)
       cap = consumed.as(Facet::Artifact::UploadGrants::Capability)
       cap.account_id.should eq(auth.account_id)

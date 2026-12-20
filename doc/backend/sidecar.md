@@ -194,6 +194,17 @@ content type is a caller error, never a 5xx. A body with no `Content-Type`
 header keeps the flat routes' tolerance: the body itself must parse.
 Read routes (GET) take no body and stay ungated.
 
+The GET collection accepts only `page` and `items`. The defaults are
+`page=1` and `items=100`. The shared request path caps `items` at 1000.
+Every other query parameter answers 422. This includes `filters`, `select`,
+`aggregate`, `field`, `scope`, `deleted`, and `sort`. The route always adds
+the host `target` filter.
+
+Pages use the shared collection envelope. `meta.count` counts matching rows
+from the page offset, up to 1000. `meta.more` is true only when the count was
+capped. The ETag includes the effective page and page size. The `sidecar`
+marker keeps these validators distinct from child-list validators.
+
 ### `Document::SidecarHandler`
 
 `SidecarHandler.create`, `list`, `read`, `update`, and `delete`
@@ -214,7 +225,7 @@ binds the same way through its `target__eq` integrity filter.
 | method     | signature (abridged)                                                                                                                                                                                                                                                                       | returns                                       |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
 | `create`   | `create(db, host_domain, host_doctype, host_id, segment, body : JSON::Any, auth_ctx) : Result \| ServiceError`                                                                                                                                                                            | creates one sidecar record, `404`/`400`/`422`/`403` on failure        |
-| `list`     | `list(db, host_domain, host_doctype, host_id, segment, auth_ctx) : Result \| ServiceError`                                                                                                                                                                                                | lists the host's sidecars, `403`/`404` on failure         |
+| `list`     | `list(db, host_domain, host_doctype, host_id, segment, auth_ctx, page : Int32 = 1, items_per_page : Int32 = 100) : Result \| ServiceError`                                                                                                                                                                                                | lists the host's sidecars, `403`/`404` on failure         |
 | `read`     | `read(db, host_domain, host_doctype, host_id, segment, sidecar_id, auth_ctx) : Document::Read::Result \| ServiceError`                                                                                                                                                                    | reads one sidecar record, `403` on a grant denial, non-disclosing `404` on a missing or invisible host |
 | `update`   | `update(db, host_domain, host_doctype, host_id, segment, sidecar_id, body : String, auth_ctx) : Document::Update::Result \| ServiceError`                                                                                                                                                 | updates one sidecar record, `403` on a grant denial, `404` on a missing or invisible host |
 | `delete`   | `delete(db, host_domain, host_doctype, host_id, segment, sidecar_id, auth_ctx) : Document::Delete::Result \| ServiceError`                                                                                                                                                                | tombstones one sidecar record, same gates as `update` |
@@ -513,7 +524,7 @@ a missing host, or one a grant holder cannot see, as the non-disclosing
 | `spec/rbac/sidecar_grant_spec.cr`             | `WriteEnforcer.authorize_sidecar_create` and `ReadEnforcer.sidecar_authorized?` — nested-grant allow, host-grant prefix allow, flat-grant denial, denial without a nested grant, system bypass.                              |
 | `spec/http/server_spec.cr`                    | Flat routes: 422 on `POST /Api/core/Comment`, plus read / update / delete through the flat routes.                                                                             |
 | `spec/agent_tools/sidecar_spec.cr`            | The host-scoped MCP tools — `create_sidecar` / `list_sidecars`: create + list happy paths, segment resolution (unknown segment → `InvalidParams` naming the declared segments), both gates, `core.Attachment` genericity, the flat-create hint on `create_document`. |
-| `spec/http/sidecar_integration_spec.cr`       | Nested routes: create + list happy path, host read 404, no-sidecar-grant 403, flat-grant-only 403, `target`-in-body 400, cross-domain nested grant (no flat `core.Comment`), `$mine` ownership end-to-end. Per-document nested routes: read / update / delete happy paths, unknown sidecar id, non-sidecar segment, host-read 404 denial, nested-grant-only caller works nested and is denied on the flat route, flat moderation still works for admins. Thread rules: same-host reply create, cross-host reply 422, reply-to-reply 422, reply to deleted 422, `reply_to` change/clear 422; `edited_at` stamped on body change only, unset at create, no stamp on same-body PATCH or value-identical `reply_to` PATCH. |
+| `spec/http/sidecar_integration_spec.cr`       | Nested routes: create + list happy path, host read 404, no-sidecar-grant 403, flat-grant-only 403, `target`-in-body 400, cross-domain nested grant (no flat `core.Comment`), `$mine` ownership end-to-end. Per-document nested routes: read / update / delete happy paths, unknown sidecar id, non-sidecar segment, host-read 404 denial, nested-grant-only caller works nested and is denied on the flat route, flat moderation still works for admins. Collection pagination covers small pages, the 100-row default, the 1000-row cap, ETag revalidation, and strict query admission. Thread rules: same-host reply create, cross-host reply 422, reply-to-reply 422, reply to deleted 422, `reply_to` change/clear 422; `edited_at` stamped on body change only, unset at create, no stamp on same-body PATCH or value-identical `reply_to` PATCH. |
 | `spec/event/subscriber/sidecar_sweep_spec.cr` | Tombstone on host delete, idempotency on redelivery, no-op on live host, no-op on sidecar-less doctype, malformed-event skip.                                                  |
 | `spec/cron/sidecar_reconcile_spec.cr`         | Hard-delete orphan, live-host untouched, soft-delete host backstop, idempotency, no-sidecar-doctype no-op, dotted-id-split contract.                                           |
 

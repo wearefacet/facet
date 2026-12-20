@@ -192,8 +192,8 @@ domain, doctype, doc_id, limit: 100)` returns
 3. Referring pairs: `SELECT DISTINCT src_domain, src_doctype FROM
    document_links WHERE target = $1`. This set is internal — never exposed
    with counts.
-4. Fan-out over every readable `(domain, doctype)` pair
-   (`RBAC::ReadEnforcer.readable_doctypes`, all domains — backlinks cross
+4. Fan-out over readable `(domain, doctype)` pairs in bounded keyset batches
+   (`RBAC::ReadEnforcer.each_readable_doctype`, all domains — backlinks cross
    domains), keeping the enumeration's order and skipping the pairs absent
    from step 3. A doctype with no referrer is never queried. Per pair: the
    join query above with that doctype's `list_where_clauses` AND-composed,

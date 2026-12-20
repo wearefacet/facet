@@ -89,12 +89,12 @@ module Facet
           return
         end
 
-        items, count, more = Database.with_db(:read_only) do |db|
-          List.list(db, account_id, only_unread: only_unread, kind: kind,
+        items, count, more, next_page = Database.with_db(:read_only) do |db|
+          List.list_with_next_page(db, account_id, only_unread: only_unread, kind: kind,
             page: page, per_page: per_page, app_id: app_id)
         end
 
-        Facet::HTTP::Helpers.write_json(env, 200, list_body(items, count, more))
+        Facet::HTTP::Helpers.write_json(env, 200, list_body(items, count, more, next_page))
       end
 
       private def self.handle_unread_count(env) : Nil
@@ -210,10 +210,10 @@ module Facet
         ) { |rs| rs.read(Time?) }
       end
 
-      private def self.list_body(items : Array(Item), count : Int32, more : Bool) : String
+      private def self.list_body(items : Array(Item), count : Int32, more : Bool, next_page : Bool) : String
         {
           data: items.map { |item| item_payload(item) },
-          meta: {count: count, more: more},
+          meta: {count: count, more: more, next_page: next_page},
         }.to_json
       end
 

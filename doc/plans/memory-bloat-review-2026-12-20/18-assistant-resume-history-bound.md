@@ -1,7 +1,9 @@
 # MB-18 — Bound assistant resume history and define replay semantics
 
 **Severity:** Medium
-**Status:** Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status:** Held for user input; no implementation remains for this item.
+
+**Held decision:** Choose the history bound and replay semantics, including full-replay compatibility.
 
 ## Evidence
 - `src/assistant/resume.cr:51-69` calls `Turn.list` and appends messages from every eligible turn. `src/assistant/turn.cr:343-354` provides no page bound.

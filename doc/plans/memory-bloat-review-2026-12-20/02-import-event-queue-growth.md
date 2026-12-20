@@ -1,7 +1,9 @@
 # MB-02 — Bound import event buffering without early publication
 
 **Severity:** High
-**Status:** Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status:** Held for user input; no implementation remains for this item.
+
+**Held decision:** Choose a transactional outbox or disk-spooled replay. Publication stays after commit.
 
 ## Evidence
 - `src/event/publisher.cr:95-122` appends one fiber-local `PendingEvent` for every enqueue call.

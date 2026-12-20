@@ -21,28 +21,29 @@ describe Facet::IAM::Challenge do
 
       # Create a challenge in Redis
       challenge_id = Facet::Util::ScriptHelpers.ulid
-      r = Facet::IAM::RedisSession.redis
-      r.hset(
-        "challenge:#{challenge_id}",
-        "account_id", account_id,
-        "active_role", "iam.Roles.admin",
-        "type", "totp",
-        "cookie_requested", "false",
-        "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
-        "attempts_remaining", "5",
-      )
-      r.expire("challenge:#{challenge_id}", 300)
+      Facet::Redis.with_client do |r|
+        r.hset(
+          "challenge:#{challenge_id}",
+          "account_id", account_id,
+          "active_role", "iam.Roles.admin",
+          "type", "totp",
+          "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
+          "attempts_remaining", "5",
+        )
+        r.expire("challenge:#{challenge_id}", 300)
 
-      # Generate a valid TOTP code
-      code = Facet::IAM::TOTP.generate(secret)
+        # Generate a valid TOTP code
+        code = Facet::IAM::TOTP.generate(secret)
 
-      # Complete the challenge
-      result = Facet::IAM::Challenge.call(db, challenge_id, code)
-      result.should be_a(Facet::IAM::Challenge::TokensEmitted)
-      token_result = result.as(Facet::IAM::Challenge::TokensEmitted).result
-      token_result.account_id.should eq(account_id)
-      token_result.active_role.should eq("iam.Roles.admin")
-      token_result.access_token.should_not be_empty
+        # Complete the challenge
+        result = Facet::IAM::Challenge.call(db, challenge_id, code)
+        result.should be_a(Facet::IAM::Challenge::TokensEmitted)
+        token_result = result.as(Facet::IAM::Challenge::TokensEmitted).result
+        token_result.account_id.should eq(account_id)
+        token_result.active_role.should eq("iam.Roles.admin")
+        token_result.access_token.should_not be_empty
+      end
     end
   end
 
@@ -81,23 +82,24 @@ describe Facet::IAM::Challenge do
       ctx = create_mfa_account(db)
 
       challenge_id = Facet::Util::ScriptHelpers.ulid
-      r = Facet::IAM::RedisSession.redis
-      r.hset(
-        "challenge:#{challenge_id}",
-        "account_id", ctx[:account_id],
-        "active_role", "iam.Roles.admin",
-        "type", "totp",
-        "cookie_requested", "false",
-        "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
-        "attempts_remaining", "5",
-      )
-      r.expire("challenge:#{challenge_id}", 300)
+      Facet::Redis.with_client do |r|
+        r.hset(
+          "challenge:#{challenge_id}",
+          "account_id", ctx[:account_id],
+          "active_role", "iam.Roles.admin",
+          "type", "totp",
+          "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
+          "attempts_remaining", "5",
+        )
+        r.expire("challenge:#{challenge_id}", 300)
 
-      result = Facet::IAM::Challenge.call(db, challenge_id, "000000")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
-      err.message.should contain("Invalid code")
+        result = Facet::IAM::Challenge.call(db, challenge_id, "000000")
+        result.should be_a(Facet::ServiceError)
+        err = result.as(Facet::ServiceError)
+        err.status.should eq(401)
+        err.message.should contain("Invalid code")
+      end
     end
   end
 
@@ -106,23 +108,24 @@ describe Facet::IAM::Challenge do
       ctx = create_mfa_account(db)
 
       challenge_id = Facet::Util::ScriptHelpers.ulid
-      r = Facet::IAM::RedisSession.redis
-      r.hset(
-        "challenge:#{challenge_id}",
-        "account_id", ctx[:account_id],
-        "active_role", "iam.Roles.admin",
-        "type", "totp",
-        "cookie_requested", "false",
-        "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
-        "attempts_remaining", "2",
-      )
-      r.expire("challenge:#{challenge_id}", 300)
+      Facet::Redis.with_client do |r|
+        r.hset(
+          "challenge:#{challenge_id}",
+          "account_id", ctx[:account_id],
+          "active_role", "iam.Roles.admin",
+          "type", "totp",
+          "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
+          "attempts_remaining", "2",
+        )
+        r.expire("challenge:#{challenge_id}", 300)
 
-      result = Facet::IAM::Challenge.call(db, challenge_id, "000000")
-      result.should be_a(Facet::ServiceError)
-      err = result.as(Facet::ServiceError)
-      err.status.should eq(401)
-      err.message.should eq("Invalid code. 1 attempt remaining.")
+        result = Facet::IAM::Challenge.call(db, challenge_id, "000000")
+        result.should be_a(Facet::ServiceError)
+        err = result.as(Facet::ServiceError)
+        err.status.should eq(401)
+        err.message.should eq("Invalid code. 1 attempt remaining.")
+      end
     end
   end
 
@@ -141,29 +144,30 @@ describe Facet::IAM::Challenge do
       secret = ctx[:secret]
 
       challenge_id = Facet::Util::ScriptHelpers.ulid
-      r = Facet::IAM::RedisSession.redis
-      r.hset(
-        "challenge:#{challenge_id}",
-        "account_id", ctx[:account_id],
-        "active_role", "iam.Roles.admin",
-        "type", "totp",
-        "cookie_requested", "false",
-        "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
-        "attempts_remaining", "5",
-      )
-      r.expire("challenge:#{challenge_id}", 300)
+      Facet::Redis.with_client do |r|
+        r.hset(
+          "challenge:#{challenge_id}",
+          "account_id", ctx[:account_id],
+          "active_role", "iam.Roles.admin",
+          "type", "totp",
+          "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
+          "attempts_remaining", "5",
+        )
+        r.expire("challenge:#{challenge_id}", 300)
 
-      code = Facet::IAM::TOTP.generate(secret)
+        code = Facet::IAM::TOTP.generate(secret)
 
-      # First use succeeds
-      result1 = Facet::IAM::Challenge.call(db, challenge_id, code)
-      result1.should be_a(Facet::IAM::Challenge::TokensEmitted)
+        # First use succeeds
+        result1 = Facet::IAM::Challenge.call(db, challenge_id, code)
+        result1.should be_a(Facet::IAM::Challenge::TokensEmitted)
 
-      # Second use with same code should be rejected (challenge was deleted)
-      result2 = Facet::IAM::Challenge.call(db, challenge_id, code)
-      result2.should be_a(Facet::ServiceError)
-      err = result2.as(Facet::ServiceError)
-      err.message.should contain("Challenge not found or expired")
+        # Second use with same code should be rejected (challenge was deleted)
+        result2 = Facet::IAM::Challenge.call(db, challenge_id, code)
+        result2.should be_a(Facet::ServiceError)
+        err = result2.as(Facet::ServiceError)
+        err.message.should contain("Challenge not found or expired")
+      end
     end
   end
 
@@ -175,99 +179,9 @@ describe Facet::IAM::Challenge do
 
       # First challenge — consume the TOTP code successfully.
       challenge_id_1 = Facet::Util::ScriptHelpers.ulid
-      r = Facet::IAM::RedisSession.redis
-      r.hset(
-        "challenge:#{challenge_id_1}",
-        "account_id", account_id,
-        "active_role", "iam.Roles.admin",
-        "type", "totp",
-        "cookie_requested", "false",
-        "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
-        "attempts_remaining", "5",
-      )
-      r.expire("challenge:#{challenge_id_1}", 300)
-
-      code = Facet::IAM::TOTP.generate(secret)
-      result1 = Facet::IAM::Challenge.call(db, challenge_id_1, code)
-      result1.should be_a(Facet::IAM::Challenge::TokensEmitted)
-
-      # A second challenge for the same account presenting the same code must be
-      # rejected as a replay (last_totp_step already advanced), even though
-      # this is a fresh challenge_id.
-      challenge_id_2 = Facet::Util::ScriptHelpers.ulid
-      r.hset(
-        "challenge:#{challenge_id_2}",
-        "account_id", account_id,
-        "active_role", "iam.Roles.admin",
-        "type", "totp",
-        "cookie_requested", "false",
-        "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
-        "attempts_remaining", "5",
-      )
-      r.expire("challenge:#{challenge_id_2}", 300)
-
-      result2 = Facet::IAM::Challenge.call(db, challenge_id_2, code)
-      result2.should be_a(Facet::ServiceError)
-      err = result2.as(Facet::ServiceError)
-      err.status.should eq(401)
-      err.message.should contain("Code already used")
-
-      # The replayed challenge should have been deleted.
-      remaining = r.hgetall("challenge:#{challenge_id_2}")
-      (remaining.is_a?(Array) && remaining.empty?).should be_true
-    end
-  end
-
-  it "decrements attempts and locks out after 5 failures" do
-    with_db do |db|
-      ctx = create_mfa_account(db)
-
-      challenge_id = Facet::Util::ScriptHelpers.ulid
-      r = Facet::IAM::RedisSession.redis
-      r.hset(
-        "challenge:#{challenge_id}",
-        "account_id", ctx[:account_id],
-        "active_role", "iam.Roles.admin",
-        "type", "totp",
-        "cookie_requested", "false",
-        "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
-        "attempts_remaining", "5",
-      )
-      r.expire("challenge:#{challenge_id}", 300)
-
-      # Use up all attempts — the 5th attempt triggers lockout + deletes the challenge
-      lockout_reached = false
-      5.times do |_|
-        result = Facet::IAM::Challenge.call(db, challenge_id, "000000")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        if err.status == 429
-          lockout_reached = true
-          err.message.should contain("Too many attempts")
-          break
-        end
-        # First 4 attempts get 401 with remaining count
-        err.status.should eq(401)
-        err.message.should match(/attempts? remaining/)
-      end
-      lockout_reached.should be_true
-
-      # Lockout should also be set on the account
-      Facet::IAM::LoginThrottle.locked_out?(ctx[:account_id]).should be_true
-    end
-  end
-
-  describe "backup_code method" do
-    it "completes the challenge with a valid backup code" do
-      with_db do |db|
-        ctx = create_mfa_account(db)
-        account_id = ctx[:account_id]
-        code = Facet::IAM::BackupCodes.generate(db, account_id).codes.first
-
-        challenge_id = Facet::Util::ScriptHelpers.ulid
-        r = Facet::IAM::RedisSession.redis
+      Facet::Redis.with_client do |r|
         r.hset(
-          "challenge:#{challenge_id}",
+          "challenge:#{challenge_id_1}",
           "account_id", account_id,
           "active_role", "iam.Roles.admin",
           "type", "totp",
@@ -275,45 +189,15 @@ describe Facet::IAM::Challenge do
           "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
           "attempts_remaining", "5",
         )
-        r.expire("challenge:#{challenge_id}", 300)
+        r.expire("challenge:#{challenge_id_1}", 300)
 
-        result = Facet::IAM::Challenge.call(db, challenge_id, code, "backup_code")
-        result.should be_a(Facet::IAM::Challenge::TokensEmitted)
-        token_result = result.as(Facet::IAM::Challenge::TokensEmitted).result
-        token_result.account_id.should eq(account_id)
-        token_result.access_token.should_not be_empty
+        code = Facet::IAM::TOTP.generate(secret)
+        result1 = Facet::IAM::Challenge.call(db, challenge_id_1, code)
+        result1.should be_a(Facet::IAM::Challenge::TokensEmitted)
 
-        # The code is single-use, and the challenge is gone.
-        Facet::IAM::BackupCodes.consume(db, account_id, code).should be_false
-        remaining = r.hgetall("challenge:#{challenge_id}")
-        (remaining.is_a?(Array) && remaining.empty?).should be_true
-      end
-    end
-
-    it "accepts the dashed display form and rejects it on replay" do
-      with_db do |db|
-        ctx = create_mfa_account(db)
-        account_id = ctx[:account_id]
-        code = Facet::IAM::BackupCodes.generate(db, account_id).codes.first
-
-        challenge_id = Facet::Util::ScriptHelpers.ulid
-        r = Facet::IAM::RedisSession.redis
-        r.hset(
-          "challenge:#{challenge_id}",
-          "account_id", account_id,
-          "active_role", "iam.Roles.admin",
-          "type", "totp",
-          "cookie_requested", "false",
-          "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
-          "attempts_remaining", "5",
-        )
-        r.expire("challenge:#{challenge_id}", 300)
-
-        result = Facet::IAM::Challenge.call(db, challenge_id, code.delete('-').upcase, "backup_code")
-        result.should be_a(Facet::IAM::Challenge::TokensEmitted)
-
-        # A second challenge presenting the same code burns an attempt —
-        # the consume already happened, so the limiter treats it as a guess.
+        # A second challenge for the same account presenting the same code must be
+        # rejected as a replay (last_totp_step already advanced), even though
+        # this is a fresh challenge_id.
         challenge_id_2 = Facet::Util::ScriptHelpers.ulid
         r.hset(
           "challenge:#{challenge_id_2}",
@@ -326,11 +210,135 @@ describe Facet::IAM::Challenge do
         )
         r.expire("challenge:#{challenge_id_2}", 300)
 
-        replay = Facet::IAM::Challenge.call(db, challenge_id_2, code, "backup_code")
-        replay.should be_a(Facet::ServiceError)
-        err = replay.as(Facet::ServiceError)
+        result2 = Facet::IAM::Challenge.call(db, challenge_id_2, code)
+        result2.should be_a(Facet::ServiceError)
+        err = result2.as(Facet::ServiceError)
         err.status.should eq(401)
-        err.message.should contain("Invalid code")
+        err.message.should contain("Code already used")
+
+        # The replayed challenge should have been deleted.
+        remaining = r.hgetall("challenge:#{challenge_id_2}")
+        (remaining.is_a?(Array) && remaining.empty?).should be_true
+      end
+    end
+  end
+
+  it "decrements attempts and locks out after 5 failures" do
+    with_db do |db|
+      ctx = create_mfa_account(db)
+
+      challenge_id = Facet::Util::ScriptHelpers.ulid
+      Facet::Redis.with_client do |r|
+        r.hset(
+          "challenge:#{challenge_id}",
+          "account_id", ctx[:account_id],
+          "active_role", "iam.Roles.admin",
+          "type", "totp",
+          "cookie_requested", "false",
+          "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
+          "attempts_remaining", "5",
+        )
+        r.expire("challenge:#{challenge_id}", 300)
+
+        # Use up all attempts — the 5th attempt triggers lockout + deletes the challenge
+        lockout_reached = false
+        5.times do |_|
+          result = Facet::IAM::Challenge.call(db, challenge_id, "000000")
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          if err.status == 429
+            lockout_reached = true
+            err.message.should contain("Too many attempts")
+            break
+          end
+          # First 4 attempts get 401 with remaining count
+          err.status.should eq(401)
+          err.message.should match(/attempts? remaining/)
+        end
+        lockout_reached.should be_true
+
+        # Lockout should also be set on the account
+        Facet::IAM::LoginThrottle.locked_out?(ctx[:account_id]).should be_true
+      end
+    end
+  end
+
+  describe "backup_code method" do
+    it "completes the challenge with a valid backup code" do
+      with_db do |db|
+        ctx = create_mfa_account(db)
+        account_id = ctx[:account_id]
+        code = Facet::IAM::BackupCodes.generate(db, account_id).codes.first
+
+        challenge_id = Facet::Util::ScriptHelpers.ulid
+        Facet::Redis.with_client do |r|
+          r.hset(
+            "challenge:#{challenge_id}",
+            "account_id", account_id,
+            "active_role", "iam.Roles.admin",
+            "type", "totp",
+            "cookie_requested", "false",
+            "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
+            "attempts_remaining", "5",
+          )
+          r.expire("challenge:#{challenge_id}", 300)
+
+          result = Facet::IAM::Challenge.call(db, challenge_id, code, "backup_code")
+          result.should be_a(Facet::IAM::Challenge::TokensEmitted)
+          token_result = result.as(Facet::IAM::Challenge::TokensEmitted).result
+          token_result.account_id.should eq(account_id)
+          token_result.access_token.should_not be_empty
+
+          # The code is single-use, and the challenge is gone.
+          Facet::IAM::BackupCodes.consume(db, account_id, code).should be_false
+          remaining = r.hgetall("challenge:#{challenge_id}")
+          (remaining.is_a?(Array) && remaining.empty?).should be_true
+        end
+      end
+    end
+
+    it "accepts the dashed display form and rejects it on replay" do
+      with_db do |db|
+        ctx = create_mfa_account(db)
+        account_id = ctx[:account_id]
+        code = Facet::IAM::BackupCodes.generate(db, account_id).codes.first
+
+        challenge_id = Facet::Util::ScriptHelpers.ulid
+        Facet::Redis.with_client do |r|
+          r.hset(
+            "challenge:#{challenge_id}",
+            "account_id", account_id,
+            "active_role", "iam.Roles.admin",
+            "type", "totp",
+            "cookie_requested", "false",
+            "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
+            "attempts_remaining", "5",
+          )
+          r.expire("challenge:#{challenge_id}", 300)
+
+          result = Facet::IAM::Challenge.call(db, challenge_id, code.delete('-').upcase, "backup_code")
+          result.should be_a(Facet::IAM::Challenge::TokensEmitted)
+
+          # A second challenge presenting the same code burns an attempt —
+          # the consume already happened, so the limiter treats it as a guess.
+          challenge_id_2 = Facet::Util::ScriptHelpers.ulid
+          r.hset(
+            "challenge:#{challenge_id_2}",
+            "account_id", account_id,
+            "active_role", "iam.Roles.admin",
+            "type", "totp",
+            "cookie_requested", "false",
+            "password_version", Facet::IAM::CredentialRevocation.password_version(db, account_id).to_s,
+            "attempts_remaining", "5",
+          )
+          r.expire("challenge:#{challenge_id_2}", 300)
+
+          replay = Facet::IAM::Challenge.call(db, challenge_id_2, code, "backup_code")
+          replay.should be_a(Facet::ServiceError)
+          err = replay.as(Facet::ServiceError)
+          err.status.should eq(401)
+          err.message.should contain("Invalid code")
+        end
       end
     end
 
@@ -340,27 +348,28 @@ describe Facet::IAM::Challenge do
         Facet::IAM::BackupCodes.generate(db, ctx[:account_id])
 
         challenge_id = Facet::Util::ScriptHelpers.ulid
-        r = Facet::IAM::RedisSession.redis
-        r.hset(
-          "challenge:#{challenge_id}",
-          "account_id", ctx[:account_id],
-          "active_role", "iam.Roles.admin",
-          "type", "totp",
-          "cookie_requested", "false",
-          "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
-          "attempts_remaining", "5",
-        )
-        r.expire("challenge:#{challenge_id}", 300)
+        Facet::Redis.with_client do |r|
+          r.hset(
+            "challenge:#{challenge_id}",
+            "account_id", ctx[:account_id],
+            "active_role", "iam.Roles.admin",
+            "type", "totp",
+            "cookie_requested", "false",
+            "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
+            "attempts_remaining", "5",
+          )
+          r.expire("challenge:#{challenge_id}", 300)
 
-        result = Facet::IAM::Challenge.call(db, challenge_id, "0000-0000", "backup_code")
-        result.should be_a(Facet::ServiceError)
-        err = result.as(Facet::ServiceError)
-        err.status.should eq(401)
-        err.message.should contain("Invalid code")
+          result = Facet::IAM::Challenge.call(db, challenge_id, "0000-0000", "backup_code")
+          result.should be_a(Facet::ServiceError)
+          err = result.as(Facet::ServiceError)
+          err.status.should eq(401)
+          err.message.should contain("Invalid code")
 
-        # The attempt was counted on the live challenge.
-        attempts = r.hget("challenge:#{challenge_id}", "attempts_remaining")
-        attempts.to_s.should eq("4")
+          # The attempt was counted on the live challenge.
+          attempts = r.hget("challenge:#{challenge_id}", "attempts_remaining")
+          attempts.to_s.should eq("4")
+        end
       end
     end
 
@@ -370,32 +379,33 @@ describe Facet::IAM::Challenge do
         Facet::IAM::BackupCodes.generate(db, ctx[:account_id])
 
         challenge_id = Facet::Util::ScriptHelpers.ulid
-        r = Facet::IAM::RedisSession.redis
-        r.hset(
-          "challenge:#{challenge_id}",
-          "account_id", ctx[:account_id],
-          "active_role", "iam.Roles.admin",
-          "type", "totp",
-          "cookie_requested", "false",
-          "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
-          "attempts_remaining", "5",
-        )
-        r.expire("challenge:#{challenge_id}", 300)
+        Facet::Redis.with_client do |r|
+          r.hset(
+            "challenge:#{challenge_id}",
+            "account_id", ctx[:account_id],
+            "active_role", "iam.Roles.admin",
+            "type", "totp",
+            "cookie_requested", "false",
+            "password_version", Facet::IAM::CredentialRevocation.password_version(db, ctx[:account_id]).to_s,
+            "attempts_remaining", "5",
+          )
+          r.expire("challenge:#{challenge_id}", 300)
 
-        lockout_reached = false
-        5.times do
-          result = Facet::IAM::Challenge.call(db, challenge_id, "0000-0000", "backup_code")
-          result.should be_a(Facet::ServiceError)
-          err = result.as(Facet::ServiceError)
-          if err.status == 429
-            lockout_reached = true
-            err.message.should contain("Too many attempts")
-            break
+          lockout_reached = false
+          5.times do
+            result = Facet::IAM::Challenge.call(db, challenge_id, "0000-0000", "backup_code")
+            result.should be_a(Facet::ServiceError)
+            err = result.as(Facet::ServiceError)
+            if err.status == 429
+              lockout_reached = true
+              err.message.should contain("Too many attempts")
+              break
+            end
+            err.status.should eq(401)
           end
-          err.status.should eq(401)
+          lockout_reached.should be_true
+          Facet::IAM::LoginThrottle.locked_out?(ctx[:account_id]).should be_true
         end
-        lockout_reached.should be_true
-        Facet::IAM::LoginThrottle.locked_out?(ctx[:account_id]).should be_true
       end
     end
   end

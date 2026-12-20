@@ -9,10 +9,13 @@ require "../../event"
 require "../../index"
 require "../../index/retry_cli"
 require "../../rbac"
+require "../drop"
 
 require "./archive"
+require "./batch_budget"
 require "./export"
 require "./import"
+require "./bulk_documents"
 require "./service_error_format"
 
 module Facet
@@ -96,8 +99,8 @@ module Facet
         end
 
         # `facet domain:import <path>[,path,...] [--into <domain>[,domain,...]]
-        #                       [--merge] [--chunk-size N] [--resume]
-        #                       [--drop-on-failure]`.
+        #                       [--merge] [--chunk-size N] [--chunk-bytes N]
+        #                       [--resume] [--drop-on-failure]`.
         #
         # Reads the bundle from each `path` (directory, `.zip`, or
         # `.tar.gz`), then applies it via `Import.call`. Multiple paths are
@@ -111,15 +114,15 @@ module Facet
         # events instead of requiring Redis. First failure aborts the chain.
         #
         # A bundle that carries documents imports through the two-phase
-        # bulk path: a fresh target writes in `--chunk-size` chunks (each
-        # commits on its own), `--resume` continues a failed run by
+        # bulk path: a fresh target writes in row- and byte-bounded chunks
+        # (each commits on its own), `--resume` continues a failed run by
         # skipping the ids that already committed, and `--drop-on-failure`
         # drops the target domain when the write phase fails — its rows in
         # the append-only `mutations` log stay (the drop is not a rollback).
         # A merge with documents stays on the single-transaction path,
         # capped at `import_export.max_import_rows`.
         def self.run_import(args : Array(String)) : Int32
-          paths, into_list, merge, chunk_size, resume, drop_on_failure = parse_import_args(args)
+          paths, into_list, merge, chunk_size, chunk_bytes, resume, drop_on_failure = parse_import_args(args)
 
           Facet::Event::Publisher.manager = Event::InProcessManager.new
           Facet::Index::Manager.synchronous = true
@@ -143,6 +146,7 @@ module Facet
                   bulk_documents: true,
                   resume: resume,
                   chunk_size: chunk_size,
+                  chunk_bytes: chunk_bytes,
                 )
               rescue ex : Archive::Error
                 # The bulk path reads the document shards inside
@@ -269,19 +273,20 @@ module Facet
         end
 
         # Parses `domain:import` arguments. Returns
-        # `{paths, into_list, merge, chunk_size, resume, drop_on_failure}`.
+        # `{paths, into_list, merge, chunk_size, chunk_bytes, resume, drop_on_failure}`.
         # `paths` is the list of bundle paths (whitespace- and comma-
         # separated forms are both accepted). `into_list` is `nil` per slot
         # when `--into` was absent, an aligned list of target domain names
         # when `--into` was passed with the same number of slots, or
         # rejected when the count is mismatched.
-        private def self.parse_import_args(args : Array(String)) : {Array(String), Array(String?), Bool, Int32, Bool, Bool}
+        private def self.parse_import_args(args : Array(String)) : {Array(String), Array(String?), Bool, Int32, Int64, Bool, Bool}
           into_raw : String? = nil
           merge = false
-          chunk_size = 5_000
+          chunk_size = BatchBudget.bulk_chunk_rows
+          chunk_bytes = BatchBudget.bulk_chunk_bytes
           resume = false
           drop_on_failure = false
-          banner = "Usage: facet domain:import <path>[,path,...] [--into <domain>[,domain,...]] [--merge] [--chunk-size N] [--resume] [--drop-on-failure]"
+          banner = "Usage: facet domain:import <path>[,path,...] [--into <domain>[,domain,...]] [--merge] [--chunk-size N] [--chunk-bytes N] [--resume] [--drop-on-failure]"
           positional = Facet::CLI.parse_options(args) do |parser|
             parser.banner = banner
             parser.on("--into DOMAINS", "Target domain name(s); comma-separated when multiple paths are passed (counts must align)") do |d|
@@ -290,13 +295,27 @@ module Facet
             parser.on("--merge", "Allow importing over an existing domain (creates the domain when missing; the version gate applies to existing doctypes)") do
               merge = true
             end
-            parser.on("--chunk-size N", "Rows per committed chunk of a --with-documents bulk import (default 5000)") do |n|
+            parser.on("--chunk-size N", "Rows per committed chunk (default #{BatchBudget.bulk_chunk_rows}, maximum #{BatchBudget.cli_max_chunk_rows})") do |n|
               begin
                 chunk_size = n.to_i
               rescue ArgumentError
                 abort "Error: --chunk-size must be an integer.\n#{banner}"
               end
               abort "Error: --chunk-size must be greater than zero.\n#{banner}" if chunk_size <= 0
+              if chunk_size > BatchBudget.cli_max_chunk_rows
+                abort "Error: --chunk-size must not exceed #{BatchBudget.cli_max_chunk_rows}.\n#{banner}"
+              end
+            end
+            parser.on("--chunk-bytes N", "Byte budget per committed chunk (default #{BatchBudget.bulk_chunk_bytes}, maximum #{BatchBudget.cli_max_chunk_bytes})") do |n|
+              begin
+                chunk_bytes = n.to_i64
+              rescue ArgumentError
+                abort "Error: --chunk-bytes must be an integer.\n#{banner}"
+              end
+              abort "Error: --chunk-bytes must be greater than zero.\n#{banner}" if chunk_bytes <= 0
+              if chunk_bytes > BatchBudget.cli_max_chunk_bytes
+                abort "Error: --chunk-bytes must not exceed #{BatchBudget.cli_max_chunk_bytes}.\n#{banner}"
+              end
             end
             parser.on("--resume", "Continue a failed --with-documents import: the standing definitions are kept and the already-committed document ids are skipped") do
               resume = true
@@ -314,7 +333,7 @@ module Facet
             abort "Error: at least one bundle path is required.\n#{banner}"
           end
           into_list = parse_into_list(into_raw, paths.size, banner)
-          {paths, into_list, merge, chunk_size, resume, drop_on_failure}
+          {paths, into_list, merge, chunk_size, chunk_bytes, resume, drop_on_failure}
         end
 
         # Resolves `--into` to a per-slot aligned list of target domain

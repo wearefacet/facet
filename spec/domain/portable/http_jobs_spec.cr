@@ -3,6 +3,7 @@
 
 require "../../spec_helper"
 require "json"
+require "file_utils"
 
 require "../../../src/domain/portable"
 require "../../../src/import_export/job_outcome"
@@ -77,9 +78,10 @@ private def portable_job_import_payload(
   into : String? = nil,
   merge : Bool = false,
   role_id : String = "iam.Roles.admin",
+  format : String = "zip",
 ) : JSON::Any
   bundle = portable_job_bundle(db, source)
-  path = File.tempname("spec-job-bundle", ".zip")
+  path = File.tempname("spec-job-bundle", ".#{format}")
   Facet::Domain::Portable::Archive.write(bundle, path)
   # Fixture staging writes an ownerless bundle; the import job reads it
   # by id, never by provenance.
@@ -291,6 +293,7 @@ describe Facet::Domain::Portable::ImportJob do
 
   it "fails expected for a bundle carrying document data" do
     with_db do |db|
+      bundle : Facet::Domain::Portable::Archive::Bundle?
       portable_job_reseed_core(db)
       portable_job_seed_domain(db, "jobdocsrc")
       Facet::Mutation::Client.create(
@@ -324,6 +327,8 @@ describe Facet::Domain::Portable::ImportJob do
       job_result.status.should eq(Facet::Jobs::Handler::Kind::Failed)
       job_result.error.not_nil!.should contain("definition-only")
       job_result.result.not_nil!["expected"].as_bool.should be_true
+    ensure
+      bundle.try(&.close)
     end
   end
 
@@ -472,6 +477,66 @@ describe Facet::Domain::Portable::ImportJob do
       result.result.not_nil!["expected"].as_bool.should be_true
 
       Facet::Util::Projections.exists?(db, "core", "Domain", "jobauthviewtgt").should be_false
+    end
+  end
+
+  it "deletes the job spool and tar scratch after success" do
+    with_db do |db|
+      portable_job_reseed_core(db)
+      portable_job_seed_domain(db, "jobimptar")
+      payload = portable_job_import_payload(db, "jobimptar", into: "jobimptarnew", format: "tar.gz")
+      job_id = portable_job_insert_import(db, payload)
+      spool_pattern = File.join(Dir.tempdir, "*facet-domain-import*")
+      scratch_pattern = File.join(Dir.tempdir, "*facet-domain-bundle-extract*")
+      spool_before = Dir.glob(spool_pattern).sort!
+      scratch_before = Dir.glob(scratch_pattern).sort!
+
+      result = portable_job_execute(db, job_id)
+      result.status.should eq(Facet::Jobs::Handler::Kind::Succeeded)
+      Dir.glob(spool_pattern).sort!.should eq(spool_before)
+      Dir.glob(scratch_pattern).sort!.should eq(scratch_before)
+    end
+  end
+
+  it "deletes a partial job spool when the artifact copy fails" do
+    with_db do |db|
+      portable_job_reseed_core(db)
+      Facet::Artifact::Uploader.configure_storages!
+      artifact_id = Facet::Util::ScriptHelpers.ulid
+      relative_path = "spec-failed-copy-#{Random::Secure.hex(6)}"
+      object_dir = File.join(Facet::Config.instance.artifact.storage.directory, relative_path)
+      Dir.mkdir_p(object_dir)
+      Facet::Artifact::Store.insert_artifact(
+        db, artifact_id, "broken.zip", "application/zip", 1_i64, "0" * 64, relative_path
+      )
+
+      io = Facet::Artifact::Uploader.open(relative_path)
+      begin
+        expect_raises(IO::Error) { io.read(Bytes.new(1)) }
+      ensure
+        io.close
+      end
+
+      payload = {
+        "bundle_artifact_id" => JSON::Any.new(artifact_id),
+        "source_domain"      => JSON::Any.new("jobcopy"),
+        "into"               => JSON::Any.new("jobcopynew"),
+        "merge"              => JSON::Any.new(false),
+        "account_id"         => JSON::Any.new("iam.Account.owner"),
+        "role_id"            => JSON::Any.new("iam.Roles.admin"),
+      } of String => JSON::Any
+      job_id = portable_job_insert_import(db, JSON.parse(payload.to_json))
+      pattern = File.join(Dir.tempdir, "*facet-domain-import*")
+      before = Dir.glob(pattern).sort!
+
+      begin
+        expect_raises(Exception) { portable_job_execute(db, job_id) }
+        Dir.glob(pattern).sort!.should eq(before)
+      ensure
+        db.exec("DELETE FROM background_jobs WHERE id = $1", job_id)
+        db.exec("DELETE FROM artifacts WHERE id = $1", artifact_id)
+        FileUtils.rm_r(object_dir) if Dir.exists?(object_dir)
+      end
     end
   end
 end

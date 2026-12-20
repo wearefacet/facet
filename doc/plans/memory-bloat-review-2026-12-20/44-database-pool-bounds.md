@@ -1,7 +1,9 @@
 # MB-44 — Bound every database pool
 
 **Severity**: High
-**Status**: Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status**: Held for user input; no implementation remains for this item.
+
+**Held decision:** Approve finite database-pool defaults, including whether pool roles need different values.
 
 ## Evidence
 - `lib/db/src/db/pool.cr:7-25` defines `max_pool_size = 0` as no maximum.

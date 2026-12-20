@@ -342,21 +342,29 @@ The streaming endpoint is the same `POST /Api/assistant/conversations/:id/stream
 
 All tool callbacks return a JSON string in the shared `Facet::Assistant::Tools` envelope (`src/assistant/tools.cr`). Success: `{"ok":true,"data":...}`. Error: `{"ok":false,"error":"...","details":[...]}`.
 
+`list_domains`, `list_doctypes`, `list_document_views`, and
+`list_collection_views` accept `limit` (1–100, default 100) and `cursor`.
+Their success envelopes add `limit`, `cursor`, `next_cursor`, and `has_more`
+beside `ok` and `data`. The existing `data` shape stays unchanged. Pages use
+`id` order and a `limit + 1` probe. The final page sets `has_more` to false and
+`next_cursor` to null. Invalid pagination returns the normal tool error
+envelope.
+
 Database-backed callbacks run on the agent fiber, concurrently with the drain fiber's checkpoint writes. They open their own connection per call (the registrar's `register_db_tool` wrapper) and never capture a route connection — see `doc/backend/agent-conversations.md` → Fiber ownership.
 
 **Exception:** `read_skill` returns the skill's raw markdown body on success (no envelope) — the body already begins with a `# Title` heading. Returning it raw avoids JSON-escaping the markdown. Errors still use the standard envelope.
 
 | Name | Scope | Description |
 |---|---|---|
-| `list_domains` | read | List all live `core.Domain` projections. |
-| `list_doctypes` | read | List doctype summary rows for a domain (default: draft). |
+| `list_domains` | read | List one bounded page of `core.Domain` projections. |
+| `list_doctypes` | read | List one bounded page of doctype summary rows for a domain (default: draft). |
 | `get_doctype` | read | Full doctype definition via `DefinitionStore.fetch_uncached` (cross-domain). |
 | `get_domain` | read | Full `core.Domain` projection content. |
 | `list_documents` | read | `Document::List.call` in draft domain. |
 | `get_document` | read | `Document::Read.call` in draft domain. |
-| `list_document_views` | read | List `core.DocumentView` summary rows for a draft doctype. |
+| `list_document_views` | read | List one bounded page of `core.DocumentView` summary rows for a draft doctype. |
 | `get_document_view` | read | Read a `core.DocumentView` template by doc_id (draft-scoped). |
-| `list_collection_views` | read | List `core.CollectionView` summary rows for a draft doctype. |
+| `list_collection_views` | read | List one bounded page of `core.CollectionView` summary rows for a draft doctype. |
 | `get_collection_view` | read | Read a `core.CollectionView` by doc_id (draft-scoped). |
 | `check_doctype` | read | `Doctype::Check.call`, returns issues array. Includes view checks: template validation of the doctype's `core.DocumentView` children (warnings), config validation of its `core.CollectionView` children through `Document::CollectionViewGate.validate` (warnings), field coverage of the `view` / `form` templates (a warning per view naming the fields the template does not list), and missing standard view kinds (`view`, `form`, `quickView`, `inline`, `card` — informational notices, not counted as issues). |
 | `check_domain` | read | `Domain::Check.call` on the conversation's draft domain — no arguments. Returns `{domain, domain_issues, doctypes}`: domain-level issues (no doctypes, invalid hooks), per-doctype issues and notices, and publish-gate diagnostics (including the schema-version bump warning) for drafts with a `source_domain`. |

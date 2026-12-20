@@ -74,10 +74,15 @@ function serve(pages: NotificationItem[][], opts: { unread?: number } = {}) {
 		const pageMatch = url.match(/page=(\d+)/);
 		const pageIndex = pageMatch ? Number(pageMatch[1]) - 1 : 0;
 		const rows = pageMatch ? (pages[pageIndex] ?? []) : [];
+		const nextPage = pageIndex < pages.length - 1;
 		return Promise.resolve(
-			new Response(JSON.stringify({ data: rows, meta: { count: rows.length, more: false } }), {
-				status: 200
-			})
+			new Response(
+				JSON.stringify({
+					data: rows,
+					meta: { count: rows.length, more: false, next_page: nextPage }
+				}),
+				{ status: 200 }
+			)
 		);
 	});
 }
@@ -127,8 +132,8 @@ describe('notifications store', () => {
 	});
 
 	it('appends later pages and dedupes by id', async () => {
-		// A full first page (20 rows, the API's `per_page`) keeps the "next
-		// page exists" signal on; page 2 repeats `b` to exercise the dedupe.
+		// Page 1 reports `next_page: true`; page 2 repeats `b` to exercise
+		// the dedupe and reports `next_page: false`.
 		const firstPage = [
 			item({ id: 'a' }),
 			item({ id: 'b' }),
@@ -145,6 +150,25 @@ describe('notifications store', () => {
 		expect(ids).toContain('c');
 		expect(new Set(ids).size).toBe(ids.length);
 		expect(hasMoreNotifications()).toBe(false);
+	});
+
+	it('stops on a full page when next_page is false', async () => {
+		const fullPage = Array.from({ length: 20 }, (_, i) => item({ id: `row-${i}` }));
+		mockApiFetch.mockImplementation((input) => {
+			if (String(input).includes('unread_count')) return ok({ count: 20 });
+			return ok({
+				data: fullPage,
+				meta: { count: 1001, more: true, next_page: false }
+			});
+		});
+
+		await toggleNotificationPanel();
+
+		expect(getNotificationItems()).toHaveLength(20);
+		expect(hasMoreNotifications()).toBe(false);
+		mockApiFetch.mockClear();
+		await loadMoreNotifications();
+		expect(mockApiFetch).not.toHaveBeenCalled();
 	});
 
 	it('marks one notification read and drops the badge by one', async () => {

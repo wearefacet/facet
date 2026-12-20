@@ -1,7 +1,9 @@
 # MB-43 — Close per-call Redis clients
 
 **Severity**: High
-**Status**: Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status**: Partially implemented. Per-call client cleanup is complete; the finite long-lived pool maximum and its enforcement spec remain.
+
+**Held decision:** Approve a finite Redis pool maximum for long-lived clients.
 
 ## Evidence
 - `src/iam/redis.cr:8-25` returns a fresh client. Its contract tells callers to close it.

@@ -66,44 +66,51 @@ end
 -- delete: refuse to delete a role that is still assigned to any account.
 --
 -- iam.Account.roles stores role document ids (e.g. "iam.Roles.admin"). The
--- document list API has no array-contains operator, so we list every account
--- and check membership in Lua. Facet targets mid-sized organizations, so the
--- full-account scan is acceptable here. When an array-contains filter is added
--- to Document::List, this can switch to a single filtered `document.list`.
+-- document list API has no array-contains operator, so we check every account
+-- in bounded pages. When an array-contains filter is added to Document::List,
+-- this can switch to a single filtered `document.list`.
 --
 -- A projection's `content` is exposed to Lua as a JSON string, so we
 -- `util.json_decode` it before reading the `roles` array.
+local ACCOUNT_PAGE_SIZE = 1000 -- Keep aligned with Document::List::MAX_ITEMS.
+
 function export.delete(ctx)
   local doc_id = ctx.doc_id
   if doc_id == nil then return end
 
-  local ok, result = pcall(document.list, "Account", {}, nil, 1, 10000)
-  if not ok then
-    -- Listing failed (RBAC, doctype missing, etc). Do not silently allow the
-    -- delete — surface the failure so the audit trail records it.
-    if ctx.error then
-      ctx.error("role delete: failed to list accounts: " .. tostring(result))
+  local page = 1
+  while true do
+    local ok, result = pcall(document.list, "Account", {}, nil, page, ACCOUNT_PAGE_SIZE)
+    if not ok then
+      -- Listing failed (RBAC, doctype missing, etc). Do not silently allow the
+      -- delete — surface the failure so the audit trail records it.
+      if ctx.error then
+        ctx.error("role delete: failed to list accounts: " .. tostring(result))
+      end
+      return
     end
-    return
-  end
 
-  if result == nil or result.items == nil then return end
+    if result == nil or result.items == nil then return end
 
-  for _, account in ipairs(result.items) do
-    if type(account.content) == "string" then
-      local ok2, content = pcall(util.json_decode, account.content)
-      if ok2 and type(content) == "table" and type(content.roles) == "table" then
-        for _, role_id in ipairs(content.roles) do
-          if role_id == doc_id then
-            if ctx.error then
-              ctx.error("role is still assigned to account " .. tostring(account.id) ..
-                " — unassign it before deleting")
+    for _, account in ipairs(result.items) do
+      if type(account.content) == "string" then
+        local ok2, content = pcall(util.json_decode, account.content)
+        if ok2 and type(content) == "table" and type(content.roles) == "table" then
+          for _, role_id in ipairs(content.roles) do
+            if role_id == doc_id then
+              if ctx.error then
+                ctx.error("role is still assigned to account " .. tostring(account.id) ..
+                  " — unassign it before deleting")
+              end
+              return
             end
-            return
           end
         end
       end
     end
+
+    if #result.items < ACCOUNT_PAGE_SIZE then return end
+    page = page + 1
   end
 end
 

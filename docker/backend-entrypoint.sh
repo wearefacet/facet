@@ -12,7 +12,8 @@
 #   2. /app/config.{APP_ENV}.yml — the operator's mount, or the copy of
 #      the shipped example written only when that file is absent;
 #   3. nothing — the boot fails with the missing path in the message
-#      (Facet::Config raises; this script then exits with its code).
+#      (the entrypoint rejects an explicit missing path; Facet::Config
+#      rejects a missing default path).
 
 set -eu
 
@@ -28,6 +29,11 @@ CONFIG_PATH="/app/config.${APP_ENV_VALUE}.yml"
 #   - otherwise: copy the shipped example (every `!env NAME` in it must be
 #     supplied by the environment — a missing one fails the boot loud).
 if [ -n "${FACET_CONFIG_FILE:-}" ]; then
+  CONFIG_PATH="$FACET_CONFIG_FILE"
+  if [ ! -f "$CONFIG_PATH" ]; then
+    echo "backend: FACET_CONFIG_FILE is set but the file does not exist: ${CONFIG_PATH}" >&2
+    exit 1
+  fi
   echo "backend: FACET_CONFIG_FILE is set — skipping the config render (${FACET_CONFIG_FILE})"
 elif [ -f "$CONFIG_PATH" ]; then
   echo "backend: ${CONFIG_PATH} exists — skipping the config render"
@@ -35,6 +41,8 @@ else
   echo "backend: rendering ${CONFIG_PATH} from the shipped example"
   cp /app/config.production.example.yml "$CONFIG_PATH"
 fi
+
+echo "backend: resolved config file ${CONFIG_PATH}"
 
 # The artifact store root — pre-created in the image, re-asserted here so
 # a bind mount with a foreign owner still has its directory.
@@ -47,7 +55,12 @@ mkdir -p /data/store
 # tenant pod caps its heap without a bespoke manifest. An explicit
 # `GC_MAXIMUM_HEAP_SIZE` in the environment always wins (a k8s manifest
 # may set it directly). `0` or an absent key leaves the GC unbounded.
-if [ -z "${GC_MAXIMUM_HEAP_SIZE:-}" ]; then
+if [ -n "${GC_MAXIMUM_HEAP_SIZE:-}" ]; then
+  case "$GC_MAXIMUM_HEAP_SIZE" in
+    0) echo "backend: effective heap cap unbounded (explicit GC_MAXIMUM_HEAP_SIZE=0)" ;;
+    *) echo "backend: effective heap cap ${GC_MAXIMUM_HEAP_SIZE} bytes (explicit GC_MAXIMUM_HEAP_SIZE override)" ;;
+  esac
+else
   # The `memory:` block's `max_heap_mb` (MiB). `grep` keeps the last match
   # in the file; the entrypoint does not ship a YAML parser. The value is
   # a plain integer — a non-numeric line is ignored.
@@ -56,7 +69,9 @@ if [ -z "${GC_MAXIMUM_HEAP_SIZE:-}" ]; then
   if [ -n "${heap_mb:-}" ] && [ "$heap_mb" -gt 0 ] 2>/dev/null; then
     GC_MAXIMUM_HEAP_SIZE=$((heap_mb * 1024 * 1024))
     export GC_MAXIMUM_HEAP_SIZE
-    echo "backend: heap cap ${heap_mb} MiB (GC_MAXIMUM_HEAP_SIZE=${GC_MAXIMUM_HEAP_SIZE})"
+    echo "backend: effective heap cap ${GC_MAXIMUM_HEAP_SIZE} bytes (${heap_mb} MiB from memory.max_heap_mb in ${CONFIG_PATH})"
+  else
+    echo "backend: effective heap cap unbounded (no positive memory.max_heap_mb in ${CONFIG_PATH})"
   fi
 fi
 

@@ -90,23 +90,26 @@ module Facet
             auth_context = rebuild_context(db, payload)
 
             bundle_path = spool_bundle(db, payload)
-            outcome = apply_bundle(db, payload, auth_context, bundle_path)
-            File.delete?(bundle_path)
+            begin
+              outcome = apply_bundle(db, payload, auth_context, bundle_path)
 
-            case outcome
-            in Import::Result
-              emit_success(db, payload, job.id, outcome)
-              Jobs::Handler::Result.new(
-                status: Jobs::Handler::Kind::Succeeded,
-                result: result_json(outcome),
-              )
-            in ExpectedFailure
-              emit_failure(db, payload, job.id, outcome)
-              Jobs::Handler::Result.new(
-                status: Jobs::Handler::Kind::Failed,
-                error: outcome.message,
-                result: expected_result(outcome.details),
-              )
+              case outcome
+              in Import::Result
+                emit_success(db, payload, job.id, outcome)
+                Jobs::Handler::Result.new(
+                  status: Jobs::Handler::Kind::Succeeded,
+                  result: result_json(outcome),
+                )
+              in ExpectedFailure
+                emit_failure(db, payload, job.id, outcome)
+                Jobs::Handler::Result.new(
+                  status: Jobs::Handler::Kind::Failed,
+                  error: outcome.message,
+                  result: expected_result(outcome.details),
+                )
+              end
+            ensure
+              File.delete?(bundle_path)
             end
           end
         end
@@ -174,27 +177,31 @@ module Facet
           bundle = read_bundle(bundle_path)
           return bundle if bundle.is_a?(ExpectedFailure)
 
-          unless bundle.documents.empty?
-            return ExpectedFailure.new(
-              "Bundle carries document data — import over HTTP is definition-only"
-            )
-          end
+          begin
+            unless bundle.documents.empty?
+              return ExpectedFailure.new(
+                "Bundle carries document data — import over HTTP is definition-only"
+              )
+            end
 
-          target = payload.into || bundle.source_domain
-          target_exists = Util::Projections.exists?(db, "core", "Domain", target)
-          gate_message = denied_write_message(db, auth_context, target, target_exists && payload.merge?)
-          return ExpectedFailure.new(gate_message) if gate_message
+            target = payload.into || bundle.source_domain
+            target_exists = Util::Projections.exists?(db, "core", "Domain", target)
+            gate_message = denied_write_message(db, auth_context, target, target_exists && payload.merge?)
+            return ExpectedFailure.new(gate_message) if gate_message
 
-          if preflight = Import.authorization_error(db, bundle, target, target_exists && payload.merge?, auth_context)
-            return ExpectedFailure.new(preflight.message, preflight.details)
-          end
+            if preflight = Import.authorization_error(db, bundle, target, target_exists && payload.merge?, auth_context)
+              return ExpectedFailure.new(preflight.message, preflight.details)
+            end
 
-          result = Import.call(db, bundle, merge: payload.merge?, into: payload.into)
-          case result
-          in Facet::ServiceError
-            ExpectedFailure.new(result.message, result.details)
-          in Import::Result
-            result
+            result = Import.call(db, bundle, merge: payload.merge?, into: payload.into)
+            case result
+            in Facet::ServiceError
+              ExpectedFailure.new(result.message, result.details)
+            in Import::Result
+              result
+            end
+          ensure
+            bundle.close
           end
         end
 
@@ -218,15 +225,20 @@ module Facet
           raise Jobs::JobError.new("Import bundle artifact #{payload.bundle_artifact_id} is gone") if artifact.nil? || artifact.deleted_at
 
           path = File.tempname("facet-domain-import")
-          io = Artifact::Uploader.open(artifact.path)
           begin
-            File.open(path, "wb") do |f|
-              IO.copy(io, f)
+            io = Artifact::Uploader.open(artifact.path)
+            begin
+              File.open(path, "wb") do |file|
+                IO.copy(io, file)
+              end
+            ensure
+              io.close
             end
-          ensure
-            io.close
+            path
+          rescue ex
+            File.delete?(path)
+            raise ex
           end
-          path
         end
 
         # ── Outcome assembly ─────────────────────────────────────────────

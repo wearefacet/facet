@@ -10,6 +10,7 @@ require "../../../document/list"
 require "../../../mutation/client"
 require "../auth"
 require "../skills"
+require "../../../agent_tools/metadata_pagination"
 
 module Facet
   module Assistant
@@ -17,26 +18,42 @@ module Facet
       module Registrar
         # ── Read-only tools ────────────────────────────────────────────
 
-        # Lists every live `core.Domain` projection — lets the LLM inspect
-        # existing domains for reference.
+        # Lists live `core.Domain` projections in bounded id order.
         private def self.register_list_domains(agent : Agent) : Nil
           register_db_tool(
             agent,
             "list_domains",
-            "List all live (non-draft) domains registered in the system. Each row has {id, description, draft}. Use to inspect existing domains for reference patterns.",
-            schema_object(properties: {} of String => Hash(String, String), required: [] of String),
-          ) do |_args, db|
-            rows = db.query_all(
-              "SELECT id, content->>'description', (content->>'draft')::bool FROM projections WHERE domain='core' AND doc_type='Domain' AND deleted_at IS NULL ORDER BY id",
-              as: {String, String?, Bool?},
-            ).map do |(id, description, draft)|
+            "List live domains in bounded pages. Each row has {id, description, draft}. Use limit and cursor with next_cursor and has_more to continue.",
+            schema_object(
+              properties: {
+                "limit"  => {"type" => "integer", "minimum" => "1"},
+                "cursor" => {"type" => "string"},
+              },
+              required: [] of String,
+            ),
+          ) do |args, db|
+            pagination = metadata_pagination(args)
+            next Tools.error(pagination) if pagination.is_a?(String)
+            limit, cursor = pagination
+            query = Facet::AgentTools::MetadataPagination.build_query(
+              select_sql: "id, content->>'description', (content->>'draft')::bool",
+              where_sql: "domain='core' AND doc_type='Domain' AND deleted_at IS NULL",
+              params: [] of ::DB::Any,
+              limit: limit,
+              cursor: cursor,
+            )
+            rows = db.query_all(query.sql, args: query.params, as: {String, String?, Bool?})
+            items = rows.map do |(id, description, draft)|
               {
                 "id"          => JSON::Any.new(id),
                 "description" => JSON::Any.new(description),
                 "draft"       => JSON::Any.new(draft),
               }
             end
-            Tools.ok(rows)
+            page = Facet::AgentTools::MetadataPagination.page(
+              items, rows.map { |row| row[0] }, query.limit, query.cursor
+            )
+            page_tool_ok(page.items, page)
           end
         end
 
@@ -49,16 +66,27 @@ module Facet
             "list_doctypes",
             "List doctype definitions under a domain (default: the draft domain). Returns summary rows: {id, domain, doctype, schema_version, description}.",
             schema_object(
-              properties: {"domain" => {"type" => "string"}},
+              properties: {
+                "domain" => {"type" => "string"},
+                "limit"  => {"type" => "integer", "minimum" => "1"},
+                "cursor" => {"type" => "string"},
+              },
               required: [] of String,
             ),
           ) do |args, db|
             domain = args["domain"]?.try(&.as_s?) || context.draft_domain
-            rows = db.query_all(
-              "SELECT id, content->>'domain', content->>'doctype', content->>'schema_version', content->>'description' FROM projections WHERE domain='core' AND doc_type='DocType' AND deleted_at IS NULL AND content->>'domain' = $1 ORDER BY id",
-              domain,
-              as: {String, String, String, String?, String?},
-            ).map do |(id, d_domain, d_doctype, sv_str, description)|
+            pagination = metadata_pagination(args)
+            next Tools.error(pagination) if pagination.is_a?(String)
+            limit, cursor = pagination
+            query = Facet::AgentTools::MetadataPagination.build_query(
+              select_sql: "id, content->>'domain', content->>'doctype', content->>'schema_version', content->>'description'",
+              where_sql: "domain='core' AND doc_type='DocType' AND deleted_at IS NULL AND content->>'domain' = $1",
+              params: [domain] of ::DB::Any,
+              limit: limit,
+              cursor: cursor,
+            )
+            rows = db.query_all(query.sql, args: query.params, as: {String, String, String, String?, String?})
+            items = rows.map do |(id, d_domain, d_doctype, sv_str, description)|
               sv = sv_str.try(&.to_i?) || 1
               {
                 "id"             => JSON::Any.new(id),
@@ -68,7 +96,10 @@ module Facet
                 "description"    => JSON::Any.new(description),
               }
             end
-            Tools.ok(rows)
+            page = Facet::AgentTools::MetadataPagination.page(
+              items, rows.map { |row| row[0] }, query.limit, query.cursor
+            )
+            page_tool_ok(page.items, page)
           end
         end
 
@@ -220,7 +251,11 @@ module Facet
             "list_document_views",
             "List DocumentView templates for a doctype in the draft domain. `doctype` is the qualified doctype id (e.g. '#{context.draft_domain}.Widget'). Returns {items:[{doc_id, parent_doctype, kind}]}.",
             schema_object(
-              properties: {"doctype" => {"type" => "string"}},
+              properties: {
+                "doctype" => {"type" => "string"},
+                "limit"   => {"type" => "integer", "minimum" => "1"},
+                "cursor"  => {"type" => "string"},
+              },
               required: ["doctype"],
             ),
           ) do |args, db|
@@ -230,18 +265,28 @@ module Facet
               next Tools.error(err)
             end
 
-            items = db.query_all(
-              "SELECT id, content->>'parent_doctype', content->>'kind' FROM projections WHERE domain='core' AND doc_type='DocumentView' AND deleted_at IS NULL AND content->>'parent_doctype' = $1 ORDER BY id",
-              doctype,
-              as: {String, String, String},
-            ).map do |(doc_id, parent_doctype, kind)|
+            pagination = metadata_pagination(args)
+            next Tools.error(pagination) if pagination.is_a?(String)
+            limit, cursor = pagination
+            query = Facet::AgentTools::MetadataPagination.build_query(
+              select_sql: "id, content->>'parent_doctype', content->>'kind'",
+              where_sql: "domain='core' AND doc_type='DocumentView' AND deleted_at IS NULL AND content->>'parent_doctype' = $1",
+              params: [doctype] of ::DB::Any,
+              limit: limit,
+              cursor: cursor,
+            )
+            rows = db.query_all(query.sql, args: query.params, as: {String, String, String})
+            items = rows.map do |(doc_id, parent_doctype, kind)|
               {
                 "doc_id"         => JSON::Any.new(doc_id),
                 "parent_doctype" => JSON::Any.new(parent_doctype),
                 "kind"           => JSON::Any.new(kind),
               }
             end
-            Tools.ok({items: items})
+            page = Facet::AgentTools::MetadataPagination.page(
+              items, rows.map { |row| row[0] }, query.limit, query.cursor
+            )
+            page_tool_ok({items: page.items}, page)
           end
         end
 
@@ -284,7 +329,11 @@ module Facet
             "list_collection_views",
             "List CollectionView (saved listing surface) children of a doctype in the draft domain. `doctype` is the qualified doctype id (e.g. '#{context.draft_domain}.Widget'). Returns {items:[{doc_id, name, surface}]}.",
             schema_object(
-              properties: {"doctype" => {"type" => "string"}},
+              properties: {
+                "doctype" => {"type" => "string"},
+                "limit"   => {"type" => "integer", "minimum" => "1"},
+                "cursor"  => {"type" => "string"},
+              },
               required: ["doctype"],
             ),
           ) do |args, db|
@@ -294,18 +343,28 @@ module Facet
               next Tools.error(err)
             end
 
-            items = db.query_all(
-              "SELECT id, content->>'name', content->>'surface' FROM projections WHERE domain='core' AND doc_type='CollectionView' AND deleted_at IS NULL AND meta->>'parent_id' = $1 ORDER BY id",
-              doctype,
-              as: {String, String, String},
-            ).map do |(doc_id, name, surface)|
+            pagination = metadata_pagination(args)
+            next Tools.error(pagination) if pagination.is_a?(String)
+            limit, cursor = pagination
+            query = Facet::AgentTools::MetadataPagination.build_query(
+              select_sql: "id, content->>'name', content->>'surface'",
+              where_sql: "domain='core' AND doc_type='CollectionView' AND deleted_at IS NULL AND meta->>'parent_id' = $1",
+              params: [doctype] of ::DB::Any,
+              limit: limit,
+              cursor: cursor,
+            )
+            rows = db.query_all(query.sql, args: query.params, as: {String, String, String})
+            items = rows.map do |(doc_id, name, surface)|
               {
                 "doc_id"  => JSON::Any.new(doc_id),
                 "name"    => JSON::Any.new(name),
                 "surface" => JSON::Any.new(surface),
               }
             end
-            Tools.ok({items: items})
+            page = Facet::AgentTools::MetadataPagination.page(
+              items, rows.map { |row| row[0] }, query.limit, query.cursor
+            )
+            page_tool_ok({items: page.items}, page)
           end
         end
 
@@ -451,6 +510,28 @@ module Facet
 
             skill.body
           end
+        end
+
+        # Parses the shared metadata page arguments. Domain-builder tools
+        # return their normal error envelope instead of raising a tool error.
+        private def self.metadata_pagination(args : Hash(String, JSON::Any)) : Tuple(Int32, String?) | String
+          json = JSON::Any.new(args)
+          {
+            Facet::AgentTools::MetadataPagination.limit_arg(json),
+            Facet::AgentTools::MetadataPagination.cursor_arg(json),
+          }
+        rescue ex : Facet::AgentTools::MetadataPagination::Error
+          ex.message || "Invalid metadata pagination"
+        end
+
+        # Keeps the existing data shape and adds pagination fields to the
+        # tool envelope beside `ok` and `data`.
+        private def self.page_tool_ok(data, page) : String
+          payload = JSON.parse({ok: true, data: data}.to_json).as_h
+          Facet::AgentTools::MetadataPagination.pagination_fields(page).each do |key, value|
+            payload[key] = value
+          end
+          payload.to_json
         end
 
         # Reads the live `content` of one `core.<T>` projection by id, or

@@ -206,6 +206,31 @@ module Facet
       end
     end
 
+    it "scans registered generic streams and ignores unregistered outside keys" do
+      with_event_redis(TEST_LAG_REDIS_URL) do |redis|
+        registered = "facet:spec:registered-lag"
+        unregistered = "facet:spec:unregistered-lag"
+        generic_streams = [Event::GenericStreamConfig.new(registered, 600_i64)]
+        seed_lagging_group(redis, registered, "cg:generic", 3)
+        seed_lagging_group(redis, unregistered, "cg:ignored", 8)
+
+        warns = Cron::EventLagCheck.scan(
+          redis,
+          warn_entries: 2_i64,
+          maxlen: 1_000_000_i64,
+          retention_seconds: 0_i64,
+          generic_streams: generic_streams,
+        )
+
+        warns.size.should eq(1)
+        warns.first.stream.should eq(registered)
+        warns.first.lag.should eq(3)
+        warns.first.retention_seconds.should eq(600_i64)
+        # The unregistered group's larger lag never reaches the gauge.
+        Cron::EventLagCheck.max_lag.should eq(3)
+      end
+    end
+
     it "finds nothing on an empty keyspace" do
       with_event_redis(TEST_LAG_REDIS_URL) do |redis|
         warns = Cron::EventLagCheck.scan(redis, warn_entries: 1_i64, maxlen: 1_000_000_i64)

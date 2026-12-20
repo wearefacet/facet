@@ -29,15 +29,19 @@ module Facet
 
         def self.create(state : String, provider : String, nonce : String, verifier : String) : Nil
           payload = Entry.new(provider: provider, nonce: nonce, verifier: verifier).to_json
-          RedisSession.redis.set("#{PREFIX}#{state}", payload, ex: STATE_TTL)
+          Facet::Redis.with_client do |redis|
+            redis.set("#{PREFIX}#{state}", payload, ex: STATE_TTL)
+          end
         end
 
         # Atomically reads and deletes the state row. Returns nil when the
         # state is missing, expired, or already consumed.
         def self.consume(state : String) : Entry?
-          raw = RedisSession.redis.getdel("#{PREFIX}#{state}")
-          return nil unless raw.is_a?(String)
-          Entry.from_json(raw)
+          Facet::Redis.with_client do |redis|
+            raw = redis.getdel("#{PREFIX}#{state}")
+            return nil unless raw.is_a?(String)
+            Entry.from_json(raw)
+          end
         rescue JSON::ParseException
           Log.warn { "OIDC state row is not valid JSON — treating as missing" }
           nil

@@ -443,7 +443,9 @@ describe "OAuth::Refresh" do
         [oauth_grant("crm.Contact", [oauth_action("read", required: true)])],
         [oauth_perm("read", "crm.Contact")])
       sid = ctx[:refresh_token].split('.', 2)[0]
-      Facet::IAM::RedisSession.redis.hdel("session:#{sid}", "kind", "role_pinned", "audience")
+      Facet::Redis.with_client do |redis|
+        redis.hdel("session:#{sid}", "kind", "role_pinned", "audience")
+      end
 
       backdate_refresh_issued_at(ctx[:refresh_token])
       issued = Facet::OAuth::Refresh.call(db, ctx[:refresh_token], client_id: ctx[:client_id])

@@ -52,6 +52,19 @@ private def skills_call_params(name : String, arguments_json : String) : JSON::A
   } of String => JSON::Any)
 end
 
+private def mb22_skills_with_bytes(bytes : Int32, & : -> Nil) : Nil
+  original = Facet::Config.instance
+  begin
+    Facet::Config.instance = Facet::Config.new(
+      artifact_grant_secret: "test-secret",
+      mcp: Facet::Config::MCPConfig.new(max_response_bytes: bytes),
+    )
+    yield
+  ensure
+    Facet::Config.instance = original
+  end
+end
+
 describe "MCP read_skill" do
   before_each do
     with_db do |db|
@@ -179,6 +192,21 @@ describe "MCP read_skill" do
       body = JSON.parse(resp.body)
       body["error"]["code"].as_i.should eq(-32602)
       body["error"]["data"]["reason"].as_s.should eq("not_found")
+    end
+  end
+
+  it "applies the central cap to the mounted skill tool" do
+    with_db do |db|
+      account_id = create_test_account(db, roles: ["iam.Roles.editor"], default_role: "iam.Roles.editor")
+      mb22_skills_with_bytes(512) do
+        token = sign_skills_token(account_id, "iam.Roles.editor")
+        resp = skills_mcp_request("iam.Roles.editor", token, "tools/call",
+          params: skills_call_params("read_skill", %({"name": "filter-grammar"})))
+        resp.body.bytesize.should be <= 512
+        body = JSON.parse(resp.body)
+        body["error"]["data"]["reason"].as_s.should eq("capped")
+        nil
+      end
     end
   end
 end

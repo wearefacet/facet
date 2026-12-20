@@ -174,6 +174,21 @@ describe Facet::Artifact::Access do
       end
     end
 
+    it "continues past a denied owner to the first readable owner" do
+      with_db do |db|
+        denied_doctype, denied_doc = setup_access_target(db, "Denied")
+        readable_doctype, readable_doc = setup_access_target(db, "Readable")
+        artifact_id = "01ACCESSARTIFACT0000000R"
+        seed_artifact_with_owner(db, artifact_id, DOMAIN_ACCESS, denied_doctype, denied_doc, "file")
+        seed_artifact_with_owner(db, artifact_id, DOMAIN_ACCESS, readable_doctype, readable_doc, "file")
+        db.exec("UPDATE artifact_owners SET created_at = $1 WHERE artifact_id = $2 AND doc_id = $3", Time.utc - 1.minute, artifact_id, denied_doc)
+        db.exec("UPDATE artifact_owners SET created_at = $1 WHERE artifact_id = $2 AND doc_id = $3", Time.utc, artifact_id, readable_doc)
+        ctx = auth_with_read_on_doctype(db, "alice", "alice_role", readable_doctype)
+
+        Facet::Artifact::Access.can_read?(db, ctx, artifact_id).should be_true
+      end
+    end
+
     it "returns false when the caller has no read permission on the owner doc" do
       with_db do |db|
         doctype, doc_id = setup_access_target(db, "Asset")

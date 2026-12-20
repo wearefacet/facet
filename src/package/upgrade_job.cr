@@ -150,16 +150,20 @@ module Facet
         envelope = read_envelope(package_path)
         return envelope if envelope.is_a?(ExpectedFailure)
 
-        if gate_message = denied_message(db, auth_context, envelope)
-          return ExpectedFailure.new(gate_message)
-        end
+        begin
+          if gate_message = denied_message(db, auth_context, envelope)
+            return ExpectedFailure.new(gate_message)
+          end
 
-        result = Upgrade.call(db, envelope, payload.account_id, payload.allow_partial?, caller: auth_context)
-        case result
-        in Facet::ServiceError
-          ExpectedFailure.new(result.message, result.details)
-        in Upgrade::Result
-          result
+          result = Upgrade.call(db, envelope, payload.account_id, payload.allow_partial?, caller: auth_context)
+          case result
+          in Facet::ServiceError
+            ExpectedFailure.new(result.message, result.details)
+          in Upgrade::Result
+            result
+          end
+        ensure
+          envelope.close
         end
       end
 

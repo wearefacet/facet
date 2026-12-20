@@ -35,10 +35,11 @@ describe "MFA challenge hardening (S3)" do
       second_id = second.as(Facet::IAM::Login::MFARequired).challenge_id
       second_id.should_not eq(first_id)
 
-      r = Facet::IAM::RedisSession.redis
-      # The first challenge is gone — it cannot be answered in parallel.
-      r.hgetall("challenge:#{first_id}").as?(Array).try(&.empty?).should be_true
-      r.hgetall("challenge:#{second_id}").as?(Array).try(&.empty?).should be_false
+      Facet::Redis.with_client do |r|
+        # The first challenge is gone — it cannot be answered in parallel.
+        r.hgetall("challenge:#{first_id}").as?(Array).try(&.empty?).should be_true
+        r.hgetall("challenge:#{second_id}").as?(Array).try(&.empty?).should be_false
+      end
     end
   end
 
@@ -77,7 +78,9 @@ describe "MFA challenge hardening (S3)" do
 
       Facet::IAM::LoginThrottle.get_challenge_issues(account_id).should eq(0)
       # The active-challenge tracking key is cleared too.
-      Facet::IAM::RedisSession.redis.get("challenge_active:#{account_id}").should be_nil
+      Facet::Redis.with_client do |redis|
+        redis.get("challenge_active:#{account_id}").should be_nil
+      end
     end
   end
 
@@ -85,34 +88,34 @@ describe "MFA challenge hardening (S3)" do
     with_db do |db|
       ctx = create_mfa_account(db)
       account_id = ctx[:account_id]
-      r = Facet::IAM::RedisSession.redis
+      Facet::Redis.with_client do |r|
+        # Two challenges exist (e.g. opened before the single-live rule landed).
+        stale_id = Facet::Util::ScriptHelpers.ulid
+        password_version = Facet::IAM::CredentialRevocation.password_version(db, account_id).not_nil!
+        r.hset("challenge:#{stale_id}",
+          "account_id", account_id, "active_role", "iam.Roles.admin", "type", "totp",
+          "cookie_requested", "false", "attempts_remaining", "5",
+          "password_version", password_version.to_s)
+        r.expire("challenge:#{stale_id}", 300)
 
-      # Two challenges exist (e.g. opened before the single-live rule landed).
-      stale_id = Facet::Util::ScriptHelpers.ulid
-      password_version = Facet::IAM::CredentialRevocation.password_version(db, account_id).not_nil!
-      r.hset("challenge:#{stale_id}",
-        "account_id", account_id, "active_role", "iam.Roles.admin", "type", "totp",
-        "cookie_requested", "false", "attempts_remaining", "5",
-        "password_version", password_version.to_s)
-      r.expire("challenge:#{stale_id}", 300)
+        burn_id = Facet::Util::ScriptHelpers.ulid
+        r.hset("challenge:#{burn_id}",
+          "account_id", account_id, "active_role", "iam.Roles.admin", "type", "totp",
+          "cookie_requested", "false", "attempts_remaining", "1",
+          "password_version", password_version.to_s)
+        r.expire("challenge:#{burn_id}", 300)
 
-      burn_id = Facet::Util::ScriptHelpers.ulid
-      r.hset("challenge:#{burn_id}",
-        "account_id", account_id, "active_role", "iam.Roles.admin", "type", "totp",
-        "cookie_requested", "false", "attempts_remaining", "1",
-        "password_version", password_version.to_s)
-      r.expire("challenge:#{burn_id}", 300)
+        # Exhausting one challenge sets the lockout.
+        Facet::IAM::Challenge.call(db, burn_id, "000000")
+          .as(Facet::ServiceError).status.should eq(429)
+        Facet::IAM::LoginThrottle.locked_out?(account_id).should be_true
 
-      # Exhausting one challenge sets the lockout.
-      Facet::IAM::Challenge.call(db, burn_id, "000000")
-        .as(Facet::ServiceError).status.should eq(429)
-      Facet::IAM::LoginThrottle.locked_out?(account_id).should be_true
-
-      # The stale challenge is refused even with a valid code.
-      code = Facet::IAM::TOTP.generate(ctx[:secret])
-      result = Facet::IAM::Challenge.call(db, stale_id, code)
-      result.should be_a(Facet::ServiceError)
-      result.as(Facet::ServiceError).status.should eq(429)
+        # The stale challenge is refused even with a valid code.
+        code = Facet::IAM::TOTP.generate(ctx[:secret])
+        result = Facet::IAM::Challenge.call(db, stale_id, code)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(429)
+      end
     end
   end
 end

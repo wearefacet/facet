@@ -9,6 +9,18 @@ require "../../src/notifications/email_channel"
 require "../../src/cron/notification_email_digest"
 require "../../src/jobs/queries"
 
+class FailingNotificationEmailAdapter < Carbon::Adapter
+  def deliver_now(email : Carbon::Email) : Nil
+    raise "forced digest delivery failure for #{email.subject}"
+  end
+end
+
+class InspectableDigestEmailJob < Facet::Notification::DigestEmailJob
+  def claim_rows(db : DB::Connection, account_id : String, cutoff : Time)
+    claim(db, account_id, cutoff)
+  end
+end
+
 # Swaps the config singleton so `notifications.email.*` carries test values,
 # then restores it. The email adapter resolves to the dev adapter (the suite
 # default), whose `delivered_emails` captures every send.
@@ -45,6 +57,11 @@ end
 # The `email_state` of one notification row.
 def email_state_of(db, notification_id : String) : String?
   db.query_one?("SELECT email_state FROM notifications WHERE id = $1", notification_id, as: String?)
+end
+
+# The digest claim token of one notification row.
+def digest_claim_token_of(db, notification_id : String) : String?
+  db.query_one?("SELECT digest_claim_token FROM notifications WHERE id = $1", notification_id, as: String?)
 end
 
 # The `notification_email` / `notification_digest` job rows, by kind.
@@ -84,6 +101,7 @@ describe "notification email channel" do
     example.run
   ensure
     Carbon::DevAdapter.reset
+    Facet::BaseEmail.reset_configuration!
     with_db(&.exec("TRUNCATE notifications"))
     with_db(&.exec("TRUNCATE background_jobs"))
   end
@@ -335,23 +353,138 @@ describe "notification email channel" do
       end
     end
 
-    it "caps the item list at digest_max_items" do
+    it "materializes only digest_max_items full rows with the scalar total" do
       with_notification_config(digest_max_items: 2) do
         with_db do |db|
           account_id = create_test_account(db)
           set_email_mode(db, account_id, "digest")
-          3.times do
+          3.times do |i|
             Facet::Notification::Send.send(
               db, account_id, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid,
-              "leave_approved", "Approved",
+              "leave_approved", "Approved #{i}",
+            )
+          end
+
+          claimed = InspectableDigestEmailJob.new.claim_rows(db, account_id, Time.utc + 1.second)
+
+          claimed.rows.size.should eq(2)
+          claimed.rows.map(&.title).should eq(["Approved 2", "Approved 1"])
+          claimed.total.should eq(3)
+          claimed.token.should_not be_empty
+          db.query_one("SELECT count(*) FROM notifications WHERE email_state = 'sent'", as: Int64).should eq(3)
+          db.query_one(
+            "SELECT count(*) FROM notifications WHERE digest_claim_token = $1",
+            claimed.token, as: Int64).should eq(3)
+        end
+      end
+    end
+
+    it "caps full rows at digest_max_items and keeps the scalar overflow total" do
+      with_notification_config(digest_max_items: 2) do
+        with_db do |db|
+          account_id = create_test_account(db)
+          set_email_mode(db, account_id, "digest")
+          3.times do |i|
+            Facet::Notification::Send.send(
+              db, account_id, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid,
+              "leave_approved", "Approved #{i}",
             )
           end
 
           run_digest(db, account_id, Time.utc + 1.second)
 
           Carbon::DevAdapter.delivered_emails.size.should eq(1)
-          html = Carbon::DevAdapter.delivered_emails.first.html_body.not_nil!
+          email = Carbon::DevAdapter.delivered_emails.first
+          email.subject.should eq("3 new notifications on Facet")
+          html = email.html_body.not_nil!
           html.should contain("and 1 more")
+          html.should contain("Approved 2")
+          html.should contain("Approved 1")
+          html.should_not contain("Approved 0")
+          db.query_one("SELECT count(*) FROM notifications WHERE email_state = 'sent'", as: Int64).should eq(3)
+          db.query_one("SELECT count(*) FROM notifications WHERE digest_claim_token IS NOT NULL", as: Int64).should eq(0)
+        end
+      end
+    end
+
+    it "releases only the failed job's token" do
+      with_notification_config do
+        with_db do |db|
+          account_id = create_test_account(db)
+          set_email_mode(db, account_id, "digest")
+          own = Facet::Notification::Send.send(
+            db, account_id, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "Own",
+          )
+          other = Facet::Notification::Send.send(
+            db, account_id, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "Other",
+          )
+          db.exec(
+            "UPDATE notifications SET email_state = 'sent', digest_claim_token = 'other-token' WHERE id = $1",
+            other.id,
+          )
+          Facet::BaseEmail.configure!
+          Facet::BaseEmail.settings.adapter = FailingNotificationEmailAdapter.new
+
+          run_digest(db, account_id, Time.utc + 1.second).status.should eq(Facet::Jobs::Handler::Kind::Failed)
+
+          email_state_of(db, own.id).should be_nil
+          digest_claim_token_of(db, own.id).should be_nil
+          email_state_of(db, other.id).should eq("sent")
+          digest_claim_token_of(db, other.id).should eq("other-token")
+        end
+      end
+    end
+
+    it "skips only the ineligible job's token" do
+      with_notification_config do
+        with_db do |db|
+          account_id = create_test_account(db)
+          db.exec("UPDATE projections SET content = jsonb_set(content, '{service_account}', 'true') WHERE id = $1", account_id)
+          set_email_mode(db, account_id, "digest")
+          own = Facet::Notification::Send.send(
+            db, account_id, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "Own",
+          )
+          other = Facet::Notification::Send.send(
+            db, account_id, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "Other",
+          )
+          db.exec(
+            "UPDATE notifications SET email_state = 'sent', digest_claim_token = 'other-token' WHERE id = $1",
+            other.id,
+          )
+
+          run_digest(db, account_id, Time.utc + 1.second)
+
+          email_state_of(db, own.id).should eq("skipped")
+          digest_claim_token_of(db, own.id).should be_nil
+          email_state_of(db, other.id).should eq("sent")
+          digest_claim_token_of(db, other.id).should eq("other-token")
+        end
+      end
+    end
+
+    it "leaves a second account's claim token untouched" do
+      with_notification_config do
+        with_db do |db|
+          account_id = create_test_account(db, email: "a-#{unique_suffix}@example.com")
+          other_account_id = create_test_account(db, email: "b-#{unique_suffix}@example.com")
+          set_email_mode(db, account_id, "digest")
+          own = Facet::Notification::Send.send(
+            db, account_id, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "Own",
+          )
+          other = Facet::Notification::Send.send(
+            db, other_account_id, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "Other",
+          )
+          db.exec(
+            "UPDATE notifications SET email_state = 'sent', digest_claim_token = 'other-account-token' WHERE id = $1",
+            other.id,
+          )
+
+          run_digest(db, account_id, Time.utc + 1.second)
+
+          email_state_of(db, own.id).should eq("sent")
+          digest_claim_token_of(db, own.id).should be_nil
+          email_state_of(db, other.id).should eq("sent")
+          digest_claim_token_of(db, other.id).should eq("other-account-token")
         end
       end
     end
@@ -417,6 +550,41 @@ describe "notification email channel" do
       end
     end
 
+    it "enqueues keyset batches once in account order with one cutoff" do
+      account_count = Facet::Cron::NotificationEmailDigest::BATCH_SIZE + 1
+      with_notification_config(digest_min_age_s: 0) do
+        with_db do |db|
+          db.exec(
+            <<-SQL
+              INSERT INTO notifications
+                (id, account_id, domain, doc_type, doc_id, kind, title, created_at)
+              SELECT format('fanout-%s-%s', account_num, copy_num),
+                     format('fanout-account-%s', lpad(account_num::text, 4, '0')),
+                     'hr', 'LeaveRequest', format('doc-%s-%s', account_num, copy_num),
+                     'k', 'T', now() - interval '2 seconds'
+                FROM generate_series(1, #{account_count}) AS accounts(account_num)
+               CROSS JOIN generate_series(1, 2) AS copies(copy_num)
+            SQL
+          )
+        end
+
+        Facet::Cron::NotificationEmailDigest.call
+
+        with_db do |db|
+          jobs = db.query_all(
+            "SELECT payload->>'account_id', payload->>'cutoff'
+               FROM background_jobs
+              WHERE kind = $1
+              ORDER BY id",
+            Facet::Notification::DigestEmailJob::KIND,
+          ) { |rs| {account_id: rs.read(String), cutoff: rs.read(String)} }
+          expected = (1..account_count).map { |i| "fanout-account-#{i.to_s.rjust(4, '0')}" }
+          jobs.map { |job| job[:account_id] }.should eq(expected)
+          jobs.map { |job| job[:cutoff] }.uniq!.size.should eq(1)
+        end
+      end
+    end
+
     it "respects digest_min_age" do
       with_notification_config(digest_min_age_s: 3600) do
         with_db do |db|
@@ -444,6 +612,11 @@ describe "notification email channel" do
           set_email_mode(db, old, "digest")
           Facet::Notification::Send.send(db, old, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "T")
           db.exec("UPDATE notifications SET created_at = now() - interval '2 hours' WHERE account_id = $1", old)
+
+          read = create_test_account(db, email: "read@example.com", doc_id: "01ACC_READ")
+          set_email_mode(db, read, "digest")
+          read_row = Facet::Notification::Send.send(db, read, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "T")
+          db.exec("UPDATE notifications SET read_at = now() WHERE id = $1", read_row.id)
         end
 
         Facet::Cron::NotificationEmailDigest.call
@@ -462,6 +635,10 @@ describe "notification email channel" do
           set_email_mode(db, a, "instant")
           Facet::Notification::Send.send(db, a, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "T")
           db.exec("UPDATE notifications SET created_at = now() - interval '2 hours' WHERE account_id = $1", a)
+
+          fresh = create_test_account(db, email: "fresh-#{unique_suffix}@example.com")
+          set_email_mode(db, fresh, "instant")
+          Facet::Notification::Send.send(db, fresh, "hr", "LeaveRequest", Facet::Util::ScriptHelpers.ulid, "k", "T")
         end
 
         Facet::Cron::NotificationEmailDigest.call

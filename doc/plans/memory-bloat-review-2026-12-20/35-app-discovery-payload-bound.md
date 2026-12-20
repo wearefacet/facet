@@ -1,7 +1,9 @@
 # MB-35 — Bound discovery payload pages
 
 **Severity:** Medium
-**Status**: Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status**: Held for user input; no implementation remains for this item.
+
+**Held decision:** Choose payload pagination or a bounded full snapshot and check SDK compatibility.
 
 ## Evidence
 - `Discovery.build` creates a schema entry for every reached doctype at `src/app/discovery.cr:51-79`.

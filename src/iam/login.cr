@@ -8,6 +8,7 @@ require "../error"
 require "../secrets/store"
 require "./policy"
 require "./roles"
+require "./redis_script"
 
 module Facet
   module IAM
@@ -345,9 +346,7 @@ module Facet
         end
 
         challenge_id = Util::ScriptHelpers.ulid
-        r = RedisSession.redis
-        r.hset(
-          "challenge:#{challenge_id}",
+        fields = [
           "account_id", account_id,
           "active_role", active_role,
           "type", "totp",
@@ -356,8 +355,11 @@ module Facet
           "user_agent", user_agent || "",
           "ip", ip || "",
           "password_version", password_version.to_s,
-        )
-        r.expire("challenge:#{challenge_id}", CHALLENGE_TTL)
+        ]
+        Facet::Redis.with_client do |redis|
+          Facet::Redis::Script.write_hash_with_ttl(redis,
+            "challenge:#{challenge_id}", CHALLENGE_TTL, fields)
+        end
         LoginThrottle.increment_challenge_issues(account_id)
         # Only one live challenge per account: the previous one dies now, so a
         # stale challenge cannot be answered in parallel.

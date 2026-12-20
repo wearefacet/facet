@@ -63,11 +63,30 @@ private def portable_http_bundle_zip(db, name : String, with_documents : Bool = 
   result = Facet::Domain::Portable::Export.call(db, name, with_documents: with_documents)
   result.should be_a(Facet::Domain::Portable::Export::Result)
   bundle = result.as(Facet::Domain::Portable::Export::Result).bundle
-  path = File.tempname("spec-bundle", ".zip")
-  Facet::Domain::Portable::Archive.write(bundle, path)
-  bytes = File.read(path).to_slice
-  File.delete?(path)
-  bytes
+  begin
+    path = File.tempname("spec-bundle", ".zip")
+    Facet::Domain::Portable::Archive.write(bundle, path)
+    bytes = File.read(path).to_slice
+    File.delete?(path)
+    bytes
+  ensure
+    bundle.close
+  end
+end
+
+private def portable_http_bundle_tar_gz(db, name : String, with_documents : Bool = false) : Bytes
+  result = Facet::Domain::Portable::Export.call(db, name, with_documents: with_documents)
+  result.should be_a(Facet::Domain::Portable::Export::Result)
+  bundle = result.as(Facet::Domain::Portable::Export::Result).bundle
+  begin
+    path = File.tempname("spec-bundle", ".tar.gz")
+    Facet::Domain::Portable::Archive.write(bundle, path)
+    bytes = File.read(path).to_slice
+    File.delete?(path)
+    bytes
+  ensure
+    bundle.close
+  end
 end
 
 private def post_domain_export(domain : String, query : String = "", csrf : Bool = true) : HTTP::Client::Response
@@ -467,12 +486,12 @@ describe Facet::Domain::Portable::Routes do
 
     it "deletes the spooled upload on the 413 answer" do
       install_portable_enqueue_only_manager
-      before = Dir.glob(File.join(Dir.tempdir, "facet-domain-import*")).size
+      before = Dir.glob(File.join(Dir.tempdir, "*facet-domain-import*")).size
       cap = Facet::Config.instance.artifact.max_upload_bytes
       # Well past the hard ceiling: the spool stops draining and answers 413.
       oversized = Bytes.new(cap.to_i * 2 + 1, 0x61_u8)
       post_domain_import(oversized).status_code.should eq(413)
-      Dir.glob(File.join(Dir.tempdir, "facet-domain-import*")).size.should eq(before)
+      Dir.glob(File.join(Dir.tempdir, "*facet-domain-import*")).size.should eq(before)
     end
 
     it "answers 422 for a bundle carrying document data" do
@@ -491,6 +510,42 @@ describe Facet::Domain::Portable::Routes do
         response = post_domain_import(bytes, "into=zipnew")
         response.status_code.should eq(422)
         body_json(response)["error"].as_s.should contain("definition-only")
+      end
+    end
+
+    it "closes tar scratch after a document-data refusal" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "zipdocsclose")
+        Facet::Mutation::Client.create(
+          db, "zipdocsclose", "Widget",
+          doc_id: "zipdocsclose.Widget.1",
+          content: %({"name": "one"}),
+          actioner_id: "system:test",
+        )
+        bytes = portable_http_bundle_tar_gz(db, "zipdocsclose", with_documents: true)
+        pattern = File.join(Dir.tempdir, "*facet-domain-bundle-extract*")
+        before = Dir.glob(pattern).sort!
+
+        response = post_domain_import(bytes, "into=zipdocsclosenew")
+        response.status_code.should eq(422)
+        Dir.glob(pattern).sort!.should eq(before)
+      end
+    end
+
+    it "closes tar scratch after a successful import stage" do
+      install_portable_enqueue_only_manager
+      with_db do |db|
+        portable_http_reseed_core(db)
+        portable_http_seed_domain(db, "ziptarstage")
+        bytes = portable_http_bundle_tar_gz(db, "ziptarstage")
+        pattern = File.join(Dir.tempdir, "*facet-domain-bundle-extract*")
+        before = Dir.glob(pattern).sort!
+
+        response = post_domain_import(bytes, "into=ziptarstagenew")
+        response.status_code.should eq(202)
+        Dir.glob(pattern).sort!.should eq(before)
       end
     end
 

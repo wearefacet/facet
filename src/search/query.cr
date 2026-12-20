@@ -9,6 +9,7 @@ require "../doctype/validation"
 require "../rbac"
 require "../util/diacritic_fold"
 require "../util/like_escape"
+require "../util/keyset_cursor"
 
 module Facet
   module Search
@@ -16,12 +17,14 @@ module Facet
     # never an error. The client applies the same gate before calling.
     MIN_TERM_LENGTH = 2
 
-    # Per-doctype match cap of the search statement. Server-side by
-    # decision — the user narrows the query instead of paging.
-    PER_DOCTYPE_CAP = 5
+    # Page caps. Each doctype reads one probe row beyond its five rows.
+    PER_DOCTYPE_CAP =  5
+    OVERALL_CAP     = 25
 
-    # Overall response cap across all groups. Server-side by decision.
-    OVERALL_CAP = 25
+    # The raw candidate window also holds rows skipped by the per-doctype cap.
+    # At most five such rows can precede a full 25-row page, plus one probe.
+    PER_DOCTYPE_CANDIDATE_CAP = PER_DOCTYPE_CAP + 1
+    CANDIDATE_CAP             = OVERALL_CAP + 1 + (OVERALL_CAP // PER_DOCTYPE_CAP)
 
     # Depth cap of the child → root composition walk. Composition chains
     # are shallow; the cap also stops a corrupt parent cycle.
@@ -47,14 +50,15 @@ module Facet
     # The cross-doctype search engine behind `GET|QUERY /Api/:domain/search`
     # and `GET|QUERY /Api/search`.
     #
-    # A domain sits on one database, so the domain-scoped search is one SQL
-    # statement. The app-wide search has no cross-database SQL: the readable
+    # A domain sits on one database, so domain-scoped statements read only
+    # that database. The app-wide search has no cross-database SQL: the readable
     # domains are grouped by their routed database (`Database.group_by_database`),
     # the statement runs once per group, and the groups merge and re-rank here.
     #
-    # One statement per database: for every contributing doctype — the
-    # caller holds a read grant — one OR-joined branch over `projections`,
-    # ranked by trigram similarity and capped per doctype. A doctype with
+    # One statement per database and contribution batch: for every contributing
+    # doctype — the caller holds a read grant — one OR-joined branch over
+    # `projections`, ranked by trigram similarity. The outer statement applies
+    # the keyset and cap after root filtering. A doctype with
     # no `search` template contributes too: its staged corpus is the
     # folded display_name (the write-path fallback, B-115), the same rows
     # the bare `search` list filter matches. Composition children resolve
@@ -65,44 +69,160 @@ module Facet
     # `RBAC::ReadEnforcer.list_where_clauses` with placeholder indices
     # threaded across branches and bind parameters.
     module Query
-      # Searches one domain. Returns nil when the URL domain does not exist
-      # (the route answers a non-disclosing 404), the hits otherwise.
-      def self.domain_search(term : String, domain : String, auth_context : RBAC::AuthContext) : Array(Hit)?
-        contributions = Database.with_db(:read_only, "core") do |core_db|
-          next nil unless domain_exists?(core_db, domain)
-          collect(core_db, auth_context) { |owner| owner == domain }
-        end
-        return nil if contributions.nil?
-        return [] of Hit if contributions.empty?
+      record Page,
+        hits : Array(Hit),
+        next_cursor : String?
 
-        Database.with_db(:read_only, domain) do |db|
-          run_statement(db, contributions, term, auth_context)
-        end
+      private record Position,
+        score : Float64,
+        domain : String,
+        doc_type : String,
+        id : String
+
+      private record Cursor,
+        restart : Position,
+        exclusions : Array(Position)
+
+      # Internal batch seam for focused boundary specs. Production uses the
+      # shared RBAC default; specs can force a small batch and restore it.
+      class_property doctype_batch_size : Int32 = RBAC::ReadEnforcer::DOCTYPE_BATCH_SIZE
+
+      # Compatibility reader for callers that need only the first page.
+      def self.domain_search(term : String, domain : String, auth_context : RBAC::AuthContext) : Array(Hit)?
+        domain_page(term, domain, auth_context).try(&.hits)
       end
 
-      # Searches every live domain: the contributions grouped by routed
-      # database, one statement per group, merged and re-ranked in Crystal.
-      def self.app_search(term : String, auth_context : RBAC::AuthContext) : Array(Hit)
-        contributions = Database.with_db(:read_only, "core") do |core_db|
-          collect(core_db, auth_context) { |owner| live_domain?(core_db, owner) }
-        end
-        return [] of Hit if contributions.empty?
-
+      # Searches one domain. Returns nil when the URL domain does not exist.
+      def self.domain_page(
+        term : String,
+        domain : String,
+        auth_context : RBAC::AuthContext,
+        cursor : String? = nil,
+      ) : Page?
+        scope = cursor_scope(term, domain)
+        position = parse_cursor(cursor, scope)
         hits = [] of Hit
-        domains = contributions.map(&.domain).uniq!
-        Database.group_by_database(domains).each do |group_domains|
-          group = contributions.select { |c| group_domains.includes?(c.domain) }
-          Database.with_db(:read_only, group_domains.first) do |db|
-            hits.concat(run_statement(db, group, term, auth_context))
+        exists = Database.with_db(:read_only, "core") do |core_db|
+          next false unless domain_exists?(core_db, domain)
+          each_contribution_batch(core_db, auth_context, domain: domain) do |contributions|
+            Database.with_db(:read_only, domain) do |db|
+              hits = merge(hits + run_statement(db, contributions, term, auth_context, position))
+            end
+          end
+          true
+        end
+        return nil unless exists
+        page_result(hits, scope)
+      end
+
+      # Compatibility reader for callers that need only the first app page.
+      def self.app_search(term : String, auth_context : RBAC::AuthContext) : Array(Hit)
+        app_page(term, auth_context).hits
+      end
+
+      # Searches every live domain. Every statement and merge retains at most
+      # CANDIDATE_CAP hits, so the intermediate arrays stay bounded.
+      def self.app_page(
+        term : String,
+        auth_context : RBAC::AuthContext,
+        cursor : String? = nil,
+      ) : Page
+        scope = cursor_scope(term, nil)
+        position = parse_cursor(cursor, scope)
+        hits = [] of Hit
+        Database.with_db(:read_only, "core") do |core_db|
+          each_contribution_batch(core_db, auth_context, live_domains_only: true) do |contributions|
+            domains = contributions.map(&.domain).uniq!
+            Database.group_by_database(domains).each do |group_domains|
+              group = contributions.select { |c| group_domains.includes?(c.domain) }
+              Database.with_db(:read_only, group_domains.first) do |db|
+                hits = merge(hits + run_statement(db, group, term, auth_context, position))
+              end
+            end
           end
         end
-        merge(hits)
+        page_result(hits, scope)
       end
 
-      # Ranks, ties, and caps the merged app-wide hits. Sorting on the
-      # full key keeps equal ranks deterministic: domain, doctype, id.
+      # Sorting on the full key keeps equal ranks deterministic.
       private def self.merge(hits : Array(Hit)) : Array(Hit)
-        hits.sort_by { |h| {-h.rank, h.domain, h.doc_type, h.id} }.first(OVERALL_CAP)
+        hits.sort_by { |h| {-h.rank, h.domain, h.doc_type, h.id} }.first(CANDIDATE_CAP)
+      end
+
+      # The first unreturned row becomes an inclusive restart. Rows returned
+      # after it are exclusions on the next page. This preserves rows skipped
+      # by a per-doctype cap with bounded cursor state.
+      private def self.page_result(hits : Array(Hit), scope : String) : Page
+        items = [] of Hit
+        exclusions = [] of Hit
+        counts = Hash(Tuple(String, String), Int32).new(0)
+        restart : Hit? = nil
+
+        hits.each do |hit|
+          if items.size >= OVERALL_CAP
+            restart ||= hit
+            break
+          end
+          key = {hit.domain, hit.doc_type}
+          if counts[key] >= PER_DOCTYPE_CAP
+            restart ||= hit
+            next
+          end
+          items << hit
+          counts[key] += 1
+          exclusions << hit if restart
+        end
+
+        next_cursor = restart ? encode_cursor(restart, exclusions, scope) : nil
+        Page.new(hits: items, next_cursor: next_cursor)
+      end
+
+      private def self.cursor_scope(term : String, domain : String?) : String
+        "search:#{domain || "app"}:#{term}"
+      end
+
+      private def self.parse_cursor(raw : String?, scope : String) : Cursor?
+        return nil if raw.nil?
+        data = Util::KeysetCursor.decode_payload(raw, scope, ["restart", "exclude"])
+        restart = parse_position(data["restart"])
+        raw_exclusions = data["exclude"].as_a?
+        raise invalid_cursor unless raw_exclusions && raw_exclusions.size <= OVERALL_CAP
+        exclusions = raw_exclusions.map { |value| parse_position(value) }
+        Cursor.new(restart: restart, exclusions: exclusions)
+      end
+
+      private def self.parse_position(raw : JSON::Any) : Position
+        data = raw.as_h?
+        raise invalid_cursor unless data && data.size == 4
+        score = data["score"]?.try(&.as_f?)
+        domain = data["domain"]?.try(&.as_s?)
+        doc_type = data["doc_type"]?.try(&.as_s?)
+        id = data["id"]?.try(&.as_s?)
+        unless score && domain && doc_type && id && score >= 0.0 && score <= 1.0
+          raise invalid_cursor
+        end
+        raise invalid_cursor if domain.empty? || doc_type.empty? || id.empty?
+        Position.new(score: score, domain: domain, doc_type: doc_type, id: id)
+      end
+
+      private def self.encode_cursor(restart : Hit, exclusions : Array(Hit), scope : String) : String
+        Util::KeysetCursor.encode_payload(scope, {
+          "restart" => position_payload(restart),
+          "exclude" => JSON::Any.new(exclusions.map { |hit| position_payload(hit) }),
+        })
+      end
+
+      private def self.position_payload(hit : Hit) : JSON::Any
+        JSON::Any.new({
+          "score"    => JSON::Any.new(hit.rank),
+          "domain"   => JSON::Any.new(hit.domain),
+          "doc_type" => JSON::Any.new(hit.doc_type),
+          "id"       => JSON::Any.new(hit.id),
+        } of String => JSON::Any)
+      end
+
+      private def self.invalid_cursor : Util::KeysetCursor::InvalidCursor
+        Util::KeysetCursor::InvalidCursor.new("Invalid keyset cursor")
       end
 
       # True when the domain exists as a live `core.Domain` row.
@@ -138,45 +258,42 @@ module Facet
         doctype : String,
         definition : Doctype::DoctypeDefinition
 
-      # Enumerates the live doctypes whose owning domain passes the block
-      # and the caller holds a read grant on. Every readable doctype
-      # contributes: one with a `search` template matches its rendered
-      # corpus, one without matches the staged fallback corpus — the folded
-      # display_name (B-115), the same rows the bare `search` list filter
-      # finds. Runs on the control-plane database that hosts the
-      # `core.DocType` rows.
-      private def self.collect(
+      # Enumerates readable doctypes in keyset batches and yields only the
+      # contributions for one batch. Domain and live-domain filters are
+      # applied by the shared SQL iterator. Every readable doctype still
+      # contributes: one with a `search` template matches its rendered corpus,
+      # and one without matches the staged folded display_name fallback.
+      private def self.each_contribution_batch(
         db : DB::Connection,
         auth_context : RBAC::AuthContext,
-        &domain_allowed : String -> Bool
-      ) : Array(Contribution)
-        rows = db.query_all(
-          <<-SQL,
-            SELECT id, content->>'domain' AS owner
-            FROM projections
-            WHERE domain = 'core' AND doc_type = 'DocType' AND deleted_at IS NULL
-            ORDER BY id ASC
-          SQL
-          as: {String, String?},
-        )
-
-        contributions = [] of Contribution
-        rows.each do |(id, owner)|
-          next if owner.nil?
-          parts = id.split('.', 2)
-          next unless parts.size == 2
-          doctype = parts[1]
-          next unless domain_allowed.call(owner)
-          next unless readable?(auth_context, owner, doctype)
-          definition = Doctype::DefinitionStore.fetch(db, id)
-          next if definition.nil?
-          # A corpus derived from a hidden tagged field cannot be matched
-          # without leaking that field. Omit the doctype for callers whose
-          # visible_tags do not cover the template's references.
-          next if shared_column_leaks(definition, auth_context)[:search]
-          contributions << Contribution.new(owner, doctype, definition)
+        domain : String? = nil,
+        live_domains_only : Bool = false,
+        &block : Array(Contribution) -> Nil
+      ) : Nil
+        RBAC::ReadEnforcer.each_doctype_batch(
+          db,
+          domain: domain,
+          live_domains_only: live_domains_only,
+          batch_size: doctype_batch_size,
+        ) do |rows|
+          contributions = [] of Contribution
+          rows.each do |row|
+            owner = row.domain
+            next if owner.nil?
+            parts = row.id.split('.', 2)
+            next unless parts.size == 2
+            doctype = parts[1]
+            next unless readable?(auth_context, owner, doctype)
+            definition = Doctype::DefinitionStore.fetch(db, row.id)
+            next if definition.nil?
+            # A corpus derived from a hidden tagged field cannot be matched
+            # without leaking that field. Omit the doctype for callers whose
+            # visible_tags do not cover the template's references.
+            next if shared_column_leaks(definition, auth_context)[:search]
+            contributions << Contribution.new(owner, doctype, definition)
+          end
+          block.call(contributions) unless contributions.empty?
         end
-        contributions
       end
 
       # True when the caller holds a read grant — `can?` is not `Denied`.
@@ -197,9 +314,11 @@ module Facet
         contributions : Array(Contribution),
         term : String,
         auth_context : RBAC::AuthContext,
+        position : Cursor?,
       ) : Array(Hit)
+        return [] of Hit if contributions.empty?
         hidden_labels = {} of Tuple(String, String) => Bool
-        sql, params = build_statement(db, contributions, term, auth_context, hidden_labels)
+        sql, params = build_statement(db, contributions, term, auth_context, hidden_labels, position)
         rows = db.query_all(
           sql,
           args: params,
@@ -218,9 +337,9 @@ module Facet
       end
 
       # Builds the search statement for one database. Placeholder indices
-      # thread across branches and bind parameters in one shared array;
-      # the folded term and the per-doctype cap bind once and are reused
-      # by every branch.
+      # thread across branches and bind parameters in one shared array.
+      # The folded term binds once and is reused by every branch. The outer
+      # statement applies the cursor and both candidate caps after root filtering.
       #
       # Scope fragments of one (domain, doctype) pair are compiled once
       # and cached: a composition root that is itself searchable reuses
@@ -232,12 +351,11 @@ module Facet
         term : String,
         auth_context : RBAC::AuthContext,
         hidden_labels : Hash(Tuple(String, String), Bool),
+        position : Cursor?,
       ) : {String, Array(::DB::Any)}
         params = [] of ::DB::Any
         params << Util::LikeEscape.escape(Util::DiacriticFold.fold(term))
         term_idx = params.size
-        params << PER_DOCTYPE_CAP
-        cap_idx = params.size
 
         fragments = {} of Tuple(String, String) => Array(String)
         branches = [] of String
@@ -252,7 +370,7 @@ module Facet
           hidden_labels[{c.domain, c.doctype}] = shared_column_leaks(c.definition, auth_context)[:display_name]
 
           frag = scope_fragments(db, c.domain, c.doctype, auth_context, params, fragments)
-          branches << branch_sql(c, domain_idx, doctype_idx, term_idx, cap_idx, frag)
+          branches << branch_sql(c, domain_idx, doctype_idx, term_idx, frag)
 
           member_of = c.definition.member_of
           next if member_of.nil?
@@ -265,8 +383,8 @@ module Facet
         end
 
         hits_sql = branches.join("\nUNION ALL\n")
-        return plain_statement(hits_sql, params) if chain_rows.empty?
-        root_statement(db, hits_sql, chain_rows, root_pairs.uniq, auth_context, params, fragments)
+        return plain_statement(hits_sql, params, position) if chain_rows.empty?
+        root_statement(db, hits_sql, chain_rows, root_pairs.uniq, auth_context, params, fragments, position)
       end
 
       # Compiles the read-scope fragments of one (domain, doctype) pair
@@ -289,14 +407,13 @@ module Facet
         clauses
       end
 
-      # One per-doctype branch: a ranked, capped subselect the outer query
-      # unions. `is_child` is known at build time from the definition.
+      # One per-doctype branch. The outer statement applies the cursor and
+      # cap after RBAC and composition-root filtering.
       private def self.branch_sql(
         c : Contribution,
         domain_idx : Int32,
         doctype_idx : Int32,
         term_idx : Int32,
-        cap_idx : Int32,
         fragments : Array(String),
       ) : String
         scope_sql = fragments.empty? ? "" : " AND (#{fragments.join(" OR ")})"
@@ -308,8 +425,7 @@ module Facet
            FROM projections
            WHERE domain = $#{domain_idx} AND doc_type = $#{doctype_idx} AND deleted_at IS NULL
              AND search ILIKE '%' || $#{term_idx} || '%' ESCAPE '\\'#{scope_sql}
-           ORDER BY score DESC
-           LIMIT $#{cap_idx})
+           ORDER BY score DESC, domain, doc_type, id)
         SQL
       end
 
@@ -369,20 +485,35 @@ module Facet
       # ── Statement shapes ────────────────────────────────────────────────
 
       # The plain shape: every hit is its own root anchor.
-      private def self.plain_statement(hits_sql : String, params : Array(::DB::Any)) : {String, Array(::DB::Any)}
-        params << OVERALL_CAP
-        overall_idx = params.size
+      private def self.plain_statement(
+        hits_sql : String,
+        params : Array(::DB::Any),
+        position : Cursor?,
+      ) : {String, Array(::DB::Any)}
+        cursor_sql = cursor_filter(params, position)
+        where_sql = cursor_sql.empty? ? "" : "WHERE #{cursor_sql}"
+        params << CANDIDATE_CAP
+        candidate_idx = params.size
         sql = <<-SQL
           WITH hits AS (
             #{hits_sql}
+          ),
+          candidates AS (
+            SELECT h.*,
+                   ROW_NUMBER() OVER (
+                     PARTITION BY h.domain, h.doc_type ORDER BY h.score DESC, h.id
+                   ) AS pair_seq
+            FROM hits h
+            #{where_sql}
           )
           SELECT h.domain, h.doc_type, h.id, h.display_name, h.score,
                  h.doc_type AS root_type, h.id AS root_id,
                  h.display_name AS root_display_name,
                  NULL::text AS child_label
-          FROM hits h
+          FROM candidates h
+          WHERE h.pair_seq <= #{PER_DOCTYPE_CANDIDATE_CAP}
           ORDER BY h.score DESC, h.domain, h.doc_type, h.id
-          LIMIT $#{overall_idx}
+          LIMIT $#{candidate_idx}
         SQL
         {sql, params}
       end
@@ -400,6 +531,7 @@ module Facet
         auth_context : RBAC::AuthContext,
         params : Array(::DB::Any),
         fragments : Hash(Tuple(String, String), Array(String)),
+        position : Cursor?,
       ) : {String, Array(::DB::Any)}
         pm_values = chain_rows.map do |(domain, child_dt, parent_dt)|
           domain_idx = params.size + 1
@@ -429,8 +561,10 @@ module Facet
                          "h.is_child = FALSE\n             OR (#{root_scope})"
                        end
 
-        params << OVERALL_CAP
-        overall_idx = params.size
+        cursor_sql = cursor_filter(params, position)
+        cursor_clause = cursor_sql.empty? ? "" : " AND #{cursor_sql}"
+        params << CANDIDATE_CAP
+        candidate_idx = params.size
         sql = <<-SQL
           WITH RECURSIVE
           pm(domain, child_dt, parent_dt) AS (VALUES #{pm_values}),
@@ -466,20 +600,72 @@ module Facet
               WHERE pm.domain = w.hit_domain AND pm.child_dt = w.node_type
             )
             ORDER BY w.hit_domain, w.hit_doc_type, w.hit_id, w.depth DESC
+          ),
+          candidates AS (
+            SELECT h.domain, h.doc_type, h.id, h.display_name, h.score,
+                   COALESCE(t.root_type, h.doc_type) AS root_type,
+                   COALESCE(t.root_id, h.id) AS root_id,
+                   COALESCE(t.root_display_name, h.display_name) AS root_display_name,
+                   CASE WHEN h.is_child THEN h.display_name END AS child_label,
+                   ROW_NUMBER() OVER (
+                     PARTITION BY h.domain, h.doc_type ORDER BY h.score DESC, h.id
+                   ) AS pair_seq
+            FROM hits h
+            LEFT JOIN terminal t
+              ON t.hit_domain = h.domain AND t.hit_doc_type = h.doc_type AND t.hit_id = h.id
+            WHERE (#{scope_filter})#{cursor_clause}
           )
           SELECT h.domain, h.doc_type, h.id, h.display_name, h.score,
-                 COALESCE(t.root_type, h.doc_type) AS root_type,
-                 COALESCE(t.root_id, h.id) AS root_id,
-                 COALESCE(t.root_display_name, h.display_name) AS root_display_name,
-                 CASE WHEN h.is_child THEN h.display_name END AS child_label
-          FROM hits h
-          LEFT JOIN terminal t
-            ON t.hit_domain = h.domain AND t.hit_doc_type = h.doc_type AND t.hit_id = h.id
-          WHERE #{scope_filter}
+                 h.root_type, h.root_id, h.root_display_name, h.child_label
+          FROM candidates h
+          WHERE h.pair_seq <= #{PER_DOCTYPE_CANDIDATE_CAP}
           ORDER BY h.score DESC, h.domain, h.doc_type, h.id
-          LIMIT $#{overall_idx}
+          LIMIT $#{candidate_idx}
         SQL
         {sql, params}
+      end
+
+      # Restart and exclusion predicates run after row scopes and root gates.
+      private def self.cursor_filter(params : Array(::DB::Any), cursor : Cursor?) : String
+        return "" unless cursor
+        clauses = [restart_filter(params, cursor.restart)]
+        clauses << exclusion_filter(params, cursor.exclusions) unless cursor.exclusions.empty?
+        clauses.join(" AND ")
+      end
+
+      # The restart row is inclusive: it was not returned on the prior page.
+      private def self.restart_filter(params : Array(::DB::Any), position : Position) : String
+        params << position.score
+        score_idx = params.size
+        params << position.domain
+        domain_idx = params.size
+        params << position.doc_type
+        doctype_idx = params.size
+        params << position.id
+        id_idx = params.size
+        <<-SQL
+          (h.score < $#{score_idx} OR (
+            h.score = $#{score_idx} AND (
+              h.domain > $#{domain_idx} OR
+              (h.domain = $#{domain_idx} AND h.doc_type > $#{doctype_idx}) OR
+              (h.domain = $#{domain_idx} AND h.doc_type = $#{doctype_idx} AND h.id >= $#{id_idx})
+            )
+          ))
+        SQL
+      end
+
+      # Exclusions are rows returned after the restart row on the prior page.
+      private def self.exclusion_filter(params : Array(::DB::Any), positions : Array(Position)) : String
+        comparisons = positions.map do |position|
+          params << position.domain
+          domain_idx = params.size
+          params << position.doc_type
+          doctype_idx = params.size
+          params << position.id
+          id_idx = params.size
+          "(h.domain = $#{domain_idx} AND h.doc_type = $#{doctype_idx} AND h.id = $#{id_idx})"
+        end
+        "NOT (#{comparisons.join(" OR ")})"
       end
 
       # One root-doctype scope branch of the final WHERE: the terminal

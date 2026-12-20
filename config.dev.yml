@@ -69,6 +69,11 @@ packages:
   # its files come from tmp/registry (pkgsrc/scripts/build_registry.sh).
   # Comment it out to see the catalog's disabled state.
   registry_url: "http://marketplace.localhost:8787"
+  max_entries: 10000
+  metadata_max_bytes: 1048576
+  registry_index_max_bytes: 4194304
+  registry_signature_max_bytes: 65536
+  registry_readme_max_bytes: 1048576
   trusted_keys:
     - |
       -----BEGIN PUBLIC KEY-----
@@ -174,6 +179,7 @@ memory:
   max_heap_mb: 0
 
 iam:
+  redis_index_reconcile_cron: "0 * * * *"
   jwt:
     access_token_ttl: 900
     # Preview capability tokens (`POST /Api/core/Domain/:id/preview-session`).
@@ -277,6 +283,30 @@ import_export:
   # above the cap fails in the job with the limit named, before any row
   # is written.
   max_import_rows: 100000
+  export_batch_rows: 500
+  export_batch_bytes: 8388608
+  export_max_row_bytes: 8388608
+
+# Portable archive reader limits.
+portable_archive:
+  max_expanded_bytes: 1073741824
+  max_entries: 100000
+  max_metadata_bytes: 16777216
+  max_document_entry_bytes: 8388608
+
+# Portable document export batches.
+portable_export:
+  batch_rows: 1000
+  batch_bytes: 8388608
+  max_row_bytes: 8388608
+
+# Portable bulk-import chunks and CLI maxima.
+portable_bulk:
+  chunk_rows: 5000
+  chunk_bytes: 16777216
+  max_row_bytes: 8388608
+  cli_max_chunk_rows: 50000
+  cli_max_chunk_bytes: 67108864
 
 # Sidecar subsystem (cross-doctype nested records). The `reconcile_cron`
 # schedules the orphan-reconciliation cron task (`Cron::SidecarReconcile`).
@@ -336,6 +366,19 @@ websocket:
 # See `doc/backend/config.md` and `Util::CacheFreshness`.
 cache:
   staleness_ttl_s: 300
+  definition_hit_capacity: 1024
+  definition_miss_capacity: 256
+  role_hit_capacity: 256
+  role_miss_capacity: 64
+  oidc_discovery_capacity: 128
+  oidc_discovery_ttl_s: 300
+  template_compile_capacity: 512
+  template_compile_source_bytes: 1048576
+  expiry_sweep_cron: "* * * * *"
+
+# Metrics maintenance schedules.
+metrics:
+  active_accounts_trim_cron: "*/5 * * * *"
 
 # Notification email channel. Per-account delivery mode lives in the
 # `notifications.email` preference (digest | instant | off); this section

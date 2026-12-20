@@ -6,7 +6,7 @@ require "mutex"
 require "./metrics"
 require "./config"
 require "./database"
-require "./iam/redis_session"
+require "./iam/redis"
 
 module Facet
   # Scrape-time collectors for tenant-wide metrics.
@@ -133,21 +133,34 @@ module Facet
     # Active accounts over a shared Redis sorted set.
     #
     # The key holds `account_id -> last-seen unix timestamp`. A touch is
-    # throttled per process to one ZADD per account per 60 s. The scrape read
-    # trims entries older than 7 days, then counts the three windows.
+    # throttled per process to one ZADD per account per 60 s. Each ZADD and its
+    # key TTL run in one Lua script. A process-local fiber evicts idle throttle
+    # entries. The scheduled trim and the scrape backstop remove entries older
+    # than 7 days.
     module ActiveAccounts
-      KEY            = "metrics:active_accounts"
-      TOUCH_INTERVAL = 60.seconds
-      CACHE_TTL      = 30.seconds
-      WINDOWS        = {"5m" => 300_i64, "1d" => 86_400_i64, "7d" => 604_800_i64}
-      Log            = ::Log.for("facet.metrics.active_accounts")
-      EMPTY_COUNTS   = {"5m" => 0.0, "1d" => 0.0, "7d" => 0.0}
+      KEY               = "metrics:active_accounts"
+      TOUCH_INTERVAL    = 60.seconds
+      CACHE_TTL         = 30.seconds
+      RETENTION_SECONDS = 604_800_i64
+      KEY_TTL_SECONDS   = RETENTION_SECONDS + 300_i64
+      WINDOWS           = {"5m" => 300_i64, "1d" => 86_400_i64, "7d" => RETENTION_SECONDS}
+      Log               = ::Log.for("facet.metrics.active_accounts")
+      EMPTY_COUNTS      = {"5m" => 0.0, "1d" => 0.0, "7d" => 0.0}
+      TOUCH_SCRIPT      = <<-LUA
+        redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2])
+        redis.call('EXPIRE', KEYS[1], ARGV[3])
+        return 1
+        LUA
       @@cache = TtlCache(Hash(String, Float64)).new("active_accounts", CACHE_TTL, EMPTY_COUNTS)
       @@last_touch = {} of String => Time::Instant
       @@touch_mutex = Mutex.new
       @@redis_mutex = Mutex.new
       @@redis : ::Redis::Client? = nil
       @@redis_url : String? = nil
+      @@sweep_mutex = Mutex.new
+      @@sweep_stop : Channel(Nil)? = nil
+      @@sweep_done : Channel(Nil)? = nil
+      @@sweep_fiber : Fiber? = nil
 
       # Records one account activity. Anonymous and system identities are
       # ignored. Errors are logged at DEBUG and never reach the request.
@@ -167,20 +180,45 @@ module Facet
         end
         return if throttled
 
-        redis_client.zadd(KEY, Time.utc.to_unix.to_i64, account_id)
+        ensure_idle_sweep
+        redis_client.eval(
+          TOUCH_SCRIPT,
+          keys: [KEY],
+          args: [Time.utc.to_unix.to_i64.to_s, account_id, KEY_TTL_SECONDS.to_s]
+        )
       rescue ex
         Log.debug(exception: ex) { "Active-account touch failed; continuing without it" }
+      end
+
+      # Removes entries older than the retention window without reading counts.
+      def self.trim(redis : ::Redis::Client, now : Time = Time.utc) : Int64
+        reply = redis.zremrangebyscore(KEY, "-inf", (now.to_unix.to_i64 - RETENTION_SECONDS).to_s)
+        reply.is_a?(Int64) ? reply : 0_i64
+      end
+
+      # Evicts process-local throttle entries that reached the touch interval.
+      def self.evict_idle_touches(now : Time::Instant = Time.instant) : Int32
+        @@touch_mutex.synchronize do
+          before = @@last_touch.size
+          @@last_touch.reject! { |_account_id, last| now - last >= TOUCH_INTERVAL }
+          before - @@last_touch.size
+        end
+      end
+
+      # Returns the process-local throttle size. Spec support only.
+      def self.touch_state_size : Int32
+        @@touch_mutex.synchronize { @@last_touch.size }
       end
 
       # Returns the active-account count for each window.
       def self.collect : Hash(String, Float64)
         @@cache.get do
-          now = Time.utc.to_unix.to_i64
+          now = Time.utc
           client = redis_client
-          client.zremrangebyscore(KEY, "-inf", (now - WINDOWS["7d"]).to_s)
+          trim(client, now)
           counts = {} of String => Float64
           WINDOWS.each do |window, seconds|
-            reply = client.zcount(KEY, (now - seconds).to_s, "+inf")
+            reply = client.zcount(KEY, (now.to_unix.to_i64 - seconds).to_s, "+inf")
             counts[window] = reply.is_a?(Int64) ? reply.to_f : 0.0
           end
           counts
@@ -189,6 +227,7 @@ module Facet
 
       # Clears the touch throttle and the cached counts. Spec support only.
       def self.reset! : Nil
+        stop_idle_sweep
         @@touch_mutex.synchronize { @@last_touch.clear }
         @@cache.reset
       end
@@ -196,6 +235,48 @@ module Facet
       # Marks the cached counts stale but keeps them. Spec support only.
       def self.expire_cache! : Nil
         @@cache.expire!
+      end
+
+      # Starts the local sweep on the first real touch in this process. The
+      # cluster cron task cannot run this sweep on every process.
+      private def self.ensure_idle_sweep : Nil
+        @@sweep_mutex.synchronize do
+          fiber = @@sweep_fiber
+          return if fiber && !fiber.dead?
+
+          stop = Channel(Nil).new
+          done = Channel(Nil).new(1)
+          @@sweep_stop = stop
+          @@sweep_done = done
+          @@sweep_fiber = spawn do
+            begin
+              loop do
+                select
+                when stop.receive?
+                  break
+                when timeout(TOUCH_INTERVAL)
+                  evict_idle_touches
+                end
+              end
+            ensure
+              done.send(nil)
+            end
+          end
+        end
+      end
+
+      private def self.stop_idle_sweep : Nil
+        fiber, stop, done = @@sweep_mutex.synchronize do
+          current_fiber = @@sweep_fiber
+          current_stop = @@sweep_stop
+          current_done = @@sweep_done
+          @@sweep_fiber = nil
+          @@sweep_stop = nil
+          @@sweep_done = nil
+          {current_fiber, current_stop, current_done}
+        end
+        stop.try(&.close)
+        done.try(&.receive) if fiber && fiber != Fiber.current
       end
 
       private def self.redis_client : ::Redis::Client
@@ -209,7 +290,9 @@ module Facet
               # Best-effort close of the superseded client.
             end
           end
-          client = Facet::IAM::RedisSession.redis
+          # ActiveAccounts owns this memoized client for the process lifetime.
+          # It closes the client only when the configured URL changes.
+          client = Facet::Redis.client
           @@redis = client
           @@redis_url = url
           client

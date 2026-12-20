@@ -79,6 +79,7 @@ module Facet
       getter event_manager : Facet::Event::Manager
 
       @sync_stop_channel : Channel(Nil)? = nil
+      @wired_domains : Set(String)
 
       def initialize(
         config : Facet::Config,
@@ -86,6 +87,7 @@ module Facet
         domain_enabled : String -> Bool = ->(d : String) { Facet::Config.instance.domain_enabled?(d) },
       )
         @mutex = Mutex.new
+        @wired_domains = Set(String).new
         @registry = Registry.new(domain_enabled)
         # `group_start_id: "0"` — a replication consumer group created after
         # boot replays the retained stream, so a new binding converges from
@@ -126,8 +128,11 @@ module Facet
           return unless started?
           @registry.build(db)
 
+          desired = @registry.consumer_domains
+          remove_stale_consumer_subscribers(desired)
+
           # Re-install wiring to capture new consumer domains as well.
-          @registry.consumer_domains.each do |consuming_domain|
+          desired.each do |consuming_domain|
             install_domain_wiring(consuming_domain)
           end
 
@@ -218,17 +223,31 @@ module Facet
       end
 
       private def sync_consumer_subscribers : Nil
-        return unless started?
-
-        @registry.consumer_domains.each do |consuming_domain|
-          # `stop` clears the subscriber map after this loop may have read it;
-          # the per-domain check keeps a tick that raced the stop sequence
-          # from creating a subscriber nobody will ever stop.
+        @mutex.synchronize do
           return unless started?
-          ensure_consumer_subscriber(consuming_domain)
+
+          desired = @registry.consumer_domains
+          remove_stale_consumer_subscribers(desired)
+          desired.each do |consuming_domain|
+            # `stop` clears the subscriber map after this loop may have read it;
+            # the per-domain check keeps a tick that raced the stop sequence
+            # from creating a subscriber nobody will ever stop.
+            return unless started?
+            ensure_consumer_subscriber(consuming_domain)
+          end
         end
       rescue e : Exception
         Log.warn { "Replication subscriber sync failed: #{e.class}: #{e.message}" }
+      end
+
+      # Removes owners that left the desired domain set. The set of wired
+      # domains lets the same reconciliation work with real and spec managers.
+      private def remove_stale_consumer_subscribers(desired : Set(String)) : Nil
+        @wired_domains.to_a.each do |consuming_domain|
+          next if desired.includes?(consuming_domain)
+          @event_manager.remove_stream_subscriber(consuming_domain)
+          @wired_domains.delete(consuming_domain)
+        end
       end
 
       # Makes sure `consuming_domain` owns a stream subscriber with its
@@ -267,6 +286,7 @@ module Facet
       end
 
       private def install_domain_wiring(consuming_domain : String) : Nil
+        @wired_domains << consuming_domain
         @event_manager.set_channel_provider(consuming_domain, channel_provider_for(consuming_domain))
         @event_manager.set_channel_add_callback(consuming_domain, channel_add_callback_for(consuming_domain))
       end

@@ -4,12 +4,15 @@
 require "json"
 require "yaml"
 require "pg"
+require "file_utils"
 
 require "../../database"
 require "../../doctype/definition_store"
 require "../../doctype/doctype_definition"
 require "../../error"
 require "./archive"
+require "./batch_budget"
+require "./spool_document_source"
 require "./secret_stripper"
 
 # Facet's own version, embedded at compile time from `shard.yml` at the
@@ -26,22 +29,21 @@ module Facet
   module Domain
     module Portable
       # Service that builds an `Archive::Bundle` from a live domain in the
-      # database.
+      # database. Definition entries stay eager. Document rows stay behind a
+      # lazy source when the caller requests them.
       #
-      # The export is a **definition-only** snapshot: it carries the
-      # `core.Domain` document, every `core.DocType` definition in the
-      # domain, every owned `core.DocumentView` template, and every
-      # **general** (shared, owner-less) `core.CollectionView`. Personal
-      # collection views and document data are **not** exported — they
-      # are user data, not definition.
+      # The definition section carries the `core.Domain` document, every
+      # `core.DocType` definition in the domain, every owned
+      # `core.DocumentView` template, and every **general** (shared,
+      # owner-less) `core.CollectionView`. Personal collection views are not
+      # exported.
       #
       # Drafts are refused: the export of a `draft = true` domain returns
       # a `ServiceError` so scratch data never lands in a bundle.
       module Export
         # Result of a successful export. The CLI prints the bundle path
-        # and counts; the service returns the in-memory model so a future
-        # HTTP route can ship the bundle over the wire without touching
-        # disk.
+        # and counts. The bundle carries eager definitions and a lazy
+        # document source.
         record Result,
           bundle : Archive::Bundle,
           doctype_count : Int32,
@@ -68,13 +70,25 @@ module Facet
         # secret state is lost: the fields import unset, because a marker
         # names a slot row that does not exist on the importing instance
         # and the import's secret-leaf gate refuses it.
+        #
+        # A document-carrying direct call writes a temporary spool through
+        # the snapshot stream. The caller closes the returned bundle after
+        # its last read; close removes the spool.
         def self.call(
           db : DB::Connection,
           source_domain : String,
           *,
           with_documents : Bool = false,
           omit_secrets : Bool = false,
+          batch_size : Int32? = nil,
+          batch_bytes : Int64? = nil,
+          max_row_bytes : Int64? = nil,
         ) : Result | Facet::ServiceError
+          if with_documents
+            limits = BatchBudget.export_limits(batch_size, batch_bytes, max_row_bytes)
+            return call_with_documents(db, source_domain, omit_secrets, limits)
+          end
+
           domain_entry, draft = fetch_domain(db, source_domain)
           return domain_entry if domain_entry.is_a?(Facet::ServiceError)
           if draft
@@ -88,7 +102,6 @@ module Facet
           doctypes = fetch_doctypes(db, source_domain)
           document_views = {} of String => Array({kind: String, entry: Archive::Entry})
           collection_views = {} of String => Array(Archive::CollectionView)
-          documents = {} of String => Array(Archive::DocumentEntry)
           role_templates = fetch_role_templates(db, source_domain)
 
           doctypes.each do |entry|
@@ -96,18 +109,6 @@ module Facet
             document_views[qualified] = fetch_document_views(db, qualified)
             cvs = fetch_collection_views(db, qualified)
             collection_views[qualified] = cvs unless cvs.empty?
-            if with_documents
-              docs = fetch_documents(db, qualified)
-              if omit_secrets && !docs.empty?
-                defn = Doctype::DefinitionStore.fetch(db, qualified)
-                if defn
-                  docs.each do |doc|
-                    SecretStripper.strip!(defn, doc.entry.content)
-                  end
-                end
-              end
-              documents[qualified] = docs unless docs.empty?
-            end
           end
 
           bundle = Archive::Bundle.new(
@@ -118,7 +119,6 @@ module Facet
             doctypes: doctypes,
             document_views: document_views,
             collection_views: collection_views,
-            documents: documents,
             role_templates: role_templates,
           )
 
@@ -127,14 +127,64 @@ module Facet
             doctype_count: doctypes.size,
             document_view_count: document_views.values.sum(&.size),
             collection_view_count: collection_views.values.sum(&.size),
-            document_count: documents.values.sum(&.size),
+            document_count: 0,
             role_template_count: role_templates.size,
           )
         end
 
-        # Rows read per keyset query of the streaming export. The snapshot
-        # transaction stays open across batches, so keep the value generous
-        # but bounded.
+        # Keeps the direct-call `Result` API without retaining its document
+        # set. The snapshot stream writes a temporary bundle; the returned
+        # source streams that spool and removes it when the bundle closes.
+        private def self.call_with_documents(
+          db : DB::Connection,
+          source_domain : String,
+          omit_secrets : Bool,
+          limits : BatchBudget::Limits,
+        ) : Result | Facet::ServiceError
+          spool = File.tempname("facet-portable-direct-export")
+          writer = Archive::StreamWriter.new(spool)
+          begin
+            outcome = stream(
+              db, source_domain,
+              omit_secrets: omit_secrets,
+              writer: writer,
+              limits: limits,
+            )
+            if outcome.is_a?(Facet::ServiceError)
+              SpoolDocumentSource.discard_spool(writer, spool)
+              return outcome
+            end
+
+            writer.close
+            source = SpoolDocumentSource.new(File.join(spool, "documents"), spool)
+            original = outcome.bundle
+            bundle = Archive::Bundle.new(
+              source_domain: original.source_domain,
+              exported_at: original.exported_at,
+              facet_version: original.facet_version,
+              domain: original.domain,
+              doctypes: original.doctypes,
+              document_views: original.document_views,
+              collection_views: original.collection_views,
+              documents: source,
+              role_templates: original.role_templates,
+            )
+            Result.new(
+              bundle: bundle,
+              doctype_count: outcome.doctype_count,
+              document_view_count: outcome.document_view_count,
+              collection_view_count: outcome.collection_view_count,
+              document_count: outcome.document_count,
+              role_template_count: outcome.role_template_count,
+            )
+          rescue ex
+            SpoolDocumentSource.discard_spool(writer, spool)
+            raise ex
+          end
+        end
+
+        # Legacy row-cap constant. `BatchBudget.export_batch_rows` holds the
+        # active default and the byte budgets beside it.
         STREAM_BATCH_SIZE = 1_000
 
         # ── Streaming export ──────────────────────────────────────
@@ -142,10 +192,9 @@ module Facet
         # Streams the domain into `writer` — the `--with-documents` export
         # path. One `REPEATABLE READ, READ ONLY` transaction holds the
         # whole bundle to a single point-in-time snapshot (a definition
-        # read and a document read can never disagree about a row), and
-        # every document row flows to the writer's shard sink as soon as
-        # the keyset query yields it — memory stays flat at any row count.
-        # `omit_secrets` strips each row's secret markers as it passes.
+        # read and a document read can never disagree about a row). Bounded
+        # keyset batches flow to the writer's shard sink under row and byte
+        # budgets. `omit_secrets` strips each row's secret markers as it passes.
         #
         # The definitions section is written first; a refusal before the
         # first row (a draft domain, a missing domain) leaves the writer
@@ -158,7 +207,12 @@ module Facet
           *,
           omit_secrets : Bool = false,
           writer : Archive::StreamWriter,
+          batch_size : Int32? = nil,
+          batch_bytes : Int64? = nil,
+          max_row_bytes : Int64? = nil,
+          limits : BatchBudget::Limits? = nil,
         ) : Result | Facet::ServiceError
+          limits ||= BatchBudget.export_limits(batch_size, batch_bytes, max_row_bytes)
           domain_entry, draft = fetch_domain(db, source_domain)
           return domain_entry if domain_entry.is_a?(Facet::ServiceError)
           if draft
@@ -204,7 +258,7 @@ module Facet
               # same tolerance the in-memory export shows.
               defn = omit_secrets ? Doctype::DefinitionStore.fetch(txn, qualified) : nil
               writer.each_doctype_sink(qualified) do |sink|
-                stream_documents(txn, qualified) do |doc|
+                stream_documents(txn, qualified, limits) do |doc|
                   SecretStripper.strip!(defn, doc.entry.content) if defn
                   sink.write(doc)
                   document_count += 1
@@ -221,13 +275,15 @@ module Facet
               role_template_count: role_templates.size,
             )
           end
+        rescue ex : BatchBudget::RowTooLarge
+          Facet::ServiceError.new(422, ex.message.to_s)
         end
 
         # True when the qualified doctype's rows travel as documents —
         # never for `core.*` (the definition doctypes already ride the
         # definition section) and never for `iam.RoleTemplate` (the
         # dedicated `role_templates/` section carries the governing
-        # templates — the same double-ship rule `fetch_documents` applies).
+        # templates — the same double-ship rule the document reader applies).
         private def self.captures_documents?(qualified_doctype : String) : Bool
           domain_segment, _, _ = qualified_doctype.partition('.')
           return false if domain_segment == "core"
@@ -235,37 +291,52 @@ module Facet
           true
         end
 
-        # Streams one doctype's non-deleted documents in id-keyset batches,
-        # yielding each row as soon as it is read. The batch chains on the
-        # last id of the previous one, so the global row order is `id`
+        # Streams one doctype's non-deleted documents in id-keyset batches.
+        # The batch chains on the last included id of the previous one, so
+        # rows deferred by the byte budget are read again without gaps.
+        # The global row order is `id`
         # ascending across batch boundaries — the order the shard writer
         # preserves on disk.
         private def self.stream_documents(
           db : DB::Connection,
           qualified_doctype : String,
+          limits : BatchBudget::Limits,
           & : Archive::DocumentEntry ->
         ) : Nil
           domain_segment, _, doctype_segment = qualified_doctype.partition('.')
           last_id = ""
           loop do
-            rows = db.query_all(
+            rows = [] of Archive::DocumentEntry
+            accumulator = limits.accumulator("portable export")
+            full = false
+            db.query(
               <<-SQL,
                 SELECT id, content, meta FROM projections
                 WHERE domain = $1 AND doc_type = $2
                   AND deleted_at IS NULL
                   AND id > $3
                 ORDER BY id ASC
-                LIMIT #{STREAM_BATCH_SIZE}
+                LIMIT #{limits.rows}
               SQL
               domain_segment, doctype_segment, last_id,
             ) do |rs|
-              {rs.read(String), rs.read(JSON::Any), rs.read(JSON::Any)}
+              rs.each do
+                id = rs.read(String)
+                content = rs.read(JSON::Any)
+                meta = rs.read(JSON::Any)
+                next if full
+                document = Archive::DocumentEntry.new(id, Archive::Entry.new(content, meta))
+                label = "documents/#{qualified_doctype}/#{id}.yml"
+                unless accumulator.add?(BatchBudget.document_bytes(document), label)
+                  full = true
+                  next
+                end
+                rows << document
+              end
             end
             break if rows.empty?
-            rows.each do |(id, content, meta)|
-              yield Archive::DocumentEntry.new(id, Archive::Entry.new(content, meta))
-            end
-            last_id = rows.last[0]
+            rows.each { |document| yield document }
+            last_id = rows.last.id
           end
         end
 
@@ -391,43 +462,6 @@ module Facet
             name = content.as_h? && content["name"]?.try(&.as_s?)
             slug = Archive.collection_view_slug(id, name)
             Archive::CollectionView.new(slug, Archive::Entry.new(content, meta))
-          end
-        end
-
-        # Fetches every non-deleted document of the user doctype whose
-        # qualified id is `qualified_doctype`. The `core` domain is never
-        # captured here — definition doctypes (`core.Domain`,
-        # `core.DocType`, `core.DocumentView`, `core.CollectionView`)
-        # are already carried as definition entries and would otherwise
-        # be double-shipped. `iam.RoleTemplate` is never captured here
-        # either — the dedicated `role_templates/` section carries the
-        # governing templates, the same double-ship rule (a
-        # `domain:export iam --with-documents` would otherwise ship each
-        # template row twice). The caller passes the qualified doctype id
-        # (`{domain}.{doctype}`), so we split off the leading `domain.`
-        # and refuse to fetch when the leading segment is `core`.
-        private def self.fetch_documents(
-          db : DB::Connection,
-          qualified_doctype : String,
-        ) : Array(Archive::DocumentEntry)
-          domain_segment, _, doctype_segment = qualified_doctype.partition('.')
-          return [] of Archive::DocumentEntry if domain_segment == "core"
-          return [] of Archive::DocumentEntry if qualified_doctype == "iam.RoleTemplate"
-
-          rows = db.query_all(
-            <<-SQL,
-              SELECT id, content, meta FROM projections
-              WHERE domain = $1 AND doc_type = $2
-                AND deleted_at IS NULL
-              ORDER BY id ASC
-            SQL
-            domain_segment, doctype_segment,
-          ) do |rs|
-            {rs.read(String), rs.read(JSON::Any), rs.read(JSON::Any)}
-          end
-
-          rows.map do |id, content, meta|
-            Archive::DocumentEntry.new(id, Archive::Entry.new(content, meta))
           end
         end
 

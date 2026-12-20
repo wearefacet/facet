@@ -156,6 +156,40 @@ describe Facet::Artifact::Grants do
       end
     end
 
+    it "binds the grant to the first readable owner after a denied owner" do
+      with_db do |db|
+        denied_doctype, denied_doc = setup_grants_doctype(db, "Denied")
+        readable_doctype, readable_doc = setup_grants_doctype(db, "Readable")
+        art_id, _path, _denied_owner_id = upload_grant_fixture(db, denied_doctype, denied_doc)
+        Facet::Artifact::Store.insert_owner_row_idempotent(
+          db,
+          artifact_id: art_id,
+          domain: DOMAIN_GRANTS,
+          doc_type: readable_doctype,
+          doc_id: readable_doc,
+          field_path: "file",
+          view_tag: nil,
+          created_by: "system",
+        )
+        db.exec("UPDATE artifact_owners SET created_at = $1 WHERE artifact_id = $2 AND doc_id = $3", Time.utc - 1.minute, art_id, denied_doc)
+        db.exec("UPDATE artifact_owners SET created_at = $1 WHERE artifact_id = $2 AND doc_id = $3", Time.utc, art_id, readable_doc)
+        readable_owner = Facet::Artifact::Store.find_owner_row_matching(db, art_id) do |owner|
+          owner.doc_id == readable_doc
+        end
+        readable_owner = readable_owner.not_nil!
+        alice = grants_auth(db, "alice", "alice_role", readable_doctype)
+
+        grant = Facet::Artifact::Grants.mint_ephemeral(db, alice, art_id)
+
+        grant.should be_a(Facet::Artifact::Grants::SignedURL)
+        db.query_one(
+          "SELECT owner_id FROM artifact_grants WHERE artifact_id = $1",
+          art_id,
+          as: String,
+        ).should eq(readable_owner.id)
+      end
+    end
+
     it "denies an ephemeral grant for a non-reader" do
       with_db do |db|
         doctype, doc_id = setup_grants_doctype(db, "Asset")

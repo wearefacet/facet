@@ -203,6 +203,48 @@ module Facet::Hooks
       end
     end
 
+    it "removes stale domain dispatch and restores one registration on re-add" do
+      stub = StubEventManager.new
+      mgr = Manager.new(
+        config: Facet::Config.instance,
+        service_id: "test-remove",
+        event_manager: stub,
+        subscriber_sync_interval: 50.milliseconds,
+      )
+      begin
+        with_db do |db|
+          restore_seeded_baseline(db)
+          upsert_domain_with_hooks(db, "sales", [
+            {"id": "h-sales", "kind": "event", "script": "local e={} function e.on_event(ctx) end return e", "source": {"domain": "accountancy", "doc_type": "Contract"}},
+          ])
+          upsert_domain_with_hooks(db, "hr", [
+            {"id": "h-hr", "kind": "event", "script": "local e={} function e.on_event(ctx) end return e", "source": {"domain": "identity", "doc_type": "Account"}},
+          ])
+          mgr.start(db)
+        end
+
+        with_db { |db| upsert_domain_with_hooks(db, "sales", [] of String) }
+        mgr.mark_registry_stale
+        assert_eventually(timeout: 4.0, interval: 0.05) do
+          stub.subscriptions.none?(&.domain.==("sales")) &&
+            stub.subscriptions.count(&.domain.==("hr")) == 1
+        end
+
+        with_db do |db|
+          upsert_domain_with_hooks(db, "sales", [
+            {"id": "h-sales", "kind": "event", "script": "local e={} function e.on_event(ctx) end return e", "source": {"domain": "accountancy", "doc_type": "Contract"}},
+          ])
+        end
+        mgr.mark_registry_stale
+        assert_eventually(timeout: 4.0, interval: 0.05) do
+          stub.subscriptions.count(&.domain.==("sales")) == 1 &&
+            stub.subscriptions.count(&.domain.==("hr")) == 1
+        end
+      ensure
+        mgr.try(&.stop)
+      end
+    end
+
     # ── Empty registry: start with no hooks is a valid no-op ─────────
 
     it "starts cleanly with an empty registry (no subscriptions, no providers)" do

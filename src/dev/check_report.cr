@@ -28,6 +28,10 @@ module Facet
     # (`GET /Api/core/Domain/:id/check`) one-to-one, so a client that reads
     # one reads the other.
     module CheckReport
+      # Bound the process-local development cache. The recency list is
+      # oldest-first; both writes and reads refresh an entry.
+      MAX_ENTRIES = 32
+
       # A serialized diagnostic finding — the endpoint's issue shape.
       record Issue,
         severity : String,
@@ -69,6 +73,7 @@ module Facet
 
       @@mutex = Mutex.new
       @@entries = {} of String => Report | ImportFailure
+      @@lru = [] of String
 
       # Records the result of a completed check. Clean domains store an
       # empty report too — "the last check ran and found nothing" must stay
@@ -87,7 +92,7 @@ module Facet
             )
           end,
         )
-        @@mutex.synchronize { @@entries[result.domain] = report }
+        store(result.domain, report)
       end
 
       # Records a failed bundle import. Replaces any stored entry — the
@@ -103,23 +108,58 @@ module Facet
           doctypes: doctypes,
           details: error.details || [] of Facet::ValidationError,
         )
-        @@mutex.synchronize { @@entries[domain] = failure }
+        store(domain, failure)
       end
 
       # Drops a domain's stored entry (report or import-failure marker)
       # after a failed or raised check — a stale entry read as current
       # would misdirect debugging.
       def self.record_failure(domain : String) : Nil
-        @@mutex.synchronize { @@entries.delete(domain) }
+        delete(domain)
+      end
+
+      # Drops a domain's report or import-failure marker. The watcher calls
+      # this when its final bundle for the domain is removed.
+      def self.delete(domain : String) : Nil
+        @@mutex.synchronize { delete_locked(domain) }
       end
 
       def self.fetch(domain : String) : Report | ImportFailure?
-        @@mutex.synchronize { @@entries[domain]? }
+        @@mutex.synchronize do
+          entry = @@entries[domain]?
+          touch_locked(domain) unless entry.nil?
+          entry
+        end
       end
 
-      # Empties the store. Spec-isolation aid, not a runtime path.
+      # Empties the store and its recency list. Spec-isolation aid, not a
+      # runtime path.
       def self.clear : Nil
-        @@mutex.synchronize { @@entries.clear }
+        @@mutex.synchronize do
+          @@entries.clear
+          @@lru.clear
+        end
+      end
+
+      private def self.store(domain : String, entry : Report | ImportFailure) : Nil
+        @@mutex.synchronize do
+          @@entries[domain] = entry
+          touch_locked(domain)
+          while @@lru.size > MAX_ENTRIES
+            oldest = @@lru.shift
+            @@entries.delete(oldest)
+          end
+        end
+      end
+
+      private def self.touch_locked(domain : String) : Nil
+        @@lru.delete(domain)
+        @@lru << domain
+      end
+
+      private def self.delete_locked(domain : String) : Nil
+        @@entries.delete(domain)
+        @@lru.delete(domain)
       end
 
       # Serializes the report in the inline check endpoint's envelope and

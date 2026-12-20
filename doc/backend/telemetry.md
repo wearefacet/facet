@@ -6,10 +6,14 @@ Telemetry uses [OpenTelemetry](https://opentelemetry.io) (the `jgaskins/opentele
 
 - `src/telemetry.cr` — require root. `Facet::Telemetry` module: configuration, init, the span error helpers, and `Facet::Telemetry.trace` — the guarded entry point every first-party span goes through
 - `src/telemetry/middleware.cr` — `Facet::Telemetry::Middleware`, the first-party HTTP middleware
-- `src/telemetry/span_patch.cr` — re-opens `OpenTelemetry::API::Span` to serialize the span status
+- `src/telemetry/handoff.cr` — WebSocket root-trace ownership, handoff, detached frame traces, and fiber-state reset
+- `src/telemetry/mpsc_patch.cr` — optional bounded production for the pinned MPSC channel; unbounded callers keep the original path
+- `src/telemetry/exporter_patch.cr` — bounded batch production, drop accounting, and HTTP client timeouts
+- `src/telemetry/span_patch.cr` — re-opens `OpenTelemetry::API::Span` to serialize the span status and loads the exporter patches
 - `src/telemetry/db_integration.cr` — Custom DB instrumentation compatible with crystal-db 0.14.x
 - `src/telemetry/redis_integration.cr` — Facet-owned Redis instrumentation (replaces the shard's `opentelemetry/integrations/redis`), routing every command through `Facet::Telemetry.trace` so it honours suppression and the guard
-- `lib/opentelemetry/` — The upstream shard (trace API, exporters, protobuf)
+- `lib/opentelemetry/` — The unmodified `opentelemetry 0.3.5` dependency
+- `lib/mpsc/` — The unmodified pinned MPSC dependency
 
 ## Configuration
 
@@ -23,6 +27,18 @@ Telemetry is configured via standard OTLP environment variables. All are optiona
 
 `Facet::Telemetry.init` sets `c.service_name = "facet"` as the in-code default only — the shard reads `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` itself, inside `OpenTelemetry.configure` (after the yield block), so both variables take precedence over the hardcoded default. No app code needs to forward them. These variables are the deliberate exception to the config golden rule: they are standard OTLP knobs read by the shard, not app config keys.
 
+The first-party patches in `src/telemetry/exporter_patch.cr` and `src/telemetry/mpsc_patch.cr` provide these initializer defaults. Facet does not expose YAML keys for them.
+
+| Initializer setting | Default | Purpose |
+|---|---|---|
+| `BatchExporter` `pending_capacity` | 1024 traces | Maximum traces waiting for the batch drain |
+| `BatchExporter` `max_size` | 100 traces | Batch threshold only; not the pending-queue capacity |
+| `HTTPExporter` `connect_timeout` | 2 s | Connect timeout for each HTTP client |
+| `HTTPExporter` `read_timeout` | 5 s | Read timeout for each HTTP client |
+| `HTTPExporter` `write_timeout` | 5 s | Write timeout for each HTTP client |
+
+A full pending queue drops the incoming trace. `dropped_count` keeps the exact total, and `pending_count` reports the current queue size. A WARN entry records the first drop and every 1024 drops.
+
 Example Honeycomb setup:
 
 ```bash
@@ -35,7 +51,7 @@ export OTEL_RESOURCE_ATTRIBUTES=environment=production
 
 `Facet::Telemetry.init` is called in the `server` CLI command before `Kemal.run`. It configures the exporter and loads instrumentation integrations (Redis).
 
-When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, `init` first opens a TCP connection to the endpoint's host and port (2 s connect timeout). A connect failure — a refused port, a host that does not resolve, or a firewalled sink that drops packets (the connect times out) — downgrades the exporter to `NullExporter` with one WARN on `facet.telemetry`. The deployment loses telemetry, never its event pipeline (an unreachable sink left live can raise into the event-consumer fibers through the exporter queue). A firewalled sink therefore loses telemetry too: the probe cannot tell a firewall from a dead sink. The probe tests the TCP handshake only — a sink that accepts connections keeps the exporter, however slow it is after that. No other exception is caught: the probe cannot classify it, so it fails the boot.
+When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, `init` first opens a TCP connection to the endpoint's host and port (2 s connect timeout). A connect failure — a refused port, a host that does not resolve, or a firewalled sink that drops packets (the connect times out) — downgrades the exporter to `NullExporter` with one WARN on `facet.telemetry`. The deployment loses telemetry, never its event pipeline (an unreachable sink left live can raise into the event-consumer fibers through the exporter queue). A firewalled sink therefore loses telemetry too: the probe cannot tell a firewall from a dead sink. The probe tests the TCP handshake only. A sink that accepts connections keeps the exporter. HTTP timeouts and the bounded pending queue limit the effect of a slow sink after boot. No other exception is caught: the probe cannot classify it, so it fails the boot.
 
 `Facet::Telemetry.installed_exporter` reports the exporter that `init` installed: `null` for the `NullExporter`, `otlp:<endpoint>` for the OTLP HTTP exporter. The boot INFO line logs this value, so an endpoint that downgraded to `NullExporter` logs `null`, not the dead endpoint.
 
@@ -52,6 +68,12 @@ Kemal.config.add_handler Facet::Telemetry.middleware
 The upstream shard's `OpenTelemetry::Middleware` is not used: its `http.client_ip` collection reads `request.remote_address.as(Socket::IPAddress).address`, which raises a `TypeCastError` on every request that has no socket behind it (in-process test harness, HTTP/1.0 clients) and on Unix-socket deployments — an observability failure that turned into a 500. The first-party middleware keeps the same span and attribute set and collects `http.client_ip` nil-safely through the shared client-IP resolver (`Util::ClientIp.resolve` — see [`util-client-ip.md`](util-client-ip.md)): the socket host, or the `X-Forwarded-For` hop the routes trust when the socket peer is a configured `trusted_proxies` entry. Attribute collection and response stamping are guarded: telemetry must never fail the request it observes, and route exceptions still propagate untouched to the error handlers.
 
 This creates a root span named `http.server.request` for every HTTP request with semantic attributes: method, path, status code, user-agent, client IP, host, query parameters.
+
+## WebSocket trace lifetime
+
+For a request with `Upgrade: websocket`, the middleware gives the root trace to `TraceHandoff` instead of using the dependency's block-scoped trace. The route calls the handoff before `Connection#run`. The handoff stamps the response, ends and exports the HTTP root trace, clears its span array, and resets the fiber state. Its idempotent exit path cannot export that root again.
+
+Each inbound frame uses a short root trace named `websocket.frame`. `trace_root` keeps it separate from any ambient trace and restores the prior fiber state after export. The frame handler runs inside `suppress`, so DB and RBAC child spans do not accumulate. The writer loop also runs inside `suppress`. Frame exit and the route ensure block reset trace state on normal close and errors. Requests without a WebSocket upgrade keep the original HTTP middleware path.
 
 ## Guarded spans (`Facet::Telemetry.trace`)
 
@@ -129,6 +151,7 @@ The operation's own span is opened **outside** the scope, so it stays on the tra
 | `index.sync` | `Index::Manager.sync` | `domain`, `doc_type`, `to_add`, `to_remove` |
 | `audit.rollback` | `Audit::Rollback.call` | `mutation_id`, `doc_id`, `new_mutation_id` |
 | `db.transaction` | `Database.with_transaction`, `DB::BeginTransaction#transaction` | `db.pool` (the `with_transaction` form only — `database/role`, e.g. `main/rw`) |
+| `websocket.frame` | `Websocket::Connection` inbound frame callback | `websocket.frame.direction` (`inbound`) |
 
 ### Automatic integrations (Redis)
 

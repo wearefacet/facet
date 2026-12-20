@@ -6,6 +6,7 @@ require "http/client"
 require "openssl"
 require "socket"
 require "uri"
+require "../../util/bounded_cache"
 require "../../webhook/target_check"
 
 module Facet
@@ -157,32 +158,89 @@ module Facet
         x : String?,
         y : String?
 
-      # OIDC discovery + JWKS cache. The discovery document and the key set
-      # are fetched once per issuer and cached for `TTL`. An unknown `kid`
-      # (key rotation) triggers exactly one forced JWKS refresh — the
-      # rotation path, not a general re-fetch loop.
+      # OIDC discovery + JWKS cache. Each issuer map has an LRU bound and an
+      # absolute TTL. An unknown `kid` (key rotation) triggers exactly one
+      # forced JWKS refresh — the rotation path, not a general re-fetch loop.
       module Discovery
-        TTL = 300.seconds
+        TTL                 = 300.seconds
+        DEFAULT_MAX_ISSUERS = 128
 
-        @@endpoints = {} of String => {Endpoints, Time::Instant}
-        @@keys = {} of String => {Hash(String, JWK), Time::Instant}
+        private class State
+          getter endpoints : Util::BoundedCache(String, Endpoints)
+          getter keys : Util::BoundedCache(String, Hash(String, JWK))
 
-        # Clears both caches. Production calls this never — specs use it
-        # between examples so a stubbed fetcher is not shadowed by cached
-        # state.
+          def initialize(max_issuers : Int32, ttl : Time::Span, clock : Proc(Time::Instant))
+            @endpoints = Util::BoundedCache(String, Endpoints).new(
+              max_entries: max_issuers, ttl: -> { ttl }, clock: clock
+            )
+            @keys = Util::BoundedCache(String, Hash(String, JWK)).new(
+              max_entries: max_issuers, ttl: -> { ttl }, clock: clock
+            )
+          end
+        end
+
+        @@state : State = State.new(DEFAULT_MAX_ISSUERS, TTL, -> { Time.instant })
+        @@mutex = Mutex.new(:checked)
+        @@generation : UInt64 = 0_u64
+
+        # Replaces the cache bounds and clears both maps. Call this during
+        # boot before discovery traffic starts.
+        def self.configure(
+          max_issuers : Int32 = DEFAULT_MAX_ISSUERS,
+          ttl : Time::Span = TTL,
+          clock : Proc(Time::Instant) = -> { Time.instant },
+        ) : Nil
+          raise ArgumentError.new("max_issuers must be positive") unless max_issuers > 0
+          raise ArgumentError.new("ttl must be positive") unless ttl > Time::Span.zero
+
+          @@mutex.synchronize do
+            @@state = State.new(max_issuers, ttl, clock)
+            @@generation = @@generation &+ 1_u64
+          end
+          nil
+        end
+
+        # Clears both caches. Specs use this between examples so a stubbed
+        # fetcher is not shadowed by cached state.
         def self.reset! : Nil
-          @@endpoints.clear
-          @@keys.clear
+          invalidate
+        end
+
+        # Invalidates one issuer in both maps, or every issuer when no issuer
+        # is given. The generation check stops an older in-flight fetch from
+        # inserting data after this invalidation.
+        def self.invalidate(issuer : String? = nil) : Nil
+          @@mutex.synchronize do
+            if issuer
+              @@state.endpoints.delete(issuer)
+              @@state.keys.delete(issuer)
+            else
+              @@state.endpoints.clear
+              @@state.keys.clear
+            end
+            @@generation = @@generation &+ 1_u64
+          end
+          nil
+        end
+
+        # Removes expired endpoint and JWKS entries without reading them first.
+        def self.sweep_expired : NamedTuple(endpoints: Int32, keys: Int32)
+          @@mutex.synchronize do
+            {
+              endpoints: @@state.endpoints.sweep_expired,
+              keys:      @@state.keys.sweep_expired,
+            }
+          end
         end
 
         # Fetches (or returns the cached) discovery endpoints for an issuer.
         # Raises `Error` with code `discovery_failed` on any failure — the
         # caller denies the login (fail closed).
         def self.endpoints(issuer : String) : Endpoints
-          if cached = @@endpoints[issuer]?
-            return cached[0] if Time.instant - cached[1] < TTL
-            @@endpoints.delete(issuer)
+          cached, generation = @@mutex.synchronize do
+            {@@state.endpoints.get(issuer), @@generation}
           end
+          return cached if cached
 
           raw = fetch_json("#{issuer}/.well-known/openid-configuration", "discovery document")
           authorization = string_member(raw, "authorization_endpoint", issuer)
@@ -192,19 +250,19 @@ module Facet
           Destination.validate!(token, "token endpoint")
           Destination.validate!(jwks_uri, "JWKS URI")
           endpoints = Endpoints.new(authorization, token, jwks_uri)
-          @@endpoints[issuer] = {endpoints, Time.instant}
+          @@mutex.synchronize do
+            @@state.endpoints.put(issuer, endpoints) if generation == @@generation
+          end
           endpoints
         end
 
         # Returns the JWKS keys of an issuer indexed by `kid`. Set `refresh`
         # to force a re-fetch — the unknown-`kid` path calls this once.
         def self.keys(issuer : String, jwks_uri : String, refresh : Bool = false) : Hash(String, JWK)
-          unless refresh
-            if cached = @@keys[issuer]?
-              return cached[0] if Time.instant - cached[1] < TTL
-              @@keys.delete(issuer)
-            end
+          cached, generation = @@mutex.synchronize do
+            {refresh ? nil : @@state.keys.get(issuer), @@generation}
           end
+          return cached if cached
 
           raw = fetch_json(jwks_uri, "JWKS")
           nodes = raw["keys"]?.try(&.as_a?)
@@ -219,7 +277,9 @@ module Facet
               by_kid[kid] = jwk
             end
           end
-          @@keys[issuer] = {by_kid, Time.instant}
+          @@mutex.synchronize do
+            @@state.keys.put(issuer, by_kid) if generation == @@generation
+          end
           by_kid
         end
 

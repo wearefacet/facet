@@ -4,35 +4,21 @@
 require "json"
 require "kemal"
 require "../http/helpers"
+require "../util/keyset_cursor"
 require "./query"
 
 module Facet
   module Search
     # HTTP routes of the cross-doctype search.
     #
-    # Two scopes, each in the GET + QUERY pair the list surfaces use —
-    # one handler, two transports:
+    # - `GET|QUERY /Api/:domain/search` — one domain.
+    # - `GET|QUERY /Api/search` — the whole application.
     #
-    # - `GET|QUERY /Api/:domain/search` — one domain. The domain comes
-    #   from the URL; an unknown domain answers a non-disclosing 404.
-    # - `GET|QUERY /Api/search` — the whole application (fan-out over the
-    #   routed databases). No domain segment, so `search` sits in the
-    #   DomainGate's reserved segments.
-    #
-    # GET merges the query string with a JSON body `{"q": ...}` — the
-    # query string wins, every other body key is ignored. QUERY is
-    # body-only under the shared `Gates` contract (any query-string
-    # parameter → 422, non-JSON media type → 415, non-object body → 422,
-    # empty body → defaults).
-    #
-    # The contract is one parameter, `q`. A missing or short term answers
-    # 200 with an empty result — never a 422. The response carries labels
-    # only (id, display names, ranks) and never document `content`: no
-    # field-maskable value leaves the server, so the field-level read
-    # mask needs no per-row application here.
+    # GET merges the query string with a JSON body; query-string values win.
+    # QUERY is body-only. Both transports accept `q` and an opaque `cursor`.
+    # Responses carry labels only, never document `content`.
     module Routes
       def self.register : Nil
-        # Domain-scoped search
         get "/Api/:domain/search" do |env|
           handle_get(env, app_wide: false)
         end
@@ -41,7 +27,6 @@ module Facet
           handle_query(env, app_wide: false)
         end
 
-        # App-wide search (fan-out)
         get "/Api/search" do |env|
           handle_get(env, app_wide: true)
         end
@@ -54,20 +39,33 @@ module Facet
       # ── Handlers ────────────────────────────────────────────────────────
 
       private def self.handle_get(env, app_wide : Bool)
-        q = env.params.query["q"]?
-        if q.nil?
-          raw = HTTP::Helpers.parse_body(env)
-          unless raw.nil? || raw.empty?
-            body = parse_get_body(env, raw) || return
-            q = body["q"]?.try(&.as_s?)
-          end
+        body : JSON::Any? = nil
+        raw = HTTP::Helpers.parse_body(env)
+        unless raw.nil? || raw.empty?
+          body = parse_get_body(env, raw) || return
         end
-        render(env, q || "", app_wide)
+
+        query_term = env.params.query["q"]?
+        term = query_term.nil? ? body.try(&.["q"]?.try(&.as_s?)) || "" : query_term
+        cursor = env.params.query["cursor"]?
+        cursor = cursor_from_json(body.try(&.["cursor"]?)) if cursor.nil? && body
+        render(env, term, cursor, app_wide)
+      rescue Util::KeysetCursor::InvalidCursor
+        HTTP::Helpers.error_response(env, 422, "Invalid cursor")
       end
 
       private def self.handle_query(env, app_wide : Bool)
         body = HTTP::Helpers.query_body_json(env) || return
-        render(env, body["q"]?.try(&.as_s?) || "", app_wide)
+        term = body["q"]?.try(&.as_s?) || ""
+        cursor = cursor_from_json(body["cursor"]?)
+        render(env, term, cursor, app_wide)
+      rescue Util::KeysetCursor::InvalidCursor
+        HTTP::Helpers.error_response(env, 422, "Invalid cursor")
+      end
+
+      private def self.cursor_from_json(raw : JSON::Any?) : String?
+        return nil if raw.nil? || raw.raw.nil?
+        raw.as_s? || raise Util::KeysetCursor::InvalidCursor.new("Invalid cursor")
       end
 
       # Parses a GET request body that must be a JSON object. Returns nil
@@ -86,32 +84,41 @@ module Facet
         parsed
       end
 
-      private def self.render(env, raw_term : String, app_wide : Bool)
+      private def self.render(env, raw_term : String, cursor : String?, app_wide : Bool)
         HTTP::Helpers.accept_query(env)
         term = raw_term.strip
-        hits = fetch_hits(env, term, app_wide)
-        return HTTP::Helpers.error_response(env, 404, "Not found") if hits.nil?
-        write_response(env, term, hits, app_wide ? "app" : "domain")
+        page = fetch_page(env, term, cursor, app_wide)
+        return HTTP::Helpers.error_response(env, 404, "Not found") if page.nil?
+        write_response(env, term, page, app_wide ? "app" : "domain")
       end
 
-      # Runs the search. Returns nil only when the domain-scoped route
-      # named an unknown domain (the caller answers 404).
-      private def self.fetch_hits(env, term : String, app_wide : Bool) : Array(Search::Hit)?
-        return [] of Search::Hit if term.size < Search::MIN_TERM_LENGTH
+      # Returns nil only when the domain-scoped route named an unknown domain.
+      private def self.fetch_page(
+        env,
+        term : String,
+        cursor : String?,
+        app_wide : Bool,
+      ) : Search::Query::Page?
+        if term.size < Search::MIN_TERM_LENGTH
+          return Search::Query::Page.new(hits: [] of Search::Hit, next_cursor: nil)
+        end
         auth_context = HTTP::Helpers.auth_context(env)
         if app_wide
-          Search::Query.app_search(term, auth_context)
+          Search::Query.app_page(term, auth_context, cursor)
         else
-          Search::Query.domain_search(term, env.params.url["domain"], auth_context)
+          Search::Query.domain_page(term, env.params.url["domain"], auth_context, cursor)
         end
       end
 
       # ── Response ────────────────────────────────────────────────────────
 
-      # Writes the standard envelope: per-doctype groups in rank order,
-      # each carrying its hits, plus the term, the hit count, and the
-      # scope in `meta`.
-      private def self.write_response(env, term : String, hits : Array(Search::Hit), scope : String)
+      private def self.write_response(
+        env,
+        term : String,
+        page : Search::Query::Page,
+        scope : String,
+      )
+        hits = page.hits
         body = JSON.build do |json|
           json.object do
             json.field "data" do
@@ -134,6 +141,7 @@ module Facet
                 json.field "q", term
                 json.field "count", hits.size
                 json.field "scope", scope
+                json.field "next_cursor", page.next_cursor
               end
             end
           end
@@ -153,10 +161,8 @@ module Facet
         end
       end
 
-      # Walks the hit groups in first-hit order. Hits arrive rank-ordered,
-      # so the first hit of a (domain, doctype) pair fixes the group's
-      # position; Crystal hashes are unordered, so the key order is kept
-      # in a separate array.
+      # Walks hit groups in first-hit order. The global hit order fixes each
+      # group's position; a separate key array keeps that order deterministic.
       private def self.each_group(hits : Array(Search::Hit), & : (String, String, Array(Search::Hit)) -> Nil)
         keys = [] of Tuple(String, String)
         grouped = {} of Tuple(String, String) => Array(Search::Hit)

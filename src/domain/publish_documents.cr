@@ -3,10 +3,13 @@
 
 require "json"
 require "pg"
+require "file_utils"
 require "../database"
 require "../doctype/doctype_definition"
 require "../doctype/definition_store"
 require "./portable/archive"
+require "./portable/batch_budget"
+require "./portable/spool_document_source"
 require "./portable/import"
 
 module Facet
@@ -52,6 +55,10 @@ module Facet
       # Fields that order a reference list, in priority order.
       ORDER_FIELDS = ["sort_order", "position"]
 
+      private record PublishRow,
+        document : Portable::Archive::DocumentEntry,
+        order_value : Int64?
+
       # Reads the selected draft documents into a portable bundle and applies
       # them to `target_domain` inside the caller's transaction. Returns the
       # number of rows created.
@@ -69,14 +76,23 @@ module Facet
         definitions : Array(Doctype::DoctypeDefinition),
         selection : Selection,
         actioner_id : String,
+        *,
+        batch_size : Int32? = nil,
+        batch_bytes : Int64? = nil,
+        max_row_bytes : Int64? = nil,
       ) : Int32
         selected = resolve_selection(definitions, selection)
         return 0 if selected.empty?
 
-        bundle = build_bundle(db, draft_domain_id, selected)
-        return 0 if bundle.documents.empty?
-
-        Portable::Import.import_documents(db, bundle, target_domain, actioner_id)
+        limits = Portable::BatchBudget.export_limits(batch_size, batch_bytes, max_row_bytes)
+        bundle = build_bundle(db, draft_domain_id, selected, limits)
+        begin
+          Portable::Import.import_documents(db, bundle, target_domain, actioner_id)
+        ensure
+          bundle.close
+        end
+      rescue ex : Portable::BatchBudget::RowTooLarge
+        raise Portable::Import::ImportError.new(422, ex.message.to_s)
       end
 
       # Rejects a selection naming a doctype the draft does not define, and a
@@ -158,59 +174,119 @@ module Facet
         name.lchop("#{draft_domain_id}.")
       end
 
-      # Builds a portable bundle carrying only the selected doctypes'
-      # documents. The bundle's domain entry and definition entries are left
-      # empty — the caller already copied the structure, so only the
-      # `documents` map matters here.
+      # Builds a lazy portable bundle carrying only the selected doctypes'
+      # documents. Bounded keyset batches write a temporary shard tree; the
+      # caller closes the bundle after the import and removes that tree.
       private def self.build_bundle(
         db : DB::Connection,
         draft_domain_id : String,
         selected : Array(Doctype::DoctypeDefinition),
+        limits : Portable::BatchBudget::Limits,
       ) : Portable::Archive::Bundle
-        documents = {} of String => Array(Portable::Archive::DocumentEntry)
+        spool = File.tempname("facet-portable-publish")
+        writer = Portable::Archive::StreamWriter.new(spool)
+        begin
+          selected.each do |definition|
+            qualified = "#{draft_domain_id}.#{definition.doctype}"
+            writer.each_doctype_sink(qualified) do |sink|
+              stream_documents(db, draft_domain_id, definition, limits) do |document|
+                sink.write(document)
+              end
+            end
+          end
+          writer.close
 
-        selected.each do |definition|
-          qualified = "#{draft_domain_id}.#{definition.doctype}"
-          rows = fetch_documents(db, draft_domain_id, definition)
-          documents[qualified] = rows unless rows.empty?
+          source = Portable::SpoolDocumentSource.new(File.join(spool, "documents"), spool)
+          Portable::Archive::Bundle.new(
+            source_domain: draft_domain_id,
+            exported_at: Time.utc.to_rfc3339,
+            facet_version: "publish",
+            domain: Portable::Archive::Entry.new(JSON::Any.new({} of String => JSON::Any), JSON::Any.new({} of String => JSON::Any)),
+            doctypes: [] of {doctype: String, entry: Portable::Archive::Entry},
+            document_views: {} of String => Array({kind: String, entry: Portable::Archive::Entry}),
+            collection_views: {} of String => Array(Portable::Archive::CollectionView),
+            documents: source,
+          )
+        rescue ex
+          Portable::SpoolDocumentSource.discard_spool(writer, spool)
+          raise ex
         end
-
-        Portable::Archive::Bundle.new(
-          source_domain: draft_domain_id,
-          exported_at: Time.utc.to_rfc3339,
-          facet_version: "publish",
-          domain: Portable::Archive::Entry.new(JSON::Any.new({} of String => JSON::Any), JSON::Any.new({} of String => JSON::Any)),
-          doctypes: [] of {doctype: String, entry: Portable::Archive::Entry},
-          document_views: {} of String => Array({kind: String, entry: Portable::Archive::Entry}),
-          collection_views: {} of String => Array(Portable::Archive::CollectionView),
-          documents: documents,
-        )
       end
 
-      # Reads every non-deleted draft row of `definition`, ordered by the
-      # doctype's list-order field when it has one.
-      private def self.fetch_documents(
+      # Reads one doctype in keyset batches. Ordered doctypes chain on both
+      # the integer order value and id; the explicit NULLS LAST branch keeps
+      # null-valued rows in their original position across batch boundaries.
+      private def self.stream_documents(
         db : DB::Connection,
         draft_domain_id : String,
         definition : Doctype::DoctypeDefinition,
-      ) : Array(Portable::Archive::DocumentEntry)
+        limits : Portable::BatchBudget::Limits,
+        & : Portable::Archive::DocumentEntry ->
+      ) : Nil
         order_field = ORDER_FIELDS.find { |name| orderable?(definition, name) }
         order_sql = order_field ? "(content->>'#{order_field}')::bigint ASC NULLS LAST, id ASC" : "id ASC"
+        order_select = order_field ? ", (content->>'#{order_field}')::bigint" : ""
+        qualified = "#{draft_domain_id}.#{definition.doctype}"
+        last_id : String? = nil
+        last_order_value : Int64? = nil
 
-        rows = db.query_all(
-          "SELECT id, content, meta FROM projections WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL ORDER BY #{order_sql}",
-          draft_domain_id, definition.doctype,
-        ) do |rs|
-          {rs.read(String), rs.read(JSON::Any), rs.read(JSON::Any)}
-        end
+        loop do
+          params = [draft_domain_id, definition.doctype] of ::DB::Any
+          keyset_sql = ""
+          if order_field
+            if last_id
+              if last_order_value
+                params << last_order_value << last_id
+                keyset_sql = "AND ((content->>'#{order_field}')::bigint > $3 " \
+                             "OR ((content->>'#{order_field}')::bigint = $3 AND id > $4) " \
+                             "OR content->>'#{order_field}' IS NULL)"
+              else
+                params << last_id
+                keyset_sql = "AND content->>'#{order_field}' IS NULL AND id > $3"
+              end
+            end
+          else
+            params << (last_id || "")
+            keyset_sql = "AND id > $3"
+          end
 
-        rows.map do |(id, content, meta)|
-          Portable::Archive::DocumentEntry.new(id, Portable::Archive::Entry.new(content, meta))
+          rows = [] of PublishRow
+          accumulator = limits.accumulator("portable publish")
+          full = false
+          db.query(<<-SQL, args: params) do |rs|
+            SELECT id, content, meta#{order_select}
+            FROM projections
+            WHERE domain = $1 AND doc_type = $2 AND deleted_at IS NULL
+            #{keyset_sql}
+            ORDER BY #{order_sql}
+            LIMIT #{limits.rows}
+          SQL
+            rs.each do
+              id = rs.read(String)
+              content = rs.read(JSON::Any)
+              meta = rs.read(JSON::Any)
+              order_value = order_field ? rs.read(Int64?) : nil
+              next if full
+              document = Portable::Archive::DocumentEntry.new(
+                id, Portable::Archive::Entry.new(content, meta)
+              )
+              label = "documents/#{qualified}/#{id}.yml"
+              unless accumulator.add?(Portable::BatchBudget.document_bytes(document), label)
+                full = true
+                next
+              end
+              rows << PublishRow.new(document, order_value)
+            end
+          end
+          break if rows.empty?
+          rows.each { |row| yield row.document }
+          last_id = rows.last.document.id
+          last_order_value = rows.last.order_value
         end
       end
 
       # True when the doctype declares `name` as an integer field — the only
-      # type the order cast in `fetch_documents` accepts.
+      # type the order cast in `stream_documents` accepts.
       private def self.orderable?(definition : Doctype::DoctypeDefinition, name : String) : Bool
         field = definition.fields[name]?
         !field.nil? && field.type.try(&.type_name) == "integer"

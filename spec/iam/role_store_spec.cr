@@ -155,10 +155,53 @@ describe Facet::IAM::RoleStore::ProcessCache do
       make_role_content("stable")
     end
 
-    # With the bound disabled, a plain re-fetch (plus the loader count)
-    # shows the entry is served regardless of age.
+    # With the bound disabled, a plain re-fetch (plus the loader count) shows
+    # the entry is served regardless of age.
     cache.fetch("iam.Roles.Stable") { loads += 1; make_role_content("stable") }.not_nil!
     loads.should eq(1)
+  end
+
+  it "enforces separate hit and miss capacities" do
+    cache = Facet::IAM::RoleStore::ProcessCache.new(hit_capacity: 1, miss_capacity: 2)
+    hit_loads = Hash(String, Int32).new(0)
+    miss_loads = Hash(String, Int32).new(0)
+
+    hit_loader = ->(key : String) do
+      hit_loads[key] = hit_loads.fetch(key, 0) + 1
+      make_role_content(key)
+    end
+    miss_loader = ->(key : String) do
+      miss_loads[key] = miss_loads.fetch(key, 0) + 1
+      nil
+    end
+
+    cache.fetch("iam.Roles.A") { hit_loader.call("iam.Roles.A") }
+    cache.fetch("iam.Roles.B") { hit_loader.call("iam.Roles.B") }
+    cache.fetch("iam.Roles.A") { hit_loader.call("iam.Roles.A") }
+    hit_loads["iam.Roles.A"].should eq(2)
+    hit_loads["iam.Roles.B"].should eq(1)
+
+    cache.fetch("iam.Roles.X") { miss_loader.call("iam.Roles.X") }
+    cache.fetch("iam.Roles.Y") { miss_loader.call("iam.Roles.Y") }
+    cache.fetch("iam.Roles.Z") { miss_loader.call("iam.Roles.Z") }
+    cache.fetch("iam.Roles.Y") { miss_loader.call("iam.Roles.Y") }
+    cache.fetch("iam.Roles.Z") { miss_loader.call("iam.Roles.Z") }
+    cache.fetch("iam.Roles.X") { miss_loader.call("iam.Roles.X") }
+    miss_loads["iam.Roles.X"].should eq(2)
+    miss_loads["iam.Roles.Y"].should eq(1)
+    miss_loads["iam.Roles.Z"].should eq(1)
+  end
+
+  it "sweeps expired hits and misses without rereading them" do
+    with_cache_ttl(60) do
+      now = Time.instant
+      cache = Facet::IAM::RoleStore::ProcessCache.new(clock: -> { now })
+      cache.fetch("iam.Roles.A") { make_role_content("a") }
+      cache.fetch("iam.Roles.Ghost") { nil }
+
+      now += 61.seconds
+      cache.sweep_expired.should eq(2)
+    end
   end
 end
 
@@ -215,6 +258,23 @@ describe Facet::IAM::RoleStore do
       # The fanout path: evict, then the next fetch sees the tombstone.
       Facet::IAM::RoleStore.invalidate("iam.Roles.viewer")
       Facet::IAM::RoleStore.fetch(db, "iam.Roles.viewer").should be_nil
+    end
+  end
+
+  it "loads current database content after expiry" do
+    with_cache_ttl(60) do
+      now = Time.instant
+      Facet::IAM::RoleStore.cache = Facet::IAM::RoleStore::ProcessCache.new(clock: -> { now })
+
+      with_db do |db|
+        seed_test_roles(db)
+        Facet::IAM::RoleStore.fetch(db, "iam.Roles.viewer").should_not be_nil
+        db.exec(%(UPDATE projections SET content = jsonb_set(content, '{name}', '"fresh-role"'::jsonb) WHERE domain = 'iam' AND doc_type = 'Roles' AND id = 'iam.Roles.viewer'))
+
+        now += 61.seconds
+        fresh = Facet::IAM::RoleStore.fetch(db, "iam.Roles.viewer").not_nil!
+        fresh["name"].as_s.should eq("fresh-role")
+      end
     end
   end
 end

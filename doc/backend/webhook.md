@@ -495,7 +495,9 @@ provider re-queries the registry on each poll, so a webhook created (or
 enabled) after boot arms live delivery for the next mutation without a
 restart. Each source channel the provider adds at runtime is paired with
 a dispatch registration through the add callback — the dispatcher only
-delivers to registered subscriptions. `Cron::WebhookReconcile` stays the
+delivers to registered subscriptions. The event manager removes that dispatch
+record when the provider removes the channel, and the add callback restores
+one record if the channel returns. `Cron::WebhookReconcile` stays the
 repair path for events emitted before the new source channel's consumer
 group exists (a new group starts at `$` — the tail).
 

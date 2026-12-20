@@ -204,6 +204,8 @@ describe "Domain::Portable import secret-leaf gate (B-370)" do
   # document stores.
   it "exports a bundle with --omit-secrets that imports on a fresh instance (F09-03)" do
     with_db do |db|
+      carried : Facet::Domain::Portable::Archive::Bundle?
+      bundle : Facet::Domain::Portable::Archive::Bundle?
       sg_reseed_core(db)
       domain = "sgstrip"
 
@@ -260,6 +262,9 @@ describe "Domain::Portable import secret-leaf gate (B-370)" do
         target_id, as: JSON::Any)
       content["api_key"].raw.should be_nil
       db.query_one("SELECT count(*) FROM secrets WHERE domain = 'sgstrip-target'", as: Int64).should eq(0)
+    ensure
+      carried.try(&.close)
+      bundle.try(&.close)
     end
   end
 end

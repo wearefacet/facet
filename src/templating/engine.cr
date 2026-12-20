@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BUSL-1.1
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
+require "../util/bounded_cache"
+
 module Facet
   module Templating
     # Compile-cache and render entry point around Crinja.
@@ -10,9 +12,36 @@ module Facet
     # callers already hold a database transaction, so contention is not a
     # factor.
     module Engine
+      DEFAULT_MAX_ENTRIES      =           512
+      DEFAULT_MAX_SOURCE_BYTES = 1_048_576_i64
+
       @@mutex = Mutex.new(:checked)
-      @@cache = {} of String => Crinja::Template
+      @@cache = Util::BoundedCache(String, Crinja::Template).new(
+        max_entries: DEFAULT_MAX_ENTRIES,
+        max_weight: DEFAULT_MAX_SOURCE_BYTES,
+      )
       @@env : Crinja? = nil
+
+      # Replaces the compile-cache bounds and clears cached templates. Call
+      # this during boot before template traffic starts. A source over the
+      # byte bound still compiles and renders, but is not retained.
+      def self.configure(
+        max_entries : Int32 = DEFAULT_MAX_ENTRIES,
+        max_source_bytes : Int64 = DEFAULT_MAX_SOURCE_BYTES,
+      ) : Nil
+        raise ArgumentError.new("max_entries must be positive") unless max_entries > 0
+        if max_source_bytes <= 0
+          raise ArgumentError.new("max_source_bytes must be positive")
+        end
+
+        @@mutex.synchronize do
+          @@cache = Util::BoundedCache(String, Crinja::Template).new(
+            max_entries: max_entries,
+            max_weight: max_source_bytes,
+          )
+        end
+        nil
+      end
 
       # Collects the root variable names referenced by a template, for
       # authoring-time validation. Walks `{{ ... }}` expressions and the
@@ -63,11 +92,11 @@ module Facet
         end
       end
 
-      # Callers must hold the mutex: this method locks it. The environment
-      # is built lazily on first use, under the same lock.
+      # The environment is built lazily on first use, under the same lock as
+      # compilation and cache access. Failed compiles never reach the cache.
       private def self.fetch_or_compile(source : String) : Crinja::Template
         @@mutex.synchronize do
-          cached = @@cache[source]?
+          cached = @@cache.get(source)
           return cached if cached
 
           env = (@@env ||= build_env)
@@ -77,7 +106,7 @@ module Facet
           rescue ex : Crinja::Error
             raise Error.new("Invalid template #{source.inspect}: #{ex.message}")
           end
-          @@cache[source] = template
+          @@cache.put(source, template, source.bytesize.to_i64)
           template
         end
       end

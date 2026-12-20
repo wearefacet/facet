@@ -345,42 +345,48 @@ module Facet
           auth : RBAC::AuthContext,
           bundle_path : String,
         ) : Staged | ServiceError
-          begin
-            bundle = Archive.read(bundle_path)
+          bundle = begin
+            Archive.read(bundle_path)
           rescue ex : Archive::Error
             return ServiceError.new(422, "Unreadable bundle: #{ex.message}")
           end
 
-          unless bundle.documents.empty?
-            return ServiceError.new(
-              422,
-              "Bundle carries document data — import over HTTP is definition-only",
-            )
-          end
-
-          into = env.params.query["into"]?
-          if into && !into.empty?
-            if error = invalid_target_name(into)
-              return error
+          begin
+            unless bundle.documents.empty?
+              return ServiceError.new(
+                422,
+                "Bundle carries document data — import over HTTP is definition-only",
+              )
             end
+
+            into = env.params.query["into"]?
+            if into && !into.empty?
+              if error = invalid_target_name(into)
+                return error
+              end
+            end
+            merge = env.params.query["merge"]? == "true"
+
+            target = into && !into.empty? ? into : bundle.source_domain
+            target_exists = Util::Projections.exists?(db, "core", "Domain", target)
+
+            if gate_error = target_gate_error(db, bundle, target, target_exists, merge, auth)
+              return gate_error
+            end
+
+            artifact = File.open(bundle_path, "rb") do |io|
+              ImportExport::Artifacts.put(
+                db, io, "#{bundle.source_domain}.facet-domain.zip", "application/zip",
+              )
+            end
+
+            Staged.new(
+              payload: import_payload(auth, artifact.artifact_id, bundle.source_domain, into, merge),
+              target: target,
+            )
+          ensure
+            bundle.close
           end
-          merge = env.params.query["merge"]? == "true"
-
-          target = into && !into.empty? ? into : bundle.source_domain
-          target_exists = Util::Projections.exists?(db, "core", "Domain", target)
-
-          if gate_error = target_gate_error(db, bundle, target, target_exists, merge, auth)
-            return gate_error
-          end
-
-          artifact = ImportExport::Artifacts.put(
-            db, File.open(bundle_path, "rb"), "#{bundle.source_domain}.facet-domain.zip", "application/zip",
-          )
-
-          Staged.new(
-            payload: import_payload(auth, artifact.artifact_id, bundle.source_domain, into, merge),
-            target: target,
-          )
         end
 
         private record Staged, payload : JSON::Any, target : String

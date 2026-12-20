@@ -3,6 +3,9 @@
 
 require "./spec_helper"
 require "log/spec"
+require "file_utils"
+require "process"
+require "random/secure"
 require "../src/config"
 
 def build_config(host : String? = nil, domains : Facet::Config::DomainsConfig? = nil) : Facet::Config
@@ -158,6 +161,75 @@ ensure
     ENV.delete("FACET_CONFIG_FILE")
   end
   Facet::Config.reset!
+end
+
+# Creates an isolated container root. The fake `facet` is `/bin/sh`, so the
+# tests need no helper script file.
+private def with_backend_entrypoint_sandbox(& : String ->) : Nil
+  root = File.join(Dir.tempdir, "facet-backend-entrypoint-#{Random::Secure.hex(8)}")
+  Dir.mkdir_p(root)
+
+  begin
+    app = File.join(root, "app")
+    Dir.mkdir_p(app)
+    Dir.mkdir_p(File.join(root, "capture"))
+    File.symlink("/bin/sh", File.join(app, "facet"))
+    FileUtils.cp(
+      File.expand_path("../docker/config.production.example.yml", __DIR__),
+      File.join(app, "config.production.example.yml"),
+    )
+    yield root
+  ensure
+    FileUtils.rm_r(root) if Dir.exists?(root)
+  end
+end
+
+# Runs the real entrypoint through `sh -c` after replacing the container
+# paths with the sandbox paths. The inner shell captures only the two values
+# that the entrypoint must pass to the application.
+private def run_backend_entrypoint(root : String, facet_config_file : String? = nil, heap_cap : String? = nil) : NamedTuple(exit_code: Int32, output: String, cap: String?, config_file: String?)
+  app = File.join(root, "app")
+  capture = File.join(root, "capture")
+  cap_path = File.join(capture, "cap")
+  config_path = File.join(capture, "config")
+  {cap_path, config_path}.each do |path|
+    File.delete(path) if File.exists?(path)
+  end
+
+  script = File.read(File.expand_path("../docker/backend-entrypoint.sh", __DIR__))
+    .gsub("/data/store", File.join(root, "data", "store"))
+    .gsub("/app", app)
+  unexpanded_commands = ["cd /app", "CONFIG_PATH=\"/app", "cp /app", "mkdir -p /data/store"]
+  if unexpanded_commands.any? { |command| script.includes?(command) }
+    raise "The entrypoint sandbox did not replace every container path"
+  end
+
+  child_env = {
+    "APP_ENV"                => "production",
+    "ENTRYPOINT_CAPTURE_DIR" => capture,
+    "FACET_CONFIG_FILE"      => facet_config_file,
+    "GC_MAXIMUM_HEAP_SIZE"   => heap_cap,
+  } of String => String?
+  capture_command = "printf '%s' \"${GC_MAXIMUM_HEAP_SIZE-}\" > \"$ENTRYPOINT_CAPTURE_DIR/cap\"; " \
+                    "printf '%s' \"${FACET_CONFIG_FILE-}\" > \"$ENTRYPOINT_CAPTURE_DIR/config\""
+  stdout_io = IO::Memory.new
+  stderr_io = IO::Memory.new
+  status = Process.run(
+    "/bin/sh",
+    ["-c", script, "backend-entrypoint", "-c", capture_command],
+    env: child_env,
+    chdir: root,
+    output: stdout_io,
+    error: stderr_io,
+  )
+  cap = File.exists?(cap_path) ? File.read(cap_path) : nil
+  config_file = File.exists?(config_path) ? File.read(config_path) : nil
+  {
+    exit_code:   status.exit_code,
+    output:      stdout_io.to_s + stderr_io.to_s,
+    cap:         cap,
+    config_file: config_file,
+  }
 end
 
 module Facet
@@ -1016,6 +1088,143 @@ module Facet
       end
     end
 
+    describe "production container config" do
+      it "loads the production example with a 512 MiB heap cap" do
+        env = {
+          "FACET_HOST"                  => "localhost:3000",
+          "FACET_BASE_URL"              => "http://localhost:3000",
+          "FACET_ARTIFACT_BASE_URL"     => "http://localhost:3001",
+          "FACET_ARTIFACT_GRANT_SECRET" => "test-grant-secret",
+          "FACET_REDIS_URL"             => "redis://localhost:6379/1",
+          "FACET_MAIL_FROM_ADDRESS"     => "facet@example.test",
+          "FACET_MAIL_FROM_NAME"        => "Facet",
+          "FACET_SMTP_HOST"             => "smtp.example.test",
+          "FACET_SMTP_USERNAME"         => "test",
+          "FACET_SMTP_PASSWORD"         => "test",
+          "FACET_SECRETS_MASTER_KEY"    => TEST_MASTER_KEY,
+          "FACET_AI_API_ENDPOINT"       => nil,
+          "FACET_AI_API_KEY"            => nil,
+          "FACET_AI_MODEL"              => nil,
+        } of String => String?
+        previous = env.keys.map { |key| {key, ENV[key]?} }
+
+        begin
+          env.each do |key, value|
+            if value
+              ENV[key] = value
+            else
+              ENV.delete(key)
+            end
+          end
+
+          with_production_env do
+            path = File.expand_path("../docker/config.production.example.yml", __DIR__)
+            Config.load(path).memory.max_heap_mb.should eq(512)
+          end
+        ensure
+          previous.each do |key, value|
+            if value
+              ENV[key] = value
+            else
+              ENV.delete(key)
+            end
+          end
+        end
+      end
+
+      it "renders the default config and exports its heap cap" do
+        with_backend_entrypoint_sandbox do |root|
+          result = run_backend_entrypoint(root)
+          default_path = File.join(root, "app", "config.production.yml")
+
+          result[:exit_code].should eq(0)
+          result[:cap].should eq("536870912")
+          File.exists?(default_path).should be_true
+          result[:output].should contain("backend: resolved config file #{default_path}")
+          result[:output].should contain("512 MiB from memory.max_heap_mb")
+        end
+      end
+
+      it "keeps an existing default config and exports its heap cap" do
+        with_backend_entrypoint_sandbox do |root|
+          default_path = File.join(root, "app", "config.production.yml")
+          File.write(default_path, "# keep-default\nmemory:\n  max_heap_mb: 64\n")
+
+          result = run_backend_entrypoint(root)
+
+          result[:exit_code].should eq(0)
+          result[:cap].should eq("67108864")
+          File.read(default_path).should contain("# keep-default")
+          result[:output].should contain("exists — skipping the config render")
+        end
+      end
+
+      it "prefers an explicit config file without logging its secrets" do
+        with_backend_entrypoint_sandbox do |root|
+          default_path = File.join(root, "app", "config.production.yml")
+          explicit_path = File.join(root, "explicit.yml")
+          secret = "entrypoint-secret-marker"
+          File.write(default_path, "# keep-default\nmemory:\n  max_heap_mb: 64\n")
+          File.write(explicit_path, "password: #{secret}\nmemory:\n  max_heap_mb: 128\n")
+
+          result = run_backend_entrypoint(root, explicit_path)
+
+          result[:exit_code].should eq(0)
+          result[:cap].should eq("134217728")
+          result[:config_file].should eq(explicit_path)
+          File.read(default_path).should contain("# keep-default")
+          result[:output].should contain("backend: resolved config file #{explicit_path}")
+          result[:output].should contain("128 MiB from memory.max_heap_mb")
+          result[:output].should_not contain(secret)
+        end
+      end
+
+      it "skips the default render for an explicit config file" do
+        with_backend_entrypoint_sandbox do |root|
+          default_path = File.join(root, "app", "config.production.yml")
+          explicit_path = File.join(root, "explicit.yml")
+          File.write(explicit_path, "memory:\n  max_heap_mb: 128\n")
+
+          result = run_backend_entrypoint(root, explicit_path)
+
+          result[:exit_code].should eq(0)
+          result[:cap].should eq("134217728")
+          File.exists?(default_path).should be_false
+          result[:output].should contain("FACET_CONFIG_FILE is set — skipping the config render")
+        end
+      end
+
+      it "keeps an explicit environment heap cap above both config files" do
+        with_backend_entrypoint_sandbox do |root|
+          default_path = File.join(root, "app", "config.production.yml")
+          explicit_path = File.join(root, "explicit.yml")
+          File.write(default_path, "memory:\n  max_heap_mb: 64\n")
+          File.write(explicit_path, "memory:\n  max_heap_mb: 128\n")
+
+          result = run_backend_entrypoint(root, explicit_path, "123456789")
+
+          result[:exit_code].should eq(0)
+          result[:cap].should eq("123456789")
+          result[:output].should contain("effective heap cap 123456789 bytes (explicit GC_MAXIMUM_HEAP_SIZE override)")
+          result[:output].should_not contain("128 MiB from memory.max_heap_mb")
+        end
+      end
+
+      it "fails boot for a missing explicit config file" do
+        with_backend_entrypoint_sandbox do |root|
+          default_path = File.join(root, "app", "config.production.yml")
+          missing_path = File.join(root, "missing.yml")
+
+          result = run_backend_entrypoint(root, missing_path)
+
+          result[:exit_code].should eq(1)
+          result[:cap].should be_nil
+          File.exists?(default_path).should be_false
+          result[:output].should contain("FACET_CONFIG_FILE is set but the file does not exist: #{missing_path}")
+        end
+      end
+    end
+
     # An empty YAML section parses to a node that wraps nil; a key read on
     # such a node raises a raw YAML error. Every section loader must treat a
     # present-but-empty section like an absent one, so a fully commented-out
@@ -1314,6 +1523,158 @@ module Facet
             YAML
           ))
         end
+      end
+    end
+
+    describe "memory-review config wiring" do
+      it "loads the reported defaults" do
+        cfg = Config.from_yaml_node(build_yaml_config(""))
+
+        cfg.iam_redis_index_reconcile_cron.should eq("0 * * * *")
+        cfg.portable_archive.max_expanded_bytes.should eq(1_073_741_824_i64)
+        cfg.portable_archive.max_entries.should eq(100_000)
+        cfg.portable_archive.max_metadata_bytes.should eq(16_777_216_i64)
+        cfg.portable_archive.max_document_entry_bytes.should eq(8_388_608_i64)
+        cfg.portable_export.batch_rows.should eq(1_000)
+        cfg.portable_export.batch_bytes.should eq(8_388_608_i64)
+        cfg.portable_export.max_row_bytes.should eq(8_388_608_i64)
+        cfg.portable_bulk.chunk_rows.should eq(5_000)
+        cfg.portable_bulk.chunk_bytes.should eq(16_777_216_i64)
+        cfg.portable_bulk.max_row_bytes.should eq(8_388_608_i64)
+        cfg.portable_bulk.cli_max_chunk_rows.should eq(50_000)
+        cfg.portable_bulk.cli_max_chunk_bytes.should eq(67_108_864_i64)
+        cfg.import_export.export_batch_rows.should eq(500)
+        cfg.import_export.export_batch_bytes.should eq(8_388_608_i64)
+        cfg.import_export.export_max_row_bytes.should eq(8_388_608_i64)
+        cfg.cache.definition_hit_capacity.should eq(1_024)
+        cfg.cache.definition_miss_capacity.should eq(256)
+        cfg.cache.role_hit_capacity.should eq(256)
+        cfg.cache.role_miss_capacity.should eq(64)
+        cfg.cache.oidc_discovery_capacity.should eq(128)
+        cfg.cache.oidc_discovery_ttl_s.should eq(300)
+        cfg.cache.template_compile_capacity.should eq(512)
+        cfg.cache.template_compile_source_bytes.should eq(1_048_576_i64)
+        cfg.cache.expiry_sweep_cron.should eq("* * * * *")
+        cfg.metrics.active_accounts_trim_cron.should eq("*/5 * * * *")
+      end
+
+      it "loads overrides from the reported YAML keys" do
+        cfg = Config.from_yaml_node(build_yaml_config(<<-YAML
+          iam:
+            redis_index_reconcile_cron: "15 * * * *"
+          portable_archive:
+            max_expanded_bytes: 1001
+            max_entries: 1002
+            max_metadata_bytes: 1003
+            max_document_entry_bytes: 1004
+          portable_export:
+            batch_rows: 1005
+            batch_bytes: 1006
+            max_row_bytes: 1007
+          portable_bulk:
+            chunk_rows: 1008
+            chunk_bytes: 1009
+            max_row_bytes: 1010
+            cli_max_chunk_rows: 1011
+            cli_max_chunk_bytes: 1012
+          import_export:
+            export_batch_rows: 1013
+            export_batch_bytes: 1014
+            export_max_row_bytes: 1015
+          cache:
+            definition_hit_capacity: 1016
+            definition_miss_capacity: 1017
+            role_hit_capacity: 1018
+            role_miss_capacity: 1019
+            oidc_discovery_capacity: 1020
+            oidc_discovery_ttl_s: 1021
+            template_compile_capacity: 1022
+            template_compile_source_bytes: 1023
+            expiry_sweep_cron: "*/2 * * * *"
+          metrics:
+            active_accounts_trim_cron: "*/7 * * * *"
+          YAML
+        ))
+
+        cfg.iam_redis_index_reconcile_cron.should eq("15 * * * *")
+        cfg.portable_archive.max_expanded_bytes.should eq(1_001_i64)
+        cfg.portable_archive.max_entries.should eq(1_002)
+        cfg.portable_archive.max_metadata_bytes.should eq(1_003_i64)
+        cfg.portable_archive.max_document_entry_bytes.should eq(1_004_i64)
+        cfg.portable_export.batch_rows.should eq(1_005)
+        cfg.portable_export.batch_bytes.should eq(1_006_i64)
+        cfg.portable_export.max_row_bytes.should eq(1_007_i64)
+        cfg.portable_bulk.chunk_rows.should eq(1_008)
+        cfg.portable_bulk.chunk_bytes.should eq(1_009_i64)
+        cfg.portable_bulk.max_row_bytes.should eq(1_010_i64)
+        cfg.portable_bulk.cli_max_chunk_rows.should eq(1_011)
+        cfg.portable_bulk.cli_max_chunk_bytes.should eq(1_012_i64)
+        cfg.import_export.export_batch_rows.should eq(1_013)
+        cfg.import_export.export_batch_bytes.should eq(1_014_i64)
+        cfg.import_export.export_max_row_bytes.should eq(1_015_i64)
+        cfg.cache.definition_hit_capacity.should eq(1_016)
+        cfg.cache.definition_miss_capacity.should eq(1_017)
+        cfg.cache.role_hit_capacity.should eq(1_018)
+        cfg.cache.role_miss_capacity.should eq(1_019)
+        cfg.cache.oidc_discovery_capacity.should eq(1_020)
+        cfg.cache.oidc_discovery_ttl_s.should eq(1_021)
+        cfg.cache.template_compile_capacity.should eq(1_022)
+        cfg.cache.template_compile_source_bytes.should eq(1_023_i64)
+        cfg.cache.expiry_sweep_cron.should eq("*/2 * * * *")
+        cfg.metrics.active_accounts_trim_cron.should eq("*/7 * * * *")
+      end
+
+      it "rejects zero capacities and byte budgets with the key name" do
+        cases = [
+          {"portable_archive:\n  max_expanded_bytes: 0", "portable_archive.max_expanded_bytes"},
+          {"portable_archive:\n  max_entries: 0", "portable_archive.max_entries"},
+          {"portable_export:\n  batch_rows: 0", "portable_export.batch_rows"},
+          {"portable_export:\n  batch_bytes: 0", "portable_export.batch_bytes"},
+          {"portable_bulk:\n  chunk_rows: 0", "portable_bulk.chunk_rows"},
+          {"portable_bulk:\n  cli_max_chunk_bytes: 0", "portable_bulk.cli_max_chunk_bytes"},
+          {"import_export:\n  export_batch_rows: 0", "import_export.export_batch_rows"},
+          {"import_export:\n  export_max_row_bytes: 0", "import_export.export_max_row_bytes"},
+          {"cache:\n  definition_hit_capacity: 0", "cache.definition_hit_capacity"},
+          {"cache:\n  role_miss_capacity: 0", "cache.role_miss_capacity"},
+          {"cache:\n  oidc_discovery_ttl_s: 0", "cache.oidc_discovery_ttl_s"},
+          {"cache:\n  template_compile_source_bytes: 0", "cache.template_compile_source_bytes"},
+        ]
+
+        cases.each do |block, key|
+          error = expect_raises(ArgumentError) do
+            Config.from_yaml_node(build_yaml_config(block))
+          end
+          error.message.to_s.should contain(key)
+        end
+      end
+
+      it "rejects invalid cron expressions with the key name" do
+        cases = [
+          {"iam:\n  redis_index_reconcile_cron: \"@reboot\"", "iam.redis_index_reconcile_cron"},
+          {"cache:\n  expiry_sweep_cron: \"@reboot\"", "cache.expiry_sweep_cron"},
+          {"metrics:\n  active_accounts_trim_cron: \"@reboot\"", "metrics.active_accounts_trim_cron"},
+        ]
+
+        cases.each do |block, key|
+          error = expect_raises(ArgumentError) do
+            Config.from_yaml_node(build_yaml_config(block))
+          end
+          error.message.to_s.should contain(key)
+        end
+      end
+
+      it "treats empty new sections like absent sections" do
+        cfg = Config.from_yaml_node(build_yaml_config(<<-YAML
+          portable_archive:
+          portable_export:
+          portable_bulk:
+          metrics:
+          YAML
+        ))
+        cfg.portable_archive.max_entries.should eq(100_000)
+        cfg.portable_export.batch_rows.should eq(1_000)
+        cfg.portable_bulk.chunk_rows.should eq(5_000)
+        cfg.metrics.active_accounts_trim_cron.should eq("*/5 * * * *")
       end
     end
   end

@@ -113,8 +113,9 @@ describe Facet::Document::Backrefs do
       )
       ctx = Facet::RBAC::AuthContext.authenticated(create_test_account(db), role)
 
-      r = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id).as(Facet::Document::Backrefs::Result)
+      r = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id, limit: 1).as(Facet::Document::Backrefs::Result)
       r.items.map(&.doc_type).should eq(["Project"])
+      r.next_cursor.should be_nil
     end
   end
 
@@ -314,9 +315,8 @@ describe Facet::Document::Backrefs do
     end
   end
 
-  # B-99: a preview principal on a draft domain must not 500. The fan-out
-  # walks `readable_doctypes`, which now branches on `preview?` and returns
-  # only the bound draft's doctypes — a draft Project referrer comes back,
+  # B-99: a preview principal on a draft domain must not 500. The pair scan
+  # applies the preview domain gate — a draft Project referrer comes back,
   # nothing from other domains, no exception.
   it "answers a preview principal with the bound draft's referrers only" do
     with_db do |db|
@@ -344,6 +344,70 @@ describe Facet::Document::Backrefs do
       r = Facet::Document::Backrefs.call(db, ctx, draft, "Team", team.id).as(Facet::Document::Backrefs::Result)
       r.items.map(&.doc_type).should eq(["Project"])
       r.items.map(&.domain).uniq!.should eq([draft])
+    end
+  end
+
+  describe "bounded referring-pair enumeration" do
+    after_each do
+      Facet::Document::Backrefs.pair_batch_size = Facet::Document::Backrefs::PAIR_PAGE_SIZE
+    end
+
+    it "preserves items, target URN, limit, and capped across batch boundaries" do
+      with_db do |db|
+        domain, team_dt, project_dt, task_dt = build_backref_fixture(db)
+        team = Facet::Document::Create.call(db, domain, team_dt, %({"name": "Core"}), Facet::RBAC::AuthContext.system).as(Facet::Document::Create::Result).projection
+        project = Facet::Document::Create.call(db, domain, project_dt, %({"name": "P1", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system).as(Facet::Document::Create::Result).projection
+        task = Facet::Document::Create.call(db, domain, task_dt, %({"name": "T1", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system).as(Facet::Document::Create::Result).projection
+        ctx = build_context(db, "iam.Roles.viewer")
+        Facet::Document::Backrefs.pair_batch_size = 1
+
+        all = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id, limit: 100).as(Facet::Document::Backrefs::Result)
+        all.items.map(&.id).sort!.should eq([project.id, task.id].sort!)
+        all.target_urn.should eq("urn:facet:#{domain}.#{team_dt}.#{team.id}")
+        all.capped.should be_false
+
+        limited = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id, limit: 1).as(Facet::Document::Backrefs::Result)
+        limited.items.size.should eq(1)
+        limited.items.first.id.should eq(all.items.first.id)
+        limited.target_urn.should eq(all.target_urn)
+        limited.capped.should be_true
+        limited.next_cursor.should_not be_nil
+      end
+    end
+  end
+
+  it "walks keyset pages within and across doctypes without duplicates" do
+    with_db do |db|
+      domain, team_dt, project_dt, task_dt = build_backref_fixture(db)
+      team = Facet::Document::Create.call(db, domain, team_dt, %({"name": "Core"}), Facet::RBAC::AuthContext.system).as(Facet::Document::Create::Result).projection
+      2.times do |i|
+        Facet::Document::Create.call(db, domain, project_dt, %({"name": "P#{i}", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system)
+      end
+      Facet::Document::Create.call(db, domain, task_dt, %({"name": "T1", "team": "#{team.id}"}), Facet::RBAC::AuthContext.system)
+      ctx = build_context(db, "iam.Roles.viewer")
+
+      all = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id).as(Facet::Document::Backrefs::Result)
+      all.items.map(&.doc_type).should eq([project_dt, project_dt, task_dt])
+      all.items.first(2).map(&.id).should eq(all.items.first(2).map(&.id).sort!)
+      expected = all.items.map(&.id)
+
+      actual = [] of String
+      cursor : String? = nil
+      loop do
+        page = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id, limit: 1, cursor: cursor).as(Facet::Document::Backrefs::Result)
+        actual.concat(page.items.map(&.id))
+        cursor = page.next_cursor
+        break if cursor.nil?
+      end
+      actual.should eq(expected)
+      actual.uniq!.size.should eq(expected.size)
+
+      exact = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id, limit: 3).as(Facet::Document::Backrefs::Result)
+      exact.items.size.should eq(3)
+      exact.next_cursor.should be_nil
+
+      invalid = Facet::Document::Backrefs.call(db, ctx, domain, team_dt, team.id, cursor: "bad")
+      invalid.as(Facet::ServiceError).status.should eq(422)
     end
   end
 end

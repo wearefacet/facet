@@ -32,69 +32,70 @@ module Facet
         code : String,
         method : String = "totp",
       ) : TokensEmitted | Facet::ServiceError
-        r = RedisSession.redis
-        challenge_key = "challenge:#{challenge_id}"
+        Facet::Redis.with_client do |redis|
+          challenge_key = "challenge:#{challenge_id}"
 
-        # 1. Load the challenge
-        data = load_challenge(r, challenge_key)
-        return data if data.is_a?(Facet::ServiceError)
-        challenge = data.as(NamedTuple)
-        account_id = challenge[:account_id]
-        active_role = challenge[:active_role]
-        cookie_requested = challenge[:cookie_requested]
-        user_agent = challenge[:user_agent]
-        ip = challenge[:ip]
-        password_version = challenge[:password_version]
+          # 1. Load the challenge
+          data = load_challenge(redis, challenge_key)
+          return data if data.is_a?(Facet::ServiceError)
+          challenge = data.as(NamedTuple)
+          account_id = challenge[:account_id]
+          active_role = challenge[:active_role]
+          cookie_requested = challenge[:cookie_requested]
+          user_agent = challenge[:user_agent]
+          ip = challenge[:ip]
+          password_version = challenge[:password_version]
 
-        # 2. Lockout gate. A lockout raised by an exhausted challenge blocks
-        # every live challenge the account still holds, so a stale parallel
-        # challenge cannot be answered after the lockout starts.
-        if LoginThrottle.locked_out?(account_id)
-          return Facet::ServiceError.new(429, "Too many attempts. Account locked.")
+          # 2. Lockout gate. A lockout raised by an exhausted challenge blocks
+          # every live challenge the account still holds, so a stale parallel
+          # challenge cannot be answered after the lockout starts.
+          if LoginThrottle.locked_out?(account_id)
+            return Facet::ServiceError.new(429, "Too many attempts. Account locked.")
+          end
+
+          # 2b. A challenge minted under a superseded password is dead.
+          if password_version != CredentialRevocation.password_version(db, account_id)
+            LoginThrottle.clear_active_challenge(account_id, challenge_id)
+            return Facet::ServiceError.new(401, "Session revoked due to password change")
+          end
+
+          if method == "backup_code"
+            return verify_backup_code(db, redis, challenge_key, account_id, active_role,
+              cookie_requested, user_agent, ip, password_version, code)
+          end
+
+          # 3. Fetch the account's MFA secret from the sealed `mfa` slot.
+          doc_ref = "iam.Account.#{account_id}"
+          mfa_secret = Secrets.reveal(db, doc_ref, "mfa")
+          if mfa_secret.nil?
+            return Facet::ServiceError.new(401, "MFA not configured. Please re-login.")
+          end
+
+          # 4. Validate the TOTP code
+          mfa_config = Config.mfa.totp
+          step = TOTP.validate(mfa_secret, code, window: mfa_config.window)
+
+          if step.nil?
+            return handle_invalid_code(redis, challenge_key, db, account_id)
+          end
+
+          # 5. Atomically advance last_totp_step in `auth_state` (replay
+          # protection). The conditional upsert serializes the advancement at
+          # the DB level — 0 rows affected means a concurrent request already
+          # consumed this step, so this is a replay.
+          unless AuthState.try_advance_totp_step(db, doc_ref, step)
+            redis.del(challenge_key)
+            return Facet::ServiceError.new(401, "Code already used. Please re-login.")
+          end
+
+          # 6. Delete the challenge and reset the creation counter
+          LoginThrottle.clear_active_challenge(account_id, challenge_key.lchop("challenge:"))
+          LoginThrottle.reset_challenge_issues(account_id)
+
+          # 7. Emit tokens and write login event
+          Helpers.write_login_event(db, account_id, "login", "MFA challenge passed, role: #{active_role}")
+          emit_tokens(db, account_id, active_role, cookie_requested, user_agent, ip, password_version)
         end
-
-        # 2b. A challenge minted under a superseded password is dead.
-        if password_version != CredentialRevocation.password_version(db, account_id)
-          LoginThrottle.clear_active_challenge(account_id, challenge_id)
-          return Facet::ServiceError.new(401, "Session revoked due to password change")
-        end
-
-        if method == "backup_code"
-          return verify_backup_code(db, r, challenge_key, account_id, active_role,
-            cookie_requested, user_agent, ip, password_version, code)
-        end
-
-        # 3. Fetch the account's MFA secret from the sealed `mfa` slot.
-        doc_ref = "iam.Account.#{account_id}"
-        mfa_secret = Secrets.reveal(db, doc_ref, "mfa")
-        if mfa_secret.nil?
-          return Facet::ServiceError.new(401, "MFA not configured. Please re-login.")
-        end
-
-        # 4. Validate the TOTP code
-        mfa_config = Config.mfa.totp
-        step = TOTP.validate(mfa_secret, code, window: mfa_config.window)
-
-        if step.nil?
-          return handle_invalid_code(r, challenge_key, db, account_id)
-        end
-
-        # 5. Atomically advance last_totp_step in `auth_state` (replay
-        # protection). The conditional upsert serializes the advancement at
-        # the DB level — 0 rows affected means a concurrent request already
-        # consumed this step, so this is a replay.
-        unless AuthState.try_advance_totp_step(db, doc_ref, step)
-          r.del(challenge_key)
-          return Facet::ServiceError.new(401, "Code already used. Please re-login.")
-        end
-
-        # 6. Delete the challenge and reset the creation counter
-        LoginThrottle.clear_active_challenge(account_id, challenge_key.lchop("challenge:"))
-        LoginThrottle.reset_challenge_issues(account_id)
-
-        # 7. Emit tokens and write login event
-        Helpers.write_login_event(db, account_id, "login", "MFA challenge passed, role: #{active_role}")
-        emit_tokens(db, account_id, active_role, cookie_requested, user_agent, ip, password_version)
       end
 
       # ── Private ──────────────────────────────────────────────────────

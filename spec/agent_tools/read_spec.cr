@@ -9,6 +9,19 @@ require "../../src/agent_tools"
 require "../support/doctype_helper"
 require "../support/agent_tools_helper"
 
+private def mb28_with_caps(rows : Int32, bytes : Int32, & : -> Nil) : Nil
+  original = Facet::Config.instance
+  begin
+    Facet::Config.instance = Facet::Config.new(
+      artifact_grant_secret: "test-secret",
+      mcp: Facet::Config::MCPConfig.new(max_result_rows: rows, max_response_bytes: bytes),
+    )
+    yield
+  ensure
+    Facet::Config.instance = original
+  end
+end
+
 # Read tool group (MCP tools plan, step 4).
 #
 # Acceptance:
@@ -985,6 +998,95 @@ describe "AgentTools::Read" do
         doctypes = items.map(&.as_h["doc_type"].as_s).sort!
         doctypes.should eq(["Contact", "Deal"])
         items.all?(&.as_h["id"].as_s.size.>(0)).should be_true
+      end
+    end
+
+    it "continues within a doctype and across later doctypes" do
+      with_db do |db|
+        domain = "mcpsearchpage#{unique_suffix}"
+        ensure_domain(db, domain)
+        {"Contact", "Deal"}.each do |doctype|
+          Facet::Document::Create.call(db, "core", "DocType", %({
+            "doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true,
+            "search": "{{ name }}",
+            "fields": {"name": {"type": "string", "required": true}}
+          }), Facet::RBAC::AuthContext.system)
+          2.times do |i|
+            create_doc_via_service(db, domain, doctype, %({"name": "Zephyr #{i}"}))
+          end
+        end
+        ctx = build_context(db, "iam.Roles.viewer")
+
+        mb28_with_caps(2, 1_000_000) do
+          actual = [] of String
+          cursor : String? = nil
+          pages = 0
+          loop do
+            args = %({"query": "Zephyr", "items": 1})
+            args = %({"query": "Zephyr", "items": 1, "cursor": #{cursor.to_json}}) if cursor
+            result = call_tool(ctx, "search_documents", args)
+            actual.concat(result["data"].as_a.map(&.["id"].as_s))
+            cursor = result["meta"]["next_cursor"].as_s?
+            pages += 1
+            break if cursor.nil?
+            raise "search cursor did not terminate" if pages > 6
+          end
+          actual.size.should eq(4)
+          actual.uniq!.size.should eq(4)
+
+          expect_raises(Facet::AgentTools::InvalidParams) do
+            call_tool(ctx, "search_documents", %({"query": "Zephyr", "items": 1, "cursor": "bad"}))
+          end
+        end
+
+        mb28_with_caps(4, 1_000_000) do
+          exact = call_tool(ctx, "search_documents", %({"query": "Zephyr", "items": 5}))
+          exact["data"].as_a.size.should eq(4)
+          exact["meta"]["next_cursor"].raw.should be_nil
+        end
+      end
+    end
+
+    it "follows qualified doctype id order when tuple order differs" do
+      with_db do |db|
+        ensure_domain(db, "a")
+        ensure_domain(db, "a-")
+        z_doctype = "Z#{unique_suffix}"
+        a_doctype = "A#{unique_suffix}"
+        term = "Qualified#{unique_suffix}"
+
+        {"a" => z_doctype, "a-" => a_doctype}.each do |domain, doctype|
+          Facet::Document::Create.call(db, "core", "DocType", %({
+            "doctype": "#{doctype}", "domain": "#{domain}", "aggregate_root": true,
+            "search": "{{ name }}",
+            "fields": {"name": {"type": "string", "required": true}}
+          }), Facet::RBAC::AuthContext.system)
+        end
+        first_id = create_doc_via_service(db, "a-", a_doctype, %({"name": "#{term} first"}))
+        second_id = create_doc_via_service(db, "a", z_doctype, %({"name": "#{term} second"}))
+        ctx = build_context(db, "iam.Roles.viewer")
+
+        tuple_order = ["a", "a-"].sort!
+        qualified_order = ["a-.#{a_doctype}", "a.#{z_doctype}"].sort!
+        tuple_order.first.should eq("a")
+        qualified_order.first.should eq("a-.#{a_doctype}")
+
+        mb28_with_caps(1, 1_000_000) do
+          actual = [] of String
+          cursor : String? = nil
+          pages = 0
+          loop do
+            args = %({"query": #{term.to_json}, "items": 1})
+            args = %({"query": #{term.to_json}, "items": 1, "cursor": #{cursor.to_json}}) if cursor
+            result = call_tool(ctx, "search_documents", args)
+            actual.concat(result["data"].as_a.map(&.["id"].as_s))
+            cursor = result["meta"]["next_cursor"].as_s?
+            pages += 1
+            break if cursor.nil?
+            raise "qualified search cursor did not terminate" if pages > 3
+          end
+          actual.should eq([first_id, second_id])
+        end
       end
     end
 

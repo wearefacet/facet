@@ -172,6 +172,99 @@ describe Facet::Notification::List do
     end
   end
 
+  describe ".list_with_next_page" do
+    it "uses the probe while preserving count and more below the cap" do
+      with_db do |db|
+        account_id = create_test_account(db)
+        5.times { |i| send_notification(db, account_id, kind: "n#{i}") }
+
+        items, count, more, next_page = Facet::Notification::List.list_with_next_page(
+          db, account_id, page: 1, per_page: 3)
+        items.size.should eq(3)
+        count.should eq(5)
+        more.should be_false
+        next_page.should be_true
+
+        items, count, more, next_page = Facet::Notification::List.list_with_next_page(
+          db, account_id, page: 2, per_page: 3)
+        items.size.should eq(2)
+        count.should eq(2)
+        more.should be_false
+        next_page.should be_false
+      end
+    end
+
+    it "is false on an exact full page" do
+      with_db do |db|
+        account_id = create_test_account(db)
+        3.times { |i| send_notification(db, account_id, kind: "n#{i}") }
+
+        items, _count, _more, next_page = Facet::Notification::List.list_with_next_page(
+          db, account_id, per_page: 3)
+
+        items.size.should eq(3)
+        next_page.should be_false
+      end
+    end
+
+    it "continues once without duplicate ids" do
+      with_db do |db|
+        account_id = create_test_account(db)
+        4.times { |i| send_notification(db, account_id, kind: "n#{i}") }
+
+        first, _count, _more, first_next = Facet::Notification::List.list_with_next_page(
+          db, account_id, page: 1, per_page: 3)
+        second, _count, _more, second_next = Facet::Notification::List.list_with_next_page(
+          db, account_id, page: 2, per_page: 3)
+
+        first_next.should be_true
+        second_next.should be_false
+        ids = first.map(&.id) + second.map(&.id)
+        ids.size.should eq(4)
+        ids.uniq.size.should eq(4)
+      end
+    end
+
+    it "keeps next_page independent from the capped count flags" do
+      with_db do |db|
+        account_id = create_test_account(db)
+        total = Facet::HTTP::Responders::COUNT_CAP + 5
+        db.exec(
+          <<-SQL,
+            INSERT INTO notifications
+              (id, account_id, domain, doc_type, doc_id, kind, title, created_at)
+            SELECT format('cap-%s', i), $1, 'hr', 'LeaveRequest', format('doc-%s', i),
+                   'cap', format('Title %s', i), now() + (i * interval '1 microsecond')
+              FROM generate_series(1, $2) AS rows(i)
+          SQL
+          account_id, total,
+        )
+
+        items, count, more, next_page = Facet::Notification::List.list_with_next_page(
+          db, account_id, page: 1, per_page: 100)
+        items.size.should eq(100)
+        count.should eq(Facet::HTTP::Responders::COUNT_CAP + 1)
+        more.should be_true
+        next_page.should be_true
+
+        items, count, more, next_page = Facet::Notification::List.list_with_next_page(
+          db, account_id, page: 2, per_page: 100)
+        items.size.should eq(100)
+        count.should eq(total - 100)
+        more.should be_false
+        next_page.should be_true
+
+        last_page = (total + 99) // 100
+        items, count, more, next_page = Facet::Notification::List.list_with_next_page(
+          db, account_id, page: last_page, per_page: 100)
+        items.size.should eq(5)
+        count.should eq(5)
+        more.should be_false
+        next_page.should be_false
+      end
+    end
+  end
+
   describe ".unread_count" do
     it "matches the filtered unread list and drops to zero after marking all read" do
       with_db do |db|

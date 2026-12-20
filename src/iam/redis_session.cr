@@ -4,6 +4,7 @@
 require "random/secure"
 require "redis"
 require "log"
+require "./redis_script"
 
 module Facet
   module IAM
@@ -123,13 +124,36 @@ module Facet
 
       # ── Redis connection ─────────────────────────────────────────────
 
-      # Returns a Redis client bound to the configured event Redis URL.
+      # Returns a new Redis client for a long-lived owner. The caller must
+      # close it. Per-call code must use `Facet::Redis.with_client` instead.
       # IAM shares the event system's Redis instance — there is no separate
       # IAM Redis config, and `event.url` is the single source of truth.
-      # Exposed publicly so other IAM modules reuse the same accessor.
       def self.redis : ::Redis::Client
         Facet::Redis.client
       end
+
+      # Creates the session hash and its account/app index entries in one
+      # atomic step. KEYS contains the session key, the account set, and the
+      # app set when the session has an app binding. ARGV contains the TTL,
+      # the session id, then hash field/value pairs.
+      CREATE_LUA = <<-LUA
+        local ttl = tonumber(ARGV[1])
+        if ttl == nil then
+          return redis.error_reply("invalid TTL")
+        end
+        local session_id = ARGV[2]
+        for i = 3, #ARGV, 2 do
+          redis.call("HSET", KEYS[1], ARGV[i], ARGV[i + 1])
+        end
+        redis.call("EXPIRE", KEYS[1], ttl)
+        redis.call("SADD", KEYS[2], session_id)
+        redis.call("EXPIRE", KEYS[2], ttl)
+        if #KEYS == 3 then
+          redis.call("SADD", KEYS[3], session_id)
+          redis.call("EXPIRE", KEYS[3], ttl)
+        end
+        return 1
+      LUA
 
       # ── Create ─────────────────────────────────────────────────────
 
@@ -200,11 +224,10 @@ module Facet
           user_agent, ip, dpop_jkt, password_version: password_version)
       end
 
-      # Shared write path. Writes the hash, sets the TTL, and adds the session
-      # to the account's session set plus — when `app` is non-empty — the app's
-      # session set (used by the per-app revocation endpoint). `dpop_jkt` is
-      # written only when non-nil to avoid polluting browser sessions with an
-      # empty field.
+      # Shared write path. One Lua script writes the hash, sets its TTL, and
+      # adds the session to the account's session set plus — when `app` is
+      # non-empty — the app's session set with the same TTL. Optional fields
+      # stay absent when they have no value.
       private def self.create_session(
         account_id : String,
         active_role : String,
@@ -223,9 +246,7 @@ module Facet
         refresh_id = Random::Secure.hex(32)
         now = Time.utc.to_rfc3339
 
-        r = redis
-        r.hset(
-          "#{SESSION_PREFIX}#{session_id}",
+        fields = [
           "refresh_id", refresh_id,
           "account_id", account_id,
           "active_role", active_role,
@@ -238,34 +259,19 @@ module Facet
           KIND_FIELD, kind,
           AUDIENCE_FIELD, audience,
           ROLE_PINNED_FIELD, role_pinned ? "true" : "false",
-        )
-        # Client binding — written only when non-empty, so browser-session
-        # hashes carry no `client_id` field at all. `rotate` does not touch
-        # it; `build_session` reads it.
-        r.hset("#{SESSION_PREFIX}#{session_id}", "client_id", client_id) unless client_id.empty?
-        # DPoP binding — optional field written only for proof-of-possession
-        # sessions. `rotate` does not touch it; `build_session` reads it.
-        r.hset("#{SESSION_PREFIX}#{session_id}", "dpop_jkt", dpop_jkt) if dpop_jkt
-        # Password-credential version — written only when the caller supplied
-        # one; legacy rows stay without the field. `rotate` does not touch it.
-        if password_version
-          r.hset("#{SESSION_PREFIX}#{session_id}", PASSWORD_VERSION_FIELD, password_version.to_s)
-        end
-        # Token-delivery mode — written only for body mode, the non-default.
-        # `rotate` does not touch it; `build_session` reads it.
-        r.hset("#{SESSION_PREFIX}#{session_id}", TOKEN_DELIVERY_FIELD, DELIVERY_BODY) unless cookie_delivery
+        ]
+        # Optional fields stay absent when they have no value.
+        fields << "client_id" << client_id unless client_id.empty?
+        fields << "dpop_jkt" << dpop_jkt if dpop_jkt
+        fields << PASSWORD_VERSION_FIELD << password_version.to_s if password_version
+        fields << TOKEN_DELIVERY_FIELD << DELIVERY_BODY unless cookie_delivery
+
         lifetime = REFRESH_LIFETIME.call
-        r.expire("#{SESSION_PREFIX}#{session_id}", lifetime)
-
-        # Add to the account's session set
-        r.sadd("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}", session_id)
-        r.expire("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}", lifetime)
-
-        # App sessions also register in the app's session set, so the per-app
-        # revocation endpoint can enumerate without scanning every account.
-        unless app.empty?
-          r.sadd("#{APP_SESSIONS_PREFIX}#{app}", session_id)
-          r.expire("#{APP_SESSIONS_PREFIX}#{app}", lifetime)
+        key = "#{SESSION_PREFIX}#{session_id}"
+        keys = [key, "#{ACCOUNT_SESSIONS_PREFIX}#{account_id}"]
+        keys << "#{APP_SESSIONS_PREFIX}#{app}" unless app.empty?
+        Facet::Redis.with_client do |redis|
+          redis.eval(CREATE_LUA, keys: keys, args: [lifetime.to_s, session_id] + fields)
         end
 
         {session_id, refresh_id}
@@ -277,15 +283,16 @@ module Facet
       #
       # Returns `nil` if the session does not exist or is expired.
       def self.load(session_id : String) : Session?
-        r = redis
-        raw = r.hgetall("#{SESSION_PREFIX}#{session_id}")
-        return nil if raw.is_a?(Array) && raw.empty?
+        Facet::Redis.with_client do |redis|
+          raw = redis.hgetall("#{SESSION_PREFIX}#{session_id}")
+          return nil if raw.is_a?(Array) && raw.empty?
 
-        data = ::Redis.to_hash(raw.as(Array))
-        return nil if data.empty?
+          data = ::Redis.to_hash(raw.as(Array))
+          return nil if data.empty?
 
-        to_s = ->(v : ::Redis::Value) { v.is_a?(String) ? v : v.to_s }
-        build_session(session_id, data, to_s)
+          to_s = ->(v : ::Redis::Value) { v.is_a?(String) ? v : v.to_s }
+          build_session(session_id, data, to_s)
+        end
       end
 
       # Extracts a `Session` record from the parsed Redis hash. Pulled out of
@@ -354,7 +361,9 @@ module Facet
       #
       # ## Atomicity
       #
-      # The whole read-compare-write runs as one Lua script. The MCP workload
+      # The whole read-compare-write runs as one Lua script. The same script
+      # restores the account/app memberships and aligns their TTLs with the
+      # session TTL. The MCP workload
       # refreshes in parallel by default (agents fire concurrent tool calls);
       # the previous multi-round-trip implementation let two concurrent
       # rotations interleave their HSETs, and a third racing refresh could
@@ -362,6 +371,12 @@ module Facet
       # The script makes rotate atomic for REST and MCP alike.
       ROTATE_LUA = <<-LUA
         local k = KEYS[1]
+        local ttl = tonumber(ARGV[1])
+        local new_refresh = ARGV[2]
+        local session_id = ARGV[3]
+        if ttl == nil then
+          return redis.error_reply("invalid TTL")
+        end
         if redis.call("EXISTS", k) == 0 then
           return nil
         end
@@ -376,18 +391,30 @@ module Facet
           role_locked = app and app ~= ""
         end
         if role_locked then
-          for i = 1, #ARGV - 2, 2 do
+          for i = 4, #ARGV, 2 do
             if ARGV[i] == "active_role" then
               return nil
             end
           end
         end
+        local account_id = redis.call("HGET", k, "account_id")
+        local app = redis.call("HGET", k, "app")
         redis.call("HSET", k, "prev_refresh_id", current)
-        for i = 1, #ARGV - 2, 2 do
+        for i = 4, #ARGV, 2 do
           redis.call("HSET", k, ARGV[i], ARGV[i + 1])
         end
-        redis.call("EXPIRE", k, tonumber(ARGV[#ARGV]))
-        return ARGV[#ARGV - 1]
+        redis.call("EXPIRE", k, ttl)
+        if account_id and account_id ~= "" then
+          local account_key = "account_sessions:" .. account_id
+          redis.call("SADD", account_key, session_id)
+          redis.call("EXPIRE", account_key, ttl)
+        end
+        if app and app ~= "" then
+          local app_key = "app_sessions:" .. app
+          redis.call("SADD", app_key, session_id)
+          redis.call("EXPIRE", app_key, ttl)
+        end
+        return new_refresh
       LUA
 
       def self.rotate(
@@ -396,22 +423,22 @@ module Facet
         user_agent : String? = nil,
         ip : String? = nil,
       ) : String?
-        r = redis
-        key = "#{SESSION_PREFIX}#{session_id}"
+        Facet::Redis.with_client do |redis|
+          key = "#{SESSION_PREFIX}#{session_id}"
 
-        new_refresh = Random::Secure.hex(32)
-        now = Time.utc.to_rfc3339
+          new_refresh = Random::Secure.hex(32)
+          now = Time.utc.to_rfc3339
 
-        args = ["refresh_id", new_refresh, "last_used_at", now,
-                "refresh_issued_at", now]
-        args << "active_role" << active_role if active_role
-        args << "user_agent" << user_agent if user_agent
-        args << "ip" << ip if ip
-        args << new_refresh                # returned by the script on success
-        args << REFRESH_LIFETIME.call.to_s # EXPIRE TTL
+          args = [REFRESH_LIFETIME.call.to_s, new_refresh, session_id,
+                  "refresh_id", new_refresh, "last_used_at", now,
+                  "refresh_issued_at", now]
+          args << "active_role" << active_role if active_role
+          args << "user_agent" << user_agent if user_agent
+          args << "ip" << ip if ip
 
-        result = r.eval(ROTATE_LUA, keys: [key], args: args)
-        result.is_a?(String) && result == new_refresh ? new_refresh : nil
+          result = redis.eval(ROTATE_LUA, keys: [key], args: args)
+          result.is_a?(String) && result == new_refresh ? new_refresh : nil
+        end
       rescue ex
         Log.error { "RedisSession.rotate failed: #{ex.message}" }
         nil
@@ -444,24 +471,42 @@ module Facet
 
       # ── Delete ─────────────────────────────────────────────────────
 
+      # Deletes the session hash and removes its account/app memberships in
+      # one atomic step. Extra index keys let revocation clean a known set
+      # even when the primary hash expired after enumeration.
+      DELETE_LUA = <<-LUA
+        local session_id = ARGV[1]
+        local account_id = redis.call("HGET", KEYS[1], "account_id")
+        local app = redis.call("HGET", KEYS[1], "app")
+        redis.call("DEL", KEYS[1])
+        if account_id and account_id ~= "" then
+          redis.call("SREM", "account_sessions:" .. account_id, session_id)
+        end
+        if app and app ~= "" then
+          redis.call("SREM", "app_sessions:" .. app, session_id)
+        end
+        for i = 2, #KEYS do
+          redis.call("SREM", KEYS[i], session_id)
+        end
+        return 1
+      LUA
+
       # Deletes a session and removes it from the account's session set and —
       # when the session was app-scoped — the app's session set. Idempotent.
       def self.delete(session_id : String) : Nil
-        r = redis
-        key = "#{SESSION_PREFIX}#{session_id}"
+        delete_with_indexes(session_id, [] of String)
+      end
 
-        # Capture account_id and app before deleting so the membership sets can
-        # be cleaned. The `app` field is empty for browser sessions.
-        account_id = r.hget(key, "account_id")
-        app = r.hget(key, "app")
-        r.del(key)
+      private def self.delete_with_indexes(session_id : String, index_keys : Array(String)) : Nil
+        Facet::Redis.with_client do |redis|
+          delete_with_indexes(redis, session_id, index_keys)
+        end
+      end
 
-        if account_id && !account_id.empty?
-          r.srem("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}", session_id)
-        end
-        if app.is_a?(String) && !app.empty?
-          r.srem("#{APP_SESSIONS_PREFIX}#{app}", session_id)
-        end
+      private def self.delete_with_indexes(redis : ::Redis::Client, session_id : String, index_keys : Array(String)) : Nil
+        keys = ["#{SESSION_PREFIX}#{session_id}"] + index_keys
+        redis.eval(DELETE_LUA, keys: keys, args: [session_id])
+        nil
       end
 
       # Deletes every session bound to an app. Used by the per-app revocation
@@ -469,23 +514,18 @@ module Facet
       # TTL; the next refresh fails because the session is
       # gone. Idempotent.
       def self.delete_app_sessions(app : String) : Int32
-        r = redis
-        members = r.smembers("#{APP_SESSIONS_PREFIX}#{app}")
-        arr = members.is_a?(Array) ? members : [] of ::Redis::Value
-        count = 0
-        arr.each do |sid|
-          sid_str = sid.to_s
-          # `delete` re-reads `account_id`/`app` from the hash and cleans both
-          # membership sets — that's slightly more work than deleting the key
-          # directly, but it keeps a single code path and avoids leaving stale
-          # `account_sessions:{account_id}` entries behind.
-          delete(sid_str)
-          count += 1
+        Facet::Redis.with_client do |redis|
+          app_key = "#{APP_SESSIONS_PREFIX}#{app}"
+          Facet::Redis::Script.reconcile_set(redis, app_key, SESSION_PREFIX)
+          members = redis.smembers(app_key)
+          arr = members.is_a?(Array) ? members : [] of ::Redis::Value
+          arr.each do |sid|
+            delete_with_indexes(redis, sid.to_s, [app_key])
+          end
+          # Do not delete the whole set: a session added after the enumeration
+          # must keep its index entry.
+          arr.size
         end
-        # Do not delete the whole set: `delete(sid)` already removes every
-        # processed member from it, and a session added between `smembers`
-        # and here must keep its index entry.
-        count
       end
 
       # Deletes every session bound to an account. Used by credential
@@ -493,14 +533,16 @@ module Facet
       # live access tokens remain valid until their short TTL, and every
       # refresh fails because the session is gone. Idempotent.
       def self.delete_account_sessions(account_id : String) : Int32
-        r = redis
-        members = r.smembers("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}")
-        arr = members.is_a?(Array) ? members : [] of ::Redis::Value
-        arr.each { |sid| delete(sid.to_s) }
-        # Do not delete the whole set: `delete(sid)` already removes every
-        # processed member from it, and a session added between `smembers`
-        # and here must keep its index entry.
-        arr.size
+        Facet::Redis.with_client do |redis|
+          account_key = "#{ACCOUNT_SESSIONS_PREFIX}#{account_id}"
+          Facet::Redis::Script.reconcile_set(redis, account_key, SESSION_PREFIX)
+          members = redis.smembers(account_key)
+          arr = members.is_a?(Array) ? members : [] of ::Redis::Value
+          arr.each { |sid| delete_with_indexes(redis, sid.to_s, [account_key]) }
+          # Do not delete the whole set: a session added after the enumeration
+          # must keep its index entry.
+          arr.size
+        end
       end
 
       # Lists the session ids an account holds for a specific app. The
@@ -509,25 +551,33 @@ module Facet
       # so the listing is scoped to the caller's sessions. Empty array when the
       # account holds no matching sessions. Returned in arbitrary order.
       def self.list_account_app_sessions(account_id : String, app : String) : Array(String)
-        r = redis
-        account_members = r.smembers("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}")
-        account_arr = account_members.is_a?(Array) ? account_members : [] of ::Redis::Value
-        return [] of String if account_arr.empty?
-        app_members = r.smembers("#{APP_SESSIONS_PREFIX}#{app}")
-        app_arr = app_members.is_a?(Array) ? app_members : [] of ::Redis::Value
-        return [] of String if app_arr.empty?
-        app_set = app_arr.map(&.to_s).to_set
-        account_arr.map(&.to_s).select { |sid| app_set.includes?(sid) }
+        Facet::Redis.with_client do |redis|
+          account_key = "#{ACCOUNT_SESSIONS_PREFIX}#{account_id}"
+          app_key = "#{APP_SESSIONS_PREFIX}#{app}"
+          Facet::Redis::Script.reconcile_set(redis, account_key, SESSION_PREFIX)
+          Facet::Redis::Script.reconcile_set(redis, app_key, SESSION_PREFIX)
+          account_members = redis.smembers(account_key)
+          account_arr = account_members.is_a?(Array) ? account_members : [] of ::Redis::Value
+          return [] of String if account_arr.empty?
+          app_members = redis.smembers(app_key)
+          app_arr = app_members.is_a?(Array) ? app_members : [] of ::Redis::Value
+          return [] of String if app_arr.empty?
+          app_set = app_arr.map(&.to_s).to_set
+          account_arr.map(&.to_s).select { |sid| app_set.includes?(sid) }
+        end
       end
 
       # ── List account sessions ───────────────────────────────────────────
 
       # Returns all session IDs for an account (device enumeration).
       def self.list_account_sessions(account_id : String) : Array(String)
-        r = redis
-        result = r.smembers("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}")
-        arr = result.is_a?(Array) ? result : [] of ::Redis::Value
-        arr.map(&.to_s)
+        Facet::Redis.with_client do |redis|
+          account_key = "#{ACCOUNT_SESSIONS_PREFIX}#{account_id}"
+          Facet::Redis::Script.reconcile_set(redis, account_key, SESSION_PREFIX)
+          result = redis.smembers(account_key)
+          arr = result.is_a?(Array) ? result : [] of ::Redis::Value
+          arr.map(&.to_s)
+        end
       end
     end
   end

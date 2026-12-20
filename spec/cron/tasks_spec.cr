@@ -20,6 +20,9 @@ describe Facet::Cron::Tasks do
         "event.lag_check",
         "event.group_reconcile",
         "notifications.email_digest",
+        "iam.redis_index_reconcile",
+        "cache.expiry_sweep",
+        "metrics.active_accounts_trim",
       ])
     end
 
@@ -37,6 +40,9 @@ describe Facet::Cron::Tasks do
         "event.lag_check_cron",
         "event.group_reconcile_cron",
         "notifications.email.digest_cron",
+        "iam.redis_index_reconcile_cron",
+        "cache.expiry_sweep_cron",
+        "metrics.active_accounts_trim_cron",
       ])
     end
 
@@ -55,6 +61,9 @@ describe Facet::Cron::Tasks do
         Facet::Config.instance.event.lag_check_cron,
         Facet::Config.instance.event.group_reconcile_cron,
         Facet::Config.instance.notifications.digest_cron,
+        Facet::Config.instance.iam_redis_index_reconcile_cron,
+        Facet::Config.instance.cache.expiry_sweep_cron,
+        Facet::Config.instance.metrics.active_accounts_trim_cron,
       ])
 
       entries.each do |entry|

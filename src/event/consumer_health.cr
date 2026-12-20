@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "../util/string_util"
+require "../metrics"
 
 module Facet
   module Event
@@ -33,17 +34,63 @@ module Facet
         end
       end
 
+      MESSAGE_METRIC = "facet_messages_processed_total"
+      HEALTH_METRICS = ["facet_consumer_consecutive_failures", "facet_consumer_restarts_total"]
+      LABEL_PREFIXES = {
+        "cg:repl:"     => "replication",
+        "cg:hooks:"    => "hooks",
+        "cg:webhooks:" => "webhook",
+        "cg:sidecar:"  => "sidecar",
+      }
+      DEFAULT_LABEL = "stream"
+
       @@states = {} of String => State
+      @@consumer_label_counts = {} of String => Int32
       @@mutex = Mutex.new
 
-      # Registers a consumer. Re-registering keeps the existing state.
-      def self.register(key : String) : Nil
-        @@mutex.synchronize { state(key) }
+      # Returns the bounded label for the message counter. Health metrics keep
+      # the raw consumer name so the health endpoint keeps its per-consumer view.
+      def self.metric_label(key : String) : String
+        LABEL_PREFIXES.each do |prefix, label|
+          return label if key.starts_with?(prefix)
+        end
+        DEFAULT_LABEL
       end
 
-      # Removes a consumer. No-op for an unknown key.
+      # Registers a consumer. Re-registering keeps the existing state and does
+      # not add another owner to the shared message-label count.
+      def self.register(key : String) : Nil
+        @@mutex.synchronize do
+          return if @@states.has_key?(key)
+          state(key)
+          label = metric_label(key)
+          @@consumer_label_counts[label] = @@consumer_label_counts.fetch(label, 0) + 1
+        end
+      end
+
+      # Removes a consumer and its health series. The shared message series is
+      # deleted only when its last active consumer leaves. No-op for an unknown key.
       def self.unregister(key : String) : Nil
-        @@mutex.synchronize { @@states.delete(key) }
+        last_label = @@mutex.synchronize do
+          return unless @@states.delete(key)
+
+          label = metric_label(key)
+          count = @@consumer_label_counts.fetch(label, 0)
+          if count <= 1
+            @@consumer_label_counts.delete(label)
+            label
+          else
+            @@consumer_label_counts[label] = count - 1
+            nil
+          end
+        end
+
+        HEALTH_METRICS.each do |metric|
+          Metrics.delete(metric, {"name" => key})
+        end
+        if label = last_label
+          Metrics.delete(MESSAGE_METRIC, {"consumer" => label})
+        end
       end
 
       # Records one failed loop turn for the consumer.
@@ -93,9 +140,22 @@ module Facet
         end
       end
 
-      # Clears every entry. Spec support only.
+      # Clears every entry and its owned metric series. Spec support only.
       def self.reset : Nil
-        @@mutex.synchronize { @@states.clear }
+        keys = @@mutex.synchronize do
+          current = @@states.keys
+          @@states.clear
+          @@consumer_label_counts.clear
+          current
+        end
+        keys.each do |key|
+          HEALTH_METRICS.each do |metric|
+            Metrics.delete(metric, {"name" => key})
+          end
+        end
+        (LABEL_PREFIXES.values + [DEFAULT_LABEL]).uniq.each do |label|
+          Metrics.delete(MESSAGE_METRIC, {"consumer" => label})
+        end
       end
 
       private def self.state(key : String) : State

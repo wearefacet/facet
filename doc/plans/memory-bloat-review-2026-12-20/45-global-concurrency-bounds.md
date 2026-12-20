@@ -1,7 +1,9 @@
 # MB-45 — Reject excess global concurrent work
 
 **Severity**: High
-**Status**: Draft — confirmed by static source review on 2026-12-20; no code changed.
+**Status**: Held for user input; no implementation remains for this item.
+
+**Held decision:** Approve global HTTP/MCP active-work and waiter limits, the rejection status, and WebSocket/SSE accounting.
 
 ## Evidence
 - `src/http/server.cr:77-110` registers middleware and a request-body limit, but no global admission limit.

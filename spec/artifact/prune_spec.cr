@@ -98,28 +98,34 @@ def tombstone_document(db, doc_id)
   db.exec("UPDATE projections SET deleted_at = now() WHERE id = $1", doc_id)
 end
 
+private def prune_eligible_ids(db, prune_after_days : Int32) : Array(String)
+  ids = [] of String
+  Facet::Artifact::Prune.each_eligible_id(db, prune_after_days) { |id| ids << id }
+  ids
+end
+
 describe Facet::Artifact::Prune do
   before_each { truncate_prune_tables }
 
-  describe ".eligible_ids" do
+  describe ".each_eligible_id" do
     it "returns nothing when the window is 0 (keep forever)" do
       with_db do |db|
         insert_prune_artifact(db, "art-ancient", created_at: Time.utc - 400.days)
-        Facet::Artifact::Prune.eligible_ids(db, 0).should be_empty
+        prune_eligible_ids(db, 0).should be_empty
       end
     end
 
     it "keeps a dangling upload whose created_at is within the prune window (Option D)" do
       with_db do |db|
         insert_prune_artifact(db, "art-fresh", created_at: Time.utc - 1.hour)
-        Facet::Artifact::Prune.eligible_ids(db, 30).should be_empty
+        prune_eligible_ids(db, 30).should be_empty
       end
     end
 
     it "returns an artifact with no owners and no references" do
       with_db do |db|
         id = insert_prune_artifact(db, "art-orphan")
-        Facet::Artifact::Prune.eligible_ids(db, 30).should eq([id])
+        prune_eligible_ids(db, 30).should eq([id])
       end
     end
 
@@ -128,7 +134,7 @@ describe Facet::Artifact::Prune do
         id = insert_prune_artifact(db, "art-owned")
         doc_id = create_prune_document(db)
         insert_prune_owner(db, id, doc_id)
-        Facet::Artifact::Prune.eligible_ids(db, 30).should be_empty
+        prune_eligible_ids(db, 30).should be_empty
       end
     end
 
@@ -137,7 +143,7 @@ describe Facet::Artifact::Prune do
         id = insert_prune_artifact(db, "art-owned-noref")
         doc_id = create_prune_document(db)
         insert_prune_owner(db, id, doc_id)
-        Facet::Artifact::Prune.eligible_ids(db, 30).should be_empty
+        prune_eligible_ids(db, 30).should be_empty
       end
     end
 
@@ -147,7 +153,7 @@ describe Facet::Artifact::Prune do
         doc_id = create_prune_document(db)
         insert_prune_owner(db, id, doc_id)
         tombstone_document(db, doc_id)
-        Facet::Artifact::Prune.eligible_ids(db, 30).should eq([id])
+        prune_eligible_ids(db, 30).should eq([id])
       end
     end
 
@@ -155,7 +161,7 @@ describe Facet::Artifact::Prune do
       with_db do |db|
         id = insert_prune_artifact(db, "art-recentref")
         insert_prune_reference(db, id, "doc-1", Time.utc - 1.hour)
-        Facet::Artifact::Prune.eligible_ids(db, 30).should be_empty
+        prune_eligible_ids(db, 30).should be_empty
       end
     end
 
@@ -163,7 +169,7 @@ describe Facet::Artifact::Prune do
       with_db do |db|
         id = insert_prune_artifact(db, "art-staleref")
         insert_prune_reference(db, id, "doc-1", Time.utc - 31.days)
-        Facet::Artifact::Prune.eligible_ids(db, 30).should eq([id])
+        prune_eligible_ids(db, 30).should eq([id])
       end
     end
 
@@ -171,7 +177,17 @@ describe Facet::Artifact::Prune do
       with_db do |db|
         id = insert_prune_artifact(db, "art-deleted")
         Facet::Artifact::Prune.soft_delete(db, id)
-        Facet::Artifact::Prune.eligible_ids(db, 30).should be_empty
+        prune_eligible_ids(db, 30).should be_empty
+      end
+    end
+
+    it "walks every eligible id across keyset page boundaries in order" do
+      with_db do |db|
+        ids = Array.new(Facet::Artifact::Prune::BATCH_SIZE + 2) do |i|
+          insert_prune_artifact(db, "art-page-#{i.to_s.rjust(4, '0')}")
+        end
+
+        prune_eligible_ids(db, 30).should eq(ids.sort)
       end
     end
   end
