@@ -6,6 +6,7 @@ require "base64"
 require "openssl"
 require "../database"
 require "../mutation/client"
+require "../iam/credential_revocation"
 require "../iam/helpers"
 require "../iam/jwt"
 require "../iam/redis_session"
@@ -326,6 +327,7 @@ module Facet
         #
         # DPoP: the caller verified the proof before consuming the grant's
         # single-use state (B-55); the thumbprint binds the session and JWT.
+        password_version = IAM::CredentialRevocation.password_version(db, account_id)
         session_id, refresh_id = IAM::RedisSession.create_app_session(
           account_id: account_id,
           active_role: role_id,
@@ -334,6 +336,7 @@ module Facet
           user_agent: user_agent,
           ip: ip,
           dpop_jkt: cnf_jkt,
+          password_version: password_version,
         )
         payload, _exp = IAM::JWT.build_app_payload(
           account_id: account_id,
@@ -383,6 +386,7 @@ module Facet
         raise Error.new("invalid_grant",
           "Role '#{role_id}' no longer exists", 400) unless role_content
 
+        password_version = IAM::CredentialRevocation.password_version(db, record.account_id)
         session_id, refresh_id = IAM::RedisSession.create_mcp_session(
           account_id: record.account_id,
           active_role: role_id,
@@ -391,6 +395,7 @@ module Facet
           user_agent: user_agent,
           ip: ip,
           dpop_jkt: cnf_jkt,
+          password_version: password_version,
         )
         payload, _exp = IAM::JWT.build_access_payload(
           account_id: record.account_id,

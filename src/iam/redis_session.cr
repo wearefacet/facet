@@ -52,8 +52,9 @@ module Facet
       # browser and MCP. It is kept unknown and rejected by every refresh path.
       KIND_UNKNOWN = ""
 
-      AUDIENCE_FIELD    = "audience"
-      ROLE_PINNED_FIELD = "role_pinned"
+      AUDIENCE_FIELD         = "audience"
+      ROLE_PINNED_FIELD      = "role_pinned"
+      PASSWORD_VERSION_FIELD = "password_version"
 
       # An active session loaded from Redis.
       #
@@ -90,6 +91,12 @@ module Facet
       # `DELIVERY_COOKIE` (the historical default). Persists across
       # rotations — `rotate` never touches it.
       #
+      # `password_version` is the version of the account's password slot when
+      # the session was created. Refresh compares it with the live password
+      # slot and revokes the session when the password changed. A legacy row
+      # has no field (`nil`) and falls back to its creation time. `rotate`
+      # never touches it.
+      #
       # `kind` is the explicit session kind (`KIND_BROWSER`, `KIND_APP`,
       # `KIND_MCP`). `audience` is the MCP resource identifier on an MCP
       # session (empty otherwise). `role_pinned` locks the session role: app
@@ -101,6 +108,7 @@ module Facet
         account_id : String,
         active_role : String,
         created_at : String,
+        password_version : Int32?,
         last_used_at : String,
         user_agent : String?,
         ip : String?,
@@ -137,9 +145,10 @@ module Facet
         ip : String? = nil,
         dpop_jkt : String? = nil,
         cookie_delivery : Bool = true,
+        password_version : Int32? = nil,
       ) : {String, String}
         create_session(account_id, active_role, "", "", KIND_BROWSER, "", false,
-          user_agent, ip, dpop_jkt, cookie_delivery)
+          user_agent, ip, dpop_jkt, cookie_delivery, password_version)
       end
 
       # Creates a new app session. The session carries the `app.App`
@@ -167,9 +176,10 @@ module Facet
         user_agent : String? = nil,
         ip : String? = nil,
         dpop_jkt : String? = nil,
+        password_version : Int32? = nil,
       ) : {String, String}
         create_session(account_id, active_role, app, client_id, KIND_APP, "", true,
-          user_agent, ip, dpop_jkt)
+          user_agent, ip, dpop_jkt, password_version: password_version)
       end
 
       # Creates a new MCP session. The session is marked `KIND_MCP`, carries the
@@ -184,9 +194,10 @@ module Facet
         user_agent : String? = nil,
         ip : String? = nil,
         dpop_jkt : String? = nil,
+        password_version : Int32? = nil,
       ) : {String, String}
         create_session(account_id, active_role, "", client_id, KIND_MCP, audience, true,
-          user_agent, ip, dpop_jkt)
+          user_agent, ip, dpop_jkt, password_version: password_version)
       end
 
       # Shared write path. Writes the hash, sets the TTL, and adds the session
@@ -206,6 +217,7 @@ module Facet
         ip : String?,
         dpop_jkt : String? = nil,
         cookie_delivery : Bool = true,
+        password_version : Int32? = nil,
       ) : {String, String}
         session_id = Random::Secure.hex(32)
         refresh_id = Random::Secure.hex(32)
@@ -234,6 +246,11 @@ module Facet
         # DPoP binding — optional field written only for proof-of-possession
         # sessions. `rotate` does not touch it; `build_session` reads it.
         r.hset("#{SESSION_PREFIX}#{session_id}", "dpop_jkt", dpop_jkt) if dpop_jkt
+        # Password-credential version — written only when the caller supplied
+        # one; legacy rows stay without the field. `rotate` does not touch it.
+        if password_version
+          r.hset("#{SESSION_PREFIX}#{session_id}", PASSWORD_VERSION_FIELD, password_version.to_s)
+        end
         # Token-delivery mode — written only for body mode, the non-default.
         # `rotate` does not touch it; `build_session` reads it.
         r.hset("#{SESSION_PREFIX}#{session_id}", TOKEN_DELIVERY_FIELD, DELIVERY_BODY) unless cookie_delivery
@@ -289,6 +306,7 @@ module Facet
           account_id: to_s.call(data["account_id"]? || ""),
           active_role: to_s.call(data["active_role"]? || ""),
           created_at: to_s.call(data["created_at"]? || ""),
+          password_version: data[PASSWORD_VERSION_FIELD]?.try { |v| to_s.call(v).to_i? },
           last_used_at: to_s.call(data["last_used_at"]? || ""),
           user_agent: data["user_agent"]?.try { |v| to_s.call(v) }.try(&.presence),
           ip: data["ip"]?.try { |v| to_s.call(v) }.try(&.presence),
@@ -464,7 +482,9 @@ module Facet
           delete(sid_str)
           count += 1
         end
-        r.del("#{APP_SESSIONS_PREFIX}#{app}")
+        # Do not delete the whole set: `delete(sid)` already removes every
+        # processed member from it, and a session added between `smembers`
+        # and here must keep its index entry.
         count
       end
 
@@ -477,7 +497,9 @@ module Facet
         members = r.smembers("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}")
         arr = members.is_a?(Array) ? members : [] of ::Redis::Value
         arr.each { |sid| delete(sid.to_s) }
-        r.del("#{ACCOUNT_SESSIONS_PREFIX}#{account_id}")
+        # Do not delete the whole set: `delete(sid)` already removes every
+        # processed member from it, and a session added between `smembers`
+        # and here must keep its index entry.
         arr.size
       end
 

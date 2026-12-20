@@ -21,13 +21,17 @@ module Facet
       # Invalid TOTP attempts allowed before the token is deleted and the
       # account locks out. Matches the challenge limiter.
       ENROLL_ATTEMPTS = 5
+      # Per-account set of live enroll tokens, so password revocation can
+      # delete every pending enrollment in one pass.
+      ENROLL_ACCOUNT_PREFIX = "enroll_account:"
 
       record EnrollToken,
         account_id : String,
         active_role : String,
         cookie_requested : Bool,
         user_agent : String?,
-        ip : String?
+        ip : String?,
+        password_version : Int32?
 
       # Creates a one-shot enroll token bound to the account and the resolved
       # role. Returns the opaque token (the login response gives it to the
@@ -38,12 +42,14 @@ module Facet
         cookie_requested : Bool,
         user_agent : String? = nil,
         ip : String? = nil,
+        password_version : Int32? = nil,
         ttl : Int32 = ENROLL_TTL,
       ) : String
         token = Random::Secure.hex(32)
         r = RedisSession.redis
+        key = "#{ENROLL_PREFIX}#{token}"
         r.hset(
-          "#{ENROLL_PREFIX}#{token}",
+          key,
           "account_id", account_id,
           "active_role", active_role,
           "cookie_requested", cookie_requested.to_s,
@@ -51,7 +57,11 @@ module Facet
           "user_agent", user_agent || "",
           "ip", ip || "",
         )
-        r.expire("#{ENROLL_PREFIX}#{token}", ttl)
+        r.hset(key, "password_version", password_version.to_s) if password_version
+        r.expire(key, ttl)
+        account_key = "#{ENROLL_ACCOUNT_PREFIX}#{account_id}"
+        r.sadd(account_key, token)
+        r.expire(account_key, ttl)
         token
       end
 
@@ -70,9 +80,10 @@ module Facet
         cookie_requested = data["cookie_requested"]?.try(&.to_s) == "true"
         user_agent = data["user_agent"]?.try(&.to_s).try(&.presence)
         ip = data["ip"]?.try(&.to_s).try(&.presence)
+        password_version = data["password_version"]?.try(&.to_s).try(&.to_i?)
 
         EnrollToken.new(account_id: account_id, active_role: active_role, cookie_requested: cookie_requested,
-          user_agent: user_agent, ip: ip)
+          user_agent: user_agent, ip: ip, password_version: password_version)
       end
 
       # Decrements `attempts_remaining` and returns the value after the
@@ -87,6 +98,18 @@ module Facet
       # successful enrollment — the token is always single-use).
       def self.delete_enroll_token(token : String) : Nil
         RedisSession.redis.del("#{ENROLL_PREFIX}#{token}")
+      end
+
+      # Deletes every pending enroll token for `account_id`. Called by
+      # credential revocation after a password write. A token missing from
+      # the account set (expired or already deleted) is harmless.
+      def self.delete_account_tokens(account_id : String) : Nil
+        r = RedisSession.redis
+        account_key = "#{ENROLL_ACCOUNT_PREFIX}#{account_id}"
+        members = r.smembers(account_key)
+        arr = members.is_a?(Array) ? members : [] of ::Redis::Value
+        arr.each { |token| r.del("#{ENROLL_PREFIX}#{token}") }
+        r.del(account_key)
       end
     end
   end

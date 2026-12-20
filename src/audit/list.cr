@@ -117,12 +117,14 @@ module Facet
       #
       # Requires an `auth_context` for RBAC authorization.
       # - Global audit (`doc_id` absent): requires system bypass or an
-      #   unrestricted (`All`) wildcard `*.*` `read` permission. A scoped
-      #   wildcard line has no target doctype to resolve its scope, so it
-      #   is denied. `domain` / `doc_type` narrow as filters. An app-scoped
-      #   identity (an `app_grant` attached) is denied before the role
-      #   check: a grant always names one concrete domain, so it can never
-      #   cover the cross-domain view. Denied → 403.
+      #   unrestricted wildcard `*.*` `read` permission. A scoped wildcard
+      #   line has no target doctype to resolve its scope, so it is denied.
+      #   Any `except` carve-outs on the wildcard are applied to the query,
+      #   so the view never returns a doctype the caller cannot read directly.
+      #   `domain` / `doc_type` narrow as filters. An app-scoped identity (an
+      #   `app_grant` attached) is denied before the role check: a grant
+      #   always names one concrete domain, so it can never cover the
+      #   cross-domain view. Denied → 403.
       # - Document-history (`doc_id` present with `domain` / `doc_type`):
       #   enforces `ReadEnforcer.authorized?`. Denied → 404 (non-disclosing).
       #
@@ -164,10 +166,16 @@ module Facet
         return Facet::Util::Pagination.error if offset.nil?
         limit = items_per_page
 
+        exclusions = if doc_id.nil?
+                       raw = auth_context.wildcard_exclusions("read") || [] of {String, Array(String)}
+                       resolve_exclusions(db, raw)
+                     else
+                       [] of {String, Array(String)}
+                     end
         q = if include_children && domain && doc_type && doc_id
               build_aggregate_query(db, domain, doc_type, doc_id, filters, auth_context, sort)
             else
-              build_plain_query(domain, doc_type, doc_id, filters, sort)
+              build_plain_query(domain, doc_type, doc_id, filters, sort, exclusions)
             end
 
         # Count matching mutations, capped: read `COUNT_CAP + 1` rows so the
@@ -285,6 +293,7 @@ module Facet
         doc_id : String?,
         filters : Hash(String, JSON::Any),
         sort : Array(String),
+        exclusions : Array({String, Array(String)}) = [] of {String, Array(String)},
       ) : QueryShape
         pin_clauses, params, param_idx = build_pin_clauses(domain, doc_type, doc_id, "")
 
@@ -292,15 +301,91 @@ module Facet
         # are direct columns on `mutations`, not JSONB fields inside a
         # `content` column, so they are built manually rather than through
         # FilterSet (which assumes content->>'field').
-        filter_clauses, params, _idx = build_filter_clauses(filters, params, param_idx, "")
+        filter_clauses, params, param_idx = build_filter_clauses(filters, params, param_idx, "")
+
+        # Wildcard `except` carve-outs on the global view: each resolved
+        # exclusion removes one doctype subtree (prefix-matched like a
+        # permission path).
+        exclusion_clauses = [] of String
+        exclusions.each do |ex_domain, ex_path|
+          param_idx += 1
+          domain_ph = "$#{param_idx}"
+          params << ex_domain
+          param_idx += 1
+          doc_type_ph = "$#{param_idx}"
+          params << ex_path.join(".")
+          exclusion_clauses << "NOT (domain = #{domain_ph} AND (doc_type = #{doc_type_ph} OR doc_type LIKE #{doc_type_ph} || '.%'))"
+        end
 
         QueryShape.new(
-          where: build_where_sql(pin_clauses + filter_clauses),
+          where: build_where_sql(pin_clauses + filter_clauses + exclusion_clauses),
           order: build_order_sql(sort),
           from: "mutations",
           params: params,
           aggregate: false,
         )
+      end
+
+      # Expands wildcard `except` carve-outs into the bare doctypes mutation
+      # rows can carry. A permission exclusion matches the composition path
+      # (`crm.Order` also excludes `crm.Order.Line`), but a mutation row
+      # stores the document's own doctype (`Line`). For each excluded path,
+      # start at its leaf doctype and walk the live `core.DocType`
+      # `member_of` links of that domain.
+      private def self.resolve_exclusions(
+        db : DB::Connection,
+        exclusions : Array({String, Array(String)}),
+      ) : Array({String, Array(String)})
+        return [] of {String, Array(String)} if exclusions.empty?
+
+        children_by_domain = {} of String => Hash(String, Array(String))
+        resolved = [] of {String, Array(String)}
+
+        exclusions.each do |domain, path|
+          target = path.last?
+          next if target.nil? || target.empty?
+
+          children = children_by_domain[domain] ||= composition_children(db, domain)
+          excluded = [] of String
+          queue = [target]
+          until queue.empty?
+            current = queue.shift
+            next if excluded.includes?(current)
+            excluded << current
+            children[current]?.try &.each { |child| queue << child unless excluded.includes?(child) }
+          end
+          excluded.each { |name| resolved << {domain, [name]} }
+        end
+
+        resolved.uniq!
+        resolved
+      end
+
+      # Maps each live doctype of a domain to its live composed children
+      # (`member_of`). Used by `resolve_exclusions`.
+      private def self.composition_children(
+        db : DB::Connection,
+        domain : String,
+      ) : Hash(String, Array(String))
+        children = {} of String => Array(String)
+        db.query(
+          <<-SQL,
+            SELECT content->>'doctype', content->>'member_of'
+            FROM projections
+            WHERE domain = 'core' AND doc_type = 'DocType'
+              AND deleted_at IS NULL
+              AND content->>'domain' = $1
+          SQL
+          domain
+        ) do |rs|
+          rs.each do
+            child = rs.read(String?)
+            parent = rs.read(String?)
+            next if child.nil? || parent.nil? || parent.empty?
+            (children[parent] ||= [] of String) << child
+          end
+        end
+        children
       end
 
       private def self.build_aggregate_query(
@@ -768,14 +853,14 @@ module Facet
           unless auth_context.app_grant.nil?
             return Facet::ServiceError.new(403, "Forbidden")
           end
-          result = auth_context.can?("read", "*.*")
-          unless result.is_a?(RBAC::CanResult::All)
+          if auth_context.wildcard_exclusions("read").nil?
             return Facet::ServiceError.new(403, "Forbidden")
           end
-          # Only `All` passes. A `Scoped` wildcard line has no target
-          # doctype to resolve its scope, so it cannot narrow this
-          # cross-domain query. App-scoped callers never reach here — the
-          # ceiling denied them above.
+          # Only an unrestricted wildcard passes. A `Scoped` wildcard line
+          # has no target doctype to resolve its scope, so it is refused;
+          # `except` carve-outs on an unrestricted wildcard are applied to
+          # the query in `build_plain_query`. App-scoped callers never reach
+          # here — the ceiling denied them above.
         end
 
         nil

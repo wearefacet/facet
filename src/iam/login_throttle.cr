@@ -16,7 +16,7 @@ module Facet
     #   IP address. `{ip}` is the resolved client IP (`Util::ClientIp` —
     #   a bare host, never a port).
     # - `mfa_verify_attempts:{account_id}` — failed MFA verify attempts.
-    # - `mfa_confirm_attempts:{account_id}` — failed recent-confirmation
+    # - `mfa_confirm_attempts:{account_id}` — reserved recent-confirmation
     #   attempts (password or active MFA code) on MFA management routes.
     # - `change_password_attempts:{account_id}` — failed `old_password`
     #   attempts at `/Api/iam/change-password`.
@@ -130,6 +130,36 @@ module Facet
         bump_attempt("#{MFA_CONFIRM_PREFIX}#{account_id}", MFA_CONFIRM_TTL)
       end
 
+      # Atomically reserves one recent-confirmation attempt. Returns the new
+      # count when the attempt is within `limit`, or nil when the counter has
+      # already reached `limit`. Does not increment past the limit. Parallel
+      # requests cannot all pass the limit check before any increment runs.
+      def self.reserve_mfa_confirm_attempt(
+        account_id : String,
+        limit : Int32,
+        ttl : Int32 = MFA_CONFIRM_TTL,
+      ) : Int32?
+        key = "#{MFA_CONFIRM_PREFIX}#{account_id}"
+        result = RedisSession.redis.eval(
+          <<-LUA,
+            local current = tonumber(redis.call("GET", KEYS[1]) or "0")
+            local limit = tonumber(ARGV[1])
+            if current >= limit then
+              return -1
+            end
+            local count = redis.call("INCR", KEYS[1])
+            if count == 1 then
+              redis.call("EXPIRE", KEYS[1], ARGV[2])
+            end
+            return count
+          LUA
+          keys: [key],
+          args: [limit.to_s, ttl.to_s],
+        )
+        count = result.is_a?(Int64) ? result.to_i : -1
+        count < 0 ? nil : count
+      end
+
       # Returns the current recent-confirmation attempt count (without
       # incrementing).
       def self.get_mfa_confirm_attempts(account_id : String) : Int32
@@ -216,6 +246,16 @@ module Facet
         current = r.get(key)
         r.del(key) if current.is_a?(String) && current == challenge_id
         r.del("challenge:#{challenge_id}")
+      end
+
+      # Deletes the account's live challenge and its tracking key. Called by
+      # credential revocation after a password write.
+      def self.clear_account_challenges(account_id : String) : Nil
+        r = RedisSession.redis
+        key = "#{CHALLENGE_ACTIVE_PREFIX}#{account_id}"
+        current = r.get(key)
+        r.del("challenge:#{current}") if current.is_a?(String) && !current.empty?
+        r.del(key)
       end
 
       # Redis key prefix for the per-account password-reset request cooldown.

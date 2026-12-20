@@ -370,6 +370,58 @@ module Facet
         end
       end
 
+      # Returns the doctype paths carved out of the principal's unrestricted
+      # wildcard reach for `action`, or `nil` when the principal holds no
+      # unrestricted wildcard permission for `action`. Each exclusion is
+      # `{domain, doctype_path}`.
+      #
+      # A global surface (for example the global audit log) queries no
+      # concrete doctype, so `can?(action, "*.*")` answers `All` for a
+      # wildcard permission with `except` entries even though the carve-outs
+      # still apply. This method exposes those carve-outs so the query can
+      # apply them. An exclusion fully covered by another unrestricted
+      # permission is not returned. The wildcard lines' exclusions are unioned
+      # (conservative: a carve-out shared by any wildcard line is always
+      # applied).
+      def wildcard_exclusions(action : String) : Array({String, Array(String)})?
+        return [] of {String, Array(String)} if @principal.is_a?(Principal::System)
+        return nil if @principal.is_a?(Principal::Preview)
+
+        permissions = @principal.as(Principal::Real).active_role.permissions
+        wildcards = permissions.select { |permission| global_wildcard?(permission, action) }
+        return nil if wildcards.empty?
+
+        excepts = wildcards.flat_map(&.except_paths)
+        excepts.uniq!
+        excepts.compact_map do |entry|
+          parts = entry.split('.')
+          next nil if parts.size < 2
+          entry_domain = parts[0]
+          entry_path = parts[1..]
+          covered = permissions.any? do |permission|
+            exclusion_covers?(permission, action, entry_domain, entry_path)
+          end
+          covered ? nil : {entry_domain, entry_path}
+        end
+      end
+
+      private def global_wildcard?(permission : Permission, action : String) : Bool
+        permission.matches_action?(action) &&
+          permission.domain == Permission::WILDCARD_DOMAIN &&
+          permission.path == [Permission::WILDCARD_DOCTYPE] &&
+          permission.unrestricted?
+      end
+
+      private def exclusion_covers?(permission : Permission, action : String,
+                                    entry_domain : String, entry_path : Array(String)) : Bool
+        return false if global_wildcard?(permission, action)
+        return false unless permission.unrestricted? && permission.matches_action?(action)
+        return false unless permission.except_paths.empty?
+        return false unless permission.domain == entry_domain
+        permission.path.size <= entry_path.size &&
+          permission.path.zip(entry_path).all? { |a, b| a == b }
+      end
+
       # Checks whether this principal may perform `action` on the given
       # domain and doctype path.
       #

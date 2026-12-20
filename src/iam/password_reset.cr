@@ -148,12 +148,13 @@ module Facet
         doc_ref = "iam.Account.#{account_id}"
 
         first_invite = false
+        new_password_version = 0
         Database.with_transaction(db, ignore_if_set: true) do |txn|
           # Detect the first-credential state before the write — the slot
           # presence check must see the account as it was.
           first_invite = !Helpers.password_slot_exists?(txn, account_id)
 
-          Secrets.set(txn, doc_ref, "password", new_password,
+          new_password_version = Secrets.set(txn, doc_ref, "password", new_password,
             mode: "hash", set_by: account_id)
           # The clear is by design (B-195): the person at this form chose
           # the password, so the forced-change gate has nothing left to
@@ -167,13 +168,15 @@ module Facet
           if first_invite
             AccountPatch.call(txn, account_id, {"status" => JSON::Any.new("active")})
           end
+          # API-key revocation joins the password transaction so it commits
+          # with the new password and cannot be skipped by a Redis failure.
+          CredentialRevocation.revoke_api_keys(txn, account_id)
         end
 
-        # A password write revokes every credential minted under the old
-        # password: sessions are deleted and API keys are soft-revoked. On
-        # the first-credential path this runs before the new session is
-        # emitted.
-        CredentialRevocation.revoke_all(db, account_id)
+        # A password write revokes every Redis session minted under the old
+        # password. On the first-credential path this runs before the new
+        # session is emitted.
+        CredentialRevocation.delete_sessions(account_id)
 
         if first_invite
           # The `always` enrollment hold (B-141): an un-enrolled account gets
@@ -194,7 +197,8 @@ module Facet
           # to the anonymous role when the account holds no usable role
           # (B-120), so a roleless invitee still gets a session.
           emitted = SessionEmit.call(db, account_id, nil, cookie,
-            user_agent: user_agent, ip: ip)
+            user_agent: user_agent, ip: ip,
+            password_version: new_password_version)
           return emitted if emitted.is_a?(Facet::ServiceError)
 
           Helpers.write_login_event(db, account_id, "invite_accepted")

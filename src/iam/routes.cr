@@ -630,7 +630,7 @@ module Facet
       # assigned to the caller. The raw key is returned exactly once.
       private def self.handle_create_key(env) : Nil
         body = guard(env) || return
-        account_id = require_account_id(env) || return
+        account_id = require_key_creation_account(env) || return
         parsed = Facet::HTTP::Helpers.parse_json_object(env, body) || return
 
         params = validate_key_params(env, parsed) || return
@@ -1137,10 +1137,14 @@ module Facet
                 {"status" => JSON::Any.new("active")})
             end
             Facet::IAM::Helpers.write_login_event(txn, account_id, "password_change")
+            # API-key revocation joins the password transaction so it
+            # commits with the new password and cannot be skipped by a
+            # Redis failure.
+            Facet::IAM::CredentialRevocation.revoke_api_keys(txn, account_id)
           end
-          # A password change revokes every credential minted under the old
-          # password: all sessions are deleted and all API keys soft-revoked.
-          Facet::IAM::CredentialRevocation.revoke_all(db2, account_id)
+          # A password change revokes every Redis session minted under the
+          # old password.
+          Facet::IAM::CredentialRevocation.delete_sessions(account_id)
         end
         # Token is single-use. Mark the burn first, then delete: a crash
         # between the two steps still leaves the marker, so a retry can
@@ -1478,18 +1482,60 @@ module Facet
       # credentials only. An app-scoped credential (an app token or an
       # app-owned API key) is refused with 403: a self-service key row has no
       # `app_id`, so it would receive the full role instead of the caller's
-      # app-grant intersection and escape the grant.
+      # app-grant intersection and escape the grant. A preview credential is
+      # refused with 403 too: it has a real account id but only draft-domain
+      # access, so minting an unscoped key (or listing or revoking the
+      # account's keys) would escape the preview restriction.
       private def self.require_account_id(env) : String?
         context = Fiber.current.auth_context
         if context.nil? || context.system? || context.account_id == "anonymous"
           Facet::HTTP::Helpers.error_response(env, 401, "Authentication required")
           return nil
         end
-        if context.app_scoped?
+        if context.app_scoped? || context.preview?
           Facet::HTTP::Helpers.error_response(env, 403, "Forbidden")
           return nil
         end
         context.account_id
+      end
+
+      # Resolves the account for API key creation. A browser access token
+      # remains valid until its short TTL after the Redis session is deleted
+      # or the password changes, so the auth context alone is not enough to
+      # mint a non-expiring key. The browser session must still exist in
+      # Redis and must be bound to the current password. A self-service API
+      # key carries persistent access already and is revoked inside the
+      # password transaction, so it carries no browser session to check.
+      private def self.require_key_creation_account(env) : String?
+        context = Fiber.current.auth_context
+        account_id = require_account_id(env) || return nil
+        return account_id if context.try(&.api_key_id)
+
+        return nil unless require_live_password_session(env, account_id)
+        account_id
+      end
+
+      # Checks that the browser access token maps to a live Redis session
+      # for `account_id` minted under the current password. Writes the 401
+      # error and returns false otherwise. A stale-password session is
+      # deleted (matching `IAM::Refresh`) and refused.
+      private def self.require_live_password_session(env, account_id : String) : Bool
+        session_id = extract_session_id(env)
+        session = session_id.try { |sid| Facet::IAM::RedisSession.load(sid) }
+        if session.nil? || session.account_id != account_id
+          Facet::HTTP::Helpers.error_response(env, 401, "Session expired or not found")
+          return false
+        end
+
+        changed = Database.with_db(:read_only) do |db|
+          Facet::IAM::CredentialRevocation.password_changed?(db, session)
+        end
+        if changed
+          Facet::IAM::RedisSession.delete(session.session_id)
+          Facet::HTTP::Helpers.error_response(env, 401, "Session revoked due to password change")
+          return false
+        end
+        true
       end
 
       # Extracts the caller identity for the profile reads. The verified auth

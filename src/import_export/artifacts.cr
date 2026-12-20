@@ -15,11 +15,12 @@ module Facet
     # file and the row manifest) has no owner document and no account
     # provenance: the bytes are consumed by their job, not held by a
     # projection row. The artifacts stay ownerless — no `artifact_owners`
-    # row is written — so the generic artifact gateway never serves them
+    # row is written — and receive a durable `job_artifacts` marker in the
+    # same transaction. The generic artifact gateway never serves them
     # (neither identity match nor the operator `download *.*` fallback can
-    # bind a grant). The job's own download route is the only retrieval
-    # path, and it enforces the job's full caller provenance and current
-    # authorization.
+    # bind a grant), and the marker survives pruning of the `background_jobs`
+    # row. The job's own download route is the only retrieval path, and it
+    # enforces the job's full caller provenance and current authorization.
     #
     # Retention is unchanged: with no owner rows these artifacts never
     # resolve against `projections`, so the prune eligibility query treats
@@ -84,6 +85,7 @@ module Facet
             Artifact::Store.insert_artifact(
               db, artifact_id, filename, mime_type, size, sha256, path,
             )
+            Artifact::Store.mark_job_artifact(db, artifact_id)
           end
 
           Put.new(artifact_id: artifact_id, path: path, size: size)

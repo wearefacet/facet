@@ -740,6 +740,37 @@ describe Facet::ImportExport::Routes do
         request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
         call_api_as(request, route_caller_auth(db, account_id, other_role_id)).status_code.should eq(403)
 
+        # A legacy job artifact can still carry an `_account` owner row from
+        # an older version. The gateway still refuses it for the account and
+        # for an operator holding `download *.*`.
+        Facet::Artifact::Store.insert_owner_row_idempotent(
+          db, role_artifact_id,
+          Facet::Artifact::Store::ACCOUNT_OWNER_DOMAIN,
+          Facet::Artifact::Store::ACCOUNT_OWNER_DOC_TYPE,
+          account_id,
+          Facet::Artifact::Store::ACCOUNT_OWNER_FIELD_PATH,
+          nil, account_id,
+        )
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(403)
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, other_role_id)).status_code.should eq(403)
+
+        operator_role_id = create_test_role(db, "rtprov_operator", [permission_json("download", "*.*")])
+        create_account_projection(db, "rtprov_operator_account", [operator_role_id])
+
+        # Job provenance outlives the job row: pruning the terminal job does
+        # not reopen the legacy owner row or the operator fallback.
+        db.exec("UPDATE background_jobs SET updated_at = now() - interval '1 hour' WHERE id = $1", role_job)
+        Facet::Jobs::Queries.prune_terminal(db, 0).should eq(1)
+        Facet::Jobs::Queries.find(db, role_job).should be_nil
+        Facet::Artifact::Store.job_artifact?(db, role_artifact_id).should be_true
+
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(403)
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{role_artifact_id}/download")
+        call_api_as(request, route_caller_auth(db, "rtprov_operator_account", operator_role_id)).status_code.should eq(403)
+
         # Same key: allowed. Another key for the same account and role: 404.
         key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "rtprov key")
         other_key = Facet::IAM::ApiKey.generate(db, account_id, role_id, "rtprov other key")
@@ -767,6 +798,33 @@ describe Facet::ImportExport::Routes do
         call_api_as(request, route_caller_auth(db, account_id, role_id, app_id: other_app_id)).status_code.should eq(404)
         request = HTTP::Request.new("GET", "/Api/core/artifacts/#{app_artifact_id}/download")
         call_api_as(request, route_caller_auth(db, account_id, role_id, app_id: other_app_id)).status_code.should eq(403)
+      end
+    end
+
+    it "keeps standalone uploads readable through the generic gateway" do
+      with_temp_doctype("rtstandalone", "Invoice") do |db, domain, dt|
+        create_route_doctype(db, domain, dt, %({"label": {"type": "string"}}))
+        target = "#{domain}.#{dt}"
+        role_id = create_test_role(db, "rtstandalone_role", [permission_json("read", target)])
+        account_id = "rtstandalone_account"
+        create_account_projection(db, account_id, [role_id])
+
+        artifact_id = Facet::Util::ScriptHelpers.ulid
+        Facet::Artifact::Store.insert_artifact(
+          db, artifact_id, "upload.txt", "text/plain", 1_i64, "standalone", "standalone/#{artifact_id}",
+        )
+        Facet::Artifact::Store.insert_owner_row_idempotent(
+          db, artifact_id,
+          Facet::Artifact::Store::ACCOUNT_OWNER_DOMAIN,
+          Facet::Artifact::Store::ACCOUNT_OWNER_DOC_TYPE,
+          account_id,
+          Facet::Artifact::Store::ACCOUNT_OWNER_FIELD_PATH,
+          nil, account_id,
+        )
+
+        request = HTTP::Request.new("GET", "/Api/core/artifacts/#{artifact_id}/download")
+        response = call_api_as(request, route_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(302)
       end
     end
 
@@ -870,6 +928,78 @@ describe Facet::ImportExport::Routes do
         )
 
         request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        response = call_api_as(request, route_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(404)
+        body_json(response)["error"].as_s.should eq("Not found")
+      end
+    end
+
+    it "rejects the download when an exported row's owner changes after export" do
+      with_temp_doctype("rtsrc", "Invoice") do |db, domain, dt|
+        create_route_doctype(db, domain, dt,
+          %({"label": {"type": "string"}, "owner": {"type": "string"}}),
+          %(, "scopes": {"mine": {"where": {"owner": "$self"}}}))
+        account_id = "rtsrc_account"
+        row_id = create_route_doc(db, domain, dt, %({"label": "mine", "owner": "#{account_id}"}))
+
+        role_id = create_test_role(db, "rtsrc_role", [permission_json("read", "#{domain}.#{dt}", "$mine")])
+        create_account_projection(db, account_id, [role_id])
+
+        job_id = seed_pending_export(db, domain, dt, account_id, role_id: role_id)
+        run_claimed_export(db, job_id)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(200)
+
+        Facet::Document::Update.call(
+          db, domain, dt, row_id,
+          %({"owner": "someone_else"}),
+          Facet::RBAC::AuthContext.system,
+        ).should be_a(Facet::Document::Update::Result)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/#{dt}/import_export/#{job_id}/download")
+        response = call_api_as(request, route_caller_auth(db, account_id, role_id))
+        response.status_code.should eq(404)
+        body_json(response)["error"].as_s.should eq("Not found")
+      end
+    end
+
+    it "rejects a child export download when an ancestor row changes readability" do
+      with_temp_doctype("rtanc", "Order") do |db, domain, _dt|
+        parent_fields = %({"label": {"type": "string"}, "owner": {"type": "string"}})
+        parent_extra = %(, "aggregate_root": true, "search": "{{ label }}", ) +
+                       %("scopes": {"mine": {"where": {"owner": "$self"}}}, ) +
+                       %("children": {"lines": {"doctype": "Line", "collection": true}})
+        create_route_doctype(db, domain, "Order", parent_fields, parent_extra)
+        create_route_doctype(db, domain, "Line", %({"label": {"type": "string"}}),
+          %(, "aggregate_root": false, "member_of": "Order"))
+
+        account_id = "rtanc_account"
+        parent_id = create_route_doc(db, domain, "Order", %({"label": "mine", "owner": "#{account_id}"}))
+        Facet::Document::Create.call(
+          db, domain, "Line", %({"label": "line"}), Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
+        ).should be_a(Facet::Document::Create::Result)
+
+        role_id = create_test_role(db, "rtanc_role", [
+          permission_json("read", "#{domain}.Order", "$mine"),
+          permission_json("read", "#{domain}.Line"),
+        ])
+        create_account_projection(db, account_id, [role_id])
+
+        job_id = seed_pending_export(db, domain, "Line", account_id, role_id: role_id)
+        run_claimed_export(db, job_id)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/Line/import_export/#{job_id}/download")
+        call_api_as(request, route_caller_auth(db, account_id, role_id)).status_code.should eq(200)
+
+        Facet::Document::Update.call(
+          db, domain, "Order", parent_id,
+          %({"owner": "someone_else"}),
+          Facet::RBAC::AuthContext.system,
+        ).should be_a(Facet::Document::Update::Result)
+
+        request = HTTP::Request.new("GET", "/Api/#{domain}/Line/import_export/#{job_id}/download")
         response = call_api_as(request, route_caller_auth(db, account_id, role_id))
         response.status_code.should eq(404)
         body_json(response)["error"].as_s.should eq("Not found")

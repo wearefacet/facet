@@ -24,9 +24,9 @@ module Facet
       # Matches the login-challenge limiter (5 attempts).
       MFA_VERIFY_ATTEMPTS = 5
 
-      # Maximum failed recent-confirmation attempts (password or active MFA
-      # code) on MFA management routes before they answer 429. Matches the
-      # verify and login-challenge limiter (5 attempts).
+      # Maximum recent-confirmation attempts (password or active MFA code)
+      # per window on MFA management routes before they answer 429. Matches
+      # the verify and login-challenge limiter (5 attempts).
       MFA_CONFIRM_ATTEMPTS = 5
 
       # Secret-store slots: the active enrollment and a replacement waiting
@@ -46,10 +46,10 @@ module Facet
       # enrollment (TOTP or single-use backup code). Returns `nil` on
       # success, a 403 `ServiceError` when the caller supplied no
       # confirmation or the confirmation is wrong, or a 429 `ServiceError`
-      # when the shared per-account attempt limit is reached. The limit runs
-      # before either credential check so a stolen browser session cannot
-      # probe password or MFA codes without bound; a successful confirmation
-      # resets the counter.
+      # when the shared per-account attempt limit is reached. Each request
+      # reserves an attempt atomically before either credential check, so
+      # parallel requests cannot all pass the limit check and then test
+      # different credentials; a successful confirmation resets the counter.
       def self.confirm_recent(
         db : DB::Connection,
         account_id : String,
@@ -62,7 +62,8 @@ module Facet
           return Facet::ServiceError.new(403, "Recent password or MFA confirmation is required")
         end
 
-        if LoginThrottle.get_mfa_confirm_attempts(account_id) >= MFA_CONFIRM_ATTEMPTS
+        reserved = LoginThrottle.reserve_mfa_confirm_attempt(account_id, MFA_CONFIRM_ATTEMPTS)
+        if reserved.nil?
           return Facet::ServiceError.new(429, "Too many attempts. Please try again later.")
         end
 
@@ -72,8 +73,7 @@ module Facet
           return nil
         end
 
-        count = LoginThrottle.increment_mfa_confirm_attempts(account_id)
-        if count >= MFA_CONFIRM_ATTEMPTS
+        if reserved >= MFA_CONFIRM_ATTEMPTS
           return Facet::ServiceError.new(429, "Too many attempts. Please try again later.")
         end
         Facet::ServiceError.new(403, "Recent confirmation is invalid")

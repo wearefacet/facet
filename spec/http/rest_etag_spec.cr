@@ -135,6 +135,46 @@ def rest_etag_parent_only_ctx : Facet::RBAC::AuthContext
   Facet::RBAC::AuthContext.authenticated("01RESTETAGPARENTONLY", role)
 end
 
+# Seeds an `etagrest.ScopedOrder` aggregate root with a `mine` scope and a
+# composed `ScopedLine` child.
+def rest_etag_seed_scoped_order! : Nil
+  resp = create_domain_http("etagrest")
+  assert_http_status(resp, 201)
+
+  parent = %({
+    "doctype": "ScopedOrder",
+    "domain": "etagrest",
+    "aggregate_root": true,
+    "search": "{{ name }}",
+    "fields": { "name": { "type": "string" }, "owner": { "type": "string" } },
+    "scopes": { "mine": { "where": { "owner": "$self" } } },
+    "children": { "lines": { "doctype": "ScopedLine", "collection": true } }
+  })
+  assert_http_status(create_doctype_http(parent), 201)
+
+  child = %({
+    "doctype": "ScopedLine",
+    "domain": "etagrest",
+    "aggregate_root": false,
+    "member_of": "ScopedOrder",
+    "fields": { "name": { "type": "string" } }
+  })
+  assert_http_status(create_doctype_http(child), 201)
+end
+
+# Reads `ScopedLine` through a parent-scoped `$mine` line on `ScopedOrder`.
+def rest_etag_scoped_child_reader_ctx(account_id : String) : Facet::RBAC::AuthContext
+  role = Facet::RBAC::ActiveRole.new(
+    role_id: "rest_etag_scoped_child_reader",
+    visible_tags: Set{"default"},
+    permissions: [
+      Facet::RBAC::Permission.new(action: "read", domain: "etagrest", path: ["ScopedOrder"], scope: ["$mine"]),
+      Facet::RBAC::Permission.new(action: "read", domain: "etagrest", path: ["ScopedLine"]),
+    ],
+  )
+  Facet::RBAC::AuthContext.authenticated(account_id, role)
+end
+
 # ── Tests ────────────────────────────────────────────────────────────────
 
 describe "HTTP ETag — nested child single reads" do
@@ -337,6 +377,83 @@ describe "HTTP ETag — nested child collection reads" do
       rest_etag_parent_only_ctx,
     )
     assert_http_status(denied, 403)
+  end
+end
+
+describe "HTTP ETag — child collection reads follow ancestor authorization" do
+  before_each do
+    rest_etag_seed_scoped_order!
+    Fiber.current.auth_context = Facet::RBAC::AuthContext.system
+  end
+
+  it "rotates the flat child list validator when an ancestor row changes readability" do
+    order_id = create_doc_id_http("etagrest", "ScopedOrder", %({"name": "OrderA", "owner": "acc_scope"}))
+    line_id = create_child_doc_id_http("etagrest", "ScopedOrder", order_id, "lines", %({"name": "LineA"}))
+    ctx = rest_etag_scoped_child_reader_ctx("acc_scope")
+
+    first = call_api_as(HTTP::Request.new("GET", "/Api/etagrest/ScopedLine"), ctx)
+    assert_http_status(first, 200)
+    JSON.parse(first.body)["data"].as_a.map(&.["meta"].["id"].as_s).should eq([line_id])
+    etag = first.headers["ETag"]
+
+    Fiber.current.auth_context = Facet::RBAC::AuthContext.system
+    assert_http_status(patch_document_http("etagrest", "ScopedOrder", order_id, %({"owner": "other"})), 200)
+
+    second = call_api_as(
+      HTTP::Request.new("GET", "/Api/etagrest/ScopedLine", headers: HTTP::Headers{"If-None-Match" => etag}),
+      ctx,
+    )
+    assert_http_status(second, 200)
+    JSON.parse(second.body)["data"].as_a.should be_empty
+  end
+
+  it "rotates the child collection version when an ancestor row changes" do
+    order_id = create_doc_id_http("etagrest", "ScopedOrder", %({"name": "OrderB", "owner": "acc_scope"}))
+    create_child_doc_id_http("etagrest", "ScopedOrder", order_id, "lines", %({"name": "LineB"}))
+
+    before = with_db do |db|
+      Facet::Document::List.child_collection_version(db, "etagrest", "ScopedLine", order_id)
+    end
+
+    with_db do |db|
+      result = Facet::Document::Update.call(
+        db, "etagrest", "ScopedOrder", order_id,
+        %({"owner": "other"}),
+        Facet::RBAC::AuthContext.system,
+      )
+      result.should be_a(Facet::Document::Update::Result)
+    end
+
+    after = with_db do |db|
+      Facet::Document::List.child_collection_version(db, "etagrest", "ScopedLine", order_id)
+    end
+    after.should_not eq(before)
+  end
+
+  it "rotates the child list validator when an ancestor definition changes" do
+    order_id = create_doc_id_http("etagrest", "ScopedOrder", %({"name": "OrderC", "owner": "acc_scope"}))
+    create_child_doc_id_http("etagrest", "ScopedOrder", order_id, "lines", %({"name": "LineC"}))
+    ctx = rest_etag_scoped_child_reader_ctx("acc_scope")
+
+    first = call_api_as(HTTP::Request.new("GET", "/Api/etagrest/ScopedLine"), ctx)
+    assert_http_status(first, 200)
+    etag = first.headers["ETag"]
+
+    with_db do |db|
+      result = Facet::Document::Update.call(
+        db, "core", "DocType", "etagrest.ScopedOrder",
+        %({"description": "updated parent definition"}),
+        Facet::RBAC::AuthContext.system,
+      )
+      result.should be_a(Facet::Document::Update::Result)
+    end
+
+    second = call_api_as(
+      HTTP::Request.new("GET", "/Api/etagrest/ScopedLine", headers: HTTP::Headers{"If-None-Match" => etag}),
+      ctx,
+    )
+    assert_http_status(second, 200)
+    second.headers["ETag"].should_not eq(etag)
   end
 end
 

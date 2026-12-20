@@ -3,6 +3,7 @@
 
 require "../spec_helper"
 require "../support/oidc_helper"
+require "../support/webhook_helper"
 
 # Installs a DNS mapping for the destination gate. Unlisted hosts fall back
 # to the real resolver so IP literals still resolve without DNS.
@@ -220,6 +221,35 @@ describe Facet::IAM::OIDC::Destination do
       end
     end
     calls.should eq(0)
+  end
+
+  it "ignores the webhook allowlist for discovery, token, and JWKS destinations" do
+    stub = OidcIdpStub.new(
+      oidc_destination_discovery_body(
+        token: "https://internal.example.test/token",
+        jwks_uri: "https://internal.example.test/jwks",
+      ),
+      oidc_destination_jwks_body,
+    )
+    with_oidc_destination_resolver({
+      "idp.example.test"      => [OIDC_TEST_PUBLIC_IP],
+      "internal.example.test" => ["10.0.0.5"],
+    }) do
+      with_webhook_config_raw(["internal.example.test", "10.0.0.5/32"], Facet::Config::WebhookConfig.new) do
+        stub.install
+        ex = expect_raises(OIDC::Error) do
+          OIDC::Discovery.endpoints(OIDC_ISSUER)
+        end
+        ex.message.not_nil!.should contain("token endpoint")
+        ex.message.not_nil!.should contain("private")
+
+        wrong = expect_raises(OIDC::Error) do
+          OIDC::Discovery.keys(OIDC_ISSUER, "https://internal.example.test/jwks")
+        end
+        wrong.message.not_nil!.should contain("JWKS")
+        wrong.message.not_nil!.should contain("private")
+      end
+    end
   end
 
   it "accepts a valid public HTTPS discovery and JWKS" do

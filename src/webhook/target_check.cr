@@ -100,12 +100,24 @@ module Facet
       # the host is refused. The scheme rule stays with `check`; this method
       # judges only where the host points.
       def self.dial_target(url : String) : DialTarget
+        dial_target_for(url, use_allowlist: true)
+      end
+
+      # Resolves and judges one target without consulting
+      # `webhook.allowed_hosts`. OIDC fetches use this public-only gate so an
+      # operator webhook allowlist entry cannot open an internal IdP
+      # endpoint. Never returns `UnpinnedTarget`.
+      def self.public_dial_target(url : String) : DialTarget
+        dial_target_for(url, use_allowlist: false)
+      end
+
+      private def self.dial_target_for(url : String, *, use_allowlist : Bool) : DialTarget
         uri = URI.parse(url)
         return RejectedTarget.new(INVALID_TARGET_MESSAGE) unless uri.scheme.in?("http", "https")
         host = uri.host
         return RejectedTarget.new(INVALID_TARGET_MESSAGE) if host.nil? || host.empty?
 
-        host_dial_target(host)
+        host_dial_target(host, use_allowlist: use_allowlist)
       rescue URI::Error
         RejectedTarget.new(INVALID_TARGET_MESSAGE)
       end
@@ -146,17 +158,17 @@ module Facet
       # — the one explicit operator-approved unpinned dial. Every other host
       # must resolve; a resolved address on an IP/CIDR allowlist is pinned,
       # and otherwise every resolved address must pass the denylist.
-      private def self.host_dial_target(host : String) : DialTarget
+      private def self.host_dial_target(host : String, *, use_allowlist : Bool = true) : DialTarget
         normalized = normalize_host(host)
 
-        if host_name_allowlisted?(normalized)
+        if use_allowlist && host_name_allowlisted?(normalized)
           resolved = resolve(normalized)
           return resolved.empty? ? UnpinnedTarget.new : PinnedTarget.new(resolved.first)
         end
 
         resolved = resolve(normalized)
         return RejectedTarget.new(UNRESOLVED_TARGET_MESSAGE) if resolved.empty?
-        if matched = allowlisted_address(resolved)
+        if use_allowlist && (matched = allowlisted_address(resolved))
           return PinnedTarget.new(matched)
         end
         return RejectedTarget.new(PRIVATE_TARGET_MESSAGE) if resolved.any? { |addr| denied_address?(addr) }

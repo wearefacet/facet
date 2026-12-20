@@ -393,6 +393,73 @@ describe "IAM::ApiKey — HTTP surface" do
     end
   end
 
+  it "refuses preview credentials on create, list, and revoke (403)" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "keys-preview@example.com", password: "pw-pw-pw")
+      victim = gen_key(db, account_id, "iam.Roles.admin", "victim")
+      preview = Facet::RBAC::AuthContext.preview(account_id, "_draft")
+      Facet::HTTP::AuthHandler.enabled = false
+
+      create_headers = HTTP::Headers{"Content-Type" => "application/json"}
+      created = call_api_as(
+        HTTP::Request.new("POST", "/Api/iam/keys", headers: create_headers,
+          body: %({"name": "escaped", "role": "iam.Roles.admin"})),
+        preview,
+      )
+      assert_http_status(created, 403)
+      JSON.parse(created.body)["error"].as_s.should eq("Forbidden")
+
+      listed = call_api_as(HTTP::Request.new("GET", "/Api/iam/keys"), preview)
+      assert_http_status(listed, 403)
+
+      deleted = call_api_as(
+        HTTP::Request.new("DELETE", "/Api/iam/keys/#{victim.id}"), preview,
+      )
+      assert_http_status(deleted, 403)
+
+      Facet::IAM::ApiKey.list(db, account_id).size.should eq(1)
+      Facet::IAM::ApiKey.verify(db, victim.key).should_not be_nil
+    end
+  end
+
+  it "refuses key creation with an access token whose session was revoked (401)" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "keys-revoked@example.com", password: "pw-pw-pw")
+      token = login_token("keys-revoked@example.com", "pw-pw-pw")
+      Facet::IAM::CredentialRevocation.delete_sessions(account_id)
+
+      headers = bearer_headers(token)
+      headers["X-Requested-With"] = "XMLHttpRequest"
+      headers["Content-Type"] = "application/json"
+      resp = call_api(HTTP::Request.new("POST", "/Api/iam/keys",
+        headers: headers, body: %({"name": "revoked", "role": "iam.Roles.admin"})))
+      assert_http_status(resp, 401)
+      Facet::IAM::ApiKey.list(db, account_id).should be_empty
+    end
+  end
+
+  it "refuses key creation with a session minted under an old password (401)" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "keys-stale-password@example.com", password: "old-pw-1")
+      token = login_token("keys-stale-password@example.com", "old-pw-1")
+      sid = Facet::IAM::Helpers.verified_jwt_claim(token, "sid").not_nil!
+
+      # Simulate a password write whose best-effort Redis deletion did not run.
+      Facet::Secrets.set(db, "iam.Account.#{account_id}", "password", "new-pw-1",
+        mode: "hash", set_by: account_id)
+
+      headers = bearer_headers(token)
+      headers["X-Requested-With"] = "XMLHttpRequest"
+      headers["Content-Type"] = "application/json"
+      resp = call_api(HTTP::Request.new("POST", "/Api/iam/keys",
+        headers: headers, body: %({"name": "stale", "role": "iam.Roles.admin"})))
+      assert_http_status(resp, 401)
+      JSON.parse(resp.body)["error"].as_s.should contain("password change")
+      Facet::IAM::RedisSession.load(sid).should be_nil
+      Facet::IAM::ApiKey.list(db, account_id).should be_empty
+    end
+  end
+
   it "rejects a role that is not assigned to the caller (422)" do
     with_db do |db|
       create_test_account(db, email: "keys-role@example.com", password: "pw-pw-pw",

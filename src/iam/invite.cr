@@ -75,11 +75,14 @@ module Facet
           # link in the same transaction — a slot write never touches
           # another slot, so the clear must be explicit.
           Secrets.clear(txn, doc_ref, "reset")
+          # API-key revocation joins the password transaction so it commits
+          # with the new password and cannot be skipped by a Redis failure.
+          CredentialRevocation.revoke_api_keys(txn, account_id)
         end
 
-        # The temporary password replaces the account's credential: revoke
-        # every session and API key minted under the old one.
-        CredentialRevocation.revoke_all(db, account_id)
+        # The temporary password replaces the account's credential: delete
+        # every session minted under the old one.
+        CredentialRevocation.delete_sessions(account_id)
 
         # The `details` field never carries the plaintext password.
         Helpers.write_login_event(db, account_id, "temp_password_generated")

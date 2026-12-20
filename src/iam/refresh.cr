@@ -3,6 +3,7 @@
 
 require "json"
 require "../error"
+require "./credential_revocation"
 require "./roles"
 require "./live_principal"
 
@@ -63,6 +64,13 @@ module Facet
         session = RedisSession.load(session_id)
         if session.nil?
           return Facet::ServiceError.new(401, "Session expired or not found")
+        end
+
+        # A session that escaped Redis deletion after a password write cannot
+        # refresh: the durable password slot outlives the Redis outage.
+        if CredentialRevocation.password_changed?(db, session)
+          RedisSession.delete(session_id)
+          return Facet::ServiceError.new(401, "Session revoked due to password change")
         end
 
         # 3. Session-kind gate. Only browser sessions refresh here. App and

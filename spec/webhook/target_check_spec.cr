@@ -166,6 +166,38 @@ module Facet
       end
     end
 
+    describe ".public_dial_target" do
+      it "pins an accepted public hostname to its checked address" do
+        with_fake_resolver({"receiver.test" => ["93.184.216.34"]}) do
+          with_webhook_config_raw([] of String, Config::WebhookConfig.new) do
+            decision = Webhook::TargetCheck.public_dial_target("https://receiver.test/hook")
+            target = decision.as(Webhook::TargetCheck::PinnedTarget)
+            target.address.address.should eq("93.184.216.34")
+          end
+        end
+      end
+
+      it "does not consult hostname or CIDR allowlist entries" do
+        with_fake_resolver({"internal.test" => ["10.0.0.5"]}) do
+          with_webhook_config_raw(["internal.test", "10.0.0.5/32"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+            decision = Webhook::TargetCheck.public_dial_target("http://internal.test/hook")
+            rejected = decision.as(Webhook::TargetCheck::RejectedTarget)
+            rejected.message.should eq(Webhook::TargetCheck::PRIVATE_TARGET_MESSAGE)
+          end
+        end
+      end
+
+      it "never returns an unpinned target for an allowlisted hostname with no DNS answer" do
+        with_fake_resolver do
+          with_webhook_config_raw(["internal.test"], Config::WebhookConfig.new(allow_insecure_urls: true)) do
+            decision = Webhook::TargetCheck.public_dial_target("http://internal.test/hook")
+            rejected = decision.as(Webhook::TargetCheck::RejectedTarget)
+            rejected.message.should eq(Webhook::TargetCheck::UNRESOLVED_TARGET_MESSAGE)
+          end
+        end
+      end
+    end
+
     describe ".dial_target" do
       it "pins an accepted public literal to its address" do
         with_webhook_config_raw([] of String, Config::WebhookConfig.new(allow_insecure_urls: true)) do
