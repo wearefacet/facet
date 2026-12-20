@@ -11,14 +11,15 @@ require "../document/artifact_refs"
 
 module Facet
   module Artifact
-    # SQL persistence layer for `artifacts` and `artifact_owners`.
+    # SQL persistence layer for `artifacts`, `artifact_owners`, and the
+    # durable `job_artifacts` marker.
     #
-    # This module owns every read/write against the four artifact tables
-    # (the `artifact_grants` table lives with `Artifact::Grants`). Keeping
-    # the SQL in one place keeps the access checks in `Artifact::Access`
-    # and the HTTP routes in `Artifact::Routes` free of table layout — the
-    # schema lives in `db/migrations/0003_artifacts.sql` and is documented
-    # in `doc/backend/artifact.md`.
+    # This module owns every read/write against the artifact tables (the
+    # `artifact_grants` table lives with `Artifact::Grants`). Keeping the SQL
+    # in one place keeps the access checks in `Artifact::Access` and the HTTP
+    # routes in `Artifact::Routes` free of table layout — the schema lives in
+    # `db/migrations/0003_artifacts.sql` and `db/migrations/0019_job_artifacts.sql`
+    # and is documented in `doc/backend/artifact.md`.
     module Store
       # Marker values used to bind a standalone-upload owner row to the
       # uploading account rather than to a document. The owner row stores
@@ -175,6 +176,33 @@ module Facet
           as: {String, String, String, String, String, String, JSON::Any?, String, Time},
         )
         owner_row_from_row(row) if row
+      end
+
+      # Returns true when `artifact_id` belongs to a background job — an
+      # import/export staged file or manifest, an export result, a portable
+      # domain bundle or export, or a package archive. The `job_artifacts`
+      # marker is durable and outlives the `background_jobs` row (terminal
+      # rows are pruned after retention). Legacy job artifacts (written
+      # before job artifacts became ownerless) can still carry an `_account`
+      # owner row; callers use this check to keep them out of the generic
+      # account-access path and the operator fallback.
+      def self.job_artifact?(db : DB::Connection, artifact_id : String) : Bool
+        exists = db.query_one?(
+          "SELECT 1 FROM job_artifacts WHERE artifact_id = $1 LIMIT 1",
+          artifact_id,
+          as: Int32,
+        )
+        !exists.nil?
+      end
+
+      # Marks `artifact_id` as a job artifact. Call inside the transaction
+      # that inserts the artifacts row, so the marker commits with it and
+      # survives pruning of the `background_jobs` row.
+      def self.mark_job_artifact(db : DB::Connection, artifact_id : String) : Nil
+        db.exec(
+          "INSERT INTO job_artifacts (artifact_id) VALUES ($1) ON CONFLICT (artifact_id) DO NOTHING",
+          artifact_id,
+        )
       end
 
       # Returns true when a document projection row exists and is not

@@ -16,16 +16,24 @@ module Facet
     #   IP address. `{ip}` is the resolved client IP (`Util::ClientIp` —
     #   a bare host, never a port).
     # - `mfa_verify_attempts:{account_id}` — failed MFA verify attempts.
+    # - `mfa_confirm_attempts:{account_id}` — reserved recent-confirmation
+    #   attempts (password or active MFA code) on MFA management routes.
     # - `change_password_attempts:{account_id}` — failed `old_password`
     #   attempts at `/Api/iam/change-password`.
     # - `challenge_issue_attempts:{account_id}` — MFA challenges opened by
     #   repeated logins in the window.
     # - `challenge_active:{account_id}` — the account's current live challenge
     #   id. A new login replaces (and deletes) the previous challenge.
+    # - `pwd_reset:account:{account_id}` — password-reset request cooldown
+    #   for one account.
+    # - `pwd_reset:ip:{ip}` — password-reset request cooldown for one client
+    #   IP.
     #
     # Each counter sets its TTL on the first increment and expires after the
     # window. `reset_pwd_attempts` deletes the password counters after a
-    # successful login.
+    # successful login. The password-reset cooldowns are atomic `SET … NX
+    # EX` claims instead of counters: the first request in the window wins
+    # the key, and every later request loses until the key expires.
     module LoginThrottle
       # Checks whether the account is locked out.
       def self.locked_out?(account_id : String) : Bool
@@ -110,6 +118,59 @@ module Facet
         RedisSession.redis.del("#{MFA_VERIFY_PREFIX}#{account_id}")
       end
 
+      # Redis key prefix for the MFA management recent-confirmation limiter.
+      MFA_CONFIRM_PREFIX = "mfa_confirm_attempts:"
+      # TTL (seconds) for the recent-confirmation attempt counter window.
+      MFA_CONFIRM_TTL = 300
+
+      # Increments and returns the recent-confirmation attempt count for an
+      # account. Sets a 5-minute TTL on the first increment so the counter
+      # expires after the window.
+      def self.increment_mfa_confirm_attempts(account_id : String) : Int32
+        bump_attempt("#{MFA_CONFIRM_PREFIX}#{account_id}", MFA_CONFIRM_TTL)
+      end
+
+      # Atomically reserves one recent-confirmation attempt. Returns the new
+      # count when the attempt is within `limit`, or nil when the counter has
+      # already reached `limit`. Does not increment past the limit. Parallel
+      # requests cannot all pass the limit check before any increment runs.
+      def self.reserve_mfa_confirm_attempt(
+        account_id : String,
+        limit : Int32,
+        ttl : Int32 = MFA_CONFIRM_TTL,
+      ) : Int32?
+        key = "#{MFA_CONFIRM_PREFIX}#{account_id}"
+        result = RedisSession.redis.eval(
+          <<-LUA,
+            local current = tonumber(redis.call("GET", KEYS[1]) or "0")
+            local limit = tonumber(ARGV[1])
+            if current >= limit then
+              return -1
+            end
+            local count = redis.call("INCR", KEYS[1])
+            if count == 1 then
+              redis.call("EXPIRE", KEYS[1], ARGV[2])
+            end
+            return count
+          LUA
+          keys: [key],
+          args: [limit.to_s, ttl.to_s],
+        )
+        count = result.is_a?(Int64) ? result.to_i : -1
+        count < 0 ? nil : count
+      end
+
+      # Returns the current recent-confirmation attempt count (without
+      # incrementing).
+      def self.get_mfa_confirm_attempts(account_id : String) : Int32
+        attempt_count("#{MFA_CONFIRM_PREFIX}#{account_id}")
+      end
+
+      # Resets the recent-confirmation attempt counter (called on success).
+      def self.reset_mfa_confirm_attempts(account_id : String) : Nil
+        RedisSession.redis.del("#{MFA_CONFIRM_PREFIX}#{account_id}")
+      end
+
       # Redis key prefix for the change-password `old_password` limiter.
       CHANGE_PASSWORD_PREFIX = "change_password_attempts:"
       # TTL (seconds) for the change-password attempt counter window.
@@ -185,6 +246,43 @@ module Facet
         current = r.get(key)
         r.del(key) if current.is_a?(String) && current == challenge_id
         r.del("challenge:#{challenge_id}")
+      end
+
+      # Deletes the account's live challenge and its tracking key. Called by
+      # credential revocation after a password write.
+      def self.clear_account_challenges(account_id : String) : Nil
+        r = RedisSession.redis
+        key = "#{CHALLENGE_ACTIVE_PREFIX}#{account_id}"
+        current = r.get(key)
+        r.del("challenge:#{current}") if current.is_a?(String) && !current.empty?
+        r.del(key)
+      end
+
+      # Redis key prefix for the per-account password-reset request cooldown.
+      PASSWORD_RESET_ACCOUNT_PREFIX = "pwd_reset:account:"
+      # Redis key prefix for the per-IP password-reset request cooldown.
+      PASSWORD_RESET_IP_PREFIX = "pwd_reset:ip:"
+
+      # Atomically claims the per-account password-reset cooldown. Returns
+      # true when the claim wins (no live cooldown), false when a request
+      # already ran inside the window. `SET … NX EX` is one atomic Redis
+      # command, so concurrent requests cannot both claim.
+      def self.claim_password_reset_account(account_id : String, window_s : Int32) : Bool
+        claim_cooldown("#{PASSWORD_RESET_ACCOUNT_PREFIX}#{account_id}", window_s)
+      end
+
+      # Atomically claims the per-IP password-reset cooldown. A missing IP
+      # fails open (same rule as the OAuth per-IP limiter): a degenerate
+      # request without a socket host still gets the per-account claim.
+      def self.claim_password_reset_ip(ip : String?, window_s : Int32) : Bool
+        return true if ip.nil? || ip.empty?
+        claim_cooldown("#{PASSWORD_RESET_IP_PREFIX}#{ip}", window_s)
+      end
+
+      # One atomic cooldown claim. A non-positive window disables the guard.
+      private def self.claim_cooldown(key : String, window_s : Int32) : Bool
+        return true if window_s <= 0
+        RedisSession.redis.set(key, "1", ex: window_s, nx: true) == "OK"
       end
     end
   end

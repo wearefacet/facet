@@ -810,4 +810,83 @@ describe Facet::Util::PredicateCompiler do
       params.should eq(["x"])
     end
   end
+
+  # ── Resource caps ────────────────────────────────────────────────────
+
+  describe "resource caps" do
+    definition = unit_definition
+
+    it "raises too_many_filters from compile_user_filters above MAX_FILTERS" do
+      filters = {} of String => JSON::Any
+      (Facet::Util::FilterSet::MAX_FILTERS + 1).times do |i|
+        filters["f#{i}__eq"] = jv("v")
+      end
+
+      ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /Too many filters/) do
+        PC.compile_user_filters(definition, filters)
+      end
+      ex.reason.should eq("too_many_filters")
+    end
+
+    it "raises too_many_filter_binds above MAX_FILTER_BINDS" do
+      fields = {} of String => PredicateFieldDef
+      11.times do |i|
+        fields["f#{i}"] = PredicateFieldDef.new(
+          type: Facet::Doctype::StringType.new,
+          filters: [Facet::Doctype::FilterCapability::Comparison],
+        )
+      end
+      bind_def = PredicateDef.new(doctype: "BindCap", domain: "core", fields: fields)
+      filters = {} of String => JSON::Any
+      11.times do |i|
+        values = Array.new(Facet::Util::FilterSet::MAX_IN_VALUES) { |j| jv("v#{i}_#{j}") }
+        filters["f#{i}__in"] = jarr(values)
+      end
+
+      ex = expect_raises(Facet::Util::FilterClauses::FilterGrammarError, /too many bound values/) do
+        PC.compile_user_filters(bind_def, filters)
+      end
+      ex.reason.should eq("too_many_filter_binds")
+    end
+
+    it "degrades a container filter above MAX_CONTAINER_VALUES to FALSE" do
+      over = Array.new(Facet::Util::FilterSet::MAX_CONTAINER_VALUES + 1) { |i| jv("t#{i}") }
+      clauses, params = PC.compile_user_filters(definition, {"tags__overlaps" => jarr(over)})
+      clauses.should eq(["FALSE"])
+      params.should eq([] of ::DB::Any)
+    end
+
+    it "degrades an over-form container predicate to FALSE" do
+      value = PC::ResolvedValue.forms(
+        Array.new(Facet::Util::FilterSet::MAX_CONTAINER_VALUES) do
+          [PC::Form.new("a"), PC::Form.new("b"), PC::Form.new("c")]
+        end
+      )
+      clauses, params = PC.compile_predicates([rp("machines", Op::Contains, value)], definition)
+      clauses.should eq(["FALSE"])
+      params.should eq([] of ::DB::Any)
+    end
+
+    it "degrades an over-value container predicate to FALSE" do
+      value = PC::ResolvedValue.forms(
+        Array.new(Facet::Util::FilterSet::MAX_CONTAINER_VALUES + 1) { |i| [PC::Form.new("v#{i}")] }
+      )
+      clauses, params = PC.compile_predicates([rp("tags", Op::Eq, value)], definition)
+      clauses.should eq(["FALSE"])
+      params.should eq([] of ::DB::Any)
+    end
+
+    it "degrades compile_predicates above MAX_TRUSTED_BINDS to FALSE" do
+      predicates = Array.new(11) do |i|
+        value = PC::ResolvedValue.forms(
+          Array.new(1000) { |j| [PC::Form.new("v#{i}_#{j}")] }
+        )
+        rp("name", Op::In, value)
+      end
+
+      clauses, params = PC.compile_predicates(predicates, definition)
+      clauses.should eq(["FALSE"])
+      params.should eq([] of ::DB::Any)
+    end
+  end
 end

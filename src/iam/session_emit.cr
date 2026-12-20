@@ -3,6 +3,7 @@
 
 require "pg"
 require "../error"
+require "./credential_revocation"
 require "./roles"
 
 module Facet
@@ -32,6 +33,10 @@ module Facet
       #   request (password login, OIDC callback, MFA challenge/enroll, and
       #   password-reset first credential). OAuth token issuance records the
       #   same pair through `RedisSession` directly.
+      # * `password_version` — the password-slot version the credential was
+      #   verified against. Password paths pass the version captured with the
+      #   verification; OIDC paths leave it unset and bind to the current
+      #   version. Issuance is refused when the live version has moved on.
       def self.call(
         db : DB::Connection,
         account_id : String,
@@ -39,6 +44,7 @@ module Facet
         cookie_requested : Bool = true,
         user_agent : String? = nil,
         ip : String? = nil,
+        password_version : Int32? = CredentialRevocation.password_version(db, account_id),
       ) : TokenEmitter::Result | Facet::ServiceError
         # Fetch account details
         account = Helpers.find_account_by_id(db, account_id)
@@ -65,13 +71,20 @@ module Facet
         end
 
         # Create session. The stored delivery mode lets refresh pin the
-        # request flag to the channel the tokens used at issuance.
+        # request flag to the channel the tokens used at issuance. The
+        # password version binds the session to the credential that minted it;
+        # a concurrent password write invalidates the verified credential
+        # before any session is created.
+        if password_version != CredentialRevocation.password_version(db, account_id)
+          return Facet::ServiceError.new(401, "Session revoked due to password change")
+        end
         session_id, refresh_id = RedisSession.create(
           account_id: account_id,
           active_role: active_role,
           user_agent: user_agent,
           ip: ip,
           cookie_delivery: cookie_requested,
+          password_version: password_version,
         )
 
         # Build permission manifest

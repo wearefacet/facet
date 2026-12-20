@@ -198,12 +198,8 @@ export function createProgram(): Command {
 
 	program
 		.command('connect')
-		.description('Sign in to a Facet instance and optionally store a project API key.')
+		.description('Sign in to a Facet instance and show how to store a project API key.')
 		.option('--target <name>', 'Named target from facet.config.json to connect to.')
-		.option('--role <name>', 'Role to pin the key to (id or name; default: your active role).')
-		.option('--yes', 'Store the API key without asking.')
-		.option('--no-key', 'Sign in only; never ask about a key.')
-		.option('--name <name>', 'API key name (default: facet-cli).')
 		.option('--url <url>', 'Instance URL when this folder has no facet.config.json.')
 		.option('--json', 'Print one JSON result object instead of text lines.')
 		.option('--device', 'Sign in with the device code flow (for agents and remote hosts).')
@@ -211,26 +207,12 @@ export function createProgram(): Command {
 		.option('--resume', 'Finish a device sign-in started with --no-wait.')
 		.option('--timeout <seconds>', 'How long --resume waits for approval (default: time left).')
 		.action(
-			action(
-				(
-					opts: TargetOptions & {
-						role?: string;
-						yes?: boolean;
-						key?: boolean;
-						name?: string;
-						url?: string;
-						json?: boolean;
-					} & DeviceOptions
-				) =>
-					runConnect(process.cwd(), opts.target, {
-						role: opts.role,
-						yes: opts.yes === true,
-						noKey: opts.key === false,
-						name: opts.name,
-						url: opts.url,
-						json: opts.json === true,
-						...toDeviceOptions(opts)
-					})
+			action((opts: TargetOptions & { url?: string; json?: boolean } & DeviceOptions) =>
+				runConnect(process.cwd(), opts.target, {
+					url: opts.url,
+					json: opts.json === true,
+					...toDeviceOptions(opts)
+				})
 			)
 		);
 

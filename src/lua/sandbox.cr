@@ -3,6 +3,7 @@
 
 require "json"
 require "../error"
+require "../app/origin_policy"
 require "../util/script_helpers"
 require "../webhook/target_check"
 require "../document/lua_document_helpers"
@@ -57,6 +58,7 @@ module Facet
         engine.function("__util_valid_https_url", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_https_url?(s) })
         engine.function("__util_valid_issuer_url", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_issuer_url?(s) })
         engine.function("__util_valid_origin", ->(s : String) { ::Facet::Util::ScriptHelpers.valid_origin?(s) })
+        register_origin_owned!
         engine.function("__util_insecure_urls_allowed", -> { ::Facet::Config.instance.webhook.allow_insecure_urls })
         # B-76 host gate — the authoring-time half of the webhook target
         # rule. The binding judges only where the host points; the scheme
@@ -142,6 +144,7 @@ module Facet
             valid_https_url = __util_valid_https_url,
             valid_issuer_url = __util_valid_issuer_url,
             valid_origin = __util_valid_origin,
+            origin_owned = __util_origin_owned,
             insecure_urls_allowed = __util_insecure_urls_allowed,
             safe_webhook_url = __util_safe_webhook_url,
             webhook_event_names = __util_webhook_event_names,
@@ -212,7 +215,7 @@ module Facet
           "__util_ulid", "__util_sha256", "__util_clamp",
           "__util_facet_hosts", "__util_valid_hostname", "__util_app_host_reserved", "__util_valid_redirect_uri",
           "__util_valid_https_url", "__util_valid_issuer_url", "__util_insecure_urls_allowed", "__util_safe_webhook_url",
-          "__util_valid_origin",
+          "__util_valid_origin", "__util_origin_owned",
           "__util_webhook_event_names",
           "__util_oidc_name_tombstoned", "__util_role_has_channel",
           "__date_diff", "__date_now", "__date_today", "__date_add",
@@ -305,6 +308,53 @@ module Facet
             end
           end
         end
+      end
+
+      # Registers `util.origin_owned(origin, host, redirect_uris, slug, no_asset)`
+      # — the origin ownership gate for `app.App.allowed_origins`. The
+      # redirect list arrives as a Lua table, so the binding reads the stack
+      # directly and delegates to `Facet::App::OriginPolicy`.
+      private def register_origin_owned! : Nil
+        engine.raw_function("__util_origin_owned") do |s|
+          if LibLua.gettop(s) < 5
+            LibLua.pushstring(s, "util.origin_owned expects 5 arguments")
+            LibLua.error(s)
+            0
+          else
+            begin
+              origin = lua_string_or_nil(s, 1)
+              owned = origin ? ::Facet::App::OriginPolicy.owned?(
+                origin,
+                lua_string_or_nil(s, 2),
+                lua_string_array_arg(s, 3),
+                lua_string_or_nil(s, 4),
+                LibLua.toboolean(s, 5) != 0,
+                ::Facet::Config.instance.app_hosting,
+              ) : false
+              LibLua.pushboolean(s, owned ? 1 : 0)
+              1
+            rescue ex
+              LibLua.pushstring(s, ex.message || "util.origin_owned")
+              LibLua.error(s)
+              0
+            end
+          end
+        end
+      end
+
+      # Reads a Lua string argument, or nil for a nil/absent value.
+      private def lua_string_or_nil(s : LibLua::State, index : Int32) : String?
+        return nil if LibLua.type(s, index) == 0
+        ptr = LibLua.tolstring(s, index, nil)
+        ptr.null? ? nil : String.new(ptr)
+      end
+
+      # Reads a Lua array argument as an array of strings. A nil or non-array
+      # value yields an empty array.
+      private def lua_string_array_arg(s : LibLua::State, index : Int32) : Array(String)
+        return [] of String unless LibLua.type(s, index) == 5
+        json = ::Facet::Document::ScriptContext.lua_stack_to_json_any(s, index)
+        json.as_a?.try(&.compact_map(&.as_s?)) || [] of String
       end
 
       # `date.parts(iso)` — returns a table, so a dedicated binding that

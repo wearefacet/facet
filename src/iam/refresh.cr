@@ -3,7 +3,9 @@
 
 require "json"
 require "../error"
+require "./credential_revocation"
 require "./roles"
+require "./live_principal"
 
 module Facet
   module IAM
@@ -64,12 +66,19 @@ module Facet
           return Facet::ServiceError.new(401, "Session expired or not found")
         end
 
-        # 3. App-session gate. An app session must not refresh here (it would
-        # upgrade the app ceiling to the full role — see
-        # `app_session_refusal`). It runs before reuse detection so a refused
+        # A session that escaped Redis deletion after a password write cannot
+        # refresh: the durable password slot outlives the Redis outage.
+        if CredentialRevocation.password_changed?(db, session)
+          RedisSession.delete(session_id)
+          return Facet::ServiceError.new(401, "Session revoked due to password change")
+        end
+
+        # 3. Session-kind gate. Only browser sessions refresh here. App and
+        # MCP sessions use the OAuth token endpoint; an unknown legacy kind is
+        # rejected conservatively. It runs before reuse detection so a refused
         # request never mutates session state — the holder still refreshes it
-        # on the OAuth path.
-        if err = app_session_refusal(session)
+        # on its own path.
+        if err = session_kind_refusal(session)
           return err
         end
 
@@ -87,27 +96,15 @@ module Facet
           return err
         end
 
-        # 6. Re-run login checks: account must exist and be enabled
-        account = Helpers.find_account_by_id(db, session.account_id)
-        if account.nil?
-          RedisSession.delete(session_id)
-          return Facet::ServiceError.new(401, "Account not found")
-        end
-
-        # 7. Resolve the active role. A roleless account's session runs under
-        # the anonymous role (B-120); an explicit role switch to a role the
-        # account does not hold still fails.
-        effective_role = role || session.active_role
+        # 6. Re-run the login and live-principal checks: the account must
+        # exist and be active, the role must still be servable (a roleless
+        # account keeps the anonymous fallback, B-120), and the role document
+        # must still exist. A disabled or suspended account loses its session
+        # here; a role switch to an unassigned role still fails.
+        principal = resolve_refresh_principal(db, session, session_id, role)
+        return principal if principal.is_a?(Facet::ServiceError)
+        account, effective_role, role_content = principal
         assigned_roles = account[:roles]
-        unless role_servable?(assigned_roles, effective_role, !role.nil?)
-          return Facet::ServiceError.new(403, "Role not assigned")
-        end
-
-        # 8. Verify the role document exists
-        role_content = Helpers.find_role_content(db, effective_role)
-        if role_content.nil?
-          return Facet::ServiceError.new(403, "Role not found or disabled")
-        end
 
         # 9. Rotate the session
         new_refresh_id = RedisSession.rotate(session_id, active_role: effective_role,
@@ -157,17 +154,28 @@ module Facet
         "session=#{session_id}, role=#{effective_role}#{app_part})"
       end
 
-      # Returns the `403` error when the session belongs to an app (its `app`
-      # field is set); `nil` for a browser session. `IAM::Refresh` mints a
-      # full user token, so an app-scoped session must not refresh here: its
-      # reach is the app ceiling (grant ∩ role), while this route would mint
-      # the account's whole role. App sessions refresh through
-      # `OAuth::Refresh`, which pins the role and re-validates the grant. The
-      # session is left intact — the holder still refreshes it on that path.
-      private def self.app_session_refusal(session : RedisSession::Session) : Facet::ServiceError?
-        return nil if session.app.empty?
-        Facet::ServiceError.new(403,
-          "App sessions cannot refresh here. Use the OAuth token endpoint.")
+      # Returns the `403` error when the session is not an explicit browser
+      # session; `nil` for a browser session. `IAM::Refresh` mints a full user
+      # token, so app and MCP sessions must not refresh here: app reach is the
+      # app ceiling (grant ∩ role) and MCP reach is audience-pinned. They
+      # refresh through `OAuth::Refresh`. An unknown legacy kind (missing kind
+      # on an unbound row) is ambiguous between browser and MCP and is refused
+      # conservatively. The session is left intact — the holder still refreshes
+      # it on its own path.
+      private def self.session_kind_refusal(session : RedisSession::Session) : Facet::ServiceError?
+        case session.kind
+        when RedisSession::KIND_BROWSER
+          nil
+        when RedisSession::KIND_APP
+          Facet::ServiceError.new(403,
+            "App sessions cannot refresh here. Use the OAuth token endpoint.")
+        when RedisSession::KIND_MCP
+          Facet::ServiceError.new(403,
+            "MCP sessions cannot refresh here. Use the OAuth token endpoint.")
+        else
+          Facet::ServiceError.new(403,
+            "Session cannot refresh here. Sign in again.")
+        end
       end
 
       # Returns the `422` error when the request's `cookie` flag does not
@@ -202,13 +210,56 @@ module Facet
         Facet::ServiceError.new(401, "Session revoked due to token reuse")
       end
 
-      # True when `effective_role` may serve the session: it is assigned to
-      # the account, or it is the anonymous fallback for a roleless account
-      # (B-120). An explicit role switch (`explicit` true) to a role the
-      # account does not hold is never servable.
-      private def self.role_servable?(assigned_roles : Array(String), effective_role : String, explicit : Bool) : Bool
-        return true if assigned_roles.includes?(effective_role)
-        !explicit && effective_role == ANONYMOUS_ROLE_ID
+      # Resolves the live account, effective role, and role content for a
+      # refresh. The account must exist and be active (a missing or inactive
+      # account also deletes its session); a pinned session cannot switch
+      # roles; the role must be assigned (the anonymous fallback is admitted
+      # only when no explicit role switch was requested, B-120); and the role
+      # projection must exist.
+      private def self.resolve_refresh_principal(
+        db : DB::Connection,
+        session : RedisSession::Session,
+        session_id : String,
+        role : String?,
+      ) : {Helpers::AccountRow, String, JSON::Any} | Facet::ServiceError
+        account = Helpers.find_account_by_id(db, session.account_id)
+        unless account
+          RedisSession.delete(session_id)
+          return Facet::ServiceError.new(401, "Account not found")
+        end
+        begin
+          LivePrincipal.ensure_account_active!(account)
+        rescue LivePrincipal::Invalid
+          RedisSession.delete(session_id)
+          return Facet::ServiceError.new(401, "Account is not active")
+        end
+
+        if err = pinned_role_refusal(session, role)
+          return err
+        end
+        effective_role = role || session.active_role
+        begin
+          LivePrincipal.ensure_role_assigned!(account, session.account_id, effective_role,
+            allow_anonymous_fallback: role.nil?)
+        rescue LivePrincipal::Invalid
+          return Facet::ServiceError.new(403, "Role not assigned")
+        end
+
+        role_content = begin
+          LivePrincipal.role_content!(db, effective_role)
+        rescue LivePrincipal::Invalid
+          return Facet::ServiceError.new(403, "Role not found or disabled")
+        end
+
+        {account, effective_role, role_content}
+      end
+
+      # Returns the `403` error when a pinned session asks for a role switch;
+      # `nil` otherwise. Defense in depth behind the session-kind gate.
+      private def self.pinned_role_refusal(session : RedisSession::Session, role : String?) : Facet::ServiceError?
+        return nil unless role && role != session.active_role
+        return nil unless session.role_pinned
+        Facet::ServiceError.new(403, "Role is pinned for this session")
       end
 
       # Returns the `app` for a LoginEvent: the app id when the session is

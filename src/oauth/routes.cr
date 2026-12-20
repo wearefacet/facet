@@ -6,6 +6,7 @@ require "kemal"
 require "http"
 require "../database"
 require "../http/helpers"
+require "../http/body_limit"
 require "../iam/helpers"
 require "../iam/jwt"
 require "./authorize"
@@ -345,7 +346,9 @@ module Facet
         end
 
         begin
-          registered = Register.call(parse_register_body(env))
+          registered = Database.with_db(:read_write) do |db|
+            Register.call(db, parse_register_body(env))
+          end
           Facet::HTTP::Helpers.write_json(env, 201, Register.response(registered))
         rescue ex : Register::Error
           error_response(env, ex)
@@ -354,7 +357,7 @@ module Facet
 
       # The registration request body is a JSON client-metadata document.
       private def self.parse_register_body(env) : JSON::Any
-        body = env.request.body.try(&.gets_to_end) || ""
+        body = Facet::HTTP::Helpers.parse_body(env, HTTP::BodyLimit::OAUTH_JSON_BYTES) || ""
         JSON.parse(body)
       rescue JSON::ParseException
         raise Register::Error.new("invalid_client_metadata",
@@ -469,17 +472,16 @@ module Facet
           if refresh_token.nil? || refresh_token.to_s.empty?
             raise Token::Error.new("invalid_request", "Missing 'refresh_token'", 400)
           end
-          # MCP sessions are browser-session-shaped (no `app` field). The
-          # refresh dispatch branches on that shape: an app session goes to
-          # `Refresh.call` (client binding + grant revalidation), an MCP
-          # session to `Refresh.call_mcp` (account-active + role-held only,
-          # no client binding — MCP registration is stateless). A malformed
-          # token fails in both paths identically. The body `client_id`
-          # reaches the app path only: `Refresh.call` compares it against
-          # the client the code was exchanged with (B-150).
+          # Refresh dispatch branches on the explicit session kind: an MCP
+          # session goes to `Refresh.call_mcp`, everything else to
+          # `Refresh.call` (which rejects non-app kinds itself). A malformed
+          # token fails in both paths identically. Both paths receive the body
+          # `client_id` and compare it against the client the code was
+          # exchanged with (B-150).
           sid = refresh_token.to_s.split('.', 2)[0]?
           if sid && !sid.empty? && mcp_session?(sid)
-            Refresh.call_mcp(db, refresh_token.to_s, ip: ip, user_agent: user_agent, dpop_proof: dpop_proof, htu: htu)
+            Refresh.call_mcp(db, refresh_token.to_s, client_id: client_id,
+              ip: ip, user_agent: user_agent, dpop_proof: dpop_proof, htu: htu)
           else
             Refresh.call(db, refresh_token.to_s, client_id: client_id,
               ip: ip, user_agent: user_agent, dpop_proof: dpop_proof, htu: htu)
@@ -492,14 +494,14 @@ module Facet
         end
       end
 
-      # True when the Redis session behind `sid` is browser-session-shaped
-      # (empty `app` field) — i.e. an MCP session minted by the resource-
-      # branch of the token endpoint. App sessions carry their `app.App` id
-      # and route to the grant-revalidating refresh path instead.
+      # True when the Redis session behind `sid` carries the explicit MCP
+      # session kind. Browser and app sessions route to `Refresh.call` (which
+      # rejects non-app kinds); a legacy row without a kind is never inferred
+      # to be MCP.
       private def self.mcp_session?(sid : String) : Bool
         session = IAM::RedisSession.load(sid)
         return false unless session
-        session.app.empty?
+        session.kind == IAM::RedisSession::KIND_MCP
       end
 
       # ── Device authorization grant (RFC 8628) ──────────────────────
@@ -565,7 +567,8 @@ module Facet
       # (per IP and per account) runs on this path only, so a successful
       # lookup never burns budget.
       private def self.handle_device_lookup(env, account_id : String) : Nil
-        body = Facet::HTTP::Helpers.parse_json_object(env, env.request.body.try(&.gets_to_end) || "")
+        raw_body = Facet::HTTP::Helpers.parse_body(env, HTTP::BodyLimit::OAUTH_JSON_BYTES) || ""
+        body = Facet::HTTP::Helpers.parse_json_object(env, raw_body)
         return unless body
 
         normalized = Device.normalize_user_code(body["user_code"]?.try(&.as_s?))
@@ -608,7 +611,8 @@ module Facet
       # already_decided`.
       private def self.handle_device_approve(env, account_id : String) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
-        body = Facet::HTTP::Helpers.parse_json_object(env, env.request.body.try(&.gets_to_end) || "")
+        raw_body = Facet::HTTP::Helpers.parse_body(env, HTTP::BodyLimit::OAUTH_JSON_BYTES) || ""
+        body = Facet::HTTP::Helpers.parse_json_object(env, raw_body)
         return unless body
 
         normalized = Device.normalize_user_code(body["user_code"]?.try(&.as_s?))
@@ -640,7 +644,8 @@ module Facet
       # the record's TTL — every later CLI poll answers `access_denied`.
       private def self.handle_device_deny(env, account_id : String) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env, api_key_bypass: true)
-        body = Facet::HTTP::Helpers.parse_json_object(env, env.request.body.try(&.gets_to_end) || "")
+        raw_body = Facet::HTTP::Helpers.parse_body(env, HTTP::BodyLimit::OAUTH_JSON_BYTES) || ""
+        body = Facet::HTTP::Helpers.parse_json_object(env, raw_body)
         return unless body
 
         normalized = Device.normalize_user_code(body["user_code"]?.try(&.as_s?))
@@ -878,7 +883,7 @@ module Facet
       # The authorize POST accepts either form-encoded or JSON; both go
       # through this parser for simplicity.
       private def self.params_body(env) : URI::Params
-        body = env.request.body.try(&.gets_to_end) || ""
+        body = Facet::HTTP::Helpers.parse_body(env, HTTP::BodyLimit::OAUTH_JSON_BYTES) || ""
         content_type = env.request.headers["Content-Type"]? || ""
         if content_type.includes?("application/json")
           begin

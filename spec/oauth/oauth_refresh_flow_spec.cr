@@ -12,6 +12,7 @@ require "../../src/oauth/authorize"
 require "../../src/oauth/code_store"
 require "../../src/oauth/origin_cache"
 require "../../src/oauth/rate_limiter"
+require "../../src/mcp"
 require "../support/http_helper"
 require "../support/oauth_helper"
 require "../support/doctype_helper"
@@ -549,6 +550,48 @@ describe "OAuth — refresh + revocation flow (Phase 5)" do
     assert_http_status(exchange, 200)
 
     token_rl_bucket_count.should eq(count_after_issuance + 1)
+  end
+
+  it "routes an MCP refresh token by explicit kind and requires its client binding" do
+    role_id = ""
+    account_id = ""
+    client_id = ""
+    refresh_token = ""
+    with_db do |db|
+      role_id = create_test_role(db, "mcp_reader", [oauth_perm("read", "*.*")])
+      account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+      client_id = create_test_mcp_client(db)
+      session_id, refresh_id = Facet::IAM::RedisSession.create_mcp_session(
+        account_id: account_id, active_role: role_id,
+        client_id: client_id,
+        audience: Facet::MCP.resource_identifier(role_id))
+      refresh_token = "#{session_id}.#{refresh_id}"
+      backdate_refresh_issued_at(refresh_token)
+    end
+
+    wrong_body = URI::Params.encode({
+      "grant_type"    => "refresh_token",
+      "refresh_token" => refresh_token,
+      "client_id"     => "cid_other_client",
+    })
+    wrong = call_api(with_rl_ip(HTTP::Request.new("POST", "/OAuth/token",
+      headers: HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"},
+      body: wrong_body)))
+    assert_http_status(wrong, 401)
+    JSON.parse(wrong.body)["error"].as_s.should eq("invalid_grant")
+
+    ok_body = URI::Params.encode({
+      "grant_type"    => "refresh_token",
+      "refresh_token" => refresh_token,
+      "client_id"     => client_id,
+    })
+    ok = call_api(with_rl_ip(HTTP::Request.new("POST", "/OAuth/token",
+      headers: HTTP::Headers{"Content-Type" => "application/x-www-form-urlencoded"},
+      body: ok_body)))
+    assert_http_status(ok, 200)
+    access = JSON.parse(ok.body)["access_token"].as_s
+    decoded = Facet::IAM::JWT.decode(access, Facet::IAM::TokenEmitter.keys)
+    decoded.payload["aud"].as_s.should eq(Facet::MCP.resource_identifier(role_id))
   end
 
   # B-387: the counter increments before the cap check, so the raw count is

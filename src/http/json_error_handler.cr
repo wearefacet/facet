@@ -4,6 +4,7 @@
 require "json"
 require "kemal"
 require "pg"
+require "./body_limit"
 require "./helpers"
 
 module Facet
@@ -109,6 +110,11 @@ module Facet
         # with 400. Same chain position as the 405 above — Kemal's intended
         # status would otherwise arrive as a 500.
         write_error(env, 400, "A QUERY request with a body must declare a Content-Type header")
+      rescue ex : BodyLimit::LimitExceeded
+        # A JSON route read a body past its byte cap. The read raises before
+        # any parse or database work runs; answer the shared 413 shape.
+        Helpers::HTTP_LOG.warn { "#{env.request.method} #{env.request.path} → 413 body_limit (#{ex.limit} bytes)" }
+        write_error(env, 413, ex.message)
       rescue ex : PQ::PQError
         if Helpers.mutation_write_conflict?(ex)
           # Rare by construction (row locks serialize update/delete; the

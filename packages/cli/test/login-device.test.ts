@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	awaitDeviceApproval,
+	browserLaunch,
 	loginDevice,
 	pollDeviceToken,
 	requestDeviceAuthorization,
@@ -109,6 +110,59 @@ describe('requestDeviceAuthorization', () => {
 		await expect(
 			requestDeviceAuthorization(INSTANCE, CLIENT_ID, fetch as typeof fetch)
 		).rejects.toThrow(/device sign-in request failed.*unauthorized_client/s);
+	});
+
+	it('rejects a verification URL outside the instance HTTPS origin', async () => {
+		for (const url of [
+			'http://facet.example.com/OAuthDevice',
+			'https://evil.example.com/OAuthDevice?user_code=BDKM-TVSX',
+			'https://facet.example.com.evil.example/OAuthDevice?user_code=BDKM-TVSX'
+		]) {
+			const { fetch } = routedFetch({
+				'/OAuth/device_authorization': () =>
+					jsonResponse(200, {
+						...DEVICE_AUTH,
+						verification_uri_complete: url
+					})
+			});
+
+			await expect(
+				requestDeviceAuthorization(INSTANCE, CLIENT_ID, fetch as typeof fetch)
+			).rejects.toThrow(/outside the expected HTTPS origin/);
+		}
+	});
+
+	it('rejects a malformed verification URL', async () => {
+		const { fetch } = routedFetch({
+			'/OAuth/device_authorization': () =>
+				jsonResponse(200, { ...DEVICE_AUTH, verification_uri: 'not a url' })
+		});
+
+		await expect(
+			requestDeviceAuthorization(INSTANCE, CLIENT_ID, fetch as typeof fetch)
+		).rejects.toThrow(/invalid verification_uri/);
+	});
+});
+
+describe('browserLaunch', () => {
+	it('uses rundll32 directly on Windows, never cmd.exe', () => {
+		const url = 'https://facet.example.com/OAuthDevice?user_code=BDKM-TVSX&x=$(calc)';
+		const launch = browserLaunch(url, 'win32');
+
+		expect(launch).toEqual({ command: 'rundll32', args: ['url.dll,FileProtocolHandler', url] });
+		expect(launch.command).not.toBe('cmd');
+		expect(launch.args).not.toContain('/c');
+	});
+
+	it('uses the platform opener on macOS and Linux', () => {
+		expect(browserLaunch('https://facet.example.com', 'darwin')).toEqual({
+			command: 'open',
+			args: ['https://facet.example.com']
+		});
+		expect(browserLaunch('https://facet.example.com', 'linux')).toEqual({
+			command: 'xdg-open',
+			args: ['https://facet.example.com']
+		});
 	});
 });
 

@@ -2,6 +2,8 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "json"
+require "../database"
+require "./client_store"
 require "./endpoint_error"
 require "./redirect_uri"
 
@@ -16,16 +18,14 @@ module Facet
     # discovery instead of failing with "does not support dynamic client
     # registration".
     #
-    # ## Stateless by decision
+    # ## Redirect-URI binding
     #
-    # The registration keeps no record. The MCP branch of `Authorize` /
-    # `Token` treats `client_id` as an opaque string bound to the
-    # authorization code (MCP is not an app — no `app.App` row, no
-    # `GrantResolver`), so the consent screen, PKCE, and the code's
-    # `client_id` / `redirect_uri` bindings carry the security. The endpoint
-    # only validates the client-metadata shape and mints an opaque
-    # public-client id; a persisted registry would buy a client name on the
-    # consent screen and a revocation list at the cost of spam management.
+    # Registration persists the client identity and its `redirect_uris` in
+    # `oauth_clients` (`OAuth::ClientStore`). The MCP branch of `Authorize`
+    # looks up the presented `client_id` and requires the request redirect URI
+    # to match the registered list, so a client cannot authorize through an
+    # arbitrary target of the right shape. PKCE and the code's
+    # `client_id` / `redirect_uri` bindings remain the flow's other checks.
     #
     # ## Errors
     #
@@ -57,20 +57,25 @@ module Facet
         redirect_uris : Array(String),
         client_name : String?
 
-      # Validates the posted client metadata and mints a public client.
-      # Raises `Error` on any violation. Unknown metadata members are
-      # ignored per RFC 7591 §2.
-      def self.call(metadata : JSON::Any) : Metadata
+      # Validates the posted client metadata, mints a public client, and
+      # persists its registration (client_id + redirect_uris). Raises `Error`
+      # on any violation. Unknown metadata members are ignored per RFC 7591 §2.
+      def self.call(db : DB::Connection, metadata : JSON::Any) : Metadata
         redirect_uris = extract_redirect_uris(metadata)
         check_token_endpoint_auth_method(metadata)
         check_string_array(metadata, "grant_types", SUPPORTED_GRANT_TYPES)
         check_string_array(metadata, "response_types", SUPPORTED_RESPONSE_TYPES)
 
+        client_id = Random::Secure.urlsafe_base64(CLIENT_ID_BYTES)
+        client_name = optional_string(metadata, "client_name")
+        issued_at = Time.utc
+        ClientStore.create(db, client_id, redirect_uris, client_name, issued_at)
+
         Metadata.new(
-          client_id: Random::Secure.urlsafe_base64(CLIENT_ID_BYTES),
-          client_id_issued_at: Time.utc.to_unix,
+          client_id: client_id,
+          client_id_issued_at: issued_at.to_unix,
           redirect_uris: redirect_uris,
-          client_name: optional_string(metadata, "client_name"),
+          client_name: client_name,
         )
       end
 

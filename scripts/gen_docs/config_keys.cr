@@ -102,6 +102,7 @@ ROWS = [
   Row.new("iam.auth", "mode", "string", "\"hybrid\"", "Login modes: hybrid keeps passwords, oidc_only removes them."),
   Row.new("iam", "change_password_expiration", "integer", "86400", "Lifetime of credential links (reset, invite, first credential), in seconds."),
   Row.new("iam", "invite_cooldown_seconds", "integer", "300", "Minimum delay between two invitation emails for one account, in seconds; 0 disables the guard."),
+  Row.new("iam", "password_reset_cooldown_seconds", "integer", "300", "Minimum delay between two password-reset requests for one account or client IP, in seconds; 0 disables the guard."),
   Row.new("iam", "secure_cookies", "boolean", "true", "Set the Secure flag on auth cookies; disable only for plain-HTTP dev."),
   Row.new("iam.oidc", "provision_roles", "string[]", "[]", "Roles every OIDC-provisioned account receives when its provider sets no default_role; entries are iam.Roles references."),
   # ── mail ────────────────────────────────────────────────────────────────

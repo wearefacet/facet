@@ -4,6 +4,7 @@
 require "json"
 require "big"
 require "../util/filter_set"
+require "../util/pagination"
 require "../util/filter_clauses"
 require "../util/diacritic_fold"
 require "../util/like_escape"
@@ -195,23 +196,39 @@ module Facet
             return result
           end
 
-          offset = (page - 1) * items_per_page
-          items, total = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
-
-          # 4. Lazy-migrate stale documents before applying read mask
-          migrated_items = migrate_stale_items(db, items, defn)
-
-          masked_items = present_list_items(migrated_items, auth_context, defn)
-
-          span["total"] = total
-          # The count window reads up to `COUNT_CAP + 1` rows past the page
-          # offset, so `total > COUNT_CAP` is the "counting was truncated"
-          # signal.
-          Result.new(items: masked_items, total: total, more: total > COUNT_CAP)
+          list_page(db, where_sql, order_sql, all_params, defn, page, items_per_page, auth_context, span)
         end
       end
 
       # ── Private ──────────────────────────────────────────────────────
+
+      # Runs the normal page query behind the offset cap, then lazy-migrates
+      # and masks the rows. Returns the 422 when the page offset overflows.
+      private def self.list_page(
+        db : DB::Connection,
+        where_sql : String,
+        order_sql : String,
+        all_params : Array(::DB::Any),
+        defn : Doctype::DoctypeDefinition,
+        page : Int32,
+        items_per_page : Int32,
+        auth_context : RBAC::AuthContext,
+        span : OpenTelemetry::API::Span,
+      ) : Result | Facet::ServiceError
+        offset = Util::Pagination.offset(page, items_per_page)
+        return Util::Pagination.error if offset.nil?
+        items, total = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
+
+        # 4. Lazy-migrate stale documents before applying read mask
+        migrated_items = migrate_stale_items(db, items, defn)
+        masked_items = present_list_items(migrated_items, auth_context, defn)
+
+        span["total"] = total
+        # The count window reads up to `COUNT_CAP + 1` rows past the page
+        # offset, so `total > COUNT_CAP` is the "counting was truncated"
+        # signal.
+        Result.new(items: masked_items, total: total, more: total > COUNT_CAP)
+      end
 
       # The 422 for an `aggregate` value outside the supported set, or nil
       # for a supported (or absent) value. Extracted so `call` stays inside

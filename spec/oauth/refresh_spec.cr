@@ -101,6 +101,26 @@ describe "OAuth::Refresh" do
     end
   end
 
+  it "revokes an app session after the account password changed" do
+    with_db do |db|
+      ctx = issue_app_token(db,
+        [oauth_grant("crm.Contact", [oauth_action("read", required: true)])],
+        [oauth_perm("read", "crm.Contact")])
+
+      Facet::Secrets.set(db, "iam.Account.#{ctx[:account_id]}", "password", "new-password-1",
+        mode: "hash", set_by: ctx[:account_id])
+      backdate_refresh_issued_at(ctx[:refresh_token])
+
+      ex = expect_raises(Facet::OAuth::Refresh::Error) do
+        Facet::OAuth::Refresh.call(db, ctx[:refresh_token], client_id: ctx[:client_id])
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("password change")
+      sid = ctx[:refresh_token].split('.', 2)[0]
+      Facet::IAM::RedisSession.load(sid).should be_nil
+    end
+  end
+
   it "updates the session's user_agent and ip on refresh" do
     with_db do |db|
       ctx = issue_app_token(db,
@@ -353,6 +373,39 @@ describe "OAuth::Refresh" do
       end
       ex.error_code.should eq("invalid_grant")
       ex.message.to_s.should contain("not an app session")
+      Facet::IAM::RedisSession.load(session_id).should_not be_nil
+    end
+  end
+
+  it "rejects an MCP-session refresh token with invalid_grant and keeps the session" do
+    with_db do |db|
+      create_test_role(db, "reader", [oauth_perm("read", "crm.Contact")])
+      account_id = create_test_account(db, roles: ["iam.Roles.reader"], default_role: "iam.Roles.reader")
+      session_id, refresh_id = Facet::IAM::RedisSession.create_mcp_session(
+        account_id: account_id, active_role: "iam.Roles.reader",
+        client_id: "cid_mcp_client",
+        audience: "https://facet.example/Api/_mcp/iam.Roles.reader")
+
+      ex = expect_raises(Facet::OAuth::Refresh::Error) do
+        Facet::OAuth::Refresh.call(db, "#{session_id}.#{refresh_id}", client_id: "cid_mcp_client")
+      end
+      ex.error_code.should eq("invalid_grant")
+      ex.message.to_s.should contain("not an app session")
+      Facet::IAM::RedisSession.load(session_id).should_not be_nil
+    end
+  end
+
+  it "still refreshes a legacy app session row that has no kind field" do
+    with_db do |db|
+      ctx = issue_app_token(db,
+        [oauth_grant("crm.Contact", [oauth_action("read", required: true)])],
+        [oauth_perm("read", "crm.Contact")])
+      sid = ctx[:refresh_token].split('.', 2)[0]
+      Facet::IAM::RedisSession.redis.hdel("session:#{sid}", "kind", "role_pinned", "audience")
+
+      backdate_refresh_issued_at(ctx[:refresh_token])
+      issued = Facet::OAuth::Refresh.call(db, ctx[:refresh_token], client_id: ctx[:client_id])
+      issued.access_token.should_not be_empty
     end
   end
 

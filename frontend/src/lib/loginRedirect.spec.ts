@@ -27,6 +27,14 @@ describe('buildLoginRedirect', () => {
 		expect(buildLoginRedirect('//evil.example')).toBe('/Login?redirectTo=%2F');
 	});
 
+	it('falls back to / for a backslash target', () => {
+		expect(buildLoginRedirect('/\\evil.example')).toBe('/Login?redirectTo=%2F');
+	});
+
+	it('falls back to / for a target with a control character', () => {
+		expect(buildLoginRedirect('/\tevil.example')).toBe('/Login?redirectTo=%2F');
+	});
+
 	it('falls back to / when the target is the login page itself', () => {
 		expect(buildLoginRedirect('/Login')).toBe('/Login?redirectTo=%2F');
 		expect(buildLoginRedirect('/Login?redirectTo=/x')).toBe('/Login?redirectTo=%2F');
@@ -47,8 +55,30 @@ describe('isSafeReturnTarget', () => {
 		expect(isSafeReturnTarget('')).toBe(false);
 	});
 
+	it('accepts root-relative same-origin paths', () => {
+		expect(isSafeReturnTarget('/hr/Employee/42?tab=notes#top')).toBe(true);
+	});
+
 	it('refuses a protocol-relative target', () => {
 		expect(isSafeReturnTarget('//evil.example')).toBe(false);
+	});
+
+	it('refuses any backslash target', () => {
+		expect(isSafeReturnTarget('/\\evil.example')).toBe(false);
+		expect(isSafeReturnTarget('/foo\\bar')).toBe(false);
+	});
+
+	it('refuses targets with control characters', () => {
+		expect(isSafeReturnTarget('/\tevil.example')).toBe(false);
+		expect(isSafeReturnTarget('/\r\nevil.example')).toBe(false);
+		expect(isSafeReturnTarget('/foo\u0000bar')).toBe(false);
+		expect(isSafeReturnTarget('/foo\u007fbar')).toBe(false);
+		expect(isSafeReturnTarget('/foo\u0085bar')).toBe(false);
+	});
+
+	it('refuses an off-site absolute target', () => {
+		expect(isSafeReturnTarget('https://evil.example/path')).toBe(false);
+		expect(isSafeReturnTarget('http://evil.example/path')).toBe(false);
 	});
 
 	it('refuses the login page itself', () => {
@@ -78,5 +108,6 @@ describe('safeRedirectTarget', () => {
 		expect(safeRedirectTarget(new URLSearchParams('redirectTo=//evil.example'))).toBe('/');
 		expect(safeRedirectTarget(new URLSearchParams('redirectTo=https://evil.example'))).toBe('/');
 		expect(safeRedirectTarget(new URLSearchParams('redirectTo=%2FLogin'))).toBe('/');
+		expect(safeRedirectTarget(new URLSearchParams('redirectTo=%2F%5Cevil.example'))).toBe('/');
 	});
 });

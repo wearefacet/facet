@@ -29,7 +29,7 @@ pnpx @facetapp/cli connect
 pnpx @facetapp/cli deploy --note "first build"
 ```
 
-`init` asks for the app slug, the build folder, and the instance URL, then writes `facet.config.json`. Without a terminal, pass the answers as flags or pipe them on stdin (see [init](#init)). `connect` signs in and, on request, stores a project API key. `deploy` uploads the build folder as a new revision and activates it.
+`init` asks for the app slug, the build folder, and the instance URL, then writes `facet.config.json`. Without a terminal, pass the answers as flags or pipe them on stdin (see [init](#init)). `connect` signs in and prints how to create and store a project API key. `deploy` uploads the build folder as a new revision and activates it.
 
 ## Using the CLI from an agent
 
@@ -50,10 +50,10 @@ facet-cli dev:key
 ```sh
 facet-cli connect --url https://facet.example.tld --device --no-wait --json
 # show the user_code and verification URL to the human
-facet-cli connect --device --resume --yes
+facet-cli connect --device --resume
 ```
 
-`--no-wait` prints the sign-in URL and code, saves the pending state, and exits at once — it never blocks. The human opens the URL on any device, signs in, and approves; the browser needs no network path to the agent's host. `--resume` then polls and finishes. A resume that runs out of time exits 3 with `Still waiting for approval.` — run the same command again.
+`--no-wait` prints the sign-in URL and code, saves the pending state, and exits at once — it never blocks. The human opens the URL on any device, signs in, and approves; the browser needs no network path to the agent's host. `--resume` then polls and finishes; it prints the web UI page for a key and the `apikey --set -` command (recipe 3). A resume that runs out of time exits 3 with `Still waiting for approval.` — run the same command again.
 
 **3. Key made by a human in the web UI:**
 
@@ -184,22 +184,25 @@ printf 'myapp\ndist\nhttps://facet.example.tld\n' | pnpx @facetapp/cli init
 ### connect
 
 ```
-pnpx @facetapp/cli connect [--target <name>] [--url <url>] [--role <name>]
-                          [--yes] [--no-key] [--name <name>] [--json]
+pnpx @facetapp/cli connect [--target <name>] [--url <url>] [--json]
                           [--device] [--no-wait] [--resume] [--timeout <seconds>]
 ```
 
-Signs in, then asks `Store an API key for this project?`. Answer `y` and the CLI issues a **user-owned API key** pinned to your account and one role, and writes it to `.facet.local.json` in the project folder (mode 600, gitignored). `--yes` stores the key without asking; `--no-key` signs in only and never asks (the two together are an error).
+Signs in and stores the session, then prints how to store a project API key. The CLI signs in through the `facet-cli` OAuth app, so the session is app-scoped: the backend refuses it on the self-service key routes, so `connect` cannot mint a key and never writes `.facet.local.json`.
 
-Without a `facet.config.json`, pass the instance with `--url <url>` — this removes the `Facet URL` prompt for agents. `--json` prints one result object (`{instance, account, role, key_id, display_prefix, expires_at, stored}`) instead of text lines; the raw key is never in it. `--name` names the key (default `facet-cli`).
+The command prints the web UI page (`<instance>/Settings/api-keys`) and the storage command:
 
-`--role` picks the pinned role, as a bare name (`warehouse`) or a qualified id (`iam.Roles.warehouse`); without it the key is pinned to your active role. Use it to hold two keys at once — run `connect --role warehouse`, copy the key from `apikey`, then run `connect` again for the default role.
+```sh
+pnpx @facetapp/cli apikey --set -
+```
 
-A key is refused when the role is not assigned to you or its `connectivity` excludes the `api` channel; the command prints the server's message and exits failing. Each project keeps its own key, so several Facet setups can live side by side.
+Create a user-owned key with the role you need on that page, then paste it into the command. Without a `facet.config.json`, pass the instance with `--url <url>` — this removes the `Facet URL` prompt for agents, and the printed hint adds `facet-cli init` first because `apikey` reads the config. `--json` prints one result object (`{instance, account, role, api_keys_url, next}`) instead of text lines; the raw key is never in it.
 
-**Device sign-in.** `--device` swaps the browser callback for the device code flow: the CLI prints a URL and an 8-character code, you open the URL on any device, sign in, and approve, and the CLI polls until the answer lands. Use it when the browser runs on another machine. `--no-wait` prints the URL and code and exits at once (with `--json`: one object with `user_code`, `verification_uri`, `verification_uri_complete`, `expires_at`); `--resume` finishes a started flow and honors `--yes` / `--no-key` / `--role`. See [Using the CLI from an agent](#using-the-cli-from-an-agent).
+The web UI refuses a key when the role is not assigned to you or its `connectivity` excludes the `api` channel. Each project keeps its own key, so several Facet setups can live side by side.
 
-A prompt with no terminal behind it fails with exit 2 instead of hanging: with stdin closed, `connect` prints the question it cannot ask and the flag that answers it.
+**Device sign-in.** `--device` swaps the browser callback for the device code flow: the CLI prints a URL and an 8-character code, you open the URL on any device, sign in, and approve, and the CLI polls until the answer lands. Use it when the browser runs on another machine. `--no-wait` prints the URL and code and exits at once (with `--json`: one object with `user_code`, `verification_uri`, `verification_uri_complete`, `expires_at`); `--resume` finishes a started flow. See [Using the CLI from an agent](#using-the-cli-from-an-agent).
+
+A prompt with no terminal behind it fails with exit 2 instead of hanging: with stdin closed in a folder without `facet.config.json`, `connect` prints the `Facet URL` question it cannot ask and names `--url <url>`.
 
 ### apikey
 
@@ -213,9 +216,9 @@ Prints the stored API key for the resolved target on stdout — nothing else —
 curl -H "Authorization: Bearer $(pnpx @facetapp/cli apikey)" https://facet.example.tld/Api/hr/Employee
 ```
 
-Fails (non-zero exit) when no key is stored or the stored key has expired. Run `connect` again to issue a fresh one.
+Fails (non-zero exit) when no key is stored or the stored key has expired. Create a new key in the web UI (Settings → API keys) and store it with `apikey --set -`.
 
-`--set <key>` stores a key a human made in the web UI (Settings → API keys) and hands over — for an instance where the browser flow is not usable (SSO-only, locked down). `--set -` reads the key from stdin, so it stays out of shell history:
+`--set <key>` stores a key a human made in the web UI (Settings → API keys) and hands over — the storage step `connect` prints. `--set -` reads the key from stdin, so it stays out of shell history:
 
 ```sh
 pnpx @facetapp/cli apikey --set -
@@ -284,7 +287,7 @@ An app-scoped credential pins its own role; `--role` is for a user session that 
 pnpx @facetapp/cli deploy [--target <name>] [--note <text>] [--no-activate]
 ```
 
-Loads the config, walks `outDir` (skipping `node_modules`, `.git`, and `.DS_Store`), resolves the app slug to its id, and uploads one multipart request. The new revision is activated by default; `--no-activate` uploads it dormant. Prints the assigned revision and the app URL — its scheme and port follow the instance URL.
+Loads the config, walks `outDir` (skipping `node_modules`, `.git`, and `.DS_Store`; rejecting symbolic links and any entry whose real path resolves outside `outDir`), resolves the app slug to its id, and uploads one multipart request. The new revision is activated by default; `--no-activate` uploads it dormant. Prints the assigned revision and the app URL — its scheme and port follow the instance URL.
 
 ### releases
 
@@ -322,10 +325,11 @@ Points the app's `active_deployment` at the deployment with the given revision. 
 | `Port 3443 is already in use`                             | Another program holds the port. Pick another with `--port <n>`.                                                            |
 | `has no usable POSTGRES_PASSWORD`                         | The stack `.env` lost its secret. Run `dev:install --reset`, or delete the folder and retry.                               |
 | `Reset cancelled`                                         | `--reset` asked before deleting data and the answer was no. Nothing changed.                                               |
-| `No API key stored for <instance>`                        | `apikey` found no key in `.facet.local.json`. Run `connect` and choose to store one.                                       |
-| `The stored API key … expired`                            | The key's `expires_at` passed. Run `connect` again to issue a fresh one.                                                   |
+| `No API key stored for <instance>`                        | `apikey` found no key in `.facet.local.json`. Create a key in the web UI and store it with `apikey --set -`.               |
+| `The stored API key … expired`                            | The key's `expires_at` passed. Create a new key in the web UI and store it with `apikey --set -`.                          |
 | `The build folder "x" does not exist`                     | `outDir` points at a missing folder. Check the config.                                                                     |
 | `holds no files to deploy`                                | The build folder is empty. Build first.                                                                                    |
+| `contains a symbolic link "x"`                            | The build folder holds a symbolic link. Remove it or replace it with a regular file or directory.                          |
 | `HTTP 422 from /Api/app/…/deploy: …`                      | The server refused the upload — usually a draft/disabled app or a rejected file path.                                      |
 | `Cannot reach <instance>`                                 | Network failure. Check the URL and connectivity.                                                                           |
 

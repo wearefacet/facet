@@ -98,12 +98,13 @@ describe "GET /Api/_mcp/endpoints" do
   it "returns an empty list for an account with no roles" do
     with_db do |db|
       seed_iam_doctypes(db)
-      # The token's role must exist for the auth context to build; the
+      # A roleless account runs under the seeded anonymous role; the
       # account itself holds no roles, so the directory is empty.
-      create_test_role(db, "editor", [oauth_perm("read", "*.*")])
+      create_test_role(db, "anonymous", [] of NamedTuple(action: String, on: String), 10,
+        connectivity: [] of String)
       account_id = create_test_account(db, roles: [] of String, default_role: nil)
 
-      token = sign_session_token_for_endpoints(account_id, "iam.Roles.editor")
+      token = sign_session_token_for_endpoints(account_id, Facet::IAM::ANONYMOUS_ROLE_ID)
       resp = endpoints_request(token)
 
       resp.status_code.should eq(200)

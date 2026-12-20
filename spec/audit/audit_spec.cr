@@ -231,6 +231,175 @@ describe Facet::Audit do
       end
     end
 
+    it "returns 403 for the global view with a scoped wildcard read" do
+      with_db do |db|
+        create_test_doc(db, "LAuthScopedWild")
+
+        # A named scope on `*.*` has no target doctype to resolve against.
+        # The global audit log must not accept the `Scoped` result.
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.scoped_wildcard",
+          visible_tags: Set.new(["default"]),
+          permissions: [Facet::RBAC::Permission.new(action: "read", domain: "*", path: ["*"], scope: "$mine")],
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("audit_scoped_wildcard", role)
+
+        result = Facet::Audit::List.call(db, auth_context: ctx)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+      end
+    end
+
+    it "serves the global view for an unscoped wildcard read" do
+      with_db do |db|
+        create_test_doc(db, "LAuthUnscopedWild")
+
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.unscoped_wildcard",
+          visible_tags: Set.new(["default"]),
+          permissions: [Facet::RBAC::Permission.new(action: "read", domain: "*", path: ["*"])],
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("audit_unscoped_wildcard", role)
+
+        result = Facet::Audit::List.call(db, auth_context: ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        result.as(Facet::Audit::List::Result).items.should_not be_empty
+      end
+    end
+
+    it "serves the global view for an explicit $all wildcard read" do
+      with_db do |db|
+        create_test_doc(db, "LAuthAllWild")
+
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.all_wildcard",
+          visible_tags: Set.new(["default"]),
+          permissions: [Facet::RBAC::Permission.new(action: "read", domain: "*", path: ["*"], scope: "$all")],
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("audit_all_wildcard", role)
+
+        result = Facet::Audit::List.call(db, auth_context: ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        result.as(Facet::Audit::List::Result).items.should_not be_empty
+      end
+    end
+
+    it "applies wildcard except carve-outs to the global view" do
+      with_db do |db|
+        create_test_doc(db, "LAuthExcept")
+        create_test_doc(db, "LAuthVisible")
+
+        # A concrete `except` entry does not match the `*.*` query target,
+        # so `can?("read", "*.*")` reports `All`. The global query must
+        # still subtract the doctype the caller cannot read directly.
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.except_wildcard",
+          visible_tags: Set.new(["default"]),
+          permissions: [Facet::RBAC::Permission.new(
+            action: "read", domain: "*", path: ["*"], except: ["audit.LAuthExcept"],
+          )],
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("audit_except_wildcard", role)
+
+        result = Facet::Audit::List.call(db, auth_context: ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        items = result.as(Facet::Audit::List::Result).items
+        items.any? { |m| m.domain == "audit" && m.doc_type == "LAuthExcept" }.should be_false
+        items.any? { |m| m.domain == "audit" && m.doc_type == "LAuthVisible" }.should be_true
+      end
+    end
+
+    it "restores an excluded doctype when an unrestricted permission grants it" do
+      with_db do |db|
+        create_test_doc(db, "LAuthRegrant")
+
+        role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.except_regrant",
+          visible_tags: Set.new(["default"]),
+          permissions: [
+            Facet::RBAC::Permission.new(
+              action: "read", domain: "*", path: ["*"], except: ["audit.LAuthRegrant"],
+            ),
+            Facet::RBAC::Permission.new(
+              action: "read", domain: "audit", path: ["LAuthRegrant"],
+            ),
+          ],
+        )
+        ctx = Facet::RBAC::AuthContext.authenticated("audit_except_regrant", role)
+
+        result = Facet::Audit::List.call(db, auth_context: ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        items = result.as(Facet::Audit::List::Result).items
+        items.any? { |m| m.domain == "audit" && m.doc_type == "LAuthRegrant" }.should be_true
+      end
+    end
+
+    it "applies wildcard except carve-outs to composed child doctypes" do
+      with_db do |db|
+        ensure_domain(db, DOMAIN)
+        parent_body = %({
+          "doctype": "LAuditParent", "domain": "#{DOMAIN}", "schema_version": 1,
+          "aggregate_root": true, "search": "{{ title }}",
+          "fields": {"title": {"type": "string"}},
+          "children": {"children": {"doctype": "LAuditChild", "collection": true}}
+        })
+        child_body = %({
+          "doctype": "LAuditChild", "domain": "#{DOMAIN}", "schema_version": 1,
+          "aggregate_root": false, "member_of": "LAuditParent", "search": "{{ title }}",
+          "fields": {"title": {"type": "string"}}
+        })
+        other_body = %({
+          "doctype": "LAuditOther", "domain": "#{DOMAIN}", "schema_version": 1,
+          "aggregate_root": true, "search": "{{ title }}",
+          "fields": {"title": {"type": "string"}}
+        })
+        [parent_body, child_body, other_body].each do |body|
+          Facet::Document::Create.call(db, "core", "DocType", body, Facet::RBAC::AuthContext.system)
+            .should be_a(Facet::Document::Create::Result)
+        end
+
+        parent = Facet::Document::Create.call(db, DOMAIN, "LAuditParent", %({"title": "parent"}), Facet::RBAC::AuthContext.system)
+        parent.should be_a(Facet::Document::Create::Result)
+        parent_id = parent.as(Facet::Document::Create::Result).projection.id
+        Facet::Document::Create.call(db, DOMAIN, "LAuditChild", %({"title": "child"}), Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)}).should be_a(Facet::Document::Create::Result)
+        Facet::Document::Create.call(db, DOMAIN, "LAuditOther", %({"title": "other"}), Facet::RBAC::AuthContext.system)
+          .should be_a(Facet::Document::Create::Result)
+
+        # An exclusion on the parent removes the parent and its composed child.
+        parent_role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.except_parent",
+          visible_tags: Set.new(["default"]),
+          permissions: [Facet::RBAC::Permission.new(
+            action: "read", domain: "*", path: ["*"], except: ["#{DOMAIN}.LAuditParent"],
+          )],
+        )
+        parent_ctx = Facet::RBAC::AuthContext.authenticated("audit_except_parent", parent_role)
+        result = Facet::Audit::List.call(db, domain: DOMAIN, auth_context: parent_ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        parent_items = result.as(Facet::Audit::List::Result).items
+        parent_items.any? { |m| m.doc_type == "LAuditParent" }.should be_false
+        parent_items.any? { |m| m.doc_type == "LAuditChild" }.should be_false
+        parent_items.any? { |m| m.doc_type == "LAuditOther" }.should be_true
+
+        # An exclusion naming the child through its composition path removes
+        # the child too.
+        child_role = Facet::RBAC::ActiveRole.new(
+          role_id: "audit.except_child",
+          visible_tags: Set.new(["default"]),
+          permissions: [Facet::RBAC::Permission.new(
+            action: "read", domain: "*", path: ["*"], except: ["#{DOMAIN}.LAuditParent.LAuditChild"],
+          )],
+        )
+        child_ctx = Facet::RBAC::AuthContext.authenticated("audit_except_child", child_role)
+        result = Facet::Audit::List.call(db, domain: DOMAIN, auth_context: child_ctx)
+        result.should be_a(Facet::Audit::List::Result)
+        child_items = result.as(Facet::Audit::List::Result).items
+        child_items.any? { |m| m.doc_type == "LAuditChild" }.should be_false
+        child_items.any? { |m| m.doc_type == "LAuditParent" }.should be_true
+      end
+    end
+
     it "keeps the document-history gate non-disclosing (404 on a denied target)" do
       with_db do |db|
         doc = create_test_doc(db, "LAuthDoc")
@@ -773,6 +942,111 @@ describe Facet::Audit do
         # Nothing was applied — the tombstones stand.
         tombstoned = Facet::Mutation::Client.fetch_projection(db, DOMAIN, child_dt, child_id)
         tombstoned.deleted_at.should_not be_nil
+      end
+    end
+
+    it "refuses cluster rollback when the caller can update only the root document" do
+      with_db do |db|
+        a = create_test_doc(db, "ClusOnlyRoot")
+        b = create_test_doc(db, "ClusOnlyOther")
+
+        trace = Facet::Util::ScriptHelpers.ulid
+        cause = Facet::Mutation::Cause.new(
+          kind: Facet::Mutation::CauseKind::Request,
+          trace: trace,
+        )
+        a_upd = Facet::Mutation::Client.update(db, DOMAIN, "ClusOnlyRoot", a[:id],
+          %({"set": [{"path": ["name"], "value": "changed"}], "unset": []}),
+          actioner_id: "spec", cause: cause, mutation_id: trace)
+        Facet::Mutation::Client.update(db, DOMAIN, "ClusOnlyOther", b[:id],
+          %({"set": [{"path": ["name"], "value": "changed"}], "unset": []}),
+          actioner_id: "spec", cause: cause)
+
+        # Update rights on the cluster root are not enough: every affected
+        # document must pass its own gate.
+        role = rbac_role([rbac_perm("update", "#{DOMAIN}.ClusOnlyRoot")])
+        ctx = Facet::RBAC::AuthContext.authenticated("cluster_editor", role)
+
+        result = Facet::Audit::Rollback.call(db, a_upd, ctx, scope: Facet::Audit::Rollback::Scope::Cluster)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+        result.as(Facet::ServiceError).message.should contain("cannot write every document in the cluster")
+
+        Facet::Mutation::Client.fetch_content(db, DOMAIN, "ClusOnlyRoot", a[:id])["name"].as_s.should eq("changed")
+        Facet::Mutation::Client.fetch_content(db, DOMAIN, "ClusOnlyOther", b[:id])["name"].as_s.should eq("changed")
+      end
+    end
+
+    it "refuses cluster rollback when a document born inside the cluster lacks delete permission" do
+      with_db do |db|
+        a = create_test_doc(db, "ClusUpdKeep")
+
+        trace = Facet::Util::ScriptHelpers.ulid
+        cause = Facet::Mutation::Cause.new(
+          kind: Facet::Mutation::CauseKind::Request,
+          trace: trace,
+        )
+        a_upd = Facet::Mutation::Client.update(db, DOMAIN, "ClusUpdKeep", a[:id],
+          %({"set": [{"path": ["name"], "value": "changed"}], "unset": []}),
+          actioner_id: "spec", cause: cause, mutation_id: trace)
+
+        born_id = Facet::Util::ScriptHelpers.ulid
+        Facet::Mutation::Client.create(db, DOMAIN, "ClusUpdBorn", doc_id: born_id,
+          content: %({"name": "born"}),
+          actioner_id: "spec", cause: cause)
+
+        # Update on both documents, but no delete line on the document the
+        # undo would re-tombstone.
+        role = rbac_role([
+          rbac_perm("update", "#{DOMAIN}.ClusUpdKeep"),
+          rbac_perm("update", "#{DOMAIN}.ClusUpdBorn"),
+        ])
+        ctx = Facet::RBAC::AuthContext.authenticated("cluster_updater", role)
+
+        result = Facet::Audit::Rollback.call(db, a_upd, ctx, scope: Facet::Audit::Rollback::Scope::Cluster)
+        result.should be_a(Facet::ServiceError)
+        result.as(Facet::ServiceError).status.should eq(403)
+
+        Facet::Mutation::Client.fetch_content(db, DOMAIN, "ClusUpdKeep", a[:id])["name"].as_s.should eq("changed")
+        Facet::Mutation::Client.fetch_projection(db, DOMAIN, "ClusUpdBorn", born_id).deleted_at.should be_nil
+      end
+    end
+
+    it "restores a cascade cluster when the caller may update every affected document" do
+      with_db do |db|
+        ensure_domain(db, DOMAIN)
+
+        parent_dt = "ClusAllow#{unique_suffix(6)}"
+        child_dt = "#{parent_dt}Cog"
+        parent_defn = %({"doctype": "#{parent_dt}", "domain": "#{DOMAIN}", "aggregate_root": true, "search": "{{ display_name }}", "fields": {"name": {"type": "string"}}, "children": {"items": {"doctype": "#{child_dt}", "collection": true}}})
+        Facet::Document::Create.call(db, "core", "DocType", parent_defn, Facet::RBAC::AuthContext.system)
+        child_defn = %({"doctype": "#{child_dt}", "domain": "#{DOMAIN}", "member_of": "#{parent_dt}", "fields": {"label": {"type": "string"}}})
+        Facet::Document::Create.call(db, "core", "DocType", child_defn, Facet::RBAC::AuthContext.system)
+
+        parent_res = Facet::Document::Create.call(db, DOMAIN, parent_dt, %({"name": "Parent"}), Facet::RBAC::AuthContext.system)
+        parent_id = parent_res.as(Facet::Document::Create::Result).projection.id
+        child_res = Facet::Document::Create.call(
+          db, DOMAIN, child_dt, %({"label": "Cog"}), Facet::RBAC::AuthContext.system,
+          meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
+        )
+        child_id = child_res.as(Facet::Document::Create::Result).projection.id
+
+        del_result = Facet::Document::Delete.call(db, DOMAIN, parent_dt, parent_id, Facet::RBAC::AuthContext.system)
+        root_mut_id = del_result.as(Facet::Document::Delete::Result).mutation_id
+
+        role = rbac_role([
+          rbac_perm("read", "#{DOMAIN}.#{parent_dt}"),
+          rbac_perm("update", "#{DOMAIN}.#{parent_dt}"),
+          rbac_perm("update", "#{DOMAIN}.#{child_dt}"),
+        ])
+        ctx = Facet::RBAC::AuthContext.authenticated("cluster_restorer", role)
+
+        result = Facet::Audit::Rollback.call(db, root_mut_id, ctx, scope: Facet::Audit::Rollback::Scope::Cluster)
+        result.should be_a(Facet::Audit::Rollback::ClusterResult)
+        result.as(Facet::Audit::Rollback::ClusterResult).documents.size.should eq 2
+
+        Facet::Mutation::Client.fetch_projection(db, DOMAIN, parent_dt, parent_id).deleted_at.should be_nil
+        Facet::Mutation::Client.fetch_projection(db, DOMAIN, child_dt, child_id).deleted_at.should be_nil
       end
     end
   end

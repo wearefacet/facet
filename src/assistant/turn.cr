@@ -330,6 +330,16 @@ module Facet
         false
       end
 
+      # Returns the conversation id of the turn carrying `turn_token`, or
+      # `nil` when no row does. Backs the cancel route's ownership check.
+      def self.conversation_id_for_token(db : DB::Connection, turn_token : String) : String?
+        db.query_one?(
+          "SELECT conversation_id FROM agent_turns WHERE turn_token = $1 LIMIT 1",
+          turn_token,
+          as: String,
+        )
+      end
+
       # Returns the ordered turns for a conversation (by `idx`).
       def self.list(db : DB::Connection, conversation_id : String) : Array(Record)
         rows = [] of Record

@@ -6,6 +6,7 @@ require "base64"
 require "openssl"
 require "../database"
 require "../mutation/client"
+require "../iam/credential_revocation"
 require "../iam/helpers"
 require "../iam/jwt"
 require "../iam/redis_session"
@@ -326,6 +327,7 @@ module Facet
         #
         # DPoP: the caller verified the proof before consuming the grant's
         # single-use state (B-55); the thumbprint binds the session and JWT.
+        password_version = IAM::CredentialRevocation.password_version(db, account_id)
         session_id, refresh_id = IAM::RedisSession.create_app_session(
           account_id: account_id,
           active_role: role_id,
@@ -334,6 +336,7 @@ module Facet
           user_agent: user_agent,
           ip: ip,
           dpop_jkt: cnf_jkt,
+          password_version: password_version,
         )
         payload, _exp = IAM::JWT.build_app_payload(
           account_id: account_id,
@@ -351,7 +354,8 @@ module Facet
       # Redeems an MCP-branch code. Skips `app.App` loading and `GrantResolver`
       # entirely; re-validates that the account still holds the pinned role, then
       # mints an access token carrying `aud` (= resource) + `role` and **no
-      # `app` claim**. The session is browser-session-shaped — no `app` field.
+      # `app` claim**. The session carries `KIND_MCP`, the `audience` resource,
+      # the issuing `client_id`, and a pinned role.
       #
       # `cnf_jkt` is the DPoP thumbprint `call` verified before the code was
       # consumed (nil = plain bearer issuance) — threaded through so the proof
@@ -382,12 +386,16 @@ module Facet
         raise Error.new("invalid_grant",
           "Role '#{role_id}' no longer exists", 400) unless role_content
 
-        session_id, refresh_id = IAM::RedisSession.create(
+        password_version = IAM::CredentialRevocation.password_version(db, record.account_id)
+        session_id, refresh_id = IAM::RedisSession.create_mcp_session(
           account_id: record.account_id,
           active_role: role_id,
+          client_id: record.client_id,
+          audience: resource,
           user_agent: user_agent,
           ip: ip,
           dpop_jkt: cnf_jkt,
+          password_version: password_version,
         )
         payload, _exp = IAM::JWT.build_access_payload(
           account_id: record.account_id,

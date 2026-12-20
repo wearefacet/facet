@@ -451,6 +451,8 @@ Facet::Document::Update.call(
 
 Service for soft-deleting a document. Inserts a `delete` mutation, which causes the PL/pgSQL trigger to set the `deleted_at` tombstone.
 
+Deleting an owned composition parent cascade-tombstones every live owned child (`member_of`). The complete cascade set is preflighted before any write: every affected child must pass the `delete` enforcer (class gate, row scope, and app grant). One denial aborts the whole delete — no parent or child mutation is written.
+
 ### Public API
 
 ```crystal
@@ -471,7 +473,8 @@ Facet::Document::Delete.call(
 | `Error` | `status : Int32`, `message : String`, `details : Array(ValidationError)?` | Failure — see [`ValidationError`](../../../src/validation_error.cr) (`field`/`message`/`code`) |
 2. Fetch the doctype definition and the current projection (returns 410 if already deleted)
 3. Run the Lua `delete()` lifecycle hook (if defined)
-4. Insert a `delete` mutation
+4. Preflight the complete owned-child cascade set with the `delete` enforcer
+5. Insert a `delete` mutation and tombstone the preflighted cascade targets
 
 ---
 
@@ -577,6 +580,7 @@ The order fixes placeholder numbering. The clauses AND-compose, so the order doe
 - **Datetime normalization** — values on `datetime` fields and the `created_at` / `updated_at` / `deleted_at` system columns convert to UTC RFC-3339 through `Util::TimeHelper.resolve_bound` before binding (see AGENTS.md → Time / Timezone).
 - **Relative dates** — a filter value in the relative-date grammar resolves against the request clock before binding: `[+|-]<n><unit>…` with units `y` (calendar year), `mo` (calendar month), `w`, `d`, `h`, `m` (minute), `s`. A leading `-` is in the past, `+` or no sign in the future; the sign applies to every component. Months and years are calendar steps with a day clamp (`-1mo` from Mar 31 is Feb 28); weeks and below are fixed-length. `m` is a **minute** and `mo` a **month**. On a `datetime` field or a system timestamp the bound is the exact instant; on a `date` field it truncates to the UTC calendar day. `__lte` widens a relative bound to the end of its day and `__gt` narrows it to the start, so `created_at__lte=-7d` covers the whole seventh day back; `__gte`, `__lt` and `__between` stay exact. A relative value carrying `h`, `m` or `s` against a `date` field raises `FilterGrammarError` (reason `relative_date_time_unit`) — a calendar date has no clock. A string that only looks like a relative date (`-1x`) falls through to the ISO-8601 path and answers no-match, like any malformed value. Range bounds (`period` / `dateperiod`) resolve the same way, with a `dateperiod` bound truncated to its day.
 - A `period` / `dateperiod` filter with a non-range operator (e.g. `__gte`) drops silently.
+- **Filter resource caps** — `validate_filters!` rejects a filter map above `Util::FilterSet::MAX_FILTERS` (reason `too_many_filters`) and a container value list above `Util::FilterSet::MAX_CONTAINER_VALUES` (reason `too_many_filter_values`) with `422`. The compiled bind count is capped at `Util::FilterSet::MAX_FILTER_BINDS` (reason `too_many_filter_binds`, `422`). See [`filter-set.md`](filter-set.md) → Resource caps.
 
 ---
 
@@ -603,6 +607,8 @@ Facet::Document::List.call(
 | Type | Fields | Description |
 |---|---|---|
 | `Result` | `items : Array(Mutation::Client::Projection)`, `total : Int64` | Paginated results |
+
+Page offsets are computed in `Int64` by `Util::Pagination.offset`. A `page` or `items_per_page` below 1, or an offset above `Int32::MAX`, returns a `422` `ServiceError` (`Util::Pagination.error`) before any SQL runs.
 
 ### Filter syntax
 

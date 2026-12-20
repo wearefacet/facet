@@ -46,6 +46,21 @@ module Facet
         role_enabled?(content)
       end
 
+      # True when the auth context carries no authenticated identity: the
+      # fail-closed `denied` principal or the anonymous-role fallback (both
+      # use the reserved `"anonymous"` account id). The system bypass and
+      # the preview capability are authenticated identities and answer
+      # false.
+      def self.anonymous?(auth_context : RBAC::AuthContext) : Bool
+        return false if auth_context.system? || auth_context.preview?
+
+        principal = auth_context.principal
+        return false unless principal.is_a?(RBAC::Principal::Real)
+
+        account_id = principal.account_id
+        account_id.empty? || account_id == "anonymous"
+      end
+
       # Same gate for an `AuthContext`: the system bypass is internal and
       # unrestricted; every principal without a loaded active role (the
       # denied anonymous principal, the preview capability) fails closed;
@@ -58,12 +73,11 @@ module Facet
       # `^[a-z][a-z0-9_]*$` (no dots), so the prefix is unambiguous.
       def self.allowed?(db : DB::Connection, auth_context : RBAC::AuthContext) : Bool
         return true if auth_context.system?
+        return false if anonymous?(auth_context)
 
         principal = auth_context.principal
         return false unless principal.is_a?(RBAC::Principal::Real)
 
-        account_id = principal.account_id
-        return false if account_id.empty? || account_id == "anonymous"
         allowed_for_role?(db, "iam.Roles.#{principal.active_role.role_id}")
       end
 

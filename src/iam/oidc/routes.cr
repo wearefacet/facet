@@ -5,7 +5,9 @@ require "json"
 require "kemal"
 require "base64"
 require "openssl"
+require "http/cookie"
 require "http/params"
+require "crypto/subtle"
 require "uri"
 require "../../database"
 require "../../event"
@@ -25,17 +27,27 @@ module Facet
       # Browser-facing routes for inbound federated login:
       #
       # - `GET /auth/oidc/:provider` — starts the flow: mints state + nonce
-      #   + PKCE verifier, stores them one-shot in Redis, and 302s to the
-      #   IdP's authorization endpoint.
-      # - `GET /auth/oidc/:provider/callback` — consumes the state row
-      #   first, exchanges the code (PKCE verifier attached), verifies the
-      #   id_token, and resolves the identity. Success sets the session
-      #   cookies and redirects to `/`; every denial redirects to
+      #   + PKCE verifier, stores them one-shot in Redis, binds the state to
+      #   the browser with an HttpOnly flow cookie, and 302s to the IdP's
+      #   authorization endpoint.
+      # - `GET /auth/oidc/:provider/callback` — requires the query state to
+      #   match the flow cookie before consuming the state row, exchanges
+      #   the code (PKCE verifier attached), verifies the id_token, and
+      #   resolves the identity. Success sets the session cookies and
+      #   redirects to `/`; every denial redirects to
       #   `/Login?error=oidc_denied` — one generic code, no detail.
       #
-      # Both routes are GET redirects — no CSRF guard needed. They are made
+      # Both routes are GET redirects — no CSRF guard needed. The flow
+      # cookie binds the one-shot state to the initiating browser, which
+      # blocks login CSRF from a captured callback URL. They are made
       # public through a prefix rule in `AuthHandler`.
       module Routes
+        # HttpOnly cookie that binds the flow state to the browser that
+        # started it. The path covers both the start route and its callback;
+        # the lifetime matches the Redis state row.
+        FLOW_COOKIE      = "oidc_flow"
+        FLOW_COOKIE_PATH = "/auth/oidc"
+
         # Registers the OIDC routes on the Kemal router.
         def self.register : Nil
           # ── GET /auth/oidc/:provider ────────────────────────────
@@ -56,6 +68,7 @@ module Facet
             nonce = Random::Secure.hex(32)
             verifier = Random::Secure.urlsafe_base64(48)
             State.create(state, provider.name, nonce, verifier)
+            set_flow_cookie(env, state)
 
             query = ::URI::Params.build do |form|
               form.add("response_type", "code")
@@ -76,6 +89,7 @@ module Facet
               handle_callback(db, env)
             end
             Event::Publisher.flush
+            clear_flow_cookie(env)
 
             case result
             in TokenEmitter::Result
@@ -99,9 +113,19 @@ module Facet
             return Facet::ServiceError.new(401, "Login denied")
           end
 
+          # The query state must match the browser-bound flow cookie before
+          # the state row is consumed: a callback URL replayed in another
+          # browser fails here, closing the login-CSRF path.
+          state = verified_callback_state(env)
+          unless state
+            Helpers.write_login_event(db, "system:oidc", "oidc_denied",
+              "State missing or not bound to the initiating browser")
+            return Facet::ServiceError.new(401, "Login denied")
+          end
+
           # Consume the state row before acting on it — a replayed or
           # fabricated state is denied here.
-          stored = env.params.query["state"]?.try { |s| State.consume(s) }
+          stored = State.consume(state)
           unless stored && stored.provider == provider.name
             Helpers.write_login_event(db, "system:oidc", "oidc_denied",
               "State missing, expired, consumed, or provider mismatch")
@@ -232,6 +256,47 @@ module Facet
 
         private def self.redirect_uri(provider_name : String) : String
           "#{Facet::Config.instance.scheme_base_url}/auth/oidc/#{provider_name}/callback"
+        end
+
+        # Validates that the callback's `state` query parameter matches the
+        # flow cookie in constant time. Returns the state on success, nil on
+        # a missing or mismatched binding.
+        private def self.verified_callback_state(env) : String?
+          state = env.params.query["state"]?
+          return nil if state.nil? || state.empty?
+          flow_cookie = env.request.cookies[FLOW_COOKIE]?.try(&.value)
+          return nil if flow_cookie.nil?
+          return nil unless Crypto::Subtle.constant_time_compare(state, flow_cookie)
+          state
+        end
+
+        # Sets the HttpOnly flow cookie that binds the state to the initiating
+        # browser. SameSite=Lax still returns it on the IdP's top-level GET
+        # redirect; `Secure` follows the shared `iam.secure_cookies` setting.
+        private def self.set_flow_cookie(env, state : String) : Nil
+          env.response.cookies << ::HTTP::Cookie.new(
+            FLOW_COOKIE,
+            state,
+            path: FLOW_COOKIE_PATH,
+            max_age: STATE_TTL,
+            http_only: true,
+            secure: Config.secure_cookies,
+            samesite: ::HTTP::Cookie::SameSite::Lax,
+          )
+        end
+
+        # Expires the flow cookie on every callback attempt so a stale binding
+        # never outlives the one-shot state row.
+        private def self.clear_flow_cookie(env) : Nil
+          env.response.cookies << ::HTTP::Cookie.new(
+            FLOW_COOKIE,
+            "",
+            path: FLOW_COOKIE_PATH,
+            expires: Time.utc(2000, 1, 1),
+            http_only: true,
+            secure: Config.secure_cookies,
+            samesite: ::HTTP::Cookie::SameSite::Lax,
+          )
         end
 
         # The single generic denial redirect — every failure funnels here.

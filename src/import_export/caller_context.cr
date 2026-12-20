@@ -5,17 +5,18 @@ require "json"
 require "../database"
 require "../rbac"
 require "../iam/helpers"
+require "../iam/live_principal"
 
 module Facet
   module ImportExport
     # Rebuilds an enqueue-time caller identity into an execution-time
     # `RBAC::AuthContext`, shared by the export and import job handlers.
     #
-    # Roles, apps, and grants re-read from their live projections when the
-    # job runs, so an authorization change between enqueue and execution
-    # applies — the same contract the export job holds. A vanished or
-    # unusable role, app, or grant raises `Jobs::JobError`: silently
-    # downgrading the caller would hide the authorization change.
+    # The account, role assignment, role, app, grant, and API key re-read
+    # from their live state when the job runs, so a revocation or
+    # authorization change between enqueue and execution applies. A revoked
+    # or unusable identity raises `Jobs::JobError`: silently downgrading the
+    # caller would hide the authorization change.
     module CallerContext
       Log = ::Log.for("facet.import_export.caller_context")
 
@@ -27,16 +28,16 @@ module Facet
         api_key_id : String?
 
       def self.rebuild(db : DB::Connection, caller : Caller) : RBAC::AuthContext
-        if app_id = caller.app_id
-          rebuild_app_scoped(db, caller, app_id) ||
-            raise Jobs::JobError.new("Import/export app grant for #{app_id} no longer resolvable")
-        elsif api_key_id = caller.api_key_id
-          RBAC::AuthContext.api_key(caller.account_id, load_role(db, caller), api_key_id)
-        elsif caller.role_id
-          RBAC::AuthContext.authenticated(caller.account_id, load_role(db, caller))
-        else
-          RBAC::AuthContext.system(caller.account_id)
+        if caller.app_id.nil? && caller.api_key_id.nil? && caller.role_id.nil?
+          return RBAC::AuthContext.system(caller.account_id)
         end
+
+        role_id = caller.role_id ||
+                  raise Jobs::JobError.new("Import/export job carries no role id for account #{caller.account_id}")
+
+        IAM::LivePrincipal.auth_context!(db, caller.account_id, role_id, caller.app_id, caller.api_key_id)
+      rescue ex : IAM::LivePrincipal::Invalid
+        raise Jobs::JobError.new("Import/export #{ex.message}")
       end
 
       # The role reference a job payload carries for a real caller: the
@@ -50,37 +51,42 @@ module Facet
         "iam.Roles.#{principal.active_role.role_id}"
       end
 
-      private def self.rebuild_app_scoped(db : DB::Connection, caller : Caller, app_id : String) : RBAC::AuthContext?
-        app_content = fetch_live(db, "app", "App", app_id)
-        return nil if app_content.nil?
-        return nil unless app_content.as_h["status"]?.try(&.as_s) == "active"
+      # Extracts the identity references a job payload carries. Returns `nil`
+      # when the payload has no account id or is not a JSON object.
+      def self.caller_from_payload(payload : Hash(String, JSON::Any)) : Caller?
+        account_id = payload["account_id"]?.try(&.as_s?)
+        return nil unless account_id
 
-        app_scope = RBAC::AppScope.from_content(app_id, app_content)
-        active_role = load_role(db, caller)
-        return nil unless RBAC::GrantResolver.role_usable?(app_scope, active_role)
-
-        effective = RBAC::GrantResolver.resolve(app_scope, active_role)
-        return nil if effective.empty?
-
-        RBAC::AuthContext.app_scoped(caller.account_id, active_role, effective, app_id, caller.api_key_id)
-      end
-
-      private def self.load_role(db : DB::Connection, caller : Caller) : RBAC::ActiveRole
-        role_id = caller.role_id ||
-                  raise Jobs::JobError.new("Import/export job carries no role id for account #{caller.account_id}")
-
-        content = IAM::Helpers.find_role_content(db, role_id) ||
-                  raise Jobs::JobError.new("Import/export role #{role_id} no longer exists")
-
-        RBAC::ActiveRole.from_projection_content(content)
-      end
-
-      private def self.fetch_live(db : DB::Connection, domain : String, doc_type : String, id : String) : JSON::Any?
-        db.query_one?(
-          "SELECT content FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL",
-          domain, doc_type, id,
-          as: JSON::Any,
+        Caller.new(
+          account_id: account_id,
+          role_id: payload["role_id"]?.try(&.as_s?),
+          app_id: payload["app_id"]?.try(&.as_s?),
+          api_key_id: payload["api_key_id"]?.try(&.as_s?),
         )
+      end
+
+      def self.caller_from_payload(payload : JSON::Any) : Caller?
+        hash = payload.as_h?
+        hash ? caller_from_payload(hash) : nil
+      end
+
+      # Full caller provenance match: the job's stored account, role, app,
+      # and API key must all equal the live request's identity. A different
+      # app, key, or role for the same account is not the requester.
+      def self.same_provenance?(caller : Caller, auth : RBAC::AuthContext) : Bool
+        caller.account_id == auth.account_id &&
+          caller.role_id == role_reference(auth) &&
+          caller.app_id == auth.app_id &&
+          caller.api_key_id == auth.api_key_id
+      end
+
+      # Nilable wrapper around `rebuild` for HTTP routes whose refusal is a
+      # non-disclosing `404`: a stored caller that is no longer live answers
+      # `nil`.
+      def self.rebuild_or_nil(db : DB::Connection, caller : Caller) : RBAC::AuthContext?
+        rebuild(db, caller)
+      rescue Jobs::JobError
+        nil
       end
     end
   end

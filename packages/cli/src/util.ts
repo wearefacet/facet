@@ -3,6 +3,11 @@
 
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 
+/** The web UI page where an account creates its own API keys. */
+export function apiKeysSettingsUrl(instanceUrl: string): string {
+	return `${instanceUrl.replace(/\/+$/, '')}/Settings/api-keys`;
+}
+
 /** Renders any thrown value as a readable message. */
 export function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);

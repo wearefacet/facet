@@ -30,7 +30,7 @@ module SeededBaseline
   # snapshot, the restore, and the TRUNCATE statement. FK children of
   # `projections` (`secrets`, `auth_state`) are handled by the TRUNCATE's
   # CASCADE, exactly as the spec hook does.
-  TABLES = %w[mutations projections agent_conversations agent_turns assistant_usage account_settings secret_staging]
+  TABLES = %w[mutations projections agent_conversations agent_turns assistant_usage account_settings secret_staging oauth_clients]
 
   TRUNCATE_SQL = "TRUNCATE #{TABLES.join(", ")} RESTART IDENTITY CASCADE"
 

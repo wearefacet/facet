@@ -98,13 +98,16 @@ module Facet
         pre_result = pre_auth_checks(db, account_id, account[:status], account[:service_account], ip)
         return pre_result if pre_result.is_a?(Facet::ServiceError)
 
-        # 3. Verify password against the `password` slot. `nil` (missing
-        # slot) and `false` (mismatch) both take the invalid-credentials
-        # path — the nil path burns a dummy bcrypt comparison, so an
-        # unknown account and a wrong password cost the same time.
+        # 3. Verify password against the `password` slot. The returned
+        # version is the one read with the hash, so a concurrent password
+        # write cannot make this login mint a session under the new
+        # version. `nil` (missing slot or mismatch) takes the
+        # invalid-credentials path — the missing-slot path burns a dummy
+        # bcrypt comparison, so an unknown account and a wrong password
+        # cost the same time.
         doc_ref = "iam.Account.#{account_id}"
-        verified = Secrets.verify(db, doc_ref, "password", password)
-        unless verified
+        password_version = Secrets.verify_version(db, doc_ref, "password", password)
+        unless password_version
           attempts = LoginThrottle.increment_pwd_attempts(account_id)
           LoginThrottle.increment_ip_attempts(ip) if ip
           remaining = (MAX_PWD_ATTEMPTS - attempts).clamp(0, MAX_PWD_ATTEMPTS)
@@ -135,7 +138,7 @@ module Facet
         resolved_role = role_result.as(String)
 
         # 6. MFA gate, or emit tokens
-        finish_login(db, account, resolved_role, cookie, user_agent, ip)
+        finish_login(db, account, resolved_role, cookie, user_agent, ip, password_version)
       end
 
       # ── Private ──────────────────────────────────────────────────
@@ -154,6 +157,7 @@ module Facet
         cookie : Bool,
         user_agent : String?,
         ip : String?,
+        password_version : Int32,
       ) : TokensEmitted | MFARequired | EnrollmentRequired | Facet::ServiceError
         account_id = account[:id]
 
@@ -167,7 +171,7 @@ module Facet
           return setup if setup.is_a?(Facet::ServiceError)
 
           enroll_token = EnrollToken.create_enroll_token(account_id, resolved_role, cookie,
-            user_agent: user_agent, ip: ip)
+            user_agent: user_agent, ip: ip, password_version: password_version)
           return EnrollmentRequired.new(
             enroll_token: enroll_token,
             secret: setup.secret,
@@ -176,7 +180,7 @@ module Facet
         end
 
         if mfa_gate_active?(db, account[:mfa_enabled])
-          challenge_id = create_mfa_challenge(db, account_id, resolved_role, cookie, user_agent, ip)
+          challenge_id = create_mfa_challenge(db, account_id, resolved_role, cookie, user_agent, ip, password_version)
           return challenge_id if challenge_id.is_a?(Facet::ServiceError)
           return MFARequired.new(challenge_id: challenge_id)
         end
@@ -188,7 +192,7 @@ module Facet
           AccountPatch.call(db, account_id, {"status" => JSON::Any.new("active")})
         end
 
-        emit_result = emit_tokens(db, account_id, resolved_role, cookie, user_agent, ip)
+        emit_result = emit_tokens(db, account_id, resolved_role, cookie, user_agent, ip, password_version)
         return emit_result if emit_result.is_a?(Facet::ServiceError)
 
         Helpers.write_login_event(db, account_id, "login", "Role: #{resolved_role}")
@@ -332,6 +336,7 @@ module Facet
         cookie_requested : Bool,
         user_agent : String?,
         ip : String?,
+        password_version : Int32,
       ) : String | Facet::ServiceError
         if LoginThrottle.get_challenge_issues(account_id) >= MAX_CHALLENGE_ISSUES
           LoginThrottle.set_lockout(account_id)
@@ -350,6 +355,7 @@ module Facet
           "attempts_remaining", "5",
           "user_agent", user_agent || "",
           "ip", ip || "",
+          "password_version", password_version.to_s,
         )
         r.expire("challenge:#{challenge_id}", CHALLENGE_TTL)
         LoginThrottle.increment_challenge_issues(account_id)
@@ -367,8 +373,10 @@ module Facet
         cookie : Bool,
         user_agent : String?,
         ip : String?,
+        password_version : Int32?,
       ) : TokenEmitter::Result | Facet::ServiceError
-        SessionEmit.call(db, account_id, active_role, cookie, user_agent: user_agent, ip: ip)
+        SessionEmit.call(db, account_id, active_role, cookie,
+          user_agent: user_agent, ip: ip, password_version: password_version)
       end
     end
   end

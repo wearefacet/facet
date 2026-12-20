@@ -117,8 +117,11 @@ An MCP client discovers the authorization server through the RFC 9728 PRM
 document, then self-registers through RFC 7591 dynamic client registration
 (`POST /OAuth/register`, advertised as `registration_endpoint` in the
 AS metadata — see [`oauth.md`](oauth.md) → Dynamic client registration).
-Registration is stateless: the client_id is an opaque public-client id, and
-the consent screen plus PKCE carry the security.
+Registration persists the client id and its redirect URIs in `oauth_clients`
+through `OAuth::ClientStore`. The MCP authorize branch requires the
+`client_id` to name a registered client and the presented `redirect_uri` to
+match one of that client's registered URIs; the consent screen and PKCE
+remain additional controls.
 
 The existing authorize/token endpoints branch on the RFC 8707 `resource`
 parameter. When `resource` names a per-role MCP identifier:
@@ -133,12 +136,16 @@ parameter. When `resource` names a per-role MCP identifier:
   redirect-eligible `AccessDenied`. Delegated app tokens (the non-`resource`
   branch) are never gated by the field.
 - `Token.call` mints an access token with `aud` + `role` and **no `app`
-  claim**, backed by a browser-session-shaped Redis session (empty `app`).
-- Refresh dispatches on session shape: MCP sessions revalidate account-active
-  + role-held + the `mcp` connectivity channel only (`Refresh.call_mcp` — a
-  role that lost the channel loses its MCP sessions at the next refresh;
-  the still-live access token stays valid to its TTL); app sessions keep
-  grant revalidation (`Refresh.call`).
+  claim**, backed by an explicit MCP Redis session (`kind: mcp`, the stored
+  resource `audience`, the issuing `client_id`, and a pinned role; `app`
+  stays empty).
+- Refresh dispatches on the explicit session kind: MCP sessions
+  (`Refresh.call_mcp`) require the bound `client_id`, revalidate the stored
+  audience against the pinned role, and revalidate account-active + role-held
+  + the `mcp` connectivity channel only (a role that lost the channel loses
+  its MCP sessions at the next refresh; the still-live access token stays
+  valid to its TTL). App sessions keep grant revalidation (`Refresh.call`),
+  and a kind mismatch is refused without revoking the session.
 
 ## Tool catalogue
 

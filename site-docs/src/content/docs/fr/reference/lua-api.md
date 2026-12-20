@@ -46,6 +46,7 @@ Chaque fonction `document.*` lève une erreur Lua rattrapable en cas d’échec.
 | `util.json_decode` | `json_str` | Parses a JSON string and returns a Lua table/array/value. Not available in transient contexts. |
 | `util.json_encode` | `value` | Serialises any Lua value (table, string, number, boolean, nil) to a JSON string. Not available in transient contexts. |
 | `util.oidc_name_tombstoned` | `s` | True when a tombstoned `iam.OIDCProvider` still holds `name`. Lifecycle contexts only. |
+| `util.origin_owned` | `origin, host, redirect_uris, slug, no_asset` | True when the origin is a valid bare origin owned by the app: its scheme and host match the app's `host`, a `redirect_uris` entry, or the automatic app-hosting domain, or it is a loopback origin. |
 | `util.role_has_channel` | `role_id, channel` | True when the named role's `connectivity` array carries the channel. Lifecycle contexts only. |
 | `util.safe_webhook_url` | `s` | The host half of the webhook target rule: true when the URL's host resolves and every resolved address is public or on `webhook.allowed_hosts`; a host that does not resolve answers false. |
 | `util.sha256` | `s` | SHA-256 hex digest. |

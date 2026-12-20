@@ -227,9 +227,10 @@ module Facet
       #
       # The gate is re-checked here (deny-only-`Denied`) so a future caller
       # cannot bypass by calling `Grants` directly — the same discipline
-      # `mint_ephemeral_for_app` applies. The grant binds to the artifact's
-      # first owner row of any kind (the `_account` standalone-upload row
-      # qualifies); an artifact with no owner rows at all cannot bind a
+      # `mint_ephemeral_for_app` applies. Job artifacts are refused even
+      # when a legacy `_account` owner row exists. The grant binds to the
+      # artifact's first owner row of any kind (the `_account` standalone-upload
+      # row qualifies); an artifact with no owner rows at all cannot bind a
       # grant and answers `403` — such rows are prune-eligible debris; the
       # operator purges them instead of downloading.
       def self.mint_ephemeral_for_operator(
@@ -242,6 +243,10 @@ module Facet
 
         artifact = load_live_artifact(db, artifact_id)
         return artifact if artifact.is_a?(Error)
+
+        # A job artifact is never served through the operator fallback,
+        # including a legacy row that still carries an `_account` owner.
+        return Error.new(403, "Forbidden") if ::Facet::Artifact::Store.job_artifact?(db, artifact_id)
 
         owner = pick_first_owner(db, artifact_id)
         return Error.new(403, "Forbidden") unless owner

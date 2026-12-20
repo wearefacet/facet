@@ -2,7 +2,7 @@
 
 File storage for `file`-typed doctype fields and inline `urn:facet:artifact:…` links in longtext. Bytes live in object storage (filesystem or S3); metadata and access control live in PostgreSQL. The S3 byte paths read and write through the awscr client directly — the `shrine.cr` S3 storage methods are bypassed (see *S3 byte paths* below).
 
-**Files covered:** `db/migrations/0003_artifacts.sql`, `src/artifact/config.cr`, `src/config.cr`, `src/doctype/field_types/file_type.cr`, `src/document/artifact_refs.cr`, `src/artifact/uploader.cr`, `src/artifact/store.cr`, `src/artifact/access.cr` (incl. `can_read_for_app?`), `src/artifact/grants.cr` (incl. `mint_ephemeral_for_app`), `src/artifact/upload_grants.cr` (signed upload capability), `src/artifact/routes.cr` (incl. the `/download` gateway; route bodies are private `handle_*` helpers, the download route `serve_*` helpers, and the shared `perform_account_upload` tail), `src/artifact/serve.cr` (`Artifact::Serve` — `stream_artifact`, `parse_range`), `src/artifact/multipart.cr`, `src/artifact/owners.cr`, `src/artifact/prune.cr`.
+**Files covered:** `db/migrations/0003_artifacts.sql`, `db/migrations/0019_job_artifacts.sql`, `src/artifact/config.cr`, `src/config.cr`, `src/doctype/field_types/file_type.cr`, `src/document/artifact_refs.cr`, `src/artifact/uploader.cr`, `src/artifact/store.cr`, `src/artifact/access.cr` (incl. `can_read_for_app?`), `src/artifact/grants.cr` (incl. `mint_ephemeral_for_app`), `src/artifact/upload_grants.cr` (signed upload capability), `src/artifact/routes.cr` (incl. the `/download` gateway; route bodies are private `handle_*` helpers, the download route `serve_*` helpers, and the shared `perform_account_upload` tail), `src/artifact/serve.cr` (`Artifact::Serve` — `stream_artifact`, `parse_range`), `src/artifact/multipart.cr`, `src/artifact/upload_limits.cr`, `src/artifact/owners.cr`, `src/artifact/prune.cr`.
 
 > Scope of this document is the artifact subsystem: the data model, the two invariants, the transversal-by-design rationale, the dedup timing oracle, upload, multipart intake, access control, signed grants, and the owner-append lifecycle flows. Reference tracking (`Document::ArtifactRefs`) is implemented and documented in [`document.md`](document.md#documentartifactrefs). Prune and reconcile are documented in [`doc/backend/cli.md`](cli.md).
 
@@ -74,8 +74,9 @@ The `signature_sha256` index on `artifacts` is **not `UNIQUE`** — that is by d
 | `artifact_owners` | Provenance — who uploaded which bytes, against which document field. Drives the ACL. | Invariant #2. |
 | `artifact_grants` | Signed capability URLs — the only path bytes reach an unauthenticated caller. | See `db/migrations/0003_artifacts.sql` for the column layout. |
 | `artifact_references` | Prune bookkeeping. Projections rebuilt from the mutation log. Never participates in an access decision. | Prune consequence above. |
+| `job_artifacts` | Durable job-artifact marker — keeps job artifacts out of the generic gateway after the `background_jobs` row is pruned. | See `db/migrations/0019_job_artifacts.sql`. |
 
-Column-level details are in `db/migrations/0003_artifacts.sql`. Three shape notes worth surfacing:
+Column-level details are in `db/migrations/0003_artifacts.sql` and `db/migrations/0019_job_artifacts.sql`. Three shape notes worth surfacing:
 
 | Column | Note |
 |---|---|
@@ -111,7 +112,7 @@ The artifact subsystem reads four top-level YAML keys plus an `artifact:` sectio
 | `prune_after_days` | `Int32` | `30` | Eligibility window for prune. An artifact whose `artifact_references` rows are all older than this is treated as unreferenced by the references clause. `0` keeps every artifact forever — the prune returns nothing. **Hot key:** resolves through `core.SystemSettings` at every prune run — see [`system-settings.md`](system-settings.md). |
 | `grant_ttl_seconds` | `Int32` | `3600` | Signed-URL TTL for non-media types (documents, images). Long enough to outlive a normal "render page → click link" round-trip on human-paced browsing. **Hot key:** resolves at every ephemeral mint. |
 | `grant_ttl_media_seconds` | `Int32` | `21_600` | Signed-URL TTL for `audio/*` and `video/*` — long enough that a seek mid-playback doesn't hit an expired URL. **Hot key:** resolves at every ephemeral mint. |
-| `max_upload_bytes` | `Int64` | `52_428_800` (50 MiB) | Hard cap on a single upload's body size. Enforced before the request touches disk so an oversized upload returns `413` without spooling a tempfile. |
+| `max_upload_bytes` | `Int64` | `52_428_800` (50 MiB) | Hard cap on a single uploaded file's size. Enforced while streaming the request body, so an oversized upload returns `413` without spooling the full body. The multipart whole-request cap adds the `$content` part allowance (1 MiB) and 64 KiB of framing headroom. |
 | `upload_grant_ttl_seconds` | `Int32` | `300` | TTL of a signed upload capability (`Artifact::UploadGrants`) — the one-time URL an MCP agent POSTs its multipart body to. Short by design: a mint-to-upload gap is seconds, not hours. |
 | `grant_prune_days` | `Int32` | `7` | Retention window for expired `ephemeral` grant rows: a row leaves `artifact_grants` once it expired at least this long ago. `0` keeps every expired row forever — the prune returns nothing. **Hot key:** resolves through `core.SystemSettings` at every prune pass — see [`system-settings.md`](system-settings.md). |
 | `grant_prune_cron` | `String` | `"0 5 * * *"` | Schedule of the expired-grant prune task (`Cron::ArtifactGrantPrune`), daily at 05:00 — offset after the secrets prune at 04:45. |
@@ -173,8 +174,9 @@ Doctype authors declare `publish_artifact` in the `actions` map of any doctype w
 One multipart request. No chunking, no session, no pre-flight. The uploader lives in `src/artifact/uploader.cr` (`Artifact::Uploader.upload`) and is driven by the multipart intake below.
 
 ```
-1. Parse multipart, enforce max_upload_bytes → 413.        (before touching disk)
-2. Spool to tempfile, compute sha256.
+1. Stream the multipart body under the byte caps; enforce max_upload_bytes → 413.
+   An oversized part or request is rejected mid-stream; tempfiles are deleted.
+2. Spool to tempfile, compute sha256 from the spooled bytes.
 3. Look up candidate rows by sha256.
      → first candidate the caller can read: reuse it, skip the put.
      → none: put the object, remember the path.
@@ -215,10 +217,10 @@ Agent surfaces (MCP) cannot call the REST upload route: an MCP bearer carries th
 
 - **Single-use** — the consume is a read-then-delete Lua script; the first POST wins, every later POST of the same URL answers `already_used`.
 - **TTL-bounded** — `artifact.upload_grant_ttl_seconds` (default 300). The Redis key (`artifact_upload:<uid>`) outlives the signed expiry by five seconds so the `exp` check, not the key's disappearance, stays the authority on the failure reason.
-- **Bound to its issuance context** — the record carries the minting principal's `account_id` and the qualified `role_id`. Consume revalidates live state (account active, role still held, role projection exists — the same checks `MCP::Dispatch` and `OAuth::Refresh.call_mcp` run) before the upload runs; a mint does not freeze a stale principal.
+- **Bound to its issuance context** — the record carries the minting principal's `account_id` and the qualified `role_id`. Consume revalidates live state through the shared `IAM::LivePrincipal.role_context` validator (account active, role still held, role projection exists) before the upload runs; a mint does not freeze a stale principal.
 - **Signed** — HMAC over `(uid, exp)` under `artifact_grant_secret`, base64url, constant-time compared (same secret and shape family as the download grants).
 
-The route (`POST /A/upload/:uid`, registered in `src/artifact/routes.cr`) shares the standalone-upload tail (`perform_account_upload`): multipart gate (`415` before the consume, so a wrong content type does not burn the URL), size cap (`413` before disk), magic-byte MIME sniffing, and the `_account` owner convention with `doc_id` = the capability's account. Every failure answers `403` with a machine-readable `reason` — `invalid_signature` / `expired` / `already_used` / `stale` — the field an agent acts on (`expired` / `already_used` → re-mint; `stale` → re-mint after the account or role recovers).
+The route (`POST /A/upload/:uid`, registered in `src/artifact/routes.cr`) shares the standalone-upload tail (`perform_account_upload`): multipart gate (`415` before the consume, so a wrong content type does not burn the URL), streaming size cap (`413` before the full body is spooled), magic-byte MIME sniffing, and the `_account` owner convention with `doc_id` = the capability's account. Every failure answers `403` with a machine-readable `reason` — `invalid_signature` / `expired` / `already_used` / `stale` — the field an agent acts on (`expired` / `already_used` → re-mint; `stale` → re-mint after the account or role recovers).
 
 The upload dedup runs under the rebuilt context (the minting role's readability), so reuse matches the MCP session's view. The resulting artifact is readable by the account until linked into a document — identical semantics to the REST standalone upload — and the re-attach flow (`Artifact::Owners.append_readable_for_document`) takes over once the agent puts the id into a document.
 
@@ -230,6 +232,8 @@ The upload dedup runs under the rebuilt context (the minting role's readability)
 - One part per `file`-field, named by its **normalized field path** (`file`, `avatars[0].file`, `items[0].file`). Each part's bytes are spooled to a tempfile during parse.
 
 `Artifact::Multipart.parse` spools the parts; `Artifact::Multipart.upload_files` runs inside the mutation transaction, resolves each part's field path to a `file` leaf (via `ArtifactRefs.resolve_field_path`), snapshots the leaf's `tags` as the owner-row `view_tag`, uploads via `Artifact::Uploader.upload`, and substitutes the returned artifact id into the document JSON at that path. The create/update service layer then sees a plain document whose `file` fields hold bare artifact ids.
+
+`Multipart.parse` bounds the whole request during the first read: each file part is capped at `artifact.max_upload_bytes`, the `$content` part at 1 MiB (`UploadLimits::CONTENT_JSON_BYTES`), and the total request at the file cap + the `$content` cap + 64 KiB of framing headroom. An oversized part or request answers `413`. On a parse error, every tempfile spooled so far is deleted; the route deletes the returned tempfiles via `Multipart.cleanup` on every exit path.
 
 The upload and the document mutation share one transaction. On any failure `upload_files` raises `Artifact::Multipart::UploadFailed` (carrying the `ServiceError`); the route rescues it *outside* the transaction so the already-written owner rows roll back with the document — a multipart create/update is atomic. The spooled tempfiles are deleted by `Artifact::Multipart.cleanup` on every exit path.
 
@@ -253,7 +257,7 @@ Any flow that puts an existing artifact id into a new document appends an `artif
 | `POST /Api/core/artifacts` | full (non-system) | Standalone upload — minted artifact id + metadata (no grant URL; fetch via `GET /Api/core/artifacts/:id`). See *Standalone upload* below. |
 | `GET /Api/core/artifacts/:id` | full | Metadata + fresh grant URL |
 | `POST /Api/core/artifacts/:id/grant` | `can_read?` | Mint ephemeral grant |
-| `POST /Api/core/artifacts/:id/publish` | `publish_artifact` on owner doc | Mint permanent grant |
+| `POST /Api/core/artifacts/:id/publish` | `publish_artifact` on owner doc | Mint permanent grant; the JSON body (`owner_id`) is capped at 64 KiB (`413`) |
 | `GET /Api/core/artifacts/:id/download?app=APP_ID` | cookie/bearer OR app-origin | Gateway: auth + `Access.can_read?(…)` + mint + `302` to the signed serve URL. The `?app=` query param is consulted **only** when an `Origin` header is present (the app-origin path); otherwise it is ignored and the request falls through to cookie/bearer auth. When the provenance check fails, a caller holding the operator `download *.*` action (deny-only-`Denied`) mints through the operator path instead of receiving `403` — see *Download gateway* below. |
 | `DELETE /Api/core/artifacts/grants/:gid` | full | Revoke — system, `publish_artifact` on the owner document, or the operator `revoke *.*` action |
 | `POST /A/upload/:uid?exp=…&sig=…` | signature only | One-time signed upload capability (agent surfaces). See *Signed upload capability* below. |
@@ -278,7 +282,7 @@ The "ignore `?app=` when `Origin` is absent" rule: a shared link opened from cur
 
 ### Operator path (`download *.*`)
 
-When `Access.can_read?` denies — no readable owner row, every owner document tombstoned, or the field's view tags uncovered — the gateway consults one more gate before answering `403`: the operator action **`download *.*`** (deny-only-`Denied`, the same rule the admin listing applies). A caller holding the action mints through `Grants.mint_ephemeral_for_operator`, which binds the grant to the artifact's first owner row of any kind (`_account` standalone-upload rows qualify). `created_by` carries the operator's account id, so the grants table attributes these mints like any other.
+When `Access.can_read?` denies — no readable owner row, every owner document tombstoned, or the field's view tags uncovered — the gateway consults one more gate before answering `403`: the operator action **`download *.*`** (deny-only-`Denied`, the same rule the admin listing applies). A caller holding the action mints through `Grants.mint_ephemeral_for_operator`, which binds the grant to the artifact's first owner row of any kind (`_account` standalone-upload rows qualify). `created_by` carries the operator's account id, so the grants table attributes these mints like any other. Job artifacts (import/export files, portable bundles, package archives) are never served through this path — `Artifact::Store.job_artifact?` checks the durable `job_artifacts` marker and refuses them with `403`, including a legacy row that still carries an `_account` owner and after the `background_jobs` row is pruned.
 
 The path exists because the artifact admin page lists every row of the store to `read *.*` holders; the same operator must be able to inspect the bytes behind the listing — provenance can never cover account-scoped standalone uploads (the uploader's own provenance) or artifacts whose provenance documents are gone. The privilege is explicit and grantable-auditable: a role holds `download *.*` only when the platform operator intends it, and it deliberately does **not** ride on `read *.*` — field view tags stay meaningful inside document views.
 
@@ -310,12 +314,12 @@ Read-mostly operator listing of the artifact store, backed by `Artifact::Admin` 
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET` / `QUERY` `/Api/Artifacts` | `read *.*` | Artifact listing with per-row counts: owners, live grants (permanent rows, or ephemeral rows not yet expired), references. Each row also names the original uploader — `uploaded_by`, the `created_by` of the earliest `artifact_owners` row; `null` when the artifact carries no owner row (a system upload). Same list grammar as `/Api/Indexes` (`page` / `items` / `filters` / `sort`) and the platform `{ data, meta }` shape with the capped count. Filters: `id__match`, `filename__match`, `mime_type__eq` / `mime_type__match`, `deleted__eq` (`"true"` / `"false"` — absent lists live rows only). Sortable: `filename`, `mime_type`, `size`, `created_at`, `deleted_at`. The QUERY form takes the parameters from a JSON body only |
+| `GET` / `QUERY` `/Api/Artifacts` | `read *.*` | Artifact listing with per-row counts: owners, live grants (permanent rows, or ephemeral rows not yet expired), references. Each row also names the original uploader — `uploaded_by`, the `created_by` of the earliest `artifact_owners` row; `null` when the artifact carries no owner row (a system upload). Same list grammar as `/Api/Indexes` (`page` / `items` / `filters` / `sort`) and the platform `{ data, meta }` shape with the capped count. Filters: `id__match`, `filename__match`, `mime_type__eq` / `mime_type__match`, `deleted__eq` (`"true"` / `"false"` — absent lists live rows only). Sortable: `filename`, `mime_type`, `size`, `created_at`, `deleted_at`. The QUERY form takes the parameters from a JSON body only, capped at 256 KiB (`413`) |
 | `GET /Api/Artifacts/:id/grants` | `read *.*` | Every `artifact_grants` row for the artifact, newest first. Capped at `Artifact::Admin::SUB_LIST_CAP` (500) with `meta.more` — a metadata view or a download-gateway click mints an ephemeral grant, so a hot artifact carries thousands of rows. Answers `404` for an unknown artifact. |
 | `GET /Api/Artifacts/:id/references` | `read *.*` | The `artifact_references` rows — the "where is this file used" listing — joined with the referencing document's projection for `doc_type` + `display_name`. Same cap as the grants listing. |
-| `DELETE /Api/Artifacts/:id` | `purge *.*` | Force delete — see *Force delete* below. CSRF-checked (`X-Requested-With`, API-key-bearer bypass); the optional JSON body carries `{reason}`. Answers `204`, `404` (unknown id), `403` (denied action or missing CSRF header), `422` (malformed JSON body). |
+| `DELETE /Api/Artifacts/:id` | `purge *.*` | Force delete — see *Force delete* below. CSRF-checked (`X-Requested-With`, API-key-bearer bypass); the optional JSON body carries `{reason}`, capped at 64 KiB (`413`). Answers `204`, `404` (unknown id), `403` (denied action or missing CSRF header), `422` (malformed JSON body). |
 
-Authorization mirrors the managed-index status surface and the global audit log: the caller must hold a non-denied permission for `read` on `*.*` (deny-only-`Denied` — scoped results pass, because scopes resolve against doctype definitions and artifacts are not RBAC doctype targets; the artifact ACL is provenance-based).
+Authorization mirrors the managed-index status surface (not the global audit log, which requires an unrestricted `All` wildcard read): the caller must hold a non-denied permission for `read` on `*.*` (deny-only-`Denied` — scoped results pass, because scopes resolve against doctype definitions and artifacts are not RBAC doctype targets; the artifact ACL is provenance-based).
 
 Revocation from the admin page goes through the shared `DELETE /Api/core/artifacts/grants/:gid` route. Its gate accepts the operator action **`revoke *.*`** in addition to the publish privilege: system bypass, `publish_artifact` on the owner document, or `revoke *.*`. The publish privilege is checked first — a grant that a publisher may revoke stays publisher-scoped — and `read` alone is still insufficient.
 
@@ -364,7 +368,7 @@ A user uploads a file before knowing which document will hold it (typically: dra
 
 `artifact_owners.doc_id` carries the uploader's `account_id`. These rows never resolve against a `projections` row (no doctype is `_account`), so `Access.can_read?` short-circuits them by matching `owner.doc_id` against the caller's `account_id`. The system principal is refused (`403`) — system uploads would dangling forever (system has no `account_id` to bind against).
 
-The import/export concern reuses this convention for its job artifacts (`ImportExport::Artifacts.put`): an export result, a staged import file, and the row manifest each get an `_account` owner row for the requesting account, so the requester can read their own bytes back through the gateway. A system requester writes no owner row — those artifacts stay ownerless.
+Job artifacts (`ImportExport::Artifacts.put` — an export result, a staged import file, the row manifest, a portable-domain bundle or export, and a package archive) are **ownerless**: no `artifact_owners` row is written, because the bytes belong to the job, not to a document or the caller's account. The same transaction writes a durable `job_artifacts` marker; the marker has an `ON DELETE CASCADE` FK to `artifacts` and outlives pruning of the `background_jobs` row. The generic artifact gateway never serves them (`Access.can_read?` sees no owner rows, and the operator `download *.*` fallback cannot bind a grant either). Legacy job artifacts from older versions can still carry an `_account` owner row; `Artifact::Store.job_artifact?` checks the `job_artifacts` marker, so `Access.owner_read?` refuses the account branch and `Grants.mint_ephemeral_for_operator` refuses the operator fallback. Standalone uploads have the same `_account` owner shape but no `job_artifacts` marker, so they stay readable by their uploader. Each job's own download route is the only retrieval path, and it enforces the job's full caller provenance and current authorization.
 
 ### Dangling sweep (Option D)
 

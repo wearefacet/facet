@@ -123,6 +123,18 @@ module Facet
       )
     end
 
+    # Returns the `version` counter of one slot, or `nil` when the slot is
+    # empty. `upsert` starts at 1 and increments on every write, so a value
+    # change is visible even when two writes land in the same clock tick.
+    def self.version(db : DB::Connection, doc_ref : String, slot : String) : Int32?
+      ref = resolve(doc_ref)
+      db.query_one?(
+        "SELECT version FROM secrets WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND slot = $4",
+        ref.domain, ref.doc_type, ref.doc_id, slot,
+        as: Int32,
+      )
+    end
+
     # Copies one slot from one document to another.
     #
     # - `hash`: the payload copies as-is (bcrypt is position-independent).
@@ -202,27 +214,55 @@ module Facet
       end
 
       mode, value = row
-      case mode
-      when "hash"
-        Codec.verify_hash(candidate, value)
-      when "token"
-        stored = Codec.token_digest_from_payload(value)
-        return false if stored.nil?
-        Codec.constant_time_equal(Codec.token_digest(candidate), stored)
-      else
-        raise ArgumentError.new("verify is not valid for '#{mode}' secrets (slot '#{slot}')")
+      verify_payload(mode, value, candidate, slot)
+    end
+
+    # Compares a candidate against a stored secret and returns the slot's
+    # `version` when it matches. Returns `nil` on mismatch or a missing slot.
+    #
+    # The version is read in the same query as the payload, so a concurrent
+    # password write cannot make a stale credential mint a session stamped
+    # with the new version. Password authentication captures this value and
+    # carries it to session issuance and to pending MFA tokens.
+    def self.verify_version(db : DB::Connection, doc_ref : String, slot : String, candidate : String) : Int32?
+      ref = resolve(doc_ref)
+      row = db.query_one?(
+        "SELECT mode, value, version FROM secrets " \
+        "WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND slot = $4",
+        ref.domain, ref.doc_type, ref.doc_id, slot,
+        as: {String, String, Int32},
+      )
+
+      if row.nil?
+        burn_dummy_verify(candidate)
+        return nil
       end
+
+      mode, value, version = row
+      verify_payload(mode, value, candidate, slot) ? version : nil
     end
 
     # Reveals a `sealed` secret. Returns `nil` when the slot is missing or
     # past its TTL. Raises when the payload fails to open (tamper, AAD
     # mismatch, unknown key) — fail loud, never fall back.
-    def self.reveal(db : DB::Connection, doc_ref : String, slot : String) : String?
+    #
+    # With `for_update: true` the row is locked FOR UPDATE for the rest of
+    # the caller's transaction, so a concurrent consumer waits and then sees
+    # the row as consumed instead of reading the same value twice.
+    def self.reveal(
+      db : DB::Connection,
+      doc_ref : String,
+      slot : String,
+      *,
+      for_update : Bool = false,
+    ) : String?
       ref = resolve(doc_ref)
+      sql = "SELECT mode, value FROM secrets " \
+            "WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND slot = $4 " \
+            "AND (expires_at IS NULL OR expires_at > now())"
+      sql += " FOR UPDATE" if for_update
       row = db.query_one?(
-        "SELECT mode, value FROM secrets " \
-        "WHERE domain = $1 AND doc_type = $2 AND doc_id = $3 AND slot = $4 " \
-        "AND (expires_at IS NULL OR expires_at > now())",
+        sql,
         ref.domain, ref.doc_type, ref.doc_id, slot,
         as: {String, String},
       )
@@ -295,6 +335,19 @@ module Facet
     end
 
     # ── Private ───────────────────────────────────────────────────────
+
+    private def self.verify_payload(mode : String, value : String, candidate : String, slot : String) : Bool
+      case mode
+      when "hash"
+        Codec.verify_hash(candidate, value)
+      when "token"
+        stored = Codec.token_digest_from_payload(value)
+        return false if stored.nil?
+        Codec.constant_time_equal(Codec.token_digest(candidate), stored)
+      else
+        raise ArgumentError.new("verify is not valid for '#{mode}' secrets (slot '#{slot}')")
+      end
+    end
 
     private def self.validate_mode!(mode : String, ttl : Time::Span?) : Nil
       unless MODES.includes?(mode)

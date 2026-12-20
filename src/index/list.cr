@@ -6,6 +6,7 @@ require "pg"
 require "../error"
 require "../rbac"
 require "../util/filter_set"
+require "../util/pagination"
 
 module Facet
   module Index
@@ -84,7 +85,8 @@ module Facet
 
         where_sql, params = build_where(filters)
         order_sql = build_order_sql(sort)
-        offset = (page - 1) * items_per_page
+        offset = Facet::Util::Pagination.offset(page, items_per_page)
+        return Facet::Util::Pagination.error if offset.nil?
 
         # Capped count: read `COUNT_CAP + 1` rows so the caller learns the
         # real count up to the cap instead of paying for a full scan.

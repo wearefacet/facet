@@ -398,31 +398,34 @@ module Facet
             #{hits_sql}
           ),
           walk AS (
-            SELECT h.id AS hit_id, h.domain, h.doc_type AS node_type, h.id AS node_id,
+            SELECT h.id AS hit_id, h.domain AS hit_domain, h.doc_type AS hit_doc_type,
+                   h.doc_type AS node_type, h.id AS node_id,
                    h.parent_id AS node_parent_id, h.display_name AS node_display_name,
                    0 AS depth
             FROM hits h
             WHERE h.is_child
             UNION ALL
-            SELECT w.hit_id, p.domain, p.doc_type, p.id, p.meta->>'parent_id',
+            SELECT w.hit_id, w.hit_domain, w.hit_doc_type,
+                   p.doc_type, p.id, p.meta->>'parent_id',
                    p.display_name, w.depth + 1
             FROM walk w
-            JOIN pm ON pm.domain = w.domain AND pm.child_dt = w.node_type
+            JOIN pm ON pm.domain = w.hit_domain AND pm.child_dt = w.node_type
             JOIN projections p
-              ON p.domain = w.domain AND p.doc_type = pm.parent_dt
+              ON p.domain = w.hit_domain AND p.doc_type = pm.parent_dt
              AND p.id = w.node_parent_id AND p.deleted_at IS NULL
             WHERE w.depth < #{MAX_COMPOSITION_DEPTH}
           ),
           terminal AS (
-            SELECT DISTINCT ON (w.hit_id)
-                   w.hit_id, w.domain AS root_domain, w.node_type AS root_type,
+            SELECT DISTINCT ON (w.hit_domain, w.hit_doc_type, w.hit_id)
+                   w.hit_domain, w.hit_doc_type, w.hit_id,
+                   w.hit_domain AS root_domain, w.node_type AS root_type,
                    w.node_id AS root_id, w.node_display_name AS root_display_name
             FROM walk w
             WHERE NOT EXISTS (
               SELECT 1 FROM pm
-              WHERE pm.domain = w.domain AND pm.child_dt = w.node_type
+              WHERE pm.domain = w.hit_domain AND pm.child_dt = w.node_type
             )
-            ORDER BY w.hit_id, w.depth DESC
+            ORDER BY w.hit_domain, w.hit_doc_type, w.hit_id, w.depth DESC
           )
           SELECT h.domain, h.doc_type, h.id, h.display_name, h.score,
                  COALESCE(t.root_type, h.doc_type) AS root_type,
@@ -430,7 +433,8 @@ module Facet
                  COALESCE(t.root_display_name, h.display_name) AS root_display_name,
                  CASE WHEN h.is_child THEN h.display_name END AS child_label
           FROM hits h
-          LEFT JOIN terminal t ON t.hit_id = h.id
+          LEFT JOIN terminal t
+            ON t.hit_domain = h.domain AND t.hit_doc_type = h.doc_type AND t.hit_id = h.id
           WHERE #{scope_filter}
           ORDER BY h.score DESC, h.domain, h.doc_type, h.id
           LIMIT $#{overall_idx}

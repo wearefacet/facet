@@ -15,9 +15,9 @@ require "../support/oauth_helper"
 # domains); the spec pins the message text and the unchanged 200 path for a
 # qualified id.
 
-def role_slug_params : Facet::OAuth::Authorize::Params
+def role_slug_params(client_id : String) : Facet::OAuth::Authorize::Params
   Facet::OAuth::Authorize.parse_params(
-    client_id: "mcp-client",
+    client_id: client_id,
     redirect_uri: "http://localhost:4004/callback",
     state: nil,
     code_challenge: s256_challenge("mcp_verifier"),
@@ -40,9 +40,10 @@ describe "OAuth MCP authorize role parameter (B-201)" do
     with_db do |db|
       create_test_role(db, "admin", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.admin"], default_role: "iam.Roles.admin")
+      client_id = create_test_mcp_client(db)
 
       ex = expect_raises(Facet::OAuth::Authorize::InvalidRequest, /Unknown role 'admin'/) do
-        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, role_slug_params, "admin", "http://localhost:4004")
+        Facet::OAuth::Authorize.build_mcp_consent(db, account_id, role_slug_params(client_id), "admin", "http://localhost:4004")
       end
       # The message names the shape, so the client can fix the value.
       message = ex.message.not_nil!
@@ -57,8 +58,9 @@ describe "OAuth MCP authorize role parameter (B-201)" do
     with_db do |db|
       create_test_role(db, "admin", [oauth_perm("read", "*.*")])
       account_id = create_test_account(db, roles: ["iam.Roles.admin"], default_role: "iam.Roles.admin")
+      client_id = create_test_mcp_client(db)
 
-      screen = Facet::OAuth::Authorize.build_mcp_consent(db, account_id, role_slug_params, "iam.Roles.admin", "http://localhost:4004")
+      screen = Facet::OAuth::Authorize.build_mcp_consent(db, account_id, role_slug_params(client_id), "iam.Roles.admin", "http://localhost:4004")
       screen.resource.should eq(Facet::MCP.resource_identifier("iam.Roles.admin"))
       screen.roles.map(&.role_id).should contain("iam.Roles.admin")
       screen.pinned_role.should eq("iam.Roles.admin")

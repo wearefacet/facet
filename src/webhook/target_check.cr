@@ -37,12 +37,14 @@ module Facet
     #
     # Check order: shape → scheme → allowlist → deny-list → pass. The
     # check-time and dial-time lookups are separate, so the transport pins
-    # the dial to the checked address (`checked_address` returns the address
-    # the gate accepted; `Webhook::Transport` dials that IP while keeping the
-    # original hostname for SNI and `Host`), which closes the DNS-rebinding
-    # window. Crystal's `HTTP::Client` does not follow redirects, so a 30x
-    # answer never widens the target; if redirect following is ever enabled,
-    # every hop must re-run this gate and re-pin.
+    # the dial to the checked address (`dial_target` distinguishes a pinned
+    # accepted address, the explicit allowlisted unpinned case, and a
+    # rejection; `Webhook::Transport` dials the accepted IP while keeping
+    # the original hostname for SNI and `Host`), which closes the
+    # DNS-rebinding window. A rejection aborts the dial. Crystal's
+    # `HTTP::Client` does not follow redirects, so a 30x answer never widens
+    # the target; if redirect following is ever enabled, every hop must
+    # re-run this gate and re-pin.
     module TargetCheck
       # Shared rejection texts. The insecure-URL text is the one the
       # dispatcher and `/test` have answered since B-77; the authoring hook
@@ -55,6 +57,20 @@ module Facet
                                "webhook.allowed_hosts entry"
       UNRESOLVED_TARGET_MESSAGE = "webhook target URL rejected — the host does not resolve"
       INVALID_TARGET_MESSAGE    = "webhook target URL is not an absolute http(s) URL with a host"
+
+      # Dial-time gate outcome. `PinnedTarget` carries the checked address the
+      # transport must dial; `UnpinnedTarget` is the explicit operator
+      # allowlist case where a hostname entry has no DNS answer to pin to;
+      # `RejectedTarget` aborts the dial with the gate's rejection message.
+      record PinnedTarget, address : Socket::IPAddress
+      record UnpinnedTarget
+      record RejectedTarget, message : String
+      alias DialTarget = PinnedTarget | UnpinnedTarget | RejectedTarget
+
+      # Raised by `Webhook::Transport` when the dial-time gate refuses the
+      # target, so an unpinned hostname dial is never reached on rejection.
+      class TargetRejectedError < Exception
+      end
 
       # Full gate. Returns `nil` when the URL is safe to dial, else the
       # rejection message. The per-dial callers treat a non-nil result as a
@@ -74,23 +90,36 @@ module Facet
         INVALID_TARGET_MESSAGE
       end
 
-      # Resolves and judges one host for the dial: returns the first address
-      # the gate accepts, so `Webhook::Transport` can pin the dial to the
-      # address it checked (S9 — closing the DNS-rebinding window between
-      # the check-time and dial-time lookups). Returns `nil` when the URL is
-      # not an absolute http(s) URL, the host does not resolve, or the host
-      # is refused (private, loopback, or reserved and not on the allowlist).
-      # The scheme rule stays with `check`; this method judges only where the
-      # host points, and the caller runs `check` for the message.
-      def self.checked_address(url : String) : Socket::IPAddress?
+      # Resolves and judges one target for the dial (S9 — closing the
+      # DNS-rebinding window between the check-time and dial-time lookups).
+      # Returns `PinnedTarget` with the first accepted address, so
+      # `Webhook::Transport` dials exactly what the gate saw; `UnpinnedTarget`
+      # only for a hostname-only `webhook.allowed_hosts` entry with no DNS
+      # answer (the explicit operator allowlist case); or `RejectedTarget`
+      # when the URL is not absolute http(s), the host does not resolve, or
+      # the host is refused. The scheme rule stays with `check`; this method
+      # judges only where the host points.
+      def self.dial_target(url : String) : DialTarget
+        dial_target_for(url, use_allowlist: true)
+      end
+
+      # Resolves and judges one target without consulting
+      # `webhook.allowed_hosts`. OIDC fetches use this public-only gate so an
+      # operator webhook allowlist entry cannot open an internal IdP
+      # endpoint. Never returns `UnpinnedTarget`.
+      def self.public_dial_target(url : String) : DialTarget
+        dial_target_for(url, use_allowlist: false)
+      end
+
+      private def self.dial_target_for(url : String, *, use_allowlist : Bool) : DialTarget
         uri = URI.parse(url)
-        return nil unless uri.scheme.in?("http", "https")
+        return RejectedTarget.new(INVALID_TARGET_MESSAGE) unless uri.scheme.in?("http", "https")
         host = uri.host
-        return nil if host.nil? || host.empty?
-        resolved = safe_resolved_addresses(host)
-        resolved.first?
+        return RejectedTarget.new(INVALID_TARGET_MESSAGE) if host.nil? || host.empty?
+
+        host_dial_target(host, use_allowlist: use_allowlist)
       rescue URI::Error
-        nil
+        RejectedTarget.new(INVALID_TARGET_MESSAGE)
       end
 
       # The host half of the webhook target rule: true when the URL's host
@@ -115,41 +144,36 @@ module Facet
       # message. An unresolvable host is refused fail-closed: a webhook
       # that can never deliver is the silent-success class.
       private def self.host_rejection(host : String) : String?
-        normalized = normalize_host(host)
-
-        # Hostname allowlist entries pass without DNS — a pinned internal
-        # name is an operator decision, not something resolution may
-        # second-guess.
-        return nil if host_allowlisted?(normalized, nil)
-
-        resolved = resolve(normalized)
-        return UNRESOLVED_TARGET_MESSAGE if resolved.empty?
-
-        return nil if host_allowlisted?(normalized, resolved)
-        return PRIVATE_TARGET_MESSAGE if resolved.any? { |addr| denied_address?(addr) }
-
-        nil
+        case decision = host_dial_target(host)
+        when RejectedTarget
+          decision.message
+        else
+          nil
+        end
       end
 
-      # The addresses a dial may pin to, or an empty array when the host is
-      # refused. Same judgement as `host_rejection`, but returns the
-      # accepted addresses instead of a message so the transport dials an
-      # address the gate saw. An allowlisted host returns every resolved
-      # address; a hostname-only allowlist entry (no DNS) has no address to
-      # pin to and returns an empty array — the transport then dials by name
-      # for that operator-approved case.
-      private def self.safe_resolved_addresses(host : String) : Array(Socket::IPAddress)
+      # Resolves and judges one host. An exact hostname allowlist entry
+      # passes before DNS: a resolved name is still pinned to its address,
+      # while a hostname-only entry with no DNS answer stays `UnpinnedTarget`
+      # — the one explicit operator-approved unpinned dial. Every other host
+      # must resolve; a resolved address on an IP/CIDR allowlist is pinned,
+      # and otherwise every resolved address must pass the denylist.
+      private def self.host_dial_target(host : String, *, use_allowlist : Bool = true) : DialTarget
         normalized = normalize_host(host)
 
-        return resolve(normalized) if host_allowlisted?(normalized, nil)
+        if use_allowlist && host_name_allowlisted?(normalized)
+          resolved = resolve(normalized)
+          return resolved.empty? ? UnpinnedTarget.new : PinnedTarget.new(resolved.first)
+        end
 
         resolved = resolve(normalized)
-        return [] of Socket::IPAddress if resolved.empty?
+        return RejectedTarget.new(UNRESOLVED_TARGET_MESSAGE) if resolved.empty?
+        if use_allowlist && (matched = allowlisted_address(resolved))
+          return PinnedTarget.new(matched)
+        end
+        return RejectedTarget.new(PRIVATE_TARGET_MESSAGE) if resolved.any? { |addr| denied_address?(addr) }
 
-        return resolved if host_allowlisted?(normalized, resolved)
-        return [] of Socket::IPAddress if resolved.any? { |addr| denied_address?(addr) }
-
-        resolved
+        PinnedTarget.new(resolved.first)
       end
 
       # One seam for tests: specs swap this to a canned mapping so the
@@ -177,33 +201,49 @@ module Facet
         [] of Socket::IPAddress
       end
 
-      # True when the host matches a `webhook.allowed_hosts` entry: an
-      # exact hostname (case-insensitive, trailing dot ignored), an IP
-      # literal equal to a resolved address, or a CIDR containing a
-      # resolved address. `resolved` is nil only for the pre-resolution
-      # string-match pass; CIDR and literal entries are skipped there.
-      private def self.host_allowlisted?(host : String, resolved : Array(Socket::IPAddress)?) : Bool
+      # True when the host matches an exact hostname entry on
+      # `webhook.allowed_hosts` (case-insensitive, trailing dot ignored).
+      # IP-literal and CIDR entries need resolution and are judged by
+      # `allowlisted_address`.
+      private def self.host_name_allowlisted?(host : String) : Bool
         entries = Facet::Config.instance.webhook.allowed_hosts
         return false if entries.empty?
 
         entries.any? do |entry|
-          if entry.includes?('/')
-            next false if resolved.nil?
-            parsed = parse_cidr(entry)
-            next false if parsed.nil?
-            resolved.any? { |addr| parsed.includes?(addr) }
-          elsif entry_ip = ip16_bytes_of_text(entry)
-            # IP-literal entry (v4 or v6): compare the full 16-byte form,
-            # so "127.0.0.1" and "::ffff:7f00:1" are the same entry.
-            next false if resolved.nil?
-            resolved.any? { |addr| ip16_bytes(addr) == entry_ip }
-          else
-            normalize_host(entry) == host
-          end
+          next false if entry.includes?('/')
+          next false if ip16_bytes_of_text(entry)
+          normalize_host(entry) == host
         end
       rescue
         # A malformed config entry must never widen the gate — fail closed.
         false
+      end
+
+      # The first resolved address that matches an IP-literal or CIDR entry
+      # on `webhook.allowed_hosts`, or nil when none matches. IP-literal
+      # entries compare the full 16-byte form, so "127.0.0.1" and
+      # "::ffff:7f00:1" are the same entry. Returning the matched address
+      # (not the first DNS answer) keeps an allowlist match from pinning a
+      # different, blocked answer.
+      private def self.allowlisted_address(resolved : Array(Socket::IPAddress)) : Socket::IPAddress?
+        entries = Facet::Config.instance.webhook.allowed_hosts
+        return nil if entries.empty?
+
+        resolved.find do |addr|
+          entries.any? do |entry|
+            if entry.includes?('/')
+              parsed = parse_cidr(entry)
+              !parsed.nil? && parsed.includes?(addr)
+            elsif entry_ip = ip16_bytes_of_text(entry)
+              ip16_bytes(addr) == entry_ip
+            else
+              false
+            end
+          end
+        end
+      rescue
+        # A malformed config entry must never widen the gate — fail closed.
+        nil
       end
 
       private def self.normalize_host(host : String) : String

@@ -246,10 +246,6 @@ describe('cli program', () => {
 			await run('apikey');
 			await run('host', '--target', 'prod');
 			expect(runConnect).toHaveBeenCalledWith(process.cwd(), 'prod', {
-				role: undefined,
-				yes: false,
-				noKey: false,
-				name: undefined,
 				url: undefined,
 				json: false,
 				device: false,
@@ -261,20 +257,23 @@ describe('cli program', () => {
 			expect(runHost).toHaveBeenCalledWith(process.cwd(), 'prod');
 		});
 
-		it('routes the connect --role flag to its runner', async () => {
-			await run('connect', '--target', 'prod', '--role', 'warehouse');
+		it('routes the connect --url and --json flags to its runner', async () => {
+			await run('connect', '--target', 'prod', '--url', 'https://facet.example.tld', '--json');
 			expect(runConnect).toHaveBeenCalledWith(process.cwd(), 'prod', {
-				role: 'warehouse',
-				yes: false,
-				noKey: false,
-				name: undefined,
-				url: undefined,
-				json: false,
+				url: 'https://facet.example.tld',
+				json: true,
 				device: false,
 				noWait: false,
 				resume: false,
 				timeout: undefined
 			});
+		});
+
+		it('does not declare key-minting flags on connect', () => {
+			const flags = findCommand(createProgram(), 'connect').options.map((option) => option.flags);
+			for (const flag of ['--role <name>', '--yes', '--no-key', '--name <name>']) {
+				expect(flags).not.toContain(flag);
+			}
 		});
 
 		it('routes dev:install and its flags to its runner', async () => {
@@ -354,13 +353,13 @@ describe('cli program', () => {
 			const errors: unknown[] = [];
 			vi.spyOn(console, 'error').mockImplementation((message) => errors.push(message));
 			vi.mocked(runConnect).mockRejectedValueOnce(
-				new PromptError('Store an API key for this project?', 'Pass --yes or --no-key.')
+				new PromptError('Facet URL', 'Pass --url <url>.')
 			);
 
 			await run('connect');
 
 			expect(errors).toHaveLength(1);
-			expect(String(errors[0])).toContain('Pass --yes or --no-key');
+			expect(String(errors[0])).toContain('Pass --url <url>');
 			expect(process.exitCode).toBe(2);
 		});
 	});

@@ -6,6 +6,7 @@ require "base64"
 require "../database"
 require "../mutation/client"
 require "../error"
+require "../iam/credential_revocation"
 require "../iam/helpers"
 require "../iam/jwt"
 require "../iam/redis_session"
@@ -109,10 +110,12 @@ module Facet
       ) : Issued
         session_id, presented_refresh_id, session = load_and_validate_session(refresh_token)
 
-        # An app refresh token must carry a populated `app` field. A
-        # browser-session refresh token reaching this code path is a contract
-        # violation (browser refreshes go through `IAM::Refresh`, which does not
-        # re-validate the grant).
+        # An app refresh token must carry the explicit app session kind. A
+        # browser or MCP session reaching this code path is a contract
+        # violation, and a legacy row without a kind is refused conservatively.
+        unless session.kind == IAM::RedisSession::KIND_APP
+          raise Error.new("invalid_grant", "Session is not an app session")
+        end
         if session.app.empty?
           raise Error.new("invalid_grant", "Session is not an app session")
         end
@@ -122,12 +125,12 @@ module Facet
         # the code. The check runs before the floor and before reuse
         # detection: a wrong-client attempt must NOT revoke the session it
         # names — the check answers here and the session survives.
-        presented_client = client_id
-        if presented_client.nil? || presented_client.empty?
-          raise Error.new("invalid_grant", "Missing 'client_id'")
-        end
-        unless presented_client == session.client_id
-          raise Error.new("invalid_grant", "Refresh token is not bound to this client")
+        check_client_binding(session, client_id)
+
+        if IAM::CredentialRevocation.password_changed?(db, session)
+          revoke_failed(db, session_id, session.account_id,
+            "Password changed for the account", app: session.app,
+            message: "Session revoked due to password change")
         end
 
         # ── 2. Refresh floor ─────────────────────────────────────────
@@ -204,19 +207,37 @@ module Facet
       end
 
       # Refreshes an MCP session. The token endpoint's `refresh_token` grant
-      # dispatches here when the session is browser-session-shaped but was
-      # minted on the MCP branch. Revalidates account-active + role-held with
-      # **no grant revalidation** (there are no grants — decision D5). The
-      # rotated access token carries `aud` + `role` and no `app` claim.
+      # dispatches here when the session carries `KIND_MCP`. Revalidates
+      # account-active + role-held with **no grant revalidation** (there are no
+      # grants — decision D5). The rotated access token carries the stored
+      # `audience` + `role` and no `app` claim.
+      #
+      # `client_id` is the OAuth client that exchanged the code. The session is
+      # bound to it and only that client may refresh it.
       def self.call_mcp(
         db : DB::Connection,
         refresh_token : String,
+        client_id : String? = nil,
         ip : String? = nil,
         user_agent : String? = nil,
         dpop_proof : String? = nil,
         htu : String? = nil,
       ) : Issued
         session_id, presented_refresh_id, session = load_and_validate_session(refresh_token)
+
+        # Explicit kind, audience, and role pinning are validated before any
+        # state change so a mismatch leaves the session intact on its own path.
+        validate_mcp_session(session)
+
+        # Client binding, before the floor and reuse detection: a wrong-client
+        # attempt must not revoke the session it names.
+        check_client_binding(session, client_id)
+
+        if IAM::CredentialRevocation.password_changed?(db, session)
+          revoke_failed(db, session_id, session.account_id,
+            "Password changed for the account",
+            message: "Session revoked due to password change")
+        end
 
         # The floor applies on the MCP path too — MCP agents poll on a
         # schedule just like a CLI.
@@ -269,12 +290,11 @@ module Facet
           raise Error.new("invalid_grant", "Session rotation failed")
         end
 
-        resource = MCP.resource_identifier(session.active_role)
         payload, _exp = IAM::JWT.build_access_payload(
           account_id: session.account_id,
           session_id: session_id,
           role: session.active_role,
-          aud: resource,
+          aud: session.audience,
         )
 
         Log.info do
@@ -341,6 +361,36 @@ module Facet
         end
 
         {session_id, presented_refresh_id, session}
+      end
+
+      # Enforces the client binding shared by the app and MCP refresh paths.
+      # A wrong-client attempt is refused without revoking the session.
+      private def self.check_client_binding(session : IAM::RedisSession::Session, client_id : String?) : Nil
+        presented_client = client_id
+        if presented_client.nil? || presented_client.empty?
+          raise Error.new("invalid_grant", "Missing 'client_id'")
+        end
+        unless presented_client == session.client_id
+          raise Error.new("invalid_grant", "Refresh token is not bound to this client")
+        end
+      end
+
+      # Validates the explicit MCP session binding: kind, stored audience
+      # matching the pinned role, and the role-pinning flag. Raises without
+      # mutating session state — a kind mismatch is not theft.
+      private def self.validate_mcp_session(session : IAM::RedisSession::Session) : Nil
+        unless session.kind == IAM::RedisSession::KIND_MCP
+          raise Error.new("invalid_grant", "Session is not an MCP session")
+        end
+        if session.audience.empty?
+          raise Error.new("invalid_grant", "MCP session is missing its audience")
+        end
+        unless MCP::ProtectedResource.role_slug_from_resource(session.audience) == session.active_role
+          raise Error.new("invalid_grant", "MCP session audience does not match its role")
+        end
+        unless session.role_pinned
+          raise Error.new("invalid_grant", "MCP session role is not pinned")
+        end
       end
 
       # Revokes a failed refresh: deletes the session, writes the audit

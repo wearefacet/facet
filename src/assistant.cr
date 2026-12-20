@@ -9,6 +9,7 @@ require "./assistant/resume"
 require "./assistant/tools"
 require "./assistant/catalogue"
 require "./assistant/access"
+require "./assistant/route_gate"
 require "./assistant/custom_prompt"
 require "./assistant/language"
 require "./assistant/usage"
@@ -40,6 +41,7 @@ module Facet
   # - `assistant/tools.cr` — shared tool envelope (`ok` / `error` / `tool_mutation`).
   # - `assistant/catalogue.cr` — `Catalogue` the shared delegated document-tool set.
   # - `assistant/access.cr` — availability gate (`Assistant::Access`).
+  # - `assistant/route_gate.cr` — shared authentication gate for every assistant route.
   # - `assistant/custom_prompt.cr` — the operator's custom-instructions block.
   # - `assistant/language.cr` — the user-language directive block.
   # - `assistant/usage.cr` — per-account token usage ledger.

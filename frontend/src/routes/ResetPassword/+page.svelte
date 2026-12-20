@@ -9,6 +9,7 @@
 	import PasswordResetScreen from '$lib/components/features/auth/PasswordResetScreen.svelte';
 	import PasswordResetConfirmScreen from '$lib/components/features/auth/PasswordResetConfirmScreen.svelte';
 	import TotpRegistrationScreen from '$lib/components/features/auth/TotpRegistrationScreen.svelte';
+	import MfaConfirmScreen from '$lib/components/features/auth/MfaConfirmScreen.svelte';
 	import {
 		confirmPasswordReset,
 		requestPasswordReset,
@@ -17,6 +18,7 @@
 		verifyMfa,
 		ResetLinkError
 	} from '$lib/auth.svelte';
+	import type { MfaConfirmation } from '$lib/auth.svelte';
 	import { shouldPromptEnrollment } from '$lib/loginFlow';
 	import { formatLinkValidity } from '$lib/link-validity';
 
@@ -35,7 +37,7 @@
 	 *   expired-link fallback: a dead token switches to this form with an
 	 *   explanatory banner.
 	 */
-	type Mode = 'request' | 'confirm' | 'interstitial';
+	type Mode = 'request' | 'confirm' | 'mfa_confirm' | 'interstitial';
 
 	/**
 	 * The token comes from the URL at mount. Once the confirm attempt fails
@@ -54,10 +56,12 @@
 	 * `requestSuccess` — the screen only renders the copy when it is set. */
 	let validityText = $state('');
 
+	let mfaConfirmAccount = $state<string | null>(null);
 	let prompt = $state<{
 		secret: string;
 		otpauthUri: string;
 		account: string;
+		confirmation: MfaConfirmation;
 		done: boolean;
 		backupCodes: string[];
 	} | null>(null);
@@ -80,15 +84,9 @@
 		try {
 			const me = await getMfaState();
 			if (shouldPromptEnrollment(me)) {
-				const setup = await mfaSetup(me.email);
-				prompt = {
-					secret: setup.secret,
-					otpauthUri: setup.otpauthUri,
-					account: me.email,
-					done: false,
-					backupCodes: []
-				};
-				mode = 'interstitial';
+				loading = false;
+				mfaConfirmAccount = me.email;
+				mode = 'mfa_confirm';
 				return;
 			}
 		} catch {
@@ -143,13 +141,36 @@
 		}
 	}
 
+	async function handleMfaConfirm(password: string) {
+		if (!mfaConfirmAccount) return;
+		error = null;
+		loading = true;
+		const confirmation: MfaConfirmation = { kind: 'password', value: password };
+		try {
+			const setup = await mfaSetup(confirmation, mfaConfirmAccount);
+			prompt = {
+				secret: setup.secret,
+				otpauthUri: setup.otpauthUri,
+				account: mfaConfirmAccount,
+				confirmation,
+				done: false,
+				backupCodes: []
+			};
+			loading = false;
+			mode = 'interstitial';
+		} catch (err) {
+			error = (err as Error).message;
+			loading = false;
+		}
+	}
+
 	async function handlePromptVerify(code: string) {
 		if (!prompt) return;
 		prompt.done = false;
 		error = null;
 		loading = true;
 		try {
-			const backupCodes = await verifyMfa(code);
+			const backupCodes = await verifyMfa(code, prompt.confirmation);
 			prompt.backupCodes = backupCodes;
 			prompt.done = true;
 		} catch (err) {
@@ -164,7 +185,16 @@
 	<title>{m.auth_reset_page_title()}</title>
 </svelte:head>
 
-{#if mode === 'interstitial' && prompt}
+{#if mode === 'mfa_confirm' && mfaConfirmAccount}
+	<MfaConfirmScreen
+		{loading}
+		error={error ?? undefined}
+		onsubmit={handleMfaConfirm}
+		onCancel={finish}
+		cancelLabel={m.auth_totp_skip_now()}
+		cancelArrow="right"
+	/>
+{:else if mode === 'interstitial' && prompt}
 	<TotpRegistrationScreen
 		secret={prompt.secret}
 		otpauthUri={prompt.otpauthUri}

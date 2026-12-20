@@ -134,21 +134,26 @@ module Facet
       # outer transaction. A drift refusal lists every customized surface
       # (409); `allow_partial` turns it into a partial upgrade that skips
       # them and lands the record `partially_upgraded`.
-      def self.call(db : DB::Connection, envelope : Archive::Envelope, actor_id : String = "system", allow_partial : Bool = false) : Result | Facet::ServiceError
+      #
+      # `caller` is the real caller's context when one drives the upgrade
+      # (the HTTP route and the job); it gates the surface permissions and
+      # the template role-authority ceilings. `nil` (the CLI, a headless
+      # run) skips the caller gates.
+      def self.call(db : DB::Connection, envelope : Archive::Envelope, actor_id : String = "system", allow_partial : Bool = false, caller : RBAC::AuthContext? = nil) : Result | Facet::ServiceError
         plan = plan(db, envelope)
         return plan if plan.is_a?(Facet::ServiceError)
-
-        if !plan.drift.empty? && !allow_partial
-          names = plan.drift.map { |d| "#{d.kind} #{d.id}" }.join(", ")
-          return Facet::ServiceError.new(409,
-            "Package surfaces were customized since the install (#{names}) — " \
-            "an upgrade would overwrite them; confirm a partial upgrade to keep the edits and upgrade the rest")
+        if err = drift_refusal(plan, allow_partial)
+          return err
         end
 
         drift_ids = plan.drift.map { |d| {d.kind, d.id} }.to_set
         map = {} of String => String
         plan.domains.each { |pair| map[pair[:provided]] = pair[:target] }
         manifest = envelope.manifest
+        if err = caller_authorization_error(db, envelope, map, drift_ids, caller)
+          return err
+        end
+
         identity = Domain::Portable::Import::PackageIdentity.new(manifest.name, manifest.version)
         actor = RBAC::AuthContext.system(Install::ACTIONER_ID)
         counters = Counters.new
@@ -230,6 +235,167 @@ module Facet
         rescue ex : Domain::Portable::Import::ImportError
           ex.to_service_error
         end
+      end
+
+      # ── Authorization ────────────────────────────────────────────────────
+
+      # A drift refusal lists every customized surface unless the caller
+      # confirmed a partial upgrade.
+      private def self.drift_refusal(plan : Plan, allow_partial : Bool) : Facet::ServiceError?
+        return nil if plan.drift.empty? || allow_partial
+        names = plan.drift.map { |d| "#{d.kind} #{d.id}" }.join(", ")
+        Facet::ServiceError.new(409,
+          "Package surfaces were customized since the install (#{names}) — " \
+          "an upgrade would overwrite them; confirm a partial upgrade to keep the edits and upgrade the rest")
+      end
+
+      # Both caller gates in one place: the per-surface permissions and the
+      # template role-authority ceilings. `nil` (the CLI, a headless run)
+      # skips both.
+      private def self.caller_authorization_error(
+        db : DB::Connection,
+        envelope : Archive::Envelope,
+        map : Hash(String, String),
+        drift_ids : Set({String, String}),
+        caller : RBAC::AuthContext?,
+      ) : Facet::ServiceError?
+        return nil unless caller
+        if installed = Records.find(db, envelope.manifest.name)
+          if err = authorization_error(db, envelope, installed, caller)
+            return err
+          end
+        end
+        role_authority_error(db, envelope, map, drift_ids, caller)
+      end
+
+      # The caller's permission to apply this release: every surface the
+      # release updates needs `update`; a surface the release adds needs
+      # `create`. Returns the standard 403 refusal naming the first missing
+      # key (`action on domain.Doctype`), or `nil` when the caller may write
+      # every surface. System and preview contexts pass the enforcers
+      # unchanged. A release that ships apps is refused for an app-scoped
+      # caller: the packaged app writes run under the system actor and
+      # replace operator-only fields (`App::FieldGuard`).
+      def self.authorization_error(
+        db : DB::Connection,
+        envelope : Archive::Envelope,
+        installed : Records::Installed,
+        auth_context : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        if label = missing_surface_permission(db, envelope, installed, auth_context)
+          return Facet::ServiceError.new(403, "Forbidden — missing #{label}")
+        end
+        if auth_context.app_id && !envelope.apps.empty?
+          return Facet::ServiceError.new(403,
+            "Forbidden — app-scoped callers cannot apply packaged app changes")
+        end
+        nil
+      end
+
+      private def self.missing_surface_permission(
+        db : DB::Connection,
+        envelope : Archive::Envelope,
+        installed : Records::Installed,
+        auth_context : RBAC::AuthContext,
+      ) : String?
+        envelope.domains.sort_by(&.name).each do |entry|
+          target = installed.domain_map[entry.name]? || entry.name
+          if installed.domain_map.has_key?(entry.name)
+            unless RBAC::WriteEnforcer.authorize_update(db, "core", "Domain", target, auth_context)
+              return "update on core.Domain"
+            end
+          else
+            unless RBAC::WriteEnforcer.authorize_create(db, "core", "Domain", auth_context)
+              return "create on core.Domain"
+            end
+          end
+        end
+
+        template_names(envelope).each do |name|
+          id = "iam.RoleTemplate.#{name}"
+          if Util::Projections.exists?(db, "iam", "RoleTemplate", id)
+            unless RBAC::WriteEnforcer.authorize_update(db, "iam", "RoleTemplate", id, auth_context)
+              return "update on iam.RoleTemplate"
+            end
+          else
+            unless RBAC::WriteEnforcer.authorize_create(db, "iam", "RoleTemplate", auth_context)
+              return "create on iam.RoleTemplate"
+            end
+          end
+        end
+
+        envelope.apps.sort_by(&.slug).each do |app|
+          if Util::Projections.exists?(db, "app", "App", app.slug)
+            unless RBAC::WriteEnforcer.authorize_update(db, "app", "App", app.slug, auth_context)
+              return "update on app.App"
+            end
+          else
+            unless RBAC::WriteEnforcer.authorize_create(db, "app", "App", auth_context)
+              return "create on app.App"
+            end
+          end
+        end
+
+        nil
+      end
+
+      # Every template the release writes — the envelope's own
+      # `role_templates/` plus each domain bundle's section.
+      private def self.template_names(envelope : Archive::Envelope) : Array(String)
+        names = [] of String
+        envelope.role_templates.each { |rt| names << rt.name }
+        envelope.domains.each do |entry|
+          entry.bundle.role_templates.each { |rt| names << rt.name }
+        end
+        names.uniq.sort!
+      end
+
+      # Enforces the role-authority boundary on every role template the
+      # upgrade writes: the template's existing ceiling and the caller's
+      # permission/tag containment. Drifted templates skipped by a partial
+      # upgrade are not written, so they stay outside the gate.
+      private def self.role_authority_error(
+        db : DB::Connection,
+        envelope : Archive::Envelope,
+        map : Hash(String, String),
+        drift_ids : Set({String, String}),
+        caller : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        envelope.role_templates.sort_by(&.name).each do |rt|
+          id = "iam.RoleTemplate.#{rt.name}"
+          next if drift_ids.includes?({"role_template", id})
+          bare = Domain::Portable::Import.strip_source(rt.entry.content)
+          bare = Domain::Portable::Rewrite.template_content(bare, map)
+          if err = template_authority_error(db, rt.name, bare, caller)
+            return err
+          end
+        end
+
+        envelope.domains.sort_by(&.name).each do |entry|
+          target = map[entry.name]
+          entry.bundle.role_templates.sort_by(&.name).each do |rt|
+            id = "iam.RoleTemplate.#{rt.name}"
+            next if drift_ids.includes?({"role_template", id})
+            bare = Domain::Portable::Import.strip_source(rt.entry.content)
+            bare = Domain::Portable::Rewrite.template_content(bare, {entry.name => target})
+            if err = template_authority_error(db, rt.name, bare, caller)
+              return err
+            end
+          end
+        end
+        nil
+      end
+
+      private def self.template_authority_error(
+        db : DB::Connection,
+        name : String,
+        resulting : JSON::Any,
+        caller : RBAC::AuthContext,
+      ) : Facet::ServiceError?
+        id = "iam.RoleTemplate.#{name}"
+        previous = projection_content(db, "iam", "RoleTemplate", id)
+        operation = previous ? "update" : "create"
+        RBAC::RoleAuthority.authorize_transition(db, operation, "iam", "RoleTemplate", previous, resulting, caller)
       end
 
       # Mutable counters one upgrade fills in — lives only for the

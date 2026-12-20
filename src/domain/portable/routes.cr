@@ -37,11 +37,13 @@ module Facet
       # All routes authenticate through the normal JWT middleware. The
       # write-shaped POSTs require the `X-Requested-With` header (the
       # CSRF rule, with the IAM API-key-bearer bypass). The status and
-      # download routes are requester-scoped: the job payload carries
-      # the requesting `account_id`, and the route answers only when it
-      # matches the caller. An unknown job, a foreign account, and a
-      # pruned artifact all answer `404`, never `403`, so job ids do
-      # not leak.
+      # download routes are requester-scoped: the job payload carries the
+      # requesting account, role, app, and API key, and the route answers
+      # only when the full provenance matches the caller. The download and
+      # the wait-mode success stream also rebuild the stored caller's live
+      # principal and recheck current read permission. An unknown job, a
+      # provenance mismatch, and a pruned artifact all answer `404`, never
+      # `403`, so job ids do not leak.
       #
       # Export gates on **read** access to the `core.Domain` document
       # (the domain document); import gates on **write** access — create
@@ -380,7 +382,6 @@ module Facet
 
           artifact = ImportExport::Artifacts.put(
             db, File.open(bundle_path, "rb"), "#{bundle.source_domain}.facet-domain.zip", "application/zip",
-            auth,
           )
 
           Staged.new(
@@ -517,6 +518,9 @@ module Facet
             next nil unless found
             next nil unless found.kind == ExportJob::KIND
 
+            domain = download_domain(db, found)
+            next nil unless domain
+
             outcome = Jobs::Queries.find_outcome(db, job_id)
             next nil unless outcome && outcome.status == "succeeded"
 
@@ -526,7 +530,6 @@ module Facet
             artifact = Artifact::Store.find_artifact(db, artifact_id)
             next nil if artifact.nil? || artifact.deleted_at
 
-            domain = found.payload["domain"]?.try(&.as_s?) || "domain"
             {artifact: artifact, domain: domain}
           end
           return error(env, 404, "Not found") unless resolved
@@ -585,15 +588,20 @@ module Facet
               resolved2 = Database.with_db(:read_only) do |db|
                 artifact = Artifact::Store.find_artifact(db, artifact_id)
                 next nil if artifact.nil? || artifact.deleted_at
-                domain = find_job_domain(db, job_id)
-                next nil if domain.nil?
-                {artifact: artifact, domain: domain}
+                job = Jobs::Queries.find(db, job_id)
+                next nil unless job
+                {artifact: artifact, domain: download_domain(db, job)}
               end
               unless resolved2
                 return Facet::HTTP::Helpers.write_json(env, 500, {job_id: job_id, error: "Export artifact is gone (pruned)"})
               end
 
-              return stream_zip(env, resolved2[:domain], resolved2[:artifact])
+              domain = resolved2[:domain]
+              unless domain
+                return Facet::HTTP::Helpers.error_response(env, 404, "Not found")
+              end
+
+              return stream_zip(env, domain, resolved2[:artifact])
             end
 
             return Facet::HTTP::Helpers.write_json(env, 200, {
@@ -620,27 +628,43 @@ module Facet
         # ── Shared internals ────────────────────────────────────────────
 
         # The requester-scoping gate: the job row must exist, its kind
-        # must be one of the concern's kinds, and its `account_id` must
-        # match the caller. Every mismatch is a `nil` — the caller
-        # renders the non-disclosing `404`.
+        # must be one of the concern's kinds, and its stored account, role,
+        # app, and API key must match the caller's full provenance. Every
+        # mismatch is a `nil` — the caller renders the non-disclosing
+        # `404`.
         private def self.requester_payload(db : DB::Connection, env, job_id : String) : Jobs::Job?
           job = Jobs::Queries.find(db, job_id)
           return nil unless job
           return nil unless STATUS_JOB_KINDS.includes?(job.kind)
-          return nil unless job.payload.as_h?.try(&.["account_id"]?.try(&.as_s?)) == HTTP::Helpers.auth_context(env).account_id
+
+          payload = job.payload.as_h?
+          return nil if payload.nil?
+          caller = ImportExport::CallerContext.caller_from_payload(payload)
+          return nil unless caller
+          return nil unless ImportExport::CallerContext.same_provenance?(caller, HTTP::Helpers.auth_context(env))
 
           job
         end
 
-        private def self.terminal?(status : String) : Bool
-          status == "succeeded" || status == "failed"
+        # Rebuilds the stored caller's live principal and rechecks read
+        # access on the exported `core.Domain` document at download and
+        # wait-mode stream time — provenance matching alone must not keep
+        # the file reachable after authorization is revoked. Returns the
+        # exported domain when the caller is live and may read it, else
+        # `nil`.
+        private def self.download_domain(db : DB::Connection, job : Jobs::Job) : String?
+          domain = job.payload["domain"]?.try(&.as_s?)
+          return nil if domain.nil? || domain.empty?
+          caller = job.payload.as_h?.try { |h| ImportExport::CallerContext.caller_from_payload(h) }
+          return nil unless caller
+          auth = ImportExport::CallerContext.rebuild_or_nil(db, caller)
+          return nil unless auth
+          return nil unless RBAC::ReadEnforcer.authorized?(db, "core", "Domain", domain, auth)
+          domain
         end
 
-        # The exported domain name for a wait-mode stream: the job
-        # payload's `domain` field, re-read from the row.
-        private def self.find_job_domain(db : DB::Connection, job_id : String) : String?
-          job = Jobs::Queries.find(db, job_id)
-          job.try(&.payload.as_h?).try(&.["domain"]?).try(&.as_s?)
+        private def self.terminal?(status : String) : Bool
+          status == "succeeded" || status == "failed"
         end
 
         # Streams artifact bytes with the export headers: the stored MIME

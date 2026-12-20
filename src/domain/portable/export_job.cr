@@ -98,7 +98,6 @@ module Facet
               begin
                 put = ImportExport::Artifacts.put(
                   db, File.open(zip_path, "rb"), export_filename(payload), MIME_TYPE,
-                  auth_context,
                 )
               ensure
                 File.delete?(zip_path)

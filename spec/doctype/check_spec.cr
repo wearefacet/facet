@@ -286,7 +286,7 @@ module Facet::Doctype
         end
       end
 
-      it "warns when a template references a tagged field" do
+      it "flags an error when a template references a tagged field" do
         with_db do |db|
           ensure_domain(db, "tagsearch")
           defn = DoctypeDefinition.from_json(%({
@@ -306,14 +306,62 @@ module Facet::Doctype
           res = result.as(Check::Result)
           tag_issues = res.issues.select { |i| i.category == :template }
           tag_issues.size.should eq(1)
-          tag_issues.first.severity.should eq(:warning)
+          tag_issues.first.severity.should eq(:error)
           tag_issues.first.field.should eq("salary")
           tag_issues.first.message.should contain("tagged field 'salary'")
           tag_issues.first.message.should contain("payroll")
         end
       end
 
-      it "does not warn for a tagged field the templates never reference" do
+      it "flags an error when a tagged field appears only in a tag condition" do
+        with_db do |db|
+          ensure_domain(db, "tagcond")
+          defn = DoctypeDefinition.from_json(%({
+            "doctype": "TagCond",
+            "domain": "tagcond",
+            "schema_version": 1,
+            "fields": {
+              "name": {"type": "string"},
+              "salary": {"type": "string", "tags": ["payroll"]}
+            },
+            "search": "{% if salary %}high{% else %}{{ name }}{% endif %}",
+            "display_name": "{{ name }}"
+          }))
+          doc_id = persist_doctype_for_check(db, defn)
+
+          result = Check.call(db, doc_id)
+          res = result.as(Check::Result)
+          tag_issues = res.issues.select { |i| i.category == :template }
+          tag_issues.size.should eq(1)
+          tag_issues.first.severity.should eq(:error)
+          tag_issues.first.field.should eq("salary")
+          tag_issues.first.message.should contain("tagged field 'salary'")
+        end
+      end
+
+      it "flags an error when a shared template cannot be checked" do
+        with_db do |db|
+          ensure_domain(db, "tagunchecked")
+          defn = DoctypeDefinition.from_json(%({
+            "doctype": "TagUnchecked",
+            "domain": "tagunchecked",
+            "schema_version": 1,
+            "fields": {
+              "name": {"type": "string"}
+            },
+            "search": "{% include 'other' %}",
+            "display_name": "{{ name }}"
+          }))
+          doc_id = persist_doctype_for_check(db, defn)
+
+          result = Check.call(db, doc_id)
+          res = result.as(Check::Result)
+          template_errors = res.issues.select { |i| i.category == :template && i.severity == :error }
+          template_errors.any?(&.message.includes?("cannot be checked")).should be_true
+        end
+      end
+
+      it "does not flag a tagged field the templates never reference" do
         with_db do |db|
           ensure_domain(db, "tagquiet")
           defn = DoctypeDefinition.from_json(%({

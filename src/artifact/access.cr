@@ -159,6 +159,10 @@ module Facet
         # artifacts also go through the document-owner path when linked, so
         # this branch never needs to grant system.
         if !auth_context.system? && owner.doc_type == ::Facet::Artifact::Store::ACCOUNT_OWNER_DOC_TYPE
+          # Legacy job artifacts can still carry an `_account` owner row.
+          # They belong to their job, not to the account's generic artifact
+          # surface, so the gateway never grants access through that row.
+          return false if ::Facet::Artifact::Store.job_artifact?(db, owner.artifact_id)
           return auth_context.account_id == owner.doc_id
         end
 

@@ -9,8 +9,10 @@ require "../http/helpers"
 require "../http/list_request"
 require "../rbac/auth_context"
 require "../util/script_helpers"
+require "../util/pagination"
 require "./conversation"
 require "./access"
+require "./route_gate"
 require "./limits"
 require "./language"
 require "./title"
@@ -91,6 +93,8 @@ module Facet
       # principal carry no billable account, so they answer 401 like any
       # authenticated-only surface.
       private def self.handle_usage(env) : Nil
+        return unless RouteGate.require_authenticated(env)
+
         account_id = billable_account_id(Facet::HTTP::Helpers.auth_context(env))
         unless account_id
           Facet::HTTP::Helpers.error_response(env, 401, "Authentication required")
@@ -145,6 +149,7 @@ module Facet
 
       private def self.handle_create_conversation(env) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env)
+        return unless RouteGate.require_authenticated(env)
 
         body = Facet::HTTP::Helpers.require_body(env) || return
         parsed = Facet::HTTP::Helpers.parse_json_body(env, body) || return
@@ -218,11 +223,15 @@ module Facet
       end
 
       private def self.handle_list_conversations(env) : Nil
+        return unless RouteGate.require_authenticated(env)
+
         list_req = Facet::HTTP::Helpers.get_list_request(env) || return
         render_conversations(env, list_req)
       end
 
       private def self.handle_query_list_conversations(env) : Nil
+        return unless RouteGate.require_authenticated(env)
+
         list_req = Facet::HTTP::Helpers.query_list_request(env) || return
         render_conversations(env, list_req)
       end
@@ -230,7 +239,11 @@ module Facet
       private def self.render_conversations(env, list_req) : Nil
         Facet::HTTP::Helpers.accept_query(env)
         scope_list_to_owner(list_req.filters, Facet::HTTP::Helpers.auth_context(env))
-        offset = (list_req.page - 1) * list_req.items
+        offset = Facet::Util::Pagination.offset(list_req.page, list_req.items)
+        if offset.nil?
+          Facet::HTTP::Helpers.error_response(env, 422, Facet::Util::Pagination::ERROR_MESSAGE)
+          return
+        end
 
         rows = Database.with_db(:read_only) do |db|
           Conversation.list(db, filters: list_req.filters, sort: list_req.sort, items: list_req.items, offset: offset)
@@ -254,6 +267,8 @@ module Facet
       end
 
       private def self.handle_get_conversation(env) : Nil
+        return unless RouteGate.require_authenticated(env)
+
         result = Database.with_db(:read_only) do |db|
           Conversation.find(db, env.params.url["id"])
         end
@@ -280,6 +295,7 @@ module Facet
       # Owner-gated like every other single-conversation surface.
       private def self.handle_update_conversation(env) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env)
+        return unless RouteGate.require_authenticated(env)
 
         id = env.params.url["id"]
         body = Facet::HTTP::Helpers.require_body(env) || return
@@ -382,7 +398,7 @@ module Facet
       private def self.register_stream_routes : Nil
         # SSE streaming endpoint: POST /Api/assistant/conversations/:id/stream
         post "/Api/assistant/conversations/:id/stream" do |env|
-          handle_stream(env)
+          handle_stream_request(env)
         end
 
         # Cancel an in-flight streaming turn: POST /Api/assistant/cancel/:turn_token
@@ -398,9 +414,14 @@ module Facet
       # Conversation existence is validated BEFORE setting SSE headers so a
       # 404 is a clean JSON response (once SSE headers are flushed we can't
       # switch to JSON).
-      private def self.handle_stream(env) : Nil
+      private def self.handle_stream_request(env) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env)
+        return unless RouteGate.require_authenticated(env)
 
+        handle_stream(env)
+      end
+
+      private def self.handle_stream(env) : Nil
         conversation_id = env.params.url["id"]
         body = Facet::HTTP::Helpers.require_body(env)
         return if body.nil?
@@ -513,13 +534,15 @@ module Facet
       end
 
       # Runs the pre-SSE gates for a stream request, in order: ownership,
-      # domain-builder context verification, workspace access, app access,
-      # and the usage-limit seam. Each gate writes its own JSON error before
-      # the SSE headers are flushed, so a denial stays a clean JSON
-      # response. Returns the gate outputs the session setup needs, or nil
-      # when a gate rejected the request.
+      # domain-builder context verification and permission re-check,
+      # workspace access, app access, and the usage-limit seam. Each gate
+      # writes its own JSON error before the SSE headers are flushed, so a
+      # denial stays a clean JSON response. Returns the gate outputs the
+      # session setup needs, or nil when a gate rejected the request.
       private def self.stream_context_gates(env, db_context : Conversation::Record)
         return unless ownership_check(env, db_context)
+
+        auth_ctx = Facet::HTTP::Helpers.auth_context(env)
 
         # Detect a domain-builder conversation via the `context` jsonb.
         # If it parses as a domain-builder `Context`, verify that its
@@ -534,11 +557,16 @@ module Facet
         builder_context = DomainBuilder::Context.from_conversation_context(db_context.context)
         return unless verify_builder_context(env, builder_context)
 
+        # The domain-builder tools run under the system-tier RBAC bypass, so
+        # the caller's own domain-builder permission is re-checked on every
+        # streamed turn (a role change between turns applies on the next
+        # message).
+        return unless builder_permissions_allowed?(env, builder_context, auth_ctx)
+
         # Second kind: workspace. The conversation's context names the
         # owner (`created_by`, checked above); the caller must additionally
         # hold a role with `assistant_access`. The gate re-runs on every
         # stream, so a role flip between turns applies on the next message.
-        auth_ctx = Facet::HTTP::Helpers.auth_context(env)
         workspace_context = builder_context ? nil : Workspace::Context.from_conversation_context(db_context.context)
         return unless workspace_access_allowed?(env, workspace_context)
 
@@ -640,8 +668,22 @@ module Facet
 
       private def self.handle_cancel(env) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env)
+        return unless RouteGate.require_authenticated(env)
 
         turn_token = env.params.url["turn_token"]
+
+        # Ownership gate: resolve the token to its turn row and apply the
+        # conversation's owner check. An unknown token carries no live turn
+        # to cancel and keeps the idempotent 200 contract.
+        conversation_id = Database.with_db(:read_only) do |db|
+          Turn.conversation_id_for_token(db, turn_token)
+        end
+        if conversation_id
+          if record = fetch_conversation(conversation_id)
+            return unless ownership_check(env, record)
+          end
+        end
+
         redis_url = Facet::Config.instance.event.url
         cancel_ttl = Facet::Config.instance.assistant.cancel_ttl_seconds
 
@@ -684,6 +726,8 @@ module Facet
       # ── Turn handlers ─────────────────────────────────────────────────
 
       private def self.handle_list_turns(env) : Nil
+        return unless RouteGate.require_authenticated(env)
+
         conversation_id = env.params.url["id"]
 
         record = Database.with_db(:read_only) do |db|
@@ -716,6 +760,8 @@ module Facet
       # keeps generating. Same owner gate as the list surface; `data` is
       # null for a conversation that has no turns yet.
       private def self.handle_latest_turn(env) : Nil
+        return unless RouteGate.require_authenticated(env)
+
         conversation_id = env.params.url["id"]
 
         record = Database.with_db(:read_only) do |db|
@@ -747,6 +793,7 @@ module Facet
 
       private def self.handle_create_turn(env) : Nil
         return unless Facet::HTTP::Helpers.require_csrf(env)
+        return unless RouteGate.require_authenticated(env)
 
         conversation_id = env.params.url["id"]
         body = Facet::HTTP::Helpers.require_body(env) || return
@@ -848,28 +895,35 @@ module Facet
         hash["kind"]?.try(&.as_s?)
       end
 
-      # The caller identity an ownership check applies to, or `nil` for the
-      # principals that bypass it: the system bypass and the fail-closed
-      # anonymous principal (which carries no real account id).
+      # The caller identity an ownership check applies to, or `nil` only
+      # for the system bypass. Every other principal — including an
+      # anonymous/denied caller — must match `context.created_by`; the
+      # assistant routes refuse anonymous callers before this gate, and
+      # returning their reserved id keeps the check fail-closed here too.
       private def self.owning_caller_id(ac : RBAC::AuthContext) : String?
         return nil if ac.system?
-
-        id = ac.account_id
-        return nil if id.empty? || id == "anonymous"
-        id
+        ac.account_id
       end
 
-      # Ownership gate for the read surfaces (get / stream). A conversation
-      # whose context names a reserved kind (see `RESERVED_CONTEXT_KINDS`)
-      # carries an owner in `context.created_by` — only that account (or
-      # the system bypass) may read it. A missing or non-string owner fails
-      # closed: the caller is treated as not the owner. Writes its own 403
-      # JSON, so handlers do `return unless ownership_check(env, record)`.
+      # Ownership gate for the read surfaces (get / stream / turns / cancel).
+      # A conversation whose context names a reserved kind (see
+      # `RESERVED_CONTEXT_KINDS`) carries an owner in `context.created_by` —
+      # only that account (or the system bypass) may access it. A missing or
+      # non-string owner fails closed: the caller is treated as not the owner.
+      # Anonymous callers are refused with 401 (defense in depth — the route
+      # gate already rejects them). Writes its own JSON error, so handlers do
+      # `return unless ownership_check(env, record)`.
       private def self.ownership_check(env, record : Conversation::Record) : Bool
+        auth_ctx = Facet::HTTP::Helpers.auth_context(env)
+        if Access.anonymous?(auth_ctx)
+          Facet::HTTP::Helpers.error_response(env, 401, "Authentication required")
+          return false
+        end
+
         kind = conversation_kind(record.context)
         return true unless kind && RESERVED_CONTEXT_KINDS.has_key?(kind)
 
-        caller_id = owning_caller_id(Facet::HTTP::Helpers.auth_context(env))
+        caller_id = owning_caller_id(auth_ctx)
         return true if caller_id.nil?
 
         owner = record.context.as_h?.try { |h| h["created_by"]?.try(&.as_s?) }
@@ -879,9 +933,9 @@ module Facet
         false
       end
 
-      # Scopes list requests of a real principal to the caller. The system
-      # bypass and the fail-closed anonymous principal list unrestricted.
-      # Otherwise the caller reads only rows it owns:
+      # Scopes list requests of a real principal to the caller. Only the
+      # system bypass lists unrestricted. Otherwise the caller reads only
+      # rows it owns:
       #
       # - a list that names a reserved kind (`context.kind__eq`) is forced
       #   onto `context.created_by__eq` — the client
@@ -948,6 +1002,20 @@ module Facet
         Facet::HTTP::Helpers.error_response(
           env, 403,
           "Conversation context references a draft domain that does not exist or is not a draft")
+        false
+      end
+
+      # Permission gate for a domain-builder stream: the caller must still
+      # hold the domain-builder creation permissions, or a preview capability
+      # bound to the conversation's draft. Re-checked on every streamed turn
+      # because the tools run under the system-tier RBAC bypass. Non-domain-
+      # builder conversations pass untouched.
+      private def self.builder_permissions_allowed?(env, builder_context : DomainBuilder::Context?, auth_ctx : RBAC::AuthContext) : Bool
+        ctx = builder_context || return true
+        return true if DomainBuilder::Routes.authorized_for_draft?(auth_ctx, ctx.draft_domain)
+
+        Facet::HTTP::Helpers.error_response(
+          env, 403, "You do not have access to the domain-builder assistant")
         false
       end
 

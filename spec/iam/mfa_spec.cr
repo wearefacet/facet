@@ -4,6 +4,35 @@
 require "../spec_helper"
 require "../../src/iam"
 
+# Runs `MFA.verify` on a fresh standalone connection so the fiber can block on
+# a pending-secret row lock without holding a connection from the suite pool.
+private def mfa_verify_with_new_connection(
+  account_id : String,
+  code : String,
+) : Facet::IAM::MFA::VerifyResult | Facet::ServiceError
+  pool = DB.open(ENV.fetch("DATABASE_URL"))
+  conn = pool.checkout
+  conn.auto_release = false
+  begin
+    conn.exec("SET statement_timeout = 0")
+    Facet::IAM::MFA.verify(conn, account_id, code)
+  ensure
+    conn.release
+    pool.close
+  end
+end
+
+private def mfa_receive_verify_outcome(
+  done : Channel(Facet::IAM::MFA::VerifyResult | Facet::ServiceError | Exception),
+) : Facet::IAM::MFA::VerifyResult | Facet::ServiceError | Exception?
+  outcome : Facet::IAM::MFA::VerifyResult | Facet::ServiceError | Exception? = nil
+  select
+  when outcome = done.receive
+  when timeout 20.seconds
+  end
+  outcome
+end
+
 describe Facet::IAM::MFA do
   before_each do
     redis_cleanup
@@ -208,6 +237,148 @@ describe Facet::IAM::MFA do
         code = Facet::IAM::TOTP.generate(secret)
         Facet::IAM::MFA.verify(db, account_id, code).should be_a(Facet::IAM::MFA::VerifyResult)
         Facet::IAM::LoginThrottle.get_mfa_verify_attempts(account_id).should eq(0)
+      end
+    end
+  end
+
+  describe ".verify pending enrollment" do
+    it "rejects a duplicate verify and keeps the first request's backup codes" do
+      with_db do |db|
+        account_id = create_test_account(db, email: "mfa-pending-replay@example.com", mfa_enabled: true)
+        doc_ref = "iam.Account.#{account_id}"
+        old_secret = Facet::IAM::TOTP.generate_secret
+        Facet::Secrets.set(db, doc_ref, "mfa", old_secret,
+          mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
+        Facet::IAM::AuthState.try_advance_totp_step(db, doc_ref, 0_i64)
+        old_codes = Facet::IAM::BackupCodes.generate(db, account_id).codes
+
+        setup = Facet::IAM::MFA.setup(db, account_id, "mfa-pending-replay@example.com")
+        setup.should be_a(Facet::IAM::MFA::SetupResult)
+        pending_secret = setup.as(Facet::IAM::MFA::SetupResult).secret
+        code = Facet::IAM::TOTP.generate(pending_secret)
+
+        first = Facet::IAM::MFA.verify(db, account_id, code)
+        first.should be_a(Facet::IAM::MFA::VerifyResult)
+        codes = first.as(Facet::IAM::MFA::VerifyResult).backup_codes
+        codes.size.should eq(Facet::IAM::BackupCodes::COUNT)
+
+        replay = Facet::IAM::MFA.verify(db, account_id, code)
+        replay.should be_a(Facet::ServiceError)
+        replay.as(Facet::ServiceError).status.should eq(401)
+
+        Facet::Secrets.reveal(db, doc_ref, "mfa").should eq(pending_secret)
+        Facet::Secrets.reveal(db, doc_ref, "mfa_pending").should be_nil
+        Facet::IAM::BackupCodes.remaining(db, account_id).should eq(Facet::IAM::BackupCodes::COUNT)
+        Facet::IAM::BackupCodes.consume(db, account_id, codes.first).should be_true
+        Facet::IAM::BackupCodes.consume(db, account_id, old_codes.first).should be_false
+      end
+    end
+
+    it "serializes concurrent verifies of a pending secret and keeps the winner's codes" do
+      account_id = ""
+      doc_ref = ""
+      pending_secret = ""
+      code = ""
+      old_codes = [] of String
+
+      with_db do |db|
+        account_id = create_test_account(db, email: "mfa-pending-race@example.com", mfa_enabled: true)
+        doc_ref = "iam.Account.#{account_id}"
+        old_secret = Facet::IAM::TOTP.generate_secret
+        Facet::Secrets.set(db, doc_ref, "mfa", old_secret,
+          mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
+        Facet::IAM::AuthState.try_advance_totp_step(db, doc_ref, 0_i64)
+        old_codes = Facet::IAM::BackupCodes.generate(db, account_id).codes
+
+        setup = Facet::IAM::MFA.setup(db, account_id, "mfa-pending-race@example.com")
+        setup.should be_a(Facet::IAM::MFA::SetupResult)
+        pending_secret = setup.as(Facet::IAM::MFA::SetupResult).secret
+        code = Facet::IAM::TOTP.generate(pending_secret)
+      end
+
+      done = Channel(Facet::IAM::MFA::VerifyResult | Facet::ServiceError | Exception).new(2)
+      outcomes = [] of Facet::IAM::MFA::VerifyResult | Facet::ServiceError | Exception
+      racer_pool = DB.open(ENV.fetch("DATABASE_URL"))
+      racer = racer_pool.checkout
+
+      begin
+        # Hold the pending row so both verifies line up on its lock before
+        # either can read and promote the seed.
+        racer.exec("SET statement_timeout = 0")
+        racer.exec("BEGIN")
+        racer.query_one(
+          "SELECT 1 FROM secrets WHERE domain = 'iam' AND doc_type = 'Account' " \
+          "AND doc_id = $1 AND slot = 'mfa_pending' FOR UPDATE",
+          account_id, as: Int32)
+
+        2.times do
+          spawn do
+            outcome = begin
+              mfa_verify_with_new_connection(account_id, code)
+            rescue ex
+              ex
+            end
+            done.send(outcome)
+          end
+        end
+
+        deadline = Time.utc + 10.seconds
+        loop do
+          waiters = racer.query_one(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype IN ('transactionid', 'tuple')",
+            as: Int64)
+          break if waiters >= 2
+          if Time.utc >= deadline
+            fail "concurrent MFA verifies never reached the pending-secret lock"
+          end
+          sleep 10.milliseconds
+        end
+
+        racer.exec("ROLLBACK")
+      ensure
+        begin
+          racer.exec("ROLLBACK")
+        rescue
+          nil
+        end
+        # Drain both outcomes even after a failure so the spawned fibers
+        # finish before the example returns.
+        2.times do
+          if outcome = mfa_receive_verify_outcome(done)
+            outcomes << outcome
+          end
+        end
+        racer.release
+        racer_pool.close
+      end
+
+      outcomes.size.should eq(2)
+      winner : Facet::IAM::MFA::VerifyResult? = nil
+      loser : Facet::ServiceError? = nil
+      exceptions = [] of Exception
+      outcomes.each do |outcome|
+        case outcome
+        when Exception
+          exceptions << outcome
+        when Facet::IAM::MFA::VerifyResult
+          winner = outcome
+        else
+          loser = outcome
+        end
+      end
+      exceptions.should be_empty
+      winner.should_not be_nil
+      loser.should_not be_nil
+      loser.not_nil!.status.should eq(401)
+
+      with_db do |db|
+        Facet::Secrets.reveal(db, doc_ref, "mfa").should eq(pending_secret)
+        Facet::Secrets.reveal(db, doc_ref, "mfa_pending").should be_nil
+        Facet::IAM::BackupCodes.remaining(db, account_id).should eq(Facet::IAM::BackupCodes::COUNT)
+        winner.not_nil!.backup_codes.each do |backup_code|
+          Facet::IAM::BackupCodes.consume(db, account_id, backup_code).should be_true
+        end
+        Facet::IAM::BackupCodes.consume(db, account_id, old_codes.first).should be_false
       end
     end
   end

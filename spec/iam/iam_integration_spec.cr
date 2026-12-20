@@ -98,6 +98,7 @@ describe "IAM HTTP Integration" do
   it "POST /Api/iam/challenge completes the MFA flow" do
     secret = Facet::IAM::TOTP.generate_secret
     account_id = nil
+    password_version = nil
     with_db do |db|
       uid = create_test_account(db, mfa_enabled: true)
       account_id = uid
@@ -105,6 +106,7 @@ describe "IAM HTTP Integration" do
       Facet::Secrets.set(db, doc_ref, "mfa", secret,
         mode: "sealed", set_by: "system", meta: {"mfa_type" => "totp"})
       Facet::IAM::AuthState.try_advance_totp_step(db, doc_ref, 0_i64)
+      password_version = Facet::IAM::CredentialRevocation.password_version(db, uid)
     end
 
     challenge_id = Facet::Util::ScriptHelpers.ulid
@@ -115,7 +117,8 @@ describe "IAM HTTP Integration" do
         "active_role", "iam.Roles.admin",
         "type", "totp",
         "cookie_requested", "false",
-        "attempts_remaining", "5")
+        "attempts_remaining", "5",
+        "password_version", password_version.to_s)
       r.expire("challenge:#{challenge_id}", 300)
     end
 
@@ -313,7 +316,7 @@ describe "IAM HTTP Integration" do
       "X-Requested-With" => "XMLHttpRequest",
       "Cookie"           => "auth_token=#{token}",
     }
-    body = %({"account": "test@example.com"})
+    body = %({"account": "test@example.com", "password": "test-password"})
     request = HTTP::Request.new("POST", "/Api/iam/mfa/totp/setup", headers: headers, body: body)
     response = call_api(request)
 
@@ -350,7 +353,7 @@ describe "IAM HTTP Integration" do
       "X-Requested-With" => "XMLHttpRequest",
       "Cookie"           => "auth_token=#{token}",
     }
-    body = %({"code": "#{code}"})
+    body = %({"code": "#{code}", "password": "test-password"})
     request = HTTP::Request.new("POST", "/Api/iam/mfa/totp/verify", headers: headers, body: body)
     response = call_api(request)
 
@@ -560,7 +563,7 @@ describe "IAM HTTP Integration" do
       "X-Requested-With" => "XMLHttpRequest",
       "Cookie"           => "auth_token=#{token}",
     }
-    body = %({"account": 42})
+    body = %({"account": 42, "password": "test-password"})
     request = HTTP::Request.new("POST", "/Api/iam/mfa/totp/setup", headers: headers, body: body)
     response = call_api(request)
 

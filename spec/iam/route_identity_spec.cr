@@ -142,7 +142,7 @@ describe "IAM route identity comes from the verified context (S1)" do
 
       token = login_token("attacker@example.com", "pw-pw-pw")
       resp = call_api(HTTP::Request.new("POST", "/Api/iam/mfa/totp/setup",
-        headers: forged_cookie_headers(token, victim_id), body: "{}"))
+        headers: forged_cookie_headers(token, victim_id), body: %({"password": "pw-pw-pw"})))
 
       assert_http_status(resp, 200)
       # The secret lands on the attacker's `mfa` slot — the victim's stays empty.
@@ -162,6 +162,40 @@ describe "IAM route identity comes from the verified context (S1)" do
         headers: forged_cookie_headers(token, "victim@example.com")))
 
       assert_http_status(resp, 200)
+    end
+  end
+
+  it "rejects a valid access token after the account becomes suspended or disabled" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "inactive-token@example.com", password: "pw-pw-pw")
+      token = login_token("inactive-token@example.com", "pw-pw-pw")
+
+      # Valid access continues while the account is active.
+      assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 200)
+
+      ["suspended", "disabled"].each do |status|
+        db.exec(
+          "UPDATE projections SET content = jsonb_set(content, '{status}', to_jsonb($2::text)) " \
+          "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+          account_id, status,
+        )
+        assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 401)
+      end
+    end
+  end
+
+  it "rejects a valid access token after its role is removed from the account" do
+    with_db do |db|
+      account_id = create_test_account(db, email: "removed-role@example.com", password: "pw-pw-pw")
+      token = login_token("removed-role@example.com", "pw-pw-pw")
+      assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 200)
+
+      db.exec(
+        "UPDATE projections SET content = jsonb_set(content, '{roles}', '[]'::jsonb) " \
+        "WHERE domain = 'iam' AND doc_type = 'Account' AND id = $1",
+        account_id,
+      )
+      assert_http_status(call_api(HTTP::Request.new("GET", "/Api/iam/me", headers: bearer_headers(token))), 401)
     end
   end
 

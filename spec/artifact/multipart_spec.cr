@@ -105,6 +105,39 @@ def mp_png_bytes : Bytes
   Base64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAvCBxjw=")
 end
 
+# Counts bytes consumed through `read` while delegating `peek` so the
+# multipart parser can take its buffered path without hiding the read count.
+private class MultipartCountingIO < IO
+  getter bytes_read : Int64 = 0_i64
+
+  def initialize(@inner : IO)
+  end
+
+  def read(slice : Bytes) : Int32
+    read = @inner.read(slice)
+    @bytes_read += read if read > 0
+    read
+  end
+
+  def write(slice : Bytes) : Nil
+    raise IO::Error.new("MultipartCountingIO is not writable")
+  end
+
+  def peek : Bytes?
+    @inner.peek
+  end
+end
+
+private def multipart_parse_env(body : IO) : HTTP::Server::Context
+  headers = HTTP::Headers{"Content-Type" => "multipart/form-data; boundary=#{MP_BOUNDARY}"}
+  request = HTTP::Request.new("POST", "/Api/#{DOMAIN_MP}/Asset", headers, body: body)
+  HTTP::Server::Context.new(request, HTTP::Server::Response.new(IO::Memory.new))
+end
+
+private def multipart_tempfile_count : Int32
+  Dir.glob(File.join(Dir.tempdir, "facet-multipart*")).size
+end
+
 # Returns the artifact id stored in a document's `file` field.
 def doc_file_artifact(db, domain, doctype, doc_id) : String?
   Facet::Mutation::Client.fetch_content(db, domain, doctype, doc_id).as_h["file"]?.try(&.as_s?)
@@ -241,6 +274,78 @@ describe "Artifact multipart intake" do
       owners = owner_rows_for(db, new_artifact.not_nil!)
       owners.size.should eq(1)
       owners.first.doc_id.should eq(doc_id)
+    end
+  end
+
+  describe "Multipart.parse limits" do
+    it "rejects an oversized file part while streaming and deletes the tempfile" do
+      body_io = IO::Memory.new
+      HTTP::FormData.build(body_io, MP_BOUNDARY) do |form|
+        form.field("$content", %({}))
+        form.file("file", IO::Memory.new(Bytes.new(100_000, 0x61_u8)),
+          HTTP::FormData::FileMetadata.new(filename: "big.bin"))
+      end
+      body = body_io.to_s
+      counting = MultipartCountingIO.new(IO::Memory.new(body))
+      env = multipart_parse_env(counting)
+      before = multipart_tempfile_count
+
+      result = Facet::Artifact::Multipart.parse(env, max_part_bytes: 1024_i64)
+
+      result.should be_a(Facet::ServiceError)
+      err = result.as(Facet::ServiceError)
+      err.status.should eq(413)
+      err.message.should contain("maximum allowed size")
+      counting.bytes_read.should be < 10_000_i64
+      multipart_tempfile_count.should eq(before)
+    end
+
+    it "rejects an oversized '$content' part and cleans up earlier file tempfiles" do
+      body_io = IO::Memory.new
+      HTTP::FormData.build(body_io, MP_BOUNDARY) do |form|
+        form.file("file", IO::Memory.new(mp_png_bytes),
+          HTTP::FormData::FileMetadata.new(filename: "ok.png"))
+        form.field("$content", %({"pad": "#{"x" * 4096}"}))
+      end
+      env = multipart_parse_env(IO::Memory.new(body_io.to_s))
+      before = multipart_tempfile_count
+
+      result = Facet::Artifact::Multipart.parse(env, max_content_bytes: 512_i64)
+
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(413)
+      multipart_tempfile_count.should eq(before)
+    end
+
+    it "cleans up spooled file tempfiles when the '$content' part is missing" do
+      body_io = IO::Memory.new
+      HTTP::FormData.build(body_io, MP_BOUNDARY) do |form|
+        form.file("file", IO::Memory.new(mp_png_bytes),
+          HTTP::FormData::FileMetadata.new(filename: "ok.png"))
+      end
+      env = multipart_parse_env(IO::Memory.new(body_io.to_s))
+      before = multipart_tempfile_count
+
+      result = Facet::Artifact::Multipart.parse(env)
+
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(422)
+      multipart_tempfile_count.should eq(before)
+    end
+
+    it "rejects a multipart request whose total body exceeds the request cap" do
+      part = Bytes.new(90_000, 0x61_u8)
+      req = multipart_request("POST", "/Api/#{DOMAIN_MP}/Asset", %({}),
+        [{"file", part, "a.bin"}, {"other", part, "b.bin"}])
+      env = HTTP::Server::Context.new(req, HTTP::Server::Response.new(IO::Memory.new))
+      before = multipart_tempfile_count
+
+      result = Facet::Artifact::Multipart.parse(
+        env, max_part_bytes: 100_000_i64, max_content_bytes: 1024_i64)
+
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(413)
+      multipart_tempfile_count.should eq(before)
     end
   end
 end

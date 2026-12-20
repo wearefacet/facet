@@ -8,7 +8,8 @@
 	import Button from '$lib/components/primitives/actions/Button.svelte';
 	import AlertBanner from '$lib/components/primitives/content/AlertBanner.svelte';
 	import TemporaryPasswordPanel from './TemporaryPasswordPanel.svelte';
-	import { confirm } from '$lib/confirm.svelte';
+	import MfaResetDialog from './MfaResetDialog.svelte';
+	import { mfaConfirmationFields, type MfaConfirmation } from '$lib/auth.svelte';
 	import { apiFetch } from '$lib/session.svelte';
 	import { toast } from '$lib/toast.svelte.js';
 	import { toBannerError } from '$lib/datasource/bannerError.js';
@@ -88,6 +89,8 @@
 
 	let reveal = $state<{ password: string; regenerated: boolean } | null>(null);
 	let revealOpen = $state(false);
+	let resetMfaOpen = $state(false);
+	let resetMfaError = $state<string | undefined>(undefined);
 
 	// Invite: a non-expired reset token exists (`invite_pending`) → the link
 	// is being re-sent. Service accounts never receive one (backend 422).
@@ -172,12 +175,15 @@
 		void loadState();
 	});
 
-	function showError(err: unknown): void {
+	function errorText(err: unknown): string {
 		const banner = toBannerError(err);
-		actionError =
-			banner.details.length > 0
-				? `${banner.message}: ${banner.details.join('; ')}`
-				: banner.message;
+		return banner.details.length > 0
+			? `${banner.message}: ${banner.details.join('; ')}`
+			: banner.message;
+	}
+
+	function showError(err: unknown): void {
+		actionError = errorText(err);
 	}
 
 	/** POST JSON to a non-doctype IAM endpoint, with the CSRF header. */
@@ -239,24 +245,27 @@
 		}
 	}
 
-	async function doResetMfa(): Promise<void> {
-		const ok = await confirm({
-			title: m.admin_reset_mfa_confirm_title(),
-			message: m.admin_reset_mfa_confirm_body(),
-			confirmLabel: m.admin_reset_mfa(),
-			variant: 'danger'
-		});
-		if (!ok) return;
+	function openResetMfa(): void {
+		resetMfaError = undefined;
+		resetMfaOpen = true;
+	}
+
+	async function doResetMfa(confirmation: MfaConfirmation): Promise<void> {
 		busy = true;
-		actionError = undefined;
+		resetMfaError = undefined;
 		try {
 			// The route reads `account_id` — the identity naming rule (the
-			// account is the identity; `user_id` answered 422).
-			await postJson<{ ok: boolean }>('/Api/iam/mfa/disable', { account_id: docId });
+			// account is the identity; `user_id` answered 422). The confirmation
+			// is the caller's own password or active MFA code.
+			await postJson<{ ok: boolean }>('/Api/iam/mfa/disable', {
+				account_id: docId,
+				...mfaConfirmationFields(confirmation)
+			});
+			resetMfaOpen = false;
 			await loadState();
 			await onchanged?.();
 		} catch (err) {
-			showError(err);
+			resetMfaError = errorText(err);
 		} finally {
 			busy = false;
 		}
@@ -294,7 +303,7 @@
 				</Button>
 			{/if}
 			{#if showResetMfa}
-				<Button variant="secondary" size="sm" disabled={busy} onclick={doResetMfa}>
+				<Button variant="secondary" size="sm" disabled={busy} onclick={openResetMfa}>
 					{#snippet iconLeft()}
 						<ShieldOff size={13} strokeWidth={1.8} aria-hidden="true" />
 					{/snippet}
@@ -311,6 +320,13 @@
 	{email}
 	regenerated={reveal?.regenerated ?? false}
 	onclose={() => (reveal = null)}
+/>
+
+<MfaResetDialog
+	bind:open={resetMfaOpen}
+	loading={busy}
+	error={resetMfaError}
+	onconfirm={(confirmation) => void doResetMfa(confirmation)}
 />
 
 <style>

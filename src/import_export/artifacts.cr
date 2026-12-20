@@ -2,9 +2,7 @@
 # Copyright (c) 2026 Amplitude Solutions Ltd
 
 require "digest/sha256"
-require "json"
 require "../database"
-require "../rbac"
 require "../util/script_helpers"
 require "../artifact/uploader"
 require "../artifact/store"
@@ -14,20 +12,19 @@ module Facet
     # Bytes-only artifact writer for the import/export concern.
     #
     # An export result file (and, from the import stages, the staged input
-    # file and the row manifest) has no owner document: the bytes are
-    # consumed by their job, not held by a projection row. The provenance
-    # is the requesting account — the same `_account` owner-row convention
-    # the standalone upload route uses — so the requester can read their
-    # own bytes back through the artifact gateway (identity match in
-    # `Artifact::Access.can_read?`), and an operator holding the
-    # `download *.*` action can too (the grant binds to that owner row).
-    # A system requester carries no account identity, so its artifacts
-    # stay ownerless: no grant can bind, and the bytes are reachable only
-    # through the job download route.
+    # file and the row manifest) has no owner document and no account
+    # provenance: the bytes are consumed by their job, not held by a
+    # projection row. The artifacts stay ownerless — no `artifact_owners`
+    # row is written — and receive a durable `job_artifacts` marker in the
+    # same transaction. The generic artifact gateway never serves them
+    # (neither identity match nor the operator `download *.*` fallback can
+    # bind a grant), and the marker survives pruning of the `background_jobs`
+    # row. The job's own download route is the only retrieval path, and it
+    # enforces the job's full caller provenance and current authorization.
     #
-    # Retention is unchanged: account-scoped owner rows never resolve
-    # against `projections`, so the prune eligibility query treats these
-    # artifacts exactly as before — the dangling-sweep `created_at` floor
+    # Retention is unchanged: with no owner rows these artifacts never
+    # resolve against `projections`, so the prune eligibility query treats
+    # them as before — the dangling-sweep `created_at` floor
     # (`artifact.prune_after_days`) is the retention window.
     #
     # Cleanup discipline mirrors `Artifact::Uploader.upload`: the shrine
@@ -45,13 +42,10 @@ module Facet
         path : String,
         size : Int64
 
-      # Stores one byte stream as an `artifacts` row with account-scoped
-      # provenance.
+      # Stores one byte stream as an ownerless `artifacts` row.
       #
-      # The shrine put happens first; the `artifacts` row and the `_account`
-      # owner row insert inside one short transaction. A system requester
-      # (`requester.system?`) carries no account identity, so no owner row
-      # is written — the artifact stays ownerless. On any failure after the
+      # The shrine put happens first; the `artifacts` row inserts inside
+      # one short transaction, with no owner row. On any failure after the
       # put, the object is deleted and the error re-raised. The IO must
       # support `rewind` — the digest pass and the shrine put each read it
       # once (the export temp file and the import spooled upload both do).
@@ -60,7 +54,6 @@ module Facet
         io : IO,
         filename : String,
         mime_type : String,
-        requester : ::Facet::RBAC::AuthContext,
       ) : Put
         path_uploaded : String? = nil
 
@@ -92,18 +85,7 @@ module Facet
             Artifact::Store.insert_artifact(
               db, artifact_id, filename, mime_type, size, sha256, path,
             )
-            unless requester.system?
-              Artifact::Store.insert_owner_row_idempotent(
-                db,
-                artifact_id: artifact_id,
-                domain: Artifact::Store::ACCOUNT_OWNER_DOMAIN,
-                doc_type: Artifact::Store::ACCOUNT_OWNER_DOC_TYPE,
-                doc_id: requester.account_id,
-                field_path: Artifact::Store::ACCOUNT_OWNER_FIELD_PATH,
-                view_tag: nil,
-                created_by: requester.account_id,
-              )
-            end
+            Artifact::Store.mark_job_artifact(db, artifact_id)
           end
 
           Put.new(artifact_id: artifact_id, path: path, size: size)

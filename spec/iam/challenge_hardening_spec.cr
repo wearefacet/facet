@@ -89,15 +89,18 @@ describe "MFA challenge hardening (S3)" do
 
       # Two challenges exist (e.g. opened before the single-live rule landed).
       stale_id = Facet::Util::ScriptHelpers.ulid
+      password_version = Facet::IAM::CredentialRevocation.password_version(db, account_id).not_nil!
       r.hset("challenge:#{stale_id}",
         "account_id", account_id, "active_role", "iam.Roles.admin", "type", "totp",
-        "cookie_requested", "false", "attempts_remaining", "5")
+        "cookie_requested", "false", "attempts_remaining", "5",
+        "password_version", password_version.to_s)
       r.expire("challenge:#{stale_id}", 300)
 
       burn_id = Facet::Util::ScriptHelpers.ulid
       r.hset("challenge:#{burn_id}",
         "account_id", account_id, "active_role", "iam.Roles.admin", "type", "totp",
-        "cookie_requested", "false", "attempts_remaining", "1")
+        "cookie_requested", "false", "attempts_remaining", "1",
+        "password_version", password_version.to_s)
       r.expire("challenge:#{burn_id}", 300)
 
       # Exhausting one challenge sets the lockout.

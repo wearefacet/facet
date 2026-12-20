@@ -4,6 +4,7 @@
 require "json"
 require "../database"
 require "./send"
+require "../util/pagination"
 
 module Facet
   module Notification
@@ -72,7 +73,8 @@ module Facet
         raise ArgumentError.new("Notification list page must be positive") if page < 1
 
         per_page = per_page.clamp(1, MAX_PER_PAGE)
-        offset = (page - 1) * per_page
+        offset = Facet::Util::Pagination.offset(page, per_page)
+        raise ArgumentError.new("Notification list page is too large") if offset.nil?
 
         conditions = ["account_id = $1"]
         params = [account_id] of ::DB::Any

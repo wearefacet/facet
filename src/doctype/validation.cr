@@ -521,7 +521,7 @@ module Facet
         errors : Array(ValidationError),
       ) : Nil
         if template = definition.search
-          if Templating::Engine.roots(template).includes?(root_field)
+          if template_roots(template).includes?(root_field)
             errors << ValidationError.new(
               field: nil,
               message: "search template must not reference the secret field '#{root_field}'",
@@ -531,7 +531,7 @@ module Facet
         end
 
         if template = definition.display_name
-          if Templating::Engine.roots(template).includes?(root_field)
+          if template_roots(template).includes?(root_field)
             errors << ValidationError.new(
               field: nil,
               message: "display_name template must not reference the secret field '#{root_field}'",
@@ -539,6 +539,52 @@ module Facet
             )
           end
         end
+      end
+
+      # Template roots for auxiliary checks. Compile and inspection errors
+      # are reported by `validate_search` / `validate_display_name`; the
+      # auxiliary checks skip a template that cannot be inspected.
+      private def self.template_roots(template : String) : Array(String)
+        Templating::Engine.roots(template)
+      rescue Templating::Error
+        [] of String
+      end
+
+      # Returns the tagged fields a `search` or `display_name` template
+      # references, as `{field_path, tags}` pairs. A template referencing
+      # `salary` or a nested `profile.grade` yields that path; a reference
+      # to the raw `content` object with no member path yields
+      # `{"content", tags}` when any field carries tags. Inspects output
+      # expressions and tag argument expressions (`if`, `for`, `set`,
+      # `with`, `filter`, `do`, `autoescape`). Raises `Templating::Error`
+      # when the template does not compile or uses a tag whose dependencies
+      # cannot be checked — callers reject the shared template.
+      def self.tagged_template_references(
+        definition : DoctypeDefinition,
+        template : String,
+      ) : Array({String, Array(String)})
+        paths = Templating::Engine.paths(template)
+
+        references = [] of {String, Array(String)}
+        paths.each do |path|
+          root = path.first?
+          next if root.nil?
+          next if root == Templating::Context::DISPLAY_NAME_VARIABLE
+
+          if root == Templating::Context::CONTENT_VARIABLE
+            if path.size == 1
+              tags = definition_tags(definition)
+              references << {"content", tags} unless tags.empty?
+            elsif field = definition.fields[path[1]]?
+              tags = path_tags(field, path[2..])
+              references << {path[1..].join("."), tags} unless tags.empty?
+            end
+          elsif field = definition.fields[root]?
+            tags = path_tags(field, path[1..])
+            references << {path.join("."), tags} unless tags.empty?
+          end
+        end
+        references.uniq!
       end
 
       # Validates the `search` template on the doctype definition. The
@@ -568,12 +614,13 @@ module Facet
       end
 
       # The label gate (B-296): an aggregate root must be findable. A
-      # doctype with neither template keeps a NULL `search` and a NULL
-      # `display_name`, so the cross-doctype search has no corpus to match
-      # and the bare `search` filter matches only the row id — the
-      # reference picker then answers "no matches" while rows exist.
-      # `search` defaults to `{{ display_name }}`, so declaring the label
-      # alone is enough.
+      # doctype with neither template keeps NULL stored `search` and
+      # `display_name` columns. Cross-doctype search has no corpus to match;
+      # the bare list `search` filter matches only the row id. UI
+      # content-label fallbacks do not populate either column, so the
+      # reference picker labels results by id. Without a `search` template,
+      # the corpus uses the stored `display_name`; declaring a
+      # `display_name` template alone is enough.
       #
       # An owned child (`member_of`) is exempt: it is reached through its
       # parent, and `Doctype::Check` reports the missing label as a notice.
@@ -601,8 +648,8 @@ module Facet
 
       # Shared template validation: compile, then check every root variable
       # against the doctype fields. This catches typos at authoring time.
-      # Variables used inside tag arguments (`{% if %}`, `{% for %}`) are not
-      # visible to the AST and are not checked.
+      # Tag argument expressions are inspected too; a tag that cannot be
+      # checked rejects the template (fail closed).
       #
       # The reserved `display_name` variable is legal only in a `search`
       # template (`allow_display_name`); in a `display_name` template it is
@@ -636,6 +683,93 @@ module Facet
             errors << ValidationError.new(field: nil, message: "#{label} template: '#{root}' is not defined in the doctype fields", code: "schema")
           end
         end
+
+        reject_tagged_template_fields(definition, template, label, errors)
+      end
+
+      # Rejects a template whose paths resolve to a field carrying
+      # sensitivity tags (directly or as a nested descriptor, or via an
+      # ancestor field). The projection's `search` and `display_name`
+      # columns are shared across roles: `RBAC::FieldVisibility` masks
+      # content per caller, but the stored label and corpus are served to
+      # every reader that can query the doctype.
+      private def self.reject_tagged_template_fields(
+        definition : DoctypeDefinition,
+        template : String,
+        label : String,
+        errors : Array(ValidationError),
+      ) : Nil
+        references = begin
+          tagged_template_references(definition, template)
+        rescue ex : Templating::Error
+          errors << ValidationError.new(field: nil, message: "#{label}: #{ex.message}", code: "schema")
+          return
+        end
+
+        references.each do |field_path, tags|
+          message = if field_path == Templating::Context::CONTENT_VARIABLE
+                      "#{label} template must not reference the reserved content object — the doctype declares tagged fields (tags: #{tags.join(", ")}) — " \
+                      "the search corpus and the document label are shared across roles and cannot be scoped by field visibility"
+                    else
+                      "#{label} template must not reference the tagged field '#{field_path}' (tags: #{tags.join(", ")}) — " \
+                      "the search corpus and the document label are shared across roles and cannot be scoped by field visibility"
+                    end
+          errors << ValidationError.new(field: nil, message: message, code: "schema")
+        end
+      end
+
+      # Tags carried by a field read through `remaining` member segments:
+      # every field along the path (a hidden parent hides its subtree)
+      # plus the whole subtree of the leaf field.
+      private def self.path_tags(
+        field : FieldDefinition,
+        remaining : Array(String),
+        tags : Array(String) = [] of String,
+      ) : Array(String)
+        if own = field.tags
+          tags.concat(own) unless own.empty?
+        end
+
+        if remaining.empty?
+          collect_tree_tags(field, tags)
+        else
+          segment = remaining.first
+          rest = remaining[1..]
+          if props = field.properties
+            if child = props[segment]?
+              path_tags(child, rest, tags)
+            end
+          elsif items = field.items
+            path_tags(items, rest, tags)
+          elsif values = field.dictionary_value
+            path_tags(values, rest, tags)
+          end
+        end
+
+        tags.uniq!
+        tags
+      end
+
+      private def self.collect_tree_tags(field : FieldDefinition, tags : Array(String)) : Nil
+        if own = field.tags
+          tags.concat(own) unless own.empty?
+        end
+        if props = field.properties
+          props.each_value { |sub| collect_tree_tags(sub, tags) }
+        end
+        if items = field.items
+          collect_tree_tags(items, tags)
+        end
+        if values = field.dictionary_value
+          collect_tree_tags(values, tags)
+        end
+      end
+
+      private def self.definition_tags(definition : DoctypeDefinition) : Array(String)
+        tags = [] of String
+        definition.fields.each_value { |field| collect_tree_tags(field, tags) }
+        tags.uniq!
+        tags
       end
 
       # Validates that no reserved action names are used and no conflicts

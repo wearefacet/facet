@@ -196,7 +196,8 @@ describe Facet::IAM::Enroll do
 
       setup = Facet::IAM::MFA.setup(db, account_id, "test@example.com")
       secret = setup.as(Facet::IAM::MFA::SetupResult).secret
-      token = Facet::IAM::EnrollToken.create_enroll_token(account_id, "iam.Roles.admin", false)
+      token = Facet::IAM::EnrollToken.create_enroll_token(account_id, "iam.Roles.admin", false,
+        password_version: Facet::IAM::CredentialRevocation.password_version(db, account_id))
 
       code = Facet::IAM::TOTP.generate(secret)
       step = Facet::IAM::TOTP.validate(secret, code, window: 1).not_nil!

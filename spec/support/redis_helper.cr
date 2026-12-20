@@ -60,7 +60,7 @@ end
 # Flushes all Redis data used by IAM (session, challenge, lockout, etc.).
 # Does NOT flush the entire Redis — only keys with known prefixes.
 def redis_cleanup : Nil
-  prefixes = ["session:", "challenge:", "enroll:", "login_lockout:", "pwd_attempts:", "account_sessions:", "pwd_change:", "pwd_reset:", "mfa_verify_attempts:", "oauth_code:", "app_sessions:", "oauth_token_rl:", "oidc:", "artifact_upload:"]
+  prefixes = ["session:", "challenge:", "enroll:", "login_lockout:", "pwd_attempts:", "account_sessions:", "pwd_change:", "pwd_reset:", "mfa_verify_attempts:", "mfa_confirm_attempts:", "oauth_code:", "app_sessions:", "oauth_token_rl:", "oidc:", "artifact_upload:"]
   with_redis do |r|
     # Delete all keys for each known prefix
     prefixes.each do |prefix|

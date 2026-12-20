@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "../rbac"
 require "../error"
+require "../util/pagination"
 require "./store"
 
 module Facet
@@ -107,7 +108,8 @@ module Facet
 
         where_sql, params = build_where(filters)
         order_sql = build_order_sql(sort)
-        offset = (page - 1) * items_per_page
+        offset = Facet::Util::Pagination.offset(page, items_per_page)
+        return Facet::Util::Pagination.error if offset.nil?
 
         # Capped count from the page offset: the caller learns the real
         # number of matching artifacts up to the shared cap.

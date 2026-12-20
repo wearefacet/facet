@@ -5,6 +5,7 @@ require "json"
 require "pg"
 require "./doctype_definition"
 require "./definition_store"
+require "./validation"
 require "./view_template_validator"
 require "../document/collection_view_gate"
 require "../replication/validator"
@@ -56,12 +57,13 @@ module Facet
     #                  cannot use (a kanban `group_by` without the `eq`
     #                  capability, a calendar `discriminator` without the
     #                  window filter) — see `Document::CollectionViewGate`.
-    #                  A malformed template or an unusable view config is a
-    #                  warning; a missing kind is an `:info` notice — the
-    #                  frontend falls back to generic layouts for the
-    #                  missing kinds, so absent optional UI is not a fault
-    #                  (B-304). A doctype with zero `core.CollectionView`
-    #                  children gets an `:info` notice too — the listing
+    #                  Every view finding is a warning in this report, even
+    #                  when a write gate refuses the same shape. A missing
+    #                  kind is an `:info` notice — the frontend uses
+    #                  kind-specific fallback chains, so absent optional UI
+    #                  is not a fault (B-304). A doctype with zero
+    #                  `core.CollectionView` children gets an `:info` notice
+    #                  too — the listing
     #                  shows the starter screen until a view is created.
     # - `:actions`     — the definition declares named actions but ships no
     #                  Lua script. The authoring gate rejects this state;
@@ -69,12 +71,12 @@ module Facet
     #                  gate existed (B-299).
     # - `:defaults`    — notices about the effective runtime behaviour when
     #                  optional config is absent (no `display_name`
-    #                  template, no `search` template). The runtime degrades
-    #                  gracefully, so these are `:info` notices — with one
-    #                  exception: an aggregate root that declares neither
-    #                  template cannot be searched, and the authoring gate
-    #                  refuses to create it, so the check reports an
-    #                  `:error` (B-296). An owned child in the same state is
+    #                  template, no `search` template). With neither template,
+    #                  the stored corpus and `display_name` are NULL:
+    #                  cross-doctype search has no corpus to match, and the
+    #                  bare list filter matches only the id. An aggregate
+    #                  root in that state is an `:error` because the
+    #                  authoring gate refuses it (B-296). An owned child is
     #                  a notice — it is reached through its parent.
     # - `:template`    — a `search` or `display_name` template contains no
     #                  `{{` variable, so it renders one literal for every
@@ -82,18 +84,22 @@ module Facet
     #                  references a field carrying sensitivity `tags`, so
     #                  the shared search corpus or label carries the
     #                  field's values to every role that can query the
-    #                  doctype, whatever its field visibility.
+    #                  doctype, whatever its field visibility. The second
+    #                  case is an `:error`: the authoring gate rejects it.
     #
-    # Warnings describe configurations that the runtime silently skips,
-    # never hard failures. Three groups are `:info` notices instead: the
-    # `:defaults` notices state what the runtime does without the optional
-    # config, a missing standard view kind describes absent optional UI,
-    # and a doctype with zero collection views describes a starter state
-    # the listing recovers from on first view creation.
+    # Errors describe configurations the authoring or publish gates reject.
+    # Warnings describe runtime degradation. This report also downgrades
+    # every DocumentView template validator finding to `:warning`, including
+    # `:error` findings that `Document::ViewTemplateGate` refuses at write
+    # time. Three groups are `:info` notices instead: the `:defaults`
+    # notices state what the runtime does without the optional config, a
+    # missing standard view kind describes absent optional UI, and a doctype
+    # with zero collection views describes a starter state the listing
+    # recovers from on first view creation.
     module Check
       # A single diagnostic finding.
       record Issue,
-        severity : Symbol, # `:warning` for actionable problems, `:info` for `:defaults` notices and missing standard view kinds
+        severity : Symbol, # `:error`, `:warning`, or `:info`; see the module contract above
         category : Symbol, # `:reference`, `:replication`, `:children`, `:sidecar`, `:composition`, `:template`, `:defaults`, `:actions`, `:compute`, `:view`
         field : String?,
         message : String
@@ -132,11 +138,13 @@ module Facet
 
       # Notices about optional config that is absent. The two single-miss
       # notices are `:info` — the runtime degrades gracefully. A doctype
-      # that declares NEITHER template has no search corpus and no label,
-      # so search reaches its rows only by document id. An aggregate root
-      # in that state is an `:error` — the authoring gate refuses to create
-      # it (B-296). An owned child is a notice: it is reached through its
-      # parent, so the missing label degrades the child surfaces only.
+      # that declares NEITHER template has no stored search corpus and no
+      # stored `display_name`. Cross-doctype search has no corpus to match;
+      # the bare list filter matches only the document id. UI content-label
+      # fallbacks do not populate either column. An aggregate root in that
+      # state is an `:error` — the authoring gate refuses to create it
+      # (B-296). An owned child is a notice: it is reached through its
+      # parent, so the missing stored label degrades the child surfaces only.
       private def self.check_defaults(
         definition : DoctypeDefinition,
         issues : Array(Issue),
@@ -160,9 +168,10 @@ module Facet
         # No `search` template: the write path stages the folded
         # display_name as the fallback corpus (B-115), so the bare `search`
         # filter and the cross-doctype search endpoint both match the
-        # label. With neither template there is no corpus and no label —
-        # the bare filter matches only the document id, and the endpoint
-        # has nothing to match.
+        # label. With neither template there is no corpus and no stored
+        # `display_name` — the bare filter matches only the document id, and
+        # the endpoint has nothing to match. UI content-label fallbacks do not
+        # populate either column.
         search = definition.search
         search_missing = search.nil? || search.empty?
         if search_missing
@@ -172,7 +181,7 @@ module Facet
                 severity: :error,
                 category: :defaults,
                 field: nil,
-                message: "No display_name and no search template: the doctype has no search corpus and no label — " \
+                message: "No display_name and no search template: the doctype has no stored search corpus and no stored display_name — " \
                          "the bare search filter matches only the document id and the cross-doctype search " \
                          "endpoint has nothing to match — " \
                          "declare display_name (search defaults to it) or a search template",
@@ -285,9 +294,10 @@ module Facet
       # visibility (`RBAC::FieldVisibility`). A tagged field inside a
       # template therefore publishes its values corpus-wide whatever the
       # caller's field visibility — and a re-project applies it to every
-      # row of the doctype at once. A warning, not an error: visibility is
-      # role-relative, so the corpus cannot enforce it — only the author
-      # can decide the label or corpus may carry the value.
+      # row of the doctype at once. The authoring gate rejects it, so this
+      # check reports an error for definitions written before the gate. A
+      # template whose dependencies cannot be inspected is also an error:
+      # the shared template fails closed.
       private def self.check_template_field_tags(
         definition : DoctypeDefinition,
         name : String,
@@ -296,31 +306,35 @@ module Facet
       ) : Nil
         return if template.nil? || template.empty?
 
-        template_tags(definition, template).each do |field_name, tags|
+        references = begin
+          Validation.tagged_template_references(definition, template)
+        rescue ex : Templating::Error
           issues << Issue.new(
-            severity: :warning,
+            severity: :error,
             category: :template,
-            field: field_name,
-            message: "The #{name} template references the tagged field '#{field_name}' (tags: #{tags.join(", ")}) — " \
-                     "the search corpus and the document label are shared state: any role that can query the doctype " \
-                     "can match on these values whatever its field visibility",
+            field: name,
+            message: "The #{name} template cannot be checked: #{ex.message}",
+          )
+          return
+        end
+
+        references.each do |field_path, tags|
+          message = if field_path == Templating::Context::CONTENT_VARIABLE
+                      "The #{name} template references the reserved content object — the doctype declares tagged fields (tags: #{tags.join(", ")}) — " \
+                      "the authoring gate rejects tagged fields in shared templates: the search corpus and the document " \
+                      "label cannot be scoped by field visibility"
+                    else
+                      "The #{name} template references the tagged field '#{field_path}' (tags: #{tags.join(", ")}) — " \
+                      "the authoring gate rejects tagged fields in shared templates: the search corpus and the document " \
+                      "label cannot be scoped by field visibility"
+                    end
+          issues << Issue.new(
+            severity: :error,
+            category: :template,
+            field: field_path,
+            message: message,
           )
         end
-      end
-
-      # The tagged fields a template references: scans `{{ path }}`
-      # variables, resolves each path's root segment against the doctype's
-      # fields, and returns the (field, tags) pairs whose tags are set —
-      # untagged fields are visible to every role, so naming one is not a
-      # finding. Non-field roots (`display_name` bindings, loop variables)
-      # resolve to nothing.
-      private def self.template_tags(definition : DoctypeDefinition, template : String) : Array({String, Array(String)})
-        template.scan(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)/).compact_map do |match|
-          field = definition.fields[match[1]]?
-          tags = field.try(&.tags)
-          next if tags.nil? || tags.empty?
-          {match[1], tags}
-        end.uniq!
       end
 
       # For each `reference`-typed field, ensure the target doctype is a
@@ -667,10 +681,10 @@ module Facet
 
       # What the frontend degrades to when a standard kind is absent.
       VIEW_KIND_FALLBACKS = {
-        "view"      => "the show page falls back to a generic layout",
-        "form"      => "the create/edit form falls back to a generic field list",
-        "quickView" => "the peek drawer has no template",
-        "inline"    => "relation rows fall back to the quickView template",
+        "view"      => "the show page tries quickView, then displays the stored fields",
+        "form"      => "the create/edit form falls back to one control per editable field",
+        "quickView" => "the peek drawer displays the stored fields",
+        "inline"    => "relation rows try quickView, then display a capsule",
         "card"      => "chat and kanban cards fall back to the identity body",
       }
 
@@ -767,9 +781,9 @@ module Facet
       #   `dictionary` fields too (they have no input control), so
       #   requiring them would make the warning unfixable.
       #
-      # A view without a template is skipped: the generic fallback renders
-      # every field, so nothing is missing. A template the validator
-      # reported `:error` issues on is skipped too — the structural errors
+      # A view without a template is skipped: the show page tries quickView,
+      # then displays the stored fields. A template the validator reported
+      # `:error` issues on is skipped too — the structural errors
       # already name what to fix. One warning per view, with the missing
       # names in the message — one pass fixes them all.
       private def self.check_template_field_coverage(
@@ -778,7 +792,7 @@ module Facet
         template : JSON::Any?,
         issues : Array(Issue),
       ) : Nil
-        return if template.nil? # the generic fallback renders every field
+        return if template.nil? # no stored template to assess; runtime uses its fallback chain
 
         required = definition.fields.select do |_, field|
           if kind == "form"

@@ -134,6 +134,24 @@ describe Facet::Assistant::Access do
     end
   end
 
+  describe "anonymous?" do
+    it "recognises the denied and anonymous-role principals" do
+      Facet::Assistant::Access.anonymous?(Facet::RBAC::AuthContext.denied).should be_true
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "anonymous",
+        visible_tags: Set{"default"},
+        permissions: [] of Facet::RBAC::Permission,
+      )
+      Facet::Assistant::Access.anonymous?(Facet::RBAC::AuthContext.anonymous(role)).should be_true
+    end
+
+    it "admits the system, preview, and real principals" do
+      Facet::Assistant::Access.anonymous?(Facet::RBAC::AuthContext.system).should be_false
+      Facet::Assistant::Access.anonymous?(Facet::RBAC::AuthContext.preview("acct", "_draft")).should be_false
+      Facet::Assistant::Access.anonymous?(principal_as("acct", "viewer")).should be_false
+    end
+  end
+
   describe "effective_budget" do
     it "takes the maximum budget among enabling roles" do
       with_db do |db|

@@ -205,7 +205,7 @@ export function removePendingDevice(instanceUrl: string): void {
  * stored sessions, and a stored session wins over a stored API key. A stored
  * session near expiry is refreshed first — never eagerly, because the server
  * enforces a refresh floor. A stored API key comes from the project's
- * `.facet.local.json` for the target instance (`connect` / `dev-key`).
+ * `.facet.local.json` for the target instance (`dev-key` / `apikey --set`).
  */
 export async function currentToken(
 	instanceUrl: string,

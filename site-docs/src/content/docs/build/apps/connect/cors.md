@@ -17,9 +17,12 @@ live: an origin edit applies on the next request.
 
 > **For agents:** Put bare origins in `allowed_origins` on `app.App` — for
 > example `https://app.company.tld` and dev origins such as
-> `http://localhost:5173`. Edit with `PATCH /Api/app/App/{id}` (an API key
-> in `Authorization: Bearer`, or a session cookie plus
-> `X-Requested-With: XMLHttpRequest`). Verify with
+> `http://localhost:5173`. An origin must belong to the app: its scheme and
+> host must match the app host, a registered redirect URI, an automatic app
+> origin, or be a loopback origin. Edit with `PATCH /Api/app/App/{id}` (an
+> operator API key in `Authorization: Bearer`, or a session cookie plus
+> `X-Requested-With: XMLHttpRequest`). App-scoped callers cannot edit origins.
+> Verify with
 > `curl -X OPTIONS` sending `Origin`, `Access-Control-Request-Method`, and
 > `Access-Control-Request-Headers: Authorization, DPoP`; a registered origin
 > gets `Access-Control-Allow-Origin` echoed back. The change is live on the
@@ -37,7 +40,7 @@ Come here when:
 
 - An app registration exists — see [Register an
   app](/build/apps/connect/register/).
-- You need `update` rights on `app.App` to edit the origins.
+- You need `update` rights on `app.App` and an operator session or key to edit the origins.
 - List every origin the browser app is served from, including dev origins.
 
 ## Steps
@@ -88,7 +91,6 @@ A registered origin answers `204` with its own address echoed back:
 
 ```text
 HTTP/2 204
-access-control-allow-credentials: true
 access-control-allow-headers: Authorization, Content-Type, X-Requested-With, DPoP
 access-control-allow-methods: GET, POST, PATCH, PUT, DELETE, QUERY, OPTIONS
 access-control-allow-origin: http://localhost:5173
@@ -120,6 +122,19 @@ preflight and actual responses. It runs before the auth check in the handler
 chain, so a preflight needs no credentials. Facet echoes the request
 `Origin` only when it appears in `allowed_origins` of at least one `active`
 app.
+
+Facet never sends `Access-Control-Allow-Credentials`. App-origin API calls
+authenticate with a bearer or DPoP token, and the session cookie never
+travels cross-origin.
+
+### Origins must belong to the app
+
+Each origin must belong to the app: its scheme and host must match the app
+host, one of the app's registered redirect URIs, an automatic origin from
+`app_hosting.domains`, or be a loopback origin such as `http://localhost:5173`.
+Facet rejects an unowned origin when you save the app, and the origin cache
+skips any unowned stored origin. App-scoped callers cannot edit `allowed_origins`,
+`redirect_uris`, or `host`; an operator makes those changes.
 
 ### Exact match, never a wildcard
 

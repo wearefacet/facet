@@ -176,6 +176,20 @@ describe Facet::OAuth::RedirectUri do
     end
   end
 
+  describe "match_exact?" do
+    it "pins an empty or root registered path exactly" do
+      Facet::OAuth::RedirectUri.match_exact?(["https://client.example/"], "https://client.example/").should be_true
+      Facet::OAuth::RedirectUri.match_exact?(["https://client.example/"], "https://client.example/other-callback").should be_false
+      Facet::OAuth::RedirectUri.match_exact?(["https://client.example"], "https://client.example/").should be_false
+    end
+
+    it "keeps only the explicit loopback-port exception with an exact path" do
+      Facet::OAuth::RedirectUri.match_exact?(["http://localhost:*/cb"], "http://localhost:5173/cb").should be_true
+      Facet::OAuth::RedirectUri.match_exact?(["http://localhost:*/cb"], "http://localhost:5173/other").should be_false
+      Facet::OAuth::RedirectUri.match_exact?(["http://localhost:*"], "http://localhost:5173/cb").should be_false
+    end
+  end
+
   describe "https_or_loopback?" do
     it "accepts https on any host" do
       Facet::OAuth::RedirectUri.https_or_loopback?("https://app.example.com/cb").should be_true

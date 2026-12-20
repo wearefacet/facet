@@ -10,6 +10,7 @@ require "../http/list_request"
 require "../jobs/manager"
 require "../rbac"
 require "../util/script_helpers"
+require "../util/pagination"
 require "./auth_check"
 require "./calls"
 require "./dispatcher"
@@ -90,6 +91,9 @@ module Facet
 
       private def self.render_list(env, list_req, status)
         HTTP::Helpers.accept_query(env)
+        if Facet::Util::Pagination.offset(list_req.page, list_req.items).nil?
+          return HTTP::Helpers.error_response(env, 422, Facet::Util::Pagination::ERROR_MESSAGE)
+        end
         webhook_id = env.params.url["id"]
 
         result = Database.with_db(:read_only) do |db|

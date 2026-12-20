@@ -138,12 +138,25 @@ The Lua lifecycle hooks (`script.lua`) enforce the authoring rules:
 window if the transport resolved the host again at dial time: a rebinding
 resolver could answer public at check time and private at dial time. To
 close it, `Webhook::Transport.post` resolves the host through the gate
-(`TargetCheck.checked_address`) and dials the address the gate accepted
+(`TargetCheck.dial_target`) and dials the address the gate accepted
 (`post_pinned`), while keeping the original hostname for TLS SNI and the
-`Host` header. A hostname-only `allowed_hosts` entry (string-matched, no
+`Host` header. When a host resolves to several addresses and an IP-literal
+or CIDR `allowed_hosts` entry matches one of them, the gate pins that
+matched address, not the first DNS answer. A dial-time rejection or
+resolution failure raises and aborts the dial — it never falls back to a
+hostname lookup. A hostname-only `allowed_hosts` entry (string-matched, no
 DNS) has no address to pin to; the transport then dials by name
-(`post_unpinned`), which is the operator-approved internal case. The
-DNS-rebinding window is thus closed for every resolved host.
+(`post_unpinned`), which is the explicit operator-approved internal case.
+The DNS-rebinding window is thus closed for every resolved host.
+
+**Public-only gate (OIDC).** `Webhook::TargetCheck.public_dial_target` applies the
+same https/address judgement without consulting `webhook.allowed_hosts` —
+neither hostname entries nor IP/CIDR entries. It resolves through the same
+`TargetCheck.resolver` seam, rejects private, loopback, link-local, reserved,
+and unresolved targets, pins a public address, and never returns
+`UnpinnedTarget`. OIDC discovery, JWKS, and token fetches use this gate so a
+webhook allowlist entry cannot open an internal IdP endpoint; the dial-time
+webhook gate (`dial_target`) keeps consulting the allowlist.
 
 actions: {}  # no named actions — enable/disable is `PATCH enabled=true|false`.
 ```
@@ -510,7 +523,7 @@ section is optional; the defaults apply when it is absent.
 | `max_attempts`         | `5`                          | retry ceiling stamped on each delivery row         |
 | `backoff_seconds`      | `[10, 60, 300, 1800, 7200]`  | per-attempt delay list                              |
 | `allow_insecure_urls`  | `false`                      | when false, non-`https` targets are rejected         |
-| `allowed_hosts`        | `[]`                         | target hosts the B-76 host gate passes even when they resolve private — exact hostnames (string-matched, no DNS), IP literals (a bare IPv4 entry and its `::ffff:` spelling are the same address, matched against every resolved address), or CIDRs. Empty by default |
+| `allowed_hosts`        | `[]`                         | target hosts the B-76 host gate passes even when they resolve private — exact hostnames (string-matched, no DNS), IP literals (a bare IPv4 entry and its `::ffff:` spelling are the same address, matched against every resolved address), or CIDRs. An IP-literal or CIDR match pins the matched resolved address. Empty by default |
 | `reconcile_cron`       | `"7 */1 * * *"`              | schedule of the enqueue-hop reconciler (`Cron::WebhookReconcile`) |
 | `reconcile_window_hours` | `24`                       | how far back the reconciler looks for missed enqueues — must stay below `jobs.retention_days` |
 

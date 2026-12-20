@@ -47,8 +47,16 @@ Règles que le validateur impose à l’enregistrement :
 - Un modèle ne doit pas référencer un champ qui porte (ou contient) une valeur
   secrète : l’enregistrement le refuse avec `search template must not
   reference the secret field '…'` (même formulation pour `display_name`).
-- Les variables utilisées uniquement dans les arguments de `{% if %}` ou
-  `{% for %}` ne sont pas validées.
+- Les variables utilisées dans les arguments de balise (`{% if %}`, `{% for %}`,
+  `{% set %}`, `{% with %}`, `{% filter %}`, `{% do %}`, `{% autoescape %}`)
+  sont aussi validées. Les variables locales introduites par `{% for %}`
+  (l’élément et `loop`), `{% set %}` et `{% with %}` ne sont pas des
+  références de champ dans leur portée, mais les expressions qui les
+  alimentent restent validées. Un `{% set %}` dans une branche `{% if %}`
+  reste local à cette branche et n’est considéré local à l’extérieur que si
+  toutes les branches l’assignent. Un `{% set %}` dans une branche `else`
+  d’un `{% for %}` reste local à cette branche. Si le validateur ne peut pas
+  vérifier les dépendances d’une balise, il refuse le modèle partagé.
 
 ### Rendu des valeurs
 
