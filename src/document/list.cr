@@ -201,7 +201,7 @@ module Facet
             return result
           end
 
-          list_page(db, where_sql, order_sql, all_params, defn, page, items_per_page, auth_context, span)
+          list_page(db, where_sql, order_sql, all_params, defn, page, items_per_page, auth_context, span, skip_authorization, authorize_path, authorize_root_id)
         end
       end
 
@@ -219,13 +219,16 @@ module Facet
         items_per_page : Int32,
         auth_context : RBAC::AuthContext,
         span : OpenTelemetry::API::Span,
+        skip_authorization : Bool,
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
       ) : Result | Facet::ServiceError
         offset = Util::Pagination.offset(page, items_per_page)
         return Util::Pagination.error if offset.nil?
         items, total, has_next_page = run_queries(db, where_sql, order_sql, all_params, offset, items_per_page)
 
         # 4. Lazy-migrate stale documents before applying read mask
-        migrated_items = migrate_stale_items(db, items, defn)
+        migrated_items = migrate_stale_items(db, items, defn, auth_context, skip_authorization, authorize_path, authorize_root_id)
         masked_items = present_list_items(migrated_items, auth_context, defn)
 
         span["total"] = total
@@ -908,9 +911,10 @@ module Facet
       #
       # For each live item whose meta.schema_version is lower than the doctype
       # definition's current version, acquires a row lock and runs the
-      # migration. Returns the (possibly migrated) items in the same order.
-      # The transaction holds the row lock until the snapshot write commits,
-      # so a concurrent update or delete applies after the migration.
+      # migration. Returns the (possibly migrated) items in the same order,
+      # omitting a row that became deleted or unauthorized while waiting for
+      # the lock. The transaction holds the row lock until the snapshot write
+      # commits, so a concurrent update or delete applies after the migration.
       #
       # The stale loop escalates as ONE rw block per request (§4.6.2): the
       # row locks, the migration writes, and the follow-up re-reads all run
@@ -922,6 +926,10 @@ module Facet
         db : DB::Connection,
         items : Array(Mutation::Client::Projection),
         definition : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
       ) : Array(Mutation::Client::Projection)
         needs_migration = items.any? do |item|
           item.deleted_at.nil? &&
@@ -933,7 +941,7 @@ module Facet
         end
 
         Database.with_db(:read_write) do |rw_db|
-          items.map do |item|
+          items.compact_map do |item|
             unless Document::Migrate.migration_needed?(item, definition)
               next item
             end
@@ -946,38 +954,58 @@ module Facet
             next item if item.deleted_at
 
             Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
-              # Row lock to prevent concurrent migration
-              locked = txn.query_one?(
-                "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL FOR UPDATE",
-                item.domain, item.doc_type, item.id,
-                as: String
-              )
-              if locked.nil?
-                next item
-              end
-
-              # Re-fetch after lock (another process may have migrated it)
-              cur = Mutation::Client.fetch_projection(txn, item.domain, item.doc_type, item.id)
-
-              unless Document::Migrate.migration_needed?(cur, definition)
-                next cur
-              end
-
-              # Double-check after re-fetch (another process may have marked it)
-              if Document::Migrate.migration_blocked?(cur)
-                next cur
-              end
-
-              result = Document::Migrate.call(txn, definition, cur)
-              case result
-              in Document::Migrate::Result
-                result.projection
-              in Facet::ServiceError
-                # Mark the document so we don't retry on every list
-                Document::Migrate.write_migration_error_marker(txn, definition, cur, result.message, result.details)
-              end
+              migrate_locked_item(txn, item, definition, auth_context, skip_authorization, authorize_path, authorize_root_id)
             end
           end
+        end
+      end
+
+      # Migrates one stale item under a row lock. Returns the current row, or
+      # `nil` when the row was deleted while waiting for the lock or is no
+      # longer authorized for the caller (F18).
+      private def self.migrate_locked_item(
+        txn : DB::Connection,
+        item : Mutation::Client::Projection,
+        definition : Doctype::DoctypeDefinition,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
+      ) : Mutation::Client::Projection?
+        # Row lock to prevent concurrent migration
+        locked = txn.query_one?(
+          "SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 AND deleted_at IS NULL FOR UPDATE",
+          item.domain, item.doc_type, item.id,
+          as: String
+        )
+        return nil if locked.nil?
+
+        # Re-fetch after lock (another process may have migrated it)
+        cur = Mutation::Client.fetch_projection(txn, item.domain, item.doc_type, item.id)
+
+        # Re-check row authorization on the current row (F18)
+        unless skip_authorization
+          unless RBAC::ReadEnforcer.authorized?(txn, item.domain, item.doc_type, item.id, auth_context, authorize_path, authorize_root_id)
+            return nil
+          end
+        end
+
+        unless Document::Migrate.migration_needed?(cur, definition)
+          return cur
+        end
+
+        # Double-check after re-fetch (another process may have marked it)
+        if Document::Migrate.migration_blocked?(cur)
+          return cur
+        end
+
+        result = Document::Migrate.call(txn, definition, cur)
+        case result
+        in Document::Migrate::Result
+          result.projection
+        in Facet::ServiceError
+          # Mark the document so we don't retry on every list
+          Document::Migrate.write_migration_error_marker(txn, definition, cur, result.message, result.details)
         end
       end
 

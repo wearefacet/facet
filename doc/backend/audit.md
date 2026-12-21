@@ -210,11 +210,19 @@ state.created_at # String (RFC-3339)
 
 ## Audit::Restore (`src/audit/restore.cr`)
 
-Resolves the restore target for a deleted (tombstoned) document: the mutation immediately preceding the document's most recent `delete`. This is the pure-read half of the restore workflow — the write half is `Audit::Rollback`, which owns the RBAC gate (`update`) and the audit trail entry. A prior restore snapshot is a valid target, so iterative delete/restore loops stay reachable.
+Resolves the restore target for a deleted (tombstoned) document: the mutation immediately preceding the document's most recent `delete`. It also owns the restore preflight: the class gate, the any-state row lock, and the tombstone-tolerant authorization. The write half is `Audit::Rollback`, which owns the snapshot write, the cascade restore, and the audit trail entry. A prior restore snapshot is a valid target, so iterative delete/restore loops stay reachable.
 
 ### Public API
 
 ```crystal
+Audit::Restore.preflight(
+  db,
+  domain: "hr",
+  doc_type: "Employee",
+  doc_id: "abc123",
+  auth_context: auth,
+) # => ServiceError?
+
 Audit::Restore.resolve_target(
   db,
   domain: "hr",
@@ -223,12 +231,24 @@ Audit::Restore.resolve_target(
 ) # => String | ServiceError
 ```
 
+`Restore.preflight` authorizes the restore target before any read of mutation history. It runs in this order:
+
+1. **Class gate** — `WriteEnforcer.action_denied?("update", ...)`. A caller with no `update` permission on the doctype gets `403`, for every document state, before the method reads history.
+2. **Any-state row lock** — `RowAccess.lock_projection_for_update` locks the projection row whether it is live or a tombstone. A missing row gives `404`.
+3. **Restore authorization** — `WriteEnforcer.authorize_restore` evaluates the tombstone-tolerant scope and relation gate. A denial gives the same `404` as a missing row.
+
+`preflight` returns `nil` when the caller may restore the target. The row lock stays held until the transaction ends.
+
+`Restore.resolve_target` returns the mutation id to roll back to:
+
 | Outcome | Status | Meaning |
 |---|---|---|
 | `String` | — | Mutation id to roll back to |
 | `ServiceError` | `404` | No mutations exist for the document |
 | `ServiceError` | `409` | The document is live (most recent mutation is not a `delete`) |
 | `ServiceError` | `422` | A `delete` exists but no mutation precedes it (degenerate history) |
+
+The restore flow runs `preflight` first, then `resolve_target`: a denied caller cannot read history, a live target answers `409`, a tombstone resolves to its pre-delete mutation, and a document with no history answers `404`.
 
 When the `delete` directly follows the `create`, the resolver returns the `create` itself — rolling back to it replays the create and skips the delete, restoring the create content.
 
@@ -244,7 +264,7 @@ Restoring a document also restores its cascade-tombstoned composition children (
 | `POST` | `/Api/Audit/:mutation_id/rollback` | `Audit::Rollback.call` | Rollback to a specific mutation by ULID |
 | `GET` / `QUERY` | `/Api/:domain/:doctype/:id/history` | `Audit::List.call` scoped | Document mutation history. `?include=children` (GET) / `{"include": "children"}` (QUERY body) merges readable child rows into the timeline (aggregate mode) |
 | `POST` | `/Api/:domain/:doctype/:id/rollback` | `Audit::Rollback.call` scoped | Rollback document (body: `{"mutation_id": "..."}`) |
-| `POST` | `/Api/:domain/:doctype/:id/restore` | `Audit::Restore.resolve_target` + `Audit::Rollback.call` | Restore a deleted document (empty body) |
+| `POST` | `/Api/:domain/:doctype/:id/restore` | `Audit::Restore.preflight` + `Audit::Restore.resolve_target` + `Audit::Rollback.call` | Restore a deleted document (empty body). The route canonicalizes the document id and runs preflight, resolve, and rollback in one transaction. Denied (live or tombstoned) and missing targets share the non-disclosing `404`. |
 | `GET` / `QUERY` | `/Api/:domain/:doctype/:id/:child/:child_id/history` | `Audit::List.call` scoped | Child document mutation history. `:child` is the relationship name from the parent definition's `children` map — the child-doctype-name shape and an unknown segment answer `404` |
 | `POST` | `/Api/:domain/:doctype/:id/:child/:child_id/rollback` | `Audit::Rollback.call` scoped | Rollback child document (body: `{"mutation_id": "..."}`) |
 
@@ -351,4 +371,4 @@ target document's label; plain mode returns `null`.
 
 A document-scope rollback or restore adds one top-level key to this body: `cascade_restored` lists every composition child the restore brought back — one `{domain, doc_type, doc_id, mut_id}` entry per child, always present, `[]` for a plain rollback.
 
-**POST /Api/:domain/:doctype/:id/restore** — same success shape and status (`200`) as the rollback endpoints, with an empty request body (the target is the URL document). Failures: `404` (document not found / no history), `409` (document is not deleted — a safe no-op, the caller should refresh instead of retrying), `403` (caller may not `update` the document), `422` (no restorable target mutation). Resolve and rollback run inside one transaction, so concurrent restores of the same tombstone serialize: the second caller finds a live document and gets `409`.
+**POST /Api/:domain/:doctype/:id/restore** — same success shape and status (`200`) as the rollback endpoints, with an empty request body (the target is the URL document). The route canonicalizes the document id, then runs `Audit::Restore.preflight`, `Audit::Restore.resolve_target`, and `Audit::Rollback.call` in one transaction. Failures: `403` (caller may not `update` the doctype — the class gate runs before any history read), `404` (missing document, denied restore authorization, or no history — non-disclosing), `409` (document is not deleted — a safe no-op, the caller should refresh instead of retrying), `422` (no restorable target mutation). Preflight, resolve, and rollback run inside one transaction, so concurrent restores of the same tombstone serialize: the second caller finds a live document and gets `409`.

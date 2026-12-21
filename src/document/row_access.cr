@@ -148,13 +148,24 @@ module Facet
 
       # Locks a document FOR UPDATE and its aggregate root FOR SHARE.
       # Returns `true` if the document was found and locked, `false` otherwise.
+      #
+      # Lock order: the target row first, then its aggregate root FOR SHARE.
+      # `live_only: true` uses the live-row answer (a tombstone returns
+      # `false`); the default any-state lock lets a delete distinguish a
+      # tombstone from a missing row (`410` versus `404`).
       def lock_with_chain(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         doc_id : String,
+        *,
+        live_only : Bool = false,
       ) : Bool
-        locked = lock_projection_for_update(db, domain, doc_type, doc_id)
+        locked = if live_only
+                   lock_live_projection_for_update(db, domain, doc_type, doc_id)
+                 else
+                   lock_projection_for_update(db, domain, doc_type, doc_id)
+                 end
         return false unless locked
 
         doctype_id = "#{domain}.#{doc_type}"

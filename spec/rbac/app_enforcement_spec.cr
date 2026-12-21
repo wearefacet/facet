@@ -498,12 +498,13 @@ describe "AuthContext app-grant enforcement" do
       with_db do |db|
         order = make_parent_child_doctypes(db)
         r = rbac_role([
+          rbac_perm("read", "fieldops.WorkOrder"),
           rbac_perm("create", "fieldops.WorkOrder"),
           rbac_perm("create", "fieldops.WorkLog"),
         ])
         grant = effective_scope(
           %([
-            {"target": "fieldops.WorkOrder", "actions": [{"name": "create", "required": true}]},
+            {"target": "fieldops.WorkOrder", "actions": [{"name": "read", "required": true}, {"name": "create", "required": true}]},
             {"target": "fieldops.WorkLog", "actions": [{"name": "create", "required": true}]}
           ]),
           r,

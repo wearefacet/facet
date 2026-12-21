@@ -695,9 +695,11 @@ module Facet
     # A block that returns an error value — any value whose type includes
     # `Facet::ErrorResult` — has produced nothing worth keeping. The
     # wrapper rolls the transaction back and returns the error unchanged
-    # to the caller. On the top-level rollback it also discards the
-    # fiber's pending event queue, so the buffered events of a failed
-    # transaction never ride a later flush.
+    # to the caller. A savepoint rollback discards only the events of the
+    # rolled-back scope, so the outer frame keeps its buffered events. On
+    # the top-level rollback the wrapper also discards the whole fiber
+    # pending event queue, so the buffered events of a failed transaction
+    # never ride a later flush.
     #
     # The connection is pinned via `with_connection`, so every statement
     # inside the block runs on the same backend — including any nested
@@ -752,7 +754,8 @@ module Facet
     # Like the mode overload, a block that returns an error value (any
     # value whose type includes `Facet::ErrorResult`) rolls the transaction
     # back and comes back to the caller unchanged. A savepoint rollback
-    # leaves the event-queue decision to the outermost frame.
+    # discards only its own event scope; the top-level rollback discards
+    # the whole fiber queue.
     def self.with_transaction(db : DB::Connection, *, ignore_if_set : Bool = false, isolation : String? = nil, & : DB::Connection -> T) : T forall T
       if ignore_if_set && txn_depth(db) > 0
         yield db
@@ -1088,7 +1091,9 @@ module Facet
     end
 
     # Enters a transaction: either BEGIN (optionally with an isolation
-    # clause — see `with_transaction`) or SAVEPOINT.
+    # clause — see `with_transaction`) or SAVEPOINT. Pushes the matching
+    # event scope frame after the SQL succeeds, so a failed BEGIN leaves no
+    # scope behind.
     private def self.enter_transaction(db : DB::Connection, isolation : String? = nil) : Nil
       depth = txn_depth(db)
       if depth == 0
@@ -1097,6 +1102,7 @@ module Facet
         db.exec("SAVEPOINT facet_txn_#{depth}")
       end
       set_txn_depth(db, depth + 1)
+      Event::Publisher.push_scope
     end
 
     # Leaves a transaction: either COMMIT or RELEASE SAVEPOINT. After the
@@ -1117,10 +1123,12 @@ module Facet
       set_txn_depth(db, depth - 1)
       if depth == 1
         db.exec("COMMIT")
+        Event::Publisher.pop_scope
         settle_write_limiter
         capture_commit_lsn(db)
       else
         db.exec("RELEASE SAVEPOINT facet_txn_#{depth - 1}")
+        Event::Publisher.pop_scope
       end
     end
 
@@ -1177,10 +1185,9 @@ module Facet
 
     # Rolls back a transaction: either ROLLBACK or ROLLBACK TO SAVEPOINT.
     # Returns true when this call executed the top-level ROLLBACK — this
-    # frame owned the whole transaction. Callers use it to release
-    # fiber-local state (the pending event queue) only on the outermost
-    # rollback; a savepoint rollback leaves that decision to the
-    # outermost frame.
+    # frame owned the whole transaction, so callers discard the whole fiber
+    # pending event queue. A savepoint rollback discards only the events of
+    # the popped scope and returns false; the outer frame keeps its events.
     private def self.rollback_transaction(db : DB::Connection) : Bool
       depth = txn_depth(db)
       if depth <= 0
@@ -1193,9 +1200,13 @@ module Facet
         # leak into the next transaction on this fiber.
         Fiber.current.lsn_mutation_count = 0
         Fiber.current.commit_lsn = nil
+        Event::Publisher.pop_scope
         true
       else
         db.exec("ROLLBACK TO SAVEPOINT facet_txn_#{depth - 1}")
+        if rolled = Event::Publisher.pop_scope
+          Event::Publisher.discard_scope(rolled)
+        end
         false
       end
     end

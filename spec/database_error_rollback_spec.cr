@@ -15,8 +15,8 @@ require "../src/rbac"
 # worth keeping. The wrapper rolls back and returns the error unchanged.
 # On the top-level rollback it also discards the fiber's pending event
 # queue, so the buffered events of a failed transaction never ride a
-# later flush. A savepoint rollback leaves that decision to the
-# outermost frame.
+# later flush. A savepoint rollback discards only the events of the
+# rolled-back scope; the outer frame keeps its own events.
 
 # A test error type that is NOT a `Facet::ServiceError`. It pins the
 # marker-based rule: the wrapper reacts to the module, not to one class.
@@ -136,11 +136,11 @@ describe "Database.with_transaction error rollback" do
         inner
       end
 
-      # The savepoint frame rolled back without a discard; the outermost
-      # frame saw the error value, ran the top-level ROLLBACK, and
-      # discarded the whole queue.
+      # The savepoint rollback discarded the inner event immediately; the
+      # outer event survived until the outermost frame saw the error value,
+      # ran the top-level ROLLBACK, and discarded the whole queue.
       result.should be_a(ProbeRefusal)
-      enqueued_inside.should eq(2)
+      enqueued_inside.should eq(1)
       Facet::Event::Publisher.pending_count.should eq(0)
       table_exists?(db, table).should be_false
     end

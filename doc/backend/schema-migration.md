@@ -181,6 +181,8 @@ The migration escalates as one unit. A read entry point runs on the read-only po
 
 Each lazy migration also runs inside one database transaction. The transaction holds the row lock from the re-fetch through the snapshot write. A concurrent update or delete waits for the migration and then applies its own change. This prevents the migration snapshot from overwriting that newer write. List migration skips rows with `deleted_at`; a migration snapshot must never clear a tombstone or recreate a pruned tombstone as a live row.
 
+After it acquires the row lock and re-fetches the row, the read path re-runs row authorization on the current row. A denial gives a non-disclosing `404`; the service does not migrate the row and does not return the new content. `skip_authorization: true` skips this re-check.
+
 ```crystal
 result = Facet::Document::Read.call(db, "hr", "Employee", "hr.Employee.abc123")
 
@@ -195,6 +197,8 @@ end
 ### Trigger on list (`Document::List`)
 
 **`Document::List.call`** also performs lazy migration. After fetching the result set from the database, each stale document is row-locked and migrated individually before the read mask is applied. If a migration fails, the error is recorded in the document's meta and the stale content is returned rather than failing the entire list operation.
+
+After the row lock and re-fetch, the list path re-checks authorization on the current row and omits a denied row from the result. It also omits a row that became deleted while waiting for the lock: the lock query requires `deleted_at IS NULL`, so a concurrent delete gives a lock miss. Omitted rows are not migrated. `skip_authorization: true` skips the authorization re-check.
 
 ```crystal
 result = Facet::Document::List.call(db, "hr", "Employee", auth_context: ctx)

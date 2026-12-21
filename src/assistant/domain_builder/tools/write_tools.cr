@@ -426,10 +426,10 @@ module Facet
           end
         end
 
-        # The create service call with the composition extras applied:
-        # locks the parent row for the transaction span and requires it
-        # live (B-276 — the lock answer is the tool's "Not found" error),
-        # then creates under it. `tool_mutation` evaluates this inside its
+        # The create service call with the composition extras applied.
+        # The shared relation resolver inside the create service owns the
+        # complete parent chain, its root-first locks, ancestor read, and
+        # per-level create grants. `tool_mutation` evaluates this inside its
         # transaction, so `txn` is live here.
         private def self.create_sample_document(
           txn : DB::Connection,
@@ -440,11 +440,6 @@ module Facet
           parent_doctype : String?,
           parent_id : String?,
         ) : Facet::Document::Create::Result | Facet::ServiceError
-          if parent_doctype && parent_id
-            unless Facet::Document::RowAccess.lock_live_projection_for_update(txn, context.draft_domain, parent_doctype, parent_id)
-              return Facet::ServiceError.new(404, "Not found")
-            end
-          end
           Facet::Document::Create.call(
             txn, context.draft_domain, doctype, body, Auth.auth_context_for(context),
             meta_overrides: meta_overrides, cause: WRITE_CAUSE,

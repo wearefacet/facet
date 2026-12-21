@@ -520,19 +520,21 @@ module Facet
             else
               child = defn.children[rel_or_action]?
               next unknown_relation_or_action_error(rel_or_action, defn) if child.nil?
-              # B-276: the child will link to this row, so the row must
-              # exist and be live. The lock answer is the non-disclosing
-              # 404 — a parent id that does not exist, or a real id of
-              # another doctype, answers here and never stamps
-              # meta.parent_id.
-              next Facet::ServiceError.new(404, "Not found") unless Helpers.lock_live_projection_for_update(db, domain, root_doctype, root_id)
               parent_meta = {"parent_id" => JSON::Any.new(root_id)}
-              # Nested child create authorizes on the composition path — a
-              # grant/permission on the parent (or the full nested path)
-              # covers it; the bare child path serves the flat route only
-              # (except for the definition-plane children of `core.DocType`,
-              # which the carve-out also accepts on the bare path).
-              Facet::Document::Create.call(db, domain, child.doctype, body, Helpers.auth_context(env), meta_overrides: parent_meta, authorize_path: [root_doctype, child.doctype])
+              auth = Helpers.auth_context(env)
+              authorize_path = [root_doctype, child.doctype]
+              request = Facet::Document::RelationResolver::Request.new(
+                domain: domain, doc_type: child.doctype, parent_id: root_id,
+                auth_context: auth, authorize_path: authorize_path,
+                expected_parents: [Facet::Document::RelationResolver::ParentRef.new(root_doctype, root_id)],
+              )
+              # The shared resolver locks the parent row, verifies the live
+              # link, and authorizes ancestor read and per-level create.
+              Facet::Document::Create.call(
+                db, domain, child.doctype, body, auth,
+                meta_overrides: parent_meta, authorize_path: authorize_path,
+                access_request: request,
+              )
             end
           else
             Facet::ServiceError.new(404, "Unknown doctype: #{domain}.#{root_doctype}")
@@ -577,45 +579,54 @@ module Facet
           next Facet::ServiceError.new(404, "Unknown doctype: #{t_domain}.#{t_doctype}") unless defn
           child_rel = defn.children[rel]?
           next unknown_relation_error(rel, defn) if child_rel.nil?
-          # B-276: every parent hop in the URL must be a live row of its
-          # resolved doctype — the same verdict the single-depth branch
-          # runs on the root row.
-          if err = verify_parent_hops(db, domain, root_doctype, root_id, segments)
-            next err
+          t_domain_s = t_domain.as(String)
+          t_id_s = t_id.as(String)
+          path = composition_path(domain, root_doctype, root_id, segments)
+          next Facet::ServiceError.new(404, "Not found") if path.nil?
+          expected_parents = build_expected_parents(path, root_id, segments)
+          if expected_parents.nil? || expected_parents.last.id != t_id_s
+            next Facet::ServiceError.new(404, "Not found")
           end
-          parent_meta = {"parent_id" => JSON::Any.new(t_id.as(String))}
-          # Composition-path authorization — see the single-depth branch.
-          Facet::Document::Create.call(db, t_domain.as(String), child_rel.doctype, body, Helpers.auth_context(env), meta_overrides: parent_meta, authorize_path: composition_path(domain, root_doctype, root_id, segments))
+
+          parent_meta = {"parent_id" => JSON::Any.new(t_id_s)}
+          auth = Helpers.auth_context(env)
+          request = Facet::Document::RelationResolver::Request.new(
+            domain: t_domain_s, doc_type: child_rel.doctype, parent_id: t_id_s,
+            auth_context: auth, authorize_path: path,
+            expected_parents: expected_parents,
+          )
+          Facet::Document::Create.call(
+            db, t_domain_s, child_rel.doctype, body, auth,
+            meta_overrides: parent_meta, authorize_path: path,
+            access_request: request,
+          )
         end
         Event::Publisher.flush
         Helpers.write_result(env, result, 201)
       end
 
-      # Verifies every parent hop of a deep create (B-276): the root row and
-      # each (relationship, id) pair before the last segment must be a live
-      # row of the doctype the URL resolves it to. The walk mirrors
-      # `NestedPathResolver`, but runs on the caller's transaction so each
-      # verified row is also locked to commit — a concurrent parent delete
-      # cannot land between the check and the child insert. A missing id,
-      # or a real id of another doctype, answers the non-disclosing 404.
-      # Returns the `Facet::ServiceError` to fail with, or `nil` when every
-      # hop verified. Expects create-shaped segments: odd count, the last
-      # segment is the relationship to create under.
-      private def self.verify_parent_hops(db, domain, root_doctype, root_id, segments) : Facet::ServiceError?
-        return Facet::ServiceError.new(404, "Not found") unless Helpers.lock_live_projection_for_update(db, domain, root_doctype, root_id)
-
-        current_doctype = root_doctype
-        idx = 0
+      # Builds the expected parent refs of a deep create from the resolved
+      # composition path and the URL ids: root first, then each ancestor id.
+      # Returns nil when the URL and path lengths do not agree.
+      private def self.build_expected_parents(
+        path : Array(String),
+        root_id : String,
+        segments : Array(String),
+      ) : Array(Facet::Document::RelationResolver::ParentRef)?
+        parent_types = path[0...-1]
+        ids = [root_id]
+        idx = 1
         while idx < segments.size - 1
-          hop_defn = Helpers.fetch_doctype_defn(db, "#{domain}.#{current_doctype}")
-          return Facet::ServiceError.new(404, "Unknown doctype: #{domain}.#{current_doctype}") if hop_defn.nil?
-          hop_rel = hop_defn.children[segments[idx]]?
-          return unknown_relation_error(segments[idx], hop_defn) if hop_rel.nil?
-          return Facet::ServiceError.new(404, "Not found") unless Helpers.lock_live_projection_for_update(db, domain, hop_rel.doctype, segments[idx + 1])
-          current_doctype = hop_rel.doctype
+          ids << segments[idx]
           idx += 2
         end
-        nil
+        return nil unless parent_types.size == ids.size
+
+        refs = [] of Facet::Document::RelationResolver::ParentRef
+        parent_types.each_with_index do |doc_type, index|
+          refs << Facet::Document::RelationResolver::ParentRef.new(doc_type, ids[index])
+        end
+        refs
       end
 
       # Renders the non-disclosing 404 for an unknown nested relation. The

@@ -233,10 +233,14 @@ binds the same way through its `target__eq` integrity filter.
 | `update`   | `update(db, host_domain, host_doctype, host_id, segment, sidecar_id, body : String, auth_ctx) : Document::Update::Result \| ServiceError`                                                                                                                                                 | updates one sidecar record, `403` on a grant denial, `404` on a missing or invisible host |
 | `delete`   | `delete(db, host_domain, host_doctype, host_id, segment, sidecar_id, auth_ctx) : Document::Delete::Result \| ServiceError`                                                                                                                                                                | tombstones one sidecar record, same gates as `update` |
 
-`create` rejects a `target` key supplied in the request body with 400
-(`target` is set by the route); it then sets `target` to
-`{host_domain}.{host_doctype}.{host_id}` and calls
-`Document::Create.call(..., allow_system_writes: true, skip_authorization: true)`.
+`create` rejects the declared reference column (`sidecar_ref.column`, `target`
+for `core.Comment`) supplied in the request body with 400 (the route sets it);
+it then sets that column to `{host_domain}.{host_doctype}.{host_id}` and calls
+`Document::Create.call(..., skip_authorization: true, trusted_write_fields: Set{sidecar_ref.column}, trusted_reference_fields: Set{sidecar_ref.column})`.
+`skip_authorization: true` remains. Only the declared reference column skips
+the caller-write / read-only / replicated gate through `trusted_write_fields`
+(and the reference filter check through `trusted_reference_fields`). Every
+other read-only or replicated sidecar field is still refused.
 
 After the host read gate, `create` locks the host projection row
 `FOR UPDATE` and requires it to be live — it exists and is not
@@ -494,10 +498,12 @@ Content-Type: application/json
      "Employee", "01HQ...", ctx)`).
    - Gate 2: `WriteEnforcer.authorize_sidecar_create(db, "hr", "Employee", "core", "Comment", ctx)`.
      A denial returns `403 Forbidden`.
-3. The handler rejects a `target` key in the body (400), sets
-   `target = "hr.Employee.01HQ..."` on the body, and calls
-   `Document::Create.call(db, "core", "Comment", body, ctx, allow_system_writes: true, skip_authorization: true)`.
-   The `core.Comment` Lua `create` hook forces `author = ctx.actor.id`
+3. The handler rejects the declared reference column (`target`) in the body
+   (400), sets `target = "hr.Employee.01HQ..."` on the body, and calls
+   `Document::Create.call(db, "core", "Comment", body, ctx, skip_authorization: true, trusted_write_fields: Set{"target"}, trusted_reference_fields: Set{"target"})`.
+   Only `target` is exempt from the caller-write / read-only / replicated gate;
+   every other read-only or replicated field of `core.Comment` is still
+   refused. The `core.Comment` Lua `create` hook forces `author = ctx.actor.id`
    from the caller's identity.
 4. The created sidecar record events through the normal mutation /
    projection trigger / `Event::Publisher.enqueue` path.

@@ -9,6 +9,8 @@ require "../doctype"
 require "../doctype/doctype_definition"
 require "./script_context"
 require "./recompute"
+require "./row_access"
+require "./relation_resolver"
 require "../iam/helpers"
 require "../rbac"
 require "../event"
@@ -60,67 +62,28 @@ module Facet
           mut_id = Util::ScriptHelpers.ulid
           resolved_cause = (cause || Mutation::Cause.root(Mutation::CauseKind::Request)).resolve(mut_id)
 
-          # 0. Authorize the delete. `skip_authorization` is set by callers
-          # that have ALREADY enforced an equivalent (or stronger) gate at a
-          # higher layer — today only the nested per-document sidecar route,
-          # which runs the host read gate plus the nested sidecar delete grant.
-          # `authorize_path` overrides the gate path — the composition path
-          # on nested child routes, the bare path on flat routes.
-          if err = authorize_delete(db, domain, doc_type, doc_id, auth_context, skip_authorization, authorize_path)
-            return Telemetry.record_error(span, err)
-          end
-
-          # 0.5–2a. Preflight guards: the Domain-deletion refusal, the
-          # definition lookup, the projection fetch with its deleted check,
-          # and the role-authority boundary. Returns the tuple to continue
-          # with, or the error to surface.
-          preflight = delete_preflight(db, span, domain, doc_type, doc_id, auth_context)
-          return Telemetry.record_error(span, preflight) if preflight.is_a?(Facet::ServiceError)
-          defn, proj = preflight
-
-          # 3. Run the Lua delete lifecycle hook (validate before delete)
-          pending = [] of Notification::Pending
-          if defn.script?
-            script_errors = [] of ValidationError
-            delete_ctx = nil
-            begin
-              ScriptContext::Delete.new(defn.script.as(String), proj.content, actioner_id, db: db, domain: domain, doc_type: doc_type, doc_id: doc_id, cause: resolved_cause.child_of(mut_id), provenance: prov, auth_context: auth_context, rbac_doctype_path: authorize_path) do |ctx|
-                delete_ctx = ctx
-                script_errors = ctx.run
-                pending = ctx.notification_queue
-              end
-            rescue ex : ScriptContext::Error
-              # A `document.*` helper refused a nested write: surface the
-              # recorded ServiceError with its native status (B-30). A
-              # script bug with no recorded refusal becomes a 422 carrying
-              # the Lua error message (B-131).
-              return Telemetry.record_error(span, ScriptContext.refusal_or_script_error(delete_ctx, ex))
-            end
-            unless script_errors.empty?
-              return Telemetry.record_error(span, Facet::ServiceError.new(422, "Script validation failed", details: script_errors))
-            end
-          end
-
-          # 4. Insert the delete mutation.
-          #
-          # Wrapped in a transaction (ignoring any outer transaction) so the
-          # mutation insert + cascade deletes + projection trigger fire
-          # atomically. Per the contract: any mutation must be transactional.
-          txn_result = Database.with_transaction(db, ignore_if_set: true) do |txn|
-            persist_delete(
-              txn, domain, doc_type, doc_id, defn, actioner_id, auth_context,
-              cause, prov, resolved_cause, mut_id, reentrant,
+          # The delete critical section runs inside one transaction: the
+          # target row is locked before authorization, preflight, the Lua
+          # delete hook, and persistence, and the lock stays held through
+          # commit. The pre-lock definition lookup keeps the `Unknown doctype`
+          # 404; everything else waits for the row lock.
+          outcome = Database.with_transaction(db, ignore_if_set: true) do |txn|
+            run_locked_delete(
+              txn, span, domain, doc_type, doc_id, auth_context,
+              actioner_id, cause, prov, resolved_cause, mut_id, reentrant,
+              skip_authorization, authorize_path,
             )
           end
-          return Telemetry.record_error(span, txn_result) if txn_result.is_a?(Facet::ServiceError)
-          mut_id, child_mut_ids = txn_result
-          span["cascaded_deletes"] = child_mut_ids.size.to_s
+          if outcome.is_a?(Facet::ServiceError)
+            return Telemetry.record_error(span, outcome)
+          end
 
-          span["mutation_id"] = mut_id
+          span["cascaded_deletes"] = outcome.child_mut_ids.size.to_s
+          span["mutation_id"] = outcome.mutation_id
 
           Event::Publisher.enqueue(
             domain: domain, doc_type: doc_type, doc_id: doc_id,
-            event: "deleted", mutation_id: mut_id, actioner_id: actioner_id,
+            event: "deleted", mutation_id: outcome.mutation_id, actioner_id: actioner_id,
             cause: resolved_cause.to_json_any, reentrant: reentrant,
           )
 
@@ -128,27 +91,118 @@ module Facet
           # `child_changed` frame keyed to the parent. Cascade children are
           # suppressed — the parent's own `deleted` frame covers the
           # teardown.
-          enqueue_child_changed_delete(db, domain, doc_type, doc_id, proj,
-            mut_id, actioner_id, resolved_cause, reentrant)
+          enqueue_child_changed_delete(db, domain, doc_type, doc_id, outcome.projection,
+            outcome.mutation_id, actioner_id, resolved_cause, reentrant)
 
           # Parent recompute: a deleted composition child is a mutation of
           # that child — the parent's relationship-named fields re-run and
           # see the tombstone excluded. A recompute-caused driving write
           # skips the walk (the loop guard).
-          if recompute_error = Recompute.after_child_mutation(db, domain, doc_type, doc_id, mut_id, resolved_cause, prov, actioner_id)
+          if recompute_error = Recompute.after_child_mutation(db, domain, doc_type, doc_id, outcome.mutation_id, resolved_cause, prov, actioner_id)
             return Telemetry.record_error(span, recompute_error)
           end
 
           # Drain the delete hook's notification queue now that the
           # mutation (and its cascades) persisted. `doc_ref = nil` entries
           # resolve to the deleted document.
-          Notification::Queue.drain(db, pending, domain, doc_type, doc_id)
+          Notification::Queue.drain(db, outcome.pending, domain, doc_type, doc_id)
 
-          Result.new(mutation_id: mut_id)
+          Result.new(mutation_id: outcome.mutation_id)
         end
       end
 
       # ── Private helpers ──────────────────────────────────────────
+
+      # Completed locked delete: the parent mutation id, its cascade ids,
+      # the pre-delete projection (for parent fan-out), and the hook's
+      # pending notifications.
+      private record LockedDelete,
+        mutation_id : String,
+        child_mut_ids : Array(String),
+        projection : Mutation::Client::Projection,
+        pending : Array(Notification::Pending)
+
+      # Runs the locked delete critical section: row lock, then
+      # authorization, preflight, Lua hook, and persistence. The caller
+      # holds the transaction, so the row lock stays held until commit.
+      private def self.run_locked_delete(
+        txn : DB::Connection,
+        span : OpenTelemetry::API::Span,
+        domain : String,
+        doc_type : String,
+        doc_id : String,
+        auth_context : RBAC::AuthContext,
+        actioner_id : String,
+        cause : Mutation::Cause?,
+        prov : Mutation::Provenance,
+        resolved_cause : Mutation::Cause,
+        mut_id : String,
+        reentrant : Bool,
+        skip_authorization : Bool,
+        authorize_path : Array(String)?,
+      ) : LockedDelete | Facet::ServiceError
+        defn = Doctype::DefinitionStore.fetch!(txn, "#{domain}.#{doc_type}")
+        return defn if defn.is_a?(Facet::ServiceError)
+
+        unless RowAccess.lock_with_chain(txn, domain, doc_type, doc_id)
+          return Facet::ServiceError.new(404, "Document #{domain}.#{doc_type}##{doc_id} not found")
+        end
+
+        # 0. Authorize the delete. `skip_authorization` is set by callers
+        # that have ALREADY enforced an equivalent (or stronger) gate at a
+        # higher layer — today only the nested per-document sidecar route,
+        # which runs the host read gate plus the nested sidecar delete grant.
+        # `authorize_path` overrides the gate path — the composition path
+        # on nested child routes, the bare path on flat routes.
+        if err = authorize_delete(txn, domain, doc_type, doc_id, auth_context, skip_authorization, authorize_path)
+          return err
+        end
+
+        # 0.5–2a. Preflight guards: the Domain-deletion refusal, the
+        # projection fetch with its deleted check, and the role-authority
+        # boundary. Returns the projection or the error to surface.
+        preflight = delete_preflight(txn, span, domain, doc_type, doc_id, auth_context)
+        return preflight if preflight.is_a?(Facet::ServiceError)
+        proj = preflight
+
+        # 3. Run the Lua delete lifecycle hook (validate before delete)
+        pending = [] of Notification::Pending
+        if defn.script?
+          script_errors = [] of ValidationError
+          delete_ctx = nil
+          begin
+            ScriptContext::Delete.new(defn.script.as(String), proj.content, actioner_id, db: txn, domain: domain, doc_type: doc_type, doc_id: doc_id, cause: resolved_cause.child_of(mut_id), provenance: prov, auth_context: auth_context, rbac_doctype_path: authorize_path) do |ctx|
+              delete_ctx = ctx
+              script_errors = ctx.run
+              pending = ctx.notification_queue
+            end
+          rescue ex : ScriptContext::Error
+            # A `document.*` helper refused a nested write: surface the
+            # recorded ServiceError with its native status (B-30). A
+            # script bug with no recorded refusal becomes a 422 carrying
+            # the Lua error message (B-131).
+            return ScriptContext.refusal_or_script_error(delete_ctx, ex)
+          end
+          unless script_errors.empty?
+            return Facet::ServiceError.new(422, "Script validation failed", details: script_errors)
+          end
+        end
+
+        # 4. Insert the delete mutation. The outer transaction holds the
+        # locked row, the mutation insert, cascades, and projection trigger.
+        persisted = persist_delete(
+          txn, domain, doc_type, doc_id, defn, actioner_id, auth_context,
+          cause, prov, resolved_cause, mut_id, reentrant,
+        )
+        return persisted if persisted.is_a?(Facet::ServiceError)
+        this_mut_id, child_mut_ids = persisted
+        LockedDelete.new(
+          mutation_id: this_mut_id,
+          child_mut_ids: child_mut_ids,
+          projection: proj,
+          pending: pending,
+        )
+      end
 
       # Transactional delete body: authoritative template check, cascade
       # preflight, parent tombstone, and cascade execution. Returns the parent
@@ -230,13 +284,13 @@ module Facet
         RBAC::RoleComposition.template_delete_conflict(txn, template_name)
       end
 
-      # Preflight guards for a delete (see the call site in `call`):
-      # the Domain-deletion refusal, the definition lookup, the projection
-      # fetch with its deleted check, and the role-authority boundary for
-      # the IAM doctypes — a caller whose level sits below the account's
-      # current ceiling (or the role's current level) cannot delete it.
-      # The boundary is independent of route-level `skip_authorization`;
-      # only the System principal bypasses it.
+      # Preflight guards for a delete (see `run_locked_delete`): the
+      # Domain-deletion refusal, the projection fetch with its deleted
+      # check, and the role-authority boundary for the IAM doctypes — a
+      # caller whose level sits below the account's current ceiling (or the
+      # role's current level) cannot delete it. The boundary is independent
+      # of route-level `skip_authorization`; only the System principal
+      # bypasses it.
       private def self.delete_preflight(
         db : DB::Connection,
         span : OpenTelemetry::API::Span,
@@ -244,7 +298,7 @@ module Facet
         doc_type : String,
         doc_id : String,
         auth_context : RBAC::AuthContext,
-      ) : {Doctype::DoctypeDefinition, Mutation::Client::Projection} | Facet::ServiceError
+      ) : Mutation::Client::Projection | Facet::ServiceError
         if domain_delete_refusal?(domain, doc_type)
           return Facet::ServiceError.new(
             422,
@@ -252,9 +306,6 @@ module Facet
             "use POST /Api/core/Domain/:id/drop"
           )
         end
-
-        defn = Doctype::DefinitionStore.fetch!(db, "#{domain}.#{doc_type}")
-        return defn if defn.is_a?(Facet::ServiceError)
 
         proj_result = Mutation::Client.fetch_projection_or_404(db, domain, doc_type, doc_id, "Document #{domain}.#{doc_type}##{doc_id} not found")
         return proj_result if proj_result.is_a?(Facet::ServiceError)
@@ -276,7 +327,7 @@ module Facet
           end
         end
 
-        {defn, proj}
+        proj
       end
 
       # Enqueues the aggregate child_changed frame after a delete
@@ -328,6 +379,20 @@ module Facet
         authorize_path : Array(String)? = nil,
       ) : Facet::ServiceError?
         return nil if skip_authorization
+
+        # The app-grant ceiling applies to every required level of a
+        # composition path, not only to the full path prefix. Preserve the
+        # metadata carve-outs (their gate is not document-plane).
+        if path = authorize_path
+          unless RelationResolver.metadata_carveout_path?(domain, path)
+            path.each do |level|
+              unless auth_context.app_grant_permits?("delete", domain, [level])
+                IAM::Helpers.write_layer1_denial(db, auth_context, "delete", domain, path)
+                return Facet::ServiceError.new(403, "Forbidden")
+              end
+            end
+          end
+        end
 
         # Class-level denial first — no row state is read for a caller the
         # gate denies outright.
@@ -386,7 +451,12 @@ module Facet
           next unless child_defn && child_defn.member_of == parent_doctype
 
           Mutation::Client.owned_child_ids(db, parent_domain, child_doctype, parent_id).each do |child_id|
-            if err = authorize_delete(db, parent_domain, child_doctype, child_id, auth_context, false)
+            # Cascade children use the same composition model as a direct
+            # nested delete: full live parent chain, per-level app ceiling,
+            # per-level delete grant, and row scope including ancestor read.
+            if err = RelationResolver.authorize_delete_composition(
+                 db, parent_domain, child_doctype, child_id, auth_context,
+               )
               return err
             end
 

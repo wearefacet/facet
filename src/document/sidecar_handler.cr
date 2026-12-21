@@ -92,7 +92,16 @@ module Facet
 
         # The REST route passes no cause (a root `request` mutation); the
         # agent tools carry their calling surface's cause through.
-        Document::Create.call(db, sidecar_domain, sidecar_doctype, body_hash.to_json, auth_ctx, cause: cause, allow_system_writes: true, skip_authorization: true)
+        # The route owns the `target` column only: it is the only field
+        # that skips the read-only caller-write gate, and the route has
+        # already verified its reference.
+        Document::Create.call(
+          db, sidecar_domain, sidecar_doctype, body_hash.to_json, auth_ctx,
+          cause: cause,
+          skip_authorization: true,
+          trusted_write_fields: Set{sidecar_ref.column},
+          trusted_reference_fields: Set{sidecar_ref.column},
+        )
       end
 
       # Lists the sidecar documents attached to the host document.

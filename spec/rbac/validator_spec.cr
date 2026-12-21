@@ -82,6 +82,44 @@ def build_scope_capability_definition(scopes : Hash(String, Hash(String, String 
   )
 end
 
+# Registers a sidecar doctype in `core` (with a `mine` named scope) and an
+# `hr.Employee` host doctype whose `sidecars` map targets that sidecar.
+# Returns `{sidecar_doctype, sidecar_id}`.
+def register_hr_host_with_core_sidecar(db : DB::Connection) : {String, String}
+  ensure_domain(db, "core")
+  ensure_domain(db, "hr")
+  sidecar_doctype = "Side#{unique_suffix}"
+  sidecar_id = "core.#{sidecar_doctype}"
+  sidecar_defn = %({
+    "doctype": "#{sidecar_doctype}",
+    "domain": "core",
+    "sidecar": true,
+    "aggregate_root": true,
+    "search": "{{ display_name }}",
+    "fields": {
+      "target": {"type": "reference", "required": true, "read_only": true},
+      "owner": {"type": "string", "filters": ["equality"]},
+      "body": {"type": "string"}
+    },
+    "scopes": {"mine": {"where": {"owner": "$self"}}}
+  })
+  expect_create_success(
+    Facet::Document::Create.call(db, "core", "DocType", sidecar_defn, Facet::RBAC::AuthContext.system)
+  )
+
+  host_defn = %({
+    "doctype": "Employee",
+    "domain": "hr",
+    "fields": {"name": {"type": "string"}},
+    "sidecars": {"comments": {"doctype": "#{sidecar_id}"}}
+  })
+  expect_create_success(
+    Facet::Document::Create.call(db, "core", "DocType", host_defn, Facet::RBAC::AuthContext.system)
+  )
+
+  {sidecar_doctype, sidecar_id}
+end
+
 module Facet::RBAC
   describe Validator do
     # ── validate_permissions ───────────────────────────────────────────────
@@ -299,6 +337,56 @@ module Facet::RBAC
         end
         errors.any? { |e| e.message.includes?("$ghost") && e.message.includes?("not declared") }.should be_true
         errors.none? { |e| e.message.includes?("$mine") && e.message.includes?("not declared") }.should be_true
+      end
+
+      it "accepts a sidecar scope alias resolved through the host sidecars map" do
+        errors = [] of Facet::ValidationError
+        with_db do |db|
+          sidecar_doctype, _sidecar_id = register_hr_host_with_core_sidecar(db)
+          perms = [JSON.parse(%({"action": "read", "on": "hr.Employee.#{sidecar_doctype}", "scope": "$mine"}))]
+          Validator.validate_permissions(perms, db, errors)
+        end
+        errors.should be_empty
+      end
+
+      it "rejects an unknown alias on a sidecar path and names the sidecar doctype" do
+        errors = [] of Facet::ValidationError
+        with_db do |db|
+          sidecar_doctype, sidecar_id = register_hr_host_with_core_sidecar(db)
+          perms = [JSON.parse(%({"action": "read", "on": "hr.Employee.#{sidecar_doctype}", "scope": "$ghost"}))]
+          Validator.validate_permissions(perms, db, errors)
+          errors.size.should eq(1)
+          errors.first.message.should contain("$ghost")
+          errors.first.message.should contain(sidecar_id)
+          errors.first.message.should contain("not declared")
+          errors.first.message.should contain("mine")
+        end
+      end
+
+      it "still resolves a composition child path in the same domain" do
+        errors = [] of Facet::ValidationError
+        with_db do |db|
+          sidecar_doctype, _sidecar_id = register_hr_host_with_core_sidecar(db)
+          note_defn = %({
+            "doctype": "Note",
+            "domain": "hr",
+            "fields": {"owner_id": {"type": "string"}},
+            "scopes": {"mine": {"where": {"owner_id": "$self"}}}
+          })
+          expect_create_success(
+            Facet::Document::Create.call(db, "core", "DocType", note_defn, Facet::RBAC::AuthContext.system)
+          )
+          perms = [JSON.parse(%({"action": "read", "on": "hr.Employee.Note", "scope": "$mine"}))]
+          Validator.validate_permissions(perms, db, errors)
+          errors.should be_empty
+          errors.none?(&.message.includes?(sidecar_doctype)).should be_true
+
+          bad_errors = [] of Facet::ValidationError
+          bad_perms = [JSON.parse(%({"action": "read", "on": "hr.Employee.Note", "scope": "$ghost"}))]
+          Validator.validate_permissions(bad_perms, db, bad_errors)
+          bad_errors.size.should eq(1)
+          bad_errors.first.message.should contain("hr.Note")
+        end
       end
     end
 

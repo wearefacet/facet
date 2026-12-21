@@ -47,6 +47,10 @@ module Facet
       # `read_only` or `replicated` field is a write the API refuses. A
       # system write (`allow_system_writes`) is exempt: the replication
       # handler and the reentrant mutation target these fields directly.
+      # `trusted_write_fields` is a narrower exemption: a calling route
+      # names the fields it owns and writes itself, and only those fields
+      # skip the gate. Every other caller-supplied read-only or replicated
+      # field is still refused.
       #
       # The create pipeline runs this gate on the raw caller body, BEFORE
       # defaults are applied (B-349). `ApplyDefaults` materializes every
@@ -59,6 +63,7 @@ module Facet
         document : JSON::Any,
         definition : Doctype::DoctypeDefinition,
         allow_system_writes : Bool = false,
+        trusted_write_fields : Set(String) = Set(String).new,
       ) : Array(ValidationError)
         errors = [] of ValidationError
         doc_hash = document.as_h?
@@ -66,7 +71,11 @@ module Facet
 
         doc_keys = doc_hash.keys.to_set
         definition.fields.each do |field_name, field|
-          if field.read_only? && !allow_system_writes && doc_keys.includes?(field_name)
+          exempt = allow_system_writes || trusted_write_fields.includes?(field_name)
+          next if exempt
+          next unless doc_keys.includes?(field_name)
+
+          if field.read_only?
             errors << ValidationError.new(
               field: field_name,
               message: "is read-only and should not be set",
@@ -78,7 +87,7 @@ module Facet
           # UNLESS the caller is a system-driven write (reentrant
           # mutation) — in that case the replica field is the target of
           # the write itself.
-          if field.replicated? && !allow_system_writes && doc_keys.includes?(field_name)
+          if field.replicated?
             errors << ValidationError.new(
               field: field_name,
               message: "is replicated and should not be set",

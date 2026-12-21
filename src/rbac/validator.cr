@@ -4,6 +4,7 @@
 require "pg"
 require "../util/identifier"
 require "../util/filter_clauses"
+require "../util/qualified_ref"
 require "../util/predicate_compiler"
 require "../util/time_helper"
 require "../error"
@@ -29,9 +30,11 @@ module Facet
     # 3. Wildcard path (`*.*` only — admin role); a wildcard target cannot
     #    carry a named scope.
     # 4. Scope reference — if `scope` is present and not `$all`, it must name
-    #    a `$<named_scope>` alias. The alias must be declared on the leaf
-    #    doctype definition's `scopes:` block. Resolves via `DefinitionStore`
-    #    (DB-backed).
+    #    a `$<named_scope>` alias. The alias must be declared on the target
+    #    doctype definition's `scopes:` block. A nested path resolves a host
+    #    sidecar through the host's `sidecars` map (`SidecarRef#doctype`);
+    #    any other path falls back to `domain.<last segment>`. Resolves via
+    #    `DefinitionStore` (DB-backed).
     #
     # ## `validate_named_scopes`
     # Each `where` entry is parsed into a `ScopePredicate` (the same parser
@@ -847,7 +850,7 @@ module Facet
           return
         end
 
-        doctype_id = "#{perm.domain}.#{perm.path.last}"
+        doctype_id = resolve_scope_doctype_id(perm, db)
         definition = Doctype::DefinitionStore.fetch(db, doctype_id)
         if definition.nil?
           declared_repr = aliases.map { |a| "'$#{a}'" }.join(", ")
@@ -869,6 +872,32 @@ module Facet
             )
           end
         end
+      end
+
+      # Resolves the qualified doctype id that a permission's scope aliases
+      # must be declared on. A nested path may name a sidecar of the host
+      # doctype at the preceding segment: resolve the host definition and
+      # match the path's last segment against each `SidecarRef`'s leaf
+      # doctype name. When no sidecar matches (a composition child) or the
+      # host is not registered, fall back to `domain.<last segment>`.
+      private def self.resolve_scope_doctype_id(
+        perm : Permission,
+        db : DB::Connection,
+      ) : String
+        if perm.path.size >= 2
+          host_id = "#{perm.domain}.#{perm.path[perm.path.size - 2]}"
+          host = Doctype::DefinitionStore.fetch(db, host_id)
+          if host
+            leaf = perm.path.last
+            sidecar = host.sidecars.values.find do |ref|
+              _, sidecar_doctype = Util::QualifiedRef.split_doctype(ref.doctype)
+              sidecar_doctype == leaf
+            end
+            return sidecar.doctype if sidecar
+          end
+        end
+
+        "#{perm.domain}.#{perm.path.last}"
       end
 
       # Checks for cycles in the context set dependency DAG.

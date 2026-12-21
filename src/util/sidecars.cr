@@ -25,9 +25,9 @@ module Facet
     #
     # The delete goes through `Document::Delete` (not a direct UPDATE) so
     # the projection trigger, the cascade-delete of owned children, and the
-    # `deleted` event all fire with the correct semantics.
-    # `Document::Delete.call` opens its own transaction when one is already
-    # open, so the caller's connection suffices.
+    # `deleted` event all fire with the correct semantics. `Delete.call`
+    # acquires its own row lock and joins an already-open transaction, so
+    # the caller's connection suffices.
     #
     # - *actioner_id* — audit attribution (`system:sidecar-sweep` /
     #   `system:sidecar-reconcile`).

@@ -5,6 +5,7 @@ require "json"
 require "opentelemetry"
 require "pg"
 require "./create"
+require "./relation_resolver"
 require "./validation"
 require "./recompute"
 require "../doctype/definition_store"
@@ -110,7 +111,9 @@ module Facet
           end
 
           result = if parsed_hash.has_key?("$content")
-                     create_compound(db, domain, doc_type, parsed_hash, auth_context, actioner_id)
+                     Database.with_transaction(db, ignore_if_set: true) do |txn|
+                       create_compound(txn, domain, doc_type, parsed_hash, auth_context, actioner_id)
+                     end
                    else
                      # Plain body — delegate to Document::Create (backward compat)
                      inner = Document::Create.call(db, domain, doc_type, body, auth_context)
@@ -146,6 +149,7 @@ module Facet
         actioner_id : String,
         parent_id : String? = nil,
         composition_prefix : Array(String)? = nil,
+        ancestor_refs : Array(RelationResolver::ParentRef) = [] of RelationResolver::ParentRef,
       ) : Result | Facet::ServiceError
         # 1. The compound body has exactly two top-level keys. Anything else
         # is silently dropped by the extraction below, so refuse it here —
@@ -172,35 +176,36 @@ module Facet
         return defn if defn.is_a?(Facet::ServiceError)
 
         # 5. Validate $children keys against the doctype's children definitions
-        children_raw.each_key do |rel_name|
-          unless defn.children.has_key?(rel_name)
-            return Facet::ServiceError.new(422, "Unknown child relationship '#{rel_name}' for #{doctype_id}")
-          end
+        if error = validate_children_relationships(defn, children_raw, doctype_id)
+          return error
         end
 
-        # 6. Create the parent document. A nested compound call (this
-        # compound body is itself a child of an outer compound create)
-        # stamps `meta.parent_id` so its rows link to the outer parent,
-        # and authorizes on the accumulated composition path.
-        parent_meta : Hash(String, JSON::Any)? = parent_id ? {"parent_id" => JSON::Any.new(parent_id)} : nil
-        parent_result = Document::Create.create_from_parsed(
+        # 6. Create the parent document, then authorize read on the new row
+        # before creating its children.
+        parent_created = create_compound_parent(
           db, domain, doc_type, content_val, auth_context, actioner_id,
-          meta_overrides: parent_meta,
-          authorize_path: composition_prefix, # nil → bare-path gate on the root
+          parent_id, composition_prefix, ancestor_refs,
         )
-        case parent_result
-        in Facet::ServiceError
-          return parent_result
-        in Document::Create::Result
-          parent_projection = parent_result.projection
-          parent_mut_id = parent_result.mutation_id
+        return parent_created if parent_created.is_a?(Facet::ServiceError)
+        parent_projection = parent_created.projection
+        parent_mut_id = parent_created.mutation_id
+
+        # A compound parent is about to be used as an ancestor: authorize
+        # read access on the new row (and every ancestor) before creating
+        # its children. Failure rolls the complete compound create back.
+        if read_error = RelationResolver.authorize_parent_read(
+             db, domain, doc_type, parent_projection.id, auth_context,
+           )
+          return read_error
         end
 
         # 7. Process children — all or nothing. The children authorize on
         # the composition path rooted at THIS compound parent.
+        child_prefix = (composition_prefix || [] of String) + [doc_type]
+        parent_refs = ancestor_refs + [RelationResolver::ParentRef.new(doc_type, parent_projection.id)]
         children_results = create_children(
           db, domain, defn, children_raw, parent_projection.id, auth_context, actioner_id,
-          (composition_prefix || [] of String) + [doc_type],
+          child_prefix, parent_refs,
         )
         return children_results if children_results.is_a?(Facet::ServiceError)
 
@@ -224,6 +229,53 @@ module Facet
         )
       end
 
+      private def self.validate_children_relationships(
+        defn : Doctype::DoctypeDefinition,
+        children_raw : Hash(String, JSON::Any),
+        doctype_id : String,
+      ) : Facet::ServiceError?
+        children_raw.each_key do |rel_name|
+          unless defn.children.has_key?(rel_name)
+            return Facet::ServiceError.new(422, "Unknown child relationship '#{rel_name}' for #{doctype_id}")
+          end
+        end
+        nil
+      end
+
+      # Creates the parent of a compound body. A nested compound call (this
+      # compound body is itself a child of an outer compound create) stamps
+      # `meta.parent_id` so its rows link to the outer parent, and
+      # authorizes on the accumulated composition path.
+      private def self.create_compound_parent(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        content_val : JSON::Any,
+        auth_context : RBAC::AuthContext,
+        actioner_id : String,
+        parent_id : String?,
+        composition_prefix : Array(String)?,
+        ancestor_refs : Array(RelationResolver::ParentRef),
+      ) : Document::Create::Result | Facet::ServiceError
+        parent_meta : Hash(String, JSON::Any)? = parent_id ? {"parent_id" => JSON::Any.new(parent_id)} : nil
+        parent_path = composition_prefix ? composition_prefix + [doc_type] : nil
+        parent_request = if parent_id
+                           RelationResolver::Request.new(
+                             domain: domain, doc_type: doc_type, parent_id: parent_id,
+                             auth_context: auth_context, authorize_path: parent_path,
+                             expected_parents: ancestor_refs,
+                           )
+                         else
+                           nil
+                         end
+        Document::Create.create_from_parsed(
+          db, domain, doc_type, content_val, auth_context, actioner_id,
+          meta_overrides: parent_meta,
+          authorize_path: parent_path,
+          access_request: parent_request,
+        )
+      end
+
       # Creates every entry of a compound body's `$children` map under the
       # freshly created parent. Returns the per-relationship results, or the
       # first failure — the caller's transaction then rolls the parent back
@@ -238,6 +290,7 @@ module Facet
         auth_context : RBAC::AuthContext,
         actioner_id : String,
         composition_prefix : Array(String) = [] of String,
+        parent_refs : Array(RelationResolver::ParentRef) = [] of RelationResolver::ParentRef,
       ) : Hash(String, Array(ChildResult)) | Facet::ServiceError
         children_results = {} of String => Array(ChildResult)
 
@@ -262,7 +315,7 @@ module Facet
           child_bodies.each do |child_body|
             result = create_single_child(
               db, domain, child_doctype, child_body, parent_id, auth_context, actioner_id,
-              composition_prefix,
+              composition_prefix, parent_refs,
             )
             case result
             in ChildResult
@@ -295,6 +348,7 @@ module Facet
         auth_context : RBAC::AuthContext,
         actioner_id : String,
         composition_prefix : Array(String),
+        parent_refs : Array(RelationResolver::ParentRef),
       ) : ChildResult | Facet::ServiceError
         child_hash = child_body.as_h?
         return Facet::ServiceError.new(422, "Each child must be a JSON object") if child_hash.nil?
@@ -307,6 +361,7 @@ module Facet
             db, domain, child_doctype, child_hash, auth_context, actioner_id,
             parent_id: parent_id,
             composition_prefix: composition_prefix,
+            ancestor_refs: parent_refs,
           )
           return sub_result unless sub_result.is_a?(Result)
 
@@ -321,10 +376,17 @@ module Facet
           )
         else
           # Plain child body — no nested children.
+          child_path = composition_prefix + [child_doctype]
+          child_request = RelationResolver::Request.new(
+            domain: domain, doc_type: child_doctype, parent_id: parent_id,
+            auth_context: auth_context, authorize_path: child_path,
+            expected_parents: parent_refs,
+          )
           child_result = Document::Create.create_from_parsed(
             db, domain, child_doctype, child_body, auth_context, actioner_id,
             meta_overrides: {"parent_id" => JSON::Any.new(parent_id)},
-            authorize_path: composition_prefix + [child_doctype],
+            authorize_path: child_path,
+            access_request: child_request,
           )
           return child_result unless child_result.is_a?(Document::Create::Result)
 

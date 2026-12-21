@@ -96,7 +96,7 @@ module Facet
           if Document::Migrate.migration_needed?(proj, definition)
             result = Database.with_db(:read_write) do |rw_db|
               migrated = Database.with_transaction(rw_db, ignore_if_set: true) do |txn|
-                migrate_read(txn, span, domain, doc_type, doc_id, definition, proj, auth_context, definition_state)
+                migrate_read(txn, span, domain, doc_type, doc_id, definition, proj, auth_context, definition_state, skip_authorization, authorize_path, authorize_root_id)
               end
               Telemetry.record_error(span, migrated) if migrated.is_a?(Facet::ServiceError)
               migrated
@@ -111,19 +111,29 @@ module Facet
       end
 
       # Re-fetches the projection under a row lock (another fiber may have
-      # migrated it already) and rejects tombstones. Returns the fresh
-      # projection or the error to surface.
+      # migrated it already), rejects tombstones, and re-checks row
+      # authorization on the current row. Returns the fresh projection or the
+      # error to surface.
       private def self.refetch_after_migration_lock(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         doc_id : String,
+        auth_context : RBAC::AuthContext,
+        skip_authorization : Bool,
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
       ) : Mutation::Client::Projection | Facet::ServiceError
         db.exec("SELECT id FROM projections WHERE domain = $1 AND doc_type = $2 AND id = $3 FOR UPDATE", domain, doc_type, doc_id)
         proj = fetch_projection(db, domain, doc_type, doc_id)
         return proj if proj.is_a?(Facet::ServiceError)
         if deleted_at = proj.deleted_at
           return tombstone_error(doc_id, deleted_at, proj.display_name)
+        end
+        unless skip_authorization
+          unless RBAC::ReadEnforcer.authorized?(db, domain, doc_type, doc_id, auth_context, authorize_path, authorize_root_id)
+            return Facet::ServiceError.new(404, "Document #{doc_id} not found")
+          end
         end
         proj
       end
@@ -141,11 +151,14 @@ module Facet
         proj : Mutation::Client::Projection,
         auth_context : RBAC::AuthContext,
         definition_state : String?,
+        skip_authorization : Bool,
+        authorize_path : Array(String)? = nil,
+        authorize_root_id : String? = nil,
       ) : Result | Facet::ServiceError
         if Document::Migrate.migration_blocked?(proj)
           span["migration_blocked"] = true
         else
-          proj = refetch_after_migration_lock(db, domain, doc_type, doc_id)
+          proj = refetch_after_migration_lock(db, domain, doc_type, doc_id, auth_context, skip_authorization, authorize_path, authorize_root_id)
           return proj if proj.is_a?(Facet::ServiceError)
         end
 

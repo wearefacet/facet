@@ -763,9 +763,10 @@ describe "CRM integration" do
         action_resp = execute_action_http("crm", "Prospect", prospect_id, "convert")
         assert_http_status(action_resp, 200)
 
-        # Second convert fails because the prospect was deleted (expect 410 or 422).
+        # Second convert fails because the prospect was deleted. The action
+        # path locks only a live target and answers the non-disclosing 404.
         second_resp = execute_action_http("crm", "Prospect", prospect_id, "convert")
-        [409, 410, 422].includes?(second_resp.status_code).should be_true
+        assert_http_status(second_resp, 404)
       end
     end
 

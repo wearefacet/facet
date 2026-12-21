@@ -160,6 +160,54 @@ def seed_sidecar_comment_doctype : Nil
   end
 end
 
+# Registers a generic sidecar doctype in `core` with a route-owned `target`
+# reference column and a second read-only field. Returns the sidecar doctype
+# name.
+private def seed_generic_readonly_sidecar_doctype! : String
+  doctype = "SidecarNote#{unique_suffix}"
+  with_db do |db|
+    ensure_domain(db, "core")
+    definition = %({
+      "doctype": "#{doctype}",
+      "domain": "core",
+      "sidecar": true,
+      "surface": "note",
+      "aggregate_root": true,
+      "search": "{{ display_name }}",
+      "fields": {
+        "target": { "type": "reference", "required": true, "read_only": true, "dangling": true },
+        "body": { "type": "longtext", "required": true },
+        "locked_note": { "type": "string", "read_only": true }
+      }
+    })
+    Facet::Doctype::DefinitionStore.cache.clear
+    result = Facet::Document::Create.call(db, "core", "DocType", definition, Facet::RBAC::AuthContext.system)
+    raise "generic sidecar doctype seed failed: #{result}" unless result.is_a?(Facet::Document::Create::Result)
+  end
+  doctype
+end
+
+# Registers a host doctype in `host_domain` with one sidecar segment that
+# points at `sidecar_doctype` through the `target` reference column.
+private def create_host_doctype_with_sidecar!(host_domain : String, host_doctype : String, segment : String, sidecar_doctype : String) : Nil
+  create_domain_http(host_domain)
+  body = %({
+    "doctype": "#{host_doctype}",
+    "domain": "#{host_domain}",
+    "aggregate_root": true, "search": "{{ display_name }}",
+    "fields": {
+      "name": { "type": "string" }
+    },
+    "sidecars": {
+      "#{segment}": { "doctype": "core.#{sidecar_doctype}", "column": "target" }
+    }
+  })
+  resp = create_doctype_http(body)
+  if resp.status_code != 201
+    raise "host doctype create failed (#{resp.status_code}): #{resp.body}"
+  end
+end
+
 # Parses a seed directory's `definition.yml` and, if a co-located
 # `script.lua` exists, injects it as the definition's `script` field — the
 # same step the seed runner (`Doctype::Seed#seed_directory`) performs. Returns
@@ -657,6 +705,78 @@ describe "Sidecar nested routes" do
         %({"reply_to": "core.Comment.#{parent_id}"}))
       assert_http_status(resp, 200)
       JSON.parse(resp.body)["data"]["edited_at"]?.try(&.raw).should be_nil
+    end
+  end
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Route-owned writes: the nested create route owns only `target`.
+  # ──────────────────────────────────────────────────────────────────────
+
+  describe "route-owned writes on sidecar create" do
+    it "rejects a caller-supplied edited_at with 422 read_only" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      resp = create_child_document_http("hr", "Employee", host_id, "comments",
+        %({"body": "tampered", "edited_at": "2026-01-01T00:00:00Z"}))
+      assert_http_status(resp, 422)
+      assert_error_contains(resp, "read-only")
+      assert_error_contains(resp, "edited_at")
+    end
+
+    it "rejects a caller-supplied author with 422 read_only" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      resp = create_child_document_http("hr", "Employee", host_id, "comments",
+        %({"body": "spoof", "author": "iam.Account.01OTHER"}))
+      assert_http_status(resp, 422)
+      assert_error_contains(resp, "read-only")
+      assert_error_contains(resp, "author")
+    end
+
+    it "creates a comment with only body, stamps author, and leaves edited_at absent" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      account_id = "01CREATEAUTHOR"
+      Fiber.current.auth_context = with_db { |db| editor_role_ctx(db, account_id) }
+      resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "normal"}))
+      assert_http_status(resp, 201)
+      body = JSON.parse(resp.body)
+      body["data"]["target"].as_s.should eq("hr.Employee.#{host_id}")
+      body["data"]["author"].as_s.should eq("iam.Account.#{account_id}")
+      body["data"]["edited_at"]?.should be_nil
+    end
+
+    it "refuses a read-only field on a generic sidecar doctype while setting target" do
+      sidecar_doctype = seed_generic_readonly_sidecar_doctype!
+      create_host_doctype_with_sidecar!("hr", "Employee", "notes", sidecar_doctype)
+      host_id = create_host_document!("hr", "Employee", "Alice")
+
+      rejected = create_child_document_http("hr", "Employee", host_id, "notes",
+        %({"body": "hi", "locked_note": "forged"}))
+      assert_http_status(rejected, 422)
+      assert_error_contains(rejected, "read-only")
+      assert_error_contains(rejected, "locked_note")
+
+      resp = create_child_document_http("hr", "Employee", host_id, "notes", %({"body": "hi"}))
+      assert_http_status(resp, 201)
+      body = JSON.parse(resp.body)
+      body["data"]["target"].as_s.should eq("hr.Employee.#{host_id}")
+      body["data"]["body"].as_s.should eq("hi")
+      body["data"]["locked_note"]?.should be_nil
+    end
+
+    it "keeps refusing read-only fields on PATCH" do
+      create_host_doctype_with_comments_sidecar!("hr", "Employee")
+      host_id = create_host_document!("hr", "Employee", "Alice")
+      comment_id = create_child_doc_id_http("hr", "Employee", host_id, "comments", %({"body": "hi"}))
+
+      resp = patch_nested_doc_http("hr", "Employee", host_id, "comments", comment_id,
+        %({"edited_at": "2026-01-01T00:00:00Z"}))
+      assert_http_status(resp, 422)
+      assert_error_contains(resp, "read-only")
     end
   end
 

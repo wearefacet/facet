@@ -248,23 +248,26 @@ module Facet
         HTTP::Helpers.write_audit_rollback_result(env, result)
       end
 
-      # Resolves the pre-delete mutation internally and delegates to
-      # `Audit::Rollback.call` — the same machinery the manual two-step
-      # rollback flow uses, wrapped into a single user action. Resolve and
-      # rollback run inside one transaction so a concurrent restore (or a
-      # delete racing the resolve) serializes on the row lock: the second
-      # caller reads the now-live projection, finds no trailing `delete`, and
-      # gets `409`. Empty body by design — the target is the URL document.
+      # Authorizes the target before it reads mutation history, then resolves
+      # the pre-delete mutation and delegates to `Audit::Rollback.call`.
+      # Preflight, resolve, and rollback run inside one transaction, so the
+      # row lock holds through the restore. A concurrent restore (or a delete
+      # racing the resolve) serializes on this lock: the second caller reads
+      # the now-live projection, finds no trailing `delete`, and gets `409`.
+      # Empty body by design — the target is the URL document.
       private def self.handle_document_restore(env)
         return unless HTTP::Helpers.require_csrf(env)
 
+        domain = env.params.url["domain"]
+        doc_type = env.params.url["doctype"]
+        doc_id = HTTP::Helpers.canonical_doc_id(domain, doc_type, env.params.url["id"])
+        auth_context = HTTP::Helpers.auth_context(env)
+
         result = Database.with_transaction do |db|
-          target = Facet::Audit::Restore.resolve_target(
-            db,
-            env.params.url["domain"],
-            env.params.url["doctype"],
-            env.params.url["id"],
-          )
+          if err = Facet::Audit::Restore.preflight(db, domain, doc_type, doc_id, auth_context)
+            next err
+          end
+          target = Facet::Audit::Restore.resolve_target(db, domain, doc_type, doc_id)
           next target if target.is_a?(Facet::ServiceError)
           # Defensive: the resolved target is a database-owned mutation id.
           # The route-layer ULID contract holds for it the same as for the
@@ -272,8 +275,8 @@ module Facet
           if err = mutation_id_error(target)
             next err
           end
-          Facet::Audit::Rollback.call(db, target, HTTP::Helpers.auth_context(env),
-            retention_scope: {domain: env.params.url["domain"], doc_type: env.params.url["doctype"]})
+          Facet::Audit::Rollback.call(db, target, auth_context,
+            retention_scope: {domain: domain, doc_type: doc_type})
         end
         Event::Publisher.flush
         HTTP::Helpers.write_audit_rollback_result(env, result)
