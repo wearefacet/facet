@@ -5,17 +5,18 @@
 # (src/iam/config.cr, src/emails/config.cr, src/event/config.cr,
 # src/assistant/config.cr, src/artifact/config.cr, src/secrets/config.cr,
 # src/mutation/config.cr, src/dev/config.cr, src/webhook/config.cr,
-# src/jobs/config.cr).
+# src/jobs/config.cr, src/package/config.cr, src/app/address.cr).
 # Run: make gen-docs-config-keys
 #
 # Mechanism: the loaders are plain code with no runtime registry, so the
 # script declares one row per key (section, key, type, default, purpose) and
-# then verifies the declared names against the loaders: it extracts every
-# `["key"]` subscript read from the loader files and requires an exact
-# two-way set match with the declared path segments. Adding, renaming, or
-# removing a loader key therefore fails the generation. Type, default, and
-# purpose are declared from the loader code and are not mechanically
-# verified; `verified_at` stamps the commit they were checked against.
+# verifies canonical full paths against the loaders. It tracks each subscript
+# receiver to its YAML path and requires an exact two-way match with the
+# declared row paths and their section prefixes. Unknown receiver shapes fail
+# generation. Adding, renaming, or removing a loader key therefore fails even
+# when another section uses the same leaf name. Type, default, and purpose are
+# declared from the loader code and are not mechanically verified;
+# `verified_at` stamps the commit they were checked against.
 #
 # Writes the English page and its French twin under
 # site-docs/src/content/docs/fr/reference/. The French prose lives in
@@ -45,9 +46,14 @@ LOADER_FILES = [
   "src/webhook/config.cr",
   "src/jobs/config.cr",
   "src/package/config.cr",
+  "src/app/address.cr",
 ]
 
-KEY_PATTERN = /\["([a-z_0-9]+)"\]/
+READ_PATTERN            = /\b([a-z_][a-z_0-9]*)(?:\.try\(&\.)?\[\s*"([a-z_0-9]+)"\s*\]/
+ASSIGNMENT_PATTERN      = /^\s*(?:(?:if|unless|elsif)\s+)?\(?\s*([a-z_][a-z_0-9]*)\s*=\s*/
+CAST_ASSIGNMENT_PATTERN = /^\s*(?:(?:if|unless|elsif)\s+)?\(?\s*([a-z_][a-z_0-9]*)\s*=\s*([a-z_][a-z_0-9]*)(?:\.as_[ha]\?|\.try\(&\.as_[ha]\?\))/
+NAMESPACE_PATTERN       = /^\s*(?:struct|class|module)\s+([A-Z][A-Za-z0-9_]*)/
+METHOD_PATTERN          = /^\s*(?:private\s+|protected\s+)?def\s+(?:self\.)?([a-z_][a-z_0-9]*)/
 
 record Row, section : String, key : String, type : String, default : String, purpose : String
 
@@ -61,11 +67,16 @@ ROWS = [
   Row.new("", "snapshot_every", "integer", "10", "Mutations between automatic projection snapshots."),
   Row.new("", "trusted_proxies", "string list", "[]", "Reverse-proxy addresses whose X-Forwarded-For chains the server trusts."),
   Row.new("", "app_hosting", "map", "—", "Automatic app addresses: an optional mapping whose domains list holds wildcard origin templates (one * inside a hostname label); the app slug fills it, and an entry may carry an exceptions list. See the app system doc."),
+  Row.new("app_hosting", "domains", "list", "[]", "Wildcard origin templates. Each entry is a URL string or a mapping with url and optional exceptions."),
+  Row.new("app_hosting.domains", "<entry>.url", "string", "required for mapping entries", "Wildcard origin URL for one mapping entry; the app slug replaces the single * in a hostname label."),
+  Row.new("app_hosting.domains", "<entry>.exceptions", "string list", "[]", "Bare lowercase hostnames excluded from the generated addresses for one mapping entry; each must match its URL template."),
   # ── domains ─────────────────────────────────────────────────────────────
   Row.new("domains", "included", "string list", "[]", "Serve only these domains when set."),
   Row.new("domains", "excluded", "string list", "[]", "Serve every domain except these when set. Mutually exclusive with included."),
   # ── memory ──────────────────────────────────────────────────────────────
   Row.new("memory", "max_heap_mb", "integer", "0", "Soft heap ceiling in MiB, exported as GC_MAXIMUM_HEAP_SIZE by the entrypoint before the server starts; 0 leaves the GC unbounded."),
+  # ── metrics ─────────────────────────────────────────────────────────────
+  Row.new("metrics", "active_accounts_trim_cron", "string", "\"*/5 * * * *\"", "Schedule of the active-account metrics trim task."),
   # ── event ───────────────────────────────────────────────────────────────
   Row.new("event", "url", "string", "required", "Redis connection URL for the event bus; the section itself is required."),
   Row.new("event", "partitions", "integer", "16", "Stream partitions (shards) per stream."),
@@ -76,6 +87,9 @@ ROWS = [
   Row.new("event", "lag_warn_entries", "integer", "100000", "Consumer-group lag that logs a trim-loss warning."),
   Row.new("event", "group_reconcile_cron", "string", "\"0 * * * *\"", "Schedule of the stale consumer-group reclaim."),
   Row.new("event", "group_reconcile_idle_s", "integer", "3600", "Consumer-idle floor before a stale consumer group is destroyed, in seconds."),
+  Row.new("event", "generic_streams", "map list", "[]", "Generic stream retention policies; each entry names a channel and its retention window."),
+  Row.new("event.generic_streams", "channel", "string", "required", "Redis channel name for one generic stream; must be non-blank and unique in the list."),
+  Row.new("event.generic_streams", "retention_seconds", "integer", "required", "Time-based eviction window for this generic stream, in seconds; must be greater than 0."),
   Row.new("event.stream", "max_block_time", "number", "2.0", "Longest XREADGROUP block, in seconds."),
   Row.new("event.stream", "min_block_time", "number", "0.1", "Shortest XREADGROUP block, in seconds."),
   Row.new("event.stream", "block_time_delta", "number", "0.7", "Factor the block time adapts by."),
@@ -103,6 +117,7 @@ ROWS = [
   Row.new("iam", "invite_cooldown_seconds", "integer", "300", "Minimum delay between two invitation emails for one account, in seconds; 0 disables the guard."),
   Row.new("iam", "password_reset_cooldown_seconds", "integer", "300", "Minimum delay between two password-reset requests for one account or client IP, in seconds; 0 disables the guard."),
   Row.new("iam", "secure_cookies", "boolean", "true", "Set the Secure flag on auth cookies; disable only for plain-HTTP dev."),
+  Row.new("iam", "redis_index_reconcile_cron", "string", "\"0 * * * *\"", "Schedule of the IAM Redis index reconciliation task."),
   Row.new("iam.oidc", "provision_roles", "string[]", "[]", "Roles every OIDC-provisioned account receives when its provider sets no default_role; entries are iam.Roles references."),
   # ── mail ────────────────────────────────────────────────────────────────
   Row.new("mail", "adapter", "string", "\"dev\"", "Delivery adapter: dev prints to stdout, smtp delivers through the smtp sub-object; production refuses dev."),
@@ -151,6 +166,15 @@ ROWS = [
   Row.new("mutations", "compaction_cron", "string", "\"45 3 * * *\"", "Schedule of the mutation compaction pass."),
   Row.new("mutations", "coalesce_window_minutes", "integer", "3", "Window in which same-actor, same-channel updates fold into one mutation; 0 disables."),
   Row.new("cache", "staleness_ttl_s", "integer", "300", "Seconds a process cache may serve data after a lost invalidation fanout; 0 disables the bound."),
+  Row.new("cache", "definition_hit_capacity", "integer", "1024", "Capacity of the doctype-definition cache for successful lookups."),
+  Row.new("cache", "definition_miss_capacity", "integer", "256", "Capacity of the doctype-definition cache for failed lookups."),
+  Row.new("cache", "role_hit_capacity", "integer", "256", "Capacity of the role cache for successful lookups."),
+  Row.new("cache", "role_miss_capacity", "integer", "64", "Capacity of the role cache for failed lookups."),
+  Row.new("cache", "oidc_discovery_capacity", "integer", "128", "Capacity of each OIDC discovery cache."),
+  Row.new("cache", "oidc_discovery_ttl_s", "integer", "300", "Time to live of an OIDC discovery cache entry, in seconds."),
+  Row.new("cache", "template_compile_capacity", "integer", "512", "Capacity of the compiled-template cache."),
+  Row.new("cache", "template_compile_source_bytes", "integer", "1048576", "Maximum total source bytes retained by the compiled-template cache."),
+  Row.new("cache", "expiry_sweep_cron", "string", "\"* * * * *\"", "Schedule of the process-cache expiry task."),
   Row.new("websocket.collection", "max_subscribers_per_doctype", "integer", "32", "Cap on collection subscribers per doctype fanout channel."),
   # ── jobs ────────────────────────────────────────────────────────────────
   Row.new("jobs", "poll_interval_s", "number", "5.0", "Seconds the worker waits between claim passes."),
@@ -180,6 +204,22 @@ ROWS = [
   Row.new("import_export", "wait_poll_ms", "integer", "500", "Poll interval of a wait=true import or export request, in milliseconds."),
   Row.new("import_export", "wait_timeout_s", "integer", "30", "Seconds a wait=true request waits before falling back to the enqueue response."),
   Row.new("import_export", "max_import_rows", "integer", "100000", "Row cap of one import file; the job refuses a larger file with the limit named, before any row is written."),
+  Row.new("import_export", "export_batch_rows", "integer", "500", "Maximum number of rows in one document-export batch."),
+  Row.new("import_export", "export_batch_bytes", "integer", "8388608", "Byte budget of one document-export batch."),
+  Row.new("import_export", "export_max_row_bytes", "integer", "8388608", "Maximum byte size of one exported document row."),
+  # ── portable archive / export / bulk ────────────────────────────────────
+  Row.new("portable_archive", "max_expanded_bytes", "integer", "1073741824", "Maximum total expanded file bytes read from one portable archive."),
+  Row.new("portable_archive", "max_entries", "integer", "100000", "Maximum number of entries read from one portable archive."),
+  Row.new("portable_archive", "max_metadata_bytes", "integer", "16777216", "Maximum byte size of each metadata entry in a portable archive."),
+  Row.new("portable_archive", "max_document_entry_bytes", "integer", "8388608", "Maximum byte size of one JSONL line or document file in a portable archive."),
+  Row.new("portable_export", "batch_rows", "integer", "1000", "Maximum number of document rows in one portable-export batch."),
+  Row.new("portable_export", "batch_bytes", "integer", "8388608", "Byte budget of one portable-export batch."),
+  Row.new("portable_export", "max_row_bytes", "integer", "8388608", "Maximum byte size of one row in a portable export."),
+  Row.new("portable_bulk", "chunk_rows", "integer", "5000", "Maximum number of document rows in one portable bulk-import chunk."),
+  Row.new("portable_bulk", "chunk_bytes", "integer", "16777216", "Byte budget of one portable bulk-import chunk."),
+  Row.new("portable_bulk", "max_row_bytes", "integer", "8388608", "Maximum byte size of one row in a portable bulk import."),
+  Row.new("portable_bulk", "cli_max_chunk_rows", "integer", "50000", "Maximum rows allowed in one CLI-requested portable bulk-import chunk."),
+  Row.new("portable_bulk", "cli_max_chunk_bytes", "integer", "67108864", "Maximum bytes allowed in one CLI-requested portable bulk-import chunk."),
   # ── write_limiter ───────────────────────────────────────────────────────
   Row.new("write_limiter", "rate", "number", "0.0", "Interactive writes per second, per instance; 0 leaves the limiter off."),
   Row.new("write_limiter", "burst", "integer", "0", "Interactive tokens admitted at once; 0 with a positive rate means twice the rate."),
@@ -215,8 +255,9 @@ ROWS = [
   Row.new("database.cluster.databases", "<name>.replica.max_pool_size", "integer", "—", "Maximum replica pool size."),
   Row.new("database.cluster.databases", "<name>.replica.checkout_timeout_s", "number", "—", "Seconds a replica checkout waits."),
   # ── logs / localization ─────────────────────────────────────────────────
-  Row.new("logs", "format", "string", "\"text\"", "Log output format: text or json."),
+  Row.new("logs", "format", "string", "\"json\"", "Log output format: text or json."),
   Row.new("logs", "level", "string", "\"info\"", "Minimum severity bound to every source."),
+  Row.new("logs", "stream", "string", "\"stdout\"", "Log output stream: stdout or stderr."),
   Row.new("localization", "default_timezone", "string", "\"auto\"", "Timezone accounts follow until they pick their own; auto follows each account's browser, any other value must be a loadable IANA name."),
   Row.new("localization", "default_language", "string", "\"en\"", "Language accounts follow until they pick their own; must be in the platform allowlist."),
   # ── artifact ────────────────────────────────────────────────────────────
@@ -239,6 +280,11 @@ ROWS = [
   Row.new("packages", "registry_url", "string", "\"\"", "Base URL of the static signed package registry; empty (the default) keeps the marketplace off."),
   Row.new("packages", "trusted_keys", "string list", "[]", "Ed25519 public keys in PEM form the signature check accepts beside the key built into the binary."),
   Row.new("packages", "max_bytes", "integer", "262144000", "Upload cap of one package archive, in bytes; the plan, install, and upgrade routes answer 413 past it."),
+  Row.new("packages", "max_entries", "integer", "10000", "Maximum number of entries in one package ZIP archive."),
+  Row.new("packages", "metadata_max_bytes", "integer", "1048576", "Maximum byte size of one package metadata file or sidecar."),
+  Row.new("packages", "registry_index_max_bytes", "integer", "4194304", "Maximum byte size of a registry index response or JSON input."),
+  Row.new("packages", "registry_signature_max_bytes", "integer", "65536", "Maximum byte size of one detached-signature response."),
+  Row.new("packages", "registry_readme_max_bytes", "integer", "1048576", "Maximum byte size of one registry README response."),
 ]
 
 private def esc(text : String) : String
@@ -250,40 +296,133 @@ private def row_path(row : Row) : String
   row.section.empty? ? row.key : "#{row.section}.#{row.key}"
 end
 
-# Every literal name a row declares: its key plus each section segment.
-# A `<placeholder>` segment is a template, not a literal name.
-private def declared_names : Set(String)
-  names = Set(String).new
-  ROWS.each do |row|
-    row_path(row).split('.').each do |segment|
-      next if segment.starts_with?("<")
-      names << segment
-    end
-  end
-  names
+private def child_path(prefix : String, key : String) : String
+  prefix.empty? ? key : "#{prefix}.#{key}"
 end
 
-# Every `["key"]` subscript the loader files read.
-private def extracted_names : Set(String)
-  names = Set(String).new
-  LOADER_FILES.each do |relative|
-    text = File.read(File.join(REPO_ROOT, relative))
-    text.scan(KEY_PATTERN).each { |match| names << match[1] }
+# Includes section prefixes so implicit map sections stay valid. Full leaf
+# paths remain distinct when different sections reuse one key name.
+private def canonical_paths(paths : Set(String)) : Set(String)
+  canonical = Set(String).new
+  paths.each do |path|
+    segments = path.split('.')
+    segments.size.times do |index|
+      canonical << segments[0..index].join('.')
+    end
   end
-  raise "No key reads extracted from the loader files" if names.empty?
-  names
+  canonical
+end
+
+private def declared_paths : Set(String)
+  paths = Set(String).new
+  ROWS.each do |row|
+    path = row_path(row)
+    raise "Duplicate declared config key path: #{path}" if paths.includes?(path)
+    paths << path
+  end
+  canonical_paths(paths)
+end
+
+# Receiver prefixes that enter through method parameters. Local assignments
+# extend these scopes as the loader walks into nested YAML values.
+private def default_scopes(relative : String, namespace : String) : Hash(String, String)
+  case relative
+  when "src/config.cr"
+    {
+      "raw"          => "",
+      "database_raw" => "database",
+      "entry_raw"    => "database.cluster.databases.<name>",
+      "entry_map"    => "database.cluster.databases.<name>",
+    }
+  when "src/iam/config.cr"
+    {"raw" => "", "iam_raw" => "iam"}
+  when "src/emails/config.cr"
+    {"raw" => "", "smtp_raw" => "mail.smtp"}
+  when "src/event/config.cr"
+    raw_path = case namespace
+               when "GenericStreamConfig" then "event.generic_streams"
+               when "StreamConfig"        then "event.stream"
+               else                            "event"
+               end
+    {"raw" => raw_path}
+  when "src/assistant/config.cr"
+    {"raw" => "assistant"}
+  when "src/artifact/config.cr"
+    {"raw" => "artifact", "value" => "artifact.storage"}
+  when "src/secrets/config.cr"
+    {"raw" => "secrets"}
+  when "src/mutation/config.cr", "src/dev/config.cr", "src/webhook/config.cr",
+       "src/jobs/config.cr", "src/package/config.cr"
+    {"raw" => ""}
+  when "src/app/address.cr"
+    {
+      "raw"   => "app_hosting",
+      "entry" => "app_hosting.domains.<entry>",
+      "node"  => "app_hosting.domains.<entry>.exceptions",
+    }
+  else
+    raise "No loader scopes declared for #{relative}"
+  end
+end
+
+# Extracts direct key-read paths from the loader source. A receiver without a
+# known YAML prefix is an unknown shape and stops generation with its location.
+private def extracted_paths : Set(String)
+  paths = Set(String).new
+  LOADER_FILES.each do |relative|
+    namespace = ""
+    scopes = default_scopes(relative, namespace)
+    text = File.read(File.join(REPO_ROOT, relative))
+    text.lines.each_with_index do |line, line_index|
+      if match = line.match(NAMESPACE_PATTERN)
+        namespace = match[1]
+        scopes = default_scopes(relative, namespace)
+        next
+      end
+      if line.match(METHOD_PATTERN)
+        scopes = default_scopes(relative, namespace)
+        next
+      end
+
+      assignment = line.match(ASSIGNMENT_PATTERN)
+      assigned_name = assignment ? assignment[1] : nil
+      line.scan(READ_PATTERN).each do |read_match|
+        receiver = read_match[1]
+        key = read_match[2]
+        receiver_path = scopes[receiver]?
+        unless receiver_path
+          raise "Unknown loader receiver '#{receiver}' for key '#{key}' at #{relative}:#{line_index + 1}"
+        end
+        path = child_path(receiver_path, key)
+        paths << path
+        scopes[assigned_name] = path if assigned_name
+      end
+
+      if cast = line.match(CAST_ASSIGNMENT_PATTERN)
+        cast_name = cast[1]
+        receiver = cast[2]
+        receiver_path = scopes[receiver]?
+        unless receiver_path
+          raise "Unknown loader cast receiver '#{receiver}' at #{relative}:#{line_index + 1}"
+        end
+        scopes[cast_name] = receiver_path
+      end
+    end
+  end
+  raise "No key reads extracted from the loader files" if paths.empty?
+  canonical_paths(paths)
 end
 
 private def generate : Nil
-  extracted = extracted_names
-  declared = declared_names
+  extracted = extracted_paths
+  declared = declared_paths
   missing = (extracted - declared).to_a.sort
   extra = (declared - extracted).to_a.sort
   unless missing.empty?
-    raise "Loader keys the page does not declare: #{missing.join(", ")}"
+    raise "Loader key paths the page does not declare: #{missing.join(", ")}"
   end
   unless extra.empty?
-    raise "Declared names the loaders do not read: #{extra.join(", ")}"
+    raise "Declared key paths the loaders do not read: #{extra.join(", ")}"
   end
 
   rows = ROWS.sort_by { |row| {row.section, row.key} }.map do |row|

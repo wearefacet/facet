@@ -41,7 +41,7 @@ The import format is an explicit `format=csv|json` query param when present, els
 - Unknown format → `422` with the value named.
 - Missing doctype → `404`. A `member_of` child or a sidecar doctype → `422` (the flat-refusal guard).
 - Filters compile once against the definition — a malformed money filter answers `422` with the param named. The raw filter hash rides the payload and compiles again at execution time.
-- `sort`, `page`, `per_page`, and `items` → `422`. The keyset contract fixes the output to id order; silent acceptance would make a wrong export look correct.
+- `sort`, `page`, `per_page`, and `items` → `422`. The export contract fixes the output to id order; silent acceptance would make a wrong export look correct.
 - A non-empty request body → `422`. The flat route reads filters from the query string only; a JSON body would be dropped and the export would run unfiltered. The error names `…/export_view` as the route that takes a JSON payload. An empty body (`Content-Length: 0`) still enqueues.
 
 Filters arrive as `filters[field__op]=value` (the list action's bracket form) or bare `field__op=value` query params. Array values ride JSON-encoded and decode through the same `HTTP::ListRequest.decode_filter_value` decoder the list action uses — `filters[sku__in]=["A","B"]` arrives as a real array (B-108); other values keep the raw string form. An unrecognised filter key answers `422` naming the key with the filterable list (`Unknown filter field 'bogus' (filterable: …)`) — the same loud contract the list filters enforce; a wrong export must not look correct.
@@ -64,15 +64,15 @@ Body contract (the QUERY-method precedent): the `Content-Type` must name a JSON 
 Validation fails loud at enqueue, never in the job:
 
 - `columns` — required, a non-empty array of strings. Each key must be a doctype field or a system column (`id`, `created_at`, `updated_at`; `deleted_at` is out of the set — the view export is live-only). An unknown key and a duplicate key answer `422` with the key named. This is the loud contract, and its contrast with the list `select` silent drop is deliberate: a wrong export must not look correct.
-- `sort` — optional array of strings, the list operation's sort grammar. A non-array body, a non-string entry, or an entry that fails `HTTP::ListRequest::SORT_FIELD_RE` answers `422` at enqueue; an unknown field, or a field whose type cannot sort, answers `422` when the job compiles the order clause (B-158 — the run must not lose a sort entry silently). Absent — or an empty array — stays `nil`, so the id-order keyset holds.
+- `sort` — optional array of strings, the list operation's sort grammar. A non-array body, a non-string entry, or an entry that fails `HTTP::ListRequest::SORT_FIELD_RE` answers `422` at enqueue; an unknown field, or a field whose type cannot sort, answers `422` when the job compiles the order clause (B-158 — the run must not lose a sort entry silently). Absent — or an empty array — stays `nil`, so the export keeps id order.
 - `filters` — optional map, the list filter grammar. It compiles once against the definition (a malformed money filter → `422` with the param named).
 - `timezone` — optional IANA zone name, validated with `Time::Location.load` (the settings registry's rule). Invalid → `422`. Absent → UTC RFC-3339 cells.
 
 Doctype resolution matches the flat route: `404` missing, `422` for a `member_of` child or a sidecar doctype.
 
-#### View-export pagination and ordering
+#### View-export ordering
 
-The run orders through `Document::List.build_order_clause(sort, definition)` — the same type-aware SQL the list action uses (`jsonb_as_numeric` for integer/duration, `facet_money_value_as_numeric` for money). With a real sort, the run paginates with OFFSET inside the snapshot transaction (`ORDER BY <sort>, id ASC LIMIT n OFFSET k`); the trailing `id ASC` is the deterministic tiebreaker, and the one `REPEATABLE READ` transaction makes the snapshot stable, so pages never overlap or skip. OFFSET rescans from the start per batch, which stretches large sorted exports — accepted, because a view export walks what a table shows. The full-doctype export keeps the id-order keyset. A sort that reduces to plain `id ASC` (absent, empty, or the bare `id` entry) keeps the keyset too. A sort entry the definition cannot serve (unknown field, non-scalar type) fails the run with `422` — the job records `failed` with the error, never a silently reordered file.
+The run orders through `Document::List.build_order_clause(sort, definition)` — the same type-aware SQL the list action uses (`jsonb_as_numeric` for integer/duration, `facet_money_value_as_numeric` for money). One incremental SQL cursor reads the matching rows inside the `REPEATABLE READ, READ ONLY` snapshot. Without a real sort, the cursor uses `ORDER BY id ASC`. With a real sort, it uses `ORDER BY <sort>, id ASC`; the trailing `id ASC` is the deterministic tiebreaker. A sort that reduces to plain `id ASC` (absent, empty, or the bare `id` entry) keeps id order. The cursor preserves this order across batch boundaries. A sort entry the definition cannot serve (unknown field, non-scalar type) fails the run with `422` — the job records `failed` with the error, never a silently reordered file.
 
 A caller that requests `columns` with a non-`csv` format is a caller error: the service answers `422` (the route only ever sends `csv`). The JSON export's full-content shape stays explicit.
 
@@ -80,7 +80,7 @@ A caller that requests `columns` with a non-`csv` format is a caller error: the 
 
 `Document::Export.call` accepts `batch_size`, `batch_bytes`, and `max_row_bytes`. The concern defaults are 500 rows, 8,388,608 bytes per batch, and 8,388,608 bytes per row. The class properties `batch_rows`, `batch_bytes`, and `max_row_bytes` hold those defaults; explicit call arguments override them for one run.
 
-The keyset and OFFSET readers count id, content, and metadata bytes as each row arrives. They close a batch before the next row crosses either cap. Keyset pagination resumes after the last included id. OFFSET pagination advances by the number of rows actually consumed, so a byte-limited page causes no gap or duplicate. Both paths keep their existing `REPEATABLE READ, READ ONLY` snapshot.
+The reader counts id, content, and metadata bytes as each row arrives. When the current row would cross the row or byte cap, the reader closes the current batch and starts the next batch with that row. The cursor then continues with the following row. Each source row is decoded once, so batch boundaries do not cause repeated SQL reads or row decodes. The same `REPEATABLE READ, READ ONLY` snapshot covers the full export.
 
 One row that cannot fit in an empty batch answers `422` with the row id and the effective per-row byte limit. The run deletes its partial temp file. Non-positive batch arguments also answer `422` before row reads start.
 

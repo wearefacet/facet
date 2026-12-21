@@ -147,7 +147,7 @@ module Facet
 
       private def stamp_response(span : ::OpenTelemetry::API::Span) : Nil
         span["http.status_code"] = @context.response.status_code.to_i64
-        if @context.response.status_code < 400
+        if @context.response.status_code < 400 && span.status.try(&.code.try(&.error?)) != true
           span.status = ::OpenTelemetry::Proto::Trace::V1::Status.new(code: :ok)
         end
       end

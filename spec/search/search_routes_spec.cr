@@ -228,6 +228,43 @@ describe "Search endpoint — transport pair" do
     assert_http_status(query, 422)
   end
 
+  it "requires wire v2 and rejects more than five progress positions" do
+    domain = "d#{unique_suffix}"
+    doctype = "T#{unique_suffix}"
+    with_db { |db| ensure_domain(db, domain) }
+    create_doctype_expect_ok(build_doctype(domain, doctype))
+    create_search_doc(domain, doctype, "Alpha Widget")
+    scope = "search:#{domain}:alpha"
+
+    position = ->(id : String) do
+      JSON::Any.new({
+        "score"    => JSON::Any.new(0.5),
+        "domain"   => JSON::Any.new(domain),
+        "doc_type" => JSON::Any.new(doctype),
+        "id"       => JSON::Any.new(id),
+      } of String => JSON::Any)
+    end
+    make_cursor = ->(version : Int32, count : Int32) do
+      fields = {
+        "restart" => position.call("restart"),
+        "exclude" => JSON::Any.new(Array.new(count) { |i| position.call("progress-#{i}") }),
+      } of String => JSON::Any
+      Facet::Util::KeysetCursor.encode_payload(scope, fields, version)
+    end
+
+    old_cursor = make_cursor.call(1, 5)
+    old_response = get_search("/Api/#{domain}/search?q=alpha&cursor=#{old_cursor}")
+    assert_http_status(old_response, 422)
+
+    six_cursor = make_cursor.call(2, 6)
+    six_response = get_search("/Api/#{domain}/search?q=alpha&cursor=#{six_cursor}")
+    assert_http_status(six_response, 422)
+
+    five_cursor = make_cursor.call(2, 5)
+    five_response = get_search("/Api/#{domain}/search?q=alpha&cursor=#{five_cursor}")
+    assert_http_status(five_response, 200)
+  end
+
   it "404s an unknown domain without disclosing it" do
     resp = get_search("/Api/no_such_#{unique_suffix}/search?q=anything")
     assert_http_status(resp, 404)
@@ -819,6 +856,93 @@ describe "Search endpoint — caps and rank order" do
     sizes.should eq([25, 10, 1])
     actual.size.should eq(36)
     actual.uniq!.size.should eq(36)
+    actual.sort!.should eq(expected_ids.sort!)
+  end
+
+  it "keeps prior cap exclusions across three pages with a bounded cursor" do
+    domain = "d#{unique_suffix}"
+    suffix = unique_suffix
+    doctype_a = "A#{suffix}"
+    doctype_b = "B#{suffix}"
+    term = "cursor#{suffix}"
+    with_db { |db| ensure_domain(db, domain) }
+    create_doctype_expect_ok(build_doctype(domain, doctype_a))
+    create_doctype_expect_ok(build_doctype(domain, doctype_b))
+    a_ids = Array.new(11) { create_search_doc(domain, doctype_a, term) }.sort!
+    b_id = create_search_doc(domain, doctype_b, term)
+
+    pages = [] of Array(String)
+    cursor : String? = nil
+    3.times do
+      path = "/Api/#{domain}/search?q=#{term}"
+      path += "&cursor=#{cursor}" if cursor
+      resp = get_search(path)
+      assert_http_status(resp, 200)
+      body = parse_body(resp)
+      pages << search_page_hits(body).map(&.["id"].as_s)
+      cursor = body["meta"]["next_cursor"].as_s?
+      if cursor
+        payload = Facet::Util::KeysetCursor.decode_payload(
+          cursor, "search:#{domain}:#{term}", ["restart", "exclude"], 2)
+        payload["v"].as_i64.should eq(2)
+        payload["exclude"].as_a.size.should be <= Facet::Search::CURSOR_PROGRESS_CAP
+        cursor.bytesize.should be <= 16_384
+      end
+    end
+
+    cursor.should be_nil
+    pages.should eq([
+      a_ids.first(5) + [b_id],
+      a_ids[5, 5],
+      [a_ids.last],
+    ])
+    actual = pages.flat_map { |page| page }
+    actual.uniq.size.should eq(12)
+    actual.sort!.should eq((a_ids + [b_id]).sort!)
+  end
+
+  it "bounds progress across overall-cap pages without losing equal-score rows" do
+    domain = "d#{unique_suffix}"
+    suffix = unique_suffix
+    term = "progress#{suffix}"
+    with_db { |db| ensure_domain(db, domain) }
+    expected_ids = [] of String
+    6.times do |i|
+      doctype = "T#{i}#{suffix}"
+      create_doctype_expect_ok(build_doctype(domain, doctype))
+      11.times { expected_ids << create_search_doc(domain, doctype, term) }
+    end
+
+    actual = [] of String
+    sizes = [] of Int32
+    cursor : String? = nil
+    pages = 0
+    loop do
+      path = "/Api/#{domain}/search?q=#{term}"
+      path += "&cursor=#{cursor}" if cursor
+      resp = get_search(path)
+      assert_http_status(resp, 200)
+      body = parse_body(resp)
+      hits = search_page_hits(body)
+      sizes << hits.size
+      actual.concat(hits.map(&.["id"].as_s))
+      cursor = body["meta"]["next_cursor"].as_s?
+      if cursor
+        payload = Facet::Util::KeysetCursor.decode_payload(
+          cursor, "search:#{domain}:#{term}", ["restart", "exclude"], 2)
+        payload["v"].as_i64.should eq(2)
+        payload["exclude"].as_a.size.should be <= Facet::Search::CURSOR_PROGRESS_CAP
+        cursor.bytesize.should be <= 16_384
+      end
+      pages += 1
+      break if cursor.nil?
+      raise "bounded search cursor did not terminate" if pages > 10
+    end
+
+    sizes.size.should be >= 3
+    sizes.first.should eq(Facet::Search::OVERALL_CAP)
+    actual.size.should eq(expected_ids.size)
+    actual.uniq.size.should eq(expected_ids.size)
     actual.sort!.should eq(expected_ids.sort!)
   end
 

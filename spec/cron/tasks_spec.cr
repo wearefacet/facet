@@ -70,5 +70,12 @@ describe Facet::Cron::Tasks do
         Facet::Cron::Parser.new(entry.cron).next(Time.utc).should be_a(Time)
       end
     end
+
+    it "marks only the process-local cache sweep as unleased" do
+      entries = Facet::Cron::Tasks.boot_entries
+
+      entries.reject(&.leased).map(&.id).should eq(["cache.expiry_sweep"])
+      entries.find { |entry| entry.id == "metrics.active_accounts_trim" }.try(&.leased).should be_true
+    end
   end
 end

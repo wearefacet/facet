@@ -111,7 +111,12 @@ export interface AssistantDriver {
 	 */
 	setConversationArchived(id: string, archived: boolean): Promise<Conversation>;
 
-	/** List turns of a conversation in `idx` order. Mirrors `GET /:id/turns`. */
+	/**
+	 * List the complete turn history in `idx`, then `id`, order.
+	 * Mirrors `GET /:id/turns`. HTTP implementations follow every
+	 * `meta.next_cursor` page before they resolve; chat reload callers receive
+	 * one complete array, not only the first backend page.
+	 */
 	listTurns(conversationId: string): Promise<Turn[]>;
 
 	/**

@@ -27,12 +27,12 @@ module Facet
 
       # Encodes a versioned cursor with surface-specific position fields.
       # The field names are part of the versioned wire contract.
-      def self.encode_payload(scope : String, fields : Hash(String, JSON::Any)) : String
+      def self.encode_payload(scope : String, fields : Hash(String, JSON::Any), version : Int32 = 1) : String
         if fields.has_key?("v") || fields.has_key?("scope")
           raise ArgumentError.new("Cursor fields cannot replace the version or scope")
         end
         payload = {
-          "v"     => JSON::Any.new(1_i64),
+          "v"     => JSON::Any.new(version.to_i64),
           "scope" => JSON::Any.new(scope),
         } of String => JSON::Any
         payload.merge!(fields)
@@ -58,8 +58,8 @@ module Facet
       end
 
       # Decodes a surface-specific cursor and rejects missing or extra fields.
-      def self.decode_payload(raw : String, scope : String, fields : Array(String)) : Hash(String, JSON::Any)
-        data = decode_object(raw, scope)
+      def self.decode_payload(raw : String, scope : String, fields : Array(String), version : Int32 = 1) : Hash(String, JSON::Any)
+        data = decode_object(raw, scope, version)
         raise invalid_cursor unless data.size == fields.size + 2
         fields.each { |field| raise invalid_cursor unless data.has_key?(field) }
         data
@@ -69,7 +69,7 @@ module Facet
         Base64.urlsafe_encode(payload.to_json, padding: false)
       end
 
-      private def self.decode_object(raw : String, scope : String) : Hash(String, JSON::Any)
+      private def self.decode_object(raw : String, scope : String, version : Int32 = 1) : Hash(String, JSON::Any)
         raise invalid_cursor if raw.empty?
 
         decoded = Base64.decode_string(raw)
@@ -77,9 +77,9 @@ module Facet
         data = JSON.parse(decoded).as_h?
         raise invalid_cursor unless data
 
-        version = data["v"]?.try(&.as_i64?)
+        actual_version = data["v"]?.try(&.as_i64?)
         cursor_scope = data["scope"]?.try(&.as_s?)
-        raise invalid_cursor unless version == 1 && cursor_scope == scope
+        raise invalid_cursor unless actual_version == version && cursor_scope == scope
         data
       rescue ArgumentError | Base64::Error | JSON::Error
         raise invalid_cursor

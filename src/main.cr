@@ -598,15 +598,14 @@ module Facet
       # registered cron tasks in their own fibers. The boot tasks come from
       # `Cron::Tasks.boot_entries`. The domain-hooks subsystem runs its own
       # poll loop (`Hooks::Scheduler`) and never registers tasks here.
-      # Every dispatch first leases the task's tick in Redis, so more than
-      # one backend instance still fires a tick exactly once across the
-      # cluster.
+      # Leased tasks fire once across the cluster. Process-local tasks opt
+      # out of the lease and fire independently on every backend instance.
       cron_scheduler = Facet::Cron::Scheduler.new(
         acquire_lease: Facet::Cron::Lease.redis_acquirer(event_config.url),
         service_id: Facet::Service.service_id("facet-cron"),
       )
       Facet::Cron::Tasks.boot_entries.each do |entry|
-        cron_scheduler.register(entry.id, entry.cron) { entry.task.call }
+        cron_scheduler.register(entry.id, entry.cron, leased: entry.leased) { entry.task.call }
       end
       cron_scheduler.start
       cron_scheduler_slot = cron_scheduler

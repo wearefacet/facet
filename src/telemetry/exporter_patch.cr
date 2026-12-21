@@ -91,8 +91,15 @@ class OpenTelemetry::HTTPExporter
         traces = @channel.receive
 
         @pool.checkout do |http|
-          @log.debug { "Sending #{traces.size} traces" }
-          http.post "/v1/traces", body: Proto::Collector::Trace::V1::ExportTraceServiceRequest.new(resource_spans: traces).to_protobuf.to_slice
+          begin
+            @log.debug { "Sending #{traces.size} traces" }
+            http.post "/v1/traces", body: Proto::Collector::Trace::V1::ExportTraceServiceRequest.new(resource_spans: traces).to_protobuf.to_slice
+          rescue ex
+            # A failed request can leave a partial write on the socket.
+            # Close the client before the pool releases it for another trace.
+            http.close
+            raise ex
+          end
         end
       rescue ex
         @log.warn { "#{ex}\n#{ex.backtrace.join("\n")}" }

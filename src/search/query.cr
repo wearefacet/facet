@@ -25,6 +25,10 @@ module Facet
     # At most five such rows can precede a full 25-row page, plus one probe.
     PER_DOCTYPE_CANDIDATE_CAP = PER_DOCTYPE_CAP + 1
     CANDIDATE_CAP             = OVERALL_CAP + 1 + (OVERALL_CAP // PER_DOCTYPE_CAP)
+    # One global position plus at most five per-doctype restarts.
+    CURSOR_PROGRESS_CAP = OVERALL_CAP // PER_DOCTYPE_CAP
+    # Wire v2 gives the search positions their bounded-progress meaning.
+    CURSOR_VERSION = 2
 
     # Depth cap of the child → root composition walk. Composition chains
     # are shallow; the cap also stops a corrupt parent cycle.
@@ -81,7 +85,7 @@ module Facet
 
       private record Cursor,
         restart : Position,
-        exclusions : Array(Position)
+        progress : Array(Position)
 
       # Internal batch seam for focused boundary specs. Production uses the
       # shared RBAC default; specs can force a small batch and restore it.
@@ -112,7 +116,7 @@ module Facet
           true
         end
         return nil unless exists
-        page_result(hits, scope)
+        page_result(hits, scope, position)
       end
 
       # Compatibility reader for callers that need only the first app page.
@@ -141,7 +145,7 @@ module Facet
             end
           end
         end
-        page_result(hits, scope)
+        page_result(hits, scope, position)
       end
 
       # Sorting on the full key keeps equal ranks deterministic.
@@ -149,32 +153,37 @@ module Facet
         hits.sort_by { |h| {-h.rank, h.domain, h.doc_type, h.id} }.first(CANDIDATE_CAP)
       end
 
-      # The first unreturned row becomes an inclusive restart. Rows returned
-      # after it are exclusions on the next page. This preserves rows skipped
-      # by a per-doctype cap with bounded cursor state.
-      private def self.page_result(hits : Array(Hit), scope : String) : Page
+      # The global restart is an exclusive high-water mark. Cap-skipped rows
+      # before it get an inclusive restart for their doctype. The page caps
+      # bound these per-doctype restarts to CURSOR_PROGRESS_CAP.
+      private def self.page_result(hits : Array(Hit), scope : String, cursor : Cursor? = nil) : Page
         items = [] of Hit
-        exclusions = [] of Hit
+        unreturned = [] of Hit
         counts = Hash(Tuple(String, String), Int32).new(0)
-        restart : Hit? = nil
 
         hits.each do |hit|
-          if items.size >= OVERALL_CAP
-            restart ||= hit
-            break
-          end
           key = {hit.domain, hit.doc_type}
-          if counts[key] >= PER_DOCTYPE_CAP
-            restart ||= hit
-            next
+          if items.size < OVERALL_CAP && counts[key] < PER_DOCTYPE_CAP
+            items << hit
+            counts[key] += 1
+          else
+            unreturned << hit
           end
-          items << hit
-          counts[key] += 1
-          exclusions << hit if restart
         end
 
-        next_cursor = restart ? encode_cursor(restart, exclusions, scope) : nil
-        Page.new(hits: items, next_cursor: next_cursor)
+        return Page.new(hits: items, next_cursor: nil) if unreturned.empty?
+
+        restart = later_position(cursor.try(&.restart), position(items.last))
+        progress = {} of Tuple(String, String) => Position
+        unreturned.each do |hit|
+          next if position_key(restart) < position_key(hit)
+          key = {hit.domain, hit.doc_type}
+          progress[key] ||= position(hit)
+        end
+
+        positions = progress.values
+        raise "Search cursor progress cap exceeded" if positions.size > CURSOR_PROGRESS_CAP
+        Page.new(hits: items, next_cursor: encode_cursor(restart, positions, scope))
       end
 
       private def self.cursor_scope(term : String, domain : String?) : String
@@ -183,12 +192,12 @@ module Facet
 
       private def self.parse_cursor(raw : String?, scope : String) : Cursor?
         return nil if raw.nil?
-        data = Util::KeysetCursor.decode_payload(raw, scope, ["restart", "exclude"])
+        data = Util::KeysetCursor.decode_payload(raw, scope, ["restart", "exclude"], CURSOR_VERSION)
         restart = parse_position(data["restart"])
-        raw_exclusions = data["exclude"].as_a?
-        raise invalid_cursor unless raw_exclusions && raw_exclusions.size <= OVERALL_CAP
-        exclusions = raw_exclusions.map { |value| parse_position(value) }
-        Cursor.new(restart: restart, exclusions: exclusions)
+        raw_progress = data["exclude"].as_a?
+        raise invalid_cursor unless raw_progress && raw_progress.size <= CURSOR_PROGRESS_CAP
+        progress = raw_progress.map { |value| parse_position(value) }
+        Cursor.new(restart: restart, progress: progress)
       end
 
       private def self.parse_position(raw : JSON::Any) : Position
@@ -205,19 +214,40 @@ module Facet
         Position.new(score: score, domain: domain, doc_type: doc_type, id: id)
       end
 
-      private def self.encode_cursor(restart : Hit, exclusions : Array(Hit), scope : String) : String
+      private def self.encode_cursor(restart : Position, progress : Array(Position), scope : String) : String
         Util::KeysetCursor.encode_payload(scope, {
           "restart" => position_payload(restart),
-          "exclude" => JSON::Any.new(exclusions.map { |hit| position_payload(hit) }),
-        })
+          "exclude" => JSON::Any.new(progress.map { |position| position_payload(position) }),
+        }, CURSOR_VERSION)
       end
 
-      private def self.position_payload(hit : Hit) : JSON::Any
+      private def self.position(hit : Hit) : Position
+        Position.new(score: hit.rank, domain: hit.domain, doc_type: hit.doc_type, id: hit.id)
+      end
+
+      private def self.position_key(position : Position) : Tuple(Float64, String, String, String)
+        {-position.score, position.domain, position.doc_type, position.id}
+      end
+
+      private def self.position_key(hit : Hit) : Tuple(Float64, String, String, String)
+        {-hit.rank, hit.domain, hit.doc_type, hit.id}
+      end
+
+      private def self.later_position(current : Position?, candidate : Position) : Position
+        return candidate unless current
+        if position_key(current) < position_key(candidate)
+          candidate
+        else
+          current
+        end
+      end
+
+      private def self.position_payload(position : Position) : JSON::Any
         JSON::Any.new({
-          "score"    => JSON::Any.new(hit.rank),
-          "domain"   => JSON::Any.new(hit.domain),
-          "doc_type" => JSON::Any.new(hit.doc_type),
-          "id"       => JSON::Any.new(hit.id),
+          "score"    => JSON::Any.new(position.score),
+          "domain"   => JSON::Any.new(position.domain),
+          "doc_type" => JSON::Any.new(position.doc_type),
+          "id"       => JSON::Any.new(position.id),
         } of String => JSON::Any)
       end
 
@@ -625,15 +655,15 @@ module Facet
         {sql, params}
       end
 
-      # Restart and exclusion predicates run after row scopes and root gates.
+      # Restart and progress predicates run after row scopes and root gates.
       private def self.cursor_filter(params : Array(::DB::Any), cursor : Cursor?) : String
         return "" unless cursor
-        clauses = [restart_filter(params, cursor.restart)]
-        clauses << exclusion_filter(params, cursor.exclusions) unless cursor.exclusions.empty?
-        clauses.join(" AND ")
+        restart = restart_filter(params, cursor.restart)
+        return restart if cursor.progress.empty?
+        "(#{restart} OR (#{progress_filter(params, cursor.progress)}))"
       end
 
-      # The restart row is inclusive: it was not returned on the prior page.
+      # The global high-water row was returned, so its restart is exclusive.
       private def self.restart_filter(params : Array(::DB::Any), position : Position) : String
         params << position.score
         score_idx = params.size
@@ -648,24 +678,32 @@ module Facet
             h.score = $#{score_idx} AND (
               h.domain > $#{domain_idx} OR
               (h.domain = $#{domain_idx} AND h.doc_type > $#{doctype_idx}) OR
-              (h.domain = $#{domain_idx} AND h.doc_type = $#{doctype_idx} AND h.id >= $#{id_idx})
+              (h.domain = $#{domain_idx} AND h.doc_type = $#{doctype_idx} AND h.id > $#{id_idx})
             )
           ))
         SQL
       end
 
-      # Exclusions are rows returned after the restart row on the prior page.
-      private def self.exclusion_filter(params : Array(::DB::Any), positions : Array(Position)) : String
+      # Each progress row is an inclusive restart inside one doctype pair.
+      private def self.progress_filter(params : Array(::DB::Any), positions : Array(Position)) : String
         comparisons = positions.map do |position|
+          params << position.score
+          score_idx = params.size
           params << position.domain
           domain_idx = params.size
           params << position.doc_type
           doctype_idx = params.size
           params << position.id
           id_idx = params.size
-          "(h.domain = $#{domain_idx} AND h.doc_type = $#{doctype_idx} AND h.id = $#{id_idx})"
+          <<-SQL
+            (h.domain = $#{domain_idx} AND h.doc_type = $#{doctype_idx} AND (
+              h.score < $#{score_idx} OR (
+                h.score = $#{score_idx} AND h.id >= $#{id_idx}
+              )
+            ))
+          SQL
         end
-        "NOT (#{comparisons.join(" OR ")})"
+        comparisons.join(" OR ")
       end
 
       # One root-doctype scope branch of the final WHERE: the terminal

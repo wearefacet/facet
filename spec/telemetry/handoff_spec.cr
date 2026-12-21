@@ -162,6 +162,9 @@ describe "Facet::Telemetry WebSocket handoff" do
     end
 
     exporter.traces.size.should eq(1)
+    exported_span = handoff_spec_spans(exporter).first
+    handoff_spec_status(exported_span).should eq(200_i64)
+    exported_span.status.try(&.code.try(&.error?)).should be_true
     Fiber.current.current_otel_span.should be_nil
     OpenTelemetry.current_trace_id.should be_nil
     Fiber.current.current_otel_trace.should be_nil

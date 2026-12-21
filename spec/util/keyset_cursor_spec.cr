@@ -54,6 +54,31 @@ describe Facet::Util::KeysetCursor do
     end
   end
 
+  it "keeps version 1 as the default and supports explicit versions" do
+    scope = "document-backrefs:urn:facet:crm.Company.1:false"
+    fields = {
+      "domain" => JSON::Any.new("crm"),
+      "id"     => JSON::Any.new("p-1"),
+    } of String => JSON::Any
+    field_names = ["domain", "id"]
+
+    default_raw = Facet::Util::KeysetCursor.encode_payload(scope, fields)
+    default_data = Facet::Util::KeysetCursor.decode_payload(default_raw, scope, field_names)
+    default_data["v"].as_i64.should eq(1)
+
+    v2_raw = Facet::Util::KeysetCursor.encode_payload(scope, fields, 2)
+    v2_data = Facet::Util::KeysetCursor.decode_payload(v2_raw, scope, field_names, 2)
+    v2_data["v"].as_i64.should eq(2)
+    v2_data["domain"].as_s.should eq("crm")
+
+    expect_raises(Facet::Util::KeysetCursor::InvalidCursor) do
+      Facet::Util::KeysetCursor.decode_payload(v2_raw, scope, field_names)
+    end
+    expect_raises(Facet::Util::KeysetCursor::InvalidCursor) do
+      Facet::Util::KeysetCursor.decode_payload(default_raw, scope, field_names, 2)
+    end
+  end
+
   it "round trips surface fields and rejects a different payload shape" do
     scope = "document-backrefs:urn:facet:crm.Company.1:false"
     raw = Facet::Util::KeysetCursor.encode_payload(scope, {
