@@ -179,6 +179,8 @@ result = Facet::Doctype::Update.call(db, "hr.Employee", body)
 
 The migration escalates as one unit. A read entry point runs on the read-only pool (`Database.with_db(:read_only)`), where both the `SELECT … FOR UPDATE` row lock and the snapshot-mutation write would fail. When `migration_needed?` says the version lags, the read path opens one nested `Database.with_db(:read_write)` block that runs the row lock, the migration write, and the follow-up read of the migrated row; the rest of the request stays on the ro pin. The follow-up read stays inside the escalated block so a lagging replica cannot serve the pre-migration row (the next request would see the gap again and re-run the migration). A current document never escalates — the check is an in-memory comparison, so no second connection is checked out. `Document::List.migrate_stale_items` escalates once per request (the stale-item loop shares one rw block), not per item.
 
+Each lazy migration also runs inside one database transaction. The transaction holds the row lock from the re-fetch through the snapshot write. A concurrent update or delete waits for the migration and then applies its own change. This prevents the migration snapshot from overwriting that newer write. List migration skips rows with `deleted_at`; a migration snapshot must never clear a tombstone or recreate a pruned tombstone as a live row.
+
 ```crystal
 result = Facet::Document::Read.call(db, "hr", "Employee", "hr.Employee.abc123")
 
