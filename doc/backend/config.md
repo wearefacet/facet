@@ -183,6 +183,8 @@ Rules:
 - **Routing is a function of the resource alone.** The resource picks the entry; the mode (`ro` / `rw`) picks the pool inside it — the `replica:` pool when defined, else an enforced pool at the entry's own URL. A mode-dependent database (an `ro` read of `iam` from a different database than the write) is not expressible.
 - Every ro pool runs `SET default_transaction_read_only = on` on each connection — a write mislabelled as a read fails loud with a PG error.
 - Entries that share a URL keep separate pools (pool isolation without a second host).
+- **`Database.with_resource_connection` reuses a pin only for the same resolved entry and a satisfying mode.** A same-entry `rw` pin satisfies `ro` and `rw` requests. A same-entry `ro` pin satisfies only `ro` requests. The outer block keeps ownership of a reused pin.
+- Every other case uses an independent connection. A different entry does not contend for the outer pin's pool. The fiber's pins stay unchanged. Success releases the independent connection to its pool. An exception closes it, so unread result frames cannot reach a later checkout.
 - **Back-compat:** an absent `cluster:` section gives one unnamed pool from `DATABASE_URL`, no separate ro pool, no enforcement — every ro request shares the primary pool.
 - Pool sizing guidance: crystal-db defaults in v1 (`initial_pool_size` 1, no maximum). Tune from `facet_db_checkout_total{database, role}` once real traffic shows the checkout rate (see [`metrics.md`](metrics.md)). Escalation paths (a nested rw block inside a ro scope) hold two connections per fiber for their duration.
 

@@ -38,18 +38,21 @@ module Facet
         return count
       LUA
 
-      # Removes members whose primary key is absent. The set key and the
-      # primary-key prefix are separate arguments so one script serves the
-      # session, app-session, and enroll-token indexes.
+      # SSCAN COUNT batch-size hint. Redis may return more members than this.
+      RECONCILE_SET_BATCH_SIZE_HINT = 128
+
+      # Scans and removes one returned batch whose primary keys are absent. ARGV
+      # contains the cursor, batch-size hint, and primary-key prefix. The script
+      # returns the next cursor and removal count for every IAM index type.
       RECONCILE_SET_LUA = <<-LUA
-        local members = redis.call("SMEMBERS", KEYS[1])
+        local scan = redis.call("SSCAN", KEYS[1], ARGV[1], "COUNT", ARGV[2])
         local removed = 0
-        for _, id in ipairs(members) do
-          if redis.call("EXISTS", ARGV[1] .. id) == 0 then
+        for _, id in ipairs(scan[2]) do
+          if redis.call("EXISTS", ARGV[3] .. id) == 0 then
             removed = removed + redis.call("SREM", KEYS[1], id)
           end
         end
-        return removed
+        return {scan[1], removed}
       LUA
 
       # Writes one hash and its TTL without a gap between the two commands.
@@ -73,14 +76,31 @@ module Facet
         result.is_a?(Int64) ? result.to_i32 : 0
       end
 
-      # Removes stale IDs from one secondary-index set.
+      # Removes stale IDs from one secondary-index set. Each script scans and
+      # cleans every member returned by one SSCAN atomically. The script returns
+      # only the next cursor and removal count. COUNT does not hard-cap batch
+      # allocation or script execution time. No SMEMBERS or whole-set deletion
+      # is used, and the set TTL is not changed.
       def self.reconcile_set(
         redis : ::Redis::Client,
         set_key : String,
         primary_prefix : String,
       ) : Int32
-        result = redis.eval(RECONCILE_SET_LUA, keys: [set_key], args: [primary_prefix])
-        result.is_a?(Int64) ? result.to_i32 : 0
+        removed = 0
+        cursor = "0"
+        batch_size_hint = RECONCILE_SET_BATCH_SIZE_HINT.to_s
+        loop do
+          response = redis.eval(
+            RECONCILE_SET_LUA,
+            keys: [set_key],
+            args: [cursor, batch_size_hint, primary_prefix],
+          ).as(Array)
+          cursor = response[0].as(String)
+          batch_removed = response[1]
+          removed += batch_removed.is_a?(Int64) ? batch_removed.to_i32 : 0
+          break if cursor == "0"
+        end
+        removed
       end
     end
   end

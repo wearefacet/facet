@@ -26,8 +26,8 @@ The IAM subsystem handles authentication (password + MFA), federated login throu
 | `src/iam/credential_revocation.cr` | `CredentialRevocation` — revokes every credential derived from an old password: soft-revokes all API keys inside the password transaction, deletes all Redis sessions, pending MFA challenges, and pending enroll tokens after commit, and checks the durable password version on refresh, challenge, enroll, and session emission |
 | `src/iam/jwt.cr` | `JWT` — ES256 JWT sign/verify with algorithm pinning |
 | `src/iam/redis_session.cr` | `RedisSession` — Redis session create/load/rotate/delete, app sessions, per-app listing and revocation, account-wide deletion (`delete_account_sessions`), atomic primary/index writes, and removal of processed session-set members without deleting concurrent additions |
-| `src/iam/redis_script.cr` | `Redis::Script` — shared per-key Lua helpers for hash writes with TTL, counter increments with TTL repair, and stale secondary-set member removal |
-| `src/cron/iam_redis_index_reconcile.cr` | `Cron::IamRedisIndexReconcile` — hourly stale-ID removal from account, app, and enroll index sets |
+| `src/iam/redis_script.cr` | `Redis::Script` — shared per-key Lua helpers for hash writes with TTL, counter increments with TTL repair, and atomic SSCAN-batch stale secondary-set member removal |
+| `src/cron/iam_redis_index_reconcile.cr` | `Cron::IamRedisIndexReconcile` — hourly stale-ID removal from account, app, and enroll index sets through atomic SSCAN batches |
 | `src/iam/login_throttle.cr` | `LoginThrottle` — login lockout flag and brute-force attempt counters (password, per-IP, MFA verify, change-password, MFA-challenge issue) and the one-live-challenge tracker |
 | `src/iam/pwd_change_token.cr` | `PwdChangeToken` — one-shot password-change bootstrap tokens (`pwd_change:{token}`) |
 | `src/iam/enroll_token.cr` | `EnrollToken` — one-shot enroll-at-login tokens (`enroll:{token}`) with an account index (`enroll_account:{account_id}`) and the verified `password_version` |
@@ -406,6 +406,8 @@ uses the same stale-member cleanup before enumeration. The revocation never
 deletes the set key itself, so a session added concurrently keeps its
 membership entry. `Cron::IamRedisIndexReconcile` also scans all account, app,
 and enroll index sets every hour and removes only stale IDs. `iam.redis_index_reconcile_cron` sets the schedule (default `"0 * * * *"`). `Cron::Tasks.boot_entries` registers the task as `iam.redis_index_reconcile`, so it appears in `facet cron:list`.
+
+Index reconciliation uses `SSCAN` cursor batches, not `SMEMBERS`. Each Lua call atomically checks and cleans one batch returned by `SSCAN`. It returns the next cursor and the removal count. The caller repeats until the cursor returns to `0`. Atomicity covers one returned batch, not the whole set. `COUNT 128` is only a batch-size hint. It does not hard-cap memory allocation or script execution time. The pass removes stale members and never deletes the whole set. It does not change the set TTL.
 
 The Redis endpoint is shared through `event.url`. IAM has no separate Redis URL.
 

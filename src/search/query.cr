@@ -106,16 +106,16 @@ module Facet
         scope = cursor_scope(term, domain)
         position = parse_cursor(cursor, scope)
         hits = [] of Hit
-        exists = Database.with_db(:read_only, "core") do |core_db|
-          next false unless domain_exists?(core_db, domain)
-          each_contribution_batch(core_db, auth_context, domain: domain) do |contributions|
-            Database.with_db(:read_only, domain) do |db|
-              hits = merge(hits + run_statement(db, contributions, term, auth_context, position))
-            end
-          end
-          true
+        exists = Database.with_resource_connection(:read_only, "core") do |core_db|
+          domain_exists?(core_db, domain)
         end
         return nil unless exists
+        each_contribution_batch(auth_context, domain: domain) do |batch|
+          Database.with_resource_connection(:read_only, domain) do |data_db|
+            statement = prepare_statement(data_db, batch, term, auth_context, position)
+            hits = merge(hits + run_statement(data_db, statement))
+          end
+        end
         page_result(hits, scope, position)
       end
 
@@ -134,14 +134,17 @@ module Facet
         scope = cursor_scope(term, nil)
         position = parse_cursor(cursor, scope)
         hits = [] of Hit
-        Database.with_db(:read_only, "core") do |core_db|
-          each_contribution_batch(core_db, auth_context, live_domains_only: true) do |contributions|
-            domains = contributions.map(&.domain).uniq!
-            Database.group_by_database(domains).each do |group_domains|
-              group = contributions.select { |c| group_domains.includes?(c.domain) }
-              Database.with_db(:read_only, group_domains.first) do |db|
-                hits = merge(hits + run_statement(db, group, term, auth_context, position))
-              end
+        each_contribution_batch(auth_context, live_domains_only: true) do |batch|
+          domains = batch.contributions.map(&.domain).uniq!
+          Database.group_by_database(domains).each do |group_domains|
+            group_batch = PreloadedBatch.new(
+              contributions: batch.contributions.select { |c| group_domains.includes?(c.domain) },
+              metadata: batch.metadata,
+              label_leaks: batch.label_leaks,
+            )
+            Database.with_resource_connection(:read_only, group_domains.first) do |data_db|
+              statement = prepare_statement(data_db, group_batch, term, auth_context, position)
+              hits = merge(hits + run_statement(data_db, statement))
             end
           end
         end
@@ -288,41 +291,192 @@ module Facet
         doctype : String,
         definition : Doctype::DoctypeDefinition
 
-      # Enumerates readable doctypes in keyset batches and yields only the
-      # contributions for one batch. Domain and live-domain filters are
-      # applied by the shared SQL iterator. Every readable doctype still
-      # contributes: one with a `search` template matches its rendered corpus,
-      # and one without matches the staged folded display_name fallback.
+      alias LabelLeaks = NamedTuple(display_name: Bool, search: Bool)
+
+      # One core-preloaded contribution batch. The metadata and label decisions
+      # are immutable inputs to every routed group in the batch.
+      private record PreloadedBatch,
+        contributions : Array(Contribution),
+        metadata : RBAC::MetadataPreload,
+        label_leaks : Hash(Tuple(String, String), LabelLeaks)
+
+      # A statement built from preloaded metadata and routed context values.
+      private record PreparedStatement,
+        sql : String,
+        params : Array(::DB::Any),
+        label_leaks : Hash(Tuple(String, String), LabelLeaks)
+
+      # Reads and preloads one bounded batch on an independent core connection.
+      # The connection is released before the block opens a routed connection.
       private def self.each_contribution_batch(
-        db : DB::Connection,
         auth_context : RBAC::AuthContext,
         domain : String? = nil,
         live_domains_only : Bool = false,
-        &block : Array(Contribution) -> Nil
+        &block : PreloadedBatch -> Nil
       ) : Nil
-        RBAC::ReadEnforcer.each_doctype_batch(
-          db,
-          domain: domain,
-          live_domains_only: live_domains_only,
-          batch_size: doctype_batch_size,
-        ) do |rows|
-          contributions = [] of Contribution
-          rows.each do |row|
-            owner = row.domain
-            next if owner.nil?
-            parts = row.id.split('.', 2)
-            next unless parts.size == 2
-            doctype = parts[1]
-            next unless readable?(auth_context, owner, doctype)
-            definition = Doctype::DefinitionStore.fetch(db, row.id)
-            next if definition.nil?
-            # A corpus derived from a hidden tagged field cannot be matched
-            # without leaking that field. Omit the doctype for callers whose
-            # visible_tags do not cover the template's references.
-            next if shared_column_leaks(definition, auth_context)[:search]
-            contributions << Contribution.new(owner, doctype, definition)
+        batch_size = doctype_batch_size
+        unless batch_size >= 1 && batch_size <= RBAC::ReadEnforcer::MAX_DOCTYPE_BATCH_SIZE
+          raise ArgumentError.new("Doctype batch size must be between 1 and #{RBAC::ReadEnforcer::MAX_DOCTYPE_BATCH_SIZE}")
+        end
+
+        after_id : String? = nil
+        loop do
+          batch = Database.with_resource_connection(:read_only, "core") do |core_db|
+            rows = read_metadata_batch(core_db, domain, live_domains_only, after_id, batch_size)
+            contributions = build_contributions(core_db, rows, auth_context)
+            {rows, contributions.empty? ? nil : preload_batch(core_db, contributions, auth_context)}
           end
-          block.call(contributions) unless contributions.empty?
+          rows = batch[0]
+          break if rows.empty?
+          if preloaded = batch[1]
+            block.call(preloaded)
+          end
+          after_id = rows.last.id
+          break if rows.size < batch_size
+        end
+      end
+
+      # The shared RBAC iterator yields while its connection is still checked
+      # out. Search needs the rows back before it opens a routed connection, so
+      # this keyset read mirrors `ReadEnforcer.doctype_batch` and returns one
+      # bounded batch to the caller.
+      private def self.read_metadata_batch(
+        db : DB::Connection,
+        domain : String?,
+        live_domains_only : Bool,
+        after_id : String?,
+        batch_size : Int32,
+      ) : Array(RBAC::ReadEnforcer::DoctypeRow)
+        params = [] of ::DB::Any
+        where_sql = "projections.domain = 'core' AND projections.doc_type = 'DocType' AND projections.deleted_at IS NULL"
+        if domain
+          params << domain
+          where_sql += " AND projections.content->>'domain' = $#{params.size}"
+        end
+        if live_domains_only
+          where_sql += " AND EXISTS (" \
+                       "SELECT 1 FROM projections domain_row " \
+                       "WHERE domain_row.domain = 'core' AND domain_row.doc_type = 'Domain' " \
+                       "AND domain_row.id = projections.content->>'domain' " \
+                       "AND domain_row.deleted_at IS NULL " \
+                       "AND (domain_row.content->>'draft' IS NULL OR domain_row.content->>'draft' != 'true')" \
+                       ")"
+        end
+        if after_id
+          params << after_id
+          where_sql += " AND projections.id > $#{params.size}"
+        end
+        params << batch_size
+
+        rows = [] of RBAC::ReadEnforcer::DoctypeRow
+        db.query_all(
+          "SELECT projections.id, projections.content->>'domain' AS owner " \
+          "FROM projections WHERE #{where_sql} " \
+          "ORDER BY projections.id ASC LIMIT $#{params.size}",
+          args: params,
+        ) do |rs|
+          rows << RBAC::ReadEnforcer::DoctypeRow.new(id: rs.read(String), domain: rs.read(String?))
+        end
+        rows
+      end
+
+      # An outer pin may have populated the request cache from another database.
+      # Preload definitions directly from the independent core connection.
+      private def self.fetch_core_definition(db : DB::Connection, qualified_id : String) : Doctype::DoctypeDefinition?
+        Doctype::DefinitionStore.fetch_uncached(db, qualified_id)
+      end
+
+      private def self.build_contributions(
+        db : DB::Connection,
+        rows : Array(RBAC::ReadEnforcer::DoctypeRow),
+        auth_context : RBAC::AuthContext,
+      ) : Array(Contribution)
+        contributions = [] of Contribution
+        rows.each do |row|
+          owner = row.domain
+          next if owner.nil?
+          parts = row.id.split('.', 2)
+          next unless parts.size == 2
+          doctype = parts[1]
+          next unless readable?(auth_context, owner, doctype)
+          definition = fetch_core_definition(db, row.id)
+          next if definition.nil?
+          # A corpus derived from a hidden tagged field cannot be matched
+          # without leaking that field. Omit the doctype for callers whose
+          # visible_tags do not cover the template's references.
+          next if shared_column_leaks(definition, auth_context)[:search]
+          contributions << Contribution.new(owner, doctype, definition)
+        end
+        contributions
+      end
+
+      # Preloads every metadata object needed by the routed phase. No connection
+      # is retained in the returned batch.
+      private def self.preload_batch(
+        core_db : DB::Connection,
+        contributions : Array(Contribution),
+        auth_context : RBAC::AuthContext,
+      ) : PreloadedBatch
+        definitions = {} of String => Doctype::DoctypeDefinition
+        label_leaks = {} of Tuple(String, String) => LabelLeaks
+
+        contributions.each do |contribution|
+          key = "#{contribution.domain}.#{contribution.doctype}"
+          definitions[key] = contribution.definition
+          label_leaks[{contribution.domain, contribution.doctype}] = shared_column_leaks(contribution.definition, auth_context)
+          preload_definition_chain(core_db, contribution.domain, contribution.doctype, definitions, label_leaks, auth_context)
+        end
+
+        domains = {} of String => RBAC::DomainMetadata
+        contributions.map(&.domain).uniq!.each do |domain|
+          content = RBAC::ContextResolver.fetch_domain_content(core_db, domain)
+          context_sets = RBAC::ContextResolver.extract_context_sets(content)
+          context_sets.each_value do |context_set|
+            preload_definition_chain(core_db, domain, context_set.from, definitions, label_leaks, auth_context)
+          end
+          domains[domain] = RBAC::DomainMetadata.new(content, context_sets)
+        end
+
+        scope_context = if auth_context.system? || auth_context.preview?
+                          RBAC::ScopeContext.root(auth_context.account_id)
+                        else
+                          RBAC::ScopeContext.load(core_db, auth_context.account_id)
+                        end
+        metadata = RBAC::MetadataPreload.new(scope_context, domains, definitions)
+        PreloadedBatch.new(
+          contributions: contributions,
+          metadata: metadata,
+          label_leaks: label_leaks,
+        )
+      end
+
+      # Loads one definition and its composition ancestors into the preload.
+      # Missing definitions stay missing so the later walk fails closed.
+      private def self.preload_definition_chain(
+        core_db : DB::Connection,
+        domain : String,
+        doctype : String,
+        definitions : Hash(String, Doctype::DoctypeDefinition),
+        label_leaks : Hash(Tuple(String, String), LabelLeaks),
+        auth_context : RBAC::AuthContext,
+      ) : Nil
+        key = "#{domain}.#{doctype}"
+        definition = definitions[key]? || fetch_core_definition(core_db, key)
+        return if definition.nil?
+        definitions[key] = definition
+        label_leaks[{domain, doctype}] = shared_column_leaks(definition, auth_context)
+
+        parent = definition.member_of
+        depth = 0
+        while parent && depth < MAX_COMPOSITION_DEPTH
+          parent_name = parent
+          key = "#{domain}.#{parent_name}"
+          parent_definition = definitions[key]? || fetch_core_definition(core_db, key)
+          break if parent_definition.nil?
+          definitions[key] = parent_definition
+          label_leaks[{domain, parent_name}] = shared_column_leaks(parent_definition, auth_context)
+          parent = parent_definition.member_of
+          depth += 1
         end
       end
 
@@ -338,25 +492,34 @@ module Facet
 
       # ── Statement build and run ─────────────────────────────────────────
 
-      # Builds the statement for one database and runs it.
-      private def self.run_statement(
-        db : DB::Connection,
-        contributions : Array(Contribution),
+      # Builds a statement in the routed phase from the immutable preload and
+      # routed context-set values. No core connection is opened here.
+      private def self.prepare_statement(
+        data_db : DB::Connection,
+        batch : PreloadedBatch,
         term : String,
         auth_context : RBAC::AuthContext,
         position : Cursor?,
+      ) : PreparedStatement
+        sql, params = build_statement(data_db, batch, term, auth_context, position)
+        PreparedStatement.new(sql: sql, params: params, label_leaks: batch.label_leaks)
+      end
+
+      # Executes a prepared statement on the routed document database.
+      private def self.run_statement(
+        db : DB::Connection,
+        statement : PreparedStatement,
       ) : Array(Hit)
-        return [] of Hit if contributions.empty?
-        hidden_labels = {} of Tuple(String, String) => Bool
-        sql, params = build_statement(db, contributions, term, auth_context, hidden_labels, position)
         rows = db.query_all(
-          sql,
-          args: params,
+          statement.sql,
+          args: statement.params,
           as: {String, String, String, String?, Float64, String, String, String?, String?},
         )
         rows.map do |(domain, doc_type, id, display_name, score, root_type, root_id, root_display_name, child_label)|
-          own_hidden = hidden_labels[{domain, doc_type}]? || false
-          root_hidden = hidden_labels[{domain, root_type}]? || false
+          own_leaks = statement.label_leaks[{domain, doc_type}]?
+          root_leaks = statement.label_leaks[{domain, root_type}]?
+          own_hidden = own_leaks ? own_leaks[:display_name] : false
+          root_hidden = root_leaks ? root_leaks[:display_name] : false
           hit = Hit.new(domain, doc_type, id,
             own_hidden ? nil : display_name, score,
             root_type, root_id,
@@ -366,7 +529,7 @@ module Facet
         end
       end
 
-      # Builds the search statement for one database. Placeholder indices
+      # Builds the search statement for one routed database. Placeholder indices
       # thread across branches and bind parameters in one shared array.
       # The folded term binds once and is reused by every branch. The outer
       # statement applies the cursor and both candidate caps after root filtering.
@@ -376,13 +539,14 @@ module Facet
       # its branch's fragment SQL and already-bound parameters in the
       # root scope check.
       private def self.build_statement(
-        db : DB::Connection,
-        contributions : Array(Contribution),
+        data_db : DB::Connection,
+        batch : PreloadedBatch,
         term : String,
         auth_context : RBAC::AuthContext,
-        hidden_labels : Hash(Tuple(String, String), Bool),
         position : Cursor?,
       ) : {String, Array(::DB::Any)}
+        preload = batch.metadata
+        contributions = batch.contributions
         params = [] of ::DB::Any
         params << Util::LikeEscape.escape(Util::DiacriticFold.fold(term))
         term_idx = params.size
@@ -397,30 +561,26 @@ module Facet
           params << c.domain
           doctype_idx = params.size + 1
           params << c.doctype
-          hidden_labels[{c.domain, c.doctype}] = shared_column_leaks(c.definition, auth_context)[:display_name]
-
-          frag = scope_fragments(db, c.domain, c.doctype, auth_context, params, fragments)
+          frag = scope_fragments(data_db, preload, c.domain, c.doctype, auth_context, params, fragments)
           branches << branch_sql(c, domain_idx, doctype_idx, term_idx, frag)
 
           member_of = c.definition.member_of
           next if member_of.nil?
-          chain, root, root_def = walk_chain(c.domain, c.doctype, member_of, db)
+          chain, root, root_def = walk_chain(c.domain, c.doctype, member_of, preload)
           chain_rows.concat(chain)
-          if root && root_def
-            root_pairs << {c.domain, root}
-            hidden_labels[{c.domain, root}] = shared_column_leaks(root_def, auth_context)[:display_name]
-          end
+          root_pairs << {c.domain, root} if root && root_def
         end
 
         hits_sql = branches.join("\nUNION ALL\n")
         return plain_statement(hits_sql, params, position) if chain_rows.empty?
-        root_statement(db, hits_sql, chain_rows, root_pairs.uniq, auth_context, params, fragments, position)
+        root_statement(data_db, preload, hits_sql, chain_rows, root_pairs.uniq, auth_context, params, fragments, position)
       end
 
       # Compiles the read-scope fragments of one (domain, doctype) pair
       # once, threading their placeholder indices into the shared params.
       private def self.scope_fragments(
-        db : DB::Connection,
+        data_db : DB::Connection,
+        preload : RBAC::MetadataPreload,
         domain : String,
         doctype : String,
         auth_context : RBAC::AuthContext,
@@ -431,7 +591,7 @@ module Facet
         return cached unless cached.nil?
 
         clauses, frag_params = RBAC::ReadEnforcer.list_where_clauses(
-          db, domain, doctype, auth_context, start_idx: params.size + 1)
+          data_db, domain, doctype, auth_context, start_idx: params.size + 1, preload: preload)
         params.concat(frag_params)
         cache[{domain, doctype}] = clauses
         clauses
@@ -470,7 +630,7 @@ module Facet
         domain : String,
         doctype : String,
         first_parent : String,
-        db : DB::Connection,
+        preload : RBAC::MetadataPreload,
       ) : {Array(Tuple(String, String, String)), String?, Doctype::DoctypeDefinition?}
         chain = [] of Tuple(String, String, String)
         current = doctype
@@ -481,7 +641,7 @@ module Facet
           parent_name = parent
           break if parent_name.nil?
           chain << {domain, current, parent_name}
-          parent_def = Doctype::DefinitionStore.fetch(db, "#{domain}.#{parent_name}")
+          parent_def = preload.definition(domain, parent_name)
           current = parent_name
           return {chain, nil, nil} if parent_def.nil?
           parent = parent_def.member_of
@@ -554,7 +714,8 @@ module Facet
       # intact root falls out of the final WHERE — nothing reaches the
       # client.
       private def self.root_statement(
-        db : DB::Connection,
+        data_db : DB::Connection,
+        preload : RBAC::MetadataPreload,
         hits_sql : String,
         chain_rows : Array(Tuple(String, String, String)),
         root_pairs : Array(Tuple(String, String)),
@@ -574,7 +735,7 @@ module Facet
         end.join(", ")
 
         root_scope = root_pairs.map do |(domain, doctype)|
-          frag = scope_fragments(db, domain, doctype, auth_context, params, fragments)
+          frag = scope_fragments(data_db, preload, domain, doctype, auth_context, params, fragments)
           domain_idx = params.size + 1
           params << domain
           doctype_idx = params.size + 1

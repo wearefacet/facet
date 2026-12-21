@@ -9,6 +9,7 @@ require "../doctype/doctype_definition"
 require "./scope_value"
 require "./scope_context"
 require "./scope_predicate"
+require "./metadata_preload"
 
 module Facet
   module RBAC
@@ -44,6 +45,7 @@ module Facet
         scope_context : ScopeContext,
         context_sets : Hash(String, ContextSet),
         memo : Hash(String, Hash(String, Array(String))) = {} of String => Hash(String, Array(String)),
+        preload : MetadataPreload? = nil,
       ) : Array(String)
         # Check memo first
         domain_memo = memo[domain_name]?
@@ -61,7 +63,7 @@ module Facet
         # same shape the enforcers load via `EnforcerSupport.load_scope_inputs`
         # and hand to `ScopePredicateSql`.
         context_results = {} of String => Array(String)
-        resolve_dependencies(db, domain_name, defn.dependencies, scope_context, context_sets, memo, context_results)
+        resolve_dependencies(db, domain_name, defn.dependencies, scope_context, context_sets, memo, context_results, preload: preload)
 
         # Build the SQL query with parameterised $N placeholders.
         #
@@ -91,7 +93,7 @@ module Facet
         # container shape detection for `Eq`/`Ne` on array or
         # collection-reference fields); fetch it lazily so pattern-only
         # context sets skip the lookup.
-        from_definition = fetch_from_definition(db, domain_name, from_doctype, predicates)
+        from_definition = fetch_from_definition(db, domain_name, from_doctype, predicates, preload: preload)
 
         # Compile every predicate through the shared scope → SQL compiler,
         # so context-set resolution and the named-scope list path agree on
@@ -135,10 +137,17 @@ module Facet
         db : DB::Connection,
         domain : String,
         scope_context : ScopeContext,
+        preload : MetadataPreload? = nil,
       ) : Hash(String, Array(String))
-        domain_content = fetch_domain_content(db, domain)
-        context_sets = extract_context_sets(domain_content)
-        resolve_all(db, domain, context_sets, scope_context)
+        if preload
+          # The preload supplies both the domain definition and account context.
+          # Only context-set source projections use `db`.
+          resolve_all(db, domain, preload.context_sets(domain), preload.scope_context, preload: preload)
+        else
+          domain_content = fetch_domain_content(db, domain)
+          context_sets = extract_context_sets(domain_content)
+          resolve_all(db, domain, context_sets, scope_context)
+        end
       end
 
       # Resolves all context sets defined in a domain's `context_sets` config
@@ -148,10 +157,11 @@ module Facet
         domain_name : String,
         context_sets : Hash(String, ContextSet),
         scope_context : ScopeContext,
+        preload : MetadataPreload? = nil,
       ) : Hash(String, Array(String))
         memo = {} of String => Hash(String, Array(String))
         context_sets.each_key do |name|
-          resolve(db, domain_name, name, scope_context, context_sets, memo)
+          resolve(db, domain_name, name, scope_context, context_sets, memo, preload: preload)
         end
         memo.fetch(domain_name, {} of String => Array(String))
       end
@@ -232,6 +242,7 @@ module Facet
         domain_name : String,
         from_doctype : String,
         predicates : Array(ScopePredicate),
+        preload : MetadataPreload? = nil,
       ) : Doctype::DoctypeDefinition?
         needs_definition = predicates.any? do |predicate|
           op = predicate.operator
@@ -239,7 +250,11 @@ module Facet
             op.between? || op.range? || op.currency? || op.in?
         end
         return nil unless needs_definition
-        Doctype::DefinitionStore.fetch(db, "#{domain_name}.#{from_doctype}")
+        if preload
+          preload.definition(domain_name, from_doctype)
+        else
+          Doctype::DefinitionStore.fetch(db, "#{domain_name}.#{from_doctype}")
+        end
       end
 
       # Resolves all dependencies of a context set, populating
@@ -252,6 +267,7 @@ module Facet
         context_sets : Hash(String, ContextSet),
         memo : Hash(String, Hash(String, Array(String))),
         context_results : Hash(String, Array(String)),
+        preload : MetadataPreload? = nil,
       ) : Nil
         dependencies.each do |dep_name|
           dep_defn = context_sets[dep_name]?
@@ -259,7 +275,7 @@ module Facet
             raise Error.new("Context set dependency '#{dep_name}' not defined in domain '#{domain_name}'")
           end
 
-          context_results[dep_name] = resolve(db, domain_name, dep_name, scope_context, context_sets, memo)
+          context_results[dep_name] = resolve(db, domain_name, dep_name, scope_context, context_sets, memo, preload: preload)
         end
       end
     end

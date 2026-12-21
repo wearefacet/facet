@@ -6,7 +6,7 @@ The global record-search engine behind the command palette (see [`../frontend/co
 
 - [`src/search.cr`](../../src/search.cr) — the concern hub (requires the modules below)
 - [`src/search/routes.cr`](../../src/search/routes.cr) — `Search::Routes`, the GET + QUERY route pair
-- [`src/search/query.cr`](../../src/search/query.cr) — `Search::Query`, contribution enumeration + statement builder + fan-out merge
+- [`src/search/query.cr`](../../src/search/query.cr) — `Search::Query`, sequential core preload + routed statement builder + fan-out merge
 - [`src/database.cr`](../../src/database.cr) — `Database.group_by_database`, the route-table grouping the fan-out consumes
 - [`spec/search/`](../../spec/search/) — the specs (transport pair, RBAC branches, root resolution, fan-out)
 
@@ -82,6 +82,18 @@ Doctype rows are read in deterministic `id` keyset batches of at most 100 rows.
 Domain and live-domain filters run in the enumeration SQL. The iterator continues
 through the final short batch, so it does not silently truncate the doctype set.
 
+For each batch, search finishes the core metadata preload before routed work starts.
+The core phase prepares doctype definitions and parent chains, domain context-set
+metadata, and the account scope context. It also records label-visibility decisions.
+Batches run sequentially. The core block ends before the routed block starts.
+A pin reused by either block stays owned by its outer block.
+
+Each routed batch carries an `RBAC::MetadataPreload`. This object contains metadata
+values only. It holds no database connection and performs no database reads.
+The routed phase uses it for definitions, parent chains, domain context sets, and
+scope context. `ContextResolver` reads context-set source rows on the routed data
+connection. The routed phase opens no separate core metadata connection.
+
 A domain sits on one database. Each contribution batch builds one bounded SQL
 statement for that database. For every contributing doctype in the batch — the
 caller holds a read grant; the corpus is the rendered template or the staged
@@ -129,8 +141,10 @@ per hit, so it can qualify rows when escalated. Single-pool deployments (no
 
 Enumeration of the doctypes (and of the live, non-draft domains on the app-wide
 route) runs on the control-plane database that hosts the `core.DocType` /
-`core.Domain` rows; each statement runs on its target domain's routed entry — the
-same split `Document::List` uses. Every page uses the same bounded enumeration.
+`core.Domain` rows. Each batch finishes this core phase before any routed group runs.
+Every routed statement uses its target domain's routed entry — the same split
+`Document::List` uses. Context-set source rows also come from that routed entry.
+Groups and batches run sequentially. Every page uses the same bounded enumeration.
 The result cursor is independent of doctype enumeration batching.
 
 ## Non-disclosure

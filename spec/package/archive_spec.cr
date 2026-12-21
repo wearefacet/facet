@@ -6,6 +6,7 @@ require "../spec_helper"
 require "json"
 require "yaml"
 require "file_utils"
+require "digest/crc32"
 
 require "../../src/domain/portable/archive"
 require "../../src/package/archive"
@@ -126,6 +127,157 @@ module Facet
       end
       nil
     end
+  end
+end
+
+private def read_package_uint16(bytes : Bytes, offset : Int32) : UInt16
+  bytes[offset].to_u16 | (bytes[offset + 1].to_u16 << 8)
+end
+
+private def read_package_uint32(bytes : Bytes, offset : Int32) : UInt32
+  value = 0_u32
+  4.times do |index|
+    value |= bytes[offset + index].to_u32 << (index * 8)
+  end
+  value
+end
+
+private def write_package_uint16(bytes : Bytes, offset : Int32, value : UInt16) : Nil
+  2.times do |index|
+    bytes[offset + index] = ((value >> (index * 8)) & 0xff).to_u8
+  end
+end
+
+private def write_package_uint32(bytes : Bytes, offset : Int32, value : UInt32) : Nil
+  4.times do |index|
+    bytes[offset + index] = ((value >> (index * 8)) & 0xff).to_u8
+  end
+end
+
+private def write_package_legacy_entry_count(path : String, count : UInt16) : Nil
+  bytes = File.read(path).to_slice.dup
+  eocd_offset = bytes.size - 22
+  write_package_uint16(bytes, eocd_offset + 8, count)
+  write_package_uint16(bytes, eocd_offset + 10, count)
+  File.open(path, "wb", &.write(bytes))
+end
+
+private def write_package_end_comment_length(path : String, length : UInt16) : Nil
+  bytes = File.read(path).to_slice.dup
+  write_package_uint16(bytes, bytes.size - 2, length)
+  File.open(path, "wb", &.write(bytes))
+end
+
+private def write_package_central_local_offset(path : String, offset : UInt32) : Nil
+  bytes = File.read(path).to_slice.dup
+  eocd_offset = bytes.size - 22
+  central_offset = read_package_uint32(bytes, eocd_offset + 16).to_i
+  write_package_uint32(bytes, central_offset + 42, offset)
+  File.open(path, "wb", &.write(bytes))
+end
+
+private def package_deflated_bytes(path : String) : Bytes
+  Compress::Zip::Writer.open(path) do |zip|
+    zip.add("entry.yml", IO::Memory.new("payload payload payload"))
+  end
+  File.read(path).to_slice.dup
+end
+
+private def write_package_with_compression_method(path : String, method : UInt16) : Nil
+  bytes = package_deflated_bytes(path)
+  eocd_offset = bytes.size - 22
+  central_offset = read_package_uint32(bytes, eocd_offset + 16).to_i
+  write_package_uint16(bytes, 8, method)
+  write_package_uint16(bytes, central_offset + 10, method)
+  File.open(path, "wb", &.write(bytes))
+end
+
+private def write_package_damaged_deflate(path : String) : Nil
+  bytes = package_deflated_bytes(path)
+  name_size = read_package_uint16(bytes, 26).to_i
+  extra_size = read_package_uint16(bytes, 28).to_i
+  # BFINAL=1 and BTYPE=3 select the reserved deflate block type.
+  bytes[30 + name_size + extra_size] = 0x07_u8
+  File.open(path, "wb", &.write(bytes))
+end
+
+private def write_package_deflated_directory(path : String) : Nil
+  Compress::Zip::Writer.open(path) do |zip|
+    zip.add("assets/", IO::Memory.new("directory payload"))
+    zip.add("entry.yml", IO::Memory.new("x"))
+  end
+  bytes = File.read(path).to_slice.dup
+  name_size = read_package_uint16(bytes, 26).to_i
+  extra_size = read_package_uint16(bytes, 28).to_i
+  bytes[30 + name_size + extra_size] = 0x07_u8
+  File.open(path, "wb", &.write(bytes))
+end
+
+private def write_package_stored_descriptor_zip(root : String, path : String) : Nil
+  entries = [] of Tuple(UInt32, UInt32, UInt32, String)
+  dos_date = (((2026 - 1980) << 9) | (1 << 5) | 1).to_u16
+
+  File.open(path, "wb") do |file|
+    format = IO::ByteFormat::LittleEndian
+    files = Dir.glob(File.join(root, "**", "*")).select { |candidate| File.file?(candidate) }.sort!
+    files.each do |source|
+      name = source[(root.size + 1)..]
+      body = File.read(source).to_slice
+      crc = Digest::CRC32.checksum(body)
+      size = body.size.to_u32
+      offset = file.pos.to_u32
+
+      file.write_bytes(0x04034b50_u32, format)
+      file.write_bytes(20_u16, format)
+      file.write_bytes(0x0808_u16, format)
+      file.write_bytes(0_u16, format)
+      file.write_bytes(0_u16, format)
+      file.write_bytes(dos_date, format)
+      file.write_bytes(0_u32, format)
+      file.write_bytes(0_u32, format)
+      file.write_bytes(0_u32, format)
+      file.write_bytes(name.bytesize.to_u16, format)
+      file.write_bytes(0_u16, format)
+      file << name
+      file.write(body)
+      file.write_bytes(0x08074b50_u32, format)
+      file.write_bytes(crc, format)
+      file.write_bytes(size, format)
+      file.write_bytes(size, format)
+      entries << {offset, crc, size, name}
+    end
+
+    central_offset = file.pos.to_u32
+    entries.each do |offset, crc, size, name|
+      file.write_bytes(0x02014b50_u32, format)
+      file.write_bytes(20_u16, format)
+      file.write_bytes(20_u16, format)
+      file.write_bytes(0x0808_u16, format)
+      file.write_bytes(0_u16, format)
+      file.write_bytes(0_u16, format)
+      file.write_bytes(dos_date, format)
+      file.write_bytes(crc, format)
+      file.write_bytes(size, format)
+      file.write_bytes(size, format)
+      file.write_bytes(name.bytesize.to_u16, format)
+      file.write_bytes(0_u16, format)
+      file.write_bytes(0_u16, format)
+      file.write_bytes(0_u16, format)
+      file.write_bytes(0_u16, format)
+      file.write_bytes(0_u32, format)
+      file.write_bytes(offset, format)
+      file << name
+    end
+    central_size = file.pos.to_u32 - central_offset
+
+    file.write_bytes(0x06054b50_u32, format)
+    file.write_bytes(0_u16, format)
+    file.write_bytes(0_u16, format)
+    file.write_bytes(entries.size.to_u16, format)
+    file.write_bytes(entries.size.to_u16, format)
+    file.write_bytes(central_size, format)
+    file.write_bytes(central_offset, format)
+    file.write_bytes(0_u16, format)
   end
 end
 
@@ -343,7 +495,156 @@ module Facet
               end
               before = Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort
 
-              expect_raises(Package::Error, /entry count exceeds the cap/) do
+              expect_raises(Package::Error, /entry count exceeds/) do
+                Archive.read(pkg)
+              end
+              Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
+            end
+          end
+        end
+
+        it "refuses an over-limit end-record count before central-directory allocation" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1024, max_entries: 2) do
+              pkg = File.join(root, "over-limit-end-record.facet-pkg")
+              Compress::Zip::Writer.open(pkg) do |zip|
+                zip.add("entry.yml", IO::Memory.new("x"))
+              end
+              write_package_legacy_entry_count(pkg, 3_u16)
+              before = Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort
+
+              expect_raises(Package::Error, /entry count exceeds/) do
+                Archive.read(pkg)
+              end
+              Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
+            end
+          end
+        end
+
+        it "enforces the entry cap with a valid over-cap entry" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1024, max_entries: 2) do
+              pkg = File.join(root, "incremental-cap.facet-pkg")
+              Compress::Zip::Writer.open(pkg) do |zip|
+                3.times do |i|
+                  zip.add("entry-#{i}.yml", IO::Memory.new("x"))
+                end
+              end
+              before = Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort
+
+              expect_raises(Package::Error, /entry count exceeds/) do
+                Archive.read(pkg)
+              end
+              Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
+            end
+          end
+        end
+
+        it "accepts a zip exactly at its entry cap" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            pkg = Package.build_package(root)
+            count = Compress::Zip::File.open(pkg, &.entries.size)
+
+            Package.with_package_cap(1_048_576, max_entries: count) do
+              Package.with_pkg_archive(pkg) do |envelope|
+                envelope.manifest.name.should eq("crm-b2b")
+              end
+            end
+          end
+        end
+
+        it "refuses a corrupted end record during preflight and removes extraction scratch" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1_048_576) do
+              Package.write_package_source(root)
+              pkg = Package.build_package(root)
+              write_package_end_comment_length(pkg, 1_u16)
+              before = Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort
+
+              expect_raises(Package::Error, /invalid zip end record/) do
+                Archive.read(pkg)
+              end
+              Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
+            end
+          end
+        end
+
+        it "maps a central local offset OverflowError and removes extraction scratch" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1_048_576) do
+              Package.write_package_source(root)
+              pkg = Package.build_package(root)
+              write_package_central_local_offset(pkg, 0xffffffff_u32)
+              before = Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort
+
+              expect_raises(Package::Error, /Unreadable zip archive/) do
+                Archive.read(pkg)
+              end
+              Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
+            end
+          end
+        end
+
+        it "extracts non-empty STORED entries with bit 3 and data descriptors" do
+          Package.with_pkg_tempdir do |root|
+            Package.write_package_source(root)
+            stage = File.join(root, "stored-stage")
+            Archive.stage(root, stage)
+            Checksums.write(stage)
+            pkg = File.join(root, "stored-descriptors.facet-pkg")
+            write_package_stored_descriptor_zip(stage, pkg)
+
+            bytes = File.read(pkg).to_slice
+            read_package_uint16(bytes, 6).should eq(0x0808_u16)
+            read_package_uint16(bytes, 8).should eq(0_u16)
+            read_package_uint32(bytes, 18).should eq(0_u32)
+
+            Package.with_pkg_archive(pkg) do |envelope|
+              envelope.manifest.name.should eq("crm-b2b")
+              envelope.seed["crm.Widget"].first.id.should eq("stage1")
+            end
+          end
+        end
+
+        it "rejects an over-cap entry without decompressing a directory payload" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1024, max_entries: 1) do
+              pkg = File.join(root, "directory-payload.facet-pkg")
+              write_package_deflated_directory(pkg)
+              before = Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort
+
+              expect_raises(Package::Error, /entry count exceeds/) do
+                Archive.read(pkg)
+              end
+              Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
+            end
+          end
+        end
+
+        it "translates an invalid compression method and removes extraction scratch" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1024) do
+              pkg = File.join(root, "invalid-method.facet-pkg")
+              write_package_with_compression_method(pkg, 99_u16)
+              before = Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort
+
+              expect_raises(Package::Error, /Unreadable zip archive/) do
+                Archive.read(pkg)
+              end
+              Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)
+            end
+          end
+        end
+
+        it "translates damaged deflated bytes and removes extraction scratch" do
+          Package.with_pkg_tempdir do |root|
+            Package.with_package_cap(1024) do
+              pkg = File.join(root, "damaged-deflate.facet-pkg")
+              write_package_damaged_deflate(pkg)
+              before = Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort
+
+              expect_raises(Package::Error, /Unreadable zip archive/) do
                 Archive.read(pkg)
               end
               Dir.glob(File.join(Dir.tempdir, "facet-package-extract*")).sort.should eq(before)

@@ -95,6 +95,68 @@ describe Facet::Cron::IamRedisIndexReconcile do
     mb_cron_members(account_key).should be_empty
   end
 
+  it "reconciles a large set across SSCAN cursor batches" do
+    batch_size_hint = Facet::Redis::Script::RECONCILE_SET_BATCH_SIZE_HINT
+    suffix = unique_suffix
+    set_key = "account_sessions:batch-#{suffix}"
+    members = Array.new((batch_size_hint * 2) + 17) { |index| "batch-#{suffix}-#{index}" }
+    live_members = [] of String
+    members.each_with_index do |id, index|
+      live_members << id if index % 3 == 0
+    end
+    stale_count = members.size - live_members.size
+
+    ttl_before = 0_i64
+    with_redis do |redis|
+      members.each_with_index do |id, index|
+        redis.set("session:#{id}", "live") if index % 3 == 0
+      end
+      redis.sadd(set_key, members)
+      redis.expire(set_key, 300)
+      ttl_before = redis.ttl(set_key)
+    end
+
+    backend = Log::MemoryBackend.new
+    log = Log.new("spec.iam_redis_index_reconcile", backend, Log::Severity::Debug)
+    tracing_redis = Redis::Client.new(URI.parse(Facet::Config.instance.event.url), log)
+    begin
+      removed = Facet::Redis::Script.reconcile_set(tracing_redis, set_key, "session:")
+      commands = backend.entries.map(&.data.[:command].as_s)
+
+      removed.should eq(stale_count)
+      evals = commands.select(&.starts_with?("eval "))
+      evals.should_not be_empty
+      # COUNT does not determine the call count or returned batch sizes.
+      evals.each_with_index do |command, index|
+        command.should contain("SSCAN")
+        command.should contain("COUNT")
+        command.should_not contain("SMEMBERS")
+        command.should_not contain("redis.call(\"DEL\")")
+        command.should_not contain("batch-#{suffix}-")
+
+        parts = command.split(' ')
+        offset = parts.size - 5
+        parts[offset].should eq("1")
+        parts[offset + 1].should eq(set_key)
+        parts[offset + 2].should eq("0") if index == 0
+        parts[offset + 2].should_not eq("0") if index > 0
+        parts[offset + 3].should eq(batch_size_hint.to_s)
+        parts[offset + 4].should eq("session:")
+      end
+      commands.none?(&.starts_with?("sscan ")).should be_true
+      commands.none?(&.starts_with?("smembers ")).should be_true
+      commands.none?(&.starts_with?("del ")).should be_true
+    ensure
+      tracing_redis.close
+    end
+
+    mb_cron_members(set_key).sort.should eq(live_members.sort)
+    with_redis do |redis|
+      redis.ttl(set_key).should be > 0
+      redis.ttl(set_key).should be <= ttl_before
+    end
+  end
+
   it "uses a valid hourly schedule" do
     next_run = Facet::Cron::Parser.new(Facet::Cron::IamRedisIndexReconcile::CRON).next(
       Time.utc(2026, 12, 20, 10, 30, 0))

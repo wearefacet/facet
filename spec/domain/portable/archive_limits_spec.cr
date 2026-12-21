@@ -161,6 +161,32 @@ private def write_spec_zip64_end(path : String, entries : UInt64) : Nil
   File.open(path, "wb", &.write(bytes))
 end
 
+private def write_spec_eocd(path : String, entries : UInt64, comment_size : UInt64 = 0_u64) : Nil
+  bytes = Bytes.new(22, 0_u8)
+  Bytes[0x50, 0x4b, 0x05, 0x06].each_with_index { |byte, index| bytes[index] = byte }
+  spec_write_uint(bytes, 8, entries, 2)
+  spec_write_uint(bytes, 10, entries, 2)
+  spec_write_uint(bytes, 20, comment_size, 2)
+  File.open(path, "wb", &.write(bytes))
+end
+
+private def write_spec_eocd_with_comment(path : String, comment : Bytes) : Nil
+  bytes = Bytes.new(22 + comment.size, 0_u8)
+  Bytes[0x50, 0x4b, 0x05, 0x06].each_with_index { |byte, index| bytes[index] = byte }
+  spec_write_uint(bytes, 20, comment.size.to_u64, 2)
+  comment.each_with_index { |byte, index| bytes[22 + index] = byte }
+  File.open(path, "wb", &.write(bytes))
+end
+
+private def write_spec_eocd_at_distance(path : String, distance : Int32, entries : UInt64) : Nil
+  bytes = Bytes.new(distance, 0_u8)
+  Bytes[0x50, 0x4b, 0x05, 0x06].each_with_index { |byte, index| bytes[index] = byte }
+  spec_write_uint(bytes, 8, entries, 2)
+  spec_write_uint(bytes, 10, entries, 2)
+  spec_write_uint(bytes, 20, (distance - 22).to_u64, 2)
+  File.open(path, "wb", &.write(bytes))
+end
+
 describe "portable archive resource limits" do
   it "accepts maximum integer byte limits without probe overflow" do
     io = Facet::Domain::Portable::Archive::LimitedIO.new(
@@ -237,14 +263,99 @@ describe "portable archive resource limits" do
     end
   end
 
-  it "checks a zip64 entry count through bounded end records" do
+  it "rejects zip64 count 100 at max 100 when the legacy count is 65,535" do
     with_limit_tempdir do |dir|
       path = File.join(dir, "zip64.zip")
       write_spec_zip64_end(path, 100_u64)
+      # Crystal allocates from the legacy count. The smaller ZIP64 count
+      # must not make this archive pass a lower cap.
       expect_raises(Facet::Domain::Portable::Archive::Error, /entry count exceeds/) do
-        Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 99)
+        Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
       end
-      Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
+      Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, UInt16::MAX.to_i32)
+    end
+  end
+
+  it "refuses an EOCD signature with an invalid comment layout" do
+    with_limit_tempdir do |dir|
+      path = File.join(dir, "invalid-comment.zip")
+      write_spec_eocd(path, 0_u64, comment_size: 1_u64)
+
+      expect_raises(Facet::Domain::Portable::Archive::Error, /invalid zip end record/) do
+        Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
+      end
+    end
+  end
+
+  it "refuses an EOCD signature with uncounted trailing data" do
+    with_limit_tempdir do |dir|
+      path = File.join(dir, "trailing-data.zip")
+      write_spec_eocd(path, 0_u64)
+      File.open(path, "ab", &.write(Bytes[0_u8]))
+
+      expect_raises(Facet::Domain::Portable::Archive::Error, /invalid zip end record/) do
+        Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
+      end
+    end
+  end
+
+  it "refuses a truncated EOCD signature" do
+    with_limit_tempdir do |dir|
+      path = File.join(dir, "truncated-eocd.zip")
+      File.open(path, "wb", &.write(Bytes[0x50, 0x4b, 0x05, 0x06]))
+
+      expect_raises(Facet::Domain::Portable::Archive::Error, /invalid zip end record/) do
+        Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
+      end
+    end
+  end
+
+  it "refuses a fake later EOCD inside a real comment with trailing bytes" do
+    with_limit_tempdir do |dir|
+      path = File.join(dir, "later-eocd-comment.zip")
+      comment = Bytes.new(30, 0_u8)
+      Bytes[0x50, 0x4b, 0x05, 0x06].each_with_index do |byte, index|
+        comment[4 + index] = byte
+      end
+      write_spec_eocd_with_comment(path, comment)
+
+      expect_raises(Facet::Domain::Portable::Archive::Error, /invalid zip end record/) do
+        Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 100)
+      end
+    end
+  end
+
+  it "matches the stdlib 65 * 1024 search window" do
+    with_limit_tempdir do |dir|
+      {
+        {65_536, /entry count exceeds/},
+        {65_537, /entry count exceeds/},
+        {65_558, /invalid zip end record/},
+        {66_560, /invalid zip end record/},
+      }.each do |distance, message|
+        path = File.join(dir, "eocd-at-#{distance}.zip")
+        write_spec_eocd_at_distance(path, distance, 100_u64)
+        expect_raises(Facet::Domain::Portable::Archive::Error, message) do
+          Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(path, 99)
+        end
+      end
+
+      outside_path = File.join(dir, "eocd-at-66561.zip")
+      write_spec_eocd_at_distance(outside_path, 66_561, 100_u64)
+      Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(outside_path, 99)
+    end
+  end
+
+  it "accepts exact classic and zip64 preflight boundaries" do
+    with_limit_tempdir do |dir|
+      classic_path = File.join(dir, "classic.zip")
+      write_zip_entries(classic_path, [{"one.yml", "one"}, {"two.yml", "two"}])
+      classic_count, _ = zip_limits(classic_path)
+      Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(classic_path, classic_count)
+
+      zip64_path = File.join(dir, "zip64-boundary.zip")
+      write_spec_zip64_end(zip64_path, UInt16::MAX.to_u64)
+      Facet::Domain::Portable::Archive::ZipPreflight.check_entry_count(zip64_path, UInt16::MAX.to_i32)
     end
   end
 

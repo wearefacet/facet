@@ -83,6 +83,37 @@ describe "Facet::Database cluster" do
       pid_secondary.should_not eq(pid_main)
     end
 
+    it "reuses resource pins only for the same entry and a satisfying mode" do
+      url = ENV.fetch("DATABASE_URL")
+      Facet::Database.init(Facet::Database::ClusterConfig.new(
+        databases: [
+          Facet::Database::ClusterDatabase.new(name: "main", url: url, resources: ["*"]),
+          Facet::Database::ClusterDatabase.new(name: "secondary", url: url, resources: ["hr"]),
+        ],
+      ))
+
+      Facet::Database.with_db(:read_only, "hr") do |ro_db|
+        ro_pid = ro_db.query_one("SELECT pg_backend_pid()", as: Int32)
+        Facet::Database.with_resource_connection(:read_only, "hr") do |same_ro|
+          same_ro.query_one("SELECT pg_backend_pid()", as: Int32).should eq(ro_pid)
+        end
+        Facet::Database.with_resource_connection(:read_only, "core") do |other_ro|
+          other_ro.query_one("SELECT pg_backend_pid()", as: Int32).should_not eq(ro_pid)
+        end
+        Facet::Database.with_resource_connection(:read_write, "hr") do |rw_db|
+          rw_db.query_one("SELECT pg_backend_pid()", as: Int32).should_not eq(ro_pid)
+        end
+        ro_db.query_one("SELECT pg_backend_pid()", as: Int32).should eq(ro_pid)
+      end
+
+      Facet::Database.with_db(:read_write, "hr") do |rw_db|
+        rw_pid = rw_db.query_one("SELECT pg_backend_pid()", as: Int32)
+        Facet::Database.with_resource_connection(:read_only, "hr") do |same_ro|
+          same_ro.query_one("SELECT pg_backend_pid()", as: Int32).should eq(rw_pid)
+        end
+      end
+    end
+
     it "keeps ro requests on the enforced ro pool of the same entry" do
       Facet::Database.init(build_test_cluster(ENV.fetch("DATABASE_URL")))
 

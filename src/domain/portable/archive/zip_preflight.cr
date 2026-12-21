@@ -6,9 +6,12 @@ module Facet
     module Portable
       module Archive
         # Reads the zip end records before the stdlib loads the central
-        # directory. The read stays bounded by the zip comment limit.
+        # directory. The search window and last-signature selection match
+        # the stdlib reader. The selected candidate must have a valid layout;
+        # an invalid later signature is never skipped for an earlier record.
         class ZipPreflight
           EOCD_SIZE               = 22
+          SEARCH_WINDOW_SIZE      = 65 * 1024
           ZIP64_EOCD_SIZE         = 56
           LOCATOR_SIZE            = 20
           EOCD_SIGNATURE          = Bytes[0x50, 0x4b, 0x05, 0x06]
@@ -18,34 +21,49 @@ module Facet
           def self.check_entry_count(path : String, max_entries : Int32) : Nil
             raise ArgumentError.new("Archive entry limit must not be negative") if max_entries < 0
             file_size = File.size(path)
-            return if file_size < EOCD_SIZE
-            tail_size = Math.min(file_size, EOCD_SIZE + UInt16::MAX).to_i
+            tail_size = Math.min(file_size, SEARCH_WINDOW_SIZE).to_i
 
             File.open(path, "rb") do |file|
               file.seek(file_size - tail_size)
               tail = Bytes.new(tail_size)
               file.read_fully(tail)
-              eocd = find_eocd(tail)
+              eocd = find_eocd(path, tail)
               return unless eocd
 
-              count = read_u64(tail, eocd + 10, 2)
+              legacy_count = read_u64(tail, eocd + 10, 2)
+              # Crystal allocates its entry array from this legacy count.
+              # Check it before ZIP64 resolution: a smaller ZIP64 count cannot
+              # bound that allocation. A legacy UInt16::MAX sentinel therefore
+              # requires a cap of at least 65,535, even for a smaller ZIP64 count.
+              check_count(path, legacy_count, max_entries)
+
+              count = legacy_count
               if count == UInt16::MAX
                 count = zip64_entry_count(path, file, tail, eocd)
               end
-              if count > max_entries.to_u64
-                raise Archive::Error.new(
-                  "#{path}: archive entry count exceeds the #{max_entries}-entry limit"
-                )
-              end
+              check_count(path, count, max_entries)
             end
           end
 
-          private def self.find_eocd(tail : Bytes) : Int32?
-            index = tail.size - EOCD_SIZE
+          private def self.check_count(path : String, count : UInt64, max_entries : Int32) : Nil
+            return if count <= max_entries.to_u64
+            raise Archive::Error.new(
+              "#{path}: archive entry count exceeds the #{max_entries}-entry limit"
+            )
+          end
+
+          private def self.find_eocd(path : String, tail : Bytes) : Int32?
+            index = tail.size - 4
             while index >= 0
               if tail[index, 4] == EOCD_SIGNATURE
+                if index > tail.size - EOCD_SIZE
+                  raise Archive::Error.new("#{path}: invalid zip end record")
+                end
                 comment_size = read_u64(tail, index + 20, 2)
-                return index if index + EOCD_SIZE + comment_size == tail.size
+                unless index + EOCD_SIZE + comment_size == tail.size
+                  raise Archive::Error.new("#{path}: invalid zip end record")
+                end
+                return index
               end
               index -= 1
             end

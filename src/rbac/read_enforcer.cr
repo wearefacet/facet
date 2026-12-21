@@ -5,6 +5,7 @@ require "pg"
 require "../util/identifier"
 require "./scope_context"
 require "./scope_predicate"
+require "./metadata_preload"
 require "./enforcer_support"
 
 module Facet
@@ -272,6 +273,7 @@ module Facet
         start_idx : Int32 = 1,
         authorize_path : Array(String)? = nil,
         authorize_root_id : String? = nil,
+        preload : MetadataPreload? = nil,
       ) : {Array(String), Array(::DB::Any)}
         # Definition-plane children of a readable doctype (B-86 on the nested
         # route): the configuration belongs to the doctype, so a reader of the
@@ -310,9 +312,9 @@ module Facet
           # An unscoped child line still needs a readable parent chain: the
           # child is reached through the parent, so the parent scopes narrow
           # the list even when the child line is unrestricted.
-          child_chain_where_clauses(db, domain, doc_type, auth_context, start_idx)
+          child_chain_where_clauses(db, domain, doc_type, auth_context, start_idx, preload: preload)
         else
-          scoped_where_clauses(db, domain, doc_type, auth_context, gate, metadata, start_idx)
+          scoped_where_clauses(db, domain, doc_type, auth_context, gate, metadata, start_idx, preload: preload)
         end
       end
 
@@ -324,8 +326,9 @@ module Facet
         doc_type : String,
         auth_context : AuthContext,
         start_idx : Int32,
+        preload : MetadataPreload? = nil,
       ) : {Array(String), Array(::DB::Any)}
-        EnforcerSupport.child_parent_scope_clauses(db, domain, doc_type, auth_context, start_idx)
+        EnforcerSupport.child_parent_scope_clauses(db, domain, doc_type, auth_context, start_idx, preload: preload)
       end
 
       # The `Scoped` branch of `list_where_clauses`: OR-ed scope clauses at the
@@ -339,9 +342,10 @@ module Facet
         gate : EnforcerSupport::GateResult,
         metadata : Bool,
         start_idx : Int32,
+        preload : MetadataPreload? = nil,
       ) : {Array(String), Array(::DB::Any)}
         scope_context, context_results, definition =
-          EnforcerSupport.load_scope_inputs(db, domain, doc_type, auth_context)
+          EnforcerSupport.load_scope_inputs(db, domain, doc_type, auth_context, preload: preload)
 
         # Build OR-ed WHERE clauses from scopes at the caller-requested
         # placeholder offset.
@@ -377,7 +381,7 @@ module Facet
         # are AND-ed after the permission OR group, so they cannot become OR
         # alternatives to it.
         chain_clauses, chain_params = child_chain_where_clauses(
-          db, domain, doc_type, auth_context, start_idx + params.size
+          db, domain, doc_type, auth_context, start_idx + params.size, preload: preload
         )
         where = [] of String
         where << "(#{clauses.join(" OR ")})" unless clauses.empty?

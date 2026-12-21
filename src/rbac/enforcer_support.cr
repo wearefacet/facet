@@ -6,6 +6,7 @@ require "json"
 require "./scope_context"
 require "./permission"
 require "./scope_predicate"
+require "./metadata_preload"
 require "../doctype/doctype_definition"
 
 module Facet
@@ -295,10 +296,16 @@ module Facet
         domain : String,
         doc_type : String,
         auth_context : AuthContext,
+        preload : MetadataPreload? = nil,
       ) : {ScopeContext, Hash(String, Array(String)), Doctype::DoctypeDefinition?}
-        scope_context = ScopeContext.load(db, auth_context.account_id)
-        context_results = ContextResolver.resolve_for_domain(db, domain, scope_context)
-        definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
+        if preload
+          scope_context = preload.scope_context
+          definition = preload.definition(domain, doc_type)
+        else
+          scope_context = ScopeContext.load(db, auth_context.account_id)
+          definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{doc_type}")
+        end
+        context_results = ContextResolver.resolve_for_domain(db, domain, scope_context, preload: preload)
         {scope_context, context_results, definition}
       end
 
@@ -515,12 +522,13 @@ module Facet
         db : DB::Connection,
         domain : String,
         doc_type : String,
+        preload : MetadataPreload? = nil,
       ) : Array(String)
         chain = [] of String
         current = doc_type
 
         MAX_PARENT_DEPTH.times do
-          defn = Doctype::DefinitionStore.fetch(db, "#{domain}.#{current}")
+          defn = preload ? preload.definition(domain, current) : Doctype::DefinitionStore.fetch(db, "#{domain}.#{current}")
           break if defn.nil?
           parent = defn.member_of
           break if parent.nil?
@@ -541,8 +549,9 @@ module Facet
         db : DB::Connection,
         domain : String,
         doc_type : String,
+        preload : MetadataPreload? = nil,
       ) : Array(String)
-        chain = parent_chain(db, domain, doc_type)
+        chain = parent_chain(db, domain, doc_type, preload: preload)
         return [] of String if chain.empty?
         return [] of String if metadata_chain_exempt?(domain, doc_type, chain)
         chain
@@ -561,8 +570,9 @@ module Facet
         auth_context : AuthContext,
         start_idx : Int32,
         include_deleted : Bool = false,
+        preload : MetadataPreload? = nil,
       ) : {Array(String), Array(::DB::Any)}
-        chain = parent_chain(db, domain, doc_type)
+        chain = parent_chain(db, domain, doc_type, preload: preload)
         return {[] of String, [] of ::DB::Any} if chain.empty?
 
         # Structural metadata (`core.DocType`, `core.Domain`) and the
@@ -573,7 +583,7 @@ module Facet
         # just to resolve a reference to a doctype definition.
         return {[] of String, [] of ::DB::Any} if metadata_chain_exempt?(domain, doc_type, chain)
 
-        parent_chain_scope_clauses(db, domain, chain, auth_context, start_idx, include_deleted)
+        parent_chain_scope_clauses(db, domain, chain, auth_context, start_idx, include_deleted: include_deleted, preload: preload)
       end
 
       # True when a child doctype's parent chain must not narrow its rows: the
@@ -622,6 +632,7 @@ module Facet
         auth_context : AuthContext,
         start_idx : Int32,
         include_deleted : Bool = false,
+        preload : MetadataPreload? = nil,
       ) : {Array(String), Array(::DB::Any)}
         return {[] of String, [] of ::DB::Any} if parent_types.empty?
 
@@ -660,7 +671,7 @@ module Facet
 
           if gate.scoped?
             scope_context, context_results, definition =
-              load_scope_inputs(db, domain, parent_type, auth_context)
+              load_scope_inputs(db, domain, parent_type, auth_context, preload: preload)
             scope_sql, scope_params =
               build_permission_scope_clauses(gate.permissions, scope_context, context_results, definition, start_idx: level_idx)
             # The permission clauses are OR-ed across permissions (the same

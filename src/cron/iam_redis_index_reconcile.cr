@@ -32,8 +32,8 @@ module Facet
       end
 
       # Reconciles every known account, app, and enroll index set. SCAN keeps
-      # the discovery work incremental. Each set is cleaned by one Lua script,
-      # so a concurrent writer cannot interleave with that set's member check.
+      # key discovery incremental. Each Lua script atomically checks and removes
+      # the members returned by one SSCAN. COUNT is not a member or time limit.
       def self.reconcile(redis : ::Redis::Client) : Int32
         removed = 0
         index_prefixes.each do |set_prefix, primary_prefix|

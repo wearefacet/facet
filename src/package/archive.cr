@@ -317,45 +317,61 @@ module Facet
       end
 
       # Reads a `.facet-pkg` zip by extracting it into a temp directory
-      # and reading the extracted tree. Entry names are validated
-      # before any byte lands on disk (no `..`, no absolute paths) and
-      # duplicates after normalisation are refused — an archive arriving
-      # over HTTP is untrusted input.
+      # and reading the extracted tree. The end-record entry count is
+      # checked before the stdlib loads the central directory. Central sizes
+      # support STORED data descriptors, and directory payloads are never
+      # opened. Entry names are validated before any byte lands on disk
+      # (no `..`, no absolute paths) and duplicates after normalisation are
+      # refused — an archive arriving over HTTP is untrusted input.
       private def self.read_zip(path : String) : Envelope
+        max_entries = Config.instance.packages.max_entries
+        begin
+          Domain::Portable::Archive::ZipPreflight.check_entry_count(path, max_entries)
+        rescue ex : Domain::Portable::Archive::Error
+          raise Error.new(ex.message || "Unreadable zip archive")
+        end
+
         scratch = File.tempname("facet-package-extract")
         Dir.mkdir_p(scratch)
         unpack_cap = UnpackCap.new(Config.instance.packages.max_bytes * UNPACK_CAP_FACTOR)
         keep_scratch = false
         begin
           seen = Set(String).new
-          Compress::Zip::File.open(path) do |zip|
-            entries = zip.entries
-            max_entries = Config.instance.packages.max_entries
-            if entries.size > max_entries
-              raise Error.new("The archive's entry count exceeds the cap of #{max_entries} — refusing the archive")
-            end
-            entries.each do |entry|
-              name = safe_entry_name(entry.filename)
-              unless seen.add?(name)
-                raise Error.new("Duplicate zip entry after normalisation: #{name.inspect}")
+          begin
+            Compress::Zip::File.open(path) do |zip|
+              entries = zip.entries
+              if entries.size > max_entries
+                raise Error.new("The archive's entry count exceeds the cap of #{max_entries} — refusing the archive")
               end
-              target = File.join(scratch, name)
-              if entry.dir?
-                Dir.mkdir_p(target)
-              else
-                Dir.mkdir_p(File.dirname(target))
-                File.open(target, "wb") do |f|
-                  entry.open { |io| IO.copy(io, UnpackWriter.new(f, unpack_cap)) }
+              entries.each do |entry|
+                name = safe_entry_name(entry.filename)
+                unless seen.add?(name)
+                  raise Error.new("Duplicate zip entry after normalisation: #{name.inspect}")
+                end
+                target = File.join(scratch, name)
+                if entry.dir?
+                  Dir.mkdir_p(target)
+                else
+                  method = entry.compression_method
+                  unless method.stored? || method.deflated?
+                    raise Error.new("Unreadable zip archive: Unsupported compression method: #{method}")
+                  end
+                  Dir.mkdir_p(File.dirname(target))
+                  File.open(target, "wb") do |f|
+                    entry.open { |io| IO.copy(io, UnpackWriter.new(f, unpack_cap)) }
+                  end
                 end
               end
             end
+          rescue ex : Compress::Zip::Error | Compress::Deflate::Error | IO::EOFError | ArgumentError | OverflowError
+            raise Error.new("Unreadable zip archive: #{ex.message}")
           end
 
           root = find_package_root(scratch)
           envelope = read_tree(root, verify_checksums: true, scratch_root: scratch)
           keep_scratch = true
           envelope
-        rescue ex : Compress::Zip::Error
+        rescue ex : Compress::Zip::Error | IO::EOFError
           raise Error.new("Unreadable zip archive: #{ex.message}")
         ensure
           FileUtils.rm_r(scratch) if !keep_scratch && Dir.exists?(scratch)

@@ -228,7 +228,7 @@ The shared API is `each_doctype` → `each_document(qualified) { \|DocumentEntry
 
 ### `Domain::Portable::Archive`
 
-In-memory model + readers/writers. One file per concept under `src/domain/portable/archive/`: `bundle` (the model, the format constants, and the entry records), `writer` (directory, tarball, and zip writers, with the YAML emitter), `reader` (directory, tarball, and zip readers, with the archive IO and slug helpers), and `yaml_encode` (the YAML → JSON call point). `archive.cr` is the require root.
+In-memory model + readers/writers. One file per concept under `src/domain/portable/archive/`: `bundle` (the model, the format constants, and the entry records), `writer` (directory, tarball, and zip writers, with the YAML emitter), `reader` (directory, tarball, and zip readers, with the archive IO and slug helpers), `zip_preflight` (bounded ZIP end-record checks), and `yaml_encode` (the YAML → JSON call point). `archive.cr` is the require root.
 
 Auto-detects directory, zip, and tarball forms — by `File.directory?`, the path extension, and the file's magic bytes.
 
@@ -259,6 +259,10 @@ Entry parsing goes through `Util::YamlInclude` (the `!read_file` tag driver), th
 ### Container handling
 
 **Zip** — produced and consumed by the stdlib `Compress::Zip` (no external binary, no new shard). The writer builds the directory tree in a tempdir, adds every file as a flat entry under its relative path, then removes the tempdir. Before the stdlib loads the central directory, the reader checks its entry count through a bounded end-record read. It then streams every file entry through one expanded-byte budget, including `documents/` entries. Definition files go to scratch. Document bytes are counted without a scratch file, and their measured sizes bound later random-access reads. Entry names validate before extraction: a name that is empty, absolute, contains NUL, or carries a `..` segment aborts the whole read. The reader locates the `bundle.yml` (one or two levels deep — a single top-level wrapper directory is supported), then delegates to the directory reader. CRC32 checksums verify on read.
+
+ZIP preflight reads at most the last `65 * 1024` bytes (65,536 bytes) of the file. It selects the last end-of-central-directory (EOCD) signature in that window. The selected record must contain all 22 bytes. Its declared comment must end exactly at the file end. An invalid or ambiguous layout raises `Archive::Error`. The reader does not try an earlier signature after a later signature fails.
+
+Preflight rejects an over-cap legacy entry count before ZIP64 resolution. Crystal allocates its entry array from the legacy 16-bit count. Therefore, a legacy `UInt16::MAX` count requires a cap of at least 65,535. This rule applies even when the ZIP64 count is smaller. The resolved ZIP64 count is checked against the cap after resolution.
 
 **The zip caps.** The stdlib zip writer has no zip64: the central directory counts entries in a `UInt16` and carries `UInt32` offsets, so the format breaks at 65,536 entries (the stdlib raises past the cap only after writing the local headers, which leaves a corrupt file) and at 4 GiB. The writer therefore refuses **before** it writes any byte of the archive: `Archive.zip_max_entries` (default 65,535) and `Archive.zip_max_bytes` (default 4 GiB) are checked against the finished tree at finalize, and an overrun raises an `Archive::Error` that names tar.gz as the way out (`facet domain:export --output <path>.tar.gz`). No file stays on disk. A writer exception at any point also removes the partial `.zip`. Both caps are class properties, so a spec can inject a small cap. **A document export should write tar.gz or a directory** — the sharded layout keeps the entry count at one shard file per 10,000 documents, but the 4 GiB cap still bounds a zip bundle's total size.
 
