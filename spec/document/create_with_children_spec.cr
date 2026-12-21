@@ -160,6 +160,29 @@ describe Facet::Document::CreateWithChildren do
     end
   end
 
+  it "does not require parent read when no child rows are created" do
+    with_temp_doctype("cwcempty") do |db, domain, root|
+      ensure_domain(db, domain)
+      child = "#{root}Item"
+      grand = "#{root}Note"
+      composition_define_trio(db, domain, root, child, grand)
+      ctx = composition_ctx([rbac_perm("create", "#{domain}.#{root}")])
+      bodies = [
+        %({"$content": {"name": "P", "owner_id": "alice"}}),
+        %({"$content": {"name": "P", "owner_id": "alice"}, "$children": {}}),
+        %({"$content": {"name": "P", "owner_id": "alice"}, "$children": {"items": []}}),
+      ]
+
+      bodies.each do |body|
+        result = Facet::Document::CreateWithChildren.call(db, domain, root, body, ctx)
+        result.should be_a(Facet::Document::CreateWithChildren::Result)
+      end
+
+      composition_count(db, domain, root).should eq(3)
+      composition_count(db, domain, child).should eq(0)
+    end
+  end
+
   describe "compound read authorization" do
     it "rejects a compound parent with no read grant and rolls back parent and children" do
       with_temp_doctype("cmpread") do |db, domain, root|

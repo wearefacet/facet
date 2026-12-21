@@ -301,12 +301,22 @@ module Facet
         return PreviewEnforcer.authorizes?(db, action, sidecar_domain, sidecar_doctype, nil, auth_context) if auth_context.preview?
 
         # Nested grant on the host-scoped path (`hr.Employee.Comment`).
-        # Sidecar paths keep the host-derived prefix rule: there is no nested
-        # line in the role config.
+        # Sidecar paths keep the host-derived prefix rule. A scope on the
+        # nested sidecar target is not enforceable and fails closed. A scoped
+        # host-prefix grant keeps the existing host-gate behavior.
         nested_path = [host_doctype, sidecar_doctype]
         return false unless auth_context.app_grant_permits?(action, host_domain, nested_path)
 
-        !auth_context.can?(action, host_domain, nested_path).is_a?(CanResult::Denied)
+        case result = auth_context.can?(action, host_domain, nested_path)
+        in CanResult::Denied
+          false
+        in CanResult::All
+          true
+        in CanResult::Scoped
+          result.permissions.any? { |permission| permission.path.size < nested_path.size }
+        in CanResult
+          false
+        end
       end
 
       # Loads the per-(domain, doctype) inputs the scope evaluators need.

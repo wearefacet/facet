@@ -286,30 +286,32 @@ that domain and channel. A later addition registers one fresh dispatch record.
 
 1. **Enqueue** — Services call `Event::Publisher.enqueue(...)` after each successful mutation. Events are stored in a fiber-local array.
 2. **Flush** — The HTTP layer calls `Event::Publisher.flush` after `Database.with_transaction` returns. This iterates the pending queue and publishes each event to `FACET:RESOURCE:{domain}:{doc_type}${shard}`. Additionally, a Redis `PUBLISH` command goes to `fanout:{domain}.{doc_type}:{doc_id}` for real-time notifications (e.g., WebSocket bridges). On the default path (no `fanout_channels` override), a second `PUBLISH` goes to the collection channel `fanout:{domain}.{doc_type}` (no trailing `:id`). WebSocket collection subscribers listen on that channel and filter each event per connection with an RBAC check at dispatch time (`ReadEnforcer.authorized?`; see [`websocket.md`](websocket.md) → Collection subscriptions). Override paths (e.g. the `notified` event) skip the collection publish, and an explicit `fanout_channels` list publishes to exactly those channels. A publish failure is logged, counted on `Event::Loss`, and the pending queue is cleared — nothing retries, so a dropped frame is visible as a counter, not silent.
-3. **Discard** — A rollback discards buffered events by scope. Each transaction frame pushes an event scope, and each event captures the top scope at enqueue time. A savepoint rollback discards only the events of the rolled-back scope and its descendants; the outer frame keeps its events. A top-level rollback discards the whole fiber queue. Events enqueued outside any transaction carry no scope.
+3. **Discard** — A rollback discards buffered events by scope. Each transaction frame pushes an event scope that names its connection, and each event captures the top scope at enqueue time. A savepoint rollback discards only the events of the rolled-back scope and its descendants. A top-level rollback also discards unscoped events. Scoped events from another connection survive either rollback. Events enqueued outside any transaction carry no scope.
 4. **A manager is required** — The publisher raises if no manager is set. Use `Event::InProcessManager` in tests or single-process setups for in-memory event storage (no Redis needed).
 
 ### Transaction scopes
 
-`Event::Publisher` tags each pending event with the active transaction scope. `Database.with_transaction` pushes a scope after `BEGIN` or `SAVEPOINT` succeeds and pops the scope when the frame commits or rolls back. An event takes the top scope at enqueue time.
+`Event::Publisher` tags each pending event with the active transaction scope. `Database.with_transaction` pushes a scope after `BEGIN` or `SAVEPOINT` succeeds. The frame stays registered until `COMMIT` or `RELEASE SAVEPOINT` succeeds. Cleanup after a SQL error keeps the original error and discards the events owned by the failed frame. An event takes the top scope at enqueue time.
 
-- An event enqueued outside any transaction has no scope. `discard_scope` never removes it.
-- A savepoint rollback discards only the events of the rolled-back scope and its descendants. The outer frame keeps its events.
-- A top-level rollback discards the whole fiber queue (`Event::Publisher.discard`).
-- A scope popped on a released savepoint leaves its events tagged to that scope. A later rollback of the enclosing frame still discards them, because the enclosing scope is an ancestor.
+- Each scope names its connection. Its parent is the active scope on the same connection, not a scope on another connection.
+- An event enqueued outside any transaction has no scope. Savepoint rollback and the default `discard_scope` call never remove it. Top-level rollback removes it.
+- A savepoint rollback discards only the events of the rolled-back scope and its descendants. The outer frame and other connections keep their events.
+- A top-level rollback discards the rolled-back scope's events and unscoped events. Scoped events from another connection survive.
+- A scope popped on a released savepoint leaves its events tagged to that scope. A later rollback of the enclosing frame still discards them, because the enclosing scope is an ancestor on the same connection.
 - `with_transaction(db, ignore_if_set: true)` yields without a savepoint when a transaction is open and opens no scope. Its events stay tagged with the caller's scope. With no open transaction, the wrapper opens one normally and pushes a scope.
 
 Public API:
 
 | Member | Returns | Behaviour |
 |---|---|---|
-| `Event::Publisher::Scope.new(parent)` | `Scope` | Creates a scope with a link to its parent (`nil` for a top-level frame) |
+| `Event::Publisher::Scope.new(parent, connection)` | `Scope` | Creates a scope with its connection and a parent on that connection (`nil` for a top-level frame) |
 | `Scope#parent` | `Scope?` | Parent scope link |
-| `Scope#within?(ancestor)` | `Bool` | `true` when the scope is `ancestor` or nested inside it |
-| `Event::Publisher.current_scope` | `Scope?` | Innermost active scope of the current fiber, or `nil` outside transactions |
-| `Event::Publisher.push_scope` | `Scope` | Pushes a new scope on the current fiber stack |
-| `Event::Publisher.pop_scope` | `Scope?` | Pops the innermost scope |
-| `Event::Publisher.discard_scope(scope)` | `Nil` | Removes queued events tagged with `scope` or a descendant; unscoped events stay |
+| `Scope#connection` | `DB::Connection` | Connection that owns the scope |
+| `Scope#within?(ancestor)` | `Bool` | `true` when the scope is `ancestor` or nested inside it on the same connection |
+| `Event::Publisher.current_scope` | `Scope?` | Innermost active scope in dynamic call order, or `nil` outside transactions |
+| `Event::Publisher.push_scope(db)` | `Scope` | Pushes a scope for `db` on the current fiber stack |
+| `Event::Publisher.pop_scope(db)` | `Scope?` | Pops the innermost scope for `db` |
+| `Event::Publisher.discard_scope(scope, include_unscoped = false)` | `Nil` | Removes queued events tagged with `scope` or a descendant; optionally removes unscoped events |
 | `Event::Publisher.discard` | `Nil` | Clears the whole fiber queue across every scope |
 
 ### Event names per mutation

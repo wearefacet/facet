@@ -51,6 +51,33 @@ private def migration_auth_stale_doc : {String, String}
   end
 end
 
+private def migration_auth_stale_child(
+  db : DB::Connection,
+  domain : String,
+  root : String,
+  child : String,
+  grand : String,
+) : {String, String}
+  composition_define_trio(db, domain, root, child, grand)
+  root_id = composition_create_root(db, domain, root)
+  child_id = composition_create_child(db, domain, child, root_id)
+  definition = %({
+    "doctype": "#{child}", "domain": "#{domain}", "schema_version": 2,
+    "aggregate_root": false, "member_of": "#{root}",
+    "fields": {
+      "label": {"type": "string"}, "owner_id": {"type": "string"},
+      "migrated": {"type": "boolean"}
+    },
+    "scopes": {"mine": {"where": {"owner_id": "$self"}}},
+    "children": {"notes": {"doctype": "#{grand}", "collection": true}},
+    "migrations": {"1": "migrate_from_1"},
+    "script": #{migration_auth_script.to_json}
+  })
+  Facet::Doctype::Update.call(db, "#{domain}.#{child}", definition)
+    .should be_a(Facet::Doctype::Update::Result)
+  {root_id, child_id}
+end
+
 private def migration_auth_alice_ctx(doctype : String) : Facet::RBAC::AuthContext
   role = rbac_role([rbac_perm("read", "#{MIGRATION_AUTH_DOMAIN}.#{doctype}", ["$mine"])], "migration_reader")
   Facet::RBAC::AuthContext.authenticated("alice", role)
@@ -66,11 +93,25 @@ private def migration_auth_during_row_lock(id : String, lock_sql : String, &bloc
   begin
     locker.exec("BEGIN")
     locker.exec(lock_sql, id)
-    channel = Channel(T).new(1)
-    spawn { channel.send(block.call) }
+    channel = Channel(T | Exception).new(1)
+    spawn do
+      outcome = begin
+        block.call
+      rescue ex
+        ex
+      end
+      channel.send(outcome)
+    end
     with_db { |db| wait_for_document_lock(db, "the migration lock wait") }
     locker.exec("COMMIT")
-    channel.receive
+    outcome = select
+    when value = channel.receive
+      value
+    when timeout 20.seconds
+      raise "timed out waiting for the migration operation"
+    end
+    raise outcome if outcome.is_a?(Exception)
+    outcome.as(T)
   ensure
     (locker.exec("ROLLBACK") rescue nil)
     locker.close
@@ -96,6 +137,41 @@ describe "Migration authorization after row locking" do
     stored = migration_auth_stored(doctype, id)
     stored.content["owner_id"].as_s.should eq("bob")
     stored.content["migrated"]?.should be_nil
+  end
+
+  it "returns 404 when a live child gains a deleted parent while waiting for the migration lock" do
+    domain = MIGRATION_AUTH_DOMAIN
+    root = "P#{unique_suffix}"
+    child = "#{root}Item"
+    grand = "#{root}Note"
+    root_id, child_id = with_db do |db|
+      ensure_domain(db, domain)
+      migration_auth_stale_child(db, domain, root, child, grand)
+    end
+    ctx = composition_ctx([
+      rbac_perm("read", "#{domain}.#{root}"),
+      rbac_perm("read", "#{domain}.#{child}"),
+    ])
+    lock_sql = <<-SQL
+      WITH locked AS (
+        SELECT id FROM projections WHERE id = $1 FOR UPDATE
+      )
+      UPDATE projections SET deleted_at = now()
+      WHERE id = '#{root_id}' AND EXISTS (SELECT 1 FROM locked)
+    SQL
+
+    result = migration_auth_during_row_lock(child_id, lock_sql) do
+      with_db { |db| Facet::Document::Read.call(db, domain, child, child_id, ctx) }
+    end
+
+    result.should be_a(Facet::ServiceError)
+    result.as(Facet::ServiceError).status.should eq(404)
+    stored = migration_auth_stored(child, child_id)
+    stored.deleted_at.should be_nil
+    stored.content["migrated"]?.should be_nil
+    with_db do |db|
+      Facet::Mutation::Client.fetch_projection(db, domain, root, root_id).deleted_at.should_not be_nil
+    end
   end
 
   it "omits a list row that leaves scope while waiting for the migration lock" do
@@ -140,6 +216,45 @@ describe "Migration authorization after row locking" do
     result.should be_a(Facet::ServiceError)
     result.as(Facet::ServiceError).status.should eq(410)
     migration_auth_stored(doctype, id).deleted_at.should_not be_nil
+  end
+
+  it "omits a hidden label when a tombstone appears during the migration recheck" do
+    doctype, id = migration_auth_stale_doc
+    qualified = "#{MIGRATION_AUTH_DOMAIN}.#{doctype}"
+    with_db do |db|
+      db.exec(
+        <<-SQL,
+        UPDATE projections
+        SET content = jsonb_set(
+          jsonb_set(content, '{fields,salary}', '{"type":"string","tags":["payroll"]}'::jsonb),
+          '{display_name}', '"{{ title }} {{ salary }}"'::jsonb
+        )
+        WHERE domain = 'core' AND doc_type = 'DocType' AND id = $1
+        SQL
+        qualified,
+      )
+      db.exec(
+        "UPDATE projections SET content = jsonb_set(content, '{salary}', '\"SecretSalary42\"'::jsonb), " \
+        "display_name = $4 WHERE domain = $1 AND doc_type = $2 AND id = $3",
+        MIGRATION_AUTH_DOMAIN, doctype, id, "secret SecretSalary42",
+      )
+      Facet::Doctype::DefinitionStore.invalidate(qualified)
+    end
+    ctx = migration_auth_alice_ctx(doctype)
+
+    result = migration_auth_during_row_lock(
+      id,
+      "UPDATE projections SET deleted_at = now() WHERE id = $1",
+    ) do
+      with_db { |db| Facet::Document::Read.call(db, MIGRATION_AUTH_DOMAIN, doctype, id, ctx) }
+    end
+
+    result.should be_a(Facet::ServiceError)
+    error = result.as(Facet::ServiceError)
+    error.status.should eq(410)
+    error.meta.not_nil!.has_key?("display_name").should be_false
+    error.meta.not_nil!["deleted_at"].should_not be_empty
+    migration_auth_stored(doctype, id).content["migrated"]?.should be_nil
   end
 
   it "returns 404 for a read deleted and moved out of scope while waiting for the migration lock" do

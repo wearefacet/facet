@@ -1,10 +1,10 @@
 # Plan — Unified document access and CRUD
 
-Status: **active cleanup — the correctness and first size-reduction patches pass the full suite. Architecture refactor and policy-dependent work remain open as marked.**
+Status: **active cleanup — the shared access path and all 15 Copilot review fixes pass the local full suite. Architecture refactor and policy-dependent work remain open as marked.**
 
 Target baseline: **`origin/master` at `b5c174c8`**. The commit was fetched and inspected for this revision. PR #35 merged the F01 work at 16:24 on 2026-12-21.
 
-The working tree used to edit this document remains on an older HEAD. Only the plan files changed. Implementation must start from the target baseline, not from that older working tree.
+Implementation and review fixes are on `fix/unified-document-access-review`, based on the target baseline and the subsequent PR #36 commits.
 
 ## 1. Evidence convention
 
@@ -26,7 +26,7 @@ To prevent another citation drift, this revision cites **files and symbols**, no
 | F02, F04, F07, F09, F10 | **Reported confirmed.** F04 was confirmed through the real `create_document` agent tool. |
 | Characterization specs | The message reports **14 passing examples** and separately references a **15-example** `access_characterization_spec.cr` attachment. The attachment is not present in the local tree. Reconcile the count and integrate the spec before using it as the Phase 1 baseline. |
 | Wider checks | **Reported:** 4,274 examples passed across documents, doctypes, HTTP, RBAC, agent tools, audit, and related areas. `ameba` was clean. |
-| Full suite | **Not run.** The review environment lacked memory after an earlier compiler segfault. CI must provide the full-suite gate. |
+| Full suite | **Passed locally on 2026-12-22:** 9,660 examples, 0 failures. The GitHub `backend-full` gate remains required for the pushed commit. |
 | Lock miss and initially blocked read | **Reported as normal read behaviour; no separate change requested.** This does not close the new post-lock authorization finding F18. |
 | F13, F15, smaller F05 paths, and provisioning details | **Open.** The characterization message does not prove coverage for every previously unchecked path. |
 
@@ -57,7 +57,7 @@ The independent defect fixes in Phase 1 and the event-queue fix in Phase 2 may s
 - No move of the policy engine into PostgreSQL RLS.
 - No global removal of domain grants.
 - No Lua identity, provisioning, or foreign-access change in this plan. Those subjects belong to [`lua-domain-authority.md`](lua-domain-authority.md).
-- No claim that the full suite passed locally. CI remains required.
+- No treatment of the local full suite as a replacement for CI. The GitHub full-suite gate remains required.
 
 ---
 
@@ -69,10 +69,10 @@ Recommendations from the review agent are not owner approvals.
 |---|---|---|
 | D1 | Lua authority over its own domain | Own-domain authority was confirmed. **Foreign-read semantics remain open:** absolute prohibition or only prohibition without a grant. |
 | D2 | Parent read on child create | **Confirmed.** Require parent read and the required create grants. For deep chains, use every ancestor and every required level. |
-| D3 | Host and sidecar scope legs | **Confirmed in principle.** Reconcile it with the documented host-scope implication before fixing the scoped sidecar leak. |
+| D3 | Host and sidecar scope legs | **Nested sidecar targets are closed to named scopes.** Authoring and runtime refuse them because the route cannot enforce them unambiguously. Host-prefix behavior is unchanged. The broader host action-scope model remains open. |
 | D4 | Tombstone errors | **Confirmed.** Missing and row-inaccessible rows use `404`; `410` requires equivalent relation and scope success on the tombstone. |
 | D5 | Class-level error | **Confirmed on 21 December 2026.** The class gate runs before a target row read and answers `403` for existing and missing rows. After the class gate passes, row denial and missing rows use `404`. |
-| D6 | Sidecar grant implication | Open. Review recommendation: require an explicit nested grant and ship a role migration. Decide the interim host-action-scope rule before the F02 scoped-leak fix. |
+| D6 | Sidecar grant implication | **Host-prefix implication stays unchanged for this PR.** No role migration is included. A future explicit-nested-grant rule and any role migration remain open policy. |
 | D7 | Candidate-row scope | Policy open. The review agent validated an **aliased-subquery mechanism**; see §6.3. Do not use write-check-rollback or the failed CTE form. |
 | D8 | Foreign Lua exceptions | Open with D1. Review recommendation: preserve grant-mediated G3/G4 and block every ungranted path. |
 | D9 | Migration Lua I/O | Open. Recommendation: keep migrations pure and capability-free. |
@@ -99,14 +99,14 @@ Recommendations from the review agent are not owner approvals.
 | ID | Finding and evidence | Current disposition |
 |---|---|---|
 | F01 | Lazy migration could overwrite newer writes and resurrect tombstones. PR #35 changed `Document::Read` and `Document::List` to hold locks in transactions and added six specs. | **Fixed in the target baseline for the covered cases.** Merge verified; F18 is partly addressed locally (see F18). |
-| F02 | `SidecarHandler` and `skip_authorization` bypass nested row scopes. Sidecar create also enables system writes for the whole body. | **Partly fixed locally (2026-12-21).** Sidecar create exempts only its declared reference column through `trusted_write_fields` and `trusted_reference_fields`; caller-supplied `edited_at` is blocked and other read-only or replicated fields are refused. The scoped-host leak fix waits for the host-scope decision. |
+| F02 | `SidecarHandler` and `skip_authorization` bypass nested row scopes. Sidecar create also enables system writes for the whole body. | **Fixed for the reviewed paths.** Sidecar create exempts only its declared reference column. The handler proves the full host chain with the normal single-row read enforcer before it trusts that reference. Nested sidecar scoped grants are refused at authoring time and runtime. The broader scoped-host policy remains open under D3/D6. |
 | F03 | Derived-output masking differs between list, read, resolve, and HTTP metadata. | **Medium, mainly legacy definitions.** Current authoring rejects tagged shared templates. Presenter missing-definition behaviour and named-scope visibility remain separate open items. |
 | F04 | HTTP, MCP, and cascade child operations use different parent and composition checks. | **Partly fixed; cleanup in progress.** Child create derives the full stored chain and treats URL parents as its suffix. Trusted definition-child creates require a live parent, and ancestor errors no longer disclose ids. Cascade delete uses the direct delete gate, which fixes system deletes below an orphaned target. The full suite passes. Consistent lock order remains under F17. |
 | F05 | Lua has direct and indirect cross-domain paths. | Move analysis and decisions to the Lua plan. Do not change foreign behaviour under D8 yet. |
 | F06 | A mutable service-account role is not an immutable domain boundary. | Move to the Lua plan’s D17 identity decision. |
-| F07 | Nested scope authoring resolves `perm.domain + perm.path.last` instead of the actual `SidecarRef` definition. | **Fixed locally (2026-12-21).** `Rbac::Validator` resolves nested sidecar aliases through the actual `SidecarRef#doctype` and context domain. The full suite passes. |
+| F07 | Nested scope authoring can resolve an alias on the wrong definition when a leaf names a sidecar or a composition child. | **Fixed by refusing the unsupported shape.** `RBAC::Validator` rejects named scopes on nested sidecar targets before alias resolution. Runtime also refuses stored scoped grants when every matching grant names the nested sidecar path. Flat sidecar scopes and composition-child scopes keep their existing rules. |
 | F08 | Create, update, and action lack uniform candidate-row scope semantics. | Policy blocked by D7. Use the aliased-subquery proposal if approved. |
-| F09 | Atomicity depends on transport and `ignore_if_set`. | **Partly addressed locally (2026-12-21).** Savepoint event scoping and `ignore_if_set` semantics are defined in `doc/backend/workflow.md`. Cross-connection event scope remains open under F19. D10 remains open. |
+| F09 | Atomicity depends on transport and `ignore_if_set`. | **Reviewed transaction cases are fixed.** Event scopes name their connection and parent only on that connection. Rollback discards owned events, and top-level rollback keeps its existing unscoped-event cleanup without dropping another connection's scoped events. Failed `COMMIT` and `RELEASE SAVEPOINT` clean up their frame without replacing the original error. D10 remains open. |
 | F10 | Restore and rollback can reveal state before authorization. Other tombstone paths also differ. | **Restore ordering fixed locally (2026-12-21).** `Audit::Restore.preflight` locks and authorizes the any-state target before history inspection. The full suite passes. Other tombstone paths stay in Phase 4. |
 | F11 | WebSocket has independent subscription, revocation, delete-event, and payload policy. | Open for Phase 4. |
 | F12 | HTTP and agent pre-work can change denial order. Special core writes and multipart ordering need review. | Open for Phase 3. Multipart ordering is not confirmed by the latest characterization run. |
@@ -114,9 +114,9 @@ Recommendations from the review agent are not owner approvals.
 | F14 | Lua provisioning, routing, and audit cross domain boundaries. | Move to the Lua plan. D16 is deferred. |
 | F15 | Sidecar authoring, cache, reconciliation, and fan-out paths need review. | Open; not independently reviewed in the latest run. |
 | F16 | Existing scripts and docs encode current Lua behaviour. | Move to the Lua plan and its rollout inventory. |
-| F17 | Direct `Delete` and `Action` calls can deadlock against lazy migration. | **Fixed in the PR #36 working tree.** `RowAccess.lock_chain` locks real ancestors root-first, then the target. Create, update, delete, action, restore, rollback, and sidecar writes use it. Transport pre-locks are removed. Contention and reparent specs pass. |
-| F18 | Lazy migration does not re-check row authorization after waiting for the lock. A row can move out of scope and still be returned once. | **Partly fixed.** `Document::Read` now checks current relation and scope before choosing `404` or `410`, with tombstone-aware scope evaluation. Delete-plus-rescope returns `404`. `Document::List` can still report a stale total after it omits a row. |
-| F19 | Savepoint rollback leaves the fiber-local event queue intact. A later outer commit can publish events for rolled-back writes. | **Partly fixed.** Savepoint rollback specs pass. The scope stack is still fiber-global rather than per-connection; a probe reproduced event loss for a write committed on another connection. No current production nesting path was found. |
+| F17 | Direct `Delete` and `Action` calls can deadlock against lazy migration. | **Fixed in the PR #36 working tree.** `RowAccess.lock_chain` locks real ancestors root-first, then the target. `lock_chains` deduplicates and orders the full cluster lock set, including shared ancestors, then rechecks every chain. `Doctype::Update` holds the definition lock before its first read and takes the domain lock later. Routes and agent tools do not lock document rows. Contention, cluster, reparent, and eight-ancestor specs pass. |
+| F18 | Lazy migration does not re-check row authorization after waiting for the lock. A row can move out of scope and still be returned once. | **Fixed for single reads; list totals remain open.** `Document::Read` checks the fetched target state before the initial answer and after the migration lock. Live targets require live ancestors; only deleted targets use the tombstone-aware check. Tombstone labels follow the same field-visibility rule as lists. `Document::List` can still report a stale total after it omits a row. |
+| F19 | Savepoint rollback can publish rolled-back events or discard another connection's committed events. | **Fixed.** Each scope records its connection and same-connection parent. Rollback removes only owned events, except for the existing top-level unscoped-event cleanup. Specs cover a second connection committing inside a savepoint, top-level rollback, unscoped events, failed `COMMIT`, and failed savepoint cleanup. |
 
 ---
 
@@ -276,8 +276,9 @@ These fixes do not require the four Lua decisions.
    - Cover HTTP, deep create, compound create, MCP batch, and the real `create_document` tool.
 
 3. **F07 authoring validation**
-   - Resolve nested scope aliases against the actual `SidecarRef` definition and context domain.
-   - Cover a host outside `core` with a sidecar defined in `core`.
+   - Reject named scopes on nested sidecar targets before alias resolution.
+   - Cover cross-domain sidecars and a leaf shared by a sidecar and a composition child.
+   - Refuse the same stored grant shape at runtime.
 
 4. **F10 restore ordering**
    - Lock and authorize the any-state target before reading mutation history.
@@ -306,13 +307,13 @@ Status (2026-12-21): deep single-depth create, trusted definition-parent proof, 
    - Associate queued events with transaction depth or an equivalent mechanism.
    - On savepoint rollback, discard only events from the rolled-back scope.
    - Preserve events from the still-valid outer scope.
-   - Keep top-level rollback discarding the whole queue.
+   - Keep top-level rollback discarding unscoped events and the rolled-back connection's events, without dropping another connection's scoped events.
 2. Add specs for caught nested failure followed by outer commit, uncaught failure, and top-level rollback.
 3. Define `ignore_if_set` semantics explicitly.
 4. Approve D10 before wrapping Lua helpers in a new atomicity contract.
 5. Remove transport pre-locks only after Phase 1 direct-service specs and Phase 2 event specs pass.
 
-Status (2026-12-21): savepoint event scopes and `ignore_if_set` semantics are implemented locally. `ignore_if_set` with an open transaction yields without a savepoint and opens no event scope. Cross-connection scope ownership remains open. Transport pre-locks are removed after the direct-service and event specs pass.
+Status (2026-12-22): savepoint event scopes and `ignore_if_set` semantics are implemented. Scope ancestry and removal use the owning connection. Failed transaction exits clean up their own frame and preserve the original error. Cross-connection regression specs and the full suite pass. Transport pre-locks are removed.
 
 ### Phase 3 — Central document access
 
@@ -403,7 +404,7 @@ No numeric LoC target is justified before the target signatures are approved.
 
 - F01 is already merged in the target baseline. Do not implement it again.
 - Phase 1 changes child-create, sidecar-write, restore, locking, and migration-authorization behaviour. Document each changed status and add regression specs.
-- The scoped sidecar leak fix waits for the host-scope decision and any required role migration.
+- Nested sidecar named scopes are refused. The broader scoped-host behavior waits for the host-scope decision and any future role migration.
 - Foreign Lua read behaviour remains unchanged until D1/D8 is decided.
 - Do not schedule capability backfills, generation rotation, or reconcilers unless D17 chooses a real account-row model.
 - Use append-only migrations for any schema change.
@@ -416,14 +417,14 @@ No numeric LoC target is justified before the target signatures are approved.
 ### Start now
 
 - F18: fix list totals after post-lock omission and evaluate a bounded query restart.
-- F19: key event scopes by connection and add the missing nested-transaction specs.
+
 - Measure lock wait on the deployed busiest aggregate, including Lua hook time, and record it in PR #36.
 - Run `backend-full` on GitHub after the change is committed and pushed.
 - Integrate the missing characterization baseline.
 
 ### Wait for owner decisions
 
-- F02 scoped-host sidecar behaviour and D6 role migration.
+- The broader F02 scoped-host sidecar behaviour and any future D6 role migration.
 - D7 candidate-row scope policy and final mechanism approval.
 - D1/D8 foreign Lua access.
 - D11 platform-script authority and webhook validation.
@@ -436,8 +437,9 @@ No numeric LoC target is justified before the target signatures are approved.
 - Update, repeated delete, and action return `410` for a visible tombstone and `404` for an invisible one. A class denial returns `403` for existing and missing rows. Delete and action finish event enqueue, recompute, and notifications inside their transactions.
 - App grants and app discovery apply the action at every document level, or a domain-wide grant. Sidecar and `DocType` view exceptions stay unchanged. The concern docs and release note describe the breaking grant change.
 - Real MCP JSON-RPC single and batch child-create specs pass. Multipart access-before-upload, sidecar contention, reparent, view, orphan, and app-path matrix specs pass.
-- Local validation passes: `make check`, `make spec_defs_check`, full `make test FAIL_FAST=` (**9,636 examples, 0 failures**), and `bin/ameba` (**1,293 files, 0 failures**).
-- A behavior-preserving simplification pass removed **153 production lines**. Production is now **189 lines smaller than `a103415`** and **824 lines larger than `b5c174c8`**, down from 977. Typed access wrappers, retry savepoints, cluster depth ordering, and rollback transaction wrappers stay unchanged.
+- Local validation passes on 2026-12-22: `make check`, `make spec_defs_check`, `make license_check`, full `make test FAIL_FAST=` (**9,660 examples, 0 failures**), and `bin/ameba` (**1,295 files, 0 failures**). The 335 focused review examples also pass.
+- The earlier simplification pass removed **153 production lines**. The 15 Copilot review fixes then added **150 net production lines** for connection-owned event scopes, full cluster lock ordering, conditional tombstone checks, service-owned doctype locking, and runtime sidecar-scope refusal. Shared denial-audit and visible-tag helpers limit duplication.
+- Production is now **39 lines smaller than `a103415`** and **974 lines larger than `b5c174c8`**. Correctness decides these review fixes; net-negative line count is not a gate.
 - Local profile only, not a production measurement: the grandchild-create race took **107 ms**, two grandchild writes with shared-parent Lua recompute took **141 ms**, and sibling writes with root Lua recompute took **148 ms**. These examples include lock waits and Lua hook time.
-- External gates remain open: `backend-full` has not run on GitHub for this working tree, and no deployed busiest-aggregate measurement is available. List totals, per-connection event scopes, and the absent characterization baseline also remain open.
+- External gates remain open: `backend-full` must run on GitHub for the pushed commit, and no deployed busiest-aggregate measurement is available. The draft PR skips the full GitHub jobs. List totals and the absent characterization baseline also remain open.
 - Policy-dependent implementation remains blocked only for the affected work.

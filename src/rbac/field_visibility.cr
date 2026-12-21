@@ -137,17 +137,22 @@ module Facet
       # doctype see everything; otherwise all of the field's tags must sit
       # in the caller's effective tag set for that doctype (untagged fields
       # resolve to `["default"]`).
+      # The caller's effective tag set, or `nil` for a bypass principal.
+      def self.visible_tags_for(
+        auth_context : AuthContext,
+        definition : Doctype::DoctypeDefinition,
+      ) : Set(String)?
+        return nil if bypass?(auth_context)
+        auth_context.principal.as(Principal::Real).active_role.tags_for(definition.domain, [definition.doctype])
+      end
+
       def self.field_visible?(
         auth_context : AuthContext,
         definition : Doctype::DoctypeDefinition,
         field_def : Doctype::FieldDefinition,
       ) : Bool
-        return true if auth_context.system?
-        return true if auth_context.preview?
-
-        p = auth_context.principal.as(Principal::Real)
-        tags = p.active_role.tags_for(definition.domain, [definition.doctype])
-        return true if tags.includes?(VisibleTags::WILDCARD_TAG)
+        tags = visible_tags_for(auth_context, definition)
+        return true if tags.nil? || tags.includes?(VisibleTags::WILDCARD_TAG)
 
         field_visible?(field_def, tags)
       end

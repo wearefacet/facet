@@ -30,11 +30,9 @@ module Facet
     # 3. Wildcard path (`*.*` only — admin role); a wildcard target cannot
     #    carry a named scope.
     # 4. Scope reference — if `scope` is present and not `$all`, it must name
-    #    a `$<named_scope>` alias. The alias must be declared on the target
-    #    doctype definition's `scopes:` block. A nested path resolves a host
-    #    sidecar through the host's `sidecars` map (`SidecarRef#doctype`);
-    #    any other path falls back to `domain.<last segment>`. Resolves via
-    #    `DefinitionStore` (DB-backed).
+    #    a `$<named_scope>` alias declared on `domain.<last segment>`. A nested
+    #    sidecar target cannot carry a scope because its route does not enforce
+    #    one. Resolves via `DefinitionStore` (DB-backed).
     #
     # ## `validate_named_scopes`
     # Each `where` entry is parsed into a `ScopePredicate` (the same parser
@@ -850,7 +848,18 @@ module Facet
           return
         end
 
-        doctype_id = resolve_scope_doctype_id(perm, db)
+        if sidecar_target?(perm, db)
+          target = "#{perm.domain}.#{perm.path.join(".")}"
+          errors << ValidationError.new(
+            field: nil,
+            message: "Permission ##{idx}: scope is not supported on sidecar target '#{target}' " \
+                     "(nested sidecar routes do not enforce named scopes)",
+            code: "rbac",
+          )
+          return
+        end
+
+        doctype_id = "#{perm.domain}.#{perm.path.last}"
         definition = Doctype::DefinitionStore.fetch(db, doctype_id)
         if definition.nil?
           declared_repr = aliases.map { |a| "'$#{a}'" }.join(", ")
@@ -874,30 +883,25 @@ module Facet
         end
       end
 
-      # Resolves the qualified doctype id that a permission's scope aliases
-      # must be declared on. A nested path may name a sidecar of the host
-      # doctype at the preceding segment: resolve the host definition and
-      # match the path's last segment against each `SidecarRef`'s leaf
-      # doctype name. When no sidecar matches (a composition child) or the
-      # host is not registered, fall back to `domain.<last segment>`.
-      private def self.resolve_scope_doctype_id(
+      # True when a nested path names a sidecar of the preceding host. The
+      # route does not enforce named scopes on this grant, so authoring refuses
+      # them. This check runs before alias resolution: a composition child can
+      # share the sidecar's leaf name, and the path alone cannot distinguish them.
+      private def self.sidecar_target?(
         perm : Permission,
         db : DB::Connection,
-      ) : String
-        if perm.path.size >= 2
-          host_id = "#{perm.domain}.#{perm.path[perm.path.size - 2]}"
-          host = Doctype::DefinitionStore.fetch(db, host_id)
-          if host
-            leaf = perm.path.last
-            sidecar = host.sidecars.values.find do |ref|
-              _, sidecar_doctype = Util::QualifiedRef.split_doctype(ref.doctype)
-              sidecar_doctype == leaf
-            end
-            return sidecar.doctype if sidecar
-          end
-        end
+      ) : Bool
+        return false if perm.path.size < 2
 
-        "#{perm.domain}.#{perm.path.last}"
+        host_id = "#{perm.domain}.#{perm.path[perm.path.size - 2]}"
+        host = Doctype::DefinitionStore.fetch(db, host_id)
+        return false unless host
+
+        leaf = perm.path.last
+        host.sidecars.values.any? do |ref|
+          _, sidecar_doctype = Util::QualifiedRef.split_doctype(ref.doctype)
+          sidecar_doctype == leaf
+        end
       end
 
       # Checks for cycles in the context set dependency DAG.

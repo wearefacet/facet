@@ -1263,6 +1263,34 @@ describe Facet::Document::Action do
     end
   end
 
+  it "keeps an app row-denial audit event when the action rolls back" do
+    with_temp_doctype("actrowdenyaudit") do |db, domain, doctype|
+      Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
+      Facet::Doctype::DefinitionStore.cache.clear
+      doc_id = create_action_tombstone(db, domain, doctype, "alice")
+      role = rbac_role([
+        rbac_perm("promote", "#{domain}.#{doctype}", ["$mine"]),
+      ])
+      grants = %([{"target": "#{domain}.#{doctype}", "actions": [{"name": "promote", "required": true}]}])
+      app = Facet::RBAC::AppScope.from_content(
+        "action_row_audit", JSON.parse(%({"grants": #{grants}})),
+      )
+      effective = Facet::RBAC::GrantResolver.resolve(app, role)
+      ctx = Facet::RBAC::AuthContext.app_scoped("bob", role, effective, "action_row_audit")
+
+      result = Facet::Document::Action.call(db, domain, doctype, doc_id, "promote", "{}", ctx)
+
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(404)
+      event = db.query_one?(
+        "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'LoginEvent' " \
+        "AND content->>'event' = 'layer1_denied' AND content->>'app' = $1",
+        "action_row_audit", as: JSON::Any)
+      event.should_not be_nil
+      event.not_nil!["details"].as_s.should contain("promote")
+    end
+  end
+
   it "returns 404 for an out-of-scope action on a tombstone without writes" do
     with_temp_doctype("acttombscope") do |db, domain, doctype|
       doc_id = create_action_tombstone(db, domain, doctype, "alice")

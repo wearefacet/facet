@@ -46,7 +46,7 @@ describe "Event::Publisher transaction scopes" do
     end
   end
 
-  it "discards the nested scope events on an uncaught exception and all events on top-level rollback" do
+  it "discards nested scope events on an exception and outer scope events on top-level rollback" do
     with_db do |db|
       expect_raises(Exception, "outer boom") do
         Facet::Database.with_transaction(db) do |txn|
@@ -74,23 +74,54 @@ describe "Event::Publisher transaction scopes" do
     end
   end
 
-  it "discards the whole queue on the top-level rollback" do
-    with_db do |db|
-      # This event is enqueued outside any transaction; the top-level
-      # rollback still discards the whole queue as before.
-      Facet::Event::Publisher.enqueue("core", "DocType", "outside-dropped", "created")
+  it "keeps a second connection's committed events when a savepoint rolls back" do
+    Facet::Database.with_db(:read_only) do |first|
+      with_db do |second|
+        result = Facet::Database.with_transaction(first) do |outer|
+          Facet::Event::Publisher.enqueue("core", "DocType", "outer-kept", "created")
 
-      result = Facet::Database.with_transaction(db) do |_txn|
-        Facet::Event::Publisher.enqueue("core", "DocType", "txn-dropped", "created")
-        Facet::ServiceError.new(422, "top refused")
+          inner = Facet::Database.with_transaction(outer) do |_savepoint|
+            Facet::Event::Publisher.enqueue("core", "DocType", "savepoint-dropped", "created")
+            Facet::Database.with_transaction(second) do
+              Facet::Event::Publisher.enqueue("core", "DocType", "second-kept", "created")
+            end
+            Facet::ServiceError.new(422, "savepoint refused")
+          end
+
+          inner.should be_a(Facet::ServiceError)
+          Facet::Event::Publisher.pending_count.should eq(2)
+          :outer_ok
+        end
+
+        result.should eq(:outer_ok)
+        Facet::Event::Publisher.flush
+        event_manager.events_for("fanout:core.DocType:outer-kept").size.should eq(1)
+        event_manager.events_for("fanout:core.DocType:second-kept").size.should eq(1)
+        event_manager.events_for("fanout:core.DocType:savepoint-dropped").should be_empty
       end
+    end
+  end
 
-      result.should be_a(Facet::ServiceError)
-      Facet::Event::Publisher.pending_count.should eq(0)
+  it "clears unscoped events on top-level rollback but keeps another connection's scope" do
+    Facet::Database.with_db(:read_only) do |first|
+      with_db do |second|
+        Facet::Event::Publisher.enqueue("core", "DocType", "outside-dropped", "created")
 
-      Facet::Event::Publisher.flush
-      event_manager.events_for("fanout:core.DocType:outside-dropped").should be_empty
-      event_manager.events_for("fanout:core.DocType:txn-dropped").should be_empty
+        result = Facet::Database.with_transaction(first) do
+          Facet::Database.with_transaction(second) do
+            Facet::Event::Publisher.enqueue("core", "DocType", "second-kept", "created")
+          end
+          Facet::Event::Publisher.enqueue("core", "DocType", "txn-dropped", "created")
+          Facet::ServiceError.new(422, "top refused")
+        end
+
+        result.should be_a(Facet::ServiceError)
+        Facet::Event::Publisher.pending_count.should eq(1)
+        Facet::Event::Publisher.flush
+        event_manager.events_for("fanout:core.DocType:outside-dropped").should be_empty
+        event_manager.events_for("fanout:core.DocType:txn-dropped").should be_empty
+        event_manager.events_for("fanout:core.DocType:second-kept").size.should eq(1)
+      end
     end
   end
 

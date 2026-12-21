@@ -18,6 +18,7 @@ require "../event"
 require "../error"
 require "../util/projections"
 require "../document/projection_gucs"
+require "../document/row_access"
 
 module Facet
   module Doctype
@@ -59,6 +60,31 @@ module Facet
         body : String,
         auth_context : RBAC::AuthContext = RBAC::AuthContext.system,
         cause : Mutation::Cause? = nil,
+      ) : Result | Facet::ServiceError
+        Database.with_transaction(db, ignore_if_set: true) do |txn|
+          if RBAC::WriteEnforcer.action_denied?("update", "core", "DocType", auth_context)
+            Facet::ServiceError.new(403, "Forbidden")
+          else
+            locked = Document::RowAccess.lock_chain(txn, "core", "DocType", doctype_id)
+            if locked.is_a?(Facet::ServiceError)
+              locked
+            elsif locked.as(Document::RowAccess::Chain).target.nil?
+              Facet::ServiceError.new(404, "Doctype '#{doctype_id}' not found")
+            else
+              update(txn, doctype_id, body, auth_context, cause)
+            end
+          end
+        end
+      end
+
+      # The caller holds the definition lock from this first read through the
+      # write. The domain lock comes later, in the same order as document PATCH.
+      private def self.update(
+        db : DB::Connection,
+        doctype_id : String,
+        body : String,
+        auth_context : RBAC::AuthContext,
+        cause : Mutation::Cause?,
       ) : Result | Facet::ServiceError
         Facet::Telemetry.trace "doctype.update" do |span|
           domain = doctype_id.split('.')[0]

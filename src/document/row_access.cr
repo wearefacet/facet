@@ -13,6 +13,7 @@ module Facet
     module RowAccess
       extend self
 
+      # Maximum ancestors. The target row is counted separately.
       MAX_CHAIN_DEPTH   = 8
       MAX_LOCK_ATTEMPTS = 3
 
@@ -56,6 +57,8 @@ module Facet
 
       # Resolves a reference token. The exact stored id wins over the stripped form.
       def canonical_doc_id(domain : String, doc_type : String, raw_id : String) : String
+        return raw_id unless raw_id.starts_with?("#{domain}.#{doc_type}.")
+
         Database.with_db do |db|
           canonical_doc_id(db, domain, doc_type, raw_id)
         end
@@ -77,33 +80,84 @@ module Facet
       end
 
       # Locks ancestors root-first, then the target, all FOR UPDATE in any state.
-      # Changed links retry in a fresh savepoint, leaving no stale locks.
       # The caller holds the outer transaction. Orphans return a partial chain.
-      # Retry exhaustion answers 409.
       def lock_chain(
         db : DB::Connection,
         domain : String,
         doc_type : String,
         doc_id : String,
       ) : Chain | Facet::ServiceError
+        locked = lock_chains(db, [{domain, doc_type, doc_id}])
+        return locked if locked.is_a?(Facet::ServiceError)
+        locked.as(Array(Chain)).first
+      end
+
+      # Locks the deduplicated rows of several chains in one root-first order.
+      # Every chain is read again under the locks. Changed links retry in a
+      # fresh savepoint, leaving no stale locks. Retry exhaustion answers 409.
+      def lock_chains(
+        db : DB::Connection,
+        keys : Array(Tuple(String, String, String)),
+      ) : Array(Chain) | Facet::ServiceError
         attempt = 0
         loop do
           attempt += 1
           begin
-            chain = Database.with_transaction(db) do |txn|
-              before = read_chain(txn, domain, doc_type, doc_id)
-              before.rows.each do |row|
-                fetch_row(txn, domain, row.doc_type, row.id, lock: true)
+            chains = Database.with_transaction(db) do |txn|
+              before = keys.map { |key| read_chain(txn, key[0], key[1], key[2]) }
+              rows = Set(Tuple(String, String, String)).new
+              before.each_with_index do |chain, index|
+                domain = keys[index][0]
+                chain.rows.each { |row| rows << {domain, row.doc_type, row.id} }
               end
-              after = read_chain(txn, domain, doc_type, doc_id)
+
+              depths = Hash(Tuple(String, String), Int32).new
+              lock_order = rows.to_a.sort_by! do |key|
+                {composition_depth(txn, key[0], key[1], depths), key[0], key[1], key[2]}
+              end
+              lock_order.each do |key|
+                fetch_row(txn, key[0], key[1], key[2], lock: true)
+              end
+
+              after = keys.map { |key| read_chain(txn, key[0], key[1], key[2]) }
               raise ChainChanged.new unless before == after
               after
             end
-            return chain
+            return chains
           rescue ChainChanged
             return Facet::ServiceError.new(409, "Document chain changed while locking — retry the request") if attempt >= MAX_LOCK_ATTEMPTS
           end
         end
+      end
+
+      # Composition depth gives every caller one root-first order. Unknown or
+      # cyclic definitions stop the walk and use the stable document key next.
+      def composition_depth(
+        db : DB::Connection,
+        domain : String,
+        doc_type : String,
+        depths : Hash(Tuple(String, String), Int32),
+      ) : Int32
+        key = {domain, doc_type}
+        if cached = depths[key]?
+          return cached
+        end
+
+        current = doc_type
+        depth = 0
+        visited = Set(String).new
+        while depth < MAX_CHAIN_DEPTH && !visited.includes?(current)
+          visited << current
+          break if domain == "core" && (current == "DocType" || current == "Domain")
+
+          definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{current}")
+          break if definition.nil?
+          parent = definition.member_of
+          break if parent.nil?
+          current = parent
+          depth += 1
+        end
+        depths[key] = depth
       end
 
       # Matches expected refs against a suffix of the locked chain.
@@ -147,7 +201,7 @@ module Facet
         current_id = doc_id
         complete = true
 
-        MAX_CHAIN_DEPTH.times do |depth|
+        (MAX_CHAIN_DEPTH + 1).times do |depth|
           key = {current_type, current_id}
           if visited.includes?(key)
             complete = false
@@ -170,7 +224,7 @@ module Facet
           break if parent_type.nil?
 
           parent_id = row.parent_id
-          if parent_id.nil? || parent_id.empty? || depth + 1 >= MAX_CHAIN_DEPTH
+          if parent_id.nil? || parent_id.empty? || depth >= MAX_CHAIN_DEPTH
             complete = false
             break
           end

@@ -224,6 +224,61 @@ describe "Document write access order" do
       end
     end
   end
+  it "requires live ancestors for a live target" do
+    with_temp_doctype("accessliveparent") do |db, domain, root|
+      fixture = access_spec_setup(db, domain, root)
+      db.exec(
+        "UPDATE projections SET deleted_at = now() WHERE domain = $1 AND doc_type = $2 AND id = $3",
+        domain, fixture.root, fixture.root_id,
+      )
+      ctx = Facet::RBAC::AuthContext.authenticated("alice", rbac_role([
+        rbac_perm("*", "#{domain}.#{fixture.root}"),
+        rbac_perm("*", "#{domain}.#{fixture.child}"),
+      ]))
+      path = access_spec_path(fixture)
+      parents = access_spec_parents(fixture)
+
+      Facet::Database.with_transaction(db) do |txn|
+        access_spec_error(Facet::Document::Access.update(
+          txn, domain, fixture.child, fixture.child_id, ctx, path, parents
+        ), 404)
+        access_spec_error(Facet::Document::Access.delete(
+          txn, domain, fixture.child, fixture.child_id, ctx, path, parents
+        ), 404)
+        access_spec_error(Facet::Document::Access.action(
+          txn, domain, fixture.child, fixture.child_id, "promote", ctx, path, parents
+        ), 404)
+        nil
+      end
+
+      projection = Facet::Mutation::Client.fetch_projection(db, domain, fixture.child, fixture.child_id)
+      projection.deleted_at.should be_nil
+      projection.content["note"].as_s.should eq("original")
+    end
+  end
+
+  it "keeps a class-denial audit event when delete rolls back" do
+    with_temp_doctype("accessdenyaudit") do |db, domain, root|
+      Facet::Doctype::Seed.ensure_doctype(db, "iam", "LoginEvent")
+      Facet::Doctype::DefinitionStore.cache.clear
+      fixture = access_spec_setup(db, domain, root)
+      ctx = access_spec_ctx(fixture, "parent")
+
+      result = Facet::Document::Delete.call(
+        db, domain, fixture.child, fixture.child_id, ctx,
+        authorize_path: access_spec_path(fixture),
+        expected_parents: access_spec_parents(fixture),
+      )
+
+      access_spec_error(result, 403)
+      event = db.query_one?(
+        "SELECT content FROM projections WHERE domain = 'iam' AND doc_type = 'LoginEvent' " \
+        "AND content->>'event' = 'layer1_denied' AND content->>'app' = $1",
+        "app_composition", as: JSON::Any)
+      event.should_not be_nil
+      event.not_nil!["details"].as_s.should contain("delete")
+    end
+  end
 end
 
 describe "App document-path grants" do

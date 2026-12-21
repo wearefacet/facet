@@ -65,7 +65,7 @@ module Facet
         host_id = RowAccess.canonical_doc_id(db, host_domain, host_doctype, host_id)
         host_chain = lock_live_host(db, host_domain, host_doctype, host_id)
         return host_chain if host_chain.is_a?(Facet::ServiceError)
-        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.parent_authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
+        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
 
         # Gate 2: the cross-domain nested grant (`create hr.Employee.Comment`).
         # Flat grants on the sidecar doctype do not participate — the host
@@ -121,7 +121,7 @@ module Facet
         if RBAC::ReadEnforcer.read_denied?(host_domain, host_doctype, auth_ctx)
           return Facet::ServiceError.new(403, "Forbidden")
         end
-        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.parent_authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
+        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
 
         # Secondary read gate: the caller must hold a nested read grant
         # (`read hr.Employee.Comment`). Prefix matching lets a host `read`
@@ -177,7 +177,7 @@ module Facet
         if RBAC::ReadEnforcer.read_denied?(host_domain, host_doctype, auth_ctx)
           return Facet::ServiceError.new(403, "Forbidden")
         end
-        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.parent_authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
+        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
 
         sidecar_domain, sidecar_doctype = split_qualified(sidecar_ref.doctype)
         unless RBAC::ReadEnforcer.sidecar_authorized?(db, host_domain, host_doctype, sidecar_domain, sidecar_doctype, auth_ctx)
@@ -217,7 +217,7 @@ module Facet
         host_id = RowAccess.canonical_doc_id(db, host_domain, host_doctype, host_id)
         host_chain = lock_live_host(db, host_domain, host_doctype, host_id)
         return host_chain if host_chain.is_a?(Facet::ServiceError)
-        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.parent_authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
+        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
 
         sidecar_domain, sidecar_doctype = split_qualified(sidecar_ref.doctype)
         return Facet::ServiceError.new(403, "Forbidden") unless RBAC::WriteEnforcer.authorize_sidecar_update(db, host_domain, host_doctype, sidecar_domain, sidecar_doctype, auth_ctx)
@@ -255,7 +255,7 @@ module Facet
         host_id = RowAccess.canonical_doc_id(db, host_domain, host_doctype, host_id)
         host_chain = lock_live_host(db, host_domain, host_doctype, host_id)
         return host_chain if host_chain.is_a?(Facet::ServiceError)
-        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.parent_authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
+        return Facet::ServiceError.new(404, "Not found") unless RBAC::ReadEnforcer.authorized?(db, host_domain, host_doctype, host_id, auth_ctx)
 
         sidecar_domain, sidecar_doctype = split_qualified(sidecar_ref.doctype)
         return Facet::ServiceError.new(403, "Forbidden") unless RBAC::WriteEnforcer.authorize_sidecar_delete(db, host_domain, host_doctype, sidecar_domain, sidecar_doctype, auth_ctx)

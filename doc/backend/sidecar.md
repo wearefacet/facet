@@ -35,8 +35,12 @@ The sidecar contract is:
   host-scoped path (`create hr.Employee.Comment`), whose denial answers
   403.
   The path is prefix-matched, so a host permission implies the nested
-  grant for the same action. Flat grants on the sidecar doctype
-  (`core.Comment`) serve the flat endpoint only and do not participate.
+  grant for the same action. The host check uses the normal single-row
+  enforcer and covers the whole host ancestor chain. Flat grants on the
+  sidecar doctype (`core.Comment`) serve the flat endpoint only and do not
+  participate. A named scope on the nested sidecar target is rejected at
+  authoring time and refused at runtime; the route cannot enforce it
+  unambiguously.
 - **Author-ownership anchor, not composition.** A sidecar record carries
   its own ownership anchor (for `core.Comment`, the `author` field is
   forced by the Lua `create` hook from the caller's identity). The
@@ -242,14 +246,13 @@ the caller-write / read-only / replicated gate through `trusted_write_fields`
 (and the reference filter check through `trusted_reference_fields`). Every
 other read-only or replicated sidecar field is still refused.
 
-After the host read gate, `create` locks the host projection row
-`FOR UPDATE` and requires it to be live — it exists and is not
-soft-deleted (`RowAccess.lock_live_projection_for_update`, B-344). A
-missing or tombstoned host answers the non-disclosing 404 for every
-principal: `parent_authorized?` returns true immediately for the system
-bypass, so the handler carries the existence check itself. The row lock
-holds to the end of the transaction, so a concurrent host delete cannot
-commit between the gate and the create.
+After the class read gate, `create` uses `RowAccess.lock_chain` to lock
+the live host ancestor chain root-first and requires a complete live
+chain. `ReadEnforcer.authorized?` then checks the host row and every
+ancestor scope before the route trusts the `target` reference. A missing,
+tombstoned, or out-of-scope host answers the non-disclosing 404 for every
+principal. The locks hold to the end of the transaction, so a concurrent
+host delete or reparent cannot commit between the gate and the create.
 
 ## Authorization
 
@@ -259,20 +262,20 @@ A nested sidecar create or list runs two authorization gates in order:
 
 1. **Host read gate.** The class check runs first
    (`ReadEnforcer.read_denied?`): a caller that holds no read permission
-   on the host doctype at all answers 403. `ReadEnforcer.parent_authorized?`
-   then checks the caller can read the host record: a missing host, or
-   one a grant holder cannot see, answers the non-disclosing 404 — the
-   handler does NOT distinguish the two. The
-   system bypass answers true with no row check; the handler-level host
-   lock below supplies the existence check for every principal.
+   on the host doctype at all answers 403. Write handlers lock the live
+   host chain, then `ReadEnforcer.authorized?` checks the host record and
+   its full ancestor chain. A missing host, a broken chain, or one a grant
+   holder cannot see answers the non-disclosing 404 — the handler does NOT
+   distinguish these cases. The chain lock supplies the existence check
+   for every principal, including System.
 2. **Nested sidecar grant gate.** A permission for the action on the
    host-scoped path (`create hr.Employee.Comment` /
    `read hr.Employee.Comment`). The path is prefix-matched, so a host
    permission implies the nested grant for the same action (`read
    hr.Employee` ⇒ `read hr.Employee.Comment`; `create hr.Employee` ⇒
-   `create hr.Employee.Comment`). A scoped nested match authorises the
-   action — the host read gate already restricts to reachable host
-   records.
+   `create hr.Employee.Comment`). A scoped grant that names only the
+   nested sidecar path is refused because the route cannot enforce that
+   scope. Host-prefix grants keep their existing behavior.
 
 Flat grants on the sidecar doctype (`create core.Comment`) do NOT
 authorise the nested routes — they serve the flat endpoint only.
@@ -493,9 +496,9 @@ Content-Type: application/json
    resolves the `SidecarRef` for `"comments"`, and:
    - Gate 1: the host read gate. A caller with no read grant on the host
      doctype returns `403 Forbidden` (`ReadEnforcer.read_denied?`); a
-     missing host, or one a grant holder cannot see, returns
-     `404 Not found` (`ReadEnforcer.parent_authorized?(db, "hr",
-     "Employee", "01HQ...", ctx)`).
+     missing host, broken ancestor chain, or one a grant holder cannot
+     see, returns `404 Not found` (`ReadEnforcer.authorized?(db, "hr",
+     "Employee", "01HQ...", ctx)` after `RowAccess.lock_chain`).
    - Gate 2: `WriteEnforcer.authorize_sidecar_create(db, "hr", "Employee", "core", "Comment", ctx)`.
      A denial returns `403 Forbidden`.
 3. The handler rejects the declared reference column (`target`) in the body

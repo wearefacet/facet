@@ -1051,18 +1051,7 @@ module Facet
         definition : Doctype::DoctypeDefinition,
         auth_context : RBAC::AuthContext,
       ) : NamedTuple(display_name: Bool, search: Bool)
-        Doctype::Validation.shared_column_leaks(definition, visible_tags_for(auth_context, definition))
-      end
-
-      # The caller's effective tag set for the doctype, or `nil` for a
-      # bypass principal (System / Preview) that sees every field.
-      private def self.visible_tags_for(
-        auth_context : RBAC::AuthContext,
-        definition : Doctype::DoctypeDefinition,
-      ) : Set(String)?
-        return nil if auth_context.system? || auth_context.preview?
-        principal = auth_context.principal.as(RBAC::Principal::Real)
-        principal.active_role.tags_for(definition.domain, [definition.doctype])
+        Doctype::Validation.shared_column_leaks(definition, RBAC::FieldVisibility.visible_tags_for(auth_context, definition))
       end
 
       # Applies the field-level read mask to each item. Extracted so `call`

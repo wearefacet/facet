@@ -177,6 +177,63 @@ describe "GET /Api/iam/apps/:slug/discovery" do
     end
   end
 
+  it "keeps a flat child action when the ancestors grant only read" do
+    with_db do |db|
+      role_id = create_discovery_role(db, "disc_flat_child_action", [
+        oauth_perm("read", "crm.Contact"),
+        oauth_perm("promote", "crm.Comment"),
+      ])
+      app_id, _client_id = create_test_app(db, "disc-flat-child-action",
+        grants: [
+          oauth_grant("crm.Contact", [oauth_action("read", required: true)]),
+          oauth_grant("crm.Comment", [oauth_action("promote", required: true)]),
+        ])
+      account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+
+      contact = Facet::Document::Create.call(db, "crm", "Contact",
+        %({"name": "Flat child"}), Facet::RBAC::AuthContext.system)
+      contact_id = contact.as(Facet::Document::Create::Result).projection.id
+      comment = Facet::Document::Create.call(db, "crm", "Comment",
+        %({"body": "Flat action"}), Facet::RBAC::AuthContext.system,
+        meta_overrides: {"parent_id" => JSON::Any.new(contact_id)})
+      comment_id = comment.as(Facet::Document::Create::Result).projection.id
+
+      token = sign_app_token(account_id, role_id, app_id)
+      headers = bearer_headers(token)
+      headers["Content-Type"] = "application/json"
+      action = call_api(HTTP::Request.new(
+        "POST", "/Api/crm/Comment/#{comment_id}/promote", headers, "{}"))
+      assert_http_status(action, 200)
+
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, role_id))
+      assert_http_status(resp, 200)
+      doctypes = JSON.parse(resp.body)["doctypes"].as_h
+      doctypes.keys.sort!.should eq(["crm.Comment", "crm.Contact"])
+      doctypes["crm.Comment"]["actions"].as_h.keys.should eq(["promote"])
+    end
+  end
+
+  it "keeps nested child create on the per-level action rule" do
+    with_db do |db|
+      role_id = create_discovery_role(db, "disc_child_create_gap", [
+        oauth_perm("read", "crm.Contact"),
+        oauth_perm("create", "crm.Comment"),
+      ])
+      app_id, _client_id = create_test_app(db, "disc-child-create-gap",
+        grants: [
+          oauth_grant("crm.Contact", [oauth_action("read", required: true)]),
+          oauth_grant("crm.Comment", [oauth_action("create", required: true)]),
+        ])
+      account_id = create_test_account(db, roles: [role_id], default_role: role_id)
+
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, role_id))
+      assert_http_status(resp, 200)
+      JSON.parse(resp.body)["doctypes"].as_h.keys.should eq(["crm.Contact"])
+    end
+  end
+
   it "masks a tagged field and a nested tagged field for a narrower visible_tags set" do
     with_db do |db|
       role_id = create_discovery_role(db, "disc_masked", [oauth_perm("read", "*.*")], tags: ["default"])
@@ -216,6 +273,41 @@ describe "GET /Api/iam/apps/:slug/discovery" do
       body["doctypes"].as_h.keys.sort!.should eq(["crm.Comment", "crm.Contact", "crm.Deal"])
       body["permissions"].as_h.keys.should eq(["crm.*"])
       body["grants"][0]["target"].as_s.should eq("crm.*")
+    end
+  end
+
+  it "does not expand a wildcard action through an unreadable ancestor" do
+    with_db do |db|
+      role_id = create_discovery_role(db, "disc_wild_parent_gap", [
+        oauth_perm("read", "crm.Deal"),
+        oauth_perm("promote", "*.*"),
+      ])
+      readable_role = create_discovery_role(db, "disc_wild_parent_read", [
+        oauth_perm("read", "crm.Contact"),
+        oauth_perm("read", "crm.Deal"),
+        oauth_perm("promote", "*.*"),
+      ])
+      app_id, _client_id = create_test_app(db, "disc-wild-parent-gap",
+        grants: [oauth_grant("crm.Deal", [oauth_action("read", required: true)])])
+      rewrite_app_grants(db, app_id,
+        %([{"target": "crm.*", "actions": [
+          {"name": "read", "required": true},
+          {"name": "promote", "required": true}
+        ]}]))
+      account_id = create_test_account(db, roles: [role_id, readable_role], default_role: role_id)
+
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery",
+        discovery_session_headers(account_id, role_id))
+      assert_http_status(resp, 200)
+      doctypes = JSON.parse(resp.body)["doctypes"].as_h
+      doctypes.has_key?("crm.Deal").should be_true
+      doctypes.has_key?("crm.Comment").should be_false
+
+      resp = get_discovery("/Api/iam/apps/#{app_slug(db, app_id)}/discovery?role=#{readable_role}",
+        discovery_session_headers(account_id, role_id))
+      assert_http_status(resp, 200)
+      comment = JSON.parse(resp.body)["doctypes"]["crm.Comment"]
+      comment["actions"].as_h.keys.should eq(["promote"])
     end
   end
 
@@ -1058,7 +1150,9 @@ private def seed_discovery_crm(db) : Nil
     "doctype": "Comment", "domain": "crm", "schema_version": 1,
     "aggregate_root": false, "member_of": "Contact",
     "description": "A note on a contact",
-    "fields": {"body": {"type": "string", "required": true}}
+    "fields": {"body": {"type": "string", "required": true}},
+    "actions": {"promote": {"args": {}}},
+    "script": "local export = {}\\nfunction export.promote(ctx) return true end\\nreturn export"
   }))
   create_discovery_doctype(db, "crm.Deal", %({
     "doctype": "Deal", "domain": "crm", "schema_version": 1,

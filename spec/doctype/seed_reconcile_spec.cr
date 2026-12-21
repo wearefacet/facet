@@ -21,7 +21,7 @@ require "json"
 #   - a seed `schema_version` bump applies as the automated system-doctype
 #     migration (a database holding the pre-bump definition and stale role
 #     documents upgrades; the stale documents lazily migrate on read)
-#   - a deleted seed document is re-created by the documents pass
+#   - a deleted seed document stays deleted during the documents pass
 #   - a busy reconcile lock skips the pass
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -145,7 +145,7 @@ describe "Doctype::Seed reconcile" do
     end
   end
 
-  it "re-creates a seed document deleted from the database" do
+  it "keeps a deleted seed document deleted during the documents pass" do
     with_db do |db|
       restore_seeded_baseline(db)
 
@@ -155,12 +155,53 @@ describe "Doctype::Seed reconcile" do
       )
       deleted = Facet::Document::Delete.call(db, "core", "DocumentView", view_id, Facet::RBAC::AuthContext.system)
       deleted.should be_a(Facet::Document::Delete::Result)
+      content_before = db.query_one(
+        "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' AND id = $1",
+        view_id, as: JSON::Any)
 
       report = Facet::Doctype::Seed.seed(db)
 
-      # The definition pass saw no drift; the documents pass restored the row.
       report.empty?.should be_true
-      Facet::Util::Projections.exists?(db, "core", "DocumentView", view_id).should be_true
+      Facet::Util::Projections.exists?(db, "core", "DocumentView", view_id).should be_false
+      Facet::Util::Projections.row_exists?(db, "core", "DocumentView", view_id).should be_true
+      db.query_one(
+        "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' AND id = $1",
+        view_id, as: JSON::Any).should eq(content_before)
+    end
+  end
+
+  it "fills missing documents without restoring tombstones when the definition exists" do
+    with_db do |db|
+      restore_seeded_baseline(db)
+      view_ids = db.query_all(
+        "SELECT id FROM projections
+         WHERE domain = 'core' AND doc_type = 'DocumentView' AND deleted_at IS NULL
+         ORDER BY id LIMIT 2",
+        as: String,
+      )
+      view_ids.size.should eq(2)
+      missing_id = view_ids[0]
+      tombstone_id = view_ids[1]
+
+      deleted = Facet::Document::Delete.call(db, "core", "DocumentView", tombstone_id, Facet::RBAC::AuthContext.system)
+      deleted.should be_a(Facet::Document::Delete::Result)
+      content_before = db.query_one(
+        "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' AND id = $1",
+        tombstone_id, as: JSON::Any)
+      db.exec(
+        "DELETE FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' AND id = $1",
+        missing_id,
+      )
+
+      created = Facet::Doctype::Seed.ensure_doctype(db, "core", "DocumentView")
+
+      created.should be_false
+      Facet::Util::Projections.exists?(db, "core", "DocumentView", missing_id).should be_true
+      Facet::Util::Projections.exists?(db, "core", "DocumentView", tombstone_id).should be_false
+      Facet::Util::Projections.row_exists?(db, "core", "DocumentView", tombstone_id).should be_true
+      db.query_one(
+        "SELECT content FROM projections WHERE domain = 'core' AND doc_type = 'DocumentView' AND id = $1",
+        tombstone_id, as: JSON::Any).should eq(content_before)
     end
   end
 

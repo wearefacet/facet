@@ -27,7 +27,9 @@ module Facet
         return locked if locked.is_a?(Facet::ServiceError)
         chain = locked.as(RowAccess::Chain)
 
-        unless chain.live? && RowAccess.parents_match?(chain, expected_parents, include_target: true)
+        # The locked parent rows become the new child's ancestors.
+        unless chain.live? && chain.rows.size <= RowAccess::MAX_CHAIN_DEPTH &&
+               RowAccess.parents_match?(chain, expected_parents, include_target: true)
           return parent_unavailable(domain, parent_type, parent_id)
         end
 

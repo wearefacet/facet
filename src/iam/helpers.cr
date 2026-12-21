@@ -144,6 +144,26 @@ module Facet
           app: app_id)
       end
 
+      # Writes the denial outside the caller's transaction when one is open,
+      # so the refused operation's rollback does not remove the audit row.
+      def self.write_layer1_denial_independent(
+        db : DB::Connection,
+        auth_context : RBAC::AuthContext,
+        action : String,
+        domain : String,
+        doctype_path : Array(String),
+      ) : Nil
+        if Database.transaction_open?(db)
+          Database.with_independent_connection(resource: "iam") do |audit_db|
+            write_layer1_denial(audit_db, auth_context, action, domain, doctype_path)
+          end
+        else
+          write_layer1_denial(db, auth_context, action, domain, doctype_path)
+        end
+      rescue ex
+        Log.error { "Failed to write layer1 denial event: #{ex.message}" }
+      end
+
       # Writes a `field_write_denied` LoginEvent when a caller is refused a
       # write into a field the active role cannot see. Unlike the Layer-1
       # helper, the refusal is not app-specific: an ordinary browser

@@ -107,6 +107,36 @@ describe Facet::HTTP::Helpers do
     end
   end
 
+  describe ".canonical_doc_id" do
+    it "returns a bare id without checking out a primary connection" do
+      cluster = Facet::Database::ClusterConfig.new(
+        databases: [
+          Facet::Database::ClusterDatabase.new(
+            name: "spec_main",
+            url: ENV.fetch("DATABASE_URL"),
+            resources: ["*"],
+            initial_pool_size: 1,
+            max_pool_size: 1,
+            checkout_timeout_s: 0.05,
+          ),
+        ],
+      )
+      Facet::Database.init(cluster)
+      primary = nil
+      Facet::Database.each_pool do |_database, role, pool|
+        primary = pool if role == "rw"
+      end
+      held = primary.as(DB::Database).checkout
+      begin
+        raw_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        Facet::HTTP::Helpers.canonical_doc_id("crm", "Contact", raw_id).should eq(raw_id)
+      ensure
+        held.release
+        init_suite_database_pool
+      end
+    end
+  end
+
   describe ".lock_chain" do
     it "uses the stored parent id and locks the parent and child" do
       with_temp_doctype("hr") do |db, domain, parent_dt|

@@ -7,6 +7,7 @@ require "pg"
 require "../../src/doctype"
 require "../../src/document"
 require "../../src/rbac"
+require "../support/composition_helper"
 
 private def create_read_tombstone(db : DB::Connection, domain : String, doctype : String, owner_id : String) : String
   ensure_domain(db, domain)
@@ -179,6 +180,73 @@ describe Facet::Document::Read do
       result.should be_a(Facet::Document::Read::Result)
       read = result.as(Facet::Document::Read::Result)
       read.migrated.should be_false
+    end
+  end
+
+  it "returns 404 for a live child under a deleted parent" do
+    with_temp_doctype("readliveparent") do |db, domain, root|
+      ensure_domain(db, domain)
+      child = "#{root}Item"
+      grand = "#{root}Note"
+      composition_define_trio(db, domain, root, child, grand)
+      root_id = composition_create_root(db, domain, root)
+      child_id = composition_create_child(db, domain, child, root_id)
+      db.exec(
+        "UPDATE projections SET deleted_at = now() WHERE domain = $1 AND doc_type = $2 AND id = $3",
+        domain, root, root_id,
+      )
+      ctx = composition_ctx([
+        rbac_perm("read", "#{domain}.#{root}"),
+        rbac_perm("read", "#{domain}.#{child}"),
+      ])
+
+      result = Facet::Document::Read.call(db, domain, child, child_id, ctx)
+
+      result.should be_a(Facet::ServiceError)
+      result.as(Facet::ServiceError).status.should eq(404)
+    end
+  end
+
+  it "omits a tombstone label derived from an invisible field" do
+    with_temp_doctype("readlabel") do |db, domain, doctype|
+      ensure_domain(db, domain)
+      qualified = "#{domain}.#{doctype}"
+      definition = %({
+        "doctype": "#{doctype}", "domain": "#{domain}", "schema_version": 1,
+        "aggregate_root": true, "display_name": "{{ name }} {{ salary }}",
+        "search": "{{ name }} {{ salary }}",
+        "fields": {
+          "name": {"type": "string"},
+          "salary": {"type": "string", "tags": ["payroll"]}
+        }
+      })
+      Facet::Mutation::Client.create(
+        db, "core", "DocType", doc_id: qualified, content: definition,
+        meta: %({"parent_id": "#{domain}"}), actioner_id: "system:test",
+      )
+      Facet::Doctype::DefinitionStore.invalidate(qualified)
+      created = expect_create_success(Facet::Document::Create.call(
+        db, domain, doctype, %({"name": "Alice", "salary": "SecretSalary42"}),
+        Facet::RBAC::AuthContext.system,
+      ))
+      doc_id = created.projection.id
+      Facet::Document::Delete.call(
+        db, domain, doctype, doc_id, Facet::RBAC::AuthContext.system
+      ).should be_a(Facet::Document::Delete::Result)
+      role = Facet::RBAC::ActiveRole.new(
+        role_id: "read_label_limited",
+        visible_tags: Set{"default"},
+        permissions: [Facet::RBAC::Permission.new(action: "read", domain: domain, path: [doctype])],
+      )
+      auth = Facet::RBAC::AuthContext.authenticated("alice", role)
+
+      result = Facet::Document::Read.call(db, domain, doctype, doc_id, auth)
+
+      result.should be_a(Facet::ServiceError)
+      error = result.as(Facet::ServiceError)
+      error.status.should eq(410)
+      error.meta.not_nil!.has_key?("display_name").should be_false
+      error.meta.not_nil!["deleted_at"].should_not be_empty
     end
   end
 

@@ -168,6 +168,9 @@ module Facet
 
         # 3. Extract optional $children
         children_raw = parsed_hash["$children"]?.try(&.as_h?) || {} of String => JSON::Any
+        has_child_rows = children_raw.any? do |_rel_name, child_bodies|
+          child_bodies.as_a?.try(&.present?) == true
+        end
 
         # 4. Fetch the parent doctype definition
         doctype_id = "#{domain}.#{doc_type}"
@@ -179,8 +182,8 @@ module Facet
           return error
         end
 
-        # 6. Create the parent document, then authorize read on the new row
-        # before creating its children.
+        # 6. Create the parent document. Authorize read on the new row only
+        # when a child row will use it as a parent.
         parent_meta = parent_id.try { |id| {"parent_id" => JSON::Any.new(id)} }
         expected_parents = parent_id.try { ancestor_refs }
         parent_created = Document::Create.create_from_parsed(
@@ -192,13 +195,15 @@ module Facet
         parent_projection = parent_created.projection
         parent_mut_id = parent_created.mutation_id
 
-        # A compound parent is about to be used as an ancestor: authorize
-        # read access on the new row (and every ancestor) before creating
-        # its children. Failure rolls the complete compound create back.
-        if read_error = Document::Create.authorize_parent_read(
-             db, domain, doc_type, parent_projection.id, auth_context,
-           )
-          return read_error
+        # A compound parent with child rows is about to be used as an
+        # ancestor: authorize read access on the new row (and every ancestor)
+        # before creating its children. Failure rolls the complete create back.
+        if has_child_rows
+          if read_error = Document::Create.authorize_parent_read(
+               db, domain, doc_type, parent_projection.id, auth_context,
+             )
+            return read_error
+          end
         end
 
         # 7. Process children — all or nothing. The children authorize on

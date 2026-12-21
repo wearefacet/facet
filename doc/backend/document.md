@@ -197,10 +197,12 @@ Paths are fully qualified with array indices: `avatars[0].file`, not `avatars`. 
 1. Check the class gate. A denial answers `403` before a target row read.
 2. Resolve the id and lock the chain. A missing target answers `404`.
 3. Compare the URL parents with the locked links. A mismatch answers `404`.
-4. Check relation and row scope, including tombstones. A denial answers `404`.
+4. Check relation and row scope. A live target requires live ancestors. A deleted target uses the tombstone-aware check. A denial answers `404`.
 5. Answer `410` for a visible tombstone.
 
-`RowAccess.lock_chain(db, domain, doc_type, doc_id)` reads the stored parent links, locks ancestors root-first and then the target with `FOR UPDATE`, and reads the links again. A changed chain retries inside a new savepoint. Three failed attempts answer `409`. The caller holds the outer transaction.
+`RowAccess.lock_chain(db, domain, doc_type, doc_id)` reads the stored parent links, locks ancestors root-first and then the target with `FOR UPDATE`, and reads the links again. A changed chain retries inside a new savepoint. Three failed attempts answer `409`. The caller holds the outer transaction. The chain allows eight ancestors plus the target. Create applies the same ancestor limit before it inserts a child.
+
+`RowAccess.lock_chains(db, keys)` locks the deduplicated rows of several chains in one composition-depth order, then reads every chain again. Cluster rollback uses it so shared ancestors cannot be locked in opposite orders.
 
 The result contains the target state, the ancestors found, and chain completeness. Locking tolerates an orphan so it remains deletable. Create requires a live and complete chain. A `CollectionView` or `DocumentView` locks its `DocType` parent only; it does not walk to `Domain`.
 
@@ -289,7 +291,7 @@ Facet::Document::CreateWithChildren.call(
 | `Result` | `projection`, `mutation_id`, `children : Hash(String, Array(ChildResult))` | Success — children grouped by relationship name |
 | `Error` | `status : Int32`, `message : String`, `details : Array(ValidationError)?` | Failure — see [`ValidationError`](../../../src/validation_error.cr) (`field`/`message`/`code`) |
 
-All creates (parent + children) run in a single PG transaction (`ignore_if_set: true`). After the parent is inserted, `RelationResolver.authorize_parent_read` authorizes read access on the new parent (and every ancestor) before its children are created. If any child fails (RBAC, validation, script error), the entire operation is rolled back, including the parent. The HTTP route dispatches to `CreateWithChildren` automatically when the body contains a `$content` key.
+All creates (parent + children) run in a single PG transaction (`ignore_if_set: true`). When at least one child row will be created, `RelationResolver.authorize_parent_read` authorizes read access on the new parent (and every ancestor) after the parent insert and before the child creates. A `$content`-only body, an empty `$children` map, and empty child arrays do not add this parent-read check. If any child fails (RBAC, validation, script error), the entire operation is rolled back, including the parent. The HTTP route dispatches to `CreateWithChildren` automatically when the body contains a `$content` key.
 
 A compound body carries exactly two top-level keys, `$content` and `$children`. Any other top-level key answers `422` naming it — a relationship name sent bare (e.g. `{"$content": …, "lines": […]}`) is refused, not silently dropped. Child rows go under `$children.<relationship_name>`.
 

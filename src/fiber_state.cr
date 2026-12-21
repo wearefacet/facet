@@ -60,12 +60,10 @@ class Fiber
   # Event publish queue (set by Event::Publisher).
   property event_publish_queue : Array(Facet::Event::Publisher::PendingEvent)?
 
-  # Active transaction event scopes for the current fiber, innermost last.
-  # Pushed by `Database.enter_transaction` and popped by
-  # `Database.leave_transaction` / `rollback_transaction`. An event takes the
-  # top scope at enqueue time so a savepoint rollback can discard only the
-  # events of the rolled-back frame. Lazily allocated — fibers that never
-  # open a transaction keep it nil.
+  # Active transaction event scopes in dynamic call order, innermost last.
+  # Each scope names its connection and links only to a parent on that same
+  # connection. An event takes the top scope at enqueue time. Lazily allocated
+  # — fibers that never open a transaction keep it nil.
   property event_scope_stack : Array(Facet::Event::Publisher::Scope)?
 
   # Telemetry suppression depth for the current fiber. Incremented by

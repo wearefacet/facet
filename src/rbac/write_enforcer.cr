@@ -228,8 +228,8 @@ module Facet
       #
       # Two-gate contract (host gate runs first in the handler):
       #
-      # 1. **Host read gate** — `ReadEnforcer.parent_authorized?` on the
-      #    host record, run by the handler before this call.
+      # 1. **Host read gate** — `ReadEnforcer.authorized?` on the host
+      #    record and its ancestor chain, run by the handler before this call.
       # 2. **Nested grant** — a `create` permission on the host-scoped
       #    path (`create hr.Employee.Comment`). The path is prefix-matched,
       #    so a host `create` grant implies the nested grant. Flat grants

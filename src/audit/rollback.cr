@@ -506,10 +506,8 @@ module Facet
         # Lock every affected chain before any cluster authorization or replay.
         # A missing target is deliberate: history-only cluster members keep their
         # existing delete or snapshot behavior instead of gaining a new 404.
-        ordered.each do |doc|
-          locked = Facet::Document::RowAccess.lock_chain(db, doc[0], doc[1], doc[2])
-          return locked if locked.is_a?(Facet::ServiceError)
-        end
+        locked = Facet::Document::RowAccess.lock_chains(db, ordered)
+        return locked if locked.is_a?(Facet::ServiceError)
 
         # Every affected document passes its own action enforcer and transition
         # gates after all locks are held. One denial aborts the complete cluster.
@@ -587,46 +585,16 @@ module Facet
       end
 
       # Returns affected documents in composition-depth order, then by their
-      # stable document key. This total sort chooses the lock order.
+      # stable document key. Preflight and replay use this order; lock_chains
+      # independently sorts the full row set.
       private def self.cluster_lock_order(
         db : DB::Connection,
         keys : Array(Tuple(String, String, String)),
       ) : Array(Tuple(String, String, String))
         depths = Hash(Tuple(String, String), Int32).new
         keys.sort_by! do |doc|
-          {cluster_depth(db, doc[0], doc[1], depths), doc[0], doc[1], doc[2]}
+          {Facet::Document::RowAccess.composition_depth(db, doc[0], doc[1], depths), doc[0], doc[1], doc[2]}
         end
-      end
-
-      # Composition depth comes from definitions, so parent doctypes sort
-      # before child doctypes. Unknown or cyclic definitions stop the walk and
-      # use the stable document key as the tie-breaker.
-      private def self.cluster_depth(
-        db : DB::Connection,
-        domain : String,
-        doc_type : String,
-        depths : Hash(Tuple(String, String), Int32),
-      ) : Int32
-        key = {domain, doc_type}
-        if cached = depths[key]?
-          return cached
-        end
-
-        current = doc_type
-        depth = 0
-        visited = Set(String).new
-        while depth < Facet::Document::RowAccess::MAX_CHAIN_DEPTH && !visited.includes?(current)
-          visited << current
-          break if domain == "core" && (current == "DocType" || current == "Domain")
-
-          definition = Doctype::DefinitionStore.fetch(db, "#{domain}.#{current}")
-          break if definition.nil?
-          parent = definition.member_of
-          break if parent.nil?
-          current = parent
-          depth += 1
-        end
-        depths[key] = depth
       end
 
       # True when the document was already tombstoned before the cluster's

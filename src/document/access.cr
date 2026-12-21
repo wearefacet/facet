@@ -92,7 +92,7 @@ module Facet
           return not_found(domain, doc_type, canonical_id)
         end
 
-        if error = row_error(db, action, domain, doc_type, canonical_id, auth_context, authorize_path, skip_authorization)
+        if error = row_error(db, action, domain, doc_type, canonical_id, auth_context, authorize_path, skip_authorization, target.deleted)
           return error
         end
 
@@ -126,20 +126,21 @@ module Facet
         auth_context : RBAC::AuthContext,
         authorize_path : Array(String)?,
         skip_authorization : Bool,
+        target_deleted : Bool,
       ) : Facet::ServiceError?
         return nil if skip_authorization
 
         authorized = case action
                      when "update"
-                       RBAC::WriteEnforcer.authorize_update(db, domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: true)
+                       RBAC::WriteEnforcer.authorize_update(db, domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: target_deleted)
                      when "delete"
-                       RBAC::WriteEnforcer.authorize_delete(db, domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: true)
+                       RBAC::WriteEnforcer.authorize_delete(db, domain, doc_type, doc_id, auth_context, authorize_path, include_deleted: target_deleted)
                      else
-                       RBAC::WriteEnforcer.authorize_action(db, domain, doc_type, doc_id, action, auth_context, authorize_path, include_deleted: true)
+                       RBAC::WriteEnforcer.authorize_action(db, domain, doc_type, doc_id, action, auth_context, authorize_path, include_deleted: target_deleted)
                      end
         return nil if authorized
 
-        IAM::Helpers.write_layer1_denial(db, auth_context, action, domain, authorize_path || [doc_type])
+        IAM::Helpers.write_layer1_denial_independent(db, auth_context, action, domain, authorize_path || [doc_type])
         not_found(domain, doc_type, doc_id)
       end
 
@@ -150,7 +151,7 @@ module Facet
         domain : String,
         path : Array(String),
       ) : Facet::ServiceError
-        IAM::Helpers.write_layer1_denial(db, auth_context, action, domain, path)
+        IAM::Helpers.write_layer1_denial_independent(db, auth_context, action, domain, path)
         Facet::ServiceError.new(403, "Forbidden")
       end
 

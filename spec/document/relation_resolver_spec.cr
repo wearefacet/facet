@@ -8,6 +8,55 @@ require "../../src/document"
 require "../../src/rbac"
 require "../support/composition_helper"
 
+private def relation_depth_define_chain(db, domain, root, depth) : Array(String)
+  types = Array(String).new(depth + 1) do |level|
+    level == 0 ? root : "#{root}L#{level}"
+  end
+  types.each_with_index do |doc_type, level|
+    aggregation = if level == 0
+                    %("aggregate_root": true, "search": "{{ name }}",)
+                  else
+                    %("member_of": "#{types[level - 1]}",)
+                  end
+    children = if level < depth
+                 %("children": {"items": {"doctype": "#{types[level + 1]}", "collection": true}},)
+               else
+                 ""
+               end
+    body = %({"doctype": "#{doc_type}", "domain": "#{domain}", "schema_version": 1, #{aggregation} #{children} "fields": {"name": {"type": "string"}}})
+    expect_create_success(Facet::Document::Create.call(db, "core", "DocType", body, composition_system))
+  end
+  types
+end
+
+private def relation_depth_create_row(db, domain, doc_type, parent_id : String? = nil) : String
+  id = Facet::Util::ScriptHelpers.ulid
+  meta = parent_id ? %({"parent_id": #{parent_id.to_json}}) : "{}"
+  Facet::Mutation::Client.create(
+    db, domain, doc_type,
+    doc_id: id,
+    content: %({"name": "deep"}),
+    meta: meta,
+    actioner_id: "system:test",
+  )
+  id
+end
+
+private def relation_depth_create_rows(db, domain, types, count) : Array(String)
+  ids = [] of String
+  count.times do |level|
+    parent_id = level == 0 ? nil : ids[level - 1]
+    ids << relation_depth_create_row(db, domain, types[level], parent_id)
+  end
+  ids
+end
+
+private def relation_depth_parents(types, ids, count) : Array(Facet::Document::RowAccess::ParentRef)
+  (0...count).map do |level|
+    Facet::Document::RowAccess::ParentRef.new(types[level], ids[level])
+  end
+end
+
 describe "Document child relation resolution" do
   it "verifies every actual parent link in a deep chain" do
     with_temp_doctype("link") do |db, domain, root|
@@ -239,6 +288,83 @@ describe "Document child relation resolution" do
       )
 
       Facet::Document::RowAccess.canonical_doc_id(db, domain, root, qualified_id).should eq(qualified_id)
+    end
+  end
+
+  it "counts eight ancestors separately from the target during nested writes" do
+    with_temp_doctype("depth") do |db, domain, root|
+      ensure_domain(db, domain)
+      types = relation_depth_define_chain(db, domain, root, 9)
+      ids = relation_depth_create_rows(db, domain, types, 10)
+      update_id = relation_depth_create_row(db, domain, types[8], ids[7])
+      delete_id = relation_depth_create_row(db, domain, types[8], ids[7])
+
+      Facet::Database.with_transaction(db) do |txn|
+        locked = Facet::Document::RowAccess.lock_chain(txn, domain, types[8], update_id)
+        locked.should be_a(Facet::Document::RowAccess::Chain)
+        chain = locked.as(Facet::Document::RowAccess::Chain)
+        chain.complete.should be_true
+        chain.ancestors.size.should eq(8)
+
+        too_deep = Facet::Document::RowAccess.lock_chain(txn, domain, types[9], ids[9])
+        too_deep.should be_a(Facet::Document::RowAccess::Chain)
+        deep_chain = too_deep.as(Facet::Document::RowAccess::Chain)
+        deep_chain.complete.should be_false
+        deep_chain.ancestors.size.should eq(8)
+        nil
+      end
+
+      parents = relation_depth_parents(types, ids, 8)
+      path = types[0...9]
+      Facet::Document::Update.call(
+        db, domain, types[8], update_id, %({"name": "updated"}), composition_system,
+        authorize_path: path, expected_parents: parents,
+      ).should be_a(Facet::Document::Update::Result)
+      Facet::Document::Delete.call(
+        db, domain, types[8], delete_id, composition_system,
+        authorize_path: path, expected_parents: parents,
+      ).should be_a(Facet::Document::Delete::Result)
+
+      deep_parents = relation_depth_parents(types, ids, 9)
+      deep_path = types[0...10]
+      update = Facet::Document::Update.call(
+        db, domain, types[9], ids[9], %({"name": "updated"}), composition_system,
+        authorize_path: deep_path, expected_parents: deep_parents,
+      )
+      update.should be_a(Facet::ServiceError)
+      update.as(Facet::ServiceError).status.should eq(404)
+      delete = Facet::Document::Delete.call(
+        db, domain, types[9], ids[9], composition_system,
+        authorize_path: deep_path, expected_parents: deep_parents,
+      )
+      delete.should be_a(Facet::ServiceError)
+      delete.as(Facet::ServiceError).status.should eq(404)
+    end
+  end
+
+  it "applies the same eight-ancestor limit before child insert" do
+    with_temp_doctype("createdepth") do |db, domain, root|
+      ensure_domain(db, domain)
+      types = relation_depth_define_chain(db, domain, root, 9)
+      ids = relation_depth_create_rows(db, domain, types, 10)
+
+      created = Facet::Document::Create.call(
+        db, domain, types[8], %({"name": "eight"}), composition_system,
+        meta_overrides: {"parent_id" => JSON::Any.new(ids[7])},
+        authorize_path: types[0...9],
+        expected_parents: relation_depth_parents(types, ids, 8),
+      )
+      expect_create_success(created)
+
+      count = composition_count(db, domain, types[9])
+      too_deep = Facet::Document::Create.call(
+        db, domain, types[9], %({"name": "nine"}), composition_system,
+        meta_overrides: {"parent_id" => JSON::Any.new(ids[8])},
+        authorize_path: types[0...10],
+        expected_parents: relation_depth_parents(types, ids, 9),
+      )
+      expect_create_error(too_deep, status: 404)
+      composition_count(db, domain, types[9]).should eq(count)
     end
   end
 end

@@ -554,10 +554,10 @@ module Facet
         docs.each do |doc|
           doc_id = doc["id"].as_s
 
-          # Per-document idempotency: a row created by another path (e.g. a
-          # spec helper that seeded roles before `ensure_doctype`) must not
-          # collide with the seed — skip it, never duplicate it.
-          next if Util::Projections.exists?(db, domain, doctype, doc_id)
+          # Per-document idempotency: any row created by another path must not
+          # collide with the seed. A tombstone also stays deleted with its
+          # content unchanged; only a missing row is filled.
+          next if Util::Projections.row_exists?(db, domain, doctype, doc_id)
 
           content = doc["content"]?.try(&.to_json) || "{}"
           meta_overrides = doc["meta"]?.try do |meta|

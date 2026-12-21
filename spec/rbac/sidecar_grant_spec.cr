@@ -89,14 +89,28 @@ module Facet::RBAC
           end
         end
 
-        it "authorises when the nested grant carries a named scope alias" do
-          # A scoped nested match authorises the create action itself; the
-          # host read gate in the handler restricts to reachable host records.
+        it "denies a stored nested grant that carries a named scope alias" do
+          # New roles reject this shape. Runtime also refuses it because the
+          # nested route cannot evaluate the sidecar scope unambiguously.
           with_db do |db|
             create_role_projection(db, "scoped_nested", [
               permission_json("create", "hr.Employee.Comment", "$mine"),
             ])
             ctx = sidecar_role_ctx(db, "scoped_nested", "01SCOPED")
+
+            result = WriteEnforcer.authorize_sidecar_create(
+              db, "hr", "Employee", "core", "Comment", ctx
+            )
+            result.should be_false
+          end
+        end
+
+        it "keeps the host-prefix behavior for a scoped host grant" do
+          with_db do |db|
+            create_role_projection(db, "scoped_host", [
+              permission_json("create", "hr.Employee", "$mine"),
+            ])
+            ctx = sidecar_role_ctx(db, "scoped_host", "01SCOPEDHOST")
 
             result = WriteEnforcer.authorize_sidecar_create(
               db, "hr", "Employee", "core", "Comment", ctx

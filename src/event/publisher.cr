@@ -11,8 +11,8 @@ module Facet
     # Services call `Event::Publisher.enqueue(...)` during mutation processing.
     # The HTTP layer calls `Event::Publisher.flush` after the DB transaction
     # commits (but before the HTTP response is written). Each transaction
-    # frame tags the events it enqueues: a savepoint rollback discards only
-    # its own scope, and the top-level rollback discards the whole queue.
+    # frame tags the events it enqueues. Savepoint rollback discards only its
+    # own scope. Top-level rollback also clears unscoped events, as before.
     #
     # ## Manager requirement
     #
@@ -54,22 +54,24 @@ module Facet
       # `JSON::Any` tree per row until the single post-commit flush — the
       # struct is a handful of small string refs, serialized once per event
       # in `publish_pending`. At most one of the two is set.
-      # One active transaction frame on the fiber event scope stack.
+      # One active transaction frame on one connection.
       #
       # `Database.with_transaction` pushes a scope when it issues BEGIN or
       # SAVEPOINT and pops it when that frame commits or rolls back. A nested
-      # scope records its parent, so an event enqueued in a released savepoint
-      # stays attributed to its enclosing frame: when the enclosing frame rolls
-      # back, every event tagged with the popped scope or with a descendant is
-      # discarded.
+      # scope records its parent on the same connection, so an event enqueued
+      # in a released savepoint stays attributed to its enclosing frame. A
+      # rollback discards every event tagged with the popped scope or with a
+      # descendant.
       class Scope
         getter parent : Scope?
+        getter connection : DB::Connection
 
-        def initialize(@parent : Scope?)
+        def initialize(@parent : Scope?, @connection : DB::Connection)
         end
 
         # True when this scope is `ancestor` or is nested inside it.
         def within?(ancestor : Scope) : Bool
+          return false unless connection.same?(ancestor.connection)
           scope : Scope? = self
           while scope
             return true if scope.same?(ancestor)
@@ -151,43 +153,49 @@ module Facet
 
       # ── Transaction scopes ──────────────────────────────────────────────────
 
-      # The innermost active transaction scope of the current fiber, or nil
-      # when the fiber is outside every transaction.
+      # The innermost active scope in dynamic call order, or nil when the
+      # fiber is outside every transaction.
       def self.current_scope : Scope?
         Fiber.current.event_scope_stack.try(&.last?)
       end
 
-      # Pushes a new transaction scope for the current fiber. Called by
-      # `Database.enter_transaction` after BEGIN or SAVEPOINT succeeds.
-      def self.push_scope : Scope
-        scope = Scope.new(current_scope)
+      # Pushes a transaction scope for `db`. The parent is the active scope
+      # on the same connection, not a scope on another connection.
+      def self.push_scope(db : DB::Connection) : Scope
         stack = Fiber.current.event_scope_stack ||= [] of Scope
+        parent : Scope? = nil
+        stack.reverse_each do |candidate|
+          if candidate.connection.same?(db)
+            parent = candidate
+            break
+          end
+        end
+        scope = Scope.new(parent, db)
         stack << scope
         scope
       end
 
-      # Pops the innermost transaction scope and returns it. Called when a
-      # transaction frame commits (outermost COMMIT or RELEASE SAVEPOINT) or
-      # rolls back. Events keep their scope tag, so a committed child scope
-      # stays attributed to its parent frame.
-      def self.pop_scope : Scope?
+      # Pops the innermost scope for `db`. Events keep their scope tag, so a
+      # committed child scope stays attributed to its parent frame.
+      def self.pop_scope(db : DB::Connection) : Scope?
         stack = Fiber.current.event_scope_stack
         return nil unless stack
-        return nil if stack.empty?
-        popped = stack.pop
+        index = stack.rindex(&.connection.same?(db))
+        return nil unless index
+        popped = stack.delete_at(index)
         Fiber.current.event_scope_stack = nil if stack.empty?
         popped
       end
 
-      # Discards only the queued events of the rolled-back `scope` and its
-      # descendants. The events of the still-valid outer transaction survive.
-      # Events enqueued outside any transaction (scope nil) are untouched.
-      def self.discard_scope(scope : Scope) : Nil
+      # Discards the queued events of the rolled-back `scope` and its
+      # descendants. Top-level rollback also clears unscoped events, matching
+      # the existing fiber-queue cleanup. Savepoint rollback leaves them.
+      def self.discard_scope(scope : Scope, include_unscoped : Bool = false) : Nil
         queue = Fiber.current.event_publish_queue
         return unless queue
         surviving = queue.reject do |pe|
           event_scope = pe.scope
-          event_scope ? event_scope.within?(scope) : false
+          event_scope ? event_scope.within?(scope) : include_unscoped
         end
         Fiber.current.event_publish_queue = surviving.empty? ? nil : surviving
       end
@@ -286,13 +294,10 @@ module Facet
         queue.nil? ? 0 : queue.size
       end
 
-      # Discards every pending event of the current fiber without
-      # publishing — across every scope. A failed transaction's buffered row
-      # mutations must not ride a later flush on the same fiber: an HTTP
-      # request fiber simply dies, but a worker fiber is long-lived, so
-      # services that roll back inside a job must discard explicitly. A
-      # savepoint rollback uses `discard_scope` instead so the outer frame's
-      # events survive.
+      # Discards every pending event of the current fiber without publishing.
+      # Services that must clear a whole burst use this explicit method.
+      # Transaction rollback uses `discard_scope` instead, so outer frames
+      # and other connections keep their events.
       def self.discard : Nil
         Fiber.current.event_publish_queue = nil
       end

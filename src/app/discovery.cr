@@ -133,9 +133,9 @@ module Facet
       # entry (`domain.*`, the collapse of a wildcard grant with a wildcard
       # role line) expands to every live definition of the domain, minus the
       # doctypes a fold covers — enforcement denies a carved doctype at the
-      # role line before the grant is ever consulted. A concrete entry starts
-      # at the full composition path of its leaf definition. The walk adds a
-      # child only when the app and the role grant every bare level.
+      # role line before the grant is ever consulted. Wildcard and concrete
+      # entries share one reachability rule: flat calls need the leaf action
+      # and ancestor read access; child create keeps the per-level action rule.
       private def self.reached_doctypes(
         db : DB::Connection,
         effective : RBAC::EffectiveScope,
@@ -149,10 +149,15 @@ module Facet
 
           if entry.path.empty? || entry.path == [RBAC::Permission::WILDCARD_DOCTYPE]
             live_definitions(db, entry.domain).each do |doctype_id, doctype_name|
-              granted = surviving.select { |_, folded| !except_covers?(folded, entry.domain, [doctype_name]) }
-              next if granted.empty?
-              set = reached[doctype_id] ||= Set(String).new
-              granted.each_key { |action| set << action }
+              if path = composition_path(db, entry.domain, [doctype_name])
+                granted = surviving.select do |action, folded|
+                  !except_covers?(folded, entry.domain, [doctype_name]) &&
+                    reachable_path?(effective, role_permissions, action, entry.domain, path)
+                end
+                next if granted.empty?
+                set = reached[doctype_id] ||= Set(String).new
+                granted.each_key { |action| set << action }
+              end
             end
           else
             if path = composition_path(db, entry.domain, entry.path)
@@ -169,10 +174,9 @@ module Facet
       end
 
       # Adds the definition at `path`, then walks its composition children.
-      # Each child needs the action in the app scope and in the role at every
-      # bare level. A parent grant does not cover the child level. A carve-out
-      # subtracts at the level it names. Composition is a tree, so a leaf id
-      # never repeats inside one entry's walk.
+      # Each child uses the same route reachability rule as the entry root.
+      # A carve-out subtracts at the level it names. Composition is a tree, so
+      # a leaf id never repeats inside one entry's walk.
       private def self.add_reached(
         reached : Hash(String, Set(String)),
         db : DB::Connection,
@@ -221,8 +225,12 @@ module Facet
           (domain == "core" && RBAC::MetadataGate.definition_child_path?(path))
       end
 
-      # True when the app and role gates can reach this path for the action.
-      # Metadata exceptions keep their existing role path check.
+      # True when a call can reach the leaf for the action. Flat calls need
+      # the action on the leaf and read access on every ancestor, in both the
+      # app scope and the role. Child create has no flat route, so it keeps the
+      # nested per-level action rule. Other nested calls keep their stricter
+      # check in `EnforcerSupport`; discovery lists an action when the flat call
+      # can use it. Metadata exceptions keep their existing role check.
       private def self.reachable_path?(
         effective : RBAC::EffectiveScope,
         role_permissions : Array(RBAC::Permission),
@@ -234,8 +242,12 @@ module Facet
           return RBAC::EnforcerSupport.chain_reaches?(role_permissions, action, domain, path)
         end
 
-        RBAC::EnforcerSupport.app_chain_reaches?(effective, action, domain, path) &&
-          RBAC::EnforcerSupport.chain_reaches?(role_permissions, action, domain, path)
+        action_path = action == "create" ? path : [path.last]
+        ancestors = path[0...-1]
+        RBAC::EnforcerSupport.app_chain_reaches?(effective, action, domain, action_path) &&
+          RBAC::EnforcerSupport.chain_reaches?(role_permissions, action, domain, action_path) &&
+          RBAC::EnforcerSupport.app_chain_reaches?(effective, "read", domain, ancestors) &&
+          RBAC::EnforcerSupport.chain_reaches?(role_permissions, "read", domain, ancestors)
       end
 
       # The entry's actions that survive the carve-out fold, each mapped to

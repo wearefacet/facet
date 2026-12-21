@@ -55,7 +55,11 @@ private def create_child_host_doctype_with_comments_sidecar!(host_domain : Strin
     "domain": "#{host_domain}",
     "aggregate_root": true, "search": "{{ display_name }}",
     "fields": {
-      "name": { "type": "string" }
+      "name": { "type": "string" },
+      "owner_id": { "type": "string" }
+    },
+    "scopes": {
+      "mine": { "where": { "owner_id": "$self" } }
     },
     "children": {
       "employees": { "doctype": "#{child_doctype}", "collection": true }
@@ -897,6 +901,28 @@ describe "Sidecar nested routes" do
   # ──────────────────────────────────────────────────────────────────────
 
   describe "nested sidecar grant gate" do
+    it "denies create when an ancestor host is outside the caller's scope" do
+      create_child_host_doctype_with_comments_sidecar!("hr", "Department", "Employee")
+      root_id = create_doc_id_http("hr", "Department", %({"name": "Root", "owner_id": "bob"}))
+      host_id = create_child_doc_id_http("hr", "Department", root_id, "employees", %({"name": "Child"}))
+      role = rbac_role([
+        rbac_perm("read", "hr.Department", ["$mine"]),
+        rbac_perm("read", "hr.Employee"),
+        rbac_perm("create", "hr.Employee.Comment"),
+      ])
+      Fiber.current.auth_context = Facet::RBAC::AuthContext.authenticated("alice", role)
+
+      resp = create_child_document_http("hr", "Employee", host_id, "comments", %({"body": "hidden"}))
+
+      assert_http_status(resp, 404)
+      count = with_db do |db|
+        db.query_one(
+          "SELECT count(*) FROM projections WHERE domain = 'core' AND doc_type = 'Comment' AND content->>'target' = $1",
+          "hr.Employee.#{host_id}", as: Int64)
+      end
+      count.should eq(0)
+    end
+
     it "allows the nested POST for a wildcard writer (editor)" do
       create_host_doctype_with_comments_sidecar!("hr", "Employee")
       host_id = create_host_document!("hr", "Employee", "Alice")
