@@ -99,7 +99,7 @@ that one read could not come from the replica. The trip that the `ro_error`
 retry records sends the next reads to the fallback until the breaker
 recovers.
 
-`Database.with_resource_connection` applies the entry-and-mode reuse rule before a new pool checkout. A reused pin does not make a new routing decision. A same-entry `rw` pin can serve an `ro` request on the primary. A same-entry `ro` pin also stays in use. All other cases use an independent connection. A fresh independent read-only checkout follows the normal `select_slot` and replica rules. It does not replace the outer fiber pins. See [`config.md`](config.md) → The `database.cluster` route table.
+`Database.with_resource_connection` applies the entry-and-mode reuse rule before a new pool checkout. A reused pin does not make a new routing decision. A same-entry `rw` pin can serve an `ro` request on the primary. A same-entry `ro` pin also stays in use. All other cases use an independent connection. A fresh independent read-only checkout follows the normal `select_slot` and replica rules. It also uses the normal checkout recovery: a replica error or a full fallback pool retries the read on the primary. Recovery does not take a write-limiter slot or replace the outer fiber pins. Independent read-write checkouts keep their direct primary side-write contract and take no write-limiter slot. See [`config.md`](config.md) → The `database.cluster` route table.
 
 ## Circuit breaker — reads fall back to the primary
 

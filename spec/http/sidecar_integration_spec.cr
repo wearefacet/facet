@@ -275,6 +275,7 @@ describe "Sidecar nested routes" do
       p1["data"].as_a.size.should eq(1)
       p1["meta"]["count"].as_i.should eq(3)
       p1["meta"]["more"].as_bool.should be_false
+      p1["meta"]["has_next_page"].as_bool.should be_true
 
       page2 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1&page=2")
       assert_http_status(page2, 200)
@@ -283,6 +284,15 @@ describe "Sidecar nested routes" do
       p2["data"].as_a.first["meta"]["id"].as_s.should_not eq(p1["data"].as_a.first["meta"]["id"].as_s)
       p2["meta"]["count"].as_i.should eq(2)
       p2["meta"]["more"].as_bool.should be_false
+      p2["meta"]["has_next_page"].as_bool.should be_true
+
+      page3 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1&page=3")
+      assert_http_status(page3, 200)
+      p3 = parse_body(page3)
+      p3["data"].as_a.size.should eq(1)
+      p3["meta"]["count"].as_i.should eq(1)
+      p3["meta"]["more"].as_bool.should be_false
+      p3["meta"]["has_next_page"].as_bool.should be_false
 
       page4 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1&page=4")
       assert_http_status(page4, 200)
@@ -290,6 +300,7 @@ describe "Sidecar nested routes" do
       p4["data"].as_a.size.should eq(0)
       p4["meta"]["count"].as_i.should eq(0)
       p4["meta"]["more"].as_bool.should be_false
+      p4["meta"]["has_next_page"].as_bool.should be_false
     end
 
     it "defaults to 100 items and returns no duplicates across pages" do
@@ -303,6 +314,7 @@ describe "Sidecar nested routes" do
       p1["data"].as_a.size.should eq(100)
       p1["meta"]["count"].as_i.should eq(101)
       p1["meta"]["more"].as_bool.should be_false
+      p1["meta"]["has_next_page"].as_bool.should be_true
 
       page2 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?page=2")
       assert_http_status(page2, 200)
@@ -310,6 +322,7 @@ describe "Sidecar nested routes" do
       p2["data"].as_a.size.should eq(1)
       p2["meta"]["count"].as_i.should eq(1)
       p2["meta"]["more"].as_bool.should be_false
+      p2["meta"]["has_next_page"].as_bool.should be_false
 
       page1_ids = p1["data"].as_a.map(&.["meta"]["id"].as_s)
       page2_ids = p2["data"].as_a.map(&.["meta"]["id"].as_s)
@@ -356,6 +369,7 @@ describe "Sidecar nested routes" do
       p1["data"].as_a.size.should eq(1000)
       p1["meta"]["count"].as_i.should eq(1000)
       p1["meta"]["more"].as_bool.should be_true
+      p1["meta"]["has_next_page"].as_bool.should be_true
 
       page2 = sidecar_list("/Api/hr/Employee/#{host_id}/comments?items=1000&page=2")
       assert_http_status(page2, 200)
@@ -363,6 +377,7 @@ describe "Sidecar nested routes" do
       p2["data"].as_a.size.should eq(1)
       p2["meta"]["count"].as_i.should eq(1)
       p2["meta"]["more"].as_bool.should be_false
+      p2["meta"]["has_next_page"].as_bool.should be_false
 
       page1_ids = p1["data"].as_a.map(&.["meta"]["id"].as_s)
       page2_ids = p2["data"].as_a.map(&.["meta"]["id"].as_s)

@@ -726,9 +726,9 @@ module Facet
       end
 
       # Writes the 200 list response tail kept for the sidecar list render.
-      # Child lists use `write_child_list_result` for the probe metadata.
-      # This writer keeps the ETag header, capped count with the Result's
-      # `more` flag, and the projection list. `Result.total` is already
+      # Like the child writer, this exposes the service's one-row probe as
+      # `has_next_page`; `more` keeps its count-cap meaning. The writer keeps
+      # the ETag header and the projection list. `Result.total` is already
       # counted from the page offset, so the caller passes offset 0.
       # Returns the response body string (the body is already on the
       # response, same convention as `Helpers.write_json`).
@@ -737,7 +737,10 @@ module Facet
         env.response.content_type = "application/json"
         Helpers.set_etag_header(env, etag)
         count, _ = Helpers.capped_count(result.total, 0)
-        {data: Helpers.projection_list(result.items, select_fields: select_fields), meta: {count: count, more: result.more}}.to_json
+        {
+          data: Helpers.projection_list(result.items, select_fields: select_fields),
+          meta: {count: count, more: result.more, has_next_page: result.has_next_page},
+        }.to_json
       end
 
       # ── Resolver helpers ────────────────────────────────────────────────

@@ -391,7 +391,7 @@ See `src/document/create_with_children.cr` for the compound contract and
 
 #### Collection responses
 
-**GET and QUERY `/Api/:domain/:doctype`** and **non-sidecar child list endpoints** (200):
+**GET and QUERY `/Api/:domain/:doctype`**, **child list endpoints**, and **sidecar list endpoints** (200):
 ```json
 {
   "data": [
@@ -406,7 +406,7 @@ See `src/document/create_with_children.cr` for the compound contract and
 }
 ```
 
-These flat and non-sidecar child list responses carry `has_next_page`. Sidecar list responses keep `count` and `more` without this field.
+These flat, child, and sidecar list responses carry `has_next_page`. Sidecar lists keep the same offset-relative `count` and count-cap `more` semantics.
 
 Each item in `data` is the same `{ data, meta }` shape as a single-document response — `data` holds the user-defined content fields, `meta` holds system metadata (`id`, `mid`, `domain`, `doc_type`, `version`, `schema_version`, `display_name`, `created_at`, `updated_at`). List consumers that need only `id` can lift it from `meta.id` without a follow-up read.
 
@@ -466,7 +466,7 @@ Benchmark on 50 000 rows (`items=50`, page 1): the count subquery costs 0.05 ms 
 
 `aggregate=count` uses the same cap from offset 0 (`LIMIT 1001 OFFSET 0`), so the caller learns the inclusive upper bound of the whole filtered set (0..1000). This is what the sidebar nav badge consumes. `aggregate=sum|avg|min|max` is uncapped. It always reports `more: false` and `has_next_page: false` (see below).
 
-The document-history route uses the same envelope. With `include=children`, one COUNT query covers the parent branch and every child branch, so the total counts each row once. Child lists are fully paginated — the flat route's contract scoped to one parent — so their count is offset-relative like any other list. Sidecar lists use the same offset-relative `count` and `more` contract, with defaults `page: 1` and `items: 100`.
+The document-history route uses the same envelope. With `include=children`, one COUNT query covers the parent branch and every child branch, so the total counts each row once. Child lists are fully paginated — the flat route's contract scoped to one parent — so their count is offset-relative like any other list. Sidecar lists use the same offset-relative `count` and `more` contract and the same one-row `has_next_page` probe, with defaults `page: 1` and `items: 100`. Sidecar routes still admit only `page` and `items`; they do not expose aggregates.
 
 #### Aggregate responses
 

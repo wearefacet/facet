@@ -468,7 +468,69 @@ describe('pagination — next()', () => {
 		expect(fetchImpl).toHaveBeenCalledTimes(2);
 	});
 
-	it('keeps default legacy pagination for a nested sidecar caller', async () => {
+	it.each(['legacy', 'strict'] as const)(
+		'fetches page 2 of a nested sidecar collection in %s mode',
+		async (pagination) => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const fetchImpl = vi
+				.fn()
+				.mockResolvedValueOnce(
+					jsonResponse(200, {
+						data: Array.from({ length: 100 }, () => ({ data: {}, meta })),
+						meta: { count: 101, more: false, has_next_page: true }
+					})
+				)
+				.mockResolvedValueOnce(
+					jsonResponse(200, {
+						data: [{ data: {}, meta }],
+						meta: { count: 1, more: false, has_next_page: false }
+					})
+				);
+			const comments = makeClient(fetchImpl, pagination)
+				.domain('crm')
+				.doctype('Company')
+				.doc(DOC_ID)
+				.sidecars('comments');
+
+			const first = await comments.list({ items: 100 });
+			const second = await first.next();
+			if (!second) throw new Error('expected page 2');
+
+			expect(await second.next()).toBeNull();
+			expect(callOf(fetchImpl, 0).url.pathname).toBe(`/Api/crm/Company/${DOC_ID}/comments`);
+			expect(callOf(fetchImpl, 1).url.pathname).toBe(`/Api/crm/Company/${DOC_ID}/comments`);
+			expect(callOf(fetchImpl, 1).url.searchParams.get('page')).toBe('2');
+			expect(callOf(fetchImpl, 1).url.searchParams.get('items')).toBe('100');
+			expect(fetchImpl).toHaveBeenCalledTimes(2);
+			expect(warn).not.toHaveBeenCalled();
+		}
+	);
+
+	it.each(['legacy', 'strict'] as const)(
+		'stops at an exact-cap sidecar page in %s mode',
+		async (pagination) => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const fetchImpl = vi.fn().mockResolvedValue(
+				jsonResponse(200, {
+					data: Array.from({ length: 100 }, () => ({ data: {}, meta })),
+					meta: { count: 100, more: false, has_next_page: false }
+				})
+			);
+			const comments = makeClient(fetchImpl, pagination)
+				.domain('crm')
+				.doctype('Company')
+				.doc(DOC_ID)
+				.sidecars('comments');
+
+			const page = await comments.list({ items: 100 });
+			expect(page.data).toHaveLength(100);
+			expect(await page.next()).toBeNull();
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+			expect(warn).not.toHaveBeenCalled();
+		}
+	);
+
+	it('keeps the legacy fallback for an older sidecar server', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const fetchImpl = vi
 			.fn()

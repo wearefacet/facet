@@ -30,6 +30,14 @@ private def build_fanout_cluster(url : String, split_domain : String) : Facet::D
   )
 end
 
+private def fanout_distinct_replica_url(url : String) : String
+  uri = URI.parse(url)
+  params = URI::Params.parse(uri.query || "")
+  params["application_name"] = "facet_search_replica_spec"
+  uri.query = params.to_s
+  uri.to_s
+end
+
 private def create_fanout_doc(domain : String, doctype : String, name : String) : String
   with_db do |db|
     create_fanout_doc_on(db, domain, doctype, name)
@@ -345,6 +353,78 @@ describe "Search app-wide fan-out" do
     ensure
       Facet::Database.close
       drop_fanout_database(scratch_db)
+    end
+  end
+
+  it "recovers search reads when the degraded fallback pool is full" do
+    Fiber.current.primary_required = false
+    url = ENV.fetch("DATABASE_URL")
+    domain = "recover#{unique_suffix}"
+    doctype = "T#{unique_suffix}"
+    with_db { |db| create_fanout_definition(db, domain, doctype) }
+    doc_id = create_fanout_doc(domain, doctype, "Recovery Zed")
+
+    Facet::Database.init(Facet::Database::ClusterConfig.new(
+      databases: [
+        Facet::Database::ClusterDatabase.new(
+          name: "search_recovery_main",
+          url: url,
+          resources: ["*"],
+          replica: Facet::Database::ClusterReplica.new(
+            url: fanout_distinct_replica_url(url),
+            initial_pool_size: 0,
+            max_pool_size: 1,
+            checkout_timeout_s: 0.05,
+          ),
+        ),
+        Facet::Database::ClusterDatabase.new(
+          name: "search_recovery_outer",
+          url: url,
+          resources: ["outer"],
+        ),
+      ],
+    ))
+
+    replica_pool = nil
+    Facet::Database.each_pool do |database, role, pool|
+      replica_pool = pool if database == "search_recovery_main" && role == "ro"
+    end
+    Facet::Database.each_replica_watermark do |_name, wm|
+      wm.poll_once.should be_true
+      wm.stop
+      wm.trip("spec")
+    end
+
+    # Open the lazy fallback pool, then hold both of its connections.
+    Facet::Database.with_independent_connection(:read_only, "core") do |db|
+      db.query_one("SHOW transaction_read_only", as: String).should eq("on")
+    end
+    fallback = nil
+    Facet::Database.each_pool do |database, role, pool|
+      if database == "search_recovery_main" && role == "ro" && !pool.same?(replica_pool.not_nil!)
+        fallback = pool
+      end
+    end
+
+    held = [] of DB::Connection
+    begin
+      2.times { held << fallback.not_nil!.checkout }
+      Facet::Database.with_resource_connection(:read_only, "outer") do |outer|
+        outer_ro = Fiber.current.db_ro
+        outer_rw = Fiber.current.db_rw
+        outer_pid = outer.query_one("SELECT pg_backend_pid()", as: Int32)
+
+        page = Facet::Search::Query.domain_page("recovery zed", domain, Facet::RBAC::AuthContext.system)
+        page.not_nil!.hits.map(&.id).should contain(doc_id)
+
+        # Every search checkout recovered independently. The outer pins and
+        # their backend stay unchanged.
+        Fiber.current.db_ro.should eq(outer_ro)
+        Fiber.current.db_rw.should eq(outer_rw)
+        outer.query_one("SELECT pg_backend_pid()", as: Int32).should eq(outer_pid)
+      end
+    ensure
+      held.each(&.release)
     end
   end
 

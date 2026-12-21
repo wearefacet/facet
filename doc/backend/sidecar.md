@@ -202,7 +202,10 @@ the host `target` filter.
 
 Pages use the shared collection envelope. `meta.count` counts matching rows
 from the page offset, up to 1000. `meta.more` is true only when the count was
-capped. The ETag includes the effective page and page size. The `sidecar`
+capped. `meta.has_next_page` comes from the same independent one-row probe as
+child lists. It is true when another row exists after the current page, and
+false on an exact-full final page. It does not change the `meta.more`
+semantics. The ETag includes the effective page and page size. The `sidecar`
 marker keeps these validators distinct from child-list validators.
 
 ### `Document::SidecarHandler`
